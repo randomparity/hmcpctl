@@ -52,7 +52,7 @@ async def _move(
             for key in ("configured", "current", "membership")
         )
         and evidence.get("running") == "unavailable"
-        and evidence.get("saved_profile") in ("matched", "mismatched", "unavailable")
+        and evidence.get("saved_profile") in ("matched", "mismatched")
     )
     state.record(
         SUBTASK, "pool move independent readback", "PASS" if held else "FAIL", result

@@ -26,8 +26,9 @@ async def test_never_moves_active_or_wrong_owner(monkeypatch, token):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("membership", ["matched", "mismatched", "unavailable"])
+@pytest.mark.parametrize("saved", ["matched", "mismatched", "unavailable"])
 async def test_leg_requires_membership_even_when_tool_claims_success(
-    monkeypatch, membership
+    monkeypatch, membership, saved
 ):
     run = SimpleNamespace(system="system", uuid="lpar", token="owned")
     evidence = {
@@ -35,7 +36,7 @@ async def test_leg_requires_membership_even_when_tool_claims_success(
         "configured": "matched",
         "current": "matched",
         "membership": membership,
-        "saved_profile": "mismatched",
+        "saved_profile": saved,
         "running": "unavailable",
     }
     state = SimpleNamespace(
@@ -52,5 +53,7 @@ async def test_leg_requires_membership_even_when_tool_claims_success(
         arm.fixture, "_lpar_state", AsyncMock(return_value=arm.fixture._NOT_ACTIVATED)
     )
     monkeypatch.setattr(arm.fixture, "_token_of", AsyncMock(return_value="owned"))
-    assert await arm._move(None, state, run, 1) == (membership == "matched")
+    assert await arm._move(None, state, run, 1) == (
+        membership == "matched" and saved != "unavailable"
+    )
     state.checkpoint.assert_called_once()

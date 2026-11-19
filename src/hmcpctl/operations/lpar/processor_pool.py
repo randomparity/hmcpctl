@@ -147,7 +147,7 @@ async def assignment_readback(
             profile = await read_partition_profile(
                 hmc, uuid, profile_name, system_name_or_uuid=assignment.system
             )
-            processors = resource_container(profile.fields, _PROCESSORS)
+            processors = resource_container(profile.fields, "ProcessorAttributes")
             shared = resource_container(processors, "SharedProcessorConfiguration")
             saved = _match(
                 leaf_text(shared.get("SharedProcessorPoolID")), target.pool_id

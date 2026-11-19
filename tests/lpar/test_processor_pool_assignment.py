@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -16,6 +17,7 @@ from hmcpctl.documents.lpar import (
     reject_update_only_processor_fields,
     validate_resource_inputs,
 )
+from hmcpctl.documents.partition_profile import parse_profile
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar import dlpar, processor_pool
 from hmcpctl.operations.lpar.assignments import LparPcieAssignments
@@ -103,9 +105,11 @@ def hardware(monkeypatch):
     hmc.update_logical_partition.side_effect = submit
     owner = AsyncMock(return_value=identity)
     monkeypatch.setattr(dlpar, "resolve_and_authorize_lpar_mutation", owner)
-    saved = SimpleNamespace(
-        fields={PPC: {"SharedProcessorConfiguration": {"SharedProcessorPoolID": "0"}}}
+    profile = (
+        Path(__file__).parents[1]
+        / "fixtures/partition_profile_contract/normalized-profile.xml"
     )
+    saved = SimpleNamespace(fields=element_to_dict(parse_profile(profile.read_text())))
     monkeypatch.setattr(
         processor_pool, "read_partition_profile", AsyncMock(return_value=saved)
     )
