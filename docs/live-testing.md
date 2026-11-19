@@ -3713,19 +3713,19 @@ configuration evidence. Running pool membership requires separate observation.
 Recovery reported a clean system after the run. The following matrix was generated from
 the tested commit. Running DLPAR behavior remains unevidenced.
 
-Live run on `0b70dcf5ff8f4e149d0591d53818d885e43f7c25`
+Live run on `f6b1d1c07818b0df980767eddca7d81162a50551`
 
-Group: `partition-processor-pool` · Schema version: `(not set)` · Subtasks dispatched: `[76]` · Finished: `2026-11-19T19:48:18.156531+00:00`
+Group: `partition-processor-pool` · Schema version: `(not set)` · Subtasks dispatched: `[76]` · Finished: `2026-11-19T19:58:17.235004+00:00`
 
 **TOTAL 6** · PASS 6 · FAIL 0 · SKIP 0
 
 | Subtask | Tool | Status | Result | Timestamp |
 |---|---|---|---|---|
-| 76 | `pool fixture intent` | PASS | observed | 2026-11-19T19:46:57.574311+00:00 |
-| 76 | `pool move independent readback` | PASS | observed | 2026-11-19T19:47:42.534090+00:00 |
-| 76 | `pool move independent readback` | PASS | observed | 2026-11-19T19:48:03.726715+00:00 |
-| 76 | `hmc_delete_lpar` | PASS | observed | 2026-11-19T19:48:13.402165+00:00 |
-| 76 | `system baseline compare` | PASS | observed | 2026-11-19T19:48:17.989416+00:00 |
-| 76 | `hmc_dlpar_proc` | PASS | passed | 2026-11-19T19:48:17.989581+00:00 |
+| 76 | `pool fixture intent` | PASS | observed | 2026-11-19T19:56:58.683040+00:00 |
+| 76 | `pool move independent readback` | PASS | observed | 2026-11-19T19:57:42.178409+00:00 |
+| 76 | `pool move independent readback` | PASS | observed | 2026-11-19T19:58:02.871265+00:00 |
+| 76 | `hmc_delete_lpar` | PASS | observed | 2026-11-19T19:58:12.302264+00:00 |
+| 76 | `system baseline compare` | PASS | observed | 2026-11-19T19:58:17.017344+00:00 |
+| 76 | `hmc_dlpar_proc` | PASS | passed | 2026-11-19T19:58:17.017588+00:00 |
 
 Rendered by `scripts/live_test_evidence.py` from the run's own results document. Row `data` and `note` fields and the document's `hmc` block are withheld: they carry HMC-derived text that is redacted only on FAIL rows.
