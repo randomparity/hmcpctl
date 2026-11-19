@@ -17,9 +17,15 @@ from hmcpctl.documents.lpar import (
     validate_resource_inputs,
     validate_sharing_update,
 )
-from hmcpctl.errors import MAX_ERROR_BODY_BYTES, HMCError, LparUpdateError
+from hmcpctl.errors import (
+    MAX_ERROR_BODY_BYTES,
+    HMCError,
+    HMCTLSFingerprintError,
+    LparUpdateError,
+)
 from hmcpctl.operations.lpar.processor_pool import PoolAssignment, assignment_readback
 from hmcpctl.operations.lpar.profiles.sync import (
+    ChangeLocation,
     change_location_of,
     resource_with_change_location,
 )
@@ -174,6 +180,46 @@ def _bounded(value: Any, warnings: list[str]) -> Any:
     return value
 
 
+def _location_and_warnings(
+    entry: dict[str, Any],
+    pool_evidence: dict[str, Any] | None,
+    configuration: str,
+    resources: LparResources,
+) -> tuple[ChangeLocation, list[str]]:
+    location = change_location_of(entry)
+    warnings: list[str] = []
+    if pool_evidence is not None:
+        saved = pool_evidence["saved_profile"]
+        only_pool = resources == LparResources(
+            shared_processor_pool=resources.shared_processor_pool
+        )
+        if configuration == "matched" and saved == "mismatched":
+            location = ChangeLocation(
+                location.current_profile_sync,
+                "current-configuration",
+                location.profile_name,
+            )
+            warnings.append(
+                "The saved profile was read independently and has a different processor pool."
+            )
+        elif configuration == "matched" and saved == "matched" and only_pool:
+            location = ChangeLocation(
+                location.current_profile_sync,
+                "current-configuration-and-profile",
+                location.profile_name,
+            )
+        else:
+            location = ChangeLocation(
+                location.current_profile_sync, "unknown", location.profile_name
+            )
+            warnings.append(
+                "Persistence of all requested changes was not independently verified."
+            )
+    elif location.lives_in != "current-configuration-and-profile":
+        warnings.append(location.summary())
+    return location, warnings
+
+
 async def apply_sharing_change(
     hmc: HMCClient,
     uuid: str,
@@ -233,6 +279,8 @@ async def apply_sharing_change(
         if not isinstance(projection, dict):
             raise HMCError("Independent partition read has no configuration")
         resource = projection
+    except HMCTLSFingerprintError:
+        raise
     except (HMCError, ValueError) as exc:
         read_error = str(exc)
     pool_evidence = None
@@ -249,7 +297,16 @@ async def apply_sharing_change(
             if "unavailable" in checks
             else "matched"
         )
-        runtime = pool_evidence["running"]
+        requested_sharing = any(
+            value is not None
+            for value in (
+                resources.sharing_mode,
+                resources.uncapped,
+                resources.uncapped_weight,
+            )
+        )
+        if not requested_sharing or runtime != "mismatched":
+            runtime = pool_evidence["running"]
     comparison = (
         _configuration_comparison(before, after) if after is not None else "unavailable"
     )
@@ -261,10 +318,9 @@ async def apply_sharing_change(
     elif comparison == "matched" and submission == "rejected":
         outcome = "rejected"
     entry = {"UUID": uuid, "Resource": resource}
-    location = change_location_of(entry)
-    warnings = []
-    if location.lives_in != "current-configuration-and-profile":
-        warnings.append(location.summary())
+    location, warnings = _location_and_warnings(
+        entry, pool_evidence, configuration, resources
+    )
     if after is None:
         warnings.append(
             "Independent partition read or identity unavailable; current Resource is unavailable."

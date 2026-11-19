@@ -10,7 +10,10 @@ from fastmcp import Client
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.errors import HMCError
-from hmcpctl.operations.lpar.processor_pool import prepare_pool_assignment
+from hmcpctl.operations.lpar.processor_pool import (
+    InsufficientPoolCapacityError,
+    prepare_pool_assignment,
+)
 from hmcpctl.operations.systems.processor_pools import list_shared_processor_pools
 
 from ..observation import Assertion
@@ -60,6 +63,22 @@ async def _move(
     assert state.checkpoint is not None
     state.checkpoint()
     return held
+
+
+async def _admitted_target(
+    hmc: HMCClient, system: str, partition: str, target_ids: list[int]
+) -> int:
+    for pool_id in target_ids:
+        try:
+            await prepare_pool_assignment(
+                hmc, system, partition, LparResources(shared_processor_pool=pool_id)
+            )
+        except InsufficientPoolCapacityError:
+            continue
+        return pool_id
+    raise InsufficientPoolCapacityError(
+        "No configured non-default pool has sufficient headroom"
+    )
 
 
 async def exercise_partition_processor_pool(client: Client, state: RunState) -> None:
@@ -123,12 +142,8 @@ async def exercise_partition_processor_pool(client: Client, state: RunState) -> 
                 raise ValueError(
                     "Fresh partition is outside the default processor pool"
                 )
-            target_id = targets[0].pool_id
-            await prepare_pool_assignment(
-                hmc,
-                listing.system_uuid,
-                run.uuid,
-                LparResources(shared_processor_pool=target_id),
+            target_id = await _admitted_target(
+                hmc, listing.system_uuid, run.uuid, [pool.pool_id for pool in targets]
             )
         outward = await _move(client, state, run, target_id)
         if outward:

@@ -30,6 +30,7 @@ class PoolCapacity:
     member_count: int
     entitlement: Decimal
     available: Decimal
+    selected_entitlement: Decimal | None = None
 
 
 def _member_units(entry: dict[str, Any], pool_id: int) -> Decimal | None:
@@ -70,6 +71,7 @@ async def capacity_evidence(
     reported_members: tuple[str, ...] | None,
     *,
     resource: dict[str, Any] | None = None,
+    selected_partition: str | None = None,
 ) -> PoolCapacity:
     """Read entitlement from both partition feeds and available units from the managed system."""
     if resource is None:
@@ -97,8 +99,14 @@ async def capacity_evidence(
         raise ValueError(
             "Pool membership disagrees with current partition assignments; reread the pool"
         )
+    selected = selected_partition.casefold() if selected_partition is not None else None
+    if selected is not None and selected not in seen:
+        raise ValueError("Capacity inventory does not contain the selected partition")
     return PoolCapacity(
-        len(members), sum(members.values(), Decimal(0)), Decimal(available)
+        len(members),
+        sum(members.values(), Decimal(0)),
+        Decimal(available),
+        members.get(selected) if selected is not None else None,
     )
 
 

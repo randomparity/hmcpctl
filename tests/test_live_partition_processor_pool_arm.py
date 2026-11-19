@@ -57,3 +57,24 @@ async def test_leg_requires_membership_even_when_tool_claims_success(
         membership == "matched" and saved != "unavailable"
     )
     state.checkpoint.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_selects_second_pool_when_first_capacity_is_exhausted(monkeypatch):
+    admitted = AsyncMock(
+        side_effect=[arm.InsufficientPoolCapacityError("full"), object()]
+    )
+    monkeypatch.setattr(arm, "prepare_pool_assignment", admitted)
+    assert await arm._admitted_target(None, "system", "partition", [2, 4]) == 4
+    assert [
+        call.args[-1].shared_processor_pool for call in admitted.await_args_list
+    ] == [2, 4]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_capacity_stops_candidate_search(monkeypatch):
+    admitted = AsyncMock(side_effect=ValueError("unreadable inventory"))
+    monkeypatch.setattr(arm, "prepare_pool_assignment", admitted)
+    with pytest.raises(ValueError, match="unreadable inventory"):
+        await arm._admitted_target(None, "system", "partition", [2, 4])
+    admitted.assert_awaited_once()

@@ -37,6 +37,10 @@ _UNITS = f"{_CURRENT}/CurrentProcessingUnits"
 _DESIRED = f"{_CONFIG}/DesiredProcessingUnits"
 
 
+class InsufficientPoolCapacityError(ValueError):
+    """The observed capacity of one configured target cannot admit this partition."""
+
+
 @dataclass(frozen=True)
 class PoolSource:
     pool_id: int
@@ -95,17 +99,25 @@ async def prepare_pool_assignment(
         raise ValueError("The partition's source pool is missing or unconfigured")
     same = source.pool_id == target.pool_id
     evidence = await capacity_evidence(
-        hmc, system, target.pool_id, target.assigned_partition_uuids
+        hmc,
+        system,
+        target.pool_id,
+        target.assigned_partition_uuids,
+        selected_partition=uuid,
     )
     limit = await assignment_limit(hmc, system, target)
-    others = evidence.entitlement - (source.units if same else Decimal(0))
+    if evidence.selected_entitlement != (source.units if same else None):
+        raise ValueError(
+            "Pool membership or entitlement differs between the partition and capacity inventory"
+        )
+    others = evidence.entitlement - (evidence.selected_entitlement or Decimal(0))
     desired = (
         source.desired
         if resources.desired_procs is None
         else Decimal(bounded_processor_number(resources.desired_procs))
     )
-    if others < 0 or limit - others < max(source.units, desired):
-        raise ValueError(
+    if limit - others < max(source.units, desired):
+        raise InsufficientPoolCapacityError(
             "Target pool has insufficient capacity for the partition entitlement"
         )
     return PoolAssignment(system, target, source)

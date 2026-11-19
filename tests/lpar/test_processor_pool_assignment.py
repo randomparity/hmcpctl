@@ -283,3 +283,55 @@ async def test_mismatching_partition_id_blocks_move_even_when_pool_lists_lpar(ha
     assert result["pool_assignment"]["current"] == "mismatched"
     assert result["pool_assignment"]["membership"] == "matched"
     assert not result["workflow_completed"]
+
+
+@pytest.mark.asyncio
+async def test_same_pool_refuses_disagreeing_selected_member_entitlement_before_rename(
+    hardware,
+):
+    hw = hardware
+    entries = hw.hmc.list_pool_partition_entries.side_effect()
+    entry = entries[0]["Resource"][PPC]["CurrentSharedProcessorConfiguration"]
+    entry["CurrentProcessingUnits"] = "0.10"
+    hw.hmc.list_pool_partition_entries.side_effect = None
+    hw.hmc.list_pool_partition_entries.return_value = entries
+    with pytest.raises(
+        ValueError, match="differs between the partition and capacity inventory"
+    ):
+        await dlpar.modify_lpar(
+            hw.hmc,
+            hw.uuid,
+            LparResources(shared_processor_pool=0, desired_procs=1.0),
+            LparPcieAssignments(),
+            system_name_or_uuid=SYS,
+            new_name="later",
+        )
+    hw.hmc.update_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_changed_pool_and_stale_saved_profile_override_sync_policy(hardware):
+    node(hardware.doc, "CurrentProfileSync").text = "On"
+    result = await assign(hardware, 1)
+    assert result["pool_assignment"]["saved_profile"] == "mismatched"
+    assert result["change_location"]["lives_in"] == "current-configuration"
+    assert result["change_location"]["current_profile_sync"] == "On"
+    assert any("different processor pool" in warning for warning in result["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_compound_runtime_sharing_mismatch_survives_unknown_running_pool(
+    hardware,
+):
+    hw = hardware
+    for prop, value in (
+        ("RuntimeHasDedicatedProcessors", "false"),
+        ("RuntimeSharingMode", "uncapped"),
+    ):
+        element = node(hw.doc, f"{PPC}/{prop}")
+        if element is None:
+            element = ET.SubElement(node(hw.doc, PPC), f"{{{UOM_NS}}}{prop}")
+        element.text = value
+    result = await assign(hw, 1, sharing_mode="capped")
+    assert result["pool_assignment"]["running"] == "unavailable"
+    assert result["runtime_verification"] == "mismatched"
