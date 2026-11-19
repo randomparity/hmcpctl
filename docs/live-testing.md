@@ -3707,3 +3707,25 @@ uv run --no-sync python scripts/live_test_recovery.py --results "$results"
 
 Use the private results-file and evidence procedure above. ST76 supplies inactive
 configuration evidence. Running pool membership requires separate observation.
+
+### Recorded inactive round trip
+
+Recovery reported a clean system after the run. The following matrix was generated from
+the tested commit. Running DLPAR behavior remains unevidenced.
+
+Live run on `0b70dcf5ff8f4e149d0591d53818d885e43f7c25`
+
+Group: `partition-processor-pool` · Schema version: `(not set)` · Subtasks dispatched: `[76]` · Finished: `2026-11-19T19:48:18.156531+00:00`
+
+**TOTAL 6** · PASS 6 · FAIL 0 · SKIP 0
+
+| Subtask | Tool | Status | Result | Timestamp |
+|---|---|---|---|---|
+| 76 | `pool fixture intent` | PASS | observed | 2026-11-19T19:46:57.574311+00:00 |
+| 76 | `pool move independent readback` | PASS | observed | 2026-11-19T19:47:42.534090+00:00 |
+| 76 | `pool move independent readback` | PASS | observed | 2026-11-19T19:48:03.726715+00:00 |
+| 76 | `hmc_delete_lpar` | PASS | observed | 2026-11-19T19:48:13.402165+00:00 |
+| 76 | `system baseline compare` | PASS | observed | 2026-11-19T19:48:17.989416+00:00 |
+| 76 | `hmc_dlpar_proc` | PASS | passed | 2026-11-19T19:48:17.989581+00:00 |
+
+Rendered by `scripts/live_test_evidence.py` from the run's own results document. Row `data` and `note` fields and the document's `hmc` block are withheld: they carry HMC-derived text that is redacted only on FAIL rows.
