@@ -981,7 +981,9 @@ def test_sharing_observation_ambiguous_weight_is_malformed(damage):
 def test_sharing_context_helpers_return_effective_mode_without_mapping_it():
     assert callable(getattr(lpar_documents, "validate_sharing_update", None))
     assert callable(getattr(lpar_documents, "validate_resource_inputs", None))
-    assert callable(getattr(lpar_documents, "reject_update_weight_on_create", None))
+    assert callable(
+        getattr(lpar_documents, "reject_update_only_processor_fields", None)
+    )
     resources = LparResources(uncapped_weight=0)
     assert lpar_documents.validate_resource_inputs(resources) is None
     assert lpar_documents.validate_sharing_update(_lpar(_entry()), resources) == (
@@ -991,9 +993,9 @@ def test_sharing_context_helpers_return_effective_mode_without_mapping_it():
     assert lpar_documents.validate_sharing_update(
         _lpar(_entry(has_dedicated=False)), LparResources()
     ) == (False, None)
-    assert lpar_documents.reject_update_weight_on_create(LparResources()) is None
+    assert lpar_documents.reject_update_only_processor_fields(LparResources()) is None
     with pytest.raises(ValueError, match="uncapped_weight.*update"):
-        lpar_documents.reject_update_weight_on_create(resources)
+        lpar_documents.reject_update_only_processor_fields(resources)
 
 
 WEIGHT = f"{SHARED}/UncappedWeight"

@@ -18,6 +18,7 @@ from hmcpctl.documents.lpar import (
     validate_sharing_update,
 )
 from hmcpctl.errors import MAX_ERROR_BODY_BYTES, HMCError, LparUpdateError
+from hmcpctl.operations.lpar.processor_pool import PoolAssignment, assignment_readback
 from hmcpctl.operations.lpar.profiles.sync import (
     change_location_of,
     resource_with_change_location,
@@ -174,7 +175,12 @@ def _bounded(value: Any, warnings: list[str]) -> Any:
 
 
 async def apply_sharing_change(
-    hmc: HMCClient, uuid: str, resources: LparResources, subject: str
+    hmc: HMCClient,
+    uuid: str,
+    resources: LparResources,
+    subject: str,
+    *,
+    pool: PoolAssignment | None = None,
 ) -> dict[str, Any]:
     """Submit once and verify configured and current state independently of its echo.
 
@@ -189,6 +195,8 @@ async def apply_sharing_change(
 
     def updates(lpar: ET.Element) -> dict[str, str]:
         nonlocal before, expected, dedicated, paths
+        if pool is not None:
+            pool.check_source(lpar, uuid)
         dedicated, mode = validate_sharing_update(lpar, resources)
         mapping = partition_updates(lpar, resources=resources)
         paths = tuple(mapping)
@@ -202,18 +210,46 @@ async def apply_sharing_change(
 
     submission, submission_error = "acknowledged", None
     try:
-        await hmc.update_logical_partition(uuid, updates, subject)
+        if (
+            pool is not None
+            and pool.source.pool_id == pool.target.pool_id
+            and resources == LparResources(shared_processor_pool=pool.target.pool_id)
+        ):
+            document, _ = await hmc.read_logical_partition_document(uuid)
+            updates(document)
+            submission = "not-needed"
+        else:
+            await hmc.update_logical_partition(uuid, updates, subject)
     except LparUpdateError as exc:
         submission, submission_error = exc.submission, str(exc)
-    after, read_error, resource = None, None, {}
+    after, read_error = None, None
+    resource: dict[str, Any] = {}
     configuration, runtime = "unavailable", "unavailable"
     try:
         document, _ = await hmc.read_logical_partition_document(uuid)
         after = _observation(document, uuid, paths)
         configuration, runtime = _verify(after, expected, dedicated)
-        resource = element_to_dict(document)
+        projection = element_to_dict(document)
+        if not isinstance(projection, dict):
+            raise HMCError("Independent partition read has no configuration")
+        resource = projection
     except (HMCError, ValueError) as exc:
         read_error = str(exc)
+    pool_evidence = None
+    if pool is not None:
+        pool_evidence = await assignment_readback(hmc, pool, uuid, resource)
+        checks = (
+            configuration,
+            *(pool_evidence[key] for key in ("configured", "current", "membership")),
+        )
+        configuration = (
+            "mismatched"
+            if "mismatched" in checks
+            else "unavailable"
+            if "unavailable" in checks
+            else "matched"
+        )
+        runtime = pool_evidence["running"]
     comparison = (
         _configuration_comparison(before, after) if after is not None else "unavailable"
     )
@@ -233,7 +269,7 @@ async def apply_sharing_change(
         warnings.append(
             "Independent partition read or identity unavailable; current Resource is unavailable."
         )
-    if outcome == "applied" and submission != "acknowledged":
+    if outcome == "applied" and submission not in ("acknowledged", "not-needed"):
         warnings.append(
             "Matching configuration after an uncertain or rejected submission does not establish causality."
         )
@@ -262,5 +298,7 @@ async def apply_sharing_change(
         read_error=_bounded(read_error, warnings),
         warnings=warnings,
     )
+    if pool_evidence is not None:
+        result["pool_assignment"] = pool_evidence
     result["warnings"] = [_bounded(warning, warnings) for warning in warnings]
     return result

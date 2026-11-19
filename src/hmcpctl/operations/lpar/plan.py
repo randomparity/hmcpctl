@@ -38,7 +38,7 @@ from hmcpctl.operations.storage.resources import (
 from ...documents.lpar import (
     LparResources,
     PartitionType,
-    reject_update_weight_on_create,
+    reject_update_only_processor_fields,
     shared_units_over_vcpus,
     validate_partition_type,
 )
@@ -242,7 +242,7 @@ def check_request(request: PlanRequest) -> PlanRequest:
 
     Messages never echo a key, URL or producer-result content.
     """
-    reject_update_weight_on_create(request.resources)
+    reject_update_only_processor_fields(request.resources)
     request = _normalized(request)
     if not request.name:
         raise ValueError("name: must not be empty")

@@ -61,6 +61,12 @@ def lpars_modify(
         max=255,
         help="Update uncapped sharing weight; zero is explicit",
     ),
+    pool_id: int | None = typer.Option(
+        None, "--pool-id", min=0, help="Target shared processor pool ID"
+    ),
+    pool_name: str | None = typer.Option(
+        None, "--pool-name", help="Exact target shared processor pool name"
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
     ownership_override: bool = typer.Option(
         False,
@@ -81,6 +87,10 @@ def lpars_modify(
     limitations; a profile activation may replace current-configuration changes.
     No activation, restart or automatic replay is performed.
     """
+    if pool_id is not None and pool_name is not None:
+        usage_error("select exactly one of --pool-id or --pool-name")
+    if (pool_id is not None or pool_name is not None) and system is None:
+        usage_error("--system is required for pool assignment")
     assignments = load_pcie_assignments(pcie_assignments)
     resources = LparResources(
         min_memory=min_memory,
@@ -96,6 +106,7 @@ def lpars_modify(
         uncapped=None if capped is None else not capped,
         sharing_mode=sharing_mode,
         uncapped_weight=uncapped_weight,
+        shared_processor_pool=pool_id if pool_id is not None else pool_name,
     )
     try:
         validate_resource_inputs(resources)

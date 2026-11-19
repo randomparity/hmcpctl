@@ -35,7 +35,7 @@ from ..documents.lpar import (
     LparReportingSettings,
     LparResources,
     LparSettings,
-    reject_update_weight_on_create,
+    reject_update_only_processor_fields,
     shared_units_over_vcpus,
     shared_vcpu_defaults,
 )
@@ -390,7 +390,7 @@ def complete_create_resources(resources: LparResources) -> LparResources | None:
     processing units -- defaulted or explicit -- the requested virtual processors
     cannot use.
     """
-    reject_update_weight_on_create(resources)
+    reject_update_only_processor_fields(resources)
     mode = resources.sharing_mode
     if mode is not None and (not isinstance(mode, str) or mode not in SHARING_MODES):
         raise ValueError(

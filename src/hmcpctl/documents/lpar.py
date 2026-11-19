@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-from pydantic import ConfigDict, StrictBool, StrictInt
+from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 
 from ..errors import HMCError
 from ..xmlutil import escapes_string_arguments, localname
@@ -307,6 +307,12 @@ class LparResources:
             "description": "Uncapped sharing weight, strict integer 0–255; partition update only. Zero is explicit."
         },
     )
+    shared_processor_pool: StrictInt | StrictStr | None = field(
+        default=None,
+        metadata={
+            "description": "Target shared processor pool ID or exact name on the selected system. Update only."
+        },
+    )
 
 
 def has_sharing_change(resources: LparResources) -> bool:
@@ -316,6 +322,7 @@ def has_sharing_change(resources: LparResources) -> bool:
             resources.sharing_mode,
             resources.uncapped,
             resources.uncapped_weight,
+            resources.shared_processor_pool,
         )
     )
 
@@ -331,6 +338,14 @@ def validate_resource_inputs(resources: LparResources) -> None:
     _validate_sharing_mode(resources.sharing_mode)
     if resources.uncapped is not None and type(resources.uncapped) is not bool:
         raise ValueError("uncapped must be a boolean")
+    selector = resources.shared_processor_pool
+    if selector is not None and not (
+        (type(selector) is int and selector >= 0)
+        or (isinstance(selector, str) and selector)
+    ):
+        raise ValueError(
+            "shared_processor_pool must be a nonnegative integer ID or a nonempty exact name"
+        )
     weight = resources.uncapped_weight
     if weight is None:
         return
@@ -344,7 +359,11 @@ def validate_resource_inputs(resources: LparResources) -> None:
             )
 
 
-def reject_update_weight_on_create(resources: LparResources) -> None:
+def reject_update_only_processor_fields(resources: LparResources) -> None:
+    if resources.shared_processor_pool is not None:
+        raise ValueError(
+            "shared_processor_pool is supported only for a partition update"
+        )
     if resources.uncapped_weight is not None:
         raise ValueError("uncapped_weight is supported only for a partition update")
 
@@ -485,7 +504,7 @@ def _shared_processor_body(resources: LparResources) -> list[str]:
 
 
 def _processor_config(resources: LparResources) -> str:
-    reject_update_weight_on_create(resources)
+    reject_update_only_processor_fields(resources)
     _validate_sharing_mode(resources.sharing_mode)
     if not any(
         value is not None
@@ -849,6 +868,10 @@ def validate_sharing_update(
             raise ValueError("Configured and CurrentSharingMode disagree")
         mode = _shared_sharing_mode(resources)
         if dedicated:
+            if resources.shared_processor_pool is not None:
+                raise ValueError(
+                    "Pool assignment requires a shared-processor partition"
+                )
             if resources.uncapped is not None or resources.uncapped_weight is not None:
                 raise ValueError(
                     "Capping and uncapped_weight apply only to a shared-processor partition"
@@ -884,6 +907,14 @@ def _processor_updates(lpar: ET.Element, resources: LparResources) -> dict[str, 
     if resources.uncapped_weight is not None:
         updates[f"{_PPC}/SharedProcessorConfiguration/UncappedWeight"] = str(
             resources.uncapped_weight
+        )
+    if resources.shared_processor_pool is not None:
+        if type(resources.shared_processor_pool) is not int:
+            raise ValueError(
+                "Resolve the shared processor pool name before editing the partition"
+            )
+        updates[f"{_PPC}/SharedProcessorConfiguration/SharedProcessorPoolID"] = str(
+            resources.shared_processor_pool
         )
     if updates:
         updates[f"{_PPC}/HasDedicatedProcessors"] = str(dedicated).lower()

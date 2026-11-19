@@ -102,6 +102,34 @@ async def capacity_evidence(
     )
 
 
+async def assignment_limit(
+    hmc: HMCClient, system: str, target: SharedProcessorPool
+) -> Decimal:
+    """Return the capacity available to entitlements in this configured pool."""
+    if target.pool_id != 0:
+        maximum = Decimal(bounded_processor_number(target.maximum_processing_units))
+        reservations = (
+            target.reserved_processing_units,
+            target.pending_reserved_processing_units,
+        )
+        return maximum - max(
+            Decimal(bounded_processor_number(value)) for value in reservations
+        )
+    resource = await _system_resource(hmc, system)
+    name = render_mtms(resource)
+    if name is None:
+        raise ValueError(
+            "Physical processor pool capacity requires the selected system's MTMS"
+        )
+    native_name = shlex.quote(validate_hmc_name(name, "system name"))
+    output = await run_hmc_command(
+        hmc.config,
+        f"lshwres -r proc -m {native_name} --level pool -F configurable_pool_proc_units",
+        max_output_bytes=4096,
+    )
+    return Decimal(bounded_processor_number(output.strip()))
+
+
 @dataclass(frozen=True)
 class PoolChange:
     name: str | None

@@ -1,0 +1,30 @@
+{
+ "firmware": "partition-processor-pool-capacity-source",
+ "sources": [
+  "2026-11-19 authorized #1977 read of physical processor pool capacity; projected lshwres result for the pool-zero admission check."
+ ],
+ "rest": {
+  "endpoints": [],
+  "errors": [],
+  "values": {},
+  "element_enums": {}
+ },
+ "cli": {
+  "commands": [
+   {
+    "command": "lshwres -r proc -m {} --level pool -F configurable_pool_proc_units",
+    "exit_status": [
+     0
+    ],
+    "codes": [],
+    "outputs": [],
+    "error_streams": []
+   }
+  ],
+  "values": {
+   "lshwres -r proc --level pool :: configurable_pool_proc_units": [
+    "<float>"
+   ]
+  }
+ }
+}
