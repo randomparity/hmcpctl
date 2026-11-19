@@ -3690,3 +3690,20 @@ uv run --no-sync python scripts/live_test_recovery.py --results "$POOL_RESULTS"
 Run recovery after each attempted arm. It independently checks the original UUID,
 name, maximum and both reservation fields. A changed or unreadable slot requires
 inspection of the private baseline before another write.
+
+## Partition processor pool assignment
+
+The opt-in `partition-processor-pool` group (ST76) creates an owned inactive scratch
+partition. A configured non-default pool must have enough unreserved headroom. The arm
+checks the default pool's physical capacity before the outward move. Each leg reads the
+partition and target membership and reports the saved profile separately. The arm then
+deletes the inactive scratch partition and compares system resources with the baseline.
+
+```sh
+uv run --no-sync python scripts/live_test_preflight.py --group partition-processor-pool
+uv run --no-sync python scripts/live_partition_processor_pool.py --results-file "$results"
+uv run --no-sync python scripts/live_test_recovery.py --results "$results"
+```
+
+Use the private results-file and evidence procedure above. ST76 supplies inactive
+configuration evidence. Running pool membership requires separate observation.
