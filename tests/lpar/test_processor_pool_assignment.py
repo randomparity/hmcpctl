@@ -109,9 +109,9 @@ def hardware(monkeypatch):
         Path(__file__).parents[1]
         / "fixtures/partition_profile_contract/normalized-profile.xml"
     )
-    saved = SimpleNamespace(fields=element_to_dict(parse_profile(profile.read_text())))
+    saved = SimpleNamespace(element=parse_profile(profile.read_text()))
     monkeypatch.setattr(
-        processor_pool, "read_partition_profile", AsyncMock(return_value=saved)
+        processor_pool, "read_selected_native_profile", AsyncMock(return_value=saved)
     )
     native = AsyncMock(return_value="24")
     monkeypatch.setattr(processor_pool_update, "run_hmc_command", native)
@@ -335,3 +335,41 @@ async def test_compound_runtime_sharing_mismatch_survives_unknown_running_pool(
     result = await assign(hw, 1, sharing_mode="capped")
     assert result["pool_assignment"]["running"] == "unavailable"
     assert result["runtime_verification"] == "mismatched"
+
+
+@pytest.mark.asyncio
+async def test_foreign_namespace_current_pool_id_cannot_prove_assignment(hardware):
+    hw = hardware
+    submit = hw.hmc.update_logical_partition.side_effect
+
+    async def malformed(*args):
+        await submit(*args)
+        node(
+            hw.doc, f"{CUR}/CurrentSharedProcessorPoolID"
+        ).tag = "{urn:extension}CurrentSharedProcessorPoolID"
+
+    hw.hmc.update_logical_partition.side_effect = malformed
+    result = await assign(hw, 1)
+    assert result["pool_assignment"]["current"] == "unavailable"
+    assert result["pool_assignment"]["membership"] == "matched"
+    assert not result["workflow_completed"]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_profile_preserves_verified_current_move(
+    hardware, monkeypatch
+):
+    monkeypatch.setattr(
+        processor_pool,
+        "read_selected_native_profile",
+        AsyncMock(side_effect=TypeError("PartitionName is not a scalar")),
+    )
+    result = await assign(hardware, 1)
+    assert result["workflow_completed"]
+    assert result["pool_assignment"]["saved_profile"] == "unavailable"
+    assert (
+        result["pool_assignment"]["current"]
+        == result["pool_assignment"]["membership"]
+        == "matched"
+    )
+    assert result["change_location"]["lives_in"] == "unknown"

@@ -295,6 +295,19 @@ async def list_partition_profiles(
     )
 
 
+async def read_selected_native_profile(
+    hmc: HMCClient,
+    lpar_name_or_uuid: str,
+    profile_selector: str,
+    *,
+    system_name_or_uuid: str,
+    partition_type: PartitionKind = "LogicalPartition",
+) -> NativeProfile:
+    """Resolve one exact profile name/UUID within its owning partition."""
+    target = await _target(hmc, system_name_or_uuid, lpar_name_or_uuid, partition_type)
+    return _choose(await _inventory(hmc, target), profile_selector)
+
+
 async def read_partition_profile(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
@@ -304,8 +317,14 @@ async def read_partition_profile(
     partition_type: PartitionKind = "LogicalPartition",
 ) -> PartitionProfileRecord:
     """Resolve one exact profile name/UUID within its owning partition."""
-    target = await _target(hmc, system_name_or_uuid, lpar_name_or_uuid, partition_type)
-    return _record(_choose(await _inventory(hmc, target), profile_selector))
+    native = await read_selected_native_profile(
+        hmc,
+        lpar_name_or_uuid,
+        profile_selector,
+        system_name_or_uuid=system_name_or_uuid,
+        partition_type=partition_type,
+    )
+    return _record(native)
 
 
 def _outcome(action, target, profile: NativeProfile | None, name: str | None = None):

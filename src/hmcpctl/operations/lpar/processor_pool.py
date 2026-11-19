@@ -15,9 +15,9 @@ from hmcpctl.documents.lpar import (
     validate_sharing_update,
 )
 from hmcpctl.documents.lpar_processors import bounded_processor_number
+from hmcpctl.documents.partition_profile import one
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
-from hmcpctl.operations.lpar.profiles.core import read_partition_profile
-from hmcpctl.operations.resource_reading import resource_container
+from hmcpctl.operations.lpar.profiles.core import read_selected_native_profile
 from hmcpctl.operations.systems.processor_pool_update import (
     assignment_limit,
     capacity_evidence,
@@ -26,7 +26,6 @@ from hmcpctl.operations.systems.processor_pools import (
     SharedProcessorPool,
     read_selected_pool,
 )
-from hmcpctl.xmlutil import leaf_text
 
 _PROCESSORS = "PartitionProcessorConfiguration"
 _CONFIG = f"{_PROCESSORS}/SharedProcessorConfiguration"
@@ -132,14 +131,18 @@ def _match(value: object, required: int) -> str:
 
 
 async def assignment_readback(
-    hmc: HMCClient, assignment: PoolAssignment, uuid: str, resource: dict[str, Any]
+    hmc: HMCClient, assignment: PoolAssignment, uuid: str, document: ET.Element | None
 ) -> dict[str, Any]:
     """Verify each observation separately across the pool, partition and saved profile."""
     target = assignment.target
-    config = resource_container(resource, _PROCESSORS)
-    configured = resource_container(config, "SharedProcessorConfiguration")
-    current = resource_container(config, "CurrentSharedProcessorConfiguration")
-    profile_name = leaf_text(resource.get("LastActivatedProfile"))
+    fields = (
+        sharing_observation(
+            document, (_CONFIG_ID, _CURRENT_ID, "LastActivatedProfile")
+        )["requested"]
+        if document is not None
+        else {}
+    )
+    profile_name = fields.get("LastActivatedProfile")
     saved = membership = "unavailable"
     try:
         system, actual, _ = await read_selected_pool(
@@ -156,26 +159,22 @@ async def assignment_readback(
         membership = "unavailable"
     if isinstance(profile_name, str) and profile_name:
         try:
-            profile = await read_partition_profile(
+            profile = await read_selected_native_profile(
                 hmc, uuid, profile_name, system_name_or_uuid=assignment.system
             )
-            processors = resource_container(profile.fields, "ProcessorAttributes")
-            shared = resource_container(processors, "SharedProcessorConfiguration")
-            saved = _match(
-                leaf_text(shared.get("SharedProcessorPoolID")), target.pool_id
+            value = one(
+                profile.element,
+                "ProcessorAttributes/SharedProcessorConfiguration/SharedProcessorPoolID",
             )
+            saved = _match(value.text if len(value) == 0 else None, target.pool_id)
         except HMCTLSFingerprintError:
             raise
-        except (HMCError, ValueError, LookupError):
+        except (HMCError, ValueError, TypeError, LookupError):
             saved = "unavailable"
     return {
         "target_pool_id": target.pool_id,
-        "configured": _match(
-            leaf_text(configured.get("SharedProcessorPoolID")), target.pool_id
-        ),
-        "current": _match(
-            leaf_text(current.get("CurrentSharedProcessorPoolID")), target.pool_id
-        ),
+        "configured": _match(fields.get(_CONFIG_ID), target.pool_id),
+        "current": _match(fields.get(_CURRENT_ID), target.pool_id),
         "membership": membership,
         "saved_profile": saved,
         "running": "unavailable",

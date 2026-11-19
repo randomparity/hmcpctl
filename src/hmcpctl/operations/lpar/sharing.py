@@ -268,6 +268,7 @@ async def apply_sharing_change(
             await hmc.update_logical_partition(uuid, updates, subject)
     except LparUpdateError as exc:
         submission, submission_error = exc.submission, str(exc)
+    document = None
     after, read_error = None, None
     resource: dict[str, Any] = {}
     configuration, runtime = "unavailable", "unavailable"
@@ -285,7 +286,9 @@ async def apply_sharing_change(
         read_error = str(exc)
     pool_evidence = None
     if pool is not None:
-        pool_evidence = await assignment_readback(hmc, pool, uuid, resource)
+        pool_evidence = await assignment_readback(
+            hmc, pool, uuid, document if after is not None else None
+        )
         checks = (
             configuration,
             *(pool_evidence[key] for key in ("configured", "current", "membership")),
