@@ -29,9 +29,14 @@ import sys
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
+from markdown_it.parser_inline import RuleFuncInlineType
+from markdown_it.rules_inline import StateInline, image, link
+from markdown_it.token import Token
+from markdown_it.utils import EnvType
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
@@ -113,12 +118,12 @@ def _without_fences(text: str) -> str:
     return _HTML_COMMENT.sub(_blank, "\n".join(lines))
 
 
-def _block_lines(text: str, source: str) -> tuple[set[int], set[int]]:
+def _block_lines(tokens: list[Token], source: str) -> tuple[set[int], set[int]]:
     """Return indented code lines and other blocks that cannot restore a live link."""
     limit = _BLOCKS.options.maxNesting
     code: set[int] = set()
     other: set[int] = set()
-    for token in _BLOCKS.parse(text):
+    for token in tokens:
         if token.map is None:
             continue
         start, end = token.map
@@ -141,9 +146,11 @@ def _block_lines(text: str, source: str) -> tuple[set[int], set[int]]:
     return code, other
 
 
-def _views(text: str, source: str) -> Iterator[tuple[int, str, set[int]]]:
+def _views(
+    text: str, source: str, tokens: list[Token]
+) -> Iterator[tuple[int, str, set[int]]]:
     """Yield source offsets and prose, retaining the baseline matches outside examples."""
-    code, other = _block_lines(text, source)
+    code, other = _block_lines(tokens, source)
     yield 0, _without_fences(text), code
     if code:
         lines = text.split("\n")
@@ -169,9 +176,9 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
     headings: dict[int, str] = {}
-    for offset, rendered, code in _views(text, source):
+    for offset, rendered, code in _views(text, source, _BLOCKS.parse(text)):
         prose = _CODE_SPAN.sub(_blank, rendered)
-        for line, anchor in _located(prose, _HTML_ANCHOR, 1):
+        for (line, _), anchor in _located(prose, _HTML_ANCHOR, 1):
             if line not in code:
                 html.add(anchor)
         for index, line in enumerate(rendered.split("\n")):
@@ -187,25 +194,150 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     return html | slugs
 
 
+class _Destination(NamedTuple):
+    start: int
+    end: int
+    target: str
+    titled: bool
+
+
+def _locate_destination(rule: RuleFuncInlineType) -> RuleFuncInlineType:
+    """Capture the source range on rendered links/images without parsing their titles twice."""
+
+    def located(state: StateInline, silent: bool) -> bool:
+        start, previous = state.pos, len(state.tokens)
+        if not rule(state, silent):
+            return False
+        if silent:
+            return True
+        kind = "image" if rule is image else "link_open"
+        token = next(t for t in state.tokens[previous:] if t.type == kind)
+        target = str(token.attrs["src" if rule is image else "href"])
+        label_end = state.md.helpers.parseLinkLabel(state, start + (rule is image))
+        direct = (
+            state.src[label_end + 1 : label_end + 2] == "("
+            and state.src[state.pos - 1] == ")"
+        )
+        titled = False
+        if direct:
+            pos = label_end + 2
+            while state.src[pos] in " \t\n":
+                pos += 1
+            dest = state.md.helpers.parseLinkDestination(state.src, pos, state.pos)
+            end = dest.pos if dest.ok else pos
+            target = state.src[pos:end]
+            # CommonMark omits the title attribute for both an empty title and an absent one.
+            titled = bool(state.src[end : state.pos - 1].strip())
+        token.meta["destination"] = _Destination(start, state.pos, target, titled)
+        return True
+
+    return located
+
+
+_BLOCKS.inline.ruler.at("link", _locate_destination(link))
+_BLOCKS.inline.ruler.at("image", _locate_destination(image))
+
+
+class _TitledLink(NamedTuple):
+    start: tuple[int, int]
+    end: tuple[int, int]
+    destinations: list[tuple[int, str]]
+
+
+def _block_titles(
+    content: str, first: int, lines: list[str], env: EnvType
+) -> list[_TitledLink]:
+    groups: list[_TitledLink] = []
+    tokens = _BLOCKS.inline.parse(content, _BLOCKS, env, [])
+    parsed_lines = content.split("\n")
+    starts = [0, *(match.end() for match in re.finditer("\n", content))]
+
+    def position(pos: int) -> tuple[int, int]:
+        index = bisect.bisect_right(starts, pos) - 1
+        char = content[pos]
+        # Quote and list prefixes precede the retained punctuation. An ATX
+        # heading's stripped suffix cannot contain any of these delimiters.
+        shift = lines[first + index].rfind(char) - parsed_lines[index].rfind(char)
+        return first + index, pos - starts[index] + shift
+
+    end = 0
+    for token in tokens:
+        dest = token.meta.get("destination")
+        if dest is None:
+            continue
+        line, column = position(dest.start)
+        if dest.start < end:
+            # Only rendered image tokens occur inside a link label. An image's
+            # own alt-text children are not rendered as separate destinations.
+            groups[-1].destinations.append((line, dest.target))
+        elif dest.titled and "\n" in content[dest.start : dest.end]:
+            end = dest.end
+            groups.append(
+                _TitledLink((line, column), position(end - 1), [(line, dest.target)])
+            )
+    return groups
+
+
+def _multiline_titles(
+    text: str, blocks: list[Token], env: EnvType
+) -> list[_TitledLink]:
+    lines = text.split("\n")
+    return [
+        title
+        for block in blocks
+        if block.type == "inline"
+        and block.map is not None
+        and "\n" in block.content
+        and "](" in block.content
+        for title in _block_titles(block.content, block.map[0], lines, env)
+    ]
+
+
 def _located(
     prose: str, pattern: re.Pattern[str], group: int
-) -> Iterator[tuple[int, str]]:
-    starts = [match.end() for match in re.finditer("\n", prose)]
+) -> Iterator[tuple[tuple[int, int], str]]:
+    starts = [0, *(match.end() for match in re.finditer("\n", prose))]
     for match in pattern.finditer(prose):
         if pattern is _LINK and _BLANK_LINE.search(match.group(1)):
             continue
-        yield bisect.bisect_right(starts, match.start()), match.group(group)
+        line = bisect.bisect_right(starts, match.start()) - 1
+        yield (line, match.start() - starts[line]), match.group(group)
+
+
+def _view_targets(
+    prose: str, offset: int, code: set[int], titles: list[_TitledLink]
+) -> Iterator[tuple[int, str]]:
+    lines = prose.split("\n")
+    active = []
+    for title in titles:
+        line, col = title.start
+        local = line - offset
+        if (
+            0 <= local < len(lines)
+            and local not in code
+            and lines[local][col : col + 1] in {"[", "!"}
+        ):
+            active.append(title)
+            for line, target in title.destinations:
+                yield line + 1, target
+    starts = [title.start for title in active]
+    for pattern, group in [(_LINK, 2), (_REFERENCE, 1)]:
+        for (line, column), target in _located(prose, pattern, group):
+            position = offset + line, column
+            index = bisect.bisect_right(starts, position) - 1
+            if line not in code and (index < 0 or position > active[index].end):
+                yield offset + line + 1, target
 
 
 def _targets(text: str, source: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
+    env: EnvType = {}
+    blocks = _BLOCKS.parse(text, env)
+    titles = _multiline_titles(text, blocks, env)
     found: Counter[tuple[int, str]] = Counter()
-    for offset, rendered, code in _views(text, source):
+    for offset, rendered, code in _views(text, source, blocks):
         prose = _CODE_SPAN.sub(_blank, rendered)
-        matches = [*_located(prose, _LINK, 2), *_located(prose, _REFERENCE, 1)]
-        found |= Counter(
-            (offset + line + 1, target) for line, target in matches if line not in code
-        )
+        found |= Counter(_view_targets(prose, offset, code, titles))
     return sorted(found.elements())
 
 

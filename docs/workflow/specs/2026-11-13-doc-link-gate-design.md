@@ -27,7 +27,11 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    fenced-code, HTML-comment and inline-code handling applies to ordinary documents.
    Line breaks are retained so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
-   including `<target>` form, and reference definitions `[id]: target`.
+   including `<target>` form, and reference definitions `[id]: target`. For inline links
+   spanning lines with a title, CommonMark supplies the boundaries of the outer link
+   and rendered images in its label. Each destination is checked on its own opening
+   line. Text inside a title remains literal, including when a quote prefix appears
+   on the continuation line.
 3. **Skipped targets.** A target with a URI scheme (`https:`, `mailto:`, …) or starting
    with `//` is external and skipped.
 4. **Path resolution.** The query string is dropped and the path percent-decoded. A path

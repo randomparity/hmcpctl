@@ -320,6 +320,55 @@ def test_indented_anchors_do_not_resolve_fragments(tmp_path):
     assert _report(root) == ["page.md:4: anchor: #ghost"]
 
 
+@pytest.mark.parametrize(
+    ("outer", "images", "expected"),
+    [
+        ("page.md", ["absent.png"], [(2, "absent.png")]),
+        (
+            "absent.md",
+            ["absent.png", "other.png"],
+            [(1, "absent.md"), (2, "absent.png"), (3, "other.png")],
+        ),
+        ("page.md", ["icon.png"], []),
+    ],
+)
+def test_multiline_titled_link_and_rendered_images(tmp_path, outer, images, expected):
+    label = "\n".join(f"> ![icon]({image})" for image in images)
+    page = f'> [outer\n{label}]({outer}\n> "Type [literal](ghost.md)")'
+    root = _repo(tmp_path / "repo", {"page.md": page, "icon.png": "present"})
+    assert _report(root) == [
+        f"page.md:{line}: missing: {target}" for line, target in expected
+    ]
+
+
+@pytest.mark.parametrize("title", ['""', "''", "()", '"Type [sample](ghost.md)"'])
+def test_wrapped_link_reports_outer_destination_with_any_title(tmp_path, title):
+    page = f"> [help](missing.md\n> {title})"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:1: missing: missing.md"]
+
+
+def test_wrapped_title_keeps_source_spelling_and_neighboring_links(tmp_path):
+    page = (
+        "> [before](first.md) [help](<missing file.md>\n"
+        '> "Literal [fake](ghost.md)") [after](last.md)'
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: <missing file.md>",
+        "page.md:1: missing: first.md",
+        "page.md:2: missing: last.md",
+    ]
+
+
+def test_ordinary_link_and_indented_multiline_example(tmp_path):
+    page = (
+        '    > [outer\n    > ![pic](fake.png)](fake.md\n    > "")\n\n[real](missing.md)'
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:5: missing: missing.md"]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})
