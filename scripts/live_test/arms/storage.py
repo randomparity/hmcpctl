@@ -303,8 +303,12 @@ def _absent_pool_refused(status: str, data: object) -> bool:
     """
     if status == "PASS":
         return data is None or data == ""
-    return isinstance(data, CallFailure) and (
-        data.http_status == 404 or "not found" in data.message.lower()
+    if status != "FAIL" or not isinstance(data, CallFailure):
+        return False
+    if data.http_status is not None:
+        return data.http_status == 404
+    return "sharedstoragepool not found" in data.message.lower().replace(
+        "shared storage pool", "sharedstoragepool"
     )
 
 
@@ -314,8 +318,13 @@ async def _verify_pool_read(
     """Read an absent pool, and the first listed pool when there is one."""
     absent = str(uuid_module.uuid4())
     st, data = await state.call(client, "hmc_get_shared_storage_pool", ssp_uuid=absent)
-    state.record(3, "hmc_get_shared_storage_pool (absent pool)", st, data)
     absent_refused = _absent_pool_refused(st, data)
+    state.record(
+        3,
+        "hmc_get_shared_storage_pool (absent pool)",
+        "PASS" if absent_refused else "FAIL",
+        data,
+    )
     listed_returned: bool | None = None
     listed = next(
         (entry.get("UUID") for entry in pools or [] if isinstance(entry, Mapping)),

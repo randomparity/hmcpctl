@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+
+from hmcpctl.config import HMCConfig
 
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
@@ -57,6 +62,7 @@ class FakeHMC:
     clusters: list[dict[str, Any]] = field(default_factory=list)
     pools: list[dict[str, Any]] = field(default_factory=list)
     absent_pool: tuple[str, Any] = ("PASS", "")
+    listed_pool_failure: observation.CallFailure | None = None
     create_refused: bool = False
     map_fails_leaving_adapter: bool = False
     guarded_delete_allowed: bool = False
@@ -183,6 +189,8 @@ class FakeHMC:
             return "PASS", self.pools
         if tool == "hmc_get_shared_storage_pool":
             listed = [p for p in self.pools if p["UUID"] == kwargs["ssp_uuid"]]
+            if listed and self.listed_pool_failure is not None:
+                return "FAIL", self.listed_pool_failure
             return ("PASS", listed[0]) if listed else self.absent_pool
         if tool == "hmc_create_virtual_disk":
             return self._create(kwargs["disk_name"], kwargs["capacity_mib"])
@@ -612,6 +620,10 @@ async def test_st3_fails_an_unnamed_cluster(arm):
         (("FAIL", _failure("HMCError: GET failed (HTTP 404)")), True),
         (("FAIL", _failure("HMCError: SharedStoragePool not found")), True),
         (("FAIL", _failure("HMCError: GET failed (HTTP 500)")), False),
+        (("FAIL", _failure("HMCError: Shared storage pool not found")), True),
+        (("FAIL", _failure("HMCError: SharedStoragePool not found (HTTP 500)")), False),
+        (("FAIL", _failure("Tool not found")), False),
+        (("FAIL", "unknown error"), False),
         (("PASS", {"UUID": "someone-else"}), False),
     ],
 )
@@ -624,6 +636,53 @@ async def test_an_absent_pool_must_come_back_empty_or_not_found(arm, answer, hol
 
     (pool,) = _observations(state)["cluster.get_pool"]
     assert (pool["result"] == "passed") is holds
+    (probe,) = [r for r in state.results if r["tool"].endswith("(absent pool)")]
+    assert probe["status"] == ("PASS" if holds else "FAIL")
+    assert any(r["status"] == "FAIL" for r in state.results) is (not holds)
+
+
+@pytest.mark.parametrize("failure", [None, "listed pool", "cluster"])
+@pytest.mark.asyncio
+async def test_st3_exit_and_report_with_expected_absence(
+    arm, failure, monkeypatch, tmp_path
+):
+    state, hmc = arm
+    hmc.absent_pool = ("FAIL", _failure("HMCError: HTTP 404"))
+    if failure == "listed pool":
+        hmc.pools = [{"UUID": "p-1", "Resource": {"StoragePoolName": "pool-A"}}]
+        hmc.listed_pool_failure = _failure("HMCError: HTTP 404")
+    if failure == "cluster":
+        hmc.clusters = [{"UUID": "c-1", "Resource": {}}]
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner.evidence, "repository_root", lambda: None)
+    monkeypatch.setattr(runner, "served_client", nullcontext)
+    monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    report = tmp_path / "results.json"
+    code = await runner.main(
+        subtask_filter=3,
+        config=state.config,
+        hmc_config=HMCConfig.from_mapping({}),
+        results_path=str(report),
+    )
+
+    assert code == (0 if failure is None else 1)
+    failed = {
+        r["tool"]
+        for r in json.loads(report.read_text())["results"]
+        if r["status"] == "FAIL"
+    }
+    assert (
+        failed
+        == {
+            None: set(),
+            "listed pool": {
+                "hmc_get_shared_storage_pool (listed pool)",
+                "hmc_get_shared_storage_pool",
+            },
+            "cluster": {"hmc_list_clusters"},
+        }[failure]
+    )
 
 
 @pytest.mark.parametrize(
