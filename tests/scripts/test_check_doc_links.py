@@ -302,6 +302,12 @@ def test_paragraph_and_indented_fence_markers_cannot_hide_a_link(tmp_path):
     assert _report(root) == ["page.md:5: missing: gone.md"]
 
 
+def test_indented_example_cannot_join_separate_parts_of_a_link(tmp_path):
+    page = "[example](\n\n    literal ~~~\nmissing.md)\n\n[real](page.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == []
+
+
 def test_literal_fence_does_not_expose_an_unclosed_comment(tmp_path):
     page = "    ~~~\n<!--\n[example](ghost.md)"
     root = _repo(tmp_path / "repo", {"page.md": page})

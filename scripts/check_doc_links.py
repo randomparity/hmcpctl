@@ -141,15 +141,17 @@ def _block_lines(text: str, source: str) -> tuple[set[int], set[int]]:
     return code, other
 
 
-def _views(text: str, source: str) -> Iterator[tuple[str, set[int]]]:
-    """Keep existing matches outside examples, then recover prose hidden by literal delimiters."""
+def _views(text: str, source: str) -> Iterator[tuple[int, str, set[int]]]:
+    """Yield source offsets and prose, retaining the baseline matches outside examples."""
     code, other = _block_lines(text, source)
-    yield _without_fences(text), code
+    yield 0, _without_fences(text), code
     if code:
         lines = text.split("\n")
-        for index in code:
-            lines[index] = ""
-        yield _without_fences("\n".join(lines)), code | other
+        start = 0
+        for end in [*sorted(code | other), len(lines)]:
+            if start < end:
+                yield start, _without_fences("\n".join(lines[start:end])), set()
+            start = end + 1
 
 
 def slugify(text: str) -> str:
@@ -167,14 +169,14 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
     headings: dict[int, str] = {}
-    for rendered, code in _views(text, source):
+    for offset, rendered, code in _views(text, source):
         prose = _CODE_SPAN.sub(_blank, rendered)
         for line, anchor in _located(prose, _HTML_ANCHOR, 1):
             if line not in code:
                 html.add(anchor)
         for index, line in enumerate(rendered.split("\n")):
             if index not in code and (heading := _ATX.match(line)):
-                headings.setdefault(index, heading.group(1))
+                headings.setdefault(offset + index, heading.group(1))
     for index in sorted(headings):
         base = slugify(headings[index])
         slug = base
@@ -198,11 +200,11 @@ def _located(
 def _targets(text: str, source: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
     found: Counter[tuple[int, str]] = Counter()
-    for rendered, code in _views(text, source):
+    for offset, rendered, code in _views(text, source):
         prose = _CODE_SPAN.sub(_blank, rendered)
         matches = [*_located(prose, _LINK, 2), *_located(prose, _REFERENCE, 1)]
         found |= Counter(
-            (line + 1, target) for line, target in matches if line not in code
+            (offset + line + 1, target) for line, target in matches if line not in code
         )
     return sorted(found.elements())
 
