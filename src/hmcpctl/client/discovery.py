@@ -184,8 +184,10 @@ class DiscoveryJobIdentity:
             if echo is not None and echo != expected:
                 raise ValueError(f"Unexpected {field} in response")
         parameters = _one(request, WEB_NS, "JobParameters")
-        if parameters is None:
-            return
+        if parameters is not None:
+            self._verify_profile(parameters)
+
+    def _verify_profile(self, parameters: Element) -> None:
         profiles = []
         for item in _children(parameters, WEB_NS, "JobParameter"):
             name = _scalar(item, WEB_NS, "ParameterName")

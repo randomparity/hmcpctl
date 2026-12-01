@@ -110,7 +110,11 @@ def envelope_cases(resource, other):
     }
 
 
-LPAR_RESOURCE = f'<LogicalPartition xmlns="{UOM_NS}"><PartitionUUID>{LPAR}</PartitionUUID></LogicalPartition>'
+def lpar_resource(inner, namespace=UOM_NS):
+    return f'<LogicalPartition xmlns="{namespace}">{inner}</LogicalPartition>'
+
+
+LPAR_RESOURCE = lpar_resource(f"<PartitionUUID>{LPAR}</PartitionUUID>")
 JOB_RESOURCE = f'<JobResponse xmlns="{WEB_NS}"><JobID>{JOB}</JobID></JobResponse>'
 
 
@@ -164,9 +168,9 @@ async def test_partition_requires_all_returned_identities_to_agree(
     "inner",
     [
         f'<LogicalPartition xmlns="{UOM_NS}"/>',
-        f'<LogicalPartition xmlns="urn:other"><PartitionUUID>{LPAR}</PartitionUUID></LogicalPartition>',
+        lpar_resource(f"<PartitionUUID>{LPAR}</PartitionUUID>", "urn:other"),
         f'<LogicalPartition xmlns="{UOM_NS}">{LPAR_RESOURCE}</LogicalPartition>',
-        f'<LogicalPartition xmlns="{UOM_NS}"><PartitionUUID><value>{LPAR}</value></PartitionUUID></LogicalPartition>',
+        lpar_resource(f"<PartitionUUID><value>{LPAR}</value></PartitionUUID>"),
     ],
 )
 async def test_partition_requires_single_typed_identified_resource(mock_hmc, inner):
@@ -299,10 +303,17 @@ async def test_discovery_annotated_job_id_and_status_remain_scalars(mock_hmc):
     "echo",
     [
         "<JobRequestInstance>unexpected</JobRequestInstance>",
-        "<JobRequestInstance><RequestedOperation>unexpected</RequestedOperation></JobRequestInstance>",
+        (
+            "<JobRequestInstance><RequestedOperation>unexpected</RequestedOperation>"
+            "</JobRequestInstance>"
+        ),
         "<JobRequestInstance><JobParameters>unexpected</JobParameters></JobRequestInstance>",
         "<JobRequestInstance><JobParameters><JobParameter/></JobParameters></JobRequestInstance>",
-        "<JobRequestInstance><JobParameters><JobParameter><ParameterName>LogicalPartitionProfileUUID</ParameterName></JobParameter></JobParameters></JobRequestInstance>",
+        (
+            "<JobRequestInstance><JobParameters><JobParameter>"
+            "<ParameterName>LogicalPartitionProfileUUID</ParameterName>"
+            "</JobParameter></JobParameters></JobRequestInstance>"
+        ),
         "<TargetUuid/><TargetUuid/>",
         '<TargetUuid xmlns="urn:other">untyped</TargetUuid>',
         '<RequestURL href=""/>',
