@@ -231,6 +231,19 @@ def test_indented_continuation_checks_real_links(tmp_path, prefix):
             '[ref]: page.md "literal `[example](literal.md)`"\n\n[real](gone.md)',
             [(3, "gone.md")],
         ),
+        (
+            '[syntax](page.md "Type `") and [guide](missing.md) <!-- literal ` -->',
+            [(1, "missing.md")],
+        ),
+        (
+            '> [syntax](page.md\n> "Type `") and [guide](missing.md) <!-- literal ` -->',
+            [(2, "missing.md")],
+        ),
+        (
+            '![`[example](ghost.md)`](page.md "Type `") [guide](missing.md) <!-- literal ` -->',
+            [(1, "missing.md")],
+        ),
+        ("<!-- [hidden](ghost.md) --->\n[after](missing.md)", [(2, "missing.md")]),
         ("- A lone `\n- [real](missing.md) <!-- ` -->", [(2, "missing.md")]),
         (
             "A lone ` and [real](missing.md)\n<!-- ` [example](ignored.md) -->",

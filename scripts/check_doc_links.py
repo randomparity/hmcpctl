@@ -27,11 +27,15 @@ import re
 import subprocess  # nosec B404
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import StateInline, backtick, escape, html_inline
+from markdown_it.parser_inline import RuleFuncInlineType
+from markdown_it.rules_inline import StateInline, backtick, html_inline, image
+from markdown_it.token import Token
+from markdown_it.utils import EnvType
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
@@ -50,7 +54,7 @@ _LINK = re.compile(
 _REFERENCE = re.compile(
     r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)", re.MULTILINE
 )
-_INLINE_MARKER = re.compile(r"[\\`<]")
+_MASK_BOUNDARY = re.compile(r"(?=`|<!--|-->)")
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _ATX = re.compile(
     r"^(?:[ \t]*(?:>|[-*+]|\d+[.)])[ \t]*)* {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$"
@@ -90,29 +94,73 @@ def _tracked(root: Path) -> list[str]:
     return [path for path in result.stdout.split("\0") if path]
 
 
-def _inline_views(block: str) -> tuple[str, str]:
+def _record_source_range(rule: RuleFuncInlineType) -> RuleFuncInlineType:
+    """Attach input offsets to tokens while leaving CommonMark's rule order intact."""
+
+    def located(state: StateInline, silent: bool) -> bool:
+        start = state.pos
+        previous = len(state.tokens)
+        matched = rule(state, silent)
+        if matched and not silent and len(state.tokens) > previous:
+            state.tokens[-1].meta["source_range"] = (start, state.pos)
+        return matched
+
+    return located
+
+
+for _name, _rule in (
+    ("backticks", backtick),
+    ("html_inline", html_inline),
+    ("image", image),
+):
+    _BLOCK_PARSER.inline.ruler.at(_name, _record_source_range(_rule))
+
+
+def _inline_masks(
+    tokens: list[Token], offset: int = 0
+) -> Iterator[tuple[int, int, bool]]:
+    for token in tokens:
+        if "source_range" not in token.meta:
+            continue
+        start, end = token.meta["source_range"]
+        if token.type == "image":
+            # Image children are tokenized from the label substring following '!['.
+            yield from _inline_masks(token.children or [], offset + start + 2)
+        elif token.type == "code_inline" or token.content.startswith("<!--"):
+            yield offset + start, offset + end, token.type == "html_inline"
+
+
+def _inline_views(block: str, content: str, environment: EnvType) -> tuple[str, str]:
     """Mask actual code spans and comments, keeping code visible for heading slugs."""
     prose = list(block)
     headings = prose.copy()
-    state = StateInline(block, _BLOCK_PARSER, {}, [])
-    while marker := _INLINE_MARKER.search(block, state.pos):
-        start = state.pos = marker.start()
-        if escape(state, True):
-            continue
-        state.pending = ""
-        state.tokens.clear()
-        if not (backtick(state, False) or html_inline(state, False)):
-            state.pos += 1
-            continue
-        if not state.tokens:
-            continue  # An unmatched backtick run is ordinary text.
-        token = state.tokens[-1]
-        comment = token.type == "html_inline" and token.content.startswith("<!--")
-        if token.type == "code_inline" or comment:
-            blank = re.sub(r"[^\n]", " ", block[start : state.pos])
-            prose[start : state.pos] = blank
-            if comment:
-                headings[start : state.pos] = blank
+    tokens = _BLOCK_PARSER.inline.parse(content, _BLOCK_PARSER, environment, [])
+    masks = list(_inline_masks(tokens))
+    if not masks:
+        return block, block
+    # CommonMark strips container markers and indentation from inline content. None
+    # contains a backtick or comment delimiter, so their positions pair in order.
+    source_offsets = (
+        {
+            parsed.start(): raw.start()
+            for parsed, raw in zip(
+                _MASK_BOUNDARY.finditer(content),
+                _MASK_BOUNDARY.finditer(block),
+                strict=True,
+            )
+        }
+        if block != content
+        else {}
+    )
+    for start, end, comment in masks:
+        if source_offsets:
+            closing_width = 3 if comment else 1
+            start = source_offsets[start]
+            end = source_offsets[end - closing_width] + closing_width
+        blank = re.sub(r"[^\n]", " ", block[start:end])
+        prose[start:end] = blank
+        if comment:
+            headings[start:end] = blank
     return "".join(prose), "".join(headings)
 
 
@@ -121,7 +169,8 @@ def _visible_source(text: str, source: str) -> tuple[str, str]:
     prose = text.split("\n")
     headings = prose.copy()
     limit = _BLOCK_PARSER.options.maxNesting
-    for token in _BLOCK_PARSER.parse(text):
+    environment: EnvType = {}
+    for token in _BLOCK_PARSER.parse(text, environment):
         if token.map is None:
             continue
         start, end = token.map
@@ -133,16 +182,16 @@ def _visible_source(text: str, source: str) -> tuple[str, str]:
                 f"{source}:{start + 1}: Markdown nesting limit reached ({limit} token levels); "
                 "reduce list or blockquote nesting so the document can be checked."
             )
-        unclosed_comment = (
-            token.type == "html_block"
-            and token.content.lstrip().startswith("<!--")
-            and "-->" not in token.content
-        )
-        if token.type in {"code_block", "fence"} or unclosed_comment:
+        if token.type in {"code_block", "fence"}:
             prose[start:end] = headings[start:end] = [""] * (end - start)
         elif token.type in {"inline", "html_block", "definition"}:
             block = "\n".join(prose[start:end])
-            visible, heading = _inline_views(block)
+            if token.type == "html_block" and token.content.lstrip().startswith("<!--"):
+                # Block comments end at the first '-->', including the end of '--->'.
+                prefix, closer, suffix = block.partition("-->")
+                block = re.sub(r"[^\n]", " ", prefix + closer) + suffix
+            content = token.content if token.type == "inline" else block
+            visible, heading = _inline_views(block, content, environment)
             prose[start:end] = visible.split("\n")
             headings[start:end] = heading.split("\n")
     return "\n".join(prose), "\n".join(headings)
