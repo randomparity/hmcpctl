@@ -47,7 +47,7 @@ _LINK = re.compile(
 _REFERENCE = re.compile(
     r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)", re.MULTILINE
 )
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_CODE_SPAN_OR_COMMENT = re.compile(_CODE_SPAN.pattern + r"|<!--.*?-->", re.DOTALL)
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _ATX = re.compile(
     r"^(?:[ \t]*(?:>|[-*+]|\d+[.)])[ \t]*)* {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$"
@@ -114,7 +114,12 @@ def _without_code_blocks(text: str, source: str) -> str:
         )
         if token.type in {"code_block", "fence"} or unclosed_comment:
             lines[start:end] = [""] * (end - start)
-    return _HTML_COMMENT.sub(_blank, "\n".join(lines))
+    # Whichever opens first owns its delimiters, including backticks in a comment
+    # or a literal HTML comment opener in an inline code span.
+    return _CODE_SPAN_OR_COMMENT.sub(
+        lambda match: match.group(0) if match.group(1) else _blank(match),
+        "\n".join(lines),
+    )
 
 
 def slugify(text: str) -> str:
