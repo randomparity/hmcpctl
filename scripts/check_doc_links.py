@@ -10,7 +10,7 @@ including a local-only reference corpus linked into a worktree -- is neither rea
 a valid target, and a tracked file deleted from the work tree is reported missing.
 
 Skipped by design: targets with a URI scheme or starting with ``//`` (external),
-links inside fenced code blocks and inline code spans, fragments on non-Markdown
+links inside fenced or indented code blocks and inline code spans, fragments on non-Markdown
 targets, setext headings, and HTML ``href``/``src`` attributes.
 
 Usage:
@@ -34,6 +34,9 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+_LIST_ITEM = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])(?= |$)( {1,4}(?! )| ?)")
+_THEMATIC_BREAK = re.compile(r"(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$")
+_PARAGRAPH_BREAK = re.compile(r"(?:#{1,6}(?: |$)|>|=+ *$)")
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
 )
@@ -89,23 +92,67 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _without_fences(text: str) -> str:
-    """*text* with every fenced code block and HTML comment blanked, line breaks kept."""
+def _list_content(line: str, offsets: list[int]) -> tuple[int, str, bool]:
+    """Return indentation relative to enclosing list items and the line body."""
+    body = line.lstrip(" ")
+    indent = len(line) - len(body)
+    while offsets and indent < offsets[-1]:
+        offsets.pop()
+    relative = indent - (offsets[-1] if offsets else 0)
+    new_item = False
+    while (
+        relative < 4
+        and not _THEMATIC_BREAK.match(body)
+        and (marker := _LIST_ITEM.match(body))
+    ):
+        new_item = True
+        indent += marker.end()
+        offsets.append(indent if marker.group(1) else indent + 1)
+        remainder = body[marker.end() :]
+        body = remainder.lstrip(" ")
+        relative = len(remainder) - len(body)
+        indent += relative
+    return relative, body, new_item
+
+
+def _without_code_blocks(text: str) -> str:
+    """Blank block code and HTML comments, preserving source line numbers."""
     lines = text.split("\n")
+    offsets: list[int] = []
+    paragraph = False
     fence = ""
     for index, line in enumerate(lines):
-        match = _FENCE.match(line)
         if fence:
+            match = _FENCE.match(line)
             if (
                 match
-                and match.group(1)[0] == fence[0]
-                and len(match.group(1)) >= len(fence)
+                and match.group(1).startswith(fence)
+                and not match.group(2).strip()
             ):
-                fence = "" if not match.group(2).strip() else fence
+                fence = ""
             lines[index] = ""
-        elif match:
+            continue
+        if not line.strip():
+            paragraph = False
+            continue
+        indent, body, new_item = _list_content(line.expandtabs(4), offsets)
+        if new_item:
+            paragraph = False
+        if indent >= 4 and not paragraph:
+            lines[index] = ""
+        elif indent < 4 and (match := _FENCE.match(body)):
             fence = match.group(1)
             lines[index] = ""
+            paragraph = False
+        else:
+            paragraph = bool(body) and (
+                indent >= 4
+                or not (
+                    _PARAGRAPH_BREAK.match(body)
+                    or _THEMATIC_BREAK.match(body)
+                    or _REFERENCE.match(body)
+                )
+            )
     return _HTML_COMMENT.sub(_blank, "\n".join(lines))
 
 
@@ -123,7 +170,7 @@ def anchors(text: str) -> set[str]:
     html: set[str] = set()
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
-    rendered = _without_fences(text)
+    rendered = _without_code_blocks(text)
     html.update(_HTML_ANCHOR.findall(_CODE_SPAN.sub(_blank, rendered)))
     for line in rendered.split("\n"):
         heading = _ATX.match(line)
@@ -139,7 +186,7 @@ def anchors(text: str) -> set[str]:
 
 def _targets(text: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
-    prose = _CODE_SPAN.sub(_blank, _without_fences(text))
+    prose = _CODE_SPAN.sub(_blank, _without_code_blocks(text))
     starts = [0] + [offset + 1 for offset, char in enumerate(prose) if char == "\n"]
     found = [
         (match.start(), match.group(2))

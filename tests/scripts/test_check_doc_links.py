@@ -169,6 +169,34 @@ def test_external_and_code_links_skipped(tmp_path):
     assert _report(root) == ["page.md:17: missing: gone-real.md"]
 
 
+@pytest.mark.parametrize(
+    ("prefix", "indent"),
+    [
+        ("", "    "),
+        ("# Heading\n", "\t"),
+        ("- Item\n\n", "      "),
+        ("10. Item\n\n", "        "),
+    ],
+)
+def test_indented_code_skips_examples_and_preserves_line_numbers(
+    tmp_path, prefix, indent
+):
+    page = (
+        f"{prefix}{indent}[example](literal.md)\n"
+        f"{indent}```\n"
+        "\n[ok](page.md) [broken](real.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{prefix.count(chr(10)) + 4}: missing: real.md"]
+
+
+@pytest.mark.parametrize("prefix", ["Paragraph\n", "- Item\n\n", "10. Item\n\n"])
+def test_indented_continuation_checks_real_links(tmp_path, prefix):
+    page = f"{prefix}    [ok](page.md) [broken](real.md)\n"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{prefix.count(chr(10)) + 1}: missing: real.md"]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})
