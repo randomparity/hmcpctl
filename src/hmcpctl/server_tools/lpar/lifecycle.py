@@ -25,7 +25,13 @@ from ...documents.lpar_memory import (
     LparMemoryStatisticsReset,
 )
 from ...documents.lpar_processors import LparProcessorChange, LparProcessorMove
-from ...jobs import BootMode, Netboot, PowerOnKeylock, PowerOnOperationType
+from ...jobs import (
+    BootMode,
+    Netboot,
+    PowerOnKeylock,
+    PowerOnOperationType,
+    validate_power_on_activation,
+)
 from ...operations.affinity.rest import ProvisionAffinityAssessment
 from ...operations.lpar.activation import (
     LparPowerOnOutcome,
@@ -494,8 +500,8 @@ def hmc_power_on_lpar(
     covers memory or processor changes, which the profile activation discards
     too (see ``partition_profile_uuid``).
 
-    The HMC accepts PowerOn only from the 'not activated' state. If the
-    partition is already activated — 'running', 'starting' or 'open firmware' —
+    The HMC accepts PowerOn only from the 'not activated' state. For ordinary
+    activation, if the partition is already activated — 'running', 'starting' or 'open firmware' —
     ``already_activated`` is true, ``job`` is null, and ``message`` names the
     state and explains that no job was submitted. Any other state is refused
     with an error naming it, and no job is submitted. For ordinary activation, pass force=True to skip
@@ -536,7 +542,8 @@ def hmc_power_on_lpar(
             hmc_modify_lpar, hmc_dlpar_mem or hmc_dlpar_proc, and adapter changes.
             CurrentProfileSync On copies a change into the partition's current
             profile only, so it survives activating that profile and no other.
-            When omitted the partition activates against its current configuration.
+            Ordinary activation uses the current configuration when omitted. Netboot
+            requires this UUID and refuses an active partition even with force.
         operation_type: PowerOn operation type; activate states the default
             explicitly and is never sent, because the HMC refuses an
             OperationType parameter for it.
@@ -550,6 +557,14 @@ def hmc_power_on_lpar(
             Omit it to send no keylock parameter and leave the position to the HMC.
     """
 
+    if operation_type == "netboot" or netboot is not None:
+        validate_power_on_activation(
+            boot_mode,
+            operation_type,
+            keylock,
+            profile_uuid=partition_profile_uuid,
+            netboot=netboot,
+        )
     return with_client(
         lambda hmc: power_on_lpar(
             hmc,

@@ -165,9 +165,12 @@ async def _verified_boot_location(
             root_version="V1_1_0",
         ),
         accept="*/*",
+        require_single_entry=True,
     )
     identifier = _discovery_id(submitted, lpar_uuid, profile_uuid)
-    job = await hmc.wait_for_job_entry(identifier, timeout_seconds, poll_interval)
+    job = await hmc.wait_for_job_entry(
+        identifier, timeout_seconds, poll_interval, require_single_entry=True
+    )
     if job is None:
         raise HMCError(
             f"{operation} job {identifier} was not found; inspect it with hmc_get_job"
@@ -196,8 +199,23 @@ async def _require_netboot_target(hmc: HMCClient, lpar_uuid: str) -> None:
     resource = (target or {}).get("Resource")
     if (
         not isinstance(resource, dict)
-        or leaf_text(resource.get("PartitionType")) != "AIX/Linux"
+        or target is None
+        or target.get("ResourceType") != "LogicalPartition"
     ):
+        raise HMCError("PowerOn netboot requires a verified LogicalPartition identity")
+    identifiers = [
+        value
+        for value in (target.get("UUID"), leaf_text(resource.get("PartitionUUID")))
+        if value is not None
+    ]
+    if not identifiers or any(
+        not isinstance(value, str) or value.casefold() != lpar_uuid.casefold()
+        for value in identifiers
+    ):
+        raise HMCError(
+            "PowerOn netboot partition identity does not match the requested UUID"
+        )
+    if leaf_text(resource.get("PartitionType")) != "AIX/Linux":
         raise ValueError("PowerOn netboot requires a verified AIX/Linux partition")
     state = leaf_text(resource.get("PartitionState"))
     if not isinstance(state, str) or state.strip().lower() != "not activated":

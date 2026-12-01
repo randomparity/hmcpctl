@@ -14,6 +14,7 @@ from ...jobs import (
     PowerOffOperation,
     PowerOnKeylock,
     PowerOnOperationType,
+    validate_power_on_activation,
     validate_wait_timing,
 )
 from ...operations.lpar.activation import (
@@ -116,12 +117,23 @@ def lpars_power_on(
             if supplied or operation_type == "netboot"
             else None
         )
+        if netboot is not None:
+            validate_power_on_activation(
+                boot_mode,
+                operation_type,
+                keylock,
+                profile_uuid=partition_profile,
+                netboot=netboot,
+            )
     except ValidationError as exc:
         problems = [
             f"--{str(error['loc'][0]).replace('_', '-')}: {error['msg']}"
             for error in exc.errors(include_url=False, include_input=False)
         ]
         raise typer.BadParameter(terminal_field(", ".join(problems), err=True)) from exc
+    except ValueError as exc:
+        message = str(exc).replace("partition_profile_uuid", "--partition-profile")
+        raise typer.BadParameter(terminal_field(message, err=True)) from exc
     _confirm_power(name_or_uuid, "PowerOn netboot" if netboot else "PowerOn", yes)
     result = with_client(
         lambda hmc: power_on_lpar(

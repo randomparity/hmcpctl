@@ -307,6 +307,18 @@ def _reject_non_job_path(path: str, argument: str) -> None:
         )
 
 
+def _job_response_entry(
+    xml: str | None, path: str, require_single_entry: bool
+) -> dict[str, Any] | None:
+    """Require a unique job record when it will identify a network boot adapter."""
+    entries = _parse_feed(xml, path) if xml else []
+    if require_single_entry and len(entries) != 1:
+        raise HMCError(
+            f"{path} requires exactly one job entry; received {len(entries)}"
+        )
+    return entries[0] if entries else None
+
+
 def _job_request_path(job_id: str, job_href: str | None) -> str:
     """Return the one path a job read or delete requests, refused unless it is a job.
 
@@ -1661,6 +1673,7 @@ class HMCClient(
         job_path: str,
         job_request_xml: str,
         *,
+        require_single_entry: bool = False,
         schema_version: Literal["V1_2_0"] | None = None,
         accept: Literal["application/atom+xml", "*/*"] = "application/atom+xml",
     ) -> dict[str, Any] | None:
@@ -1681,14 +1694,14 @@ class HMCClient(
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
-        entries = _parse_feed(resp.text, job_path) if resp.text else []
-        return entries[0] if entries else None
+        return _job_response_entry(resp.text, job_path, require_single_entry)
 
     async def get_job_entry(
         self,
         job_id: str,
         *,
         job_href: str | None = None,
+        require_single_entry: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch an HMC job by JobID.
 
@@ -1715,10 +1728,7 @@ class HMCClient(
             xml = await self._templates_get(path)
         else:
             xml = await self._web_get(path)
-        if not xml:
-            return None
-        entries = _parse_feed(xml, path)
-        return entries[0] if entries else None
+        return _job_response_entry(xml, path, require_single_entry)
 
     async def wait_for_job_entry(
         self,
@@ -1727,6 +1737,7 @@ class HMCClient(
         poll_interval: int = 5,
         *,
         job_href: str | None = None,
+        require_single_entry: bool = False,
     ) -> dict[str, Any] | None:
         """Poll an HMC job until it reaches a terminal state or timeout.
 
@@ -1746,9 +1757,10 @@ class HMCClient(
         if poll_interval <= 0:
             raise ValueError("poll_interval must be greater than 0")
 
+        entry_options = {"require_single_entry": True} if require_single_entry else {}
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
-        entry = await self.get_job_entry(job_id, job_href=job_href)
+        entry = await self.get_job_entry(job_id, job_href=job_href, **entry_options)
         while True:
             resource = (entry or {}).get("Resource")
             status = resource.get("Status", "") if isinstance(resource, dict) else ""
@@ -1760,7 +1772,7 @@ class HMCClient(
             await asyncio.sleep(min(poll_interval, remaining))
             if loop.time() >= deadline:
                 return entry
-            entry = await self.get_job_entry(job_id, job_href=job_href)
+            entry = await self.get_job_entry(job_id, job_href=job_href, **entry_options)
 
     async def delete_job(
         self,
