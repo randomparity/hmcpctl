@@ -92,13 +92,13 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _paragraph_line(body: str) -> bool:
+def _paragraph_line(body: str, paragraph: bool) -> bool:
     """Whether a block starts ordinary paragraph text that indentation may continue."""
     body = body.lstrip("> ").strip()
     return bool(body) and not (
         _PARAGRAPH_BREAK.match(body)
         or _THEMATIC_BREAK.fullmatch(body)
-        or _REFERENCE.match(body)
+        or (not paragraph and _REFERENCE.match(body))
         or body.startswith("<!--")
     )
 
@@ -113,7 +113,7 @@ def _list_content(
         offsets
         and indent < offsets[-1]
         and paragraph
-        and _paragraph_line(body)
+        and _paragraph_line(body, paragraph)
         and not (_LIST_ITEM.match(body) or _FENCE.match(body))
     ):
         return 0, body, False  # Lazy continuation of this list item's paragraph.
@@ -144,7 +144,11 @@ def _without_code_blocks(text: str) -> str:
     offsets: list[int] = []
     paragraph = False
     fence = ""
+    comment = False
     for index, line in enumerate(lines):
+        if comment:
+            comment = "-->" not in line
+            continue
         if fence:
             match = _FENCE.match(line)
             if (
@@ -163,12 +167,15 @@ def _without_code_blocks(text: str) -> str:
             paragraph = False
         if indent >= 4 and not paragraph:
             lines[index] = ""
+        elif indent < 4 and body.startswith("<!--"):
+            comment = "-->" not in body[4:]
+            paragraph = False
         elif indent < 4 and (match := _FENCE.match(line)):
             fence = match.group(1)
             lines[index] = ""
             paragraph = False
         else:
-            paragraph = indent >= 4 or _paragraph_line(body)
+            paragraph = indent >= 4 or _paragraph_line(body, paragraph)
     return _HTML_COMMENT.sub(_blank, "\n".join(lines))
 
 
