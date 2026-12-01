@@ -17,6 +17,7 @@ import re
 import ssl
 import warnings
 from collections.abc import Mapping
+from functools import partial
 from threading import Lock
 from typing import Any, Literal, Self, cast, get_args
 from urllib.parse import quote, unquote, urlparse
@@ -46,6 +47,7 @@ from .client_systems import SystemsMixin
 from .client_templates import TemplatesMixin
 from .client_updates import UpdatesMixin
 from .client_users import UsersMixin
+from .discovery import DiscoveryJobIdentity, verified_partition
 
 _logger = logging.getLogger(__name__)
 
@@ -305,6 +307,13 @@ def _reject_non_job_path(path: str, argument: str) -> None:
             f"{argument} refused: it does not address a job resource. Pass the "
             "JobID as job_id, or a SELF link from the job's entry as job_href."
         )
+
+
+def _typed_get_body(response: httpx.Response, path: str) -> bytes:
+    """Require a successful GET and preserve the bounded XML body for the parser."""
+    if response.status_code != 200:
+        raise HMCError(f"GET {path} failed", response.status_code, response.text)
+    return response.content
 
 
 def _job_request_path(job_id: str, job_href: str | None) -> str:
@@ -1020,6 +1029,17 @@ class HMCClient(
         entries = _parse_feed(xml, path)
         return entries[0] if entries else None
 
+    async def get_verified_logical_partition(self, lpar_uuid: str) -> dict[str, Any]:
+        """Read the unique, identity-checked partition entry for directed discovery."""
+        path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}"
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"lpar_uuid": lpar_uuid},
+            headers=self._uom_headers("LogicalPartition"),
+        )
+        return verified_partition(_typed_get_body(response, path), path, lpar_uuid)
+
     async def get_quick_property(
         self,
         resource_type: str,
@@ -1657,7 +1677,11 @@ class HMCClient(
     # Jobs (long-running operations)
 
     async def submit_job(
-        self, job_path: str, job_request_xml: str
+        self,
+        job_path: str,
+        job_request_xml: str,
+        *,
+        discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """PUT a JobRequest to /rest/api/uom/.../do/{Operation} and return the job.
 
@@ -1668,6 +1692,10 @@ class HMCClient(
         types, and atom+xml Accept — as confirmed by the ansible-power-hmc
         reference implementation.
         """
+        if discovery is not None and job_path != discovery.path:
+            raise ValueError(
+                "Discovery job path must match its LogicalPartition request"
+            )
         resp = await self._request(
             "PUT",
             job_path,
@@ -1679,6 +1707,8 @@ class HMCClient(
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
+        if discovery is not None:
+            return discovery.parse(resp.content, job_path)
         entries = _parse_feed(resp.text, job_path) if resp.text else []
         return entries[0] if entries else None
 
@@ -1687,6 +1717,7 @@ class HMCClient(
         job_id: str,
         *,
         job_href: str | None = None,
+        discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """Fetch an HMC job by JobID.
 
@@ -1708,7 +1739,14 @@ class HMCClient(
         resource and segment boundaries — the same refusal ``delete_job``
         applies (ADR 0152).
         """
+        if discovery is not None and job_href is not None:
+            raise ValueError("Poll discovery by its submitted JobID")
         path = _job_request_path(job_id, job_href)
+        if discovery is not None:
+            response = await self._request(
+                "GET", path, headers=self._web_headers({"Accept": MEDIA_WEB})
+            )
+            return discovery.parse(_typed_get_body(response, path), path, job_id)
         if "/templates/jobs/" in path:
             xml = await self._templates_get(path)
         else:
@@ -1725,6 +1763,7 @@ class HMCClient(
         poll_interval: int = 5,
         *,
         job_href: str | None = None,
+        discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """Poll an HMC job until it reaches a terminal state or timeout.
 
@@ -1744,9 +1783,12 @@ class HMCClient(
         if poll_interval <= 0:
             raise ValueError("poll_interval must be greater than 0")
 
+        read_entry = partial(self.get_job_entry, job_id, job_href=job_href)
+        if discovery is not None:
+            read_entry = partial(read_entry, discovery=discovery)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
-        entry = await self.get_job_entry(job_id, job_href=job_href)
+        entry = await read_entry()
         while True:
             resource = (entry or {}).get("Resource")
             status = resource.get("Status", "") if isinstance(resource, dict) else ""
@@ -1758,7 +1800,7 @@ class HMCClient(
             await asyncio.sleep(min(poll_interval, remaining))
             if loop.time() >= deadline:
                 return entry
-            entry = await self.get_job_entry(job_id, job_href=job_href)
+            entry = await read_entry()
 
     async def delete_job(
         self,
