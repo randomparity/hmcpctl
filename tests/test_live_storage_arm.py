@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 
@@ -20,6 +21,8 @@ from live_test import config as live_config  # noqa: E402
 from live_test import observation, runner  # noqa: E402
 from live_test.arms import storage, storage_lifecycle  # noqa: E402
 
+ABSENT_POOL = UUID("00000000-0000-4000-8000-000000000000")
+POOL_GET = f"GET /rest/api/uom/SharedStoragePool/{ABSENT_POOL} failed"
 SYSTEM = "sys-A"
 LPAR = "sys-A-lp3"
 LPAR_UUID = "0000AAAA-0000-4000-8000-000000000003"
@@ -617,7 +620,42 @@ async def test_st3_fails_an_unnamed_cluster(arm):
     [
         (("PASS", ""), True),
         (("PASS", None), True),
-        (("FAIL", _failure("HMCError: GET failed (HTTP 404)")), True),
+        (("FAIL", _failure(f"HMCError: {POOL_GET} (HTTP 404)")), True),
+        (
+            (
+                "FAIL",
+                _failure(
+                    f"Error calling tool 'hmc_get_shared_storage_pool': {POOL_GET} (HTTP 404): missing"
+                ),
+            ),
+            True,
+        ),
+        (
+            (
+                "FAIL",
+                _failure(
+                    "HMCError: GET /rest/api/uom/SharedStoragePool/other failed (HTTP 404)"
+                ),
+            ),
+            False,
+        ),
+        (("FAIL", _failure("HMCError: HMC logoff failed (HTTP 404)")), False),
+        (
+            (
+                "FAIL",
+                _failure(f"HMCTransportError: proxy failed: {POOL_GET} (HTTP 404)"),
+            ),
+            False,
+        ),
+        (
+            (
+                "FAIL",
+                _failure(
+                    "HMCTransportError: upstream said SharedStoragePool not found"
+                ),
+            ),
+            False,
+        ),
         (("FAIL", _failure("HMCError: SharedStoragePool not found")), True),
         (("FAIL", _failure("HMCError: GET failed (HTTP 500)")), False),
         (("FAIL", _failure("HMCError: Shared storage pool not found")), True),
@@ -628,7 +666,10 @@ async def test_st3_fails_an_unnamed_cluster(arm):
     ],
 )
 @pytest.mark.asyncio
-async def test_an_absent_pool_must_come_back_empty_or_not_found(arm, answer, holds):
+async def test_an_absent_pool_must_come_back_empty_or_not_found(
+    arm, answer, holds, monkeypatch
+):
+    monkeypatch.setattr(storage.uuid_module, "uuid4", lambda: ABSENT_POOL)
     state, hmc = arm
     hmc.absent_pool = answer
 
@@ -641,13 +682,23 @@ async def test_an_absent_pool_must_come_back_empty_or_not_found(arm, answer, hol
     assert any(r["status"] == "FAIL" for r in state.results) is (not holds)
 
 
-@pytest.mark.parametrize("failure", [None, "listed pool", "cluster"])
+@pytest.mark.parametrize(
+    "failure", [None, "listed pool", "cluster", "logon", "transport"]
+)
 @pytest.mark.asyncio
 async def test_st3_exit_and_report_with_expected_absence(
     arm, failure, monkeypatch, tmp_path
 ):
     state, hmc = arm
-    hmc.absent_pool = ("FAIL", _failure("HMCError: HTTP 404"))
+    monkeypatch.setattr(storage.uuid_module, "uuid4", lambda: ABSENT_POOL)
+    diagnostic = {
+        "logon": "HMC logon failed (HTTP 404)",
+        "transport": f"proxy failed: {POOL_GET} (HTTP 404)",
+    }.get(failure, f"{POOL_GET} (HTTP 404)")
+    hmc.absent_pool = (
+        "FAIL",
+        _failure(f"Error calling tool 'hmc_get_shared_storage_pool': {diagnostic}"),
+    )
     if failure == "listed pool":
         hmc.pools = [{"UUID": "p-1", "Resource": {"StoragePoolName": "pool-A"}}]
         hmc.listed_pool_failure = _failure("HMCError: HTTP 404")
@@ -672,10 +723,16 @@ async def test_st3_exit_and_report_with_expected_absence(
         for r in json.loads(report.read_text())["results"]
         if r["status"] == "FAIL"
     }
+    pool_failures = {
+        "hmc_get_shared_storage_pool (absent pool)",
+        "hmc_get_shared_storage_pool",
+    }
     assert (
         failed
         == {
             None: set(),
+            "logon": pool_failures,
+            "transport": pool_failures,
             "listed pool": {
                 "hmc_get_shared_storage_pool (listed pool)",
                 "hmc_get_shared_storage_pool",
