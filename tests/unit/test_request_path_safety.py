@@ -1187,6 +1187,7 @@ _UOM_SEGMENT_POLICIES = {
     "console_path_id": "bounded-quoted-console",
 }
 _UUID_UOM_REQUEST_SITES = {
+    "core.HMCClient.get_verified_logical_partition": "lpar_uuid",
     "client_adapters._complete_network_adapter_feed": "lpar_uuid",
     "client_cluster.ClusterMixin.create_logical_unit": "cluster_uuid",
     "client_cluster.ClusterMixin.delete_logical_unit": "cluster_uuid",
@@ -1277,6 +1278,11 @@ _CLASSIFIED_UOM_SITES = (
             "comparison",
         ),
         ("client_storage", "_filter_optical_mappings", "lpar_uuid", "comparison"),
+        # Discovery checks a fixed operation and its validated partition against the
+        # supplied request path; the observed JobID only constructs an expected SELF link.
+        ("discovery", "DiscoveryJobIdentity.path", "self.lpar_uuid", "request"),
+        ("discovery", "DiscoveryJobIdentity.path", "_OPERATION", "request"),
+        ("discovery", "DiscoveryJobIdentity._verify", "observed", "comparison"),
         # ADR 0242: profile_path checks the two-kind set and canonical UUIDs.
         # _validate_parent constructs comparison strings only, never destinations.
         # tests/unit/test_client_profiles.py exercises these checks and foreign links.
@@ -1406,7 +1412,10 @@ def _uom_path_sites() -> tuple[
                     node.value, ast.JoinedStr
                 ):
                     targets = {ast.unparse(target) for target in node.targets}
-                    if module == "client_storage" and "expected_link" in targets:
+                    if (
+                        module in {"client_storage", "discovery"}
+                        and "expected_link" in targets
+                    ):
                         usages[id(node.value)] = "comparison"
                     elif module == "client_network" and "switch_link" in targets:
                         usages[id(node.value)] = "document-link"

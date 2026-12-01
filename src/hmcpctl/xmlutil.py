@@ -369,9 +369,9 @@ def parse_typed_entry(
     resource = content[0]
     if any(
         node is not resource and localname(node.tag) == localname(resource_tag)
-        for node in resource.iter()
+        for node in root.iter()
     ):
-        raise ValueError(f"Nested {localname(resource_tag)} resource")
+        raise ValueError(f"Competing {localname(resource_tag)} resource")
     for child in entry:
         name = localname(child.tag)
         if name in {"id", "link", "title"} and child.tag != atom + name:

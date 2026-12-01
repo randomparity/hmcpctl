@@ -105,6 +105,7 @@ def envelope_cases(resource, other):
         "wrong-type": atom_entry(f"<content>{other}</content>"),
         "mixed-first": atom_entry(f"<content>{other}{resource}</content>"),
         "mixed-last": atom_entry(f"<content>{resource}{other}</content>"),
+        "outside-content": atom_entry(content + resource),
         "duplicate-resource": atom_entry(f"<content>{resource}{resource}</content>"),
     }
 
@@ -328,3 +329,69 @@ async def test_discovery_refuses_different_request_path_and_poll_href(mock_hmc):
         with pytest.raises(ValueError, match="submitted JobID"):
             await client.wait_for_job_entry(JOB, discovery=IDENTITY, job_href=JOB_PATH)
     assert not mock_hmc.get(JOB_PATH).called
+
+
+@pytest.mark.asyncio
+async def test_partition_refuses_identity_from_attribute(mock_hmc):
+    resource = f'<LogicalPartition xmlns="{UOM_NS}" PartitionUUID="{TARGET}"/>'
+    entry = atom_entry(f"<id>{LPAR}</id><content>{resource}</content>")
+    mock_hmc.get(PARTITION_PATH).mock(return_value=httpx.Response(200, text=entry))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="PartitionUUID"):
+            await client.get_verified_logical_partition(LPAR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        f"<id>{PROFILE}</id><id>{PROFILE}</id>",
+        "<id>invalid-job-entry-uuid</id>",
+        JOB_RESOURCE,
+    ],
+)
+async def test_discovery_refuses_ambiguous_entry_metadata(mock_hmc, metadata):
+    entry = atom_entry(f"{metadata}<content>{JOB_RESOURCE}</content>")
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=httpx.Response(200, text=entry))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+async def test_identity_change_after_a_valid_running_poll_stops_wait(
+    mock_hmc, monkeypatch
+):
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    mock_hmc.put(DISCOVERY_PATH).mock(
+        return_value=response(synthetic_job("rest-poweron-submit"))
+    )
+    valid = synthetic_job("rest-job-running")
+    wrong = synthetic_job("rest-job-running")
+    wrong.find(f".//{WEB}ParameterValue").text = LPAR
+    polls = mock_hmc.get(JOB_PATH).mock(
+        side_effect=[
+            response(valid),
+            response(wrong),
+            response(synthetic_job("rest-job-completed-ok")),
+        ]
+    )
+    async with HMCClient(make_config()) as client:
+        job = await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+        with pytest.raises(HMCError, match="LogicalPartitionProfileUUID"):
+            await client.wait_for_job_entry(
+                job["Resource"]["JobID"], discovery=IDENTITY
+            )
+    assert polls.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_conflicting_request_url_href_attributes_are_refused(mock_hmc):
+    entry = synthetic_job("rest-poweron-submit")
+    entry.find(f".//{WEB}RequestURL").set(
+        "{urn:other}href", DISCOVERY_PATH.replace(TARGET, LPAR)
+    )
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="href"):
+            await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)

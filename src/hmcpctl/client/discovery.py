@@ -13,6 +13,7 @@ from hmcpctl.client.client_contracts import _reject_non_uuid_path_argument
 from hmcpctl.client.client_parse import _tag_parse_errors
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.jobs import canonical_job_path
+from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text, localname, parse_typed_entry
 
 _OPERATION = "GetNetworkBootDevices"
@@ -23,6 +24,9 @@ _parse_typed_entry = _tag_parse_errors(parse_typed_entry)
 def _children(parent: Element, namespace: str, name: str) -> list[Element]:
     if (parent.text or "").strip():
         raise ValueError(f"Expected an element container for {name}")
+    # Childless elements flatten their attributes directly into the resource dictionary.
+    if not len(parent) and any(localname(key) == name for key in parent.attrib):
+        raise ValueError(f"Expected {name} as an element")
     matches = [node for node in parent if localname(node.tag) == name]
     if any(node.tag != f"{{{namespace}}}{name}" for node in matches):
         raise ValueError(f"Incorrect namespace for {name}")
@@ -51,6 +55,12 @@ def _scalar(parent: Element, namespace: str, path: str) -> str | None:
 
 
 def _href(node: Element) -> str:
+    if (
+        len(node)
+        or (node.text or "").strip()
+        or any(localname(key) == "href" and key != "href" for key in node.attrib)
+    ):
+        raise ValueError("Expected an unambiguous identity href attribute")
     href = node.get("href", "")
     parts = urlsplit(href)
     if (
@@ -129,14 +139,19 @@ class DiscoveryJobIdentity:
         return entry
 
     def _verify(self, job_id: str | None, entry: Element, resource: Element) -> None:
+        atom_id = _scalar(entry, ATOM_NS, "id")
+        if atom_id is not None and not is_uuid(atom_id.removeprefix("urn:uuid:")):
+            raise ValueError("Expected a UUID for the job Atom id")
         observed = _scalar(resource, WEB_NS, "JobID")
         if observed is None or not _JOB_ID.fullmatch(observed):
             raise ValueError("Expected one valid JobID")
         if job_id is not None and job_id != observed:
             raise ValueError("JobID differs from the submitted JobID")
+        expected_link = f"/rest/api/uom/jobs/{observed}"
         for path in _self_paths(entry):
-            if path != f"nulljobs/{observed}" and canonical_job_path(path) != (
-                f"/rest/api/uom/jobs/{observed}"
+            if (
+                path != f"nulljobs/{observed}"
+                and canonical_job_path(path) != expected_link
             ):
                 raise ValueError("Job SELF link differs from the JobID")
         # Polling consumes Status before returning an entry to its caller.
