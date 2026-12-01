@@ -58,6 +58,7 @@ dev = [
     "fastmcp-slim[client]==4.1.4",
     "hatch-vcs==0.5.0",
     "hatchling==1.33.0",
+    "markdown-it-py==4.2.0",
     "prek==0.5.10",
     "pytest==9.2.0",
     "pytest-asyncio==1.4.1.post1",
