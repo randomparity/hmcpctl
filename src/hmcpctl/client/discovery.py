@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import partial
-from itertools import chain
 from typing import Any
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405: annotation only
@@ -18,7 +17,14 @@ from hmcpctl.client.client_parse import _tag_parse_errors
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.jobs import canonical_job_path
 from hmcpctl.resource_identity import is_uuid
-from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text, localname, parse_typed_entry
+from hmcpctl.xmlutil import (
+    ATOM_NS,
+    WEB_NS,
+    leaf_text,
+    localname,
+    parse_typed_entry,
+    require_element_content,
+)
 
 _OPERATION = "GetNetworkBootDevices"
 # Allows an encoded console hostname, port, bounded JobID and per-read UUID.
@@ -35,10 +41,7 @@ _parse_typed_entry = _tag_parse_errors(parse_typed_entry)
 
 
 def _children(parent: Element, namespace: str, name: str) -> list[Element]:
-    if (parent.text or "").strip() or any(
-        (child.tail or "").strip() for child in parent
-    ):
-        raise ValueError(f"Expected an element container for {name}")
+    require_element_content(parent)
     if any(localname(key) == name for key in parent.attrib):
         raise ValueError(f"Expected {name} as an element")
     matches = [node for node in parent if localname(node.tag) == name]
@@ -112,44 +115,62 @@ def _require_uuid(value: str | None, expected: str, label: str) -> None:
         raise ValueError(f"Unexpected {label} in response")
 
 
-def _request_items(resource: Element, request: Element | None) -> list[Element]:
-    """Validate the positions of echoed request fields before reading their values."""
-    parameters = _one(request, WEB_NS, "JobParameters") if request is not None else None
-    items = (
-        _children(parameters, WEB_NS, "JobParameter") if parameters is not None else []
-    )
-    operation = (
-        _one(request, WEB_NS, "RequestedOperation") if request is not None else None
-    )
-    item_set = set(items)
-    owners = {
-        "JobID": {resource},
-        "TargetUuid": {resource},
-        "RequestURL": {resource},
-        "JobRequestInstance": {resource},
-        "RequestedOperation": {request},
-        "OperationName": {operation},
-        "GroupName": {operation},
-        "JobParameters": {request},
-        "JobParameter": {parameters},
-        "ParameterName": item_set,
-        "ParameterValue": item_set,
-    }
-    # Inspect the response's direct children and all request fields, including any
-    # misplaced wrappers. Results and progress have their own parameter representations.
-    identity_trees = (
-        child.iter()
-        for child in resource
-        if child.tag not in {f"{{{WEB_NS}}}Progress", f"{{{WEB_NS}}}Results"}
-    )
-    for parent in chain((resource,), chain.from_iterable(identity_trees)):
-        if any(localname(key) in owners for key in parent.attrib):
-            raise ValueError("Expected discovery request identity as an element")
+_WEB = f"{{{WEB_NS}}}"
+_PROFILE = "LogicalPartitionProfileUUID"
+# Each role is assigned only after its parent has acquired its own verified role.
+_REQUEST_OWNERS = {
+    "JobID": "JobResponse",
+    "TargetUuid": "JobResponse",
+    "RequestURL": "JobResponse",
+    "JobRequestInstance": "JobResponse",
+    "RequestedOperation": "JobRequestInstance",
+    "JobParameters": "JobRequestInstance",
+    "OperationName": "RequestedOperation",
+    "GroupName": "RequestedOperation",
+    "JobParameter": "JobParameters",
+    "ParameterName": "JobParameter",
+    "ParameterValue": "JobParameter",
+}
+_REQUEST_NAMES = {*_REQUEST_OWNERS, _PROFILE}
+
+
+def _request_role(child: Element, parent_role: str | None) -> str | None:
+    name = localname(child.tag)
+    if name == _PROFILE and (child.tag.startswith(_WEB) or parent_role is not None):
+        raise ValueError(f"Expected {_PROFILE} as a named JobParameter")
+    owner = _REQUEST_OWNERS.get(name)
+    if owner is None:
+        return None
+    if parent_role == owner:
+        if child.tag != _WEB + name:
+            raise ValueError(f"Incorrect namespace for {name}")
+        return name
+    if child.tag == _WEB + name:
+        raise ValueError(f"Misplaced {name} in discovery request echo")
+    return None
+
+
+def _check_request_ownership(root: Element, resource: Element) -> None:
+    pending: list[tuple[Element, str | None]] = [(root, None)]
+    while pending:
+        parent, role = pending.pop()
+        for attr in parent.attrib:
+            if localname(attr) in _REQUEST_NAMES and (
+                role is not None
+                or attr.startswith(_WEB)
+                or (not attr.startswith("{") and parent.tag.startswith(_WEB))
+            ):
+                raise ValueError(f"Expected {localname(attr)} as an element")
         for child in parent:
-            name = localname(child.tag)
-            if name in owners and parent not in owners[name]:
-                raise ValueError(f"Misplaced {name} in discovery request echo")
-    return items
+            if child is resource:
+                pending.append((child, "JobResponse"))
+            elif parent is resource and child.tag in {
+                _WEB + "Results",
+                _WEB + "Progress",
+            }:
+                continue
+            else:
+                pending.append((child, _request_role(child, role)))
 
 
 def _verify_partition_links(entry: Element, uuid: str) -> None:
@@ -168,7 +189,9 @@ def _verify_partition_links(entry: Element, uuid: str) -> None:
         raise ValueError("Partition SELF links name different managed systems")
 
 
-def _verify_partition(uuid: str, entry: Element, resource: Element) -> None:
+def _verify_partition(
+    uuid: str, _root: Element, entry: Element, resource: Element
+) -> None:
     atom_id = _scalar(entry, ATOM_NS, "id")
     partition_uuid = _scalar(resource, UOM_NS, "PartitionUUID")
     if atom_id is None and partition_uuid is None:
@@ -214,7 +237,14 @@ class DiscoveryJobIdentity:
                 resource[field] = leaf_text(resource[field])
         return entry
 
-    def _verify(self, job_id: str | None, entry: Element, resource: Element) -> None:
+    def _verify(
+        self,
+        job_id: str | None,
+        root: Element,
+        entry: Element,
+        resource: Element,
+    ) -> None:
+        _check_request_ownership(root, resource)
         atom_id = _scalar(entry, ATOM_NS, "id")
         if atom_id is not None and not is_uuid(atom_id.removeprefix("urn:uuid:")):
             raise ValueError("Expected a UUID for the job Atom id")
@@ -251,9 +281,11 @@ class DiscoveryJobIdentity:
 
     def _verify_request(self, resource: Element) -> None:
         request = _one(resource, WEB_NS, "JobRequestInstance")
-        self._verify_profile(_request_items(resource, request))
         if request is None:
             return
+        parameters = _one(request, WEB_NS, "JobParameters")
+        if parameters is not None:
+            self._verify_profile(_children(parameters, WEB_NS, "JobParameter"))
         for field, expected in (
             ("OperationName", _OPERATION),
             ("GroupName", "LogicalPartition"),
@@ -268,7 +300,7 @@ class DiscoveryJobIdentity:
             name = _scalar(item, WEB_NS, "ParameterName")
             if name is None:
                 raise ValueError("Missing JobParameter ParameterName")
-            if name == "LogicalPartitionProfileUUID":
+            if name == _PROFILE:
                 profiles.append(_scalar(item, WEB_NS, "ParameterValue"))
         if profiles:
             if len(profiles) != 1 or profiles[0] is None:

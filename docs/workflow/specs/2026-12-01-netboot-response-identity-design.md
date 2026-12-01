@@ -38,6 +38,57 @@ same request-specific HMCError as malformed XML.
 Validate before the wait loop observes status or time remaining, including its first read at zero
 timeout. Poll only the canonical global jobs endpoint for the bound JobID.
 
+## Wire ownership
+
+In both strict reads, the document root is the selected Atom entry or its enclosing Atom
+feed. Feed, entry and content are element-only containers. XML whitespace around children is
+permitted. A content element belongs directly to the entry and owns only the typed
+resource. The outer Atom format can also carry ordinary metadata such as author, published,
+etag and links. Only the selected entry's own Atom id and SELF links identify its record.
+Nested elements from a foreign vocabulary may use the words entry or content. At a
+consumed position, a foreign alias for an Atom field is ambiguous and rejected.
+Partition state, type and UUID belong directly to the selected UOM LogicalPartition.
+Its own Metadata/Atom/AtomID describes the partition. Nested partition subobjects may
+carry independent metadata of their own.
+
+The following ownership rules apply to the discovery document from its root, including
+siblings of the selected entry and content. Each WEB name in the right column has only
+the indicated parent in the verified hierarchy. An optional missing branch supplies no
+identity. Repeated JobParameter items are valid and at most one may name the profile.
+
+| Parent | Direct WEB fields |
+| --- | --- |
+| Selected JobResponse | JobID, TargetUuid, RequestURL, JobRequestInstance |
+| JobRequestInstance | RequestedOperation, JobParameters |
+| RequestedOperation | OperationName, GroupName |
+| JobParameters | JobParameter |
+| JobParameter | ParameterName, ParameterValue |
+
+Polling reads Status only at the selected JobResponse and verifies its scalar representation
+there. Other subobjects may use Status in their own vocabulary. Each request JobParameter
+requires exactly one scalar ParameterName to decide whether its value identifies a profile.
+A profile appears only as the scalar ParameterValue of a JobParameter whose scalar
+ParameterName is LogicalPartitionProfileUUID. A WEB element or an identity attribute
+named LogicalPartitionProfileUUID cannot supply or replace that pair. Identity-bearing
+parents are element-only. Each owned name is a correctly qualified element. A same-name
+child in another namespace or a same-name attribute at the owning position would lose
+its distinction during conversion and is rejected. A misplaced WEB field or request
+wrapper is rejected even inside surrounding metadata. Reserved identity attributes in
+the HMC request structures are rejected as well.
+
+Other metadata and extension names may coexist with these fields. A foreign vocabulary's
+field inside its own extension does not express a WEB request identity. Direct WEB Progress
+and Results on the selected JobResponse own independent payloads, including their own
+JobParameter/ParameterName/ParameterValue records. They provide no request evidence.
+The parser does not interpret those payloads or impose a schema on unrelated parameters'
+values. Generic readers keep their existing acceptance and conversion behavior.
+
+Ordinary checked-in firmware captures provide the entry, metadata, request and result
+locations above. The partition GET and create captures contain resource metadata at
+multiple depths. The PowerOn submission, running and terminal captures all use the same
+parameter wrapper chain. Discovery-specific values and malformed placements in the tests
+are synthetic.
+
 ## Failure model
 
 - Actors and deployments include operations using an authenticated HMC client against supported

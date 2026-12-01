@@ -1,7 +1,8 @@
 """HTTP boundary for strict HMC identity reads. Discovery variants are synthetic."""
 
+from copy import deepcopy
 from unittest.mock import AsyncMock
-from xml.etree.ElementTree import tostring  # nosec B405: serialization
+from xml.etree.ElementTree import Element, SubElement, tostring  # nosec B405: fixture construction
 
 import httpx
 import pytest
@@ -101,6 +102,15 @@ def envelope_cases(resource, other):
             f'<content xmlns="urn:other">{resource}</content>'
         ),
         "duplicate-content": atom_entry(content + content),
+        "foreign-entry-alias": f'<feed xmlns="{ATOM_NS}">{entry}<entry xmlns="urn:foreign"/></feed>',
+        "foreign-content-alias": atom_entry(content + '<content xmlns="urn:foreign"/>'),
+        "non-xml-space": atom_entry(f"<content>&#160;{resource}</content>"),
+        "content-text": atom_entry(f"<content>extra{resource}</content>"),
+        "resource-tail": atom_entry(f"<content>{resource}extra</content>"),
+        "entry-text": atom_entry(f"extra{content}"),
+        "content-tail": atom_entry(f"{content}extra"),
+        "feed-text": f'<feed xmlns="{ATOM_NS}">extra{entry}</feed>',
+        "entry-tail": f'<feed xmlns="{ATOM_NS}">{entry}extra</feed>',
         "empty-content": atom_entry("<content/>"),
         "wrong-type": atom_entry(f"<content>{other}</content>"),
         "mixed-first": atom_entry(f"<content>{other}{resource}</content>"),
@@ -424,8 +434,6 @@ async def test_dual_partition_self_links_from_creation_firmware(mock_hmc, change
     elif change == "system":
         scoped.set("href", href.replace(href.split("/")[-3], "invalid-system"))
     elif change == "second-system":
-        from copy import deepcopy
-
         other = deepcopy(scoped)
         other.set("href", href.replace(href.split("/")[-3], TARGET))
         entry.append(other)
@@ -606,3 +614,107 @@ async def test_misplaced_identity_forms_do_not_disappear(mock_hmc, placement):
     async with HMCClient(make_config()) as client:
         with pytest.raises(HMCError):
             await client.wait_for_job_entry(JOB, timeout_seconds=0, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["PartitionType", "PartitionState"])
+@pytest.mark.parametrize(
+    "shape", ["foreign", "duplicate", "structured", "absent", "annotated"]
+)
+async def test_partition_field_representation(mock_hmc, field, shape):
+    entry = firmware("rest-lpar-entry")
+    resource = entry.find(ATOM + "content")[0]
+    node = resource.find(f"{{{UOM_NS}}}{field}")
+    if shape == "foreign":
+        node.tag = "{urn:foreign}" + field
+    elif shape == "duplicate":
+        resource.append(deepcopy(node))
+    elif shape == "structured":
+        SubElement(node, "value").text = node.text
+    elif shape == "absent":
+        resource.remove(node)
+    else:
+        node.set("ksv", "V1_0")
+    mock_hmc.get(PARTITION_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        if shape in {"absent", "annotated"}:
+            result = await client.get_verified_logical_partition(LPAR)
+            if shape == "absent":
+                assert field not in result["Resource"]
+            else:
+                assert result["Resource"][field]["text"] == node.text
+        else:
+            with pytest.raises(HMCError, match=field):
+                await client.get_verified_logical_partition(LPAR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "placement", ["entry", "feed", "profile-element", "profile-attribute"]
+)
+async def test_misplaced_request_identity_stops_running_poll(mock_hmc, placement):
+    entry = synthetic_job("rest-job-running")
+    root = entry
+    resource = entry.find(ATOM + "content")[0]
+    request = resource.find(WEB + "JobRequestInstance")
+    profile = request.find(f"{WEB}JobParameters/{WEB}JobParameter")
+    if placement in {"entry", "feed"}:
+        resource.remove(request)
+        profile.find(WEB + "ParameterValue").text = LPAR
+        if placement == "feed":
+            root = Element(ATOM + "feed")
+            root.append(entry)
+        root.append(request)
+    else:
+        parameters = request.find(WEB + "JobParameters")
+        parameters.remove(profile)
+        if placement == "profile-element":
+            SubElement(parameters, WEB + "LogicalPartitionProfileUUID").text = LPAR
+        else:
+            parameters.set("LogicalPartitionProfileUUID", LPAR)
+    polls = mock_hmc.get(JOB_PATH).mock(
+        side_effect=[response(root), response(synthetic_job("rest-job-completed-ok"))]
+    )
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.wait_for_job_entry(JOB, discovery=IDENTITY)
+    assert polls.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unrelated_metadata_extensions_and_results_keep_their_owners(mock_hmc):
+    entry = synthetic_job("rest-job-completed-ok")
+    resource = entry.find(ATOM + "content")[0]
+    metadata = resource.find(WEB + "Metadata")
+    extension = SubElement(metadata, "{urn:extension}details")
+    extension_entry = SubElement(extension, "{urn:extension}entry")
+    extension_content = SubElement(extension_entry, "{urn:extension}content")
+    SubElement(
+        extension_content, "{urn:extension}JobRequestInstance"
+    ).text = "extension data"
+    parameters = resource.find(f"{WEB}JobRequestInstance/{WEB}JobParameters")
+    unrelated_value = parameters.findall(WEB + "JobParameter")[1].find(
+        WEB + "ParameterValue"
+    )
+    unrelated_value.text = None
+    SubElement(unrelated_value, WEB + "Status").text = "independent value"
+    for branch in ("Progress", "Results"):
+        item = SubElement(resource.find(WEB + branch), WEB + "JobParameter")
+        SubElement(item, WEB + "ParameterName").text = "LogicalPartitionProfileUUID"
+        SubElement(item, WEB + "ParameterValue").text = LPAR
+    mock_hmc.get(JOB_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        job = await client.wait_for_job_entry(JOB, discovery=IDENTITY)
+    assert job["Resource"]["Status"] == "COMPLETED_OK"
+
+
+@pytest.mark.asyncio
+async def test_partition_metadata_belongs_to_each_subobject(mock_hmc):
+    entry = firmware("rest-lpar-entry")
+    capabilities = entry.find(f".//{{{UOM_NS}}}PartitionCapabilities")
+    atom = capabilities.find(f"{{{UOM_NS}}}Metadata/{{{UOM_NS}}}Atom")
+    SubElement(atom, f"{{{UOM_NS}}}AtomID").text = TARGET
+    mock_hmc.get(PARTITION_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        result = await client.get_verified_logical_partition(LPAR)
+    assert result["UUID"].lower() == LPAR.lower()
