@@ -197,6 +197,26 @@ def test_indented_continuation_checks_real_links(tmp_path, prefix):
     assert _report(root) == [f"page.md:{prefix.count(chr(10)) + 1}: missing: real.md"]
 
 
+@pytest.mark.parametrize(
+    ("page", "reports"),
+    [
+        (
+            "- ```sample``` [real](one.md)\n\n[real](two.md)",
+            [(1, "one.md"), (3, "two.md")],
+        ),
+        ("- ```txt\n  literal\n\n[real](missing.md)", [(4, "missing.md")]),
+        ("- first\nlazy continuation\n\n    [real](missing.md)", [(4, "missing.md")]),
+        ("> quoted paragraph\n    [real](missing.md)", [(2, "missing.md")]),
+        ("<!-- note -->\n    [example](literal.md)\n[real](real.md)", [(3, "real.md")]),
+    ],
+)
+def test_code_at_paragraph_boundaries(tmp_path, page, reports):
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        f"page.md:{line}: missing: {target}" for line, target in reports
+    ]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})
