@@ -19,13 +19,11 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    targets; the tracked `*.md` files among them are the files checked. Untracked files —
    including a local-only reference corpus linked into the worktree — are neither read nor
    resolvable, and a tracked file deleted from the work tree resolves as `missing`.
-2. **Link extraction.** The CommonMark block parser supplies the original line ranges for
-   indented and fenced code blocks, including those inside list items. The checker blanks
-   those ranges and masks HTML comments and inline code within their source blocks,
-   keeping line breaks. The complete inline tokenizer identifies escaped delimiters, code
-   spans and comments without treating link destinations or titles as prose. Comments starting in raw
-   HTML are masked through their closing delimiter, even across blank lines or
-   Markdown container boundaries. Their contents cannot open a fence or supply an anchor. Backticks in separate paragraphs or list items cannot form a span. Over the remaining text, so that link text wrapped
+2. **Link extraction.** CommonMark identifies the source lines of indented code,
+   including code inside list items. The checker excludes their targets and anchors,
+   and a literal fence inside an example cannot hide following prose. The existing
+   fenced-code, HTML-comment and inline-code handling applies to ordinary documents.
+   Line breaks are retained so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
    including `<target>` form, and reference definitions `[id]: target`.
 3. **Skipped targets.** A target with a URI scheme (`https:`, `mailto:`, …) or starting
