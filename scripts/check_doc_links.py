@@ -31,11 +31,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_block import StateBlock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
+_BLOCK_PARSER = MarkdownIt("commonmark").disable(["inline", "text_join"])
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
 )
@@ -59,7 +59,7 @@ _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 class DocLinksError(Exception):
-    """The guard could not read its inputs."""
+    """The guard could not read or check its inputs."""
 
 
 def _tracked(root: Path) -> list[str]:
@@ -91,48 +91,28 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _preserve_deep_container(
-    state: StateBlock, start: int, end: int, silent: bool
-) -> bool:
-    """Leave an over-nested container unmasked without discarding the document tail."""
-    if silent or state.level < _MAX_CONTAINER_DEPTH:
-        return False
-    # Let CommonMark find the container end, including lazy paragraph continuations.
-    # Discard only the tokens produced here so ambiguous source stays checkable.
-    original_parser, original_tokens = state.md, state.tokens
-    state.md, state.tokens = _FLAT_PARSER, []
-    try:
-        _FLAT_PARSER.block.tokenize(state, start, end)
-    finally:
-        state.md, state.tokens = original_parser, original_tokens
-    return True
-
-
-_BLOCK_PARSER = MarkdownIt("commonmark").disable(["inline", "text_join"])
-_MAX_CONTAINER_DEPTH = _BLOCK_PARSER.options.maxNesting
-# A list adds two token levels. Allow the rule to run before markdown-it's
-# built-in limit, which otherwise discards the remainder of the input range.
-_BLOCK_PARSER.options.maxNesting += 2
-_FLAT_PARSER = MarkdownIt(
-    "commonmark", {"maxNesting": _BLOCK_PARSER.options.maxNesting}
-)
-_FLAT_PARSER.disable(["list", "blockquote"])
-_BLOCK_PARSER.block.ruler.before(
-    "code", "preserve_deep_container", _preserve_deep_container
-)
-
-
-def _without_code_blocks(text: str) -> str:
+def _without_code_blocks(text: str, source: str) -> str:
     """Blank block code and HTML comments, preserving source line numbers."""
     lines = text.split("\n")
+    limit = _BLOCK_PARSER.options.maxNesting
     for token in _BLOCK_PARSER.parse(text):
+        if token.map is None:
+            continue
+        start, end = token.map
+        if (
+            token.type in {"list_item_open", "blockquote_open"}
+            and token.level + 1 >= limit
+        ):
+            raise DocLinksError(
+                f"{source}:{start + 1}: Markdown nesting limit reached ({limit} token levels); "
+                "reduce list or blockquote nesting so the document can be checked."
+            )
         unclosed_comment = (
             token.type == "html_block"
             and token.content.lstrip().startswith("<!--")
             and "-->" not in token.content
         )
-        if token.map and (token.type in {"code_block", "fence"} or unclosed_comment):
-            start, end = token.map
+        if token.type in {"code_block", "fence"} or unclosed_comment:
             lines[start:end] = [""] * (end - start)
     return _HTML_COMMENT.sub(_blank, "\n".join(lines))
 
@@ -146,12 +126,12 @@ def slugify(text: str) -> str:
     return text.replace(" ", "-")
 
 
-def anchors(text: str) -> set[str]:
+def anchors(text: str, source: str = "<input>") -> set[str]:
     """Every fragment a link may name in the Markdown document *text*."""
     html: set[str] = set()
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
-    rendered = _without_code_blocks(text)
+    rendered = _without_code_blocks(text, source)
     html.update(_HTML_ANCHOR.findall(_CODE_SPAN.sub(_blank, rendered)))
     for line in rendered.split("\n"):
         heading = _ATX.match(line)
@@ -165,9 +145,9 @@ def anchors(text: str) -> set[str]:
     return html | slugs
 
 
-def _targets(text: str) -> list[tuple[int, str]]:
+def _targets(text: str, source: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
-    prose = _CODE_SPAN.sub(_blank, _without_code_blocks(text))
+    prose = _CODE_SPAN.sub(_blank, _without_code_blocks(text, source))
     starts = [0] + [offset + 1 for offset, char in enumerate(prose) if char == "\n"]
     found = [
         (match.start(), match.group(2))
@@ -207,7 +187,7 @@ class _Tree:
 
     def anchors(self, path: str) -> set[str]:
         if path not in self._anchors:
-            self._anchors[path] = anchors(self.read(path))
+            self._anchors[path] = anchors(self.read(path), path)
         return self._anchors[path]
 
 
@@ -248,7 +228,7 @@ def _scan(root: Path) -> tuple[list[str], int, int]:
     problems: list[str] = []
     checked = 0
     for source in documents:
-        for line, target in _targets(tree.read(source)):
+        for line, target in _targets(tree.read(source), source):
             if _is_external(target):
                 continue
             checked += 1

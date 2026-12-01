@@ -68,9 +68,10 @@ classification (#2045). It reads source text for link targets, heading slugs and
      fragment names an anchor GitHub renders for that target
    - the gate reads tracked files only; it never opens the local-only corpus
 3. **Accepted failure classes**
-   - at the CommonMark parser's nesting limit, links in the affected container are checked
-     as source text. A literal example there can be reported. Normal code-block masking
-     resumes outside that container, and genuine links remain checkable throughout
+   - when a list item or blockquote reaches the CommonMark parser's block nesting limit
+     (20 token levels in the pinned version), analysis may be incomplete. The checker
+     exits 1 and names the document and opening line. Reduce its list or blockquote
+     nesting and rerun the checker. Each list item contributes two levels.
    - setext headings (`Title` + `===`) are not anchors: none exist in tracked files; a
      link to one fails loudly and the fix is an ATX heading
    - fragments on non-Markdown targets (`file.py#L10`) are not checked: GitHub resolves

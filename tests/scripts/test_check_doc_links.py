@@ -218,7 +218,7 @@ def test_indented_continuation_checks_real_links(tmp_path, prefix):
             [(4, "real.md")],
         ),
         (
-            "- " * 10 + "item\nlazy continuation\n\n    [real](real.md)",
+            "- " * 9 + "item\nlazy continuation\n\n    [real](real.md)",
             [(4, "real.md")],
         ),
         ("- first\nlazy continuation\n\n    [real](missing.md)", [(4, "missing.md")]),
@@ -233,27 +233,30 @@ def test_code_at_paragraph_boundaries(tmp_path, page, reports):
     ]
 
 
-@pytest.mark.parametrize("depth", [10, 12])
-def test_deep_list_keeps_links_and_resumes_code_masking(tmp_path, depth):
-    page = (
-        "- " * depth
-        + "[deep](deep.md)\n\n"
-        + "  " * depth
-        + "[inside](inside.md)\n\n"
-        + "  " * depth
-        + "    [example](deep-example.md)\n\n"
-        "# Examples\n\n"
-        "~~~text\n[example](fenced.md)\n~~~\n\n"
-        "    [example](indented.md)\n\n"
-        "[real](broken.md)\n"
+@pytest.mark.parametrize(
+    "nested",
+    [
+        "- " * 10 + "    `\n# [real](gone.md) `",
+        "- " * 11 + "# H\nplain\n\n    [literal](literal.md)",
+        "> " * 20 + "nested",
+        "> " * 19 + "- item",
+    ],
+)
+@pytest.mark.parametrize("linked", [False, True], ids=["document", "fragment-target"])
+def test_nesting_limit_reports_document_and_opening_line(
+    tmp_path, capsys, nested, linked
+):
+    files = {"nested.md": "# Section\n\n" + nested}
+    if linked:
+        files["a.md"] = "[target](nested.md#section)\n"
+    root = _repo(tmp_path / "repo", files)
+    assert check_doc_links.main(["--repo-root", str(root)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == (
+        "ERROR: nested.md:3: Markdown nesting limit reached (20 token levels); "
+        "reduce list or blockquote nesting so the document can be checked.\n"
     )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [
-        "page.md:1: missing: deep.md",
-        "page.md:3: missing: inside.md",
-        "page.md:5: missing: deep-example.md",
-        "page.md:15: missing: broken.md",
-    ]
 
 
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
