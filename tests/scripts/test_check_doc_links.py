@@ -308,6 +308,43 @@ def test_backtick_escapes_beside_comment(tmp_path, count, visible):
     assert _report(root) == [*expected, "page.md:5: missing: after.md"]
 
 
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "Use ` here.\n<!-- ` [example](ghost.md) <a id='ghost'></a> -->",
+        "<!-- start\n\n[example](ghost.md) <a id='ghost'></a>\n-->",
+        "<!-- start\n\n~~~\n[example](ghost.md) <a id='ghost'></a>\n-->",
+    ],
+)
+def test_raw_html_comment_hides_links_and_anchors(tmp_path, comment):
+    page = f"<details>\n{comment}\n</details>\n\n[jump](#ghost) [real](missing.md)\n"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    link_line = page.count("\n")
+    assert _report(root) == [
+        f"page.md:{link_line}: anchor: #ghost",
+        f"page.md:{link_line}: missing: missing.md",
+    ]
+
+
+def test_raw_html_comment_continues_outside_a_blockquote(tmp_path):
+    page = (
+        "> <details>\n> <!-- first\n\n"
+        "--> [first](one.md) <!-- second\n\n~~~\n[example](ghost.md)\n-->\n"
+        "[second](two.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:4: missing: one.md", "page.md:9: missing: two.md"]
+
+
+def test_raw_html_attribute_and_comment_terminator(tmp_path):
+    page = (
+        '<details title="<!-- literal">\n[visible](one.md)\n'
+        "<!-- [example](ghost.md) --!> [visible](two.md)\n</details>\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:2: missing: one.md", "page.md:3: missing: two.md"]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})

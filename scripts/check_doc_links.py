@@ -28,11 +28,13 @@ import subprocess  # nosec B404
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 from markdown_it.parser_inline import RuleFuncInlineType
+from markdown_it.rules_block import StateBlock, html_block
 from markdown_it.rules_inline import StateInline, backtick, html_inline, image
 from markdown_it.token import Token
 from markdown_it.utils import EnvType
@@ -54,6 +56,7 @@ _LINK = re.compile(
 _REFERENCE = re.compile(
     r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)", re.MULTILINE
 )
+_HTML_COMMENT_END = re.compile(r"--!?>")
 _MASK_BOUNDARY = re.compile(r"(?=`|<!--|-->)")
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _ATX = re.compile(
@@ -92,6 +95,77 @@ def _tracked(root: Path) -> list[str]:
         reason = " ".join(result.stderr.split())
         raise DocLinksError(f"`git ls-files -z` failed in {root}: {reason}")
     return [path for path in result.stdout.split("\0") if path]
+
+
+class _HtmlComments(HTMLParser):
+    """Locate real comment openers, excluding tag attributes and raw-text elements."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self.starts: list[int] = []
+        self._lines = [0, *(match.end() for match in re.finditer("\n", text))]
+        # Close an unfinished comment for handle_comment; its real ending is
+        # looked up in the full document, beyond this CommonMark block if needed.
+        self.feed(text + "-->")
+
+    def handle_comment(self, data: str) -> None:
+        line, column = self.getpos()
+        self.starts.append(self._lines[line - 1] + column)
+
+
+def _extend_html_comments(state: StateBlock, first: int, start: int, end: int) -> None:
+    """Record raw comment ranges and consume their continuation in this container."""
+    ranges = state.env.setdefault("html_comment_ranges", [])
+    while first < (last := state.eMarks[state.line - 1]):
+        block = state.src[first:last]
+        if "<!--" not in block:
+            break
+        for position in _HtmlComments(block).starts:
+            opening = first + position
+            if not state.src.startswith("<!--", opening):
+                continue
+            closer = _HTML_COMMENT_END.search(state.src, opening + 2)
+            stop = closer.end() if closer else len(state.src)
+            if not ranges or opening >= ranges[-1][1]:
+                ranges.append((opening, stop))
+        if not ranges or ranges[-1][1] <= last:
+            break
+        first = ranges[-1][1]
+        state.line = min(end, bisect.bisect_left(state.eMarks, first, lo=start) + 1)
+
+
+def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    if not html_block(state, start, end, silent):
+        return False
+    if not silent:
+        _extend_html_comments(state, state.bMarks[start], start, end)
+        state.tokens[-1].map = [start, state.line]
+    return True
+
+
+def _comment_continuation(
+    state: StateBlock, start: int, end: int, silent: bool
+) -> bool:
+    """Carry a raw HTML comment out of a list item or blockquote, if necessary."""
+    ranges = state.env.get("html_comment_ranges")
+    if not ranges or not ranges[-1][0] <= state.bMarks[start] < ranges[-1][1]:
+        return False
+    if not silent:
+        state.line = min(
+            end, bisect.bisect_left(state.eMarks, ranges[-1][1], lo=start) + 1
+        )
+        _extend_html_comments(state, ranges[-1][1], start, end)
+        token = state.push("html_block", "", 0)
+        token.map = [start, state.line]
+    return True
+
+
+_BLOCK_PARSER.block.ruler.at(
+    "html_block", _raw_html_block, {"alt": ["paragraph", "reference", "blockquote"]}
+)
+_BLOCK_PARSER.block.ruler.before(
+    "code", "raw_comment_continuation", _comment_continuation
+)
 
 
 def _record_source_range(rule: RuleFuncInlineType) -> RuleFuncInlineType:
@@ -166,11 +240,15 @@ def _inline_views(block: str, content: str, environment: EnvType) -> tuple[str, 
 
 def _visible_source(text: str, source: str) -> tuple[str, str]:
     """Return prose and heading source; headings retain their inline-code text."""
-    prose = text.split("\n")
-    headings = prose.copy()
     limit = _BLOCK_PARSER.options.maxNesting
     environment: EnvType = {}
-    for token in _BLOCK_PARSER.parse(text, environment):
+    tokens = _BLOCK_PARSER.parse(text, environment)
+    visible_text = list(text)
+    for first, last in environment.get("html_comment_ranges", []):
+        visible_text[first:last] = re.sub(r"[^\n]", " ", text[first:last])
+    prose = "".join(visible_text).split("\n")
+    headings = prose.copy()
+    for token in tokens:
         if token.map is None:
             continue
         start, end = token.map
@@ -186,10 +264,6 @@ def _visible_source(text: str, source: str) -> tuple[str, str]:
             prose[start:end] = headings[start:end] = [""] * (end - start)
         elif token.type in {"inline", "html_block", "definition"}:
             block = "\n".join(prose[start:end])
-            if token.type == "html_block" and token.content.lstrip().startswith("<!--"):
-                # Block comments end at the first '-->', including the end of '--->'.
-                prefix, closer, suffix = block.partition("-->")
-                block = re.sub(r"[^\n]", " ", prefix + closer) + suffix
             content = token.content if token.type == "inline" else block
             visible, heading = _inline_views(block, content, environment)
             prose[start:end] = visible.split("\n")

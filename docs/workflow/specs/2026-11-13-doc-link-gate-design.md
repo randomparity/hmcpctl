@@ -23,8 +23,9 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    indented and fenced code blocks, including those inside list items. The checker blanks
    those ranges and masks HTML comments and inline code within their source blocks,
    keeping line breaks. The complete inline tokenizer identifies escaped delimiters, code
-   spans and comments without treating link destinations or titles as prose. HTML
-   block comments are masked through the block parser’s closing delimiter. Backticks in separate paragraphs or list items cannot form a span. Over the remaining text, so that link text wrapped
+   spans and comments without treating link destinations or titles as prose. Comments starting in raw
+   HTML are masked through their closing delimiter, even across blank lines or
+   Markdown container boundaries. Their contents cannot open a fence or supply an anchor. Backticks in separate paragraphs or list items cannot form a span. Over the remaining text, so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
    including `<target>` form, and reference definitions `[id]: target`.
 3. **Skipped targets.** A target with a URI scheme (`https:`, `mailto:`, …) or starting
