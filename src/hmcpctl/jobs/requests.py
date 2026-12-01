@@ -6,7 +6,11 @@ changes to a ``do/*`` payload do not require editing lifecycle code.
 
 from __future__ import annotations
 
+from ipaddress import IPv4Address, IPv4Network
 from typing import Literal, get_args
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..xmlutil import WEB_NS, escapes_string_arguments
 
@@ -14,7 +18,7 @@ LuType = Literal["THIN", "THICK"]
 DeviceType = Literal["VirtualIO_Disk", "VirtualIO_Image"]
 RemoteRestartOperation = Literal["validate", "recover", "restart", "cleanup", "cancel"]
 BootMode = Literal["norm", "dd", "ds", "of", "sms"]
-PowerOnOperationType = Literal["activate"]
+PowerOnOperationType = Literal["activate", "netboot"]
 # The PowerOn job's own keylock spelling, not the creation-time ``Keylock``
 # vocabulary in ``documents/lpar.py`` (``normal``/``manual``/``auto``).
 PowerOnKeylock = Literal["manual", "norm"]
@@ -28,7 +32,7 @@ POWER_ON_KEYLOCKS = frozenset(get_args(PowerOnKeylock))
 POWER_OFF_OPERATIONS = frozenset(get_args(PowerOffOperation))
 
 _JOB_TEMPLATE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<JobRequest xmlns="{ns}" xmlns:JobRequest="{ns}" schemaVersion="V1_0">
+<JobRequest xmlns="{ns}" xmlns:JobRequest="{ns}" schemaVersion="{root_version}">
   <Metadata><Atom/></Metadata>
   <RequestedOperation kb="CUR" kxe="false" schemaVersion="V1_0">
     <Metadata><Atom/></Metadata>
@@ -55,8 +59,12 @@ def build_job_request(
     operation: str,
     group: str,
     parameters: dict[str, str] | None = None,
+    *,
+    root_version: Literal["V1_0", "V1_1_0", "V1_2_0"] = "V1_0",
 ) -> str:
     """Build and XML-escape a JobRequest document for a ``do/*`` operation."""
+    if root_version not in {"V1_0", "V1_1_0", "V1_2_0"}:
+        raise ValueError("Unsupported JobRequest root schema version")
     params_xml = ""
     if parameters:
         params_xml = "\n".join(
@@ -64,14 +72,55 @@ def build_job_request(
             for name, value in parameters.items()
         )
     return _JOB_TEMPLATE.format(
-        ns=WEB_NS, operation=operation, group=group, parameters=params_xml
+        ns=WEB_NS,
+        operation=operation,
+        group=group,
+        parameters=params_xml,
+        root_version=root_version,
     )
+
+
+class Netboot(BaseModel):
+    """Static IPv4 boot coordinates and the MAC on the requested partition profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    adapter_mac: str = Field(
+        pattern=r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$",
+        description="Colon-separated MAC of the intended boot adapter on the selected profile.",
+    )
+    ip_address: str = Field(
+        description="Static IPv4 address for the booting partition."
+    )
+    server_ip_address: str = Field(
+        description="IPv4 address of an operator-allowlisted boot server."
+    )
+    gateway: str = Field(description="IPv4 gateway for the booting partition.")
+    subnet_mask: str = Field(
+        description="Contiguous dotted IPv4 subnet mask for the client address."
+    )
+
+    @field_validator("ip_address", "server_ip_address", "gateway", "subnet_mask")
+    @classmethod
+    def _ipv4(cls, value: str) -> str:
+        return str(IPv4Address(value))
+
+    @field_validator("subnet_mask")
+    @classmethod
+    def _netmask(cls, value: str) -> str:
+        network = IPv4Network(f"0.0.0.0/{value}")
+        if str(network.netmask) != value:
+            raise ValueError("subnet_mask must be a contiguous dotted IPv4 netmask")
+        return value
 
 
 def validate_power_on_activation(
     bootmode: BootMode,
     operation_type: PowerOnOperationType | None,
     keylock: PowerOnKeylock | None,
+    *,
+    profile_uuid: str | None = None,
+    netboot: Netboot | None = None,
 ) -> None:
     """Validate the PowerOn activation vocabularies for direct callers.
 
@@ -91,12 +140,36 @@ def validate_power_on_activation(
         allowed = ", ".join(sorted(POWER_ON_KEYLOCKS))
         raise ValueError(f"PowerOn keylock must be one of: {allowed}")
 
+    if operation_type == "netboot":
+        if not profile_uuid:
+            raise ValueError("PowerOn netboot requires partition_profile_uuid")
+        try:
+            UUID(profile_uuid)
+        except ValueError as exc:
+            raise ValueError(
+                "PowerOn netboot requires a valid partition_profile_uuid"
+            ) from exc
+        if not isinstance(netboot, Netboot):
+            raise ValueError(
+                "PowerOn netboot requires netboot with adapter_mac, ip_address, "
+                "server_ip_address, gateway and subnet_mask"
+            )
+        if keylock is not None or bootmode != "norm":
+            raise ValueError(
+                "PowerOn netboot requires default boot mode and no keylock"
+            )
+    elif netboot is not None:
+        raise ValueError("PowerOn netboot coordinates require operation_type=netboot")
+
 
 def power_on_lpar_job(
     profile_uuid: str | None = None,
     bootmode: BootMode = "norm",
     operation_type: PowerOnOperationType | None = None,
     keylock: PowerOnKeylock | None = None,
+    *,
+    netboot: Netboot | None = None,
+    slot_physical_location_code: str | None = None,
 ) -> str:
     """Build a PowerOn request for one logical partition.
 
@@ -108,12 +181,33 @@ def power_on_lpar_job(
     keylock position to the HMC. A call passing none of the four emits the
     document this builder has always emitted.
 
-    ``operation_type`` is validated but never sent: ``activate``, its only
-    value, is the job's default, and a V10R3 HMC refuses the ``OperationType``
-    parameter with "Parameter 'OperationType' is not allowed for this Job."
-    (#1392, ADR 0161). Stating it emits the document omitting it emits.
+    Ordinary activate omits OperationType (ADR 0161). Network boot uses the
+    verified static IPv4 envelope and the physical location from profile discovery.
     """
-    validate_power_on_activation(bootmode, operation_type, keylock)
+    validate_power_on_activation(
+        bootmode, operation_type, keylock, profile_uuid=profile_uuid, netboot=netboot
+    )
+    if netboot is not None and profile_uuid is not None:
+        if not slot_physical_location_code or not slot_physical_location_code.strip():
+            raise ValueError("PowerOn netboot requires slot_physical_location_code")
+        return build_job_request(
+            "PowerOn",
+            "LogicalPartition",
+            {
+                "OperationType": "netboot",
+                "LogicalPartitionProfileUUID": profile_uuid,
+                "SlotPhysicalLocationCode": slot_physical_location_code,
+                "ConnectionSpeed": "auto",
+                "DuplexMode": "auto",
+                "IPAddress": netboot.ip_address,
+                "ServerIPAddress": netboot.server_ip_address,
+                "Gateway": netboot.gateway,
+                "SubnetMask": netboot.subnet_mask,
+            },
+            root_version="V1_2_0",
+        )
+    if slot_physical_location_code is not None:
+        raise ValueError("slot_physical_location_code requires operation_type=netboot")
     parameters = {"force": "false", "novsi": "true", "bootmode": bootmode}
     if profile_uuid:
         parameters["LogicalPartitionProfile"] = profile_uuid

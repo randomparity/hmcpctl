@@ -143,3 +143,13 @@ and the vocabulary stays `activate` alone, so the decision above stands. Whether
 `OperationType` with any other value, or beside `LogicalPartitionProfile`, is untested; #868
 needs a live read of the PowerOn job's schema before it widens the `Literal` and puts the
 parameter back on the wire.
+
+## Amendment (#868) — static IPv4 network boot
+
+Ordinary PowerOn retains the original payload and request headers. Explicit network boot
+uses a contained profile, its MAC-verified adapter location, and the individually supplied
+IPv4 client, server, gateway and mask. The operation requires an inactive AIX/Linux partition.
+The matched MCP grant must explicitly permit netboot and the selected connection must list
+the server address. The December 1 probe establishes the accepted envelope. The client
+requires those fields as policy. [Evidence](../workflow/poweron-netboot-discovery-2032.md)
+and [design](../workflow/specs/2026-12-01-lpar-ipv4-netboot-design.md).

@@ -9,6 +9,7 @@ from rich.text import Text
 
 from ...jobs import (
     BootMode,
+    Netboot,
     PowerOffOperation,
     PowerOnKeylock,
     PowerOnOperationType,
@@ -72,10 +73,38 @@ def lpars_power_on(
         "--keylock",
         help="Keylock position to activate with (norm is normal); omitted, the HMC decides",
     ),
+    adapter_mac: str | None = typer.Option(
+        None, "--adapter-mac", help="Network boot profile adapter MAC"
+    ),
+    ip_address: str | None = typer.Option(
+        None, "--ip-address", help="Network boot client IPv4 address"
+    ),
+    server_ip_address: str | None = typer.Option(
+        None, "--server-ip-address", help="Allowlisted boot server IPv4 address"
+    ),
+    gateway: str | None = typer.Option(
+        None, "--gateway", help="Network boot IPv4 gateway"
+    ),
+    subnet_mask: str | None = typer.Option(
+        None, "--subnet-mask", help="Network boot dotted IPv4 netmask"
+    ),
 ) -> None:
     """Power on an LPAR (submits a PowerOn job)."""
     validate_wait_timing(wait, timeout, interval)
-    _confirm_power(name_or_uuid, "PowerOn", yes)
+    coordinates = {
+        "adapter_mac": adapter_mac,
+        "ip_address": ip_address,
+        "server_ip_address": server_ip_address,
+        "gateway": gateway,
+        "subnet_mask": subnet_mask,
+    }
+    supplied = {key: value for key, value in coordinates.items() if value is not None}
+    netboot = (
+        Netboot.model_validate(supplied)
+        if supplied or operation_type == "netboot"
+        else None
+    )
+    _confirm_power(name_or_uuid, "PowerOn netboot" if netboot else "PowerOn", yes)
     result = with_client(
         lambda hmc: power_on_lpar(
             hmc,
@@ -90,6 +119,7 @@ def lpars_power_on(
             partition_profile_uuid=partition_profile,
             operation_type=operation_type,
             keylock=keylock,
+            netboot=netboot,
         )
     )
     _render_power_on(result, name_or_uuid)

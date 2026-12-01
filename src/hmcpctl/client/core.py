@@ -1657,7 +1657,12 @@ class HMCClient(
     # Jobs (long-running operations)
 
     async def submit_job(
-        self, job_path: str, job_request_xml: str
+        self,
+        job_path: str,
+        job_request_xml: str,
+        *,
+        schema_version: Literal["V1_2_0"] | None = None,
+        accept: Literal["application/atom+xml", "*/*"] = "application/atom+xml",
     ) -> dict[str, Any] | None:
         """PUT a JobRequest to /rest/api/uom/.../do/{Operation} and return the job.
 
@@ -1668,14 +1673,11 @@ class HMCClient(
         types, and atom+xml Accept — as confirmed by the ansible-power-hmc
         reference implementation.
         """
+        headers = {"Content-Type": f"{MEDIA_WEB}; type=JobRequest", "Accept": accept}
+        if schema_version is not None:
+            headers["X-HMC-Schema-Version"] = schema_version
         resp = await self._request(
-            "PUT",
-            job_path,
-            content=job_request_xml,
-            headers={
-                "Content-Type": f"{MEDIA_WEB}; type=JobRequest",
-                "Accept": "application/atom+xml",
-            },
+            "PUT", job_path, content=job_request_xml, headers=headers
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)

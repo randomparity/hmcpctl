@@ -25,7 +25,7 @@ from ...documents.lpar_memory import (
     LparMemoryStatisticsReset,
 )
 from ...documents.lpar_processors import LparProcessorChange, LparProcessorMove
-from ...jobs import BootMode, PowerOnKeylock, PowerOnOperationType
+from ...jobs import BootMode, Netboot, PowerOnKeylock, PowerOnOperationType
 from ...operations.affinity.rest import ProvisionAffinityAssessment
 from ...operations.lpar.activation import (
     LparPowerOnOutcome,
@@ -467,10 +467,11 @@ def hmc_power_on_lpar(
     operation_type: PowerOnOperationType | None = None,
     keylock: PowerOnKeylock | None = None,
     *,
+    netboot: Netboot | None = None,
     profile: str | None = None,
     system_name_or_uuid: str | None = None,
 ) -> LparPowerOnOutcome:
-    """Submit a PowerOn job for a logical partition, optionally against a partition-profile UUID — not `profile`, which selects the HMC connection.
+    """Activate a logical partition, optionally using a partition-profile UUID or an authorized static IPv4 network boot.
 
     lpar_name_or_uuid: accepts either a PartitionName or a UUID
     (find it with hmc_list_lpars). Returns ``already_activated``, nullable ``job``,
@@ -534,6 +535,11 @@ def hmc_power_on_lpar(
         operation_type: PowerOn operation type; activate states the default
             explicitly and is never sent, because the HMC refuses an
             OperationType parameter for it.
+        netboot: Static IPv4 network boot coordinates. Set operation_type=netboot,
+            partition_profile_uuid and adapter_mac, ip_address, server_ip_address,
+            gateway and subnet_mask in netboot. The server must be operator-allowlisted
+            and the matching MCP grant must enable allow_netboot. An inactive AIX/Linux
+            partition and a unique MAC match on the profile are required even with force.
         keylock: Keylock position to activate with — manual or norm (normal), the
             PowerOn job's own spelling, not the creation-time normal/manual/auto.
             Omit it to send no keylock parameter and leave the position to the HMC.
@@ -554,6 +560,7 @@ def hmc_power_on_lpar(
             partition_profile_uuid=partition_profile_uuid,
             operation_type=operation_type,
             keylock=keylock,
+            netboot=netboot,
         ),
         profile=profile,
     )
