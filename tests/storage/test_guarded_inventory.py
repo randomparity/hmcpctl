@@ -210,3 +210,17 @@ def test_refuses_invalid_physical_identity(fault):
         root.find("{*}Metadata/{*}Atom/{*}AtomID").text = VIOS
     with pytest.raises(HMCError):
         parsed_inventory(ET.tostring(root), REQUEST, "VolumeGroup")
+
+
+@pytest.mark.parametrize("fault", ["namespace", "missing relation"])
+def test_guarded_atom_link_requires_namespace_and_relation(fault):
+    from hmcpctl.client.volume_group_inventory import parsed_inventory
+
+    root = DET.fromstring(capture())
+    link = root.find("{*}link[@rel='SELF']")
+    if fault == "namespace":
+        link.tag = "{urn:example}link"
+    else:
+        del link.attrib["rel"]
+    with pytest.raises(HMCError, match="link"):
+        parsed_inventory(ET.tostring(root), REQUEST, "VolumeGroup")

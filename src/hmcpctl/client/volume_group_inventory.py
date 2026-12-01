@@ -58,13 +58,12 @@ def _reference(href: str | None, request: str, query: str) -> str:
 def _check_links(
     element: Element, paths: set[str], request: str, *, required: bool = False
 ) -> None:
-    links = [
-        child
-        for child in element.findall(_ATOM + "link")
-        if child.get("rel", "").casefold() == "self"
-    ]
+    atom_links = [child for child in element if localname(child.tag) == "link"]
+    if any(link.tag != _ATOM + "link" or not link.get("rel") for link in atom_links):
+        raise ValueError("storage link has an unverified namespace or relation")
+    links = [link for link in atom_links if link.get("rel", "").casefold() == "self"]
     if element.tag == _ATOM + "feed":
-        for link in element.findall(_ATOM + "link"):
+        for link in atom_links:
             if link.get("rel", "").casefold() in {"first", "last"} and (
                 _reference(link.get("href"), request, urlsplit(request).query)
                 not in paths
