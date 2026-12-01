@@ -149,16 +149,23 @@ async def _target(
     )
     if not isinstance(feed, list) or len(json.dumps(feed).encode()) > LIMIT:
         raise ValueError("partition containment feed is malformed or oversized")
+    if any(
+        not isinstance(entry, dict)
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        for entry in feed
+    ):
+        raise ValueError("partition containment feed has a missing or malformed UUID")
     matches = [
         e
         for e in feed
-        if (is_uuid(partition) and e.get("UUID", "").casefold() == partition.casefold())
+        if (is_uuid(partition) and e["UUID"].casefold() == partition.casefold())
         or (
             not is_uuid(partition)
             and _text(e.get("Resource", {}).get("PartitionName")) == partition
         )
     ]
-    if len(matches) != 1 or not is_uuid(matches[0].get("UUID", "")):
+    if len(matches) != 1:
         raise ValueError("partition is missing,ambiguous or outside the managed system")
     uuid = matches[0]["UUID"]
     if kind == "LogicalPartition":
@@ -295,6 +302,19 @@ async def list_partition_profiles(
     )
 
 
+async def read_selected_native_profile(
+    hmc: HMCClient,
+    lpar_name_or_uuid: str,
+    profile_selector: str,
+    *,
+    system_name_or_uuid: str,
+    partition_type: PartitionKind = "LogicalPartition",
+) -> NativeProfile:
+    """Resolve one exact profile name/UUID within its owning partition."""
+    target = await _target(hmc, system_name_or_uuid, lpar_name_or_uuid, partition_type)
+    return _choose(await _inventory(hmc, target), profile_selector)
+
+
 async def read_partition_profile(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
@@ -304,8 +324,14 @@ async def read_partition_profile(
     partition_type: PartitionKind = "LogicalPartition",
 ) -> PartitionProfileRecord:
     """Resolve one exact profile name/UUID within its owning partition."""
-    target = await _target(hmc, system_name_or_uuid, lpar_name_or_uuid, partition_type)
-    return _record(_choose(await _inventory(hmc, target), profile_selector))
+    native = await read_selected_native_profile(
+        hmc,
+        lpar_name_or_uuid,
+        profile_selector,
+        system_name_or_uuid=system_name_or_uuid,
+        partition_type=partition_type,
+    )
+    return _record(native)
 
 
 def _outcome(action, target, profile: NativeProfile | None, name: str | None = None):

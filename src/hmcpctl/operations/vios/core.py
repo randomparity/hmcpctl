@@ -27,7 +27,7 @@ from hmcpctl.operations.systems.fleet import (
 from ...documents.lpar import (
     LparResources,
     build_vios_document,
-    reject_update_weight_on_create,
+    reject_update_only_processor_fields,
 )
 from ...documents.lpar_affinity_group import AffinityGroupID, validate_affinity_group_id
 from ...documents.lpar_creation_memory import LparCreationMemory
@@ -157,7 +157,7 @@ async def create_vios(
         completed = complete_create_resources(resources)
         if completed is None or completed.dedicated is not False:
             raise ValueError("Shared memory requires known shared processor resources")
-    reject_update_weight_on_create(resources)
+    reject_update_only_processor_fields(resources)
     validate_serial_input(virtual_serial_adapters, max_virtual_slots)
     if memory_layout is not None:
         if not isinstance(memory_layout, LparMemoryLayout):

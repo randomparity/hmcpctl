@@ -21,6 +21,7 @@ from live_test.arms import (
     lpar_vscsi_client,
     lpar_vtpm,
     memory_quantities,
+    partition_processor_pool,
     processor_quantities,
     processor_sharing_weight,
     provision_boot,
@@ -49,6 +50,12 @@ def lpar_config_inputs_from_document(
     """
     config = document.get("config")
     system = config.get("system_name") if isinstance(config, dict) else None
+    if partition_processor_pool.SUBTASK in subtasks and (
+        not isinstance(system, str) or not system.strip()
+    ):
+        raise ValueError(
+            "ST76 recovery requires a readable nonempty config.system_name"
+        )
     if processor_sharing_weight.SUBTASK in subtasks and (
         not isinstance(system, str) or not system.strip()
     ):
@@ -66,6 +73,7 @@ def lpar_config_inputs_from_document(
             lpar_reconfigure.SUBTASK,
             memory_quantities.SUBTASK,
             processor_quantities.SUBTASK,
+            partition_processor_pool.SUBTASK,
             processor_sharing_weight.SUBTASK,
             lpar_security_policy.SUBTASK,
             lpar_hardware_memory.SUBTASK,

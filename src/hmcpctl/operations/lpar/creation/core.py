@@ -35,7 +35,7 @@ from ....documents.lpar import (
     LparSettings,
     PartitionType,
     build_lpar_document,
-    reject_update_weight_on_create,
+    reject_update_only_processor_fields,
     validate_keylock,
     validate_partition_type,
 )
@@ -303,7 +303,7 @@ async def _create_via_cli(
 
 def validate_lpar_creation(creation: LparCreation) -> None:
     """Validate creation admission without opening a client or reading HMC state."""
-    reject_update_weight_on_create(creation.resources)
+    reject_update_only_processor_fields(creation.resources)
     if not isinstance(creation.physical_io, LparPhysicalIO):
         raise TypeError("physical_io must be LparPhysicalIO")
     if not isinstance(creation.start_settings, LparStartSettings):

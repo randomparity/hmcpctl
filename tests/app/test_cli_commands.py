@@ -7326,3 +7326,39 @@ def test_processor_pool_update_tsv_reports_both_errors(monkeypatch):
     assert result.exit_code == 1
     assert "Submission: submission unknown" in result.stderr
     assert "Readback: readback unavailable" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"), [("--pool-id", 1), ("--pool-name", "1")]
+)
+def test_pool_assignment_cli_preserves_selector_type(
+    option, expected, monkeypatch, fake_hmc
+):
+    operation = AsyncMock(
+        return_value=LparPcieWorkflowResult(
+            False, True, {"UUID": LPAR_UUID}, None, (), ()
+        )
+    )
+    monkeypatch.setattr(cli_lpar_modify, "modify_lpar", operation)
+    result = RUNNER.invoke(
+        cli.app,
+        ["lpars", "modify", LPAR_UUID, "--system", "system", option, "1", "--yes"],
+    )
+    assert result.exit_code == 0, result.output
+    assert operation.await_args.args[2].shared_processor_pool == expected
+
+
+@pytest.mark.parametrize(
+    "options",
+    [["--pool-id", "0"], ["--pool-id", "1", "--pool-name", "1", "--system", "test"]],
+)
+def test_pool_assignment_cli_refuses_invalid_scope_before_confirmation(
+    options, monkeypatch
+):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Invalid pool assignment reached confirmation or the client")
+
+    monkeypatch.setattr(typer, "confirm", forbidden)
+    monkeypatch.setattr(cli_lpar_modify, "with_client", forbidden)
+    result = RUNNER.invoke(cli.app, ["lpars", "modify", LPAR_UUID, *options])
+    assert result.exit_code == 2, result.output

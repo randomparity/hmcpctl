@@ -696,6 +696,17 @@ _STATIC_VERDICTS = {
         ),
         "{config.system_name}",
     ),
+    "partition-processor-pool": ArmVerdict(
+        "partition-processor-pool",
+        True,
+        "configuration validated",
+        (
+            "managed system {config.system_name}",
+            "one owned inactive shared scratch LPAR, move from the default pool to a configured pool and back; delete only this run's scratch partition",
+            "require capacity on both legs; read current configuration, pool membership and saved profile; no pool configuration or activation",
+        ),
+        "{config.system_name}",
+    ),
     "processor-sharing-weight": ArmVerdict(
         "processor-sharing-weight",
         True,
