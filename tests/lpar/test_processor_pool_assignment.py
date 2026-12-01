@@ -21,8 +21,9 @@ from hmcpctl.documents.partition_profile import parse_profile
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar import dlpar, processor_pool
 from hmcpctl.operations.lpar.assignments import LparPcieAssignments
+from hmcpctl.operations.lpar.profiles.core import read_selected_native_profile
 from hmcpctl.operations.systems import processor_pool_update
-from hmcpctl.xmlutil import element_to_dict
+from hmcpctl.xmlutil import element_to_dict, parse_feed
 
 SYS = "00000001-abcd-4ef0-8abc-000000000001"
 PPC = "PartitionProcessorConfiguration"
@@ -373,3 +374,42 @@ async def test_unreadable_profile_preserves_verified_current_move(
         == "matched"
     )
     assert result["change_location"]["lives_in"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_missing_containment_uuid_preserves_verified_move(hardware, monkeypatch):
+    monkeypatch.setattr(
+        processor_pool, "read_selected_native_profile", read_selected_native_profile
+    )
+    hardware.hmc.list_system_summaries.return_value = [
+        {"UUID": SYS, "SystemName": "system"}
+    ]
+    hardware.hmc.list_logical_partitions.return_value = parse_feed(
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry><content>'
+        "<LogicalPartition/></content></entry></feed>"
+    )
+    result = await assign(hardware, 1)
+    assert result["workflow_completed"]
+    assert result["pool_assignment"]["saved_profile"] == "unavailable"
+    assert (
+        result["pool_assignment"]["current"]
+        == result["pool_assignment"]["membership"]
+        == "matched"
+    )
+    hardware.hmc.update_logical_partition.assert_awaited_once()
+    hardware.hmc.list_logical_partitions.assert_awaited_once_with(SYS)
+
+
+@pytest.mark.asyncio
+async def test_requested_entitlement_exceeds_pool_capacity_before_rename(hardware):
+    hardware.slots[1]["Resource"]["MaximumProcessingUnits"] = "2"
+    with pytest.raises(processor_pool.InsufficientPoolCapacityError):
+        await dlpar.modify_lpar(
+            hardware.hmc,
+            hardware.uuid,
+            LparResources(shared_processor_pool=1, desired_procs=1.5),
+            LparPcieAssignments(),
+            system_name_or_uuid=SYS,
+            new_name="later",
+        )
+    hardware.hmc.update_logical_partition.assert_not_awaited()

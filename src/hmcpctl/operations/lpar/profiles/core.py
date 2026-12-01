@@ -149,16 +149,23 @@ async def _target(
     )
     if not isinstance(feed, list) or len(json.dumps(feed).encode()) > LIMIT:
         raise ValueError("partition containment feed is malformed or oversized")
+    if any(
+        not isinstance(entry, dict)
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        for entry in feed
+    ):
+        raise ValueError("partition containment feed has a missing or malformed UUID")
     matches = [
         e
         for e in feed
-        if (is_uuid(partition) and e.get("UUID", "").casefold() == partition.casefold())
+        if (is_uuid(partition) and e["UUID"].casefold() == partition.casefold())
         or (
             not is_uuid(partition)
             and _text(e.get("Resource", {}).get("PartitionName")) == partition
         )
     ]
-    if len(matches) != 1 or not is_uuid(matches[0].get("UUID", "")):
+    if len(matches) != 1:
         raise ValueError("partition is missing,ambiguous or outside the managed system")
     uuid = matches[0]["UUID"]
     if kind == "LogicalPartition":
