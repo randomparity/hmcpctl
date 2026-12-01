@@ -1,0 +1,330 @@
+"""HTTP boundary for strict HMC identity reads. Discovery variants are synthetic."""
+
+from unittest.mock import AsyncMock
+from xml.etree.ElementTree import tostring  # nosec B405: serialization
+
+import httpx
+import pytest
+from conftest import live_fixture, make_config
+from defusedxml import ElementTree as DET
+
+from hmcpctl.client.core import HMCClient
+from hmcpctl.client.discovery import DiscoveryJobIdentity
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.errors import HMCError
+from hmcpctl.jobs import build_job_request
+from hmcpctl.xmlutil import ATOM_NS, WEB_NS
+
+LPAR = "0000000C-ABCD-4EF0-8ABC-00000000000C"
+TARGET = "00000001-ABCD-4EF0-8ABC-000000000001"
+PROFILE = "0000000a-abcd-4ef0-8abc-00000000000a"
+JOB = "1787837921266"
+OP = "GetNetworkBootDevices"
+PARTITION_PATH = f"/rest/api/uom/LogicalPartition/{LPAR}"
+DISCOVERY_PATH = f"/rest/api/uom/LogicalPartition/{TARGET}/do/{OP}"
+JOB_PATH = f"/rest/api/uom/jobs/{JOB}"
+ATOM = f"{{{ATOM_NS}}}"
+WEB = f"{{{WEB_NS}}}"
+
+
+def firmware(name):
+    return DET.fromstring(live_fixture(name)["body"])
+
+
+def response(node):
+    return httpx.Response(200, content=tostring(node, encoding="utf-8"))
+
+
+def synthetic_job(name):
+    """Adapt captured PowerOn echoes; only the envelope is firmware evidence."""
+    raw = (
+        live_fixture(name)["body"].replace("PowerOn", OP).replace("1787837921267", JOB)
+    )
+    entry = DET.fromstring(raw)
+    parameter = entry.find(f".//{WEB}JobParameter")
+    parameter.find(WEB + "ParameterName").text = "LogicalPartitionProfileUUID"
+    parameter.find(WEB + "ParameterValue").text = PROFILE
+    return entry
+
+
+IDENTITY = DiscoveryJobIdentity(TARGET, PROFILE)
+REQUEST = build_job_request(
+    OP, "LogicalPartition", {"LogicalPartitionProfileUUID": PROFILE}
+)
+
+
+@pytest.mark.asyncio
+async def test_verified_partition_firmware(mock_hmc):
+    mock_hmc.get(PARTITION_PATH.replace(LPAR, LPAR.lower())).mock(
+        return_value=response(firmware("rest-lpar-entry"))
+    )
+    async with HMCClient(make_config()) as client:
+        entry = await client.get_verified_logical_partition(LPAR.lower())
+    assert entry["UUID"].casefold() == LPAR.casefold()
+
+
+@pytest.mark.asyncio
+async def test_discovery_job_bound_across_valid_polls(mock_hmc, monkeypatch):
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    submission = synthetic_job("rest-poweron-submit")
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=response(submission))
+    polls = mock_hmc.get(JOB_PATH).mock(
+        side_effect=[
+            response(synthetic_job("rest-job-running")),
+            response(synthetic_job("rest-job-completed-ok")),
+        ]
+    )
+    async with HMCClient(make_config()) as client:
+        job = await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+        result = await client.wait_for_job_entry(
+            job["Resource"]["JobID"], discovery=IDENTITY
+        )
+    assert result["Resource"]["Status"] == "COMPLETED_OK"
+    assert polls.call_count == 2
+
+
+def atom_entry(inner):
+    return f'<entry xmlns="{ATOM_NS}">{inner}</entry>'
+
+
+def envelope_cases(resource, other):
+    content = f"<content>{resource}</content>"
+    entry = atom_entry(content)
+    return {
+        "bare": resource,
+        "empty": "",
+        "foreign-envelope": entry.replace(ATOM_NS, "urn:other"),
+        "extra-entry": f'<feed xmlns="{ATOM_NS}">{entry}{entry}</feed>',
+        "nested-entry": f'<feed xmlns="{ATOM_NS}"><wrap>{entry}</wrap></feed>',
+        "nested-content": atom_entry(f"<wrap>{content}</wrap>"),
+        "foreign-content": atom_entry(
+            f'<content xmlns="urn:other">{resource}</content>'
+        ),
+        "duplicate-content": atom_entry(content + content),
+        "empty-content": atom_entry("<content/>"),
+        "wrong-type": atom_entry(f"<content>{other}</content>"),
+        "mixed-first": atom_entry(f"<content>{other}{resource}</content>"),
+        "mixed-last": atom_entry(f"<content>{resource}{other}</content>"),
+        "duplicate-resource": atom_entry(f"<content>{resource}{resource}</content>"),
+    }
+
+
+LPAR_RESOURCE = f'<LogicalPartition xmlns="{UOM_NS}"><PartitionUUID>{LPAR}</PartitionUUID></LogicalPartition>'
+JOB_RESOURCE = f'<JobResponse xmlns="{WEB_NS}"><JobID>{JOB}</JobID></JobResponse>'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", envelope_cases(LPAR_RESOURCE, JOB_RESOURCE))
+async def test_partition_rejects_synthetic_envelope(mock_hmc, case):
+    body = envelope_cases(LPAR_RESOURCE, JOB_RESOURCE)[case]
+    mock_hmc.get(PARTITION_PATH).mock(return_value=httpx.Response(200, text=body))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="Failed to parse"):
+            await client.get_verified_logical_partition(LPAR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", envelope_cases(JOB_RESOURCE, LPAR_RESOURCE))
+async def test_discovery_submit_rejects_synthetic_envelope(mock_hmc, case):
+    body = envelope_cases(JOB_RESOURCE, LPAR_RESOURCE)[case]
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=httpx.Response(200, text=body))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="Failed to parse"):
+            await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        ("{*}id", TARGET),
+        (".//{*}PartitionUUID", TARGET),
+        (".//{*}Metadata/{*}Atom/{*}AtomID", TARGET),
+        ("{*}link", PARTITION_PATH.replace(LPAR, TARGET)),
+    ],
+)
+async def test_partition_requires_all_returned_identities_to_agree(
+    mock_hmc, path, value
+):
+    entry = firmware("rest-lpar-entry")
+    node = entry.find(path)
+    if path == "{*}link":
+        node.set("href", value)
+    else:
+        node.text = value
+    mock_hmc.get(PARTITION_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.get_verified_logical_partition(LPAR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inner",
+    [
+        f'<LogicalPartition xmlns="{UOM_NS}"/>',
+        f'<LogicalPartition xmlns="urn:other"><PartitionUUID>{LPAR}</PartitionUUID></LogicalPartition>',
+        f'<LogicalPartition xmlns="{UOM_NS}">{LPAR_RESOURCE}</LogicalPartition>',
+        f'<LogicalPartition xmlns="{UOM_NS}"><PartitionUUID><value>{LPAR}</value></PartitionUUID></LogicalPartition>',
+    ],
+)
+async def test_partition_requires_single_typed_identified_resource(mock_hmc, inner):
+    entry = atom_entry(f"<content>{inner}</content>")
+    mock_hmc.get(PARTITION_PATH).mock(return_value=httpx.Response(200, text=entry))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.get_verified_logical_partition(LPAR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("JobID", "other-job"),
+        ("TargetUuid", LPAR),
+        ("RequestURL", f"LogicalPartition/{LPAR}/do/{OP}"),
+        ("OperationName", "PowerOn"),
+        ("GroupName", "ManagedSystem"),
+        ("ParameterValue", LPAR),
+        ("relative-self", "nulljobs/other-job"),
+        ("rooted-self", "/rest/api/uom/jobs/other-job"),
+    ],
+)
+async def test_discovery_rejects_wrong_intermediate_before_matching_terminal(
+    mock_hmc, field, value
+):
+    running = synthetic_job("rest-job-running")
+    if field.endswith("-self"):
+        links = running.findall(ATOM + "link")
+        links[int(field == "rooted-self")].set("href", value)
+    elif field == "RequestURL":
+        running.find(f".//{WEB}RequestURL").set("href", value)
+    else:
+        running.find(f".//{WEB}{field}").text = value
+    polls = mock_hmc.get(JOB_PATH).mock(
+        side_effect=[
+            response(running),
+            response(synthetic_job("rest-job-completed-ok")),
+        ]
+    )
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.wait_for_job_entry(JOB, discovery=IDENTITY)
+    assert polls.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    ["rest-job-running", "rest-job-completed-ok", "rest-job-completed-with-error"],
+)
+async def test_timeout_and_terminal_reads_require_bound_job(mock_hmc, name):
+    entry = synthetic_job(name)
+    entry.find(f".//{WEB}JobID").text = "different-job"
+    mock_hmc.get(JOB_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="JobID"):
+            await client.wait_for_job_entry(JOB, timeout_seconds=0, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "<Status>RUNNING</Status>",
+        "<JobID/>",
+        "<JobID>bad/id</JobID>",
+        f"<JobID>{JOB}</JobID><JobID>{JOB}</JobID>",
+        f'<JobID xmlns="urn:other">{JOB}</JobID>',
+        f"<JobID><value>{JOB}</value></JobID>",
+    ],
+)
+async def test_discovery_submit_requires_one_scalar_job_id(mock_hmc, inner):
+    body = atom_entry(
+        f'<content><JobResponse xmlns="{WEB_NS}">{inner}</JobResponse></content>'
+    )
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=httpx.Response(200, text=body))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+async def test_discovery_allows_missing_optional_echoes(mock_hmc):
+    entry = atom_entry(f"<content>{JOB_RESOURCE}</content>")
+    feed = f'<feed xmlns="{ATOM_NS}">{entry}</feed>'
+    mock_hmc.get(JOB_PATH).mock(return_value=httpx.Response(200, text=feed))
+    async with HMCClient(make_config()) as client:
+        result = await client.wait_for_job_entry(
+            JOB, timeout_seconds=0, discovery=IDENTITY
+        )
+    assert result["Resource"]["JobID"] == JOB
+
+
+@pytest.mark.asyncio
+async def test_ordinary_calls_keep_first_entry_and_unbound_poll(mock_hmc):
+    entry = atom_entry(f"<content>{LPAR_RESOURCE}{JOB_RESOURCE}</content>")
+    feed = f'<feed xmlns="{ATOM_NS}">{entry}{entry}</feed>'
+    mock_hmc.get(PARTITION_PATH).mock(return_value=httpx.Response(200, text=feed))
+    mock_hmc.put(DISCOVERY_PATH).mock(
+        return_value=response(firmware("rest-poweron-submit"))
+    )
+    mock_hmc.get(JOB_PATH).mock(return_value=response(firmware("rest-job-running")))
+    async with HMCClient(make_config()) as client:
+        assert (await client.get_uom("LogicalPartition", LPAR))[
+            "ResourceType"
+        ] == "LogicalPartition"
+        assert (await client.submit_job(DISCOVERY_PATH, REQUEST))["Resource"][
+            "JobID"
+        ] == JOB
+        ordinary = await client.wait_for_job_entry(JOB, timeout_seconds=0)
+    assert ordinary["Resource"]["JobID"] != JOB
+
+
+@pytest.mark.asyncio
+async def test_discovery_annotated_job_id_and_status_remain_scalars(mock_hmc):
+    entry = synthetic_job("rest-job-completed-ok")
+    entry.find(f".//{WEB}Status").set("ksv", "V1_0")
+    entry.find(f".//{WEB}JobID").set("ksv", "V1_0")
+    mock_hmc.get(JOB_PATH).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        result = await client.wait_for_job_entry(JOB, discovery=IDENTITY)
+    assert result["Resource"]["Status"] == "COMPLETED_OK"
+    assert result["Resource"]["JobID"] == JOB
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "<JobRequestInstance>unexpected</JobRequestInstance>",
+        "<JobRequestInstance><RequestedOperation>unexpected</RequestedOperation></JobRequestInstance>",
+        "<JobRequestInstance><JobParameters>unexpected</JobParameters></JobRequestInstance>",
+        "<JobRequestInstance><JobParameters><JobParameter/></JobParameters></JobRequestInstance>",
+        "<JobRequestInstance><JobParameters><JobParameter><ParameterName>LogicalPartitionProfileUUID</ParameterName></JobParameter></JobParameters></JobRequestInstance>",
+        "<TargetUuid/><TargetUuid/>",
+        '<TargetUuid xmlns="urn:other">untyped</TargetUuid>',
+        '<RequestURL href=""/>',
+        '<RequestURL href="/rest/api/uom/jobs/123"/>',
+    ],
+)
+async def test_malformed_discovery_echoes_are_rejected(mock_hmc, echo):
+    body = atom_entry(
+        f'<content><JobResponse xmlns="{WEB_NS}"><JobID>{JOB}</JobID>{echo}</JobResponse></content>'
+    )
+    mock_hmc.get(JOB_PATH).mock(return_value=httpx.Response(200, text=body))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.wait_for_job_entry(JOB, timeout_seconds=0, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+async def test_discovery_refuses_different_request_path_and_poll_href(mock_hmc):
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(ValueError, match="Discovery job path"):
+            await client.submit_job(
+                DISCOVERY_PATH.replace(TARGET, LPAR), REQUEST, discovery=IDENTITY
+            )
+        with pytest.raises(ValueError, match="submitted JobID"):
+            await client.wait_for_job_entry(JOB, discovery=IDENTITY, job_href=JOB_PATH)
+    assert not mock_hmc.get(JOB_PATH).called

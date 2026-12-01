@@ -346,6 +346,40 @@ def render_mtms(resource: Mapping[str, Any]) -> str | None:
     return None if parts is None else "{}-{}*{}".format(*parts)
 
 
+def parse_typed_entry(
+    xml_text: str,
+    resource_tag: str,
+    validate: Callable[[Element, Element], None],
+) -> dict[str, Any]:
+    """Validate a single Atom entry and its resource before dropping XML metadata."""
+    root = DET.fromstring(xml_text.encode("utf-8"))
+    atom = f"{{{ATOM_NS}}}"
+    entries = [node for node in root.iter() if localname(node.tag) == "entry"]
+    if len(entries) != 1 or entries[0].tag != atom + "entry":
+        raise ValueError("Expected exactly one Atom entry")
+    entry = entries[0]
+    if root is not entry and (root.tag != atom + "feed" or entry not in list(root)):
+        raise ValueError("Expected an Atom entry or a single-entry Atom feed")
+    contents = [node for node in root.iter() if localname(node.tag) == "content"]
+    if len(contents) != 1 or contents[0] is not entry.find(atom + "content"):
+        raise ValueError("Expected exactly one direct Atom content element")
+    content = contents[0]
+    if len(content) != 1 or content[0].tag != resource_tag:
+        raise ValueError(f"Expected exactly one {localname(resource_tag)} resource")
+    resource = content[0]
+    if any(
+        node is not resource and localname(node.tag) == localname(resource_tag)
+        for node in resource.iter()
+    ):
+        raise ValueError(f"Nested {localname(resource_tag)} resource")
+    for child in entry:
+        name = localname(child.tag)
+        if name in {"id", "link", "title"} and child.tag != atom + name:
+            raise ValueError(f"Incorrect namespace for Atom {name}")
+    validate(entry, resource)
+    return _parse_entry(entry)
+
+
 def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any]]:
     """Read a single complete system-child Atom feed before a pool mutation."""
     root = DET.fromstring(xml_text.encode("utf-8"))
