@@ -29,6 +29,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
@@ -98,9 +99,9 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _without_fences(text: str) -> str:
-    """*text* with every fenced code block and HTML comment blanked, line breaks kept."""
-    lines = text.split("\n")
+def _without_fenced_code(lines: list[str]) -> list[str]:
+    """Blank the legacy fenced ranges, keeping their original line numbers."""
+    lines = lines.copy()
     fence = ""
     for index, line in enumerate(lines):
         match = _FENCE.match(line)
@@ -115,7 +116,11 @@ def _without_fences(text: str) -> str:
         elif match:
             fence = match.group(1)
             lines[index] = ""
-    return _HTML_COMMENT.sub(_blank, "\n".join(lines))
+    return lines
+
+
+def _legacy_prose(text: str) -> str:
+    return _HTML_COMMENT.sub(_blank, "\n".join(_without_fenced_code(text.split("\n"))))
 
 
 def _record_source_range(rule: RuleFuncInlineType) -> RuleFuncInlineType:
@@ -154,16 +159,27 @@ def _inline_masks(
             yield offset + start, offset + end, token.type == "html_inline"
 
 
-def _inline_views(block: str, content: str, environment: EnvType) -> tuple[str, str]:
+def _inline_views(
+    block: str, content: str, environment: EnvType
+) -> tuple[str, str, set[str]]:
     """Mask actual code spans and comments, keeping code visible for heading slugs."""
-    if "`" not in content and "<!--" not in content:
-        return block, block
+    if (
+        "`" not in content
+        and "<!--" not in content
+        and not _HTML_ANCHOR.search(content)
+    ):
+        return block, block, set()
     prose = list(block)
     headings = prose.copy()
     tokens = _BLOCKS.inline.parse(content, _BLOCKS, environment, [])
+    anchors = {
+        anchor.group(1)
+        for token in tokens
+        if token.type == "html_inline" and (anchor := _HTML_ANCHOR.match(token.content))
+    }
     masks = list(_inline_masks(tokens))
     if not masks:
-        return block, block
+        return block, block, anchors
     # CommonMark strips container markers and indentation from inline content. None
     # contains a backtick or comment delimiter, so their positions pair in order.
     source_offsets = (
@@ -187,7 +203,7 @@ def _inline_views(block: str, content: str, environment: EnvType) -> tuple[str, 
         prose[start:end] = blank
         if comment:
             headings[start:end] = blank
-    return "".join(prose), "".join(headings)
+    return "".join(prose), "".join(headings), anchors
 
 
 def _block_lines(tokens: list[Token], source: str) -> tuple[set[int], set[int]]:
@@ -221,13 +237,13 @@ def _block_lines(tokens: list[Token], source: str) -> tuple[set[int], set[int]]:
 def _legacy_views(
     text: str, code: set[int], other: set[int]
 ) -> Iterator[tuple[int, str]]:
-    yield 0, _without_fences(text)
+    yield 0, _legacy_prose(text)
     if code:
         lines = text.split("\n")
         start = 0
         for end in [*sorted(code | other), len(lines)]:
             if start < end:
-                yield start, _without_fences("\n".join(lines[start:end]))
+                yield start, _legacy_prose("\n".join(lines[start:end]))
             start = end + 1
 
 
@@ -245,7 +261,7 @@ def _raw_comment_lines(lines: list[str], tokens: list[Token]) -> set[int]:
     # closing delimiters so the ordinary raw-HTML matcher owns the continuation.
     source = "\n".join(
         line if index in raw else line.replace("<!--", "    ")
-        for index, line in enumerate(lines)
+        for index, line in enumerate(_without_fenced_code(lines))
     )
     masked = _HTML_COMMENT.sub(_blank, source)
     return {
@@ -257,7 +273,15 @@ def _raw_comment_lines(lines: list[str], tokens: list[Token]) -> set[int]:
     }
 
 
-def _views(text: str, source: str) -> Iterator[tuple[int, str, str, set[int]]]:
+class _SourceView(NamedTuple):
+    offset: int
+    prose: str
+    headings: str
+    excluded: set[int]
+    html_anchors: set[str]
+
+
+def _views(text: str, source: str) -> Iterator[_SourceView]:
     """Yield prose, heading source and source lines excluded from each view."""
     environment: EnvType = {}
     tokens = _BLOCKS.parse(text, environment)
@@ -272,11 +296,17 @@ def _views(text: str, source: str) -> Iterator[tuple[int, str, str, set[int]]]:
         if not raw_comments.isdisjoint(range(start, end)):
             continue
         block = "\n".join(lines[start:end])
-        prose, headings = _inline_views(block, token.content, environment)
+        prose, headings, html_anchors = _inline_views(block, token.content, environment)
         covered.update(range(start, end))
-        yield start, prose, headings, set()
+        yield _SourceView(start, prose, headings, set(), html_anchors)
     for offset, rendered in _legacy_views(text, code, other):
-        yield offset, _CODE_SPAN.sub(_blank, rendered), rendered, covered
+        prose = _CODE_SPAN.sub(_blank, rendered)
+        html_anchors = {
+            anchor
+            for line, anchor in _located(prose, _HTML_ANCHOR, 1)
+            if offset + line not in covered
+        }
+        yield _SourceView(offset, prose, rendered, covered, html_anchors)
 
 
 def slugify(text: str) -> str:
@@ -294,13 +324,11 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
     headings: dict[int, str] = {}
-    for offset, prose, rendered, code in _views(text, source):
-        for line, anchor in _located(prose, _HTML_ANCHOR, 1):
-            if offset + line not in code:
-                html.add(anchor)
-        for index, line in enumerate(rendered.split("\n")):
-            if offset + index not in code and (heading := _ATX.match(line)):
-                headings.setdefault(offset + index, heading.group(1))
+    for view in _views(text, source):
+        html.update(view.html_anchors)
+        for index, line in enumerate(view.headings.split("\n"), start=view.offset):
+            if index not in view.excluded and (heading := _ATX.match(line)):
+                headings.setdefault(index, heading.group(1))
     for index in sorted(headings):
         base = slugify(headings[index])
         slug = base
@@ -324,12 +352,15 @@ def _located(
 def _targets(text: str, source: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
     found: Counter[tuple[int, str]] = Counter()
-    for offset, prose, _, code in _views(text, source):
-        matches = [*_located(prose, _LINK, 2), *_located(prose, _REFERENCE, 1)]
+    for view in _views(text, source):
+        matches = [
+            *_located(view.prose, _LINK, 2),
+            *_located(view.prose, _REFERENCE, 1),
+        ]
         occurrences = Counter(
-            (offset + line + 1, target)
+            (view.offset + line + 1, target)
             for line, target in matches
-            if offset + line not in code
+            if view.offset + line not in view.excluded
         )
         for key, count in occurrences.items():
             found[key] = max(found[key], count)

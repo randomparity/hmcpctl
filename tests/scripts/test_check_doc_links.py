@@ -361,6 +361,23 @@ def test_inline_escapes_preserve_existing_raw_comment_mask(tmp_path):
     ]
 
 
+def test_html_anchor_example_in_link_title_cannot_resolve_fragment(tmp_path):
+    page = """[help](page.md "Type `<a id='ghost'></a>`")
+
+[jump](#ghost)"""
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:3: anchor: #ghost"]
+
+
+def test_fenced_closer_cannot_end_legacy_raw_comment(tmp_path):
+    page = (
+        "<details>\n<!-- draft\n\n~~~\n-->\n~~~\n\n"
+        "[ghost](ghost.md) <a id='ghost'></a>\n\n-->\n</details>\n\n[jump](#ghost)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:13: anchor: #ghost"]
+
+
 def test_inline_code_cannot_pair_backticks_across_list_items(tmp_path):
     page = "- A lone `\n- [one](one.md) ` [two](two.md)"
     root = _repo(tmp_path / "repo", {"page.md": page})
