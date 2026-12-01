@@ -13,12 +13,13 @@ from ..xmlutil import find_text, localname, parse_complete_feed, parse_feed
 from .pcm_payloads import metric_links, pcm_preferences_to_dict
 
 _T = TypeVar("_T")
+_XML = TypeVar("_XML", str, bytes)
 _P = ParamSpec("_P")
 
 
 def _tag_parse_errors(
-    fn: Callable[Concatenate[str, _P], _T],
-) -> Callable[Concatenate[str, str, _P], _T]:
+    fn: Callable[Concatenate[_XML, _P], _T],
+) -> Callable[Concatenate[_XML, str, _P], _T]:
     """Tag XML syntax, security and response-shape failures as HMCError.
 
     The wrapper takes the same arguments as *fn* with a *context* string
@@ -29,7 +30,7 @@ def _tag_parse_errors(
 
     @functools.wraps(fn)
     def wrapper(
-        xml_text: str, context: str, /, *args: _P.args, **kwargs: _P.kwargs
+        xml_text: _XML, context: str, /, *args: _P.args, **kwargs: _P.kwargs
     ) -> _T:
         try:
             return fn(xml_text, *args, **kwargs)

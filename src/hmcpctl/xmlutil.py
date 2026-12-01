@@ -346,6 +346,60 @@ def render_mtms(resource: Mapping[str, Any]) -> str | None:
     return None if parts is None else "{}-{}*{}".format(*parts)
 
 
+def require_element_content(node: Element) -> None:
+    """Reject character data between structural children before XML flattening."""
+    xml_whitespace = " \t\r\n"
+    if (node.text or "").strip(xml_whitespace) or any(
+        (child.tail or "").strip(xml_whitespace) for child in node
+    ):
+        raise ValueError(f"Expected element-only content in {localname(node.tag)}")
+
+
+def _typed_atom_entry(root: Element) -> Element:
+    atom = f"{{{ATOM_NS}}}"
+    entries = list(root.iter(atom + "entry"))
+    if len(entries) != 1:
+        raise ValueError("Expected exactly one Atom entry")
+    entry = entries[0]
+    if root is not entry:
+        feed_entries = [child for child in root if localname(child.tag) == "entry"]
+        if root.tag != atom + "feed" or feed_entries != [entry]:
+            raise ValueError("Expected an Atom entry or a single-entry Atom feed")
+        require_element_content(root)
+    for child in entry:
+        name = localname(child.tag)
+        if name in {"id", "link", "title", "content"} and child.tag != atom + name:
+            raise ValueError(f"Incorrect namespace for Atom {name}")
+    require_element_content(entry)
+    return entry
+
+
+def parse_typed_entry(
+    xml_body: bytes,
+    resource_tag: str,
+    validate: Callable[[Element, Element, Element], None],
+) -> dict[str, Any]:
+    """Validate an Atom resource using the original XML bytes and their encoding."""
+    try:
+        root = DET.fromstring(xml_body)
+    except LookupError as error:
+        raise ValueError("Unsupported XML encoding") from error
+    entry = _typed_atom_entry(root)
+    atom = f"{{{ATOM_NS}}}"
+    contents = list(root.iter(atom + "content"))
+    if len(contents) != 1 or contents[0] is not entry.find(atom + "content"):
+        raise ValueError("Expected exactly one direct Atom content element")
+    content = contents[0]
+    if len(content) != 1 or content[0].tag != resource_tag:
+        raise ValueError(f"Expected exactly one {localname(resource_tag)} resource")
+    resource = content[0]
+    if any(node is not resource for node in root.iter(resource_tag)):
+        raise ValueError(f"Competing {localname(resource_tag)} resource")
+    require_element_content(content)
+    validate(root, entry, resource)
+    return _parse_entry(entry)
+
+
 def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any]]:
     """Read a single complete system-child Atom feed before a pool mutation."""
     root = DET.fromstring(xml_text.encode("utf-8"))
