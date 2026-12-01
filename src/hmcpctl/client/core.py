@@ -1690,9 +1690,10 @@ class HMCClient(
         `job_path` is the full do-path, e.g.
         /rest/api/uom/LogicalPartition/{uuid}/do/PowerOn
 
-        The HMC requires PUT (not POST) for do/ job operations, web+xml media
-        types, and atom+xml Accept — as confirmed by the ansible-power-hmc
-        reference implementation.
+        The request uses PUT with a web+xml JobRequest content type. Ordinary
+        jobs request an Atom response. The directed netboot caller requests
+        ``*/*`` for discovery and PowerOn, and sets a schema header on its PowerOn
+        request. These headers apply to this request only.
         """
         if discovery is not None and job_path != discovery.path:
             raise ValueError(

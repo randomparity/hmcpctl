@@ -102,7 +102,8 @@ def lpars_power_on(
     ),
 ) -> None:
     """Power on an LPAR (submits a PowerOn job)."""
-    validate_wait_timing(wait, timeout, interval)
+    if operation_type != "netboot":
+        validate_wait_timing(wait, timeout, interval)
     coordinates = {
         "adapter_mac": adapter_mac,
         "ip_address": ip_address,
@@ -118,6 +119,7 @@ def lpars_power_on(
             else None
         )
         if netboot is not None:
+            validate_wait_timing(True, timeout, interval)
             validate_power_on_activation(
                 boot_mode,
                 operation_type,
@@ -132,7 +134,12 @@ def lpars_power_on(
         ]
         raise typer.BadParameter(terminal_field(", ".join(problems), err=True)) from exc
     except ValueError as exc:
-        message = str(exc).replace("partition_profile_uuid", "--partition-profile")
+        message = (
+            str(exc)
+            .replace("partition_profile_uuid", "--partition-profile")
+            .replace("timeout_seconds", "--timeout")
+            .replace("poll_interval", "--interval")
+        )
         raise typer.BadParameter(terminal_field(message, err=True)) from exc
     _confirm_power(name_or_uuid, "PowerOn netboot" if netboot else "PowerOn", yes)
     result = with_client(

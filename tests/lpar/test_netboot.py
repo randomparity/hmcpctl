@@ -337,6 +337,14 @@ def test_cli_power_on_selects_profile_and_verifies_adapter(monkeypatch):
     assert "--partition-profile" in bad_profile.stderr
     assert "Confirm" not in bad_profile.output
     assert not hmc.mock_calls
+    for flag, value in (("--interval", "0"), ("--timeout", "-1")):
+        invalid_timing = runner.invoke(
+            cli.app, [arg for arg in options if arg != "--yes"] + flags + [flag, value]
+        )
+        assert invalid_timing.exit_code == 2
+        assert flag in invalid_timing.stderr
+        assert "Confirm" not in invalid_timing.output
+        assert not hmc.mock_calls
     result = runner.invoke(cli.app, options + flags)
     assert result.exit_code == 0, (result.output, result.exception)
     assert "TEST-C4" in hmc.submit_job.await_args.args[1]
@@ -402,6 +410,10 @@ async def test_registered_mcp_grant_and_server_allowlist(monkeypatch, tmp_path):
                 "with_client",
                 lambda *a, **kw: pytest.fail("unexpected client"),
             )
+            with pytest.raises(ToolError, match="poll_interval"):
+                await mcp.call_tool(
+                    "hmc_power_on_lpar", {**request, "poll_interval": 0}
+                )
             with pytest.raises(ToolError, match="partition_profile_uuid"):
                 await mcp.call_tool(
                     "hmc_power_on_lpar",

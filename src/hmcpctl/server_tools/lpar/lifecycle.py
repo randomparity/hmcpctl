@@ -31,6 +31,7 @@ from ...jobs import (
     PowerOnKeylock,
     PowerOnOperationType,
     validate_power_on_activation,
+    validate_wait_timing,
 )
 from ...operations.affinity.rest import ProvisionAffinityAssessment
 from ...operations.lpar.activation import (
@@ -558,6 +559,7 @@ def hmc_power_on_lpar(
     """
 
     if operation_type == "netboot" or netboot is not None:
+        validate_wait_timing(True, timeout_seconds, poll_interval)
         validate_power_on_activation(
             boot_mode,
             operation_type,
