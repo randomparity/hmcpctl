@@ -9,7 +9,10 @@ from typing import Any
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405: annotation only
 
-from hmcpctl.client.client_contracts import _reject_non_uuid_path_argument
+from hmcpctl.client.client_contracts import (
+    _reject_non_uuid_path_argument,
+    _reject_over_long_path_value,
+)
 from hmcpctl.client.client_parse import _tag_parse_errors
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.jobs import canonical_job_path
@@ -18,14 +21,20 @@ from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text, localname, parse_typed_e
 
 _OPERATION = "GetNetworkBootDevices"
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
+_PARTITION_SELF = re.compile(
+    r"/rest/api/uom/(?:ManagedSystem/([^/]+)/)?LogicalPartition/([^/]+)"
+)
+# RFC 3986 authority without userinfo. urlsplit checks bracketed IP literals.
+_AUTHORITY = re.compile(
+    r"(?:\[[^\]]+\]|(?:[A-Za-z0-9._~!$&'()*+,;=-]|%[0-9a-fA-F]{2})+)(?::[0-9]+)?"
+)
 _parse_typed_entry = _tag_parse_errors(parse_typed_entry)
 
 
 def _children(parent: Element, namespace: str, name: str) -> list[Element]:
     if (parent.text or "").strip():
         raise ValueError(f"Expected an element container for {name}")
-    # Childless elements flatten their attributes directly into the resource dictionary.
-    if not len(parent) and any(localname(key) == name for key in parent.attrib):
+    if any(localname(key) == name for key in parent.attrib):
         raise ValueError(f"Expected {name} as an element")
     matches = [node for node in parent if localname(node.tag) == name]
     if any(node.tag != f"{{{namespace}}}{name}" for node in matches):
@@ -62,7 +71,15 @@ def _href(node: Element) -> str:
     ):
         raise ValueError("Expected an unambiguous identity href attribute")
     href = node.get("href", "")
-    parts = urlsplit(href)
+    try:
+        parts = urlsplit(href)
+        port = parts.port
+    except ValueError as error:
+        raise ValueError("Invalid identity href authority") from error
+    if parts.netloc and (
+        not parts.hostname or port == 0 or not _AUTHORITY.fullmatch(parts.netloc)
+    ):
+        raise ValueError("Invalid identity href authority")
     if (
         not href
         or any(character.isspace() for character in href)
@@ -84,8 +101,24 @@ def _self_paths(entry: Element) -> list[str]:
 
 
 def _require_uuid(value: str | None, expected: str, label: str) -> None:
-    if value is not None and value.casefold() != expected.casefold():
+    if value is not None and (not is_uuid(value) or value.lower() != expected.lower()):
         raise ValueError(f"Unexpected {label} in response")
+
+
+def _verify_partition_links(entry: Element, uuid: str) -> None:
+    systems = set()
+    for path in _self_paths(entry):
+        link = _PARTITION_SELF.fullmatch(path)
+        if link is None:
+            raise ValueError("Unexpected partition SELF link")
+        system, target = link.groups()
+        _require_uuid(target, uuid, "partition SELF link")
+        if system is not None:
+            if not is_uuid(system):
+                raise ValueError("Invalid managed system on partition SELF link")
+            systems.add(system.lower())
+    if len(systems) > 1:
+        raise ValueError("Partition SELF links name different managed systems")
 
 
 def _verify_partition(uuid: str, entry: Element, resource: Element) -> None:
@@ -97,11 +130,7 @@ def _verify_partition(uuid: str, entry: Element, resource: Element) -> None:
         _require_uuid(atom_id.removeprefix("urn:uuid:"), uuid, "Atom id")
     _require_uuid(partition_uuid, uuid, "PartitionUUID")
     _require_uuid(_scalar(resource, UOM_NS, "Metadata/Atom/AtomID"), uuid, "AtomID")
-    for path in _self_paths(entry):
-        prefix, _, target = path.rpartition("/")
-        if prefix != "/rest/api/uom/LogicalPartition":
-            raise ValueError("Unexpected partition SELF link")
-        _require_uuid(target, uuid, "partition SELF link")
+    _verify_partition_links(entry, uuid)
     for field in ("PartitionType", "PartitionState"):
         _scalar(resource, UOM_NS, field)
 
@@ -145,6 +174,7 @@ class DiscoveryJobIdentity:
         observed = _scalar(resource, WEB_NS, "JobID")
         if observed is None or not _JOB_ID.fullmatch(observed):
             raise ValueError("Expected one valid JobID")
+        _reject_over_long_path_value("JobID", observed)
         if job_id is not None and job_id != observed:
             raise ValueError("JobID differs from the submitted JobID")
         expected_link = f"/rest/api/uom/jobs/{observed}"

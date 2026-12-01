@@ -20,13 +20,19 @@ then flatten the verified entry into the usual dictionary. Malformed responses r
 naming the request and failed field. Never use an echoed address as a request destination.
 
 For partitions, require an Atom ID or PartitionUUID. Check both when present, any resource
-metadata AtomID, and any SELF link against the requested UUID, comparing UUIDs case-insensitively.
+metadata AtomID, and every global or managed-system-scoped partition SELF link against the
+requested UUID. Check canonical UUID syntax before comparing hexadecimal digits without regard
+to case. Scoped links must agree on a valid managed-system UUID. Returned type and state must
+be correctly namespaced scalars when present. Issue #868 decides which values allow activation.
 Job entries use a per-entry Atom UUID distinct from the stable JobID. Require a single scalar,
-path-safe JobID on submission and every read, and equality with the submitted JobID on every poll.
+path-safe JobID within the existing 256-character UOM path segment bound on submission and
+every read, and equality with the submitted JobID on every poll.
 Check every SELF link's job identity, including the firmware's relative nulljobs companion, and
 any echoed request URL, TargetUuid, GetNetworkBootDevices operation, LogicalPartition group
 or LogicalPartitionProfileUUID parameter. Reject contradictory,
-malformed, duplicated or incorrectly namespaced identity fields. Optional absent echoes are valid.
+malformed, duplicated or incorrectly namespaced identity fields and attributes masquerading as
+identity elements. Check the authority and port syntax of absolute HTTPS links. Optional absent
+echoes are valid.
 Validate before the wait loop observes status or time remaining, including its first read at zero
 timeout. Poll only the canonical global jobs endpoint for the bound JobID.
 

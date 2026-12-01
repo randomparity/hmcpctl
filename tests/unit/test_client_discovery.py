@@ -406,3 +406,105 @@ async def test_conflicting_request_url_href_attributes_are_refused(mock_hmc):
     async with HMCClient(make_config()) as client:
         with pytest.raises(HMCError, match="href"):
             await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "partition", "system", "second-system"])
+async def test_dual_partition_self_links_from_creation_firmware(mock_hmc, change):
+    entry = firmware("rest-lpar-create-ok")
+    partition_uuid = entry.find(ATOM + "id").text
+    scoped = next(
+        link
+        for link in entry.findall(ATOM + "link")
+        if "/ManagedSystem/" in link.get("href", "")
+    )
+    href = scoped.get("href")
+    if change == "partition":
+        scoped.set("href", href.replace(partition_uuid, TARGET))
+    elif change == "system":
+        scoped.set("href", href.replace(href.split("/")[-3], "invalid-system"))
+    elif change == "second-system":
+        from copy import deepcopy
+
+        other = deepcopy(scoped)
+        other.set("href", href.replace(href.split("/")[-3], TARGET))
+        entry.append(other)
+    path = f"/rest/api/uom/LogicalPartition/{partition_uuid}"
+    mock_hmc.get(path).mock(return_value=response(entry))
+    async with HMCClient(make_config()) as client:
+        if change == "none":
+            result = await client.get_verified_logical_partition(partition_uuid)
+            assert result["Resource"]["PartitionUUID"] == partition_uuid
+        else:
+            with pytest.raises(HMCError, match="SELF link"):
+                await client.get_verified_logical_partition(partition_uuid)
+
+
+@pytest.mark.asyncio
+async def test_populated_resources_refuse_identity_attributes(mock_hmc):
+    partition = firmware("rest-lpar-entry")
+    partition.find(ATOM + "content")[0].set("{urn:alternate}PartitionUUID", TARGET)
+    running = synthetic_job("rest-job-running")
+    running.find(ATOM + "content")[0].set("TargetUuid", LPAR)
+    mock_hmc.get(PARTITION_PATH).mock(return_value=response(partition))
+    polls = mock_hmc.get(JOB_PATH).mock(
+        side_effect=[
+            response(running),
+            response(synthetic_job("rest-job-completed-ok")),
+        ]
+    )
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="PartitionUUID"):
+            await client.get_verified_logical_partition(LPAR)
+        with pytest.raises(HMCError, match="TargetUuid"):
+            await client.wait_for_job_entry(JOB, discovery=IDENTITY)
+    assert polls.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_partition_uuid_requires_ascii_hex_before_caseless_comparison(mock_hmc):
+    requested = "ffffffff-abcd-4ef0-8abc-000000000010"
+    reported = requested.replace("ff", "\N{LATIN SMALL LIGATURE FF}", 1)
+    entry = atom_entry(
+        f"<content>{lpar_resource(f'<PartitionUUID>{reported}</PartitionUUID>')}</content>"
+    )
+    mock_hmc.get(f"/rest/api/uom/LogicalPartition/{requested}").mock(
+        return_value=httpx.Response(200, text=entry)
+    )
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="PartitionUUID"):
+            await client.get_verified_logical_partition(requested)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "authority",
+    ["hmc.test:no-port", ":443", "hmc.test:65536", "hmc.test:", "[::1]extra:443"],
+)
+async def test_absolute_identity_url_requires_valid_authority(mock_hmc, authority):
+    job = synthetic_job("rest-poweron-submit")
+    job.find(f".//{WEB}RequestURL").set("href", f"https://{authority}{DISCOVERY_PATH}")
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=response(job))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="href"):
+            await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [256, 257])
+async def test_submission_job_id_fits_the_poll_path_segment(mock_hmc, length):
+    identifier = "j" * length
+    resource = (
+        f'<JobResponse xmlns="{WEB_NS}"><JobID>{identifier}</JobID></JobResponse>'
+    )
+    body = atom_entry(f"<content>{resource}</content>")
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=httpx.Response(200, text=body))
+    async with HMCClient(make_config()) as client:
+        if length == 256:
+            result = await client.submit_job(
+                DISCOVERY_PATH, REQUEST, discovery=IDENTITY
+            )
+            assert result["Resource"]["JobID"] == identifier
+        else:
+            with pytest.raises(HMCError, match="JobID"):
+                await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
