@@ -295,17 +295,25 @@ async def _verify_pools(client: Client, state: RunState) -> list[Any] | None:
     return pools
 
 
-def _absent_pool_refused(status: str, data: object) -> bool:
-    """Null, or a failure the HMC answered with 404 or a not-found message.
+def _absent_pool_refused(status: str, data: object, absent_uuid: str) -> bool:
+    """Accept an empty success or the missing-pool diagnostic for this GET.
 
     A tool returning None reaches the runner with no content, which it decodes as
     the empty string.
     """
     if status == "PASS":
         return data is None or data == ""
-    return isinstance(data, CallFailure) and (
-        data.http_status == 404 or "not found" in data.message.lower()
+    if status != "FAIL" or not isinstance(data, CallFailure):
+        return False
+    message = data.message.removeprefix(f"{data.exception_type}: ").removeprefix(
+        "Error calling tool 'hmc_get_shared_storage_pool': "
     )
+    diagnostic = message.removeprefix("HMCError: ")
+    missing_get = f"GET /rest/api/uom/SharedStoragePool/{absent_uuid} failed (HTTP 404)"
+    return diagnostic.partition(": ")[0] == missing_get or diagnostic.casefold() in {
+        "sharedstoragepool not found",
+        "shared storage pool not found",
+    }
 
 
 async def _verify_pool_read(
@@ -314,8 +322,13 @@ async def _verify_pool_read(
     """Read an absent pool, and the first listed pool when there is one."""
     absent = str(uuid_module.uuid4())
     st, data = await state.call(client, "hmc_get_shared_storage_pool", ssp_uuid=absent)
-    state.record(3, "hmc_get_shared_storage_pool (absent pool)", st, data)
-    absent_refused = _absent_pool_refused(st, data)
+    absent_refused = _absent_pool_refused(st, data, absent)
+    state.record(
+        3,
+        "hmc_get_shared_storage_pool (absent pool)",
+        "PASS" if absent_refused else "FAIL",
+        data,
+    )
     listed_returned: bool | None = None
     listed = next(
         (entry.get("UUID") for entry in pools or [] if isinstance(entry, Mapping)),
