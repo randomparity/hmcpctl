@@ -205,6 +205,13 @@ def test_indented_continuation_checks_real_links(tmp_path, prefix):
             [(1, "one.md"), (3, "two.md")],
         ),
         ("- ```txt\n  literal\n\n[real](missing.md)", [(4, "missing.md")]),
+        ("[Note]: page.md is current\n    [real](missing.md)", [(2, "missing.md")]),
+        ("<!-- draft\n~~~md\n[example](literal.md)\n~~~", []),
+        (
+            "- item\n> quote\n\n    [example](literal.md)\n[real](real.md)",
+            [(5, "real.md")],
+        ),
+        ("Title\n--\n    [example](literal.md)\n[real](real.md)", [(4, "real.md")]),
         ("Introduction\n[ref]: page.md\n    [real](missing.md)", [(3, "missing.md")]),
         (
             "<!-- note\nends -->\n    [example](literal.md)\n[real](real.md)",

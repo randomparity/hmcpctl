@@ -14,7 +14,7 @@ links inside fenced or indented code blocks and inline code spans, fragments on 
 targets, setext headings, and HTML ``href``/``src`` attributes.
 
 Usage:
-    python scripts/check_doc_links.py [--repo-root <path>]
+    uv run --no-sync python scripts/check_doc_links.py [--repo-root <path>]
 """
 
 from __future__ import annotations
@@ -30,13 +30,12 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote
 
+from markdown_it import MarkdownIt
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
-_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
-_LIST_ITEM = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])(?= |$)( {1,4}(?! )| ?)")
-_THEMATIC_BREAK = re.compile(r"(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$")
-_PARAGRAPH_BREAK = re.compile(r"(?:#{1,6}(?: |$)|>|=+ *$)")
+_BLOCK_PARSER = MarkdownIt("commonmark").disable(["inline", "text_join"])
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
 )
@@ -92,90 +91,18 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _paragraph_line(body: str, paragraph: bool) -> bool:
-    """Whether a block starts ordinary paragraph text that indentation may continue."""
-    body = body.lstrip("> ").strip()
-    return bool(body) and not (
-        _PARAGRAPH_BREAK.match(body)
-        or _THEMATIC_BREAK.fullmatch(body)
-        or (not paragraph and _REFERENCE.match(body))
-        or body.startswith("<!--")
-    )
-
-
-def _list_content(
-    line: str, offsets: list[int], paragraph: bool
-) -> tuple[int, str, bool]:
-    """Return relative indentation, content, and whether a new list item starts."""
-    body = line.lstrip(" ")
-    indent = len(line) - len(body)
-    if (
-        offsets
-        and indent < offsets[-1]
-        and paragraph
-        and _paragraph_line(body, paragraph)
-        and not (_LIST_ITEM.match(body) or _FENCE.match(body))
-    ):
-        return 0, body, False  # Lazy continuation of this list item's paragraph.
-    while offsets and indent < offsets[-1]:
-        offsets.pop()
-    relative = indent - (offsets[-1] if offsets else 0)
-    new_item = False
-    # A thematic break takes precedence over a list marker. Find its potential
-    # suffix once so a long sequence of nested markers is scanned linearly.
-    trimmed = line.rstrip(" ")
-    suffix = len(trimmed.rstrip(trimmed[-1:] + " "))
-    while relative < 4 and (marker := _LIST_ITEM.match(line, indent)):
-        if indent >= suffix and _THEMATIC_BREAK.fullmatch(line, indent):
-            break
-        new_item = True
-        indent = marker.end()
-        offsets.append(indent if marker.group(1) else indent + 1)
-        relative = 0
-        while indent < len(line) and line[indent] == " ":
-            indent += 1
-            relative += 1
-    return relative, line[indent:], new_item
-
-
 def _without_code_blocks(text: str) -> str:
     """Blank block code and HTML comments, preserving source line numbers."""
     lines = text.split("\n")
-    offsets: list[int] = []
-    paragraph = False
-    fence = ""
-    comment = False
-    for index, line in enumerate(lines):
-        if comment:
-            comment = "-->" not in line
-            continue
-        if fence:
-            match = _FENCE.match(line)
-            if (
-                match
-                and match.group(1).startswith(fence)
-                and not match.group(2).strip()
-            ):
-                fence = ""
-            lines[index] = ""
-            continue
-        if not line.strip():
-            paragraph = False
-            continue
-        indent, body, new_item = _list_content(line.expandtabs(4), offsets, paragraph)
-        if new_item:
-            paragraph = False
-        if indent >= 4 and not paragraph:
-            lines[index] = ""
-        elif indent < 4 and body.startswith("<!--"):
-            comment = "-->" not in body[4:]
-            paragraph = False
-        elif indent < 4 and (match := _FENCE.match(line)):
-            fence = match.group(1)
-            lines[index] = ""
-            paragraph = False
-        else:
-            paragraph = indent >= 4 or _paragraph_line(body, paragraph)
+    for token in _BLOCK_PARSER.parse(text):
+        unclosed_comment = (
+            token.type == "html_block"
+            and token.content.lstrip().startswith("<!--")
+            and "-->" not in token.content
+        )
+        if token.map and (token.type in {"code_block", "fence"} or unclosed_comment):
+            start, end = token.map
+            lines[start:end] = [""] * (end - start)
     return _HTML_COMMENT.sub(_blank, "\n".join(lines))
 
 

@@ -8,7 +8,7 @@ today. A prototype run over `main` at `25ba0c7b0` found 11 such links in 11 file
 
 ## Design
 
-`scripts/check_doc_links.py` is a stdlib-only guard, run by a new `just doc-links` recipe
+`scripts/check_doc_links.py` is a development guard, run by a new `just doc-links` recipe
 that joins `static` and gets its matching prek hook (`id: doc-links`,
 `entry: just doc-links`, `language: system`, `pass_filenames: false`).
 
@@ -19,8 +19,10 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    targets; the tracked `*.md` files among them are the files checked. Untracked files —
    including a local-only reference corpus linked into the worktree — are neither read nor
    resolvable, and a tracked file deleted from the work tree resolves as `missing`.
-2. **Link extraction.** Fenced code blocks (``` and `~~~`), HTML comments and inline code
-   spans (which never cross a blank line) are blanked first, keeping line breaks. Over the remaining text, so that link text wrapped
+2. **Link extraction.** The CommonMark block parser supplies the original line ranges for
+   indented and fenced code blocks, including those inside list items. The checker blanks
+   those ranges, HTML comments and inline code spans (which never cross a blank line),
+   keeping line breaks. Over the remaining text, so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
    including `<target>` form, and reference definitions `[id]: target`.
 3. **Skipped targets.** A target with a URI scheme (`https:`, `mailto:`, …) or starting
@@ -31,7 +33,7 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    resolved path that is not a tracked file or directory is reported `missing`.
 5. **Anchors.** A fragment is checked only when the target is a tracked `.md` file. The
    target's anchors are its ATX headings (including ones inside a blockquote or list item)
-   outside fenced code blocks and HTML comments slugged the GitHub way — inline code kept as
+   outside code blocks and HTML comments slugged the GitHub way — inline code kept as
    text, link text kept and URL dropped, HTML tags and `*` removed, lower-cased, every
    character that is not a word character, space or hyphen removed, spaces turned into
    hyphens, and a repeated slug suffixed with the next free `-1`, `-2`, … in document order — plus
@@ -52,7 +54,8 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    it reads every tracked Markdown body, so counting it as a content assertion would make
    that policy's exception dead.
 
-No dependency is added: the slug rules above are a few lines of `re`.
+The checker uses the exactly pinned development dependency `markdown-it-py` for block
+classification (#2045). It reads source text for link targets, heading slugs and diagnostics.
 
 ## Failure model
 
