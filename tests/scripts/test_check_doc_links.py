@@ -276,6 +276,25 @@ def test_nesting_limit_reports_document_and_opening_line(
     )
 
 
+@pytest.mark.parametrize(
+    ("count", "visible"), [(1, True), (2, False), (3, True), (4, False)]
+)
+def test_backtick_escapes_beside_comment(tmp_path, count, visible):
+    slashes = "\\" * count
+    page = (
+        f"Type {slashes}` then [guide](missing.md) <!-- literal ` -->\n"
+        f"\n{slashes}<!-- [comment](comment.md) -->\n"
+        "\n[after](after.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    expected = (
+        ["page.md:1: missing: missing.md", "page.md:3: missing: comment.md"]
+        if visible
+        else []
+    )
+    assert _report(root) == [*expected, "page.md:5: missing: after.md"]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})

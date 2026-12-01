@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import StateInline, backtick, escape, html_inline
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
@@ -49,7 +50,7 @@ _LINK = re.compile(
 _REFERENCE = re.compile(
     r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)", re.MULTILINE
 )
-_CODE_SPAN_OR_COMMENT = re.compile(_CODE_SPAN.pattern + r"|<!--.*?-->", re.DOTALL)
+_INLINE_MARKER = re.compile(r"[\\`<]")
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _ATX = re.compile(
     r"^(?:[ \t]*(?:>|[-*+]|\d+[.)])[ \t]*)* {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$"
@@ -89,8 +90,30 @@ def _tracked(root: Path) -> list[str]:
     return [path for path in result.stdout.split("\0") if path]
 
 
-def _blank(match: re.Match[str]) -> str:
-    return re.sub(r"[^\n]", " ", match.group(0))
+def _inline_views(block: str) -> tuple[str, str]:
+    """Mask actual code spans and comments, keeping code visible for heading slugs."""
+    prose = list(block)
+    headings = prose.copy()
+    state = StateInline(block, _BLOCK_PARSER, {}, [])
+    while marker := _INLINE_MARKER.search(block, state.pos):
+        start = state.pos = marker.start()
+        if escape(state, True):
+            continue
+        state.pending = ""
+        state.tokens.clear()
+        if not (backtick(state, False) or html_inline(state, False)):
+            state.pos += 1
+            continue
+        if not state.tokens:
+            continue  # An unmatched backtick run is ordinary text.
+        token = state.tokens[-1]
+        comment = token.type == "html_inline" and token.content.startswith("<!--")
+        if token.type == "code_inline" or comment:
+            blank = re.sub(r"[^\n]", " ", block[start : state.pos])
+            prose[start : state.pos] = blank
+            if comment:
+                headings[start : state.pos] = blank
+    return "".join(prose), "".join(headings)
 
 
 def _visible_source(text: str, source: str) -> tuple[str, str]:
@@ -119,11 +142,9 @@ def _visible_source(text: str, source: str) -> tuple[str, str]:
             prose[start:end] = headings[start:end] = [""] * (end - start)
         elif token.type in {"inline", "html_block", "definition"}:
             block = "\n".join(prose[start:end])
-            prose[start:end] = _CODE_SPAN_OR_COMMENT.sub(_blank, block).split("\n")
-            headings[start:end] = _CODE_SPAN_OR_COMMENT.sub(
-                lambda match: match.group(0) if match.group(1) else _blank(match),
-                block,
-            ).split("\n")
+            visible, heading = _inline_views(block)
+            prose[start:end] = visible.split("\n")
+            headings[start:end] = heading.split("\n")
     return "\n".join(prose), "\n".join(headings)
 
 
