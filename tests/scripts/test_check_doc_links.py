@@ -229,6 +229,29 @@ def test_code_at_paragraph_boundaries(tmp_path, page, reports):
     ]
 
 
+@pytest.mark.parametrize("depth", [10, 12])
+def test_deep_list_keeps_links_and_resumes_code_masking(tmp_path, depth):
+    page = (
+        "- " * depth
+        + "[deep](deep.md)\n\n"
+        + "  " * depth
+        + "[inside](inside.md)\n\n"
+        + "  " * depth
+        + "    [example](deep-example.md)\n\n"
+        "# Examples\n\n"
+        "~~~text\n[example](fenced.md)\n~~~\n\n"
+        "    [example](indented.md)\n\n"
+        "[real](broken.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: deep.md",
+        "page.md:3: missing: inside.md",
+        "page.md:5: missing: deep-example.md",
+        "page.md:15: missing: broken.md",
+    ]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})

@@ -31,11 +31,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
-_BLOCK_PARSER = MarkdownIt("commonmark").disable(["inline", "text_join"])
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
 )
@@ -89,6 +89,29 @@ def _tracked(root: Path) -> list[str]:
 
 def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
+
+
+def _preserve_deep_container(
+    state: StateBlock, start: int, end: int, silent: bool
+) -> bool:
+    """Leave an over-nested container unmasked without discarding the document tail."""
+    if silent or state.level < _MAX_CONTAINER_DEPTH:
+        return False
+    line = start + 1
+    while line < end and (state.isEmpty(line) or state.sCount[line] >= state.blkIndent):
+        line += 1
+    state.line = line
+    return True
+
+
+_BLOCK_PARSER = MarkdownIt("commonmark").disable(["inline", "text_join"])
+_MAX_CONTAINER_DEPTH = _BLOCK_PARSER.options.maxNesting
+# A list adds two token levels. Allow the rule to run before markdown-it's
+# built-in limit, which otherwise discards the remainder of the input range.
+_BLOCK_PARSER.options.maxNesting += 2
+_BLOCK_PARSER.block.ruler.before(
+    "code", "preserve_deep_container", _preserve_deep_container
+)
 
 
 def _without_code_blocks(text: str) -> str:
