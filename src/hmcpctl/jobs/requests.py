@@ -83,7 +83,9 @@ def build_job_request(
 class Netboot(BaseModel):
     """Static IPv4 boot coordinates and the MAC on the requested partition profile."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, revalidate_instances="always"
+    )
 
     adapter_mac: str = Field(
         pattern=r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$",
@@ -164,6 +166,7 @@ def _validate_netboot_options(
                 "PowerOn netboot requires netboot with adapter_mac, ip_address, "
                 "server_ip_address, gateway and subnet_mask"
             )
+        Netboot.model_validate(netboot)
         if keylock is not None or bootmode != "norm":
             raise ValueError(
                 "PowerOn netboot requires default boot mode and no keylock"

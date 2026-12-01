@@ -305,8 +305,9 @@ def test_cli_power_on_selects_profile_and_verifies_adapter(monkeypatch):
     ]
     runner = CliRunner()
     invalid = runner.invoke(cli.app, options + flags[:-2])
-    assert invalid.exit_code != 0
-    assert "subnet_mask" in str(invalid.exception) + invalid.output
+    assert invalid.exit_code == 2
+    assert "--subnet-mask" in invalid.stderr
+    assert "Traceback" not in invalid.stderr
     hmc.submit_job.assert_not_awaited()
     result = runner.invoke(cli.app, options + flags)
     assert result.exit_code == 0, (result.output, result.exception)
@@ -416,3 +417,95 @@ async def test_conflicting_discovery_identity_prevents_power_on(bad):
 def test_wrapped_escaped_device_collection():
     nested = f"<![CDATA[{escape(DEVICE)}]]>"
     assert _matching_location(result_job(nested), MAC) == "TEST-C4"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["server_ip_address", "gateway"])
+async def test_updated_coordinates_revalidated_before_reads(field):
+    hmc = client()
+    updated = Netboot(**NETWORK).model_copy(update={field: ""})
+    if field == "server_ip_address":
+        hmc.config = make_config()
+    with pytest.raises(ValueError, match=field):
+        await power_on_lpar(
+            hmc,
+            LPAR,
+            operation_type="netboot",
+            partition_profile_uuid=PROFILE,
+            netboot=updated,
+        )
+    assert not hmc.mock_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["submitted", "polled"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "TargetUuid",
+        "RequestURL",
+        "OperationName",
+        "GroupName",
+        "LogicalPartitionProfileUUID",
+    ],
+)
+async def test_contradictory_discovery_echo_refuses_boot(stage, key):
+    hmc = client()
+    job = (
+        hmc.submit_job.return_value
+        if stage == "submitted"
+        else hmc.wait_for_job_entry.return_value
+    )
+    resource = job["Resource"]
+    if key == "TargetUuid":
+        resource[key] = PROFILE
+    elif key == "RequestURL":
+        resource[key] = {"href": f"LogicalPartition/{PROFILE}/do/GetNetworkBootDevices"}
+    elif key == "LogicalPartitionProfileUUID":
+        resource["JobRequestInstance"] = {
+            "JobParameters": {
+                "JobParameter": {"ParameterName": key, "ParameterValue": LPAR}
+            }
+        }
+    else:
+        resource["JobRequestInstance"] = {"RequestedOperation": {key: "other"}}
+    with pytest.raises(HMCError, match=key):
+        await run_boot(hmc)
+    assert hmc.submit_job.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_matching_discovery_echo_accepts_hmc_uuid_casing():
+    hmc = client()
+    resource = hmc.wait_for_job_entry.return_value["Resource"]
+    resource.update(
+        {
+            "TargetUuid": LPAR.upper(),
+            "RequestURL": {
+                "href": f"LogicalPartition/{LPAR.upper()}/do/GetNetworkBootDevices"
+            },
+            "JobRequestInstance": {
+                "RequestedOperation": {
+                    "OperationName": "GetNetworkBootDevices",
+                    "GroupName": "LogicalPartition",
+                },
+                "JobParameters": {
+                    "JobParameter": {
+                        "ParameterName": "LogicalPartitionProfileUUID",
+                        "ParameterValue": PROFILE.upper(),
+                    }
+                },
+            },
+        }
+    )
+    await run_boot(hmc)
+    assert hmc.submit_job.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_malformed_discovery_echo_refuses_boot():
+    hmc = client()
+    hmc.wait_for_job_entry.return_value["Resource"]["JobRequestInstance"] = []
+    with pytest.raises(HMCError, match="malformed JobRequestInstance"):
+        await run_boot(hmc)
+    assert hmc.submit_job.await_count == 1

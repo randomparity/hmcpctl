@@ -498,7 +498,7 @@ def hmc_power_on_lpar(
     partition is already activated — 'running', 'starting' or 'open firmware' —
     ``already_activated`` is true, ``job`` is null, and ``message`` names the
     state and explains that no job was submitted. Any other state is refused
-    with an error naming it, and no job is submitted. Pass force=True to skip
+    with an error naming it, and no job is submitted. For ordinary activation, pass force=True to skip
     this check and submit PowerOn unconditionally; the HMC then fails the job
     from any state but 'not activated'.
 
@@ -511,10 +511,10 @@ def hmc_power_on_lpar(
 
     Args:
         lpar_name_or_uuid: PartitionName or UUID of the logical partition to power on.
-        wait: Whether to poll the submitted job until terminal or timed out.
-        timeout_seconds: Maximum polling duration in seconds when waiting.
-        poll_interval: Seconds between job polls when waiting; must be positive.
-        force: Submit PowerOn whatever state the partition reports.
+        wait: Whether to poll the submitted PowerOn job. Netboot always waits for adapter discovery.
+        timeout_seconds: Maximum seconds per job for netboot discovery and, when requested, PowerOn.
+        poll_interval: Positive seconds between netboot discovery polls and any requested PowerOn polls.
+        force: Skip the ordinary activation state check. Netboot requires an inactive partition.
         profile: Optional configured HMC connection profile name — not the
             partition profile, which is partition_profile_uuid; uses the default
             when omitted.

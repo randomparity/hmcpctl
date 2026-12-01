@@ -23,16 +23,19 @@ from hmcpctl.jobs import (
 from hmcpctl.xmlutil import leaf_text
 
 
-def _device_result(job: dict[str, Any]) -> str:
-    results = job["Resource"].get("Results")
-    parameters = results.get("JobParameter") if isinstance(results, dict) else None
+def _parameter_values(container: object, name: str) -> list[object]:
+    parameters = container.get("JobParameter") if isinstance(container, dict) else None
     if not isinstance(parameters, list):
         parameters = [parameters]
-    values = [
+    return [
         leaf_text(item.get("ParameterValue"))
         for item in parameters
-        if isinstance(item, dict) and leaf_text(item.get("ParameterName")) == "result"
+        if isinstance(item, dict) and leaf_text(item.get("ParameterName")) == name
     ]
+
+
+def _device_result(job: dict[str, Any]) -> str:
+    values = _parameter_values(job["Resource"].get("Results"), "result")
     if len(values) != 1 or not isinstance(values[0], str):
         raise HMCError("GetNetworkBootDevices must return one XML result parameter")
     payload = values[0].strip()
@@ -71,9 +74,53 @@ def _matching_location(job: dict[str, Any], adapter_mac: str) -> str:
     return matches[0]
 
 
-def _discovery_id(job: dict[str, Any] | None) -> str:
+def _job_container(resource: dict[str, Any], key: str) -> dict[str, Any]:
+    value = resource.get(key, {})
+    if not isinstance(value, dict):
+        raise HMCError(f"GetNetworkBootDevices returned a malformed {key}")
+    return value
+
+
+def _check_discovery_request(
+    resource: dict[str, Any], lpar_uuid: str, profile_uuid: str
+) -> None:
+    """Compare any request identity echoed by the HMC with the submitted request."""
+    operation = "GetNetworkBootDevices"
+    if "RequestURL" in resource:
+        href = _job_container(resource, "RequestURL").get("href")
+        expected = f"LogicalPartition/{lpar_uuid}/do/{operation}".casefold()
+        if not isinstance(href, str) or urlsplit(href).path.casefold() not in {
+            expected,
+            f"/rest/api/uom/{expected}",
+        }:
+            raise HMCError(f"{operation} returned a different RequestURL")
+
+    request = _job_container(resource, "JobRequestInstance")
+    requested = _job_container(request, "RequestedOperation")
+    for container, key, expected_value in (
+        (resource, "TargetUuid", lpar_uuid),
+        (requested, "OperationName", operation),
+        (requested, "GroupName", "LogicalPartition"),
+    ):
+        if (
+            key in container
+            and str(leaf_text(container[key])).casefold() != expected_value.casefold()
+        ):
+            raise HMCError(f"{operation} returned a different {key}")
+    profiles = _parameter_values(
+        _job_container(request, "JobParameters"), "LogicalPartitionProfileUUID"
+    )
+    if profiles and (
+        len(profiles) != 1 or str(profiles[0]).casefold() != profile_uuid.casefold()
+    ):
+        raise HMCError(f"{operation} returned a different LogicalPartitionProfileUUID")
+
+
+def _discovery_id(job: dict[str, Any] | None, lpar_uuid: str, profile_uuid: str) -> str:
     resource = (job or {}).get("Resource")
-    identifier = resource.get("JobID") if isinstance(resource, dict) else None
+    if not isinstance(resource, dict):
+        raise HMCError("GetNetworkBootDevices returned no valid JobID")
+    identifier = resource.get("JobID")
     if not isinstance(identifier, str) or not re.fullmatch(
         r"[a-zA-Z0-9_-]+", identifier
     ):
@@ -87,6 +134,7 @@ def _discovery_id(job: dict[str, Any] | None) -> str:
         raise HMCError(
             "GetNetworkBootDevices returned a link inconsistent with its JobID"
         )
+    _check_discovery_request(resource, lpar_uuid, profile_uuid)
     return identifier
 
 
@@ -111,9 +159,9 @@ async def _verified_boot_location(
         ),
         accept="*/*",
     )
-    identifier = _discovery_id(submitted)
+    identifier = _discovery_id(submitted, lpar_uuid, profile_uuid)
     job = await hmc.wait_for_job_entry(identifier, timeout_seconds, poll_interval)
-    if _discovery_id(job) != identifier:
+    if _discovery_id(job, lpar_uuid, profile_uuid) != identifier:
         raise HMCError(
             "GetNetworkBootDevices completed JobID differs from the submitted JobID"
         )
@@ -125,7 +173,7 @@ async def _verified_boot_location(
     return _matching_location(job, adapter_mac)
 
 
-async def require_netboot_target(hmc: HMCClient, lpar_uuid: str) -> None:
+async def _require_netboot_target(hmc: HMCClient, lpar_uuid: str) -> None:
     """Require the inactive AIX/Linux state proven by the protocol experiment."""
     target = await hmc.get_uom("LogicalPartition", lpar_uuid)
     resource = (target or {}).get("Resource")
@@ -141,7 +189,7 @@ async def require_netboot_target(hmc: HMCClient, lpar_uuid: str) -> None:
         )
 
 
-async def submit_netboot(
+async def _submit_netboot(
     hmc: HMCClient,
     lpar_uuid: str,
     profile_uuid: str,

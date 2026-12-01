@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import typer
+from pydantic import ValidationError
 from rich.text import Text
 
 from ...jobs import (
@@ -29,14 +30,24 @@ from ..runtime import with_client
 def lpars_power_on(
     name_or_uuid: str = typer.Argument(..., help="Partition name or UUID"),
     wait: bool = typer.Option(
-        False, "--wait/--no-wait", help="Wait for job completion"
+        False,
+        "--wait/--no-wait",
+        help="Wait for PowerOn completion. Netboot always waits for adapter discovery.",
     ),
-    timeout: int = typer.Option(300, "--timeout", help="Seconds to wait (with --wait)"),
+    timeout: int = typer.Option(
+        300,
+        "--timeout",
+        help="Seconds per job for netboot discovery and, with --wait, PowerOn.",
+    ),
     interval: int = typer.Option(
-        5, "--interval", help="Poll interval seconds (with --wait)"
+        5,
+        "--interval",
+        help="Seconds between netboot discovery polls and, with --wait, PowerOn polls.",
     ),
     force: bool = typer.Option(
-        False, "--force", help="Submit whatever the partition state"
+        False,
+        "--force",
+        help="Skip the ordinary activation state check. Netboot requires an inactive partition.",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
     system: str | None = typer.Option(
@@ -99,11 +110,18 @@ def lpars_power_on(
         "subnet_mask": subnet_mask,
     }
     supplied = {key: value for key, value in coordinates.items() if value is not None}
-    netboot = (
-        Netboot.model_validate(supplied)
-        if supplied or operation_type == "netboot"
-        else None
-    )
+    try:
+        netboot = (
+            Netboot.model_validate(supplied)
+            if supplied or operation_type == "netboot"
+            else None
+        )
+    except ValidationError as exc:
+        problems = [
+            f"--{str(error['loc'][0]).replace('_', '-')}: {error['msg']}"
+            for error in exc.errors(include_url=False, include_input=False)
+        ]
+        raise typer.BadParameter(terminal_field(", ".join(problems), err=True)) from exc
     _confirm_power(name_or_uuid, "PowerOn netboot" if netboot else "PowerOn", yes)
     result = with_client(
         lambda hmc: power_on_lpar(

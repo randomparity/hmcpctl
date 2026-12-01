@@ -14,7 +14,7 @@ from hmcpctl.operations.affinity.rest import (
     classify_affinity_outcome,
     validate_affinity_request,
 )
-from hmcpctl.operations.lpar.netboot import require_netboot_target, submit_netboot
+from hmcpctl.operations.lpar.netboot import _require_netboot_target, _submit_netboot
 from hmcpctl.operations.lpar.ownership import (
     resolve_and_authorize_lpar_mutation,
 )
@@ -398,10 +398,8 @@ async def submit_power_on_lpar(
         profile_uuid=partition_profile_uuid,
         netboot=netboot,
     )
-    if (
-        netboot is not None
-        and netboot.server_ip_address
-        not in hmc.config.netboot_server_allowlist.split(",")
+    if netboot is not None and netboot.server_ip_address not in filter(
+        None, hmc.config.netboot_server_allowlist.split(",")
     ):
         raise ValueError(
             "PowerOn netboot server_ip_address must be listed in HMC_NETBOOT_SERVER_ALLOWLIST"
@@ -410,7 +408,7 @@ async def submit_power_on_lpar(
         hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
     )
     if netboot is not None:
-        await require_netboot_target(hmc, lpar_uuid)
+        await _require_netboot_target(hmc, lpar_uuid)
     elif not force:
         state = await hmc.get_quick_property(
             "LogicalPartition", lpar_uuid, "PartitionState"
@@ -448,7 +446,7 @@ async def submit_power_on_lpar(
         partition_profile_uuid = str(profile["UUID"])
         warnings = await profile_adapter_warnings(hmc, lpar_uuid, profile)
     if netboot is not None and partition_profile_uuid is not None:
-        job = await submit_netboot(
+        job = await _submit_netboot(
             hmc,
             lpar_uuid,
             partition_profile_uuid,
