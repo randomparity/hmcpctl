@@ -198,7 +198,8 @@ class _Destination(NamedTuple):
     start: int
     end: int
     target: str
-    titled: bool
+    resolved: str
+    title: tuple[int, int] | None
 
 
 def _locate_destination(rule: RuleFuncInlineType) -> RuleFuncInlineType:
@@ -212,13 +213,14 @@ def _locate_destination(rule: RuleFuncInlineType) -> RuleFuncInlineType:
             return True
         kind = "image" if rule is image else "link_open"
         token = next(t for t in state.tokens[previous:] if t.type == kind)
-        target = str(token.attrs["src" if rule is image else "href"])
+        resolved = str(token.attrs["src" if rule is image else "href"])
+        target = resolved
         label_end = state.md.helpers.parseLinkLabel(state, start + (rule is image))
         direct = (
             state.src[label_end + 1 : label_end + 2] == "("
             and state.src[state.pos - 1] == ")"
         )
-        titled = False
+        title = None
         if direct:
             pos = label_end + 2
             while state.src[pos] in " \t\n":
@@ -227,8 +229,15 @@ def _locate_destination(rule: RuleFuncInlineType) -> RuleFuncInlineType:
             end = dest.pos if dest.ok else pos
             target = state.src[pos:end]
             # CommonMark omits the title attribute for both an empty title and an absent one.
-            titled = bool(state.src[end : state.pos - 1].strip())
-        token.meta["destination"] = _Destination(start, state.pos, target, titled)
+            title_text = state.src[end : state.pos - 1]
+            if title_text.strip():
+                title = (
+                    end + len(title_text) - len(title_text.lstrip()),
+                    end + len(title_text.rstrip()) - 1,
+                )
+        token.meta["destination"] = _Destination(
+            start, state.pos, target, resolved, title
+        )
         return True
 
     return located
@@ -238,10 +247,17 @@ _BLOCKS.inline.ruler.at("link", _locate_destination(link))
 _BLOCKS.inline.ruler.at("image", _locate_destination(image))
 
 
+class _Target(NamedTuple):
+    line: int
+    spelling: str
+    resolved: str
+
+
 class _TitledLink(NamedTuple):
     start: tuple[int, int]
     end: tuple[int, int]
-    destinations: list[tuple[int, str]]
+    destinations: list[_Target]
+    titles: list[tuple[tuple[int, int], tuple[int, int]]]
 
 
 def _block_titles(
@@ -260,21 +276,38 @@ def _block_titles(
         shift = lines[first + index].rfind(char) - parsed_lines[index].rfind(char)
         return first + index, pos - starts[index] + shift
 
-    end = 0
+    families: list[list[_Destination]] = []
     for token in tokens:
-        dest = token.meta.get("destination")
-        if dest is None:
+        destination = token.meta.get("destination")
+        if destination is None:
             continue
-        line, column = position(dest.start)
-        if dest.start < end:
-            # Only rendered image tokens occur inside a link label. An image's
-            # own alt-text children are not rendered as separate destinations.
-            groups[-1].destinations.append((line, dest.target))
-        elif dest.titled and "\n" in content[dest.start : dest.end]:
-            end = dest.end
-            groups.append(
-                _TitledLink((line, column), position(end - 1), [(line, dest.target)])
+        if not families or destination.start >= families[-1][0].end:
+            families.append([])
+        # Images inside a rendered link are tokens beside its opening token.
+        # An image's alt-text children do not render as separate destinations.
+        families[-1].append(destination)
+
+    for family in families:
+        if not any(
+            d.title is not None and "\n" in content[d.start : d.end] for d in family
+        ):
+            continue
+        outer = family[0]
+        groups.append(
+            _TitledLink(
+                position(outer.start),
+                position(outer.end - 1),
+                [
+                    _Target(position(d.start)[0] + 1, d.target, d.resolved)
+                    for d in family
+                ],
+                [
+                    (position(d.title[0]), position(d.title[1]))
+                    for d in family
+                    if d.title is not None
+                ],
             )
+        )
     return groups
 
 
@@ -293,6 +326,21 @@ def _multiline_titles(
     ]
 
 
+def _without_titles(text: str, groups: list[_TitledLink]) -> str:
+    """Keep punctuation in a rendered title out of legacy code and comment matching."""
+    if not groups:
+        return text
+    lines = text.split("\n")
+    for group in groups:
+        for (first, start), (last, end) in group.titles:
+            for index in range(first, last + 1):
+                left = start if index == first else 0
+                right = end + 1 if index == last else len(lines[index])
+                line = lines[index]
+                lines[index] = line[:left] + " " * (right - left) + line[right:]
+    return "\n".join(lines)
+
+
 def _located(
     prose: str, pattern: re.Pattern[str], group: int
 ) -> Iterator[tuple[tuple[int, int], str]]:
@@ -306,11 +354,15 @@ def _located(
 
 def _view_targets(
     prose: str, offset: int, code: set[int], titles: list[_TitledLink]
-) -> Iterator[tuple[int, str]]:
+) -> Iterator[_Target]:
     lines = prose.split("\n")
     active = []
-    for title in titles:
+    first = bisect.bisect_left(titles, (offset, 0), key=lambda title: title.start)
+    for index in range(first, len(titles)):
+        title = titles[index]
         line, col = title.start
+        if line >= offset + len(lines):
+            break
         local = line - offset
         if (
             0 <= local < len(lines)
@@ -318,24 +370,23 @@ def _view_targets(
             and lines[local][col : col + 1] in {"[", "!"}
         ):
             active.append(title)
-            for line, target in title.destinations:
-                yield line + 1, target
+            yield from title.destinations
     starts = [title.start for title in active]
     for pattern, group in [(_LINK, 2), (_REFERENCE, 1)]:
         for (line, column), target in _located(prose, pattern, group):
             position = offset + line, column
             index = bisect.bisect_right(starts, position) - 1
             if line not in code and (index < 0 or position > active[index].end):
-                yield offset + line + 1, target
+                yield _Target(offset + line + 1, target, target)
 
 
-def _targets(text: str, source: str) -> list[tuple[int, str]]:
-    """``(line, target)`` for each link and reference definition outside code."""
+def _targets(text: str, source: str) -> list[_Target]:
+    """Source location, original spelling and resolution target for each visible link."""
     env: EnvType = {}
     blocks = _BLOCKS.parse(text, env)
     titles = _multiline_titles(text, blocks, env)
-    found: Counter[tuple[int, str]] = Counter()
-    for offset, rendered, code in _views(text, source, blocks):
+    found: Counter[_Target] = Counter()
+    for offset, rendered, code in _views(_without_titles(text, titles), source, blocks):
         prose = _CODE_SPAN.sub(_blank, rendered)
         found |= Counter(_view_targets(prose, offset, code, titles))
     return sorted(found.elements())
@@ -409,13 +460,13 @@ def _scan(root: Path) -> tuple[list[str], int, int]:
     problems: list[str] = []
     checked = 0
     for source in documents:
-        for line, target in _targets(tree.read(source), source):
-            if _is_external(target):
+        for target in _targets(tree.read(source), source):
+            if _is_external(target.resolved):
                 continue
             checked += 1
-            kind = _problem(tree, source, target)
+            kind = _problem(tree, source, target.resolved)
             if kind:
-                problems.append(f"{source}:{line}: {kind}: {target}")
+                problems.append(f"{source}:{target.line}: {kind}: {target.spelling}")
     return problems, checked, len(documents)
 
 

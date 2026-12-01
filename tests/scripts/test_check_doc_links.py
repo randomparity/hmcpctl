@@ -361,6 +361,27 @@ def test_wrapped_title_keeps_source_spelling_and_neighboring_links(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        ('> [first](page.md\n> "a `") [second](lost.md\n> "b `")', [(2, "lost.md")]),
+        (
+            '> [outer\n> ![child](pic.png\n> "title")](\n> outer.md)',
+            [(1, "outer.md"), (2, "pic.png")],
+        ),
+        (
+            '> [existing](page&#46;md\n> "") [missing](absent&#46;md\n> "")',
+            [(2, "absent&#46;md")],
+        ),
+    ],
+)
+def test_multiline_title_boundaries_and_resolved_destinations(tmp_path, page, expected):
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        f"page.md:{line}: missing: {target}" for line, target in expected
+    ]
+
+
 def test_ordinary_link_and_indented_multiline_example(tmp_path):
     page = (
         '    > [outer\n    > ![pic](fake.png)](fake.md\n    > "")\n\n[real](missing.md)'
