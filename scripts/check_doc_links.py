@@ -97,10 +97,14 @@ def _preserve_deep_container(
     """Leave an over-nested container unmasked without discarding the document tail."""
     if silent or state.level < _MAX_CONTAINER_DEPTH:
         return False
-    line = start + 1
-    while line < end and (state.isEmpty(line) or state.sCount[line] >= state.blkIndent):
-        line += 1
-    state.line = line
+    # Let CommonMark find the container end, including lazy paragraph continuations.
+    # Discard only the tokens produced here so ambiguous source stays checkable.
+    original_parser, original_tokens = state.md, state.tokens
+    state.md, state.tokens = _FLAT_PARSER, []
+    try:
+        _FLAT_PARSER.block.tokenize(state, start, end)
+    finally:
+        state.md, state.tokens = original_parser, original_tokens
     return True
 
 
@@ -109,6 +113,10 @@ _MAX_CONTAINER_DEPTH = _BLOCK_PARSER.options.maxNesting
 # A list adds two token levels. Allow the rule to run before markdown-it's
 # built-in limit, which otherwise discards the remainder of the input range.
 _BLOCK_PARSER.options.maxNesting += 2
+_FLAT_PARSER = MarkdownIt(
+    "commonmark", {"maxNesting": _BLOCK_PARSER.options.maxNesting}
+)
+_FLAT_PARSER.disable(["list", "blockquote"])
 _BLOCK_PARSER.block.ruler.before(
     "code", "preserve_deep_container", _preserve_deep_container
 )

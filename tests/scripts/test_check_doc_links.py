@@ -217,6 +217,10 @@ def test_indented_continuation_checks_real_links(tmp_path, prefix):
             "<!-- note\nends -->\n    [example](literal.md)\n[real](real.md)",
             [(4, "real.md")],
         ),
+        (
+            "- " * 10 + "item\nlazy continuation\n\n    [real](real.md)",
+            [(4, "real.md")],
+        ),
         ("- first\nlazy continuation\n\n    [real](missing.md)", [(4, "missing.md")]),
         ("> quoted paragraph\n    [real](missing.md)", [(2, "missing.md")]),
         ("<!-- note -->\n    [example](literal.md)\n[real](real.md)", [(3, "real.md")]),
