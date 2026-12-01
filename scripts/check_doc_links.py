@@ -35,7 +35,9 @@ from markdown_it import MarkdownIt
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
-_BLOCK_PARSER = MarkdownIt("commonmark").disable(["inline", "text_join"])
+_BLOCK_PARSER = MarkdownIt("commonmark", {"inline_definitions": True}).disable(
+    ["inline", "text_join"]
+)
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
 )
@@ -91,9 +93,10 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _without_code_blocks(text: str, source: str) -> str:
-    """Blank block code and HTML comments, preserving source line numbers."""
-    lines = text.split("\n")
+def _visible_source(text: str, source: str) -> tuple[str, str]:
+    """Return prose and heading source; headings retain their inline-code text."""
+    prose = text.split("\n")
+    headings = prose.copy()
     limit = _BLOCK_PARSER.options.maxNesting
     for token in _BLOCK_PARSER.parse(text):
         if token.map is None:
@@ -113,13 +116,15 @@ def _without_code_blocks(text: str, source: str) -> str:
             and "-->" not in token.content
         )
         if token.type in {"code_block", "fence"} or unclosed_comment:
-            lines[start:end] = [""] * (end - start)
-    # Whichever opens first owns its delimiters, including backticks in a comment
-    # or a literal HTML comment opener in an inline code span.
-    return _CODE_SPAN_OR_COMMENT.sub(
-        lambda match: match.group(0) if match.group(1) else _blank(match),
-        "\n".join(lines),
-    )
+            prose[start:end] = headings[start:end] = [""] * (end - start)
+        elif token.type in {"inline", "html_block", "definition"}:
+            block = "\n".join(prose[start:end])
+            prose[start:end] = _CODE_SPAN_OR_COMMENT.sub(_blank, block).split("\n")
+            headings[start:end] = _CODE_SPAN_OR_COMMENT.sub(
+                lambda match: match.group(0) if match.group(1) else _blank(match),
+                block,
+            ).split("\n")
+    return "\n".join(prose), "\n".join(headings)
 
 
 def slugify(text: str) -> str:
@@ -136,9 +141,9 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     html: set[str] = set()
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
-    rendered = _without_code_blocks(text, source)
-    html.update(_HTML_ANCHOR.findall(_CODE_SPAN.sub(_blank, rendered)))
-    for line in rendered.split("\n"):
+    prose, headings = _visible_source(text, source)
+    html.update(_HTML_ANCHOR.findall(prose))
+    for line in headings.split("\n"):
         heading = _ATX.match(line)
         if heading:
             base = slugify(heading.group(1))
@@ -152,7 +157,7 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
 
 def _targets(text: str, source: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
-    prose = _CODE_SPAN.sub(_blank, _without_code_blocks(text, source))
+    prose, _ = _visible_source(text, source)
     starts = [0] + [offset + 1 for offset, char in enumerate(prose) if char == "\n"]
     found = [
         (match.start(), match.group(2))

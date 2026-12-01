@@ -21,8 +21,8 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    resolvable, and a tracked file deleted from the work tree resolves as `missing`.
 2. **Link extraction.** The CommonMark block parser supplies the original line ranges for
    indented and fenced code blocks, including those inside list items. The checker blanks
-   those ranges, HTML comments and inline code spans (which never cross a blank line),
-   keeping line breaks. Over the remaining text, so that link text wrapped
+   those ranges and masks HTML comments and inline code within their source blocks,
+   keeping line breaks. Backticks in separate paragraphs or list items cannot form a span. Over the remaining text, so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
    including `<target>` form, and reference definitions `[id]: target`.
 3. **Skipped targets.** A target with a URI scheme (`https:`, `mailto:`, …) or starting

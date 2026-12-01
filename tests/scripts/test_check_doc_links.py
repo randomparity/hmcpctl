@@ -227,6 +227,15 @@ def test_indented_continuation_checks_real_links(tmp_path, prefix):
             "Use `<!--` to open a comment.\n\n    -->\n\n[real](real.md)\n\n<!-- end -->",
             [(5, "real.md")],
         ),
+        (
+            '[ref]: page.md "literal `[example](literal.md)`"\n\n[real](gone.md)',
+            [(3, "gone.md")],
+        ),
+        ("- A lone `\n- [real](missing.md) <!-- ` -->", [(2, "missing.md")]),
+        (
+            "A lone ` and [real](missing.md)\n<!-- ` [example](ignored.md) -->",
+            [(1, "missing.md")],
+        ),
         ("<!-- `code` [example](literal.md) -->\n[real](real.md)", [(2, "real.md")]),
         ("<!-- note -->\n    [example](literal.md)\n[real](real.md)", [(3, "real.md")]),
     ],
