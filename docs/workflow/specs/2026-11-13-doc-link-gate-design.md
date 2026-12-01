@@ -72,6 +72,8 @@ classification (#2045). It reads source text for link targets, heading slugs and
      (20 token levels in the pinned version), analysis may be incomplete. The checker
      exits 1 and names the document and opening line. Reduce its list or blockquote
      nesting and rerun the checker. Each list item contributes two levels.
+   - GitHub footnote definitions extend CommonMark. A four-space-indented second
+     paragraph in a footnote is classified as code, so its links are skipped.
    - setext headings (`Title` + `===`) are not anchors: none exist in tracked files; a
      link to one fails loudly and the fix is an ATX heading
    - fragments on non-Markdown targets (`file.py#L10`) are not checked: GitHub resolves

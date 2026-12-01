@@ -249,6 +249,9 @@ def test_nesting_limit_reports_document_and_opening_line(
     files = {"nested.md": "# Section\n\n" + nested}
     if linked:
         files["a.md"] = "[target](nested.md#section)\n"
+        # A later scan of nested.md cannot produce the expected result: this
+        # intervening document would fail first if fragment lookup skipped it.
+        files["middle.md"] = "> " * 20 + "another deep document"
     root = _repo(tmp_path / "repo", files)
     assert check_doc_links.main(["--repo-root", str(root)]) == 1
     output = capsys.readouterr()
