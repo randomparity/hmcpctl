@@ -378,6 +378,24 @@ def test_fenced_closer_cannot_end_legacy_raw_comment(tmp_path):
     assert _report(root) == ["page.md:13: anchor: #ghost"]
 
 
+@pytest.mark.parametrize("outer", ["page.md", "missing.md"])
+def test_wrapped_quote_link_title_contains_a_literal_link(tmp_path, outer):
+    page = f'> [help]({outer}\n> "Type `[example](ghost.md)`")'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == (
+        [] if outer == "page.md" else ["page.md:1: missing: missing.md"]
+    )
+
+
+def test_legacy_fence_opened_in_raw_html_owns_following_inline_block(tmp_path):
+    page = (
+        '[jump](#ghost)\n\n<details>\n~~~\n\n[hidden](ghost.md) <a id="ghost"></a>\n\n'
+        "</details>\n~~~"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:1: anchor: #ghost"]
+
+
 def test_inline_code_cannot_pair_backticks_across_list_items(tmp_path):
     page = "- A lone `\n- [one](one.md) ` [two](two.md)"
     root = _repo(tmp_path / "repo", {"page.md": page})

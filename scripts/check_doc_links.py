@@ -27,14 +27,14 @@ import re
 import subprocess  # nosec B404
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 from markdown_it.parser_inline import RuleFuncInlineType
-from markdown_it.rules_inline import StateInline, backtick, html_inline, image
+from markdown_it.rules_inline import StateInline, backtick, html_inline, image, link
 from markdown_it.token import Token
 from markdown_it.utils import EnvType
 
@@ -42,7 +42,6 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
 _BLOCKS = MarkdownIt("commonmark").disable(["inline", "text_join"])
-_MASK_BOUNDARY = re.compile(r"(?=`|<!--|-->)")
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
@@ -99,28 +98,61 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _without_fenced_code(lines: list[str]) -> list[str]:
-    """Blank the legacy fenced ranges, keeping their original line numbers."""
+def _without_fenced_code(
+    lines: list[str], raw: Collection[int] = ()
+) -> tuple[list[str], set[int]]:
+    """Mask legacy fences and identify continuations of fences opened inside raw HTML."""
     lines = lines.copy()
     fence = ""
+    start = 0
+    raw_fences: set[int] = set()
     for index, line in enumerate(lines):
         match = _FENCE.match(line)
-        if fence:
-            if (
-                match
-                and match.group(1)[0] == fence[0]
-                and len(match.group(1)) >= len(fence)
-            ):
-                fence = "" if not match.group(2).strip() else fence
-            lines[index] = ""
-        elif match:
+        if not fence:
+            if not match:
+                continue
             fence = match.group(1)
-            lines[index] = ""
-    return lines
+            start = index
+        elif (
+            match
+            and match.group(1)[0] == fence[0]
+            and len(match.group(1)) >= len(fence)
+            and not match.group(2).strip()
+        ):
+            fence = ""
+        if start in raw:
+            raw_fences.add(index)
+        lines[index] = ""
+    return lines, raw_fences
 
 
 def _legacy_prose(text: str) -> str:
-    return _HTML_COMMENT.sub(_blank, "\n".join(_without_fenced_code(text.split("\n"))))
+    lines, _ = _without_fenced_code(text.split("\n"))
+    return _HTML_COMMENT.sub(_blank, "\n".join(lines))
+
+
+def _titled_destination(
+    state: StateInline, start: int, emitted: list[Token]
+) -> str | None:
+    """Keep a rendered direct link's original destination spelling for diagnostics."""
+    opening = next(
+        (token for token in emitted if token.type in {"link_open", "image"}), None
+    )
+    if (
+        opening is None
+        or "title" not in opening.attrs
+        or state.src[state.pos - 1] != ")"
+    ):
+        return None
+    bracket = start + (opening.type == "image")
+    label_end = state.md.helpers.parseLinkLabel(state, bracket)
+    if state.src[label_end + 1 : label_end + 2] != "(":
+        return None
+    pos = label_end + 2
+    while state.src[pos] in " \t\n":
+        pos += 1
+    destination = state.md.helpers.parseLinkDestination(state.src, pos, state.pos)
+    return state.src[pos : destination.pos]
 
 
 def _record_source_range(rule: RuleFuncInlineType) -> RuleFuncInlineType:
@@ -131,7 +163,12 @@ def _record_source_range(rule: RuleFuncInlineType) -> RuleFuncInlineType:
         previous = len(state.tokens)
         matched = rule(state, silent)
         if matched and not silent and len(state.tokens) > previous:
-            state.tokens[-1].meta["source_range"] = (start, state.pos)
+            token = state.tokens[-1]
+            token.meta["source_range"] = (start, state.pos)
+            if rule in (link, image):
+                token.meta["titled_target"] = _titled_destination(
+                    state, start, state.tokens[previous:]
+                )
         return matched
 
     return located
@@ -141,34 +178,61 @@ for _name, _rule in (
     ("backticks", backtick),
     ("html_inline", html_inline),
     ("image", image),
+    ("link", link),
 ):
     _BLOCKS.inline.ruler.at(_name, _record_source_range(_rule))
 
 
 def _inline_masks(
     tokens: list[Token], offset: int = 0
-) -> Iterator[tuple[int, int, bool]]:
+) -> Iterator[tuple[int, int, bool, str | None]]:
     for token in tokens:
         if "source_range" not in token.meta:
             continue
         start, end = token.meta["source_range"]
-        if token.type == "image":
+        if (target := token.meta.get("titled_target")) is not None:
+            yield offset + start, offset + end, False, target
+        elif token.type == "image":
             # Image children are tokenized from the label substring following '!['.
-            yield from _inline_masks(token.children or [], offset + start + 2)
+            for first, last, comment, _ in _inline_masks(
+                token.children or [], offset + start + 2
+            ):
+                yield first, last, comment, None
         elif token.type == "code_inline" or token.content.startswith("<!--"):
-            yield offset + start, offset + end, token.type == "html_inline"
+            yield offset + start, offset + end, token.type == "html_inline", None
+
+
+def _delimiter_offsets(block: str, content: str, positions: set[int]) -> dict[int, int]:
+    """Map retained delimiters to source columns after list or quote prefixes."""
+    raw_lines = block.split("\n")
+    parsed_lines = content.split("\n")
+    raw_starts = [0, *(m.end() for m in re.finditer("\n", block))]
+    starts = [0, *(m.end() for m in re.finditer("\n", content))]
+    offsets = {}
+    shifts: dict[tuple[int, str], int] = {}
+    for pos in positions:
+        line = bisect.bisect_right(starts, pos) - 1
+        char = content[pos]
+        # Container markers precede the content. ATX closing hashes never
+        # contain a link, code or comment delimiter.
+        key = line, char
+        if key not in shifts:
+            shifts[key] = raw_lines[line].rfind(char) - parsed_lines[line].rfind(char)
+        offsets[pos] = raw_starts[line] + pos - starts[line] + shifts[key]
+    return offsets
 
 
 def _inline_views(
     block: str, content: str, environment: EnvType
-) -> tuple[str, str, set[str]]:
+) -> tuple[str, str, set[str], list[tuple[int, str]]]:
     """Mask actual code spans and comments, keeping code visible for heading slugs."""
     if (
         "`" not in content
         and "<!--" not in content
+        and "](" not in content
         and not _HTML_ANCHOR.search(content)
     ):
-        return block, block, set()
+        return block, block, set(), []
     prose = list(block)
     headings = prose.copy()
     tokens = _BLOCKS.inline.parse(content, _BLOCKS, environment, [])
@@ -179,31 +243,20 @@ def _inline_views(
     }
     masks = list(_inline_masks(tokens))
     if not masks:
-        return block, block, anchors
-    # CommonMark strips container markers and indentation from inline content. None
-    # contains a backtick or comment delimiter, so their positions pair in order.
-    source_offsets = (
-        {
-            parsed.start(): raw.start()
-            for parsed, raw in zip(
-                _MASK_BOUNDARY.finditer(content),
-                _MASK_BOUNDARY.finditer(block),
-                strict=True,
-            )
-        }
-        if block != content
-        else {}
-    )
-    for start, end, comment in masks:
-        if source_offsets:
-            closing_width = 3 if comment else 1
-            start = source_offsets[start]
-            end = source_offsets[end - closing_width] + closing_width
+        return block, block, anchors, []
+    positions = {p for start, end, _, _ in masks for p in (start, end - 1)}
+    offsets = _delimiter_offsets(block, content, positions) if block != content else {}
+    targets = []
+    line_breaks = [match.end() for match in re.finditer("\n", block)]
+    for start, end, comment, target in masks:
+        start, end = offsets.get(start, start), offsets.get(end - 1, end - 1) + 1
+        if target is not None:
+            targets.append((bisect.bisect_right(line_breaks, start), target))
         blank = re.sub(r"[^\n]", " ", block[start:end])
         prose[start:end] = blank
         if comment:
             headings[start:end] = blank
-    return "".join(prose), "".join(headings), anchors
+    return "".join(prose), "".join(headings), anchors, targets
 
 
 def _block_lines(tokens: list[Token], source: str) -> tuple[set[int], set[int]]:
@@ -247,8 +300,8 @@ def _legacy_views(
             start = end + 1
 
 
-def _raw_comment_lines(lines: list[str], tokens: list[Token]) -> set[int]:
-    """Leave any continuation of a raw HTML comment to the existing raw-HTML checker."""
+def _raw_excluded_lines(lines: list[str], tokens: list[Token]) -> set[int]:
+    """Delegate legacy comments and fences originating in raw HTML to the existing checker."""
     raw = {
         index
         for token in tokens
@@ -259,12 +312,13 @@ def _raw_comment_lines(lines: list[str], tokens: list[Token]) -> set[int]:
         return set()
     # Only original raw HTML can start a comment here. Keep all its possible
     # closing delimiters so the ordinary raw-HTML matcher owns the continuation.
+    visible, raw_fences = _without_fenced_code(lines, raw)
     source = "\n".join(
         line if index in raw else line.replace("<!--", "    ")
-        for index, line in enumerate(_without_fenced_code(lines))
+        for index, line in enumerate(visible)
     )
     masked = _HTML_COMMENT.sub(_blank, source)
-    return {
+    return raw_fences | {
         index
         for index, (before, after) in enumerate(
             zip(source.split("\n"), masked.split("\n"), strict=True)
@@ -279,6 +333,7 @@ class _SourceView(NamedTuple):
     headings: str
     excluded: set[int]
     html_anchors: set[str]
+    titled_targets: list[tuple[int, str]]
 
 
 def _views(text: str, source: str) -> Iterator[_SourceView]:
@@ -288,17 +343,19 @@ def _views(text: str, source: str) -> Iterator[_SourceView]:
     code, other = _block_lines(tokens, source)
     covered = code.copy()
     lines = text.split("\n")
-    raw_comments = _raw_comment_lines(lines, tokens)
+    raw_excluded = _raw_excluded_lines(lines, tokens)
     for token in tokens:
         if token.type != "inline" or token.map is None:
             continue
         start, end = token.map
-        if not raw_comments.isdisjoint(range(start, end)):
+        if not raw_excluded.isdisjoint(range(start, end)):
             continue
         block = "\n".join(lines[start:end])
-        prose, headings, html_anchors = _inline_views(block, token.content, environment)
+        prose, headings, html_anchors, titled_targets = _inline_views(
+            block, token.content, environment
+        )
         covered.update(range(start, end))
-        yield _SourceView(start, prose, headings, set(), html_anchors)
+        yield _SourceView(start, prose, headings, set(), html_anchors, titled_targets)
     for offset, rendered in _legacy_views(text, code, other):
         prose = _CODE_SPAN.sub(_blank, rendered)
         html_anchors = {
@@ -306,7 +363,7 @@ def _views(text: str, source: str) -> Iterator[_SourceView]:
             for line, anchor in _located(prose, _HTML_ANCHOR, 1)
             if offset + line not in covered
         }
-        yield _SourceView(offset, prose, rendered, covered, html_anchors)
+        yield _SourceView(offset, prose, rendered, covered, html_anchors, [])
 
 
 def slugify(text: str) -> str:
@@ -354,6 +411,7 @@ def _targets(text: str, source: str) -> list[tuple[int, str]]:
     found: Counter[tuple[int, str]] = Counter()
     for view in _views(text, source):
         matches = [
+            *view.titled_targets,
             *_located(view.prose, _LINK, 2),
             *_located(view.prose, _REFERENCE, 1),
         ]
