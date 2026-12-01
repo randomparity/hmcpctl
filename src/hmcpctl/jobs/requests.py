@@ -140,6 +140,16 @@ def validate_power_on_activation(
         allowed = ", ".join(sorted(POWER_ON_KEYLOCKS))
         raise ValueError(f"PowerOn keylock must be one of: {allowed}")
 
+    _validate_netboot_options(bootmode, operation_type, keylock, profile_uuid, netboot)
+
+
+def _validate_netboot_options(
+    bootmode: BootMode,
+    operation_type: PowerOnOperationType | None,
+    keylock: PowerOnKeylock | None,
+    profile_uuid: str | None,
+    netboot: Netboot | None,
+) -> None:
     if operation_type == "netboot":
         if not profile_uuid:
             raise ValueError("PowerOn netboot requires partition_profile_uuid")

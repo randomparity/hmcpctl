@@ -14,7 +14,7 @@ from hmcpctl.operations.affinity.rest import (
     classify_affinity_outcome,
     validate_affinity_request,
 )
-from hmcpctl.operations.lpar.netboot import verified_boot_location
+from hmcpctl.operations.lpar.netboot import require_netboot_target, submit_netboot
 from hmcpctl.operations.lpar.ownership import (
     resolve_and_authorize_lpar_mutation,
 )
@@ -410,14 +410,7 @@ async def submit_power_on_lpar(
         hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
     )
     if netboot is not None:
-        target = await hmc.get_uom("LogicalPartition", lpar_uuid)
-        resource = (target or {}).get("Resource") or {}
-        if resource.get("PartitionType") != "AIX/Linux":
-            raise ValueError("PowerOn netboot requires a verified AIX/Linux partition")
-        if str(resource.get("PartitionState")).strip().lower() != "not activated":
-            raise HMCError(
-                "PowerOn netboot requires a not activated partition", status_code=409
-            )
+        await require_netboot_target(hmc, lpar_uuid)
     elif not force:
         state = await hmc.get_quick_property(
             "LogicalPartition", lpar_uuid, "PartitionState"
@@ -454,28 +447,18 @@ async def submit_power_on_lpar(
         )
         partition_profile_uuid = str(profile["UUID"])
         warnings = await profile_adapter_warnings(hmc, lpar_uuid, profile)
-    path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn"
     if netboot is not None and partition_profile_uuid is not None:
-        location = await verified_boot_location(
+        job = await submit_netboot(
             hmc,
             lpar_uuid,
             partition_profile_uuid,
-            netboot.adapter_mac,
+            netboot,
             timeout_seconds=timeout_seconds,
             poll_interval=poll_interval,
         )
-        document = power_on_lpar_job(
-            profile_uuid=partition_profile_uuid,
-            operation_type=operation_type,
-            netboot=netboot,
-            slot_physical_location_code=location,
-        )
-        job = await hmc.submit_job(
-            path, document, schema_version="V1_2_0", accept="*/*"
-        )
     else:
         job = await hmc.submit_job(
-            path,
+            f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn",
             power_on_lpar_job(
                 profile_uuid=partition_profile_uuid,
                 bootmode=boot_mode,

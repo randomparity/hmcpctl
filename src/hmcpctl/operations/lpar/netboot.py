@@ -14,9 +14,11 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
+    Netboot,
     build_job_request,
     canonical_job_path,
     job_outcome,
+    power_on_lpar_job,
 )
 from hmcpctl.xmlutil import leaf_text
 
@@ -88,7 +90,7 @@ def _discovery_id(job: dict[str, Any] | None) -> str:
     return identifier
 
 
-async def verified_boot_location(
+async def _verified_boot_location(
     hmc: HMCClient,
     lpar_uuid: str,
     profile_uuid: str,
@@ -121,3 +123,51 @@ async def verified_boot_location(
             f"{operation} did not complete successfully (status {outcome.status!r})"
         )
     return _matching_location(job, adapter_mac)
+
+
+async def require_netboot_target(hmc: HMCClient, lpar_uuid: str) -> None:
+    """Require the inactive AIX/Linux state proven by the protocol experiment."""
+    target = await hmc.get_uom("LogicalPartition", lpar_uuid)
+    resource = (target or {}).get("Resource")
+    if (
+        not isinstance(resource, dict)
+        or leaf_text(resource.get("PartitionType")) != "AIX/Linux"
+    ):
+        raise ValueError("PowerOn netboot requires a verified AIX/Linux partition")
+    state = leaf_text(resource.get("PartitionState"))
+    if not isinstance(state, str) or state.strip().lower() != "not activated":
+        raise HMCError(
+            "PowerOn netboot requires a not activated partition", status_code=409
+        )
+
+
+async def submit_netboot(
+    hmc: HMCClient,
+    lpar_uuid: str,
+    profile_uuid: str,
+    netboot: Netboot,
+    *,
+    timeout_seconds: int,
+    poll_interval: int,
+) -> dict[str, Any] | None:
+    """Select the profile's adapter and submit the request-scoped boot envelope."""
+    location = await _verified_boot_location(
+        hmc,
+        lpar_uuid,
+        profile_uuid,
+        netboot.adapter_mac,
+        timeout_seconds=timeout_seconds,
+        poll_interval=poll_interval,
+    )
+    document = power_on_lpar_job(
+        profile_uuid=profile_uuid,
+        operation_type="netboot",
+        netboot=netboot,
+        slot_physical_location_code=location,
+    )
+    return await hmc.submit_job(
+        f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn",
+        document,
+        schema_version="V1_2_0",
+        accept="*/*",
+    )
