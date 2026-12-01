@@ -296,6 +296,18 @@ def test_literal_delimiter_cannot_hide_the_following_link(tmp_path, literal):
     assert _report(root) == ["page.md:2: missing: missing.md"]
 
 
+def test_paragraph_and_indented_fence_markers_cannot_hide_a_link(tmp_path):
+    page = "Paragraph\n    ~~~\n\n    ~~~\n[real](gone.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:5: missing: gone.md"]
+
+
+def test_literal_fence_does_not_expose_an_unclosed_comment(tmp_path):
+    page = "    ~~~\n<!--\n[example](ghost.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == []
+
+
 def test_indented_anchors_do_not_resolve_fragments(tmp_path):
     page = "    <a id='ghost'></a>\n    > # Ghost\n\n[example](#ghost)\n"
     root = _repo(tmp_path / "repo", {"page.md": page})

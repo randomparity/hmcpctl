@@ -27,6 +27,7 @@ import re
 import subprocess  # nosec B404
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -112,11 +113,11 @@ def _without_fences(text: str) -> str:
     return _HTML_COMMENT.sub(_blank, "\n".join(lines))
 
 
-def _prose(text: str, source: str) -> str:
-    """Ignore indented examples without changing the legacy extraction of ordinary prose."""
-    lines = text.split("\n")
+def _block_lines(text: str, source: str) -> tuple[set[int], set[int]]:
+    """Return indented code lines and other blocks that cannot restore a live link."""
     limit = _BLOCKS.options.maxNesting
     code: set[int] = set()
+    other: set[int] = set()
     for token in _BLOCKS.parse(text):
         if token.map is None:
             continue
@@ -131,16 +132,24 @@ def _prose(text: str, source: str) -> str:
             )
         if token.type == "code_block":
             code.update(range(start, end))
-    if not code:
-        return _without_fences(text)
-    # A literal opener cannot start a fence or comment. Keep existing comment
-    # closers available to the legacy masking pass, then erase the example.
-    for index in code:
-        lines[index] = "-->" if "-->" in lines[index] else ""
-    rendered = _without_fences("\n".join(lines)).split("\n")
-    for index in code:
-        rendered[index] = ""
-    return "\n".join(rendered)
+        elif token.type == "fence" or (
+            token.type == "html_block"
+            and token.content.lstrip().startswith("<!--")
+            and "-->" not in token.content
+        ):
+            other.update(range(start, end))
+    return code, other
+
+
+def _views(text: str, source: str) -> Iterator[tuple[str, set[int]]]:
+    """Keep existing matches outside examples, then recover prose hidden by literal delimiters."""
+    code, other = _block_lines(text, source)
+    yield _without_fences(text), code
+    if code:
+        lines = text.split("\n")
+        for index in code:
+            lines[index] = ""
+        yield _without_fences("\n".join(lines)), code | other
 
 
 def slugify(text: str) -> str:
@@ -157,33 +166,45 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     html: set[str] = set()
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
-    rendered = _prose(text, source)
-    html.update(_HTML_ANCHOR.findall(_CODE_SPAN.sub(_blank, rendered)))
-    for line in rendered.split("\n"):
-        heading = _ATX.match(line)
-        if heading:
-            base = slugify(heading.group(1))
-            slug = base
-            while slug in slugs:
-                seen[base] += 1
-                slug = f"{base}-{seen[base]}"
-            slugs.add(slug)
+    headings: dict[int, str] = {}
+    for rendered, code in _views(text, source):
+        prose = _CODE_SPAN.sub(_blank, rendered)
+        for line, anchor in _located(prose, _HTML_ANCHOR, 1):
+            if line not in code:
+                html.add(anchor)
+        for index, line in enumerate(rendered.split("\n")):
+            if index not in code and (heading := _ATX.match(line)):
+                headings.setdefault(index, heading.group(1))
+    for index in sorted(headings):
+        base = slugify(headings[index])
+        slug = base
+        while slug in slugs:
+            seen[base] += 1
+            slug = f"{base}-{seen[base]}"
+        slugs.add(slug)
     return html | slugs
+
+
+def _located(
+    prose: str, pattern: re.Pattern[str], group: int
+) -> Iterator[tuple[int, str]]:
+    starts = [match.end() for match in re.finditer("\n", prose)]
+    for match in pattern.finditer(prose):
+        if pattern is _LINK and _BLANK_LINE.search(match.group(1)):
+            continue
+        yield bisect.bisect_right(starts, match.start()), match.group(group)
 
 
 def _targets(text: str, source: str) -> list[tuple[int, str]]:
     """``(line, target)`` for each link and reference definition outside code."""
-    prose = _CODE_SPAN.sub(_blank, _prose(text, source))
-    starts = [0] + [offset + 1 for offset, char in enumerate(prose) if char == "\n"]
-    found = [
-        (match.start(), match.group(2))
-        for match in _LINK.finditer(prose)
-        if not _BLANK_LINE.search(match.group(1))
-    ]
-    found += [(match.start(), match.group(1)) for match in _REFERENCE.finditer(prose)]
-    return sorted(
-        (bisect.bisect_right(starts, offset), target) for offset, target in found
-    )
+    found: Counter[tuple[int, str]] = Counter()
+    for rendered, code in _views(text, source):
+        prose = _CODE_SPAN.sub(_blank, rendered)
+        matches = [*_located(prose, _LINK, 2), *_located(prose, _REFERENCE, 1)]
+        found |= Counter(
+            (line + 1, target) for line, target in matches if line not in code
+        )
+    return sorted(found.elements())
 
 
 class _Tree:

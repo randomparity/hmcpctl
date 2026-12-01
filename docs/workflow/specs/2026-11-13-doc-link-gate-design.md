@@ -21,7 +21,9 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    resolvable, and a tracked file deleted from the work tree resolves as `missing`.
 2. **Link extraction.** CommonMark identifies the source lines of indented code,
    including code inside list items. The checker excludes their targets and anchors,
-   and a literal fence inside an example cannot hide following prose. The existing
+   and checks a second copy with those lines blanked so delimiters inside examples
+   cannot hide following prose. A repeated match at the same location contributes
+   once across the two copies. The existing
    fenced-code, HTML-comment and inline-code handling applies to ordinary documents.
    Line breaks are retained so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
