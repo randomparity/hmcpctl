@@ -63,6 +63,7 @@ def result_job(value):
     return {
         "Resource": {
             "Status": "COMPLETED_OK",
+            "JobID": "discovery-1",
             "Results": {
                 "JobParameter": {
                     "ParameterName": "result",
@@ -82,7 +83,10 @@ def client():
     hmc.list_child.side_effect = lambda _kind, _uid, child: (
         [{"UUID": PROFILE}] if child == "LogicalPartitionProfile" else []
     )
-    hmc.submit_job.return_value = {"UUID": "test-job"}
+    hmc.submit_job.return_value = {
+        "UUID": "test-job",
+        "Resource": {"JobID": "discovery-1"},
+    }
     hmc.wait_for_job_entry.return_value = result_job(
         escape(f"<![CDATA[<Devices>{DEVICE}</Devices>]]>")
     )
@@ -215,7 +219,9 @@ async def test_foreign_profile_never_submits_discovery():
 @pytest.mark.asyncio
 async def test_failed_or_incomplete_discovery_never_powers_on(status):
     hmc = client()
-    hmc.wait_for_job_entry.return_value = {"Resource": {"Status": status}}
+    hmc.wait_for_job_entry.return_value = {
+        "Resource": {"Status": status, "JobID": "discovery-1"}
+    }
     with pytest.raises(HMCError, match="GetNetworkBootDevices did not complete"):
         await run_boot(hmc)
     assert len(hmc.submit_job.await_args_list) == 1
@@ -369,3 +375,44 @@ async def test_registered_mcp_grant_and_server_allowlist(monkeypatch, tmp_path):
         result = await mcp.call_tool("hmc_power_on_lpar", request)
         assert not result.is_error
         assert "TEST-C4" in hmc.submit_job.await_args.args[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry",
+    [
+        DEVICE.replace(
+            "</MACAddressValue>",
+            "</MACAddressValue><MACAddressValue>020000000020</MACAddressValue>",
+        ),
+        DEVICE.replace("020000000010", "020000000020"),
+    ],
+)
+async def test_conflicting_adapter_identity_prevents_power_on(entry):
+    hmc = client()
+    hmc.wait_for_job_entry.return_value = result_job(
+        f"<Devices>{DEVICE}{entry}</Devices>"
+    )
+    with pytest.raises(HMCError, match="GetNetworkBootDevices requires one"):
+        await run_boot(hmc)
+    assert hmc.submit_job.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["no-id", "wrong-link", "wrong-result"])
+async def test_conflicting_discovery_identity_prevents_power_on(bad):
+    hmc = client()
+    if bad == "no-id":
+        hmc.submit_job.return_value = {"UUID": "atom-id"}
+    elif bad == "wrong-link":
+        hmc.submit_job.return_value["link"] = "/rest/api/uom/jobs/other"
+    else:
+        hmc.wait_for_job_entry.return_value["Resource"]["JobID"] = "other"
+    with pytest.raises(HMCError, match="JobID"):
+        await run_boot(hmc)
+    assert hmc.submit_job.await_count == 1
+
+
+def test_wrapped_escaped_device_collection():
+    nested = f"<![CDATA[{escape(DEVICE)}]]>"
+    assert _matching_location(result_job(nested), MAC) == "TEST-C4"

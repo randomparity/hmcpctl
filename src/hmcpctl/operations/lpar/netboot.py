@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from html import unescape
 from typing import Any
+from urllib.parse import urlsplit
 
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
@@ -13,8 +15,8 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
     build_job_request,
+    canonical_job_path,
     job_outcome,
-    wait_for_submitted_job,
 )
 from hmcpctl.xmlutil import leaf_text
 
@@ -36,7 +38,7 @@ def _device_result(job: dict[str, Any]) -> str:
         payload = unescape(payload)
     if payload.startswith("<![CDATA[") and payload.endswith("]]>"):
         payload = payload[9:-3].strip()
-    return payload
+    return unescape(payload) if payload.startswith("&lt;") else payload
 
 
 def _matching_location(job: dict[str, Any], adapter_mac: str) -> str:
@@ -46,21 +48,44 @@ def _matching_location(job: dict[str, Any], adapter_mac: str) -> str:
         raise HMCError("GetNetworkBootDevices returned invalid device XML") from exc
     mac = adapter_mac.casefold()
     spellings = {mac, mac.replace(":", ""), mac.replace(":", "-")}
-    matches = [
-        node
-        for node in root.iter()
-        if node.tag.rsplit("}", 1)[-1] == "NetworkBootDevice"
-        and len(node.findall("{*}MACAddressValue")) == 1
-        and (node.findtext("{*}MACAddressValue") or "").strip().casefold() in spellings
-    ]
-    if len(matches) != 1:
-        raise HMCError("GetNetworkBootDevices requires one device matching adapter_mac")
-    locations = matches[0].findall("{*}LocationCode")
-    if len(locations) != 1 or not (locations[0].text or "").strip():
+    devices: list[tuple[str, str]] = []
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1] != "NetworkBootDevice":
+            continue
+        fields = []
+        for name in ("MACAddressValue", "LocationCode"):
+            values = node.findall(f"{{*}}{name}")
+            if len(values) != 1 or len(values[0]) or not (values[0].text or "").strip():
+                raise HMCError(
+                    f"GetNetworkBootDevices requires one scalar {name} per device"
+                )
+            fields.append((values[0].text or "").strip())
+        devices.append((fields[0].casefold(), fields[1]))
+    matches = [location for observed, location in devices if observed in spellings]
+    if len(matches) != 1 or sum(location == matches[0] for _, location in devices) != 1:
         raise HMCError(
-            "GetNetworkBootDevices matched a device without a unique LocationCode"
+            "GetNetworkBootDevices requires one device and location matching adapter_mac"
         )
-    return (locations[0].text or "").strip()
+    return matches[0]
+
+
+def _discovery_id(job: dict[str, Any] | None) -> str:
+    resource = (job or {}).get("Resource")
+    identifier = resource.get("JobID") if isinstance(resource, dict) else None
+    if not isinstance(identifier, str) or not re.fullmatch(
+        r"[a-zA-Z0-9_-]+", identifier
+    ):
+        raise HMCError("GetNetworkBootDevices returned no valid JobID")
+    link = (job or {}).get("link")
+    if link is not None and (
+        not isinstance(link, str)
+        or canonical_job_path(urlsplit(link).path.rstrip("/"))
+        != f"/rest/api/uom/jobs/{identifier}"
+    ):
+        raise HMCError(
+            "GetNetworkBootDevices returned a link inconsistent with its JobID"
+        )
+    return identifier
 
 
 async def verified_boot_location(
@@ -84,9 +109,12 @@ async def verified_boot_location(
         ),
         accept="*/*",
     )
-    job = await wait_for_submitted_job(
-        hmc, submitted, True, timeout_seconds, poll_interval
-    )
+    identifier = _discovery_id(submitted)
+    job = await hmc.wait_for_job_entry(identifier, timeout_seconds, poll_interval)
+    if _discovery_id(job) != identifier:
+        raise HMCError(
+            "GetNetworkBootDevices completed JobID differs from the submitted JobID"
+        )
     outcome = job_outcome(operation, job)
     if job is None or outcome.status not in SUCCESSFUL_JOB_STATUSES:
         raise HMCError(
