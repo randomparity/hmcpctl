@@ -15,6 +15,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs.requests import Netboot, power_on_lpar_job
 from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.netboot import _matching_location
+from hmcpctl.xmlutil import element_to_dict
 
 PROFILE = "00000000-0000-0000-0000-000000000123"
 MAC = "02:00:00:00:00:10"
@@ -222,8 +223,11 @@ async def test_failed_or_incomplete_discovery_never_powers_on(status):
     hmc.wait_for_job_entry.return_value = {
         "Resource": {"Status": status, "JobID": "discovery-1"}
     }
-    with pytest.raises(HMCError, match="GetNetworkBootDevices did not complete"):
+    with pytest.raises(HMCError, match="GetNetworkBootDevices.*discovery-1") as exc:
         await run_boot(hmc)
+    assert status in str(exc.value)
+    assert "hmc_get_job" in str(exc.value)
+    assert ("timed out" in str(exc.value)) == (status == "RUNNING")
     assert len(hmc.submit_job.await_args_list) == 1
 
 
@@ -509,3 +513,54 @@ async def test_malformed_discovery_echo_refuses_boot():
     with pytest.raises(HMCError, match="malformed JobRequestInstance"):
         await run_boot(hmc)
     assert hmc.submit_job.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_copied_coordinates_require_strings_before_reads():
+    hmc = client()
+    updated = Netboot(**NETWORK).model_copy(
+        update={"gateway": NETWORK["gateway"].encode()}
+    )
+    with pytest.raises(ValueError, match="gateway"):
+        await power_on_lpar(
+            hmc,
+            LPAR,
+            operation_type="netboot",
+            partition_profile_uuid=PROFILE,
+            netboot=updated,
+        )
+    assert not hmc.mock_calls
+
+
+@pytest.mark.asyncio
+async def test_repeated_parameter_name_in_parsed_echo_refuses_boot():
+    hmc = client()
+    parameters = ET.fromstring(
+        "<JobParameters><JobParameter>"
+        "<ParameterName>LogicalPartitionProfileUUID</ParameterName>"
+        "<ParameterName>Other</ParameterName>"
+        f"<ParameterValue>{LPAR}</ParameterValue>"
+        "</JobParameter></JobParameters>"
+    )
+    hmc.wait_for_job_entry.return_value["Resource"]["JobRequestInstance"] = {
+        "JobParameters": element_to_dict(parameters)
+    }
+    with pytest.raises(HMCError, match="ParameterName"):
+        await run_boot(hmc)
+    assert hmc.submit_job.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_discovery_read_without_entry_identifies_submitted_job():
+    hmc = client()
+    hmc.wait_for_job_entry.return_value = None
+    with pytest.raises(HMCError, match="discovery-1 was not found.*hmc_get_job"):
+        await run_boot(hmc)
+    assert hmc.submit_job.await_count == 1
+
+
+def test_malformed_result_parameter_is_refused():
+    job = result_job(DEVICE)
+    job["Resource"]["Results"]["JobParameter"] = None
+    with pytest.raises(HMCError, match="malformed JobParameter"):
+        _matching_location(job, MAC)

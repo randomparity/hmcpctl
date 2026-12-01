@@ -718,8 +718,10 @@ targets = { managed_system = ["example-system"], lpar = ["example-client"] }
 
 Set `netboot_server_allowlist = "192.0.2.10"` in the `lab` connection profile, or set
 `HMC_NETBOOT_SERVER_ALLOWLIST`. An empty list denies network boot. Ordinary PowerOn
-continues to use its existing grants. On an inactive AIX/Linux partition, pass the
-contained profile UUID, `operation_type="netboot"` and a `netboot` object with
+continues to use its existing grants. For this grant, pass `profile="lab"`,
+`system_name_or_uuid="example-system"` and `lpar_name_or_uuid="example-client"`.
+The target must be an inactive AIX/Linux partition. Supply its contained partition
+profile UUID, `operation_type="netboot"` and a `netboot` object with
 `adapter_mac`, `ip_address`, `server_ip_address`, `gateway` and `subnet_mask`.
 The tool looks up the adapter on that profile before submitting PowerOn.
 

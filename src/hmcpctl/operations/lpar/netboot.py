@@ -24,14 +24,21 @@ from hmcpctl.xmlutil import leaf_text
 
 
 def _parameter_values(container: object, name: str) -> list[object]:
-    parameters = container.get("JobParameter") if isinstance(container, dict) else None
+    parameters = (
+        container.get("JobParameter", []) if isinstance(container, dict) else []
+    )
     if not isinstance(parameters, list):
         parameters = [parameters]
-    return [
-        leaf_text(item.get("ParameterValue"))
-        for item in parameters
-        if isinstance(item, dict) and leaf_text(item.get("ParameterName")) == name
-    ]
+    values = []
+    for item in parameters:
+        if not isinstance(item, dict):
+            raise HMCError("GetNetworkBootDevices returned a malformed JobParameter")
+        key = leaf_text(item.get("ParameterName"))
+        if not isinstance(key, str) or not key.strip():
+            raise HMCError("GetNetworkBootDevices requires a scalar ParameterName")
+        if key == name:
+            values.append(leaf_text(item.get("ParameterValue")))
+    return values
 
 
 def _device_result(job: dict[str, Any]) -> str:
@@ -161,14 +168,24 @@ async def _verified_boot_location(
     )
     identifier = _discovery_id(submitted, lpar_uuid, profile_uuid)
     job = await hmc.wait_for_job_entry(identifier, timeout_seconds, poll_interval)
+    if job is None:
+        raise HMCError(
+            f"{operation} job {identifier} was not found; inspect it with hmc_get_job"
+        )
     if _discovery_id(job, lpar_uuid, profile_uuid) != identifier:
         raise HMCError(
             "GetNetworkBootDevices completed JobID differs from the submitted JobID"
         )
-    outcome = job_outcome(operation, job)
-    if job is None or outcome.status not in SUCCESSFUL_JOB_STATUSES:
+    outcome = job_outcome(identifier, job)
+    if outcome.status not in SUCCESSFUL_JOB_STATUSES:
+        detail = (
+            "polling timed out"
+            if outcome.timed_out
+            else "did not complete successfully"
+        )
         raise HMCError(
-            f"{operation} did not complete successfully (status {outcome.status!r})"
+            f"{operation} job {identifier} {detail} (status {outcome.status!r}); "
+            "inspect it with hmc_get_job"
         )
     return _matching_location(job, adapter_mac)
 

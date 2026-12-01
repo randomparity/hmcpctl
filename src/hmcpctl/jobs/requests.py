@@ -84,7 +84,7 @@ class Netboot(BaseModel):
     """Static IPv4 boot coordinates and the MAC on the requested partition profile."""
 
     model_config = ConfigDict(
-        extra="forbid", frozen=True, revalidate_instances="always"
+        extra="forbid", frozen=True, revalidate_instances="always", strict=True
     )
 
     adapter_mac: str = Field(
