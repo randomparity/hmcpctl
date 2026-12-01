@@ -85,8 +85,11 @@ async def test_guarded_reads_refuse_incomplete_document(mock_hmc, phase, case):
 
 
 @pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("annotated_readback", [False, True])
 @pytest.mark.asyncio
-async def test_independent_physical_disk_identity(mock_hmc, changed):
+async def test_independent_physical_disk_identity(
+    mock_hmc, changed, annotated_readback
+):
     from hmcpctl.client.volume_group_inventory import read_inventory
     from hmcpctl.documents.storage import (
         physical_disk_identities,
@@ -95,12 +98,15 @@ async def test_independent_physical_disk_identity(mock_hmc, changed):
 
     root = DET.fromstring(capture())
     identity = root.find(".//{*}PhysicalVolume/{*}UniqueDeviceID")
-    identity.set("ksv", "V1_0")
+    if not annotated_readback:
+        identity.set("ksv", "V1_0")
     before = ET.tostring(root)
-    if changed:
-        identity.text = "replacement"
+    if annotated_readback:
+        identity.set("ksv", "V1_0")
     else:
         del identity.attrib["ksv"]
+    if changed:
+        identity.text = "replacement"
     route = mock_hmc.get(PATH).mock(
         side_effect=[
             httpx.Response(200, content=b) for b in (before, ET.tostring(root))
