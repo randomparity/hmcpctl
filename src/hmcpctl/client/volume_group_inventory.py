@@ -1,0 +1,330 @@
+"""Strict, scoped inventory reads used before destructive storage changes."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlsplit
+from xml.etree.ElementTree import Element  # nosec B405
+
+from defusedxml import ElementTree as DET
+from defusedxml.common import DefusedXmlException
+
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.errors import HMCError
+from hmcpctl.resource_identity import is_uuid
+from hmcpctl.xmlutil import (
+    ATOM_NS,
+    complete_feed_entries,
+    element_to_dict,
+    localname,
+    parse_atom_entry,
+)
+
+if TYPE_CHECKING:
+    from hmcpctl.client.client_contracts import StorageClient
+
+
+_ATOM = f"{{{ATOM_NS}}}"
+_UOM = f"{{{UOM_NS}}}"
+_METADATA_ATTRIBUTES = {"kb", "kxe", "schemaVersion", "ksv"}
+
+
+def _path(value: str) -> str:
+    return "/".join(
+        part.casefold() if is_uuid(part) else part for part in value.split("/")
+    )
+
+
+def _reference(href: str | None, request: str, query: str) -> str:
+    if not href or not href.startswith(("/", "https://")):
+        raise ValueError("missing or unsupported storage URI reference")
+    actual = urlsplit(urljoin(request, href))
+    expected = urlsplit(request)
+    if (
+        actual.scheme != "https"
+        or actual.username is not None
+        or actual.password is not None
+        or actual.hostname != expected.hostname
+        or (443 if actual.port is None else actual.port)
+        != (443 if expected.port is None else expected.port)
+        or actual.query != query
+        or actual.fragment
+    ):
+        raise ValueError("storage link origin or projection differs from the request")
+    return _path(actual.path)
+
+
+def _check_links(
+    element: Element, paths: set[str], request: str, *, required: bool = False
+) -> None:
+    links = [
+        child
+        for child in element.findall(_ATOM + "link")
+        if child.get("rel", "").casefold() == "self"
+    ]
+    if element.tag == _ATOM + "feed":
+        for link in element.findall(_ATOM + "link"):
+            if link.get("rel", "").casefold() in {"first", "last"} and (
+                _reference(link.get("href"), request, urlsplit(request).query)
+                not in paths
+            ):
+                raise ValueError("storage collection links to another page")
+    if required and not links:
+        raise ValueError("empty storage collection has no identifying SELF link")
+    if any(
+        _reference(link.get("href"), request, urlsplit(request).query) not in paths
+        for link in links
+    ):
+        raise ValueError("storage SELF link differs from the requested resource")
+
+
+def _one(element: Element, tag: str) -> Element:
+    children = element.findall(tag)
+    if len(children) != 1:
+        raise ValueError(f"missing or ambiguous {localname(tag)} identity")
+    return children[0]
+
+
+def _scalar(element: Element, tag: str) -> str:
+    node = _one(element, tag)
+    if (
+        len(node)
+        or not (node.text or "").strip()
+        or node.attrib.keys() - _METADATA_ATTRIBUTES
+    ):
+        raise ValueError(f"unverified {localname(tag)} scalar identity")
+    return (node.text or "").strip()
+
+
+def _check_associations(node: Element, kind: str, request: str, identity: str) -> None:
+    for association in node.iter():
+        if association.tag in {
+            _UOM + "AssociatedManagedSystem",
+            _UOM + "VolumeGroup",
+            _UOM + "link",
+        }:
+            if association is node:
+                continue
+            if (
+                len(association)
+                or association.get("rel") != "related"
+                or association.attrib.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
+            ):
+                raise ValueError(
+                    "storage ownership association has invalid identity attributes"
+                )
+            _reference(association.get("href"), request, "")
+    if kind == "VolumeGroup":
+        group_path = (
+            _path(urlsplit(request).path).partition("/VolumeGroup")[0]
+            + "/VolumeGroup/"
+            + identity
+        )
+        for disk in node.findall(_UOM + "VirtualDisks/" + _UOM + "VirtualDisk"):
+            if disk.find(_UOM + "VolumeGroup") is not None:
+                link = _one(disk, _UOM + "VolumeGroup")
+                if _reference(link.get("href"), request, "") != group_path:
+                    raise ValueError(
+                        "virtual disk association differs from the containing group"
+                    )
+
+
+def _mapping_identities(node: Element) -> None:
+    for mapping in node.findall(
+        _UOM + "VirtualSCSIMappings/" + _UOM + "VirtualSCSIMapping"
+    ):
+        for adapter in mapping.findall(_UOM + "ServerAdapter"):
+            _scalar(adapter, _UOM + "AdapterName")
+            for field in ("BackingDeviceName", "UniqueDeviceID"):
+                if adapter.find(_UOM + field) is not None:
+                    _scalar(adapter, _UOM + field)
+        for target in mapping.findall(_UOM + "TargetDevice/*"):
+            _scalar(target, _UOM + "TargetName")
+            if target.find(_UOM + "UniqueDeviceID") is not None:
+                _scalar(target, _UOM + "UniqueDeviceID")
+
+
+def _child_identities(node: Element) -> None:
+    fields = {
+        "VirtualDisk": ("DiskName", "UniqueDeviceID"),
+        "VirtualOpticalMedia": ("MediaName", "MediaUDID"),
+        "VirtualMediaRepository": ("RepositoryName", "RepositorySize"),
+        "LogicalUnit": ("UnitName", "UniqueDeviceID"),
+    }
+    for child in node.iter():
+        names = fields.get(localname(child.tag))
+        if names is not None:
+            name, optional = names
+            _scalar(child, _UOM + name)
+            if child.find(_UOM + optional) is not None:
+                _scalar(child, _UOM + optional)
+
+
+def _resource(node: Element, kind: str, request: str) -> str:
+    if node.tag != _UOM + kind or any(
+        not child.tag.startswith(_UOM) for child in node.iter()
+    ):
+        raise ValueError(f"{kind} contains an unexpected namespace")
+    atom = _one(_one(node, _UOM + "Metadata"), _UOM + "Atom")
+    identity = _scalar(atom, _UOM + "AtomID").casefold()
+    if not is_uuid(identity):
+        raise ValueError(f"{kind} has an invalid resource identity")
+    if kind == "VirtualIOServer":
+        if _scalar(node, _UOM + "PartitionUUID").casefold() != identity:
+            raise ValueError("VIOS has conflicting identity")
+        if _scalar(node, _UOM + "PartitionType") != "Virtual IO Server":
+            raise ValueError("VIOS partition type differs from the selected resource")
+        _scalar(node, _UOM + "PartitionName")
+        _one(node, _UOM + "AssociatedManagedSystem")
+        if node.find(_UOM + "SystemName") is not None:
+            _scalar(node, _UOM + "SystemName")
+        _mapping_identities(node)
+    else:
+        _scalar(node, _UOM + "GroupName")
+        for name in ("GroupSerialID", "UniqueDeviceID"):
+            if node.find(_UOM + name) is not None:
+                _scalar(node, _UOM + name)
+    _child_identities(node)
+    for member in node.iter(_UOM + "PhysicalVolume"):
+        for field in ("VolumeName", "UniqueDeviceID"):
+            _scalar(member, _UOM + field)
+        for field in (
+            "VolumeUniqueID",
+            "ReservePolicy",
+            "ReservePolicyAlgorithm",
+            "AvailableForUsage",
+        ):
+            if member.find(_UOM + field) is not None:
+                _scalar(member, _UOM + field)
+    _check_associations(node, kind, request, identity)
+    return identity
+
+
+def _check_requested_identity(identity: str, request: str) -> None:
+    if urlsplit(request).path.rsplit("/", 1)[-1].casefold() != identity:
+        raise ValueError("resource identity differs from the requested detail")
+
+
+def parsed_inventory(
+    body: bytes, request: str, kind: str, *, collection: bool = False
+) -> list[tuple[Element, dict[str, Any]]]:
+    """Return the exact typed resources and their admitted inventory entries."""
+    try:
+        root = DET.fromstring(body)
+        if any(
+            "{http://www.w3.org/XML/1998/namespace}base" in node.attrib
+            for node in root.iter()
+        ):
+            raise ValueError("inherited storage URI base is unverified")
+        requested = _path(urlsplit(request).path)
+        if not collection and root.tag == _UOM + kind:
+            identity = _resource(root, kind, request)
+            _check_requested_identity(identity, request)
+            return [
+                (
+                    root,
+                    {
+                        "UUID": identity,
+                        "ResourceType": kind,
+                        "Resource": element_to_dict(root),
+                    },
+                )
+            ]
+        if root.tag == _ATOM + "entry" and not collection:
+            elements = [root]
+            rows = [parse_atom_entry(root)]
+        else:
+            offsets = [child for child in root if localname(child.tag) == "startIndex"]
+            if offsets and (
+                len(offsets) != 1
+                or len(offsets[0])
+                or (offsets[0].text or "").strip() != "1"
+            ):
+                raise ValueError(
+                    "storage collection has an incomplete or ambiguous result offset"
+                )
+            rows = complete_feed_entries(root, kind)
+            elements = root.findall(_ATOM + "entry")
+            _check_links(root, {requested}, request, required=not rows)
+        if not collection and len(rows) != 1:
+            raise ValueError(f"{kind} detail needs exactly one entry")
+        result = []
+        for element, row in zip(elements, rows, strict=True):
+            bodies = [child for child in element if localname(child.tag) == "content"]
+            ids = [child for child in element if localname(child.tag) == "id"]
+            if (
+                len(bodies) != 1
+                or bodies[0].tag != _ATOM + "content"
+                or len(bodies[0]) != 1
+                or len(ids) != 1
+                or ids[0].tag != _ATOM + "id"
+            ):
+                raise ValueError(f"{kind} contains ambiguous content or Atom identity")
+            node = bodies[0][0]
+            media = bodies[0].get("type")
+            if media and not _content_type(media, kind):
+                raise ValueError(f"{kind} has a conflicting Atom content type")
+            identity = _resource(node, kind, request)
+            if not collection:
+                _check_requested_identity(identity, request)
+            if (
+                _scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
+                != identity
+            ):
+                raise ValueError(f"{kind} has conflicting identity")
+            paths = {f"{requested}/{identity}"} if collection else {requested}
+            if kind == "VirtualIOServer":
+                direct = f"/rest/api/uom/VirtualIOServer/{identity}"
+                paths.update({direct, f"{direct}/{identity}"})
+            _check_links(element, paths, request)
+            result.append((node, row))
+        return result
+    except (
+        DET.ParseError,
+        DefusedXmlException,
+        ValueError,
+        LookupError,
+        RecursionError,
+    ) as exc:
+        raise HMCError(f"Cannot verify {kind} inventory: {exc}") from exc
+
+
+def _content_type(value: str, kind: str) -> bool:
+    from email.message import Message
+
+    header = Message()
+    header["Content-Type"] = value
+    types = [v for k, v in (header.get_params() or [])[1:] if k.casefold() == "type"]
+    return (
+        header.get_content_type() == "application/vnd.ibm.powervm.uom+xml"
+        and types == [kind]
+    )
+
+
+async def read_inventory(
+    hmc: StorageClient,
+    path: str,
+    kind: str,
+    ids: Mapping[str, str],
+    *,
+    collection: bool = False,
+) -> list[dict[str, Any]]:
+    response = await hmc._request_with_uuid_path_arguments(
+        "GET",
+        path,
+        uuid_path_arguments=ids,
+        headers=hmc._uom_headers(kind, include_schema_version=kind != "VolumeGroup"),
+    )
+    if response.status_code != 200 or not response.content:
+        raise HMCError(
+            f"Cannot verify {kind} inventory at {path}", response.status_code
+        )
+    if "link" in response.headers or "content-range" in response.headers:
+        raise HMCError(f"Cannot verify incomplete {kind} inventory at {path}")
+    return [
+        row
+        for _, row in parsed_inventory(
+            response.content, str(response.request.url), kind, collection=collection
+        )
+    ]
