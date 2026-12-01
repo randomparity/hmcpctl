@@ -257,11 +257,14 @@ class _TitledLink(NamedTuple):
     start: tuple[int, int]
     end: tuple[int, int]
     destinations: list[_Target]
-    titles: list[tuple[tuple[int, int], tuple[int, int]]]
 
 
 def _block_titles(
-    content: str, first: int, lines: list[str], env: EnvType
+    content: str,
+    first: int,
+    lines: list[str],
+    env: EnvType,
+    protected: list[tuple[tuple[int, int], tuple[int, int]]],
 ) -> list[_TitledLink]:
     groups: list[_TitledLink] = []
     tokens = _BLOCKS.inline.parse(content, _BLOCKS, env, [])
@@ -301,44 +304,40 @@ def _block_titles(
                     _Target(position(d.start)[0] + 1, d.target, d.resolved)
                     for d in family
                 ],
-                [
-                    (position(d.title[0]), position(d.title[1]))
-                    for d in family
-                    if d.title is not None
-                ],
             )
         )
+    if groups:
+        # Protect all sibling titles in this inline block. A delimiter in one
+        # title cannot open a code span that crosses another link.
+        for family in families:
+            for destination in family:
+                if destination.title is not None:
+                    first_pos, last_pos = destination.title
+                    protected.append((position(first_pos), position(last_pos)))
     return groups
 
 
 def _multiline_titles(
     text: str, blocks: list[Token], env: EnvType
-) -> list[_TitledLink]:
+) -> tuple[list[_TitledLink], str]:
     lines = text.split("\n")
-    return [
+    protected: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    groups = [
         title
         for block in blocks
         if block.type == "inline"
         and block.map is not None
         and "\n" in block.content
         and "](" in block.content
-        for title in _block_titles(block.content, block.map[0], lines, env)
+        for title in _block_titles(block.content, block.map[0], lines, env, protected)
     ]
-
-
-def _without_titles(text: str, groups: list[_TitledLink]) -> str:
-    """Keep punctuation in a rendered title out of legacy code and comment matching."""
-    if not groups:
-        return text
-    lines = text.split("\n")
-    for group in groups:
-        for (first, start), (last, end) in group.titles:
-            for index in range(first, last + 1):
-                left = start if index == first else 0
-                right = end + 1 if index == last else len(lines[index])
-                line = lines[index]
-                lines[index] = line[:left] + " " * (right - left) + line[right:]
-    return "\n".join(lines)
+    for (first, start), (last, end) in protected:
+        for index in range(first, last + 1):
+            left = start if index == first else 0
+            right = end + 1 if index == last else len(lines[index])
+            line = lines[index]
+            lines[index] = line[:left] + " " * (right - left) + line[right:]
+    return groups, "\n".join(lines) if protected else text
 
 
 def _located(
@@ -384,9 +383,9 @@ def _targets(text: str, source: str) -> list[_Target]:
     """Source location, original spelling and resolution target for each visible link."""
     env: EnvType = {}
     blocks = _BLOCKS.parse(text, env)
-    titles = _multiline_titles(text, blocks, env)
+    titles, prose_source = _multiline_titles(text, blocks, env)
     found: Counter[_Target] = Counter()
-    for offset, rendered, code in _views(_without_titles(text, titles), source, blocks):
+    for offset, rendered, code in _views(prose_source, source, blocks):
         prose = _CODE_SPAN.sub(_blank, rendered)
         found |= Counter(_view_targets(prose, offset, code, titles))
     return sorted(found.elements())

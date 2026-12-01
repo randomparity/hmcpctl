@@ -382,6 +382,15 @@ def test_multiline_title_boundaries_and_resolved_destinations(tmp_path, page, ex
     ]
 
 
+def test_wrapped_title_between_single_line_titles(tmp_path):
+    page = '> [one](page.md "a `") [two](lost.md\n> "b `") [end](last.md "c `")'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: lost.md",
+        "page.md:2: missing: last.md",
+    ]
+
+
 def test_ordinary_link_and_indented_multiline_example(tmp_path):
     page = (
         '    > [outer\n    > ![pic](fake.png)](fake.md\n    > "")\n\n[real](missing.md)'
