@@ -309,6 +309,13 @@ def _reject_non_job_path(path: str, argument: str) -> None:
         )
 
 
+def _typed_get_body(response: httpx.Response, path: str) -> bytes:
+    """Require a successful GET and preserve the bounded XML body for the parser."""
+    if response.status_code != 200:
+        raise HMCError(f"GET {path} failed", response.status_code, response.text)
+    return response.content
+
+
 def _job_request_path(job_id: str, job_href: str | None) -> str:
     """Return the one path a job read or delete requests, refused unless it is a job.
 
@@ -1025,10 +1032,13 @@ class HMCClient(
     async def get_verified_logical_partition(self, lpar_uuid: str) -> dict[str, Any]:
         """Read the unique, identity-checked partition entry for directed discovery."""
         path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}"
-        xml = await self._get(
-            path, "LogicalPartition", uuid_path_arguments={"lpar_uuid": lpar_uuid}
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"lpar_uuid": lpar_uuid},
+            headers=self._uom_headers("LogicalPartition"),
         )
-        return verified_partition(xml, path, lpar_uuid)
+        return verified_partition(_typed_get_body(response, path), path, lpar_uuid)
 
     async def get_quick_property(
         self,
@@ -1698,7 +1708,7 @@ class HMCClient(
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
         if discovery is not None:
-            return discovery.parse(resp.text, job_path)
+            return discovery.parse(resp.content, job_path)
         entries = _parse_feed(resp.text, job_path) if resp.text else []
         return entries[0] if entries else None
 
@@ -1732,12 +1742,15 @@ class HMCClient(
         if discovery is not None and job_href is not None:
             raise ValueError("Poll discovery by its submitted JobID")
         path = _job_request_path(job_id, job_href)
+        if discovery is not None:
+            response = await self._request(
+                "GET", path, headers=self._web_headers({"Accept": MEDIA_WEB})
+            )
+            return discovery.parse(_typed_get_body(response, path), path, job_id)
         if "/templates/jobs/" in path:
             xml = await self._templates_get(path)
         else:
             xml = await self._web_get(path)
-        if discovery is not None:
-            return discovery.parse(xml, path, job_id)
         if not xml:
             return None
         entries = _parse_feed(xml, path)

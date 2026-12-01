@@ -375,13 +375,13 @@ def _typed_atom_entry(root: Element) -> Element:
 
 
 def parse_typed_entry(
-    xml_text: str,
+    xml_body: bytes,
     resource_tag: str,
     validate: Callable[[Element, Element, Element], None],
 ) -> dict[str, Any]:
-    """Validate a single Atom entry and its resource before dropping XML metadata."""
+    """Validate an Atom resource using the original XML bytes and their encoding."""
     try:
-        root = DET.fromstring(xml_text.encode("utf-8"))
+        root = DET.fromstring(xml_body)
     except LookupError as error:
         raise ValueError("Unsupported XML encoding") from error
     entry = _typed_atom_entry(root)

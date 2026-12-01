@@ -15,7 +15,8 @@ caller builds the discovery request from those same UUIDs and selects the valida
 Accept a single Atom entry or a feed containing exactly one entry, one immediate Atom content
 element and exactly one immediate element child in total. Check that child's qualified name
 and flatten the same element. Reject competing or nested
-entries, content elements and resources of the expected kind. Use the existing defused XML parser,
+entries, content elements and resources of the expected kind. Pass the bounded response bytes directly to the existing defused XML parser so it
+validates the declared encoding before HTTP text conversion,
 then flatten the verified entry into the usual dictionary. Malformed responses raise an HMCError
 naming the request and failed field. Never use an echoed address as a request destination.
 
@@ -77,7 +78,8 @@ wrapper is rejected even inside surrounding metadata. Reserved identity attribut
 the HMC request structures are rejected as well.
 
 Other metadata and extension names may coexist with these fields. A foreign vocabulary's
-field inside its own extension does not express a WEB request identity. Direct WEB Progress
+field inside its own extension or an unrelated parameter value does not express a WEB
+request identity, even when its local name is LogicalPartitionProfileUUID. Direct WEB Progress
 and Results on the selected JobResponse own independent payloads, including their own
 JobParameter/ParameterName/ParameterValue records. They provide no request evidence.
 The parser does not interpret those payloads or impose a schema on unrelated parameters'

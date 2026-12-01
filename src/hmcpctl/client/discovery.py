@@ -134,9 +134,16 @@ _REQUEST_OWNERS = {
 _REQUEST_NAMES = {*_REQUEST_OWNERS, _PROFILE}
 
 
+def _profile_alias(qname: str, owner: str | None) -> bool:
+    """Only the WEB spelling or a collision at a parameter owner denotes the alias."""
+    return localname(qname) == _PROFILE and (
+        qname == _WEB + _PROFILE or owner in {"JobParameters", "JobParameter"}
+    )
+
+
 def _request_role(child: Element, parent_role: str | None) -> str | None:
     name = localname(child.tag)
-    if name == _PROFILE and (child.tag.startswith(_WEB) or parent_role is not None):
+    if _profile_alias(child.tag, parent_role):
         raise ValueError(f"Expected {_PROFILE} as a named JobParameter")
     owner = _REQUEST_OWNERS.get(name)
     if owner is None:
@@ -150,16 +157,23 @@ def _request_role(child: Element, parent_role: str | None) -> str | None:
     return None
 
 
+def _request_attribute(parent: Element, role: str | None, attr: str) -> bool:
+    name = localname(attr)
+    if name == _PROFILE and attr.startswith("{"):
+        return _profile_alias(attr, role)
+    return name in _REQUEST_NAMES and (
+        role is not None
+        or attr.startswith(_WEB)
+        or (not attr.startswith("{") and parent.tag.startswith(_WEB))
+    )
+
+
 def _check_request_ownership(root: Element, resource: Element) -> None:
     pending: list[tuple[Element, str | None]] = [(root, None)]
     while pending:
         parent, role = pending.pop()
         for attr in parent.attrib:
-            if localname(attr) in _REQUEST_NAMES and (
-                role is not None
-                or attr.startswith(_WEB)
-                or (not attr.startswith("{") and parent.tag.startswith(_WEB))
-            ):
+            if _request_attribute(parent, role, attr):
                 raise ValueError(f"Expected {localname(attr)} as an element")
         for child in parent:
             if child is resource:
@@ -205,7 +219,7 @@ def _verify_partition(
         _scalar(resource, UOM_NS, field)
 
 
-def verified_partition(xml: str, path: str, uuid: str) -> dict[str, Any]:
+def verified_partition(xml: bytes, path: str, uuid: str) -> dict[str, Any]:
     return _parse_typed_entry(
         xml, path, f"{{{UOM_NS}}}LogicalPartition", partial(_verify_partition, uuid)
     )
@@ -226,7 +240,7 @@ class DiscoveryJobIdentity:
     def path(self) -> str:
         return f"/rest/api/uom/LogicalPartition/{self.lpar_uuid}/do/{_OPERATION}"
 
-    def parse(self, xml: str, path: str, job_id: str | None = None) -> dict[str, Any]:
+    def parse(self, xml: bytes, path: str, job_id: str | None = None) -> dict[str, Any]:
         entry = _parse_typed_entry(
             xml, path, f"{{{WEB_NS}}}JobResponse", partial(self._verify, job_id)
         )

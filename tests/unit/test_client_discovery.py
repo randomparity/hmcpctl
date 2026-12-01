@@ -682,7 +682,10 @@ async def test_misplaced_request_identity_stops_running_poll(mock_hmc, placement
 
 
 @pytest.mark.asyncio
-async def test_unrelated_metadata_extensions_and_results_keep_their_owners(mock_hmc):
+@pytest.mark.parametrize("foreign_field", ["details", "LogicalPartitionProfileUUID"])
+async def test_unrelated_metadata_extensions_and_results_keep_their_owners(
+    mock_hmc, foreign_field
+):
     entry = synthetic_job("rest-job-completed-ok")
     resource = entry.find(ATOM + "content")[0]
     metadata = resource.find(WEB + "Metadata")
@@ -698,6 +701,8 @@ async def test_unrelated_metadata_extensions_and_results_keep_their_owners(mock_
     )
     unrelated_value.text = None
     SubElement(unrelated_value, WEB + "Status").text = "independent value"
+    SubElement(unrelated_value, "{urn:extension}" + foreign_field).text = LPAR
+    unrelated_value.set("{urn:extension}" + foreign_field, LPAR)
     for branch in ("Progress", "Results"):
         item = SubElement(resource.find(WEB + branch), WEB + "JobParameter")
         SubElement(item, WEB + "ParameterName").text = "LogicalPartitionProfileUUID"
@@ -718,3 +723,61 @@ async def test_partition_metadata_belongs_to_each_subobject(mock_hmc):
     async with HMCClient(make_config()) as client:
         result = await client.get_verified_logical_partition(LPAR)
     assert result["UUID"].lower() == LPAR.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["partition", "submit", "poll"])
+@pytest.mark.parametrize("encoding", ["iso-8859-1", "utf-16", "malformed-utf-8"])
+async def test_strict_xml_consumes_original_response_bytes(
+    mock_hmc, operation, encoding
+):
+    node = (
+        firmware("rest-lpar-entry")
+        if operation == "partition"
+        else synthetic_job("rest-job-completed-ok")
+    )
+    node.find(ATOM + "title").text = "Café"
+    charset = "utf-8" if encoding == "malformed-utf-8" else encoding
+    body = tostring(node, encoding=charset, xml_declaration=True)
+    if encoding == "malformed-utf-8":
+        body = body.replace("Café".encode(), b"Caf\xff")
+    reply = httpx.Response(
+        200,
+        content=body,
+        headers={"Content-Type": f"application/atom+xml; charset={charset}"},
+    )
+    async with HMCClient(make_config()) as client:
+        if operation == "partition":
+            path = PARTITION_PATH
+            mock_hmc.get(path).mock(return_value=reply)
+            read = client.get_verified_logical_partition(LPAR)
+        elif operation == "submit":
+            path = DISCOVERY_PATH
+            mock_hmc.put(path).mock(return_value=reply)
+            read = client.submit_job(path, REQUEST, discovery=IDENTITY)
+        else:
+            path = JOB_PATH
+            mock_hmc.get(path).mock(return_value=reply)
+            read = client.wait_for_job_entry(JOB, timeout_seconds=0, discovery=IDENTITY)
+        if encoding == "malformed-utf-8":
+            with pytest.raises(HMCError, match=path):
+                await read
+        else:
+            assert (await read)["title"] == "Café"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [204, 403])
+@pytest.mark.parametrize("operation", ["partition", "poll"])
+async def test_strict_reads_report_http_status(mock_hmc, operation, status):
+    path = PARTITION_PATH if operation == "partition" else JOB_PATH
+    mock_hmc.get(path).mock(return_value=httpx.Response(status))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match=path) as error:
+            if operation == "partition":
+                await client.get_verified_logical_partition(LPAR)
+            else:
+                await client.wait_for_job_entry(
+                    JOB, timeout_seconds=0, discovery=IDENTITY
+                )
+    assert error.value.status_code == status
