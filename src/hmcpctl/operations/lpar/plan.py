@@ -315,6 +315,8 @@ def plan_digest(request: PlanRequest, targets: PlanTargets, connection: str) -> 
     group = targets.volume_group.uuid.lower() if targets.volume_group else None
     body = asdict(_normalized(request))
     del body["placement"]
+    if request.resources.shared_processor_pool is None:
+        del body["resources"]["shared_processor_pool"]
     body["system_name_or_uuid"] = system
     body["storage"]["vios_uuid"] = vios
     body["storage"]["vg_uuid"] = group
