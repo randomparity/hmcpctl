@@ -16,7 +16,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import (
     LparResources,
     PartitionType,
-    reject_update_weight_on_create,
+    reject_update_only_processor_fields,
     validate_partition_type,
 )
 from hmcpctl.documents.lpar_io import LparPhysicalIO
@@ -677,7 +677,7 @@ async def _preflight_provision_request(
     request: ProvisionRequest,
 ) -> None:
     """Validate a provisioning request and every external dependency it names."""
-    reject_update_weight_on_create(request.resources)
+    reject_update_only_processor_fields(request.resources)
     validate_provision_assignments(request.assignments)
     validate_provision_storage(request.storage)
     if request.affinity_assessment is not None and not request.power_on:

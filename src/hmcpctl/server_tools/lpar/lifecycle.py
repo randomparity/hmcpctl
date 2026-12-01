@@ -176,6 +176,8 @@ def hmc_modify_lpar(
 
     lpar_name_or_uuid: accepts either a PartitionName or a UUID
     (find it with hmc_list_lpars). Only the fields you pass are changed.
+    To assign a shared partition to a configured processor pool, pass shared_processor_pool
+    as an integer ID or an exact name and supply system_name_or_uuid.
     Memory values are in MiB. Sharing mode and uncapped_weight update the
     current configuration; runtime effects are independently observed and may
     remain unverified. Weight is an integer 0–255 and zero is explicit. HMC
@@ -284,6 +286,9 @@ def hmc_dlpar_proc(
     accepts the six supported shared/dedicated sharing modes within that current
     processor mode. uncapped_weight is an update-only integer 0–255; zero is explicit.
 
+    shared_processor_pool selects a configured pool by integer ID or exact name, with
+    system_name_or_uuid required. Check the pool assignment evidence for membership and
+    saved-profile verification. A same-pool request alone performs no write.
     Sharing and weight results describe current-configuration completion and
     separately observed runtime effects, which may remain unverified. HMC admission
     may refuse a change. Inspect workflow_completed, change_location and warnings;

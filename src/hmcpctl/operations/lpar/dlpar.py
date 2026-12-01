@@ -30,6 +30,7 @@ from .assignments import (
     prevalidate_lpar_pcie_assignments,
 )
 from .errors import translate_lpar_write_error
+from .processor_pool import prepare_pool_assignment
 from .sharing import apply_sharing_change, prevalidate_sharing_change
 from .workflow_contract import WorkflowStep
 
@@ -44,6 +45,7 @@ _PROCESSOR_FIELDS = (
     "sharing_mode",
     "uncapped",
     "uncapped_weight",
+    "shared_processor_pool",
 )
 _MEMORY_FIELDS = ("min_memory", "desired_memory", "max_memory")
 
@@ -94,6 +96,12 @@ async def modify_lpar(
         system_name_or_uuid=system_name_or_uuid,
     )
     await require_memory_within_selected_system(hmc, system_name_or_uuid, resources)
+    pool = None
+    if resources.shared_processor_pool is not None:
+        pool = await prepare_pool_assignment(
+            hmc, system_name_or_uuid, lpar_uuid, resources
+        )
+        resources = replace(resources, shared_processor_pool=pool.target.pool_id)
     if resources != LparResources():
         await prevalidate_sharing_change(hmc, lpar_uuid, resources)
     resource = None
@@ -110,7 +118,7 @@ async def modify_lpar(
         try:
             if has_sharing_change(resources):
                 resource = await apply_sharing_change(
-                    hmc, lpar_uuid, resources, "the partition resources"
+                    hmc, lpar_uuid, resources, "the partition resources", pool=pool
                 )
             else:
                 resource = await hmc.update_logical_partition(
@@ -217,9 +225,15 @@ async def _apply_dlpar_change(
         system_name_or_uuid=system_name_or_uuid,
     )
     await require_memory_within_selected_system(hmc, system_name_or_uuid, resources)
+    pool = None
+    if resources.shared_processor_pool is not None:
+        pool = await prepare_pool_assignment(
+            hmc, system_name_or_uuid, lpar_uuid, resources
+        )
+        resources = replace(resources, shared_processor_pool=pool.target.pool_id)
     if has_sharing_change(resources):
         await prevalidate_sharing_change(hmc, lpar_uuid, resources)
-        return await apply_sharing_change(hmc, lpar_uuid, resources, subject)
+        return await apply_sharing_change(hmc, lpar_uuid, resources, subject, pool=pool)
     try:
         updated = await hmc.update_logical_partition(
             lpar_uuid,

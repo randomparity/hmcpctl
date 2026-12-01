@@ -38,7 +38,7 @@ from hmcpctl.operations.storage.resources import (
 from ...documents.lpar import (
     LparResources,
     PartitionType,
-    reject_update_weight_on_create,
+    reject_update_only_processor_fields,
     shared_units_over_vcpus,
     validate_partition_type,
 )
@@ -242,7 +242,7 @@ def check_request(request: PlanRequest) -> PlanRequest:
 
     Messages never echo a key, URL or producer-result content.
     """
-    reject_update_weight_on_create(request.resources)
+    reject_update_only_processor_fields(request.resources)
     request = _normalized(request)
     if not request.name:
         raise ValueError("name: must not be empty")
@@ -315,6 +315,8 @@ def plan_digest(request: PlanRequest, targets: PlanTargets, connection: str) -> 
     group = targets.volume_group.uuid.lower() if targets.volume_group else None
     body = asdict(_normalized(request))
     del body["placement"]
+    if request.resources.shared_processor_pool is None:
+        del body["resources"]["shared_processor_pool"]
     body["system_name_or_uuid"] = system
     body["storage"]["vios_uuid"] = vios
     body["storage"]["vg_uuid"] = group

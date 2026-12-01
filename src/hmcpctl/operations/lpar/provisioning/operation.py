@@ -158,7 +158,10 @@ _REQUEST = TypeAdapter(ProvisionRequest)
 
 def json_value(value: Any) -> Any:
     """*value* as the JSON an operation's recorded arguments hold."""
-    return TypeAdapter(type(value)).dump_python(value, mode="json")
+    data = TypeAdapter(type(value)).dump_python(value, mode="json")
+    if isinstance(value, LparResources) and value.shared_processor_pool is None:
+        del data["shared_processor_pool"]
+    return data
 
 
 # A new operation's recorded arguments start from these (the tool's defaults).

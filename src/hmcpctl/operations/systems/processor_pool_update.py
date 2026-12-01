@@ -30,6 +30,7 @@ class PoolCapacity:
     member_count: int
     entitlement: Decimal
     available: Decimal
+    selected_entitlement: Decimal | None = None
 
 
 def _member_units(entry: dict[str, Any], pool_id: int) -> Decimal | None:
@@ -70,6 +71,7 @@ async def capacity_evidence(
     reported_members: tuple[str, ...] | None,
     *,
     resource: dict[str, Any] | None = None,
+    selected_partition: str | None = None,
 ) -> PoolCapacity:
     """Read entitlement from both partition feeds and available units from the managed system."""
     if resource is None:
@@ -97,9 +99,43 @@ async def capacity_evidence(
         raise ValueError(
             "Pool membership disagrees with current partition assignments; reread the pool"
         )
+    selected = selected_partition.casefold() if selected_partition is not None else None
+    if selected is not None and selected not in seen:
+        raise ValueError("Capacity inventory does not contain the selected partition")
     return PoolCapacity(
-        len(members), sum(members.values(), Decimal(0)), Decimal(available)
+        len(members),
+        sum(members.values(), Decimal(0)),
+        Decimal(available),
+        members.get(selected) if selected is not None else None,
     )
+
+
+async def assignment_limit(
+    hmc: HMCClient, system: str, target: SharedProcessorPool
+) -> Decimal:
+    """Return the capacity available to entitlements in this configured pool."""
+    if target.pool_id != 0:
+        maximum = Decimal(bounded_processor_number(target.maximum_processing_units))
+        reservations = (
+            target.reserved_processing_units,
+            target.pending_reserved_processing_units,
+        )
+        return maximum - max(
+            Decimal(bounded_processor_number(value)) for value in reservations
+        )
+    resource = await _system_resource(hmc, system)
+    name = render_mtms(resource)
+    if name is None:
+        raise ValueError(
+            "Physical processor pool capacity requires the selected system's MTMS"
+        )
+    native_name = shlex.quote(validate_hmc_name(name, "system name"))
+    output = await run_hmc_command(
+        hmc.config,
+        f"lshwres -r proc -m {native_name} --level pool -F configurable_pool_proc_units",
+        max_output_bytes=4096,
+    )
+    return Decimal(bounded_processor_number(output.strip()))
 
 
 @dataclass(frozen=True)
