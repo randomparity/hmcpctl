@@ -17,6 +17,7 @@ import re
 import ssl
 import warnings
 from collections.abc import Mapping
+from functools import partial
 from threading import Lock
 from typing import Any, Literal, Self, cast, get_args
 from urllib.parse import quote, unquote, urlparse
@@ -46,6 +47,7 @@ from .client_systems import SystemsMixin
 from .client_templates import TemplatesMixin
 from .client_updates import UpdatesMixin
 from .client_users import UsersMixin
+from .discovery import DiscoveryJobIdentity, verified_partition
 
 _logger = logging.getLogger(__name__)
 
@@ -307,16 +309,11 @@ def _reject_non_job_path(path: str, argument: str) -> None:
         )
 
 
-def _job_response_entry(
-    xml: str | None, path: str, require_single_entry: bool
-) -> dict[str, Any] | None:
-    """Require a unique job record when it will identify a network boot adapter."""
-    entries = _parse_feed(xml, path) if xml else []
-    if require_single_entry and len(entries) != 1:
-        raise HMCError(
-            f"{path} requires exactly one job entry; received {len(entries)}"
-        )
-    return entries[0] if entries else None
+def _typed_get_body(response: httpx.Response, path: str) -> bytes:
+    """Require a successful GET and preserve the bounded XML body for the parser."""
+    if response.status_code != 200:
+        raise HMCError(f"GET {path} failed", response.status_code, response.text)
+    return response.content
 
 
 def _job_request_path(job_id: str, job_href: str | None) -> str:
@@ -1032,6 +1029,17 @@ class HMCClient(
         entries = _parse_feed(xml, path)
         return entries[0] if entries else None
 
+    async def get_verified_logical_partition(self, lpar_uuid: str) -> dict[str, Any]:
+        """Read the unique, identity-checked partition entry for directed discovery."""
+        path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}"
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"lpar_uuid": lpar_uuid},
+            headers=self._uom_headers("LogicalPartition"),
+        )
+        return verified_partition(_typed_get_body(response, path), path, lpar_uuid)
+
     async def get_quick_property(
         self,
         resource_type: str,
@@ -1673,9 +1681,9 @@ class HMCClient(
         job_path: str,
         job_request_xml: str,
         *,
-        require_single_entry: bool = False,
         schema_version: Literal["V1_2_0"] | None = None,
         accept: Literal["application/atom+xml", "*/*"] = "application/atom+xml",
+        discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """PUT a JobRequest to /rest/api/uom/.../do/{Operation} and return the job.
 
@@ -1686,6 +1694,10 @@ class HMCClient(
         types, and atom+xml Accept — as confirmed by the ansible-power-hmc
         reference implementation.
         """
+        if discovery is not None and job_path != discovery.path:
+            raise ValueError(
+                "Discovery job path must match its LogicalPartition request"
+            )
         headers = {"Content-Type": f"{MEDIA_WEB}; type=JobRequest", "Accept": accept}
         if schema_version is not None:
             headers["X-HMC-Schema-Version"] = schema_version
@@ -1694,14 +1706,17 @@ class HMCClient(
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
-        return _job_response_entry(resp.text, job_path, require_single_entry)
+        if discovery is not None:
+            return discovery.parse(resp.content, job_path)
+        entries = _parse_feed(resp.text, job_path) if resp.text else []
+        return entries[0] if entries else None
 
     async def get_job_entry(
         self,
         job_id: str,
         *,
         job_href: str | None = None,
-        require_single_entry: bool = False,
+        discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """Fetch an HMC job by JobID.
 
@@ -1723,12 +1738,22 @@ class HMCClient(
         resource and segment boundaries — the same refusal ``delete_job``
         applies (ADR 0152).
         """
+        if discovery is not None and job_href is not None:
+            raise ValueError("Poll discovery by its submitted JobID")
         path = _job_request_path(job_id, job_href)
+        if discovery is not None:
+            response = await self._request(
+                "GET", path, headers=self._web_headers({"Accept": MEDIA_WEB})
+            )
+            return discovery.parse(_typed_get_body(response, path), path, job_id)
         if "/templates/jobs/" in path:
             xml = await self._templates_get(path)
         else:
             xml = await self._web_get(path)
-        return _job_response_entry(xml, path, require_single_entry)
+        if not xml:
+            return None
+        entries = _parse_feed(xml, path)
+        return entries[0] if entries else None
 
     async def wait_for_job_entry(
         self,
@@ -1737,7 +1762,7 @@ class HMCClient(
         poll_interval: int = 5,
         *,
         job_href: str | None = None,
-        require_single_entry: bool = False,
+        discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """Poll an HMC job until it reaches a terminal state or timeout.
 
@@ -1757,10 +1782,12 @@ class HMCClient(
         if poll_interval <= 0:
             raise ValueError("poll_interval must be greater than 0")
 
-        entry_options = {"require_single_entry": True} if require_single_entry else {}
+        read_entry = partial(self.get_job_entry, job_id, job_href=job_href)
+        if discovery is not None:
+            read_entry = partial(read_entry, discovery=discovery)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
-        entry = await self.get_job_entry(job_id, job_href=job_href, **entry_options)
+        entry = await read_entry()
         while True:
             resource = (entry or {}).get("Resource")
             status = resource.get("Status", "") if isinstance(resource, dict) else ""
@@ -1772,7 +1799,7 @@ class HMCClient(
             await asyncio.sleep(min(poll_interval, remaining))
             if loop.time() >= deadline:
                 return entry
-            entry = await self.get_job_entry(job_id, job_href=job_href, **entry_options)
+            entry = await read_entry()
 
     async def delete_job(
         self,

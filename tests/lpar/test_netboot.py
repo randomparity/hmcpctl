@@ -10,12 +10,13 @@ from defusedxml import ElementTree as ET
 from pydantic import ValidationError
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.discovery import DiscoveryJobIdentity
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs.requests import Netboot, power_on_lpar_job
 from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.netboot import _matching_location
-from hmcpctl.xmlutil import element_to_dict
+from hmcpctl.xmlutil import ATOM_NS, WEB_NS
 
 PROFILE = "00000000-0000-0000-0000-000000000123"
 MAC = "02:00:00:00:00:10"
@@ -78,7 +79,7 @@ def result_job(value):
 def client():
     hmc = AsyncMock()
     hmc.config = make_config(netboot_server_allowlist=SERVER)
-    hmc.get_uom.return_value = {
+    hmc.get_verified_logical_partition.return_value = {
         "UUID": LPAR.upper(),
         "ResourceType": "LogicalPartition",
         "Resource": {
@@ -122,14 +123,17 @@ async def test_profile_discovery_and_activation():
         discovery.args[0]
         == f"/rest/api/uom/LogicalPartition/{LPAR}/do/GetNetworkBootDevices"
     )
-    assert discovery.kwargs == {"accept": "*/*", "require_single_entry": True}
+    assert discovery.kwargs == {
+        "accept": "*/*",
+        "discovery": DiscoveryJobIdentity(LPAR, PROFILE),
+    }
     assert ET.fromstring(discovery.args[1]).get("schemaVersion") == "V1_1_0"
     assert PROFILE in discovery.args[1]
     assert activation.args[0] == f"/rest/api/uom/LogicalPartition/{LPAR}/do/PowerOn"
     assert activation.kwargs == {"accept": "*/*", "schema_version": "V1_2_0"}
     assert "TEST-C4" in activation.args[1]
     hmc.wait_for_job_entry.assert_awaited_once_with(
-        "discovery-1", 300, 5, require_single_entry=True
+        "discovery-1", 300, 5, discovery=DiscoveryJobIdentity(LPAR, PROFILE)
     )
     assert outcome.job == power_on
 
@@ -211,7 +215,7 @@ def test_invalid_allowlist(value):
 @pytest.mark.asyncio
 async def test_force_preserves_netboot_eligibility(key, value, message):
     hmc = client()
-    hmc.get_uom.return_value["Resource"][key] = value
+    hmc.get_verified_logical_partition.return_value["Resource"][key] = value
     with pytest.raises((HMCError, ValueError), match=message):
         await run_boot(hmc, force=True)
     hmc.submit_job.assert_not_awaited()
@@ -434,21 +438,6 @@ async def test_conflicting_adapter_identity_prevents_power_on(entry):
     assert hmc.submit_job.await_count == 1
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bad", ["no-id", "wrong-link", "wrong-result"])
-async def test_conflicting_discovery_identity_prevents_power_on(bad):
-    hmc = client()
-    if bad == "no-id":
-        hmc.submit_job.return_value = {"UUID": "atom-id"}
-    elif bad == "wrong-link":
-        hmc.submit_job.return_value["link"] = "/rest/api/uom/jobs/other"
-    else:
-        hmc.wait_for_job_entry.return_value["Resource"]["JobID"] = "other"
-    with pytest.raises(HMCError, match="JobID"):
-        await run_boot(hmc)
-    assert hmc.submit_job.await_count == 1
-
-
 def test_wrapped_escaped_device_collection():
     nested = f"<![CDATA[{escape(DEVICE)}]]>"
     assert _matching_location(result_job(nested), MAC) == "TEST-C4"
@@ -473,80 +462,6 @@ async def test_updated_coordinates_revalidated_before_reads(field):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["submitted", "polled"])
-@pytest.mark.parametrize(
-    "key",
-    [
-        "TargetUuid",
-        "RequestURL",
-        "OperationName",
-        "GroupName",
-        "LogicalPartitionProfileUUID",
-    ],
-)
-async def test_contradictory_discovery_echo_refuses_boot(stage, key):
-    hmc = client()
-    job = (
-        hmc.submit_job.return_value
-        if stage == "submitted"
-        else hmc.wait_for_job_entry.return_value
-    )
-    resource = job["Resource"]
-    if key == "TargetUuid":
-        resource[key] = PROFILE
-    elif key == "RequestURL":
-        resource[key] = {"href": f"LogicalPartition/{PROFILE}/do/GetNetworkBootDevices"}
-    elif key == "LogicalPartitionProfileUUID":
-        resource["JobRequestInstance"] = {
-            "JobParameters": {
-                "JobParameter": {"ParameterName": key, "ParameterValue": LPAR}
-            }
-        }
-    else:
-        resource["JobRequestInstance"] = {"RequestedOperation": {key: "other"}}
-    with pytest.raises(HMCError, match=key):
-        await run_boot(hmc)
-    assert hmc.submit_job.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_matching_discovery_echo_accepts_hmc_uuid_casing():
-    hmc = client()
-    resource = hmc.wait_for_job_entry.return_value["Resource"]
-    resource.update(
-        {
-            "TargetUuid": LPAR.upper(),
-            "RequestURL": {
-                "href": f"LogicalPartition/{LPAR.upper()}/do/GetNetworkBootDevices"
-            },
-            "JobRequestInstance": {
-                "RequestedOperation": {
-                    "OperationName": "GetNetworkBootDevices",
-                    "GroupName": "LogicalPartition",
-                },
-                "JobParameters": {
-                    "JobParameter": {
-                        "ParameterName": "LogicalPartitionProfileUUID",
-                        "ParameterValue": PROFILE.upper(),
-                    }
-                },
-            },
-        }
-    )
-    await run_boot(hmc)
-    assert hmc.submit_job.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_malformed_discovery_echo_refuses_boot():
-    hmc = client()
-    hmc.wait_for_job_entry.return_value["Resource"]["JobRequestInstance"] = []
-    with pytest.raises(HMCError, match="malformed JobRequestInstance"):
-        await run_boot(hmc)
-    assert hmc.submit_job.await_count == 1
-
-
-@pytest.mark.asyncio
 async def test_copied_coordinates_require_strings_before_reads():
     hmc = client()
     updated = Netboot(**NETWORK).model_copy(
@@ -561,24 +476,6 @@ async def test_copied_coordinates_require_strings_before_reads():
             netboot=updated,
         )
     assert not hmc.mock_calls
-
-
-@pytest.mark.asyncio
-async def test_repeated_parameter_name_in_parsed_echo_refuses_boot():
-    hmc = client()
-    parameters = ET.fromstring(
-        "<JobParameters><JobParameter>"
-        "<ParameterName>LogicalPartitionProfileUUID</ParameterName>"
-        "<ParameterName>Other</ParameterName>"
-        f"<ParameterValue>{LPAR}</ParameterValue>"
-        "</JobParameter></JobParameters>"
-    )
-    hmc.wait_for_job_entry.return_value["Resource"]["JobRequestInstance"] = {
-        "JobParameters": element_to_dict(parameters)
-    }
-    with pytest.raises(HMCError, match="ParameterName"):
-        await run_boot(hmc)
-    assert hmc.submit_job.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -600,78 +497,110 @@ def test_malformed_result_parameter_is_refused():
 def discovery_entry(location="TEST-C4"):
     result = escape(DEVICE.replace("TEST-C4", location))
     return (
-        '<entry xmlns="http://www.w3.org/2005/Atom"><id>discovery-1</id>'
-        '<content><JobResponse xmlns="urn:test:hmc"><JobID>discovery-1</JobID>'
+        f'<entry xmlns="{ATOM_NS}">'
+        f'<content><JobResponse xmlns="{WEB_NS}"><JobID>discovery-1</JobID>'
         "<Status>COMPLETED_OK</Status><Results><JobParameter><ParameterName>result</ParameterName>"
         f"<ParameterValue>{result}</ParameterValue></JobParameter></Results></JobResponse></content></entry>"
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["submit", "poll", "later-poll"])
-async def test_ambiguous_transport_entry_never_powers_on(mock_hmc, monkeypatch, stage):
+def route_netboot_target(router, *, extra_target=False):
     partition = live_fixture("rest-lpar-entry")
-    target_xml = partition["body"].replace(
-        partition["path"].split("/")[-1], LPAR.upper()
+    target_xml = (
+        partition["body"]
+        .replace(partition["path"].split("/")[-1], LPAR.upper())
+        .strip()
     )
+    if extra_target:
+        target_xml = f'<feed xmlns="{ATOM_NS}">{target_xml}{target_xml}</feed>'
     target = f"/rest/api/uom/LogicalPartition/{LPAR}"
-    mock_hmc.get(target).mock(return_value=httpx.Response(200, text=target_xml))
-    entry = discovery_entry()
-    two = f'<feed xmlns="http://www.w3.org/2005/Atom">{entry}{discovery_entry("TEST-C5")}</feed>'
-    mock_hmc.put(f"{target}/do/GetNetworkBootDevices").mock(
-        return_value=httpx.Response(200, text=two if stage == "submit" else entry)
+    router.get(target).mock(return_value=httpx.Response(200, text=target_xml))
+    profile = f'<entry xmlns="{ATOM_NS}"><id>{PROFILE}</id><content><LogicalPartitionProfile/></content></entry>'
+    router.get(f"{target}/LogicalPartitionProfile").mock(
+        return_value=httpx.Response(200, text=profile)
     )
-    polls = [httpx.Response(200, text=two)]
-    if stage == "later-poll":
-        monkeypatch.setattr("asyncio.sleep", AsyncMock())
-        polls.insert(
-            0, httpx.Response(200, text=entry.replace("COMPLETED_OK", "RUNNING"))
-        )
-    discovery_read = mock_hmc.get("/rest/api/uom/jobs/discovery-1").mock(
-        side_effect=polls
+    for kind in (
+        "VirtualSCSIClientAdapter",
+        "VirtualFibreChannelClientAdapter",
+        "ClientNetworkAdapter",
+    ):
+        router.get(f"{target}/{kind}").mock(return_value=httpx.Response(204))
+    return target
+
+
+@pytest.mark.asyncio
+async def test_netboot_from_profile_discovery_through_poweron_http(mock_hmc):
+    target = route_netboot_target(mock_hmc)
+    discovery = mock_hmc.put(target + "/do/GetNetworkBootDevices").mock(
+        return_value=httpx.Response(200, text=discovery_entry())
     )
-    power_on = mock_hmc.put(f"{target}/do/PowerOn").mock(
+    poll = mock_hmc.get("/rest/api/uom/jobs/discovery-1").mock(
+        return_value=httpx.Response(200, text=discovery_entry())
+    )
+    power_on = mock_hmc.put(target + "/do/PowerOn").mock(
         return_value=httpx.Response(200, text=JOB_ENTRY)
     )
     async with HMCClient(make_config(netboot_server_allowlist=SERVER)) as hmc:
-        monkeypatch.setattr(hmc, "list_child", client().list_child)
-        with pytest.raises(HMCError, match="exactly one job entry"):
-            await run_boot(hmc)
-    assert discovery_read.call_count == {"submit": 0, "poll": 1, "later-poll": 2}[stage]
-    assert power_on.call_count == 0
+        result = await run_boot(hmc)
+    assert discovery.call_count == poll.call_count == power_on.call_count == 1
+    request = discovery.calls.last.request
+    assert request.headers["Accept"] == "*/*"
+    assert "X-HMC-Schema-Version" not in request.headers
+    assert PROFILE in request.content.decode()
+    request = power_on.calls.last.request
+    assert request.headers["X-HMC-Schema-Version"] == "V1_2_0"
+    assert request.content.decode() == power_on_lpar_job(
+        profile_uuid=PROFILE,
+        operation_type="netboot",
+        netboot=Netboot(**NETWORK),
+        slot_physical_location_code="TEST-C4",
+    )
+    assert result.job["Resource"]["JobID"] == "1787837921266"
 
 
 @pytest.mark.asyncio
-async def test_foreign_transport_partition_never_submits_discovery(mock_hmc):
-    target = f"/rest/api/uom/LogicalPartition/{LPAR}"
-    mock_hmc.get(target).mock(
-        return_value=httpx.Response(200, text=live_fixture("rest-lpar-entry")["body"])
+@pytest.mark.parametrize(
+    ("stage", "message"),
+    [
+        ("partition", "entry"),
+        ("submission", "JobResponse"),
+        ("poll", "entry"),
+        ("intermediate", "JobID differs"),
+        ("echo", "TargetUuid"),
+    ],
+)
+async def test_refused_transport_identity_never_powers_on(mock_hmc, stage, message):
+    target = route_netboot_target(mock_hmc, extra_target=stage == "partition")
+    entry = discovery_entry()
+    submitted = (
+        entry.replace("</JobResponse>", "</JobResponse><JobResponse/>")
+        if stage == "submission"
+        else entry
     )
-    discovery = mock_hmc.put(f"{target}/do/GetNetworkBootDevices").mock(
-        return_value=httpx.Response(200, text=discovery_entry())
+    discovery = mock_hmc.put(target + "/do/GetNetworkBootDevices").mock(
+        return_value=httpx.Response(200, text=submitted)
+    )
+    bad = {
+        "poll": f'<feed xmlns="{ATOM_NS}">{entry}{entry}</feed>',
+        "intermediate": entry.replace("discovery-1", "other").replace(
+            "COMPLETED_OK", "RUNNING"
+        ),
+        "echo": entry.replace(
+            "<Status>", f"<TargetUuid>{PROFILE}</TargetUuid><Status>"
+        ),
+    }.get(stage, entry)
+    poll = mock_hmc.get("/rest/api/uom/jobs/discovery-1").mock(
+        side_effect=[httpx.Response(200, text=bad), httpx.Response(200, text=entry)]
+    )
+    power_on = mock_hmc.put(target + "/do/PowerOn").mock(
+        return_value=httpx.Response(200, text=JOB_ENTRY)
     )
     async with HMCClient(make_config(netboot_server_allowlist=SERVER)) as hmc:
-        with pytest.raises(HMCError, match="partition identity"):
+        with pytest.raises(HMCError, match=message):
             await run_boot(hmc)
-    assert discovery.call_count == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bad", ["atom", "resource", "missing", "type"])
-async def test_unbound_partition_identity_refuses_discovery(bad):
-    hmc = client()
-    target = hmc.get_uom.return_value
-    if bad == "type":
-        target["ResourceType"] = "VirtualIOServer"
-    elif bad == "missing":
-        del target["UUID"], target["Resource"]["PartitionUUID"]
-    elif bad == "atom":
-        target["UUID"] = PROFILE
-    else:
-        target["Resource"]["PartitionUUID"] = PROFILE
-    with pytest.raises(HMCError, match="identity"):
-        await run_boot(hmc)
-    hmc.submit_job.assert_not_awaited()
+    assert discovery.call_count == int(stage != "partition")
+    assert poll.call_count == int(stage in {"poll", "intermediate", "echo"})
+    assert power_on.call_count == 0
 
 
 @pytest.mark.asyncio

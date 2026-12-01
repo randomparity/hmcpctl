@@ -716,8 +716,10 @@ connections = ["lab"]
 targets = { managed_system = ["example-system"], lpar = ["example-client"] }
 ```
 
-Set `netboot_server_allowlist = "192.0.2.10"` in the `lab` connection profile, or set
-`HMC_NETBOOT_SERVER_ALLOWLIST`. An empty list denies network boot. Ordinary PowerOn
+Set `netboot_server_allowlist = "192.0.2.10"` in the `lab` connection profile.
+Use individual profile values when connections require different boot servers.
+Exporting `HMC_NETBOOT_SERVER_ALLOWLIST` overrides every profile in the process.
+An empty list denies network boot. Ordinary PowerOn
 continues to use its existing grants. For this grant, pass `profile="lab"`,
 `system_name_or_uuid="example-system"` and `lpar_name_or_uuid="example-client"`.
 The target must be an inactive AIX/Linux partition. Supply its contained partition
