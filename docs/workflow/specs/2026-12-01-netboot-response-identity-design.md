@@ -31,8 +31,10 @@ Check every SELF link's job identity, including the firmware's relative nulljobs
 any echoed request URL, TargetUuid, GetNetworkBootDevices operation, LogicalPartition group
 or LogicalPartitionProfileUUID parameter. Reject contradictory,
 malformed, duplicated or incorrectly namespaced identity fields and attributes masquerading as
-identity elements. Check the authority and port syntax of absolute HTTPS links. Optional absent
-echoes are valid.
+identity elements. Require the declared request wrappers and reject mixed text in element-only
+identity containers. A genuinely absent optional echo is valid. Limit each identity href to
+2048 characters before parsing its authority and path. Unsupported XML encodings carry the
+same request-specific HMCError as malformed XML.
 Validate before the wait loop observes status or time remaining, including its first read at zero
 timeout. Poll only the canonical global jobs endpoint for the bound JobID.
 

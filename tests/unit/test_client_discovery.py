@@ -508,3 +508,101 @@ async def test_submission_job_id_fits_the_poll_path_segment(mock_hmc, length):
         else:
             with pytest.raises(HMCError, match="JobID"):
                 await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "placement", ["tail", "parameters", "request", "outer", "nested"]
+)
+async def test_malformed_request_echo_stops_polling(mock_hmc, placement):
+    running = synthetic_job("rest-job-running")
+    resource = running.find(ATOM + "content")[0]
+    request = resource.find(WEB + "JobRequestInstance")
+    parameters = request.find(WEB + "JobParameters")
+    if placement == "tail":
+        operation = request.find(WEB + "RequestedOperation")
+        for field in ("OperationName", "GroupName"):
+            operation.remove(operation.find(WEB + field))
+        operation.find(WEB + "Metadata").tail = "PowerOn"
+    else:
+        parameter = parameters.find(WEB + "JobParameter")
+        parameters.remove(parameter)
+        if placement == "parameters":
+            parameters.extend(list(parameter))
+        elif placement == "request":
+            request.append(parameter)
+        elif placement == "outer":
+            request.remove(parameters)
+            resource.append(parameters)
+        else:
+            request.find(WEB + "Metadata").append(parameter)
+    polls = mock_hmc.get(JOB_PATH).mock(
+        side_effect=[
+            response(running),
+            response(synthetic_job("rest-job-completed-ok")),
+        ]
+    )
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.wait_for_job_entry(JOB, discovery=IDENTITY)
+    assert polls.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unknown_declared_encoding_reports_strict_request_path(mock_hmc):
+    body = '<?xml version="1.0" encoding="unavailable-encoding"?>' + atom_entry(
+        f"<content>{JOB_RESOURCE}</content>"
+    )
+    mock_hmc.get(JOB_PATH).mock(return_value=httpx.Response(200, text=body))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match=JOB_PATH):
+            await client.wait_for_job_entry(JOB, timeout_seconds=0, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["SELF", "RequestURL"])
+async def test_identity_hrefs_are_bounded_before_url_parsing(
+    mock_hmc, monkeypatch, field
+):
+    from hmcpctl.client import discovery as discovery_module
+
+    entry = synthetic_job("rest-poweron-submit")
+    node = (
+        entry.find(ATOM + "link")
+        if field == "SELF"
+        else entry.find(f".//{WEB}RequestURL")
+    )
+    oversized = "https://hmc.test/" + "a" * 2048
+    node.set("href", oversized)
+    mock_hmc.put(DISCOVERY_PATH).mock(return_value=response(entry))
+    parse_url = discovery_module.urlsplit
+
+    def checked_parse(href):
+        assert href != oversized, "Oversized href reached the shared URL parser"
+        return parse_url(href)
+
+    monkeypatch.setattr(discovery_module, "urlsplit", checked_parse)
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError, match="href"):
+            await client.submit_job(DISCOVERY_PATH, REQUEST, discovery=IDENTITY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", ["attribute", "operation"])
+async def test_misplaced_identity_forms_do_not_disappear(mock_hmc, placement):
+    running = synthetic_job("rest-job-running")
+    request = running.find(f".//{WEB}JobRequestInstance")
+    if placement == "attribute":
+        request.find(WEB + "Metadata").set(
+            "ParameterName", "LogicalPartitionProfileUUID"
+        )
+    else:
+        operation = request.find(WEB + "RequestedOperation")
+        name = operation.find(WEB + "OperationName")
+        operation.remove(name)
+        name.text = "PowerOn"
+        request.append(name)
+    mock_hmc.get(JOB_PATH).mock(return_value=response(running))
+    async with HMCClient(make_config()) as client:
+        with pytest.raises(HMCError):
+            await client.wait_for_job_entry(JOB, timeout_seconds=0, discovery=IDENTITY)

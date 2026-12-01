@@ -352,7 +352,10 @@ def parse_typed_entry(
     validate: Callable[[Element, Element], None],
 ) -> dict[str, Any]:
     """Validate a single Atom entry and its resource before dropping XML metadata."""
-    root = DET.fromstring(xml_text.encode("utf-8"))
+    try:
+        root = DET.fromstring(xml_text.encode("utf-8"))
+    except LookupError as error:
+        raise ValueError("Unsupported XML encoding") from error
     atom = f"{{{ATOM_NS}}}"
     entries = [node for node in root.iter() if localname(node.tag) == "entry"]
     if len(entries) != 1 or entries[0].tag != atom + "entry":

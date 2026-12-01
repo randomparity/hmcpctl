@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import partial
+from itertools import chain
 from typing import Any
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405: annotation only
@@ -20,6 +21,8 @@ from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text, localname, parse_typed_entry
 
 _OPERATION = "GetNetworkBootDevices"
+# Allows an encoded console hostname, port, bounded JobID and per-read UUID.
+_MAX_IDENTITY_HREF = 2048
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
 _PARTITION_SELF = re.compile(
     r"/rest/api/uom/(?:ManagedSystem/([^/]+)/)?LogicalPartition/([^/]+)"
@@ -32,7 +35,9 @@ _parse_typed_entry = _tag_parse_errors(parse_typed_entry)
 
 
 def _children(parent: Element, namespace: str, name: str) -> list[Element]:
-    if (parent.text or "").strip():
+    if (parent.text or "").strip() or any(
+        (child.tail or "").strip() for child in parent
+    ):
         raise ValueError(f"Expected an element container for {name}")
     if any(localname(key) == name for key in parent.attrib):
         raise ValueError(f"Expected {name} as an element")
@@ -71,6 +76,8 @@ def _href(node: Element) -> str:
     ):
         raise ValueError("Expected an unambiguous identity href attribute")
     href = node.get("href", "")
+    if len(href) > _MAX_IDENTITY_HREF:
+        raise ValueError("Identity href exceeds the supported URL length")
     try:
         parts = urlsplit(href)
         port = parts.port
@@ -103,6 +110,46 @@ def _self_paths(entry: Element) -> list[str]:
 def _require_uuid(value: str | None, expected: str, label: str) -> None:
     if value is not None and (not is_uuid(value) or value.lower() != expected.lower()):
         raise ValueError(f"Unexpected {label} in response")
+
+
+def _request_items(resource: Element, request: Element | None) -> list[Element]:
+    """Validate the positions of echoed request fields before reading their values."""
+    parameters = _one(request, WEB_NS, "JobParameters") if request is not None else None
+    items = (
+        _children(parameters, WEB_NS, "JobParameter") if parameters is not None else []
+    )
+    operation = (
+        _one(request, WEB_NS, "RequestedOperation") if request is not None else None
+    )
+    item_set = set(items)
+    owners = {
+        "JobID": {resource},
+        "TargetUuid": {resource},
+        "RequestURL": {resource},
+        "JobRequestInstance": {resource},
+        "RequestedOperation": {request},
+        "OperationName": {operation},
+        "GroupName": {operation},
+        "JobParameters": {request},
+        "JobParameter": {parameters},
+        "ParameterName": item_set,
+        "ParameterValue": item_set,
+    }
+    # Inspect the response's direct children and all request fields, including any
+    # misplaced wrappers. Results and progress have their own parameter representations.
+    identity_trees = (
+        child.iter()
+        for child in resource
+        if child.tag not in {f"{{{WEB_NS}}}Progress", f"{{{WEB_NS}}}Results"}
+    )
+    for parent in chain((resource,), chain.from_iterable(identity_trees)):
+        if any(localname(key) in owners for key in parent.attrib):
+            raise ValueError("Expected discovery request identity as an element")
+        for child in parent:
+            name = localname(child.tag)
+            if name in owners and parent not in owners[name]:
+                raise ValueError(f"Misplaced {name} in discovery request echo")
+    return items
 
 
 def _verify_partition_links(entry: Element, uuid: str) -> None:
@@ -204,6 +251,7 @@ class DiscoveryJobIdentity:
 
     def _verify_request(self, resource: Element) -> None:
         request = _one(resource, WEB_NS, "JobRequestInstance")
+        self._verify_profile(_request_items(resource, request))
         if request is None:
             return
         for field, expected in (
@@ -213,13 +261,10 @@ class DiscoveryJobIdentity:
             echo = _scalar(request, WEB_NS, f"RequestedOperation/{field}")
             if echo is not None and echo != expected:
                 raise ValueError(f"Unexpected {field} in response")
-        parameters = _one(request, WEB_NS, "JobParameters")
-        if parameters is not None:
-            self._verify_profile(parameters)
 
-    def _verify_profile(self, parameters: Element) -> None:
+    def _verify_profile(self, items: list[Element]) -> None:
         profiles = []
-        for item in _children(parameters, WEB_NS, "JobParameter"):
+        for item in items:
             name = _scalar(item, WEB_NS, "ParameterName")
             if name is None:
                 raise ValueError("Missing JobParameter ParameterName")
