@@ -320,6 +320,53 @@ def test_indented_anchors_do_not_resolve_fragments(tmp_path):
     assert _report(root) == ["page.md:4: anchor: #ghost"]
 
 
+@pytest.mark.parametrize(
+    ("count", "visible"), [(1, True), (2, False), (3, True), (4, False)]
+)
+def test_backtick_escapes_beside_comment(tmp_path, count, visible):
+    slashes = "\\" * count
+    page = (
+        f"Type {slashes}` then [guide](missing.md) <!-- literal ` -->\n"
+        f"\n{slashes}<!-- [comment](comment.md) -->\n"
+        "\n[after](after.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    expected = (
+        ["page.md:1: missing: missing.md", "page.md:3: missing: comment.md"]
+        if visible
+        else []
+    )
+    assert _report(root) == [*expected, "page.md:5: missing: after.md"]
+
+
+@pytest.mark.parametrize("slashes, visible", [(1, True), (2, False)])
+def test_escaped_comment_opener_preserves_rendered_html_anchor(
+    tmp_path, slashes, visible
+):
+    page = "\\" * slashes + "<!-- <a id='jump'></a> -->\n\n[go](#jump)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ([] if visible else ["page.md:3: anchor: #jump"])
+
+
+def test_inline_escapes_preserve_existing_raw_comment_mask(tmp_path):
+    page = (
+        "<details>\n<!-- draft\n\n[ghost](ghost.md) <a id='ghost'></a>\n-->\n</details>\n\n"
+        r"Type \` then [live](gone.md) <!-- literal ` -->"
+        "\n\n[jump](#ghost)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:8: missing: gone.md",
+        "page.md:10: anchor: #ghost",
+    ]
+
+
+def test_inline_code_cannot_pair_backticks_across_list_items(tmp_path):
+    page = "- A lone `\n- [one](one.md) ` [two](two.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:2: missing: one.md", "page.md:2: missing: two.md"]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})
