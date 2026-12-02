@@ -879,6 +879,16 @@ class RunnerArguments:
     detach_probe: bool = False
 
 
+def _parse_results_arguments(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> argparse.Namespace:
+    parsed = parser.parse_args(argv)
+    # Older argparse strips the literal "--" even from an attached option value.
+    if parsed.results_file == []:
+        parsed.results_file = "--"
+    return parsed
+
+
 def _parse_arguments(argv: list[str] | None = None) -> RunnerArguments:
     """Parse the live-run selection without performing configuration or HMC work."""
     # RawDescriptionHelpFormatter: the default re-wraps the docstring into one
@@ -909,7 +919,7 @@ def _parse_arguments(argv: list[str] | None = None) -> RunnerArguments:
         action="store_true",
         help="run only the bounded ST41 mapping/RMC investigation",
     )
-    parsed = parser.parse_args(argv)
+    parsed = _parse_results_arguments(parser, argv)
     if parsed.detach_probe and parsed.group != "lpar-power":
         parser.error("--detach-probe requires --group lpar-power")
     results_path = parsed.results_file
@@ -930,7 +940,7 @@ def _run_private_group(
     """Run a fixed opt-in group with private result custody and a restored umask."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--results-file", required=True)
-    args = parser.parse_args(argv)
+    args = _parse_results_arguments(parser, argv)
     try:
         private_destination(args.results_file)
     except (ValueError, OSError, RuntimeError):
