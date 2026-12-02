@@ -150,6 +150,15 @@ class _CommentOpeners(HTMLParser):
         if not self.cdata_elem:
             return pos
         closer = re.compile(rf"</{re.escape(self.cdata_elem)}\s*>", re.IGNORECASE)
+        # HTMLParser can retain the start of an end tag across consecutive
+        # feeds. Its final angle bracket may lie in the next Markdown block.
+        start = self.rawdata.rfind("<")
+        if start >= 0:
+            end = source.find(">", pos)
+            if end < 0:
+                return len(source)
+            if closer.fullmatch(self.rawdata[start:] + source[pos : end + 1]):
+                return end + 1
         match = closer.search(source, pos)
         return match.end() if match else len(source)
 

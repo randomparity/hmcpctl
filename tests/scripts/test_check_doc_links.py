@@ -763,3 +763,12 @@ def test_fence_cannot_hide_end_of_script_from_comment_scan(tmp_path):
         "page.md:10: anchor: #ghost",
         "page.md:10: missing: live.md",
     ]
+
+
+def test_split_script_end_tag_preserves_following_comment(tmp_path):
+    page = (
+        '<div>\n<script>\n</script\n\n>\n<!-- [example](ghost.md) <a id="ghost"></a> -->\n'
+        "</div>\n\n[jump](#ghost) [live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:9: anchor: #ghost", "page.md:9: missing: live.md"]
