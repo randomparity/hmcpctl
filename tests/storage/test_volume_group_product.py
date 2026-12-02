@@ -126,7 +126,7 @@ def compare_group_children(posted, prepared, operation):
     for root in (original, body):
         members = root.find("{*}PhysicalVolumes")
         for pv in members.findall("{*}PhysicalVolume"):
-            if pv.findtext("{*}VolumeName") == DISK:
+            if pv.findtext("{*}VolumeName").strip() == DISK:
                 members.remove(pv)
 
     def representation(node):
@@ -144,6 +144,48 @@ def compare_group_children(posted, prepared, operation):
     assert member.findtext("{*}ReservePolicyAlgorithm") == "Failover"
 
 
+def mapping_observation(vios, fault):
+    mapping = DET.fromstring(capture("rest-vios-scsi-mapping"))
+    if fault in (
+        "unrelated physical mapping",
+        "physical mapping conflict",
+        "physical mapping alias",
+        "mapping secondary conflict",
+        "mapping secondary omitted",
+        "path secondary omitted",
+    ):
+        row = mapping.find(".//{*}VirtualSCSIMapping")
+        storage = row.find("{*}Storage")
+        storage.remove(storage.find("{*}VirtualDisk"))
+        physical = copy.deepcopy(pv_element(vios, "dev-310"))
+        if fault == "physical mapping conflict":
+            change(physical, "UniqueDeviceID", "different-device")
+        if fault == "physical mapping alias":
+            change(physical, "VolumeName", "other-local-name")
+        if fault == "mapping secondary conflict":
+            change(physical, "VolumeUniqueID", "different-secondary-id")
+        if fault in ("mapping secondary omitted", "path secondary omitted"):
+            disk = (
+                physical
+                if fault == "mapping secondary omitted"
+                else pv_element(vios, "dev-310")
+            )
+            disk.remove(disk.find("{*}VolumeUniqueID"))
+        storage.append(physical)
+        change(
+            row.find("{*}ServerAdapter"),
+            "BackingDeviceName",
+            physical.findtext("{*}VolumeName"),
+        )
+        target = row.find("{*}TargetDevice")[0]
+        target.tag = (
+            target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
+        )
+    else:
+        release_virtual_disk_mapping(mapping)
+    return mapping
+
+
 @pytest.mark.parametrize("surface", ["client", "cli", "mcp", "gateway"])
 @pytest.mark.parametrize(
     ("operation", "fault", "message", "writes"),
@@ -153,12 +195,22 @@ def compare_group_children(posted, prepared, operation):
         ("extend", "unrelated physical mapping", None, 1),
         ("extend", "physical mapping conflict", "mapped physical volume", 0),
         ("extend", "physical mapping alias", "mapped physical volume", 0),
+        ("extend", "mapping secondary conflict", "VolumeUniqueID", 0),
+        ("extend", "mapping secondary omitted", None, 1),
+        ("extend", "path secondary omitted", None, 1),
+        ("extend", "transport annotation", None, 1),
+        ("extend", "malformed FC flag", "IsFibreChannelBacked", 0),
+        ("extend", "malformed iSCSI flag", "IsISCSIBacked", 0),
         ("extend", "annotated VIOS", None, 1),
         ("extend", "IsFibreChannelBacked", "IsFibreChannelBacked", 0),
         ("extend", "IsISCSIBacked", "IsISCSIBacked", 0),
         ("extend", "UTF-16 acknowledgement", None, 1),
         ("reduce", "valid", None, 1),
+        ("reduce", "padded member", None, 1),
+        ("reduce", "duplicate padded member", "duplicate PhysicalVolume", 0),
         ("delete", "valid", None, 1),
+        ("delete", "collection text", "element-only content", 0),
+        ("delete", "collection tail", "element-only content", 0),
         ("extend", "ReservePolicy", "ReservePolicy", 0),
         ("reduce", "ReservePolicyAlgorithm", "ReservePolicyAlgorithm", 0),
         ("extend", "final omission", "changed since", 0),
@@ -189,32 +241,17 @@ def test_guarded_mutations_over_http(
     if fault == "supplementary omission":
         retained = pv_element(vios, "dev-299")
         retained.remove(retained.find("{*}ReservePolicyAlgorithm"))
-    mapping = DET.fromstring(capture("rest-vios-scsi-mapping"))
-    if fault in (
-        "unrelated physical mapping",
-        "physical mapping conflict",
-        "physical mapping alias",
-    ):
-        row = mapping.find(".//{*}VirtualSCSIMapping")
-        storage = row.find("{*}Storage")
-        storage.remove(storage.find("{*}VirtualDisk"))
-        physical = copy.deepcopy(pv_element(vios, "dev-310"))
-        if fault == "physical mapping conflict":
-            change(physical, "UniqueDeviceID", "different-device")
-        if fault == "physical mapping alias":
-            change(physical, "VolumeName", "other-local-name")
-        storage.append(physical)
-        change(
-            row.find("{*}ServerAdapter"),
-            "BackingDeviceName",
-            physical.findtext("{*}VolumeName"),
+    mapping = mapping_observation(vios, fault)
+    if fault == "transport annotation":
+        for key in ("IsFibreChannelBacked", "IsISCSIBacked"):
+            pv_element(vios, DISK).find("{*}" + key).set("ksv", "V1_14_0")
+    if fault in ("malformed FC flag", "malformed iSCSI flag"):
+        field = (
+            "IsFibreChannelBacked" if fault == "malformed FC flag" else "IsISCSIBacked"
         )
-        target = row.find("{*}TargetDevice")[0]
-        target.tag = (
-            target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
-        )
-    else:
-        release_virtual_disk_mapping(mapping)
+        flag = pv_element(vios, DISK).find("{*}" + field)
+        flag.set("text", flag.text)
+        flag.text = None
     group = DET.fromstring(capture("rest-volume-group"))
     change(pv_element(group, "dev-299"), "Description", "café")
     retained = pv_element(group, "dev-299")
@@ -226,6 +263,18 @@ def test_guarded_mutations_over_http(
     )
     pv_element(after, "dev-299").find("{*}UniqueDeviceID").attrib.pop("ksv")
     final = DET.fromstring(before)
+    if fault in ("padded member", "duplicate padded member"):
+        member = pv_element(final, DISK)
+        if fault == "duplicate padded member":
+            final.find(".//{*}PhysicalVolumes").append(copy.deepcopy(member))
+        change(member, "VolumeName", "\n  " + DISK + "\n")
+    initial_detail = DET.fromstring(before)
+    if fault in ("collection text", "collection tail"):
+        disks = initial_detail.find(".//{*}VirtualDisks")
+        if fault == "collection text":
+            disks.text = "unreadable collection"
+        else:
+            disks.find("{*}Metadata").tail = "unreadable collection"
     change(pv_element(final, "dev-299"), "Description", "final café")
     if fault in ("final omission", "readback omission"):
         member = pv_element(final if fault == "final omission" else after, "dev-299")
@@ -256,7 +305,7 @@ def test_guarded_mutations_over_http(
     )
     detail = mock_hmc.get(GROUP_PATH).mock(
         side_effect=[
-            httpx.Response(200, text=before),
+            httpx.Response(200, content=ET.tostring(initial_detail)),
             httpx.Response(200, content=final_bytes, headers={"ETag": '"verified"'}),
             httpx.Response(200, content=ET.tostring(after)),
         ]

@@ -304,7 +304,10 @@ def _members_named(collection: ET.Element, name: str) -> list[ET.Element]:
     return [
         volume
         for volume in _children_named(collection, "PhysicalVolume")
-        if any(child.text == name for child in _children_named(volume, "VolumeName"))
+        if any(
+            (child.text or "").strip() == name
+            for child in _children_named(volume, "VolumeName")
+        )
     ]
 
 

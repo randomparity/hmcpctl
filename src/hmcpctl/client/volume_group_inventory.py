@@ -19,6 +19,7 @@ from hmcpctl.xmlutil import (
     element_to_dict,
     localname,
     parse_atom_entry,
+    require_element_content,
 )
 
 if TYPE_CHECKING:
@@ -28,6 +29,14 @@ if TYPE_CHECKING:
 _ATOM = f"{{{ATOM_NS}}}"
 _UOM = f"{{{UOM_NS}}}"
 _METADATA_ATTRIBUTES = {"kb", "kxe", "schemaVersion", "ksv"}
+_STORAGE_COLLECTIONS = {
+    "PhysicalVolumes",
+    "VirtualDisks",
+    "MediaRepositories",
+    "OpticalMedia",
+    "VirtualSCSIMappings",
+    "StoragePools",
+}
 
 
 def _path(value: str) -> str:
@@ -153,7 +162,10 @@ def _child_identities(node: Element) -> None:
         "LogicalUnit": ("UnitName", "UniqueDeviceID"),
     }
     for child in node.iter():
-        names = fields.get(localname(child.tag))
+        tag = localname(child.tag)
+        if tag in _STORAGE_COLLECTIONS:
+            require_element_content(child)
+        names = fields.get(tag)
         if names is not None:
             name, *optional = names
             _scalar(child, _UOM + name)
@@ -195,6 +207,8 @@ def _resource(node: Element, kind: str, request: str) -> str:
             "ReservePolicy",
             "ReservePolicyAlgorithm",
             "AvailableForUsage",
+            "IsFibreChannelBacked",
+            "IsISCSIBacked",
         ):
             if member.find(_UOM + field) is not None:
                 _scalar(member, _UOM + field)

@@ -436,7 +436,7 @@ def _same_advertised_id(
 def _reconcile_physical_claims(
     known: dict[str, object], disk: Mapping[str, Any], *, candidate: bool = False
 ) -> None:
-    keys = ("VolumeUniqueID", "ReservePolicy", "ReservePolicyAlgorithm")
+    keys = ("ReservePolicy", "ReservePolicyAlgorithm")
     if candidate:
         keys += ("IsFibreChannelBacked", "IsISCSIBacked")
     for key in keys:
@@ -446,6 +446,41 @@ def _reconcile_physical_claims(
                 raise HMCError(
                     f"physical inventories disagree on {key} for {leaf_text(disk.get('VolumeName'))!r}"
                 )
+
+
+def _record_secondary_ids(
+    known: dict[str, object], disks: Mapping[str, Mapping[str, Any]]
+) -> None:
+    for name, disk in disks.items():
+        if "VolumeUniqueID" in disk:
+            secondary = leaf_text(disk["VolumeUniqueID"])
+            if known.setdefault(name, secondary) != secondary:
+                raise HMCError(
+                    f"physical inventories disagree on VolumeUniqueID for {name!r}"
+                )
+
+
+def _physical_mapping_identity(
+    name: str,
+    backing: Mapping[str, Any],
+    paths: Mapping[str, str],
+    names_by_id: Mapping[str, str],
+    secondary_ids: Mapping[str, object],
+) -> str:
+    identity = device_identity(backing)
+    if paths.get(name, identity) != identity or names_by_id.get(identity, name) != name:
+        raise HMCError(
+            f"mapped physical volume {name!r} conflicts with its VIOS device identity"
+        )
+    if (
+        name in secondary_ids
+        and "VolumeUniqueID" in backing
+        and secondary_ids[name] != leaf_text(backing["VolumeUniqueID"])
+    ):
+        raise HMCError(
+            f"mapped physical volume {name!r} conflicts with its VIOS VolumeUniqueID"
+        )
+    return identity
 
 
 def _inspect_consumers(
@@ -464,7 +499,8 @@ def _inspect_consumers(
     aliases = set(affected) if local else set()
     observed: dict[str, str] | None = None
     scalar_claims: dict[str, dict[str, object]] = {}
-    secondary_ids = {}
+    secondary_ids: dict[str, object] = {}
+    _record_secondary_ids(secondary_ids, members)
     for view in views:
         _reconcile_groups(vios, view, groups)
         if "PhysicalVolumes" in view:
@@ -480,6 +516,7 @@ def _inspect_consumers(
                     "VIOS physical inventories disagree about disk names and identities"
                 )
             observed = identities
+            _record_secondary_ids(secondary_ids, pvs)
             paths = {
                 name: ident for name, ident in identities.items() if ident in referenced
             }
@@ -502,8 +539,6 @@ def _inspect_consumers(
                     pvs[name],
                     candidate=local and extending and name not in members,
                 )
-                if "VolumeUniqueID" in known:
-                    secondary_ids[name] = known["VolumeUniqueID"]
             aliases.update(paths)
     physical_names = {identity: name for name, identity in (observed or {}).items()}
     mappings: dict[str, dict[str, object]] = {}
@@ -513,15 +548,9 @@ def _inspect_consumers(
         rows = storage_items(view["VirtualSCSIMappings"], "VirtualSCSIMapping")
         for kind, name, backing, known_mapping in _backings(rows, mappings, vios):
             if kind == "PhysicalVolume":
-                identity = device_identity(backing)
-                if (
-                    observed is not None
-                    and name in observed
-                    and observed[name] != identity
-                ) or (identity in physical_names and physical_names[identity] != name):
-                    raise HMCError(
-                        f"mapped physical volume {name!r} conflicts with its VIOS device identity"
-                    )
+                identity = _physical_mapping_identity(
+                    name, backing, observed or {}, physical_names, secondary_ids
+                )
                 if identity in referenced or name in aliases:
                     if not local:
                         raise HMCError("another VIOS uses the selected disk")
