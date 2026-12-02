@@ -223,6 +223,9 @@ def mapping_observation(vios, fault):
         ("extend", "IsFibreChannelBacked", "IsFibreChannelBacked", 0),
         ("extend", "IsISCSIBacked", "IsISCSIBacked", 0),
         ("extend", "UTF-16 acknowledgement", None, 1),
+        ("extend", "HTTP acknowledgement charset", None, 1),
+        ("extend", "unreadable acknowledgement charset", "Unsupported XML encoding", 1),
+        ("extend", "invalid acknowledgement bytes", "Failed to parse", 1),
         ("reduce", "valid", None, 1),
         ("reduce", "padded member", None, 1),
         ("reduce", "duplicate padded member", "duplicate PhysicalVolume", 0),
@@ -355,13 +358,28 @@ def test_guarded_mutations_over_http(
             httpx.Response(200, content=ET.tostring(after)),
         ]
     )
-    acknowledgement = (
-        ET.tostring(DET.fromstring(before), encoding="utf-16", xml_declaration=True)
-        if fault == "UTF-16 acknowledgement"
-        else before.encode()
-    )
+    acknowledgement = before.encode()
+    response_headers = {}
+    if fault == "UTF-16 acknowledgement":
+        acknowledgement = ET.tostring(
+            DET.fromstring(before), encoding="utf-16", xml_declaration=True
+        )
+    elif fault in (
+        "HTTP acknowledgement charset",
+        "unreadable acknowledgement charset",
+        "invalid acknowledgement bytes",
+    ):
+        acknowledgement = before.encode("iso-8859-1")
+        charset = {
+            "HTTP acknowledgement charset": "iso-8859-1",
+            "unreadable acknowledgement charset": "unknown-fixture-encoding",
+            "invalid acknowledgement bytes": "utf-8",
+        }[fault]
+        response_headers["Content-Type"] = f"application/atom+xml; charset={charset}"
     post = mock_hmc.post(GROUP_PATH).mock(
-        return_value=httpx.Response(200, content=acknowledgement)
+        return_value=httpx.Response(
+            200, content=acknowledgement, headers=response_headers
+        )
     )
     status = 500 if fault.startswith("uncertain feed") else 204
     deletion = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(status))
@@ -372,6 +390,11 @@ def test_guarded_mutations_over_http(
         assert outcome is not None and message in outcome
     assert post.call_count + deletion.call_count == writes
     if post.called:
+        if fault in (
+            "unreadable acknowledgement charset",
+            "invalid acknowledgement bytes",
+        ):
+            assert "inspect" in outcome.lower() and "readback shows" in outcome
         assert detail.call_count == 3
         assert post.calls.last.request.headers["If-Match"] == '"verified"'
         compare_group_children(post.calls.last.request.content, final, operation)

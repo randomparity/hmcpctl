@@ -6,6 +6,7 @@ domain mixin; this module only defines methods for storage.
 
 from __future__ import annotations
 
+import codecs
 import re as _re
 
 # ElementTree is retained for element construction, traversal, typing, and
@@ -56,6 +57,18 @@ _MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
 _WEB_FILE_PATH = "/rest/api/web/File"
 _WEB_FILE_TYPE = "application/vnd.ibm.powervm.web+xml; type=File"
 _UUID_PATTERN = _re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\Z")
+
+
+def _acknowledgement_encoding(response: httpx.Response) -> str | None:
+    """Use the XML BOM before the HTTP charset, per RFC 7303 section 3.2."""
+    body = response.content
+    if body.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "utf-32"
+    if body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if body.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    return response.charset_encoding
 
 
 def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
@@ -1218,7 +1231,11 @@ class StorageMixin:
             )
         else:
             resp = await dispatch()
-        entries = _parse_feed(resp.content, path) if resp.content else []
+        if not resp.content:
+            return None
+        entries = _parse_feed(
+            resp.content, path, encoding=_acknowledgement_encoding(resp)
+        )
         return entries[0] if entries else None
 
     def _find_or_create_media_repos(self, vg_elem: ET.Element) -> ET.Element:
