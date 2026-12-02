@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess  # nosec B404 # Call sites document execution authority.
+import sys
 import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -201,6 +202,63 @@ def observations_path(results_path: str) -> Path:
     """The observations file written beside a run's results document."""
     path = Path(results_path)
     return path.with_name(f"{path.stem}-observations.json")
+
+
+_NETBOOT_DIRECTORY = ".hmcpctl-netboot-evidence"
+
+
+def _physical_destination(path: Path) -> Path:
+    """Include absent leaves while resolving Darwin volume file-ID aliases."""
+    if sys.platform != "darwin":
+        return path.resolve()
+    import fcntl
+
+    missing = []
+    target = path.absolute()
+    while True:
+        try:
+            descriptor = os.open(target, os.O_EVTONLY)
+        except FileNotFoundError:
+            if target.is_symlink():
+                target = target.parent / target.readlink()
+            else:
+                missing.append(target.name)
+                target = target.parent
+            continue
+        try:
+            raw = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+        finally:
+            os.close(descriptor)
+        return Path(os.fsdecode(raw.partition(b"\x00")[0])).joinpath(*reversed(missing))
+
+
+def validate_netboot_destination(
+    subtask: int | None, group: str | None, results: str
+) -> None:
+    """Reserve one pair of output names for each private netboot attempt."""
+    path = Path(results)
+    if group == "lpar-netboot":
+        if (
+            subtask is not None
+            or path.parent.parent.name != _NETBOOT_DIRECTORY
+            or path.name != "results.json"
+        ):
+            raise ValueError(
+                "Use the named netboot evidence path: .hmcpctl-netboot-evidence/<attempt>/results.json"
+            )
+        return
+
+    observations = observations_path(results)
+    for location in (
+        Path(os.path.abspath(path)),
+        _physical_destination(path.parent),
+        _physical_destination(path),
+        _physical_destination(observations),
+    ):
+        if any(part.casefold() == _NETBOOT_DIRECTORY for part in location.parts):
+            raise ValueError(
+                "The netboot evidence directory is reserved; choose another results path"
+            )
 
 
 def _tree_is_clean(repo_root: Path) -> bool:

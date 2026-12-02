@@ -5757,7 +5757,9 @@ async def test_netboot_overlapping_runners_preserve_owner_receipts(
     from concurrent.futures import ThreadPoolExecutor
 
     _isolate_runner(monkeypatch)
-    path = tmp_path.resolve() / "results.json"
+    attempt = tmp_path.resolve() / ".hmcpctl-netboot-evidence" / "first"
+    attempt.mkdir(mode=0o700, parents=True)
+    path = attempt / "results.json"
     prepare = runner._prepare_selection
     invocations = []
 
@@ -5792,6 +5794,151 @@ async def test_netboot_overlapping_runners_preserve_owner_receipts(
         "discovery-1",
         "directed-1",
     ]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
+    tmp_path, monkeypatch
+):
+    _isolate_runner(monkeypatch)
+    attempt = tmp_path.resolve() / ".hmcpctl-netboot-evidence" / "first"
+    attempt.mkdir(mode=0o700, parents=True)
+    results = attempt / "results.json"
+    observations = evidence.observations_path(str(results))
+    config = live_config.LiveTestConfig()
+    repo = tmp_path / "source"
+    repo.mkdir()
+    _live_repo(repo)
+    catalog = repo / "docs/capabilities/maturity.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_bytes(
+        (Path(__file__).parents[1] / "docs/capabilities/maturity.json").read_bytes()
+    )
+    monkeypatch.setattr(evidence, "repository_root", lambda: repo)
+    monkeypatch.setenv("HMC_SCHEMA_VERSION", "V1_0")
+
+    async def unexpected(_client, _state):
+        pytest.fail("a conflicting ordinary arm started")
+
+    async def try_conflicts():
+        before = {
+            p: p.read_bytes() if p.exists() else None for p in (results, observations)
+        }
+        for path in (results, observations):
+            assert (
+                await runner.main(
+                    subtask_filter=0, config=config, results_path=str(path)
+                )
+                == 1
+            )
+        for path, value in before.items():
+            assert (path.read_bytes() if path.exists() else None) == value
+
+    async def owner(_client, state):
+        state.record(77, "discovery", "PASS", {"job_id": "first"})
+        state.checkpoint()
+        await try_conflicts()
+        state.record(77, "directed", "PASS", {"job_id": "second"})
+        state.observations.extend(_state_with_one_observation().observations)
+
+    monkeypatch.setitem(runner.SUBTASKS, 0, unexpected)
+    monkeypatch.setitem(runner.SUBTASKS, 77, owner)
+    assert (
+        await runner.main(
+            group="lpar-netboot",
+            config=config,
+            results_path=str(results),
+            environment=("V10R3M1060", "POWER10"),
+        )
+        == 0
+    )
+    assert [
+        row["data"]["job_id"] for row in json.loads(results.read_bytes())["results"]
+    ] == ["first", "second"]
+    assert json.loads(observations.read_bytes())[0]["operation"] == "console.info"
+    await try_conflicts()
+
+
+@pytest.mark.parametrize(
+    "alternate", ["wrong.json", "nested/results.json", "../results.json"]
+)
+def test_named_netboot_requires_dedicated_attempt_and_fixed_name(tmp_path, alternate):
+    attempt = tmp_path.resolve() / ".hmcpctl-netboot-evidence" / "first"
+    path = (attempt / alternate).resolve()
+    path.parent.mkdir(mode=0o700, parents=True)
+    with pytest.raises(ValueError, match="netboot evidence"):
+        runner._prepare_selection(None, "lpar-netboot", str(path))
+
+
+def test_ordinary_cli_refuses_aliased_results_and_observations_before_config(
+    tmp_path, monkeypatch
+):
+    attempt = tmp_path / ".hmcpctl-netboot-evidence" / "first"
+    attempt.mkdir(parents=True)
+    alias = tmp_path / "linked"
+    alias.symlink_to(attempt, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        live_config.LiveTestConfig,
+        "from_env_file",
+        lambda: pytest.fail("loaded config"),
+    )
+    derived = tmp_path / "plain-observations.json"
+    derived.symlink_to(attempt / "results-observations.json")
+    for name in (
+        "linked/results.json",
+        "plain.json",
+        ".HMCPCTL-NETBOOT-EVIDENCE/first/results.json",
+    ):
+        assert runner._run_from_arguments(["0", "--results-file", name]) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS volume file-ID paths")
+def test_ordinary_runner_checks_physical_directory_of_file_id_alias(tmp_path):
+    attempt = tmp_path.resolve() / ".hmcpctl-netboot-evidence" / "first"
+    attempt.mkdir(mode=0o700, parents=True)
+    info = attempt.stat()
+    file_id = Path("/.vol") / str(info.st_dev) / str(info.st_ino)
+    assert file_id.samefile(attempt)
+    link = tmp_path / "linked"
+    link.symlink_to(file_id, target_is_directory=True)
+    for alias in (file_id, link):
+        with pytest.raises(ValueError, match="netboot evidence"):
+            runner._prepare_selection(0, None, str(alias / "results.json"))
+    info = tmp_path.stat()
+    outside = Path("/.vol") / str(info.st_dev) / str(info.st_ino) / "results.json"
+    tasks, _ = runner._prepare_selection(0, None, str(outside))
+    assert tasks == [0]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_run_resumes_own_report_outside_netboot_namespace(
+    tmp_path, monkeypatch
+):
+    _isolate_runner(monkeypatch)
+    path = str(tmp_path / "results.json")
+    prior = []
+
+    async def ordinary(_client, state):
+        prior.append(state.artifacts.system_uuid)
+        state.artifacts.system_uuid = "persisted-owner"
+
+    monkeypatch.setitem(runner.SUBTASKS, 0, ordinary)
+    for _ in range(2):
+        assert (
+            await runner.main(
+                subtask_filter=0, results_path=path, config=live_config.LiveTestConfig()
+            )
+            == 0
+        )
+    assert prior == [None, "persisted-owner"]
+
+
+def test_mixed_named_and_numbered_dispatch_cannot_enter_reserved_attempt(tmp_path):
+    attempt = tmp_path.resolve() / ".hmcpctl-netboot-evidence" / "first"
+    attempt.mkdir(parents=True, mode=0o700)
+    with pytest.raises(ValueError, match="netboot evidence"):
+        runner._prepare_selection(0, "lpar-netboot", str(attempt / "results.json"))
 
 
 @pytest.mark.asyncio

@@ -203,8 +203,13 @@ Use this separately authorized arm with one inactive AIX/Linux partition,
 one Ethernet adapter, and one attached virtual disk. Reserve the interactive
 installer entry on the operator's boot server, confirm that it waits for input
 before writing a disk, and stop the guest cleanly before running the arm.
-Use a fresh private directory outside the checkout, mode 0700, for the fixture
-and results. Set `LIVE_TEST_NETBOOT_FIXTURE` in the checkout's local `.env` to
+Create a fresh mode-0700 attempt directory outside the checkout under
+`.hmcpctl-netboot-evidence/<attempt>/`. Put the fixture there and set
+`private_results` to the canonical absolute path to its `results.json`.
+The directory name reserves these results and the adjacent
+`results-observations.json` against other live-test runs, including after
+completion. Keep it under operator custody along with earlier archived reports.
+Set `LIVE_TEST_NETBOOT_FIXTURE` in the checkout's local `.env` to
 the absolute path of a mode-0600 JSON file. The fixture contains:
 
 - The clean deployed Git `commit` and `tree`, expected HMC `host`, and exact
