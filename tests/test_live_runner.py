@@ -9046,6 +9046,15 @@ def test_unignored_option_shaped_results_refuse_before_credentials(
     assert not (repo / evidence.observations_path(name)).exists()
 
 
+@pytest.mark.parametrize("first, last", [("--", "report.json"), ("report.json", "--")])
+def test_last_results_filename_wins(first, last):
+    args = runner._parse_arguments(
+        [f"--results-file={first}", f"--results-file={last}"]
+    )
+
+    assert args.results_path == last
+
+
 def test_private_group_refuses_literal_double_hyphen_as_relative_path(capsys):
     with pytest.raises(SystemExit) as error:
         runner._run_private_group("system-profiles", None, ["--results-file=--"])
