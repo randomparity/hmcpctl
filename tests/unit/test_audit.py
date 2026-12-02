@@ -475,6 +475,7 @@ def test_reasons_matches_the_literal():
         "target-unboundable",
         "target-selector-absent",
         "target-not-granted",
+        "netboot-not-granted",
     }
 
 

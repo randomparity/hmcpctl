@@ -22,6 +22,7 @@ from typing import Any
 from pydantic import (
     BaseModel,
     ConfigDict,
+    StrictBool,
     ValidationError,
     field_validator,
     model_validator,
@@ -74,6 +75,7 @@ def _check_entries(values: tuple[str, ...], field: str) -> tuple[str, ...]:
 class _GrantModel(BaseModel):
     model_config = _MODEL_CONFIG
 
+    allow_netboot: StrictBool = False
     effects: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
     connections: tuple[str, ...]
@@ -150,6 +152,10 @@ class _GrantModel(BaseModel):
     @model_validator(mode="after")
     def _validate_names_a_tool(self) -> _GrantModel:
         """P6. A shape rule, so it binds every policy in the document."""
+        if self.allow_netboot and "hmc_power_on_lpar" not in self.tools:
+            raise ValueError(
+                "allow_netboot requires hmc_power_on_lpar explicitly in tools"
+            )
         if not self.effects and not self.tools:
             raise ValueError("names no tool; set 'effects', 'tools', or both")
         return self
@@ -260,6 +266,7 @@ class Grant:
     connections: frozenset[str | None]
     targets: AllTargets | Mapping[TargetKind, frozenset[str]]
     effects: tuple[str, ...] = ()
+    allow_netboot: bool = False
 
     # Uniformly unhashable. Without this a frozen dataclass hashes its field
     # tuple, so a grant carrying ALL_TARGETS would hash while one carrying a
@@ -351,7 +358,11 @@ def _compile_grant(
         )
     )
     return Grant(
-        tools=resolved, connections=connections, targets=targets, effects=model.effects
+        tools=resolved,
+        connections=connections,
+        targets=targets,
+        effects=model.effects,
+        allow_netboot=model.allow_netboot,
     )
 
 

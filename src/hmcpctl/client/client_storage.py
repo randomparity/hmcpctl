@@ -34,6 +34,7 @@ from ..resource_identity import is_uuid
 from ..xmlutil import WEB_NS, element_to_dict, localname
 from .client_contracts import StorageClient, _reject_non_uuid_path_argument
 from .client_parse import _parse_feed
+from .volume_group_inventory import parsed_inventory
 
 _DispatchResult = TypeVar("_DispatchResult")
 
@@ -838,8 +839,12 @@ class StorageMixin:
     # Virtual media repository (VolumeGroup read-modify-write operations)
 
     async def _get_vg_raw_xml(
-        self: StorageClient, vios_uuid: str, vg_uuid: str
-    ) -> tuple[str | None, ET.Element, str]:
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        *,
+        require_complete: bool = False,
+    ) -> tuple[str | None, ET.Element, bytes]:
         """GET the VolumeGroup and return (ETag, VolumeGroup element, raw document).
 
         Parses the Atom feed to extract the single VolumeGroup element.
@@ -855,7 +860,7 @@ class StorageMixin:
         )
         if resp.status_code not in (200, 204):
             raise HMCError(f"GET {path} failed", resp.status_code, resp.text)
-        raw = resp.text if resp.status_code == 200 else ""
+        raw = resp.content if resp.status_code == 200 else b""
         if not raw:
             raise HMCError(f"GET {path} returned empty body", 200, "")
 
@@ -863,10 +868,18 @@ class StorageMixin:
         ET.register_namespace("", _UOM_NS)
         ET.register_namespace("atom", _ATOM_NS)
 
+        if require_complete:
+            if "link" in resp.headers or "content-range" in resp.headers:
+                raise HMCError(f"GET {path} returned incomplete VolumeGroup inventory")
+            ((node, _),) = parsed_inventory(raw, str(resp.request.url), "VolumeGroup")
+            return resp.headers.get("ETag"), node, raw
+
         try:
             root = DET.fromstring(raw)
-        except (DET.ParseError, DefusedXmlException) as exc:
-            raise HMCError(f"GET {path} response is not valid XML", 200, raw) from exc
+        except (DET.ParseError, DefusedXmlException, ValueError, LookupError) as exc:
+            raise HMCError(
+                f"GET {path} response is not valid XML", 200, resp.text
+            ) from exc
         # Firmware returns either an Atom-wrapped or bare VolumeGroup document. Only
         # the root or an Atom content child is the group: each VirtualDisk carries a
         # nested VolumeGroup link element that an unanchored search would select.
@@ -881,7 +894,7 @@ class StorageMixin:
             raise HMCError(
                 f"GET {path} response contains no VolumeGroup element",
                 200,
-                raw[:500],
+                resp.text[:500],
             )
         return resp.headers.get("ETag"), vg_elem, raw
 

@@ -1681,6 +1681,8 @@ class HMCClient(
         job_path: str,
         job_request_xml: str,
         *,
+        schema_version: Literal["V1_2_0"] | None = None,
+        accept: Literal["application/atom+xml", "*/*"] = "application/atom+xml",
         discovery: DiscoveryJobIdentity | None = None,
     ) -> dict[str, Any] | None:
         """PUT a JobRequest to /rest/api/uom/.../do/{Operation} and return the job.
@@ -1688,22 +1690,20 @@ class HMCClient(
         `job_path` is the full do-path, e.g.
         /rest/api/uom/LogicalPartition/{uuid}/do/PowerOn
 
-        The HMC requires PUT (not POST) for do/ job operations, web+xml media
-        types, and atom+xml Accept — as confirmed by the ansible-power-hmc
-        reference implementation.
+        The request uses PUT with a web+xml JobRequest content type. Ordinary
+        jobs request an Atom response. The directed netboot caller requests
+        ``*/*`` for discovery and PowerOn, and sets a schema header on its PowerOn
+        request. These headers apply to this request only.
         """
         if discovery is not None and job_path != discovery.path:
             raise ValueError(
                 "Discovery job path must match its LogicalPartition request"
             )
+        headers = {"Content-Type": f"{MEDIA_WEB}; type=JobRequest", "Accept": accept}
+        if schema_version is not None:
+            headers["X-HMC-Schema-Version"] = schema_version
         resp = await self._request(
-            "PUT",
-            job_path,
-            content=job_request_xml,
-            headers={
-                "Content-Type": f"{MEDIA_WEB}; type=JobRequest",
-                "Accept": "application/atom+xml",
-            },
+            "PUT", job_path, content=job_request_xml, headers=headers
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)

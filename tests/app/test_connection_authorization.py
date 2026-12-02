@@ -1253,3 +1253,51 @@ def test_an_unexpected_handler_error_still_renders_its_traceback(denial_filter, 
     assert "Traceback" in captured
     assert "RuntimeError" in captured
     assert "authorization denied" not in captured
+
+
+def test_netboot_requires_one_explicit_matching_grant():
+    power_grant = {
+        "tools": ["hmc_power_on_lpar"],
+        "connections": ["lab"],
+        "targets": {"lpar": ["lp-1"], "managed_system": ["sys-1"]},
+    }
+    other = {
+        **power_grant,
+        "targets": {"lpar": ["other"], "managed_system": ["sys-1"]},
+        "allow_netboot": True,
+    }
+    app = create_mcp(_policy([power_grant, other]))
+    with pytest.raises(ToolError, match="allow_netboot"):
+        _call(
+            app,
+            "hmc_power_on_lpar",
+            {
+                "lpar_name_or_uuid": "lp-1",
+                "profile": "lab",
+                "system_name_or_uuid": "sys-1",
+                "operation_type": "netboot",
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"allow_netboot": True},
+        {"tools": ["hmc_power_on_lpar"], "allow_netboot": "true"},
+    ],
+)
+def test_netboot_grant_requires_explicit_tool_and_boolean(extra):
+    from hmcpctl.authorization.access_policy import AccessPolicyError
+
+    with pytest.raises(AccessPolicyError, match="allow_netboot"):
+        _policy(
+            [
+                {
+                    "effects": ["mutate"],
+                    "connections": ["lab"],
+                    "targets": "all-targets",
+                    **extra,
+                }
+            ]
+        )

@@ -1,14 +1,116 @@
 from __future__ import annotations
 
 import html
-from typing import Literal, get_args
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, get_args
 
-from ..xmlutil import ATOM_NS, WEB_NS, escapes_string_arguments
+from ..errors import HMCError
+from ..xmlutil import ATOM_NS, WEB_NS, escapes_string_arguments, leaf_text
 from .common import UOM_NS, document_envelope
 
 StorageKind = Literal["PhysicalVolume", "VirtualDisk"]
 STORAGE_KINDS = frozenset(get_args(StorageKind))
 VIRTUAL_DISK_NAME_MAX = 15
+
+
+def storage_items(container: object, key: str) -> list[Any]:
+    if container is None or container == "":
+        return []
+    if not isinstance(container, Mapping):
+        raise HMCError(f"volume group {key} collection has an invalid shape")
+    allowed_group = {
+        "PhysicalVolume": "ViosStorage",
+        "link": "ViosStorage",
+        "VirtualMediaRepository": "ViosStorage",
+        "VirtualSCSIMapping": "ViosSCSIMapping",
+    }.get(key)
+    if allowed_group is not None and container == {"group": allowed_group}:
+        return []
+    attributes = container.get("@attrs", {})
+    if attributes and (not allowed_group or attributes != {"group": allowed_group}):
+        raise HMCError(
+            f"volume group {key} collection contains unresolved or unexpected attributes"
+        )
+    if set(container) - {"Metadata", "@attrs", key}:
+        raise HMCError(
+            f"volume group {key} collection contains unresolved or unexpected content"
+        )
+    value = container.get(key)
+    if key in container and value is None:
+        raise HMCError(f"volume group {key} collection has an unreadable entry")
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def named_storage_children(
+    container: object, key: str, field: str
+) -> dict[str, Mapping[str, Any]]:
+    children = {}
+    for item in storage_items(container, key):
+        name = leaf_text(item.get(field)) if isinstance(item, Mapping) else None
+        if not isinstance(name, str) or not name:
+            raise HMCError(f"volume group lists a {key} with no readable {field}")
+        if name in children:
+            raise HMCError(
+                f"volume group has duplicate {key} with {field} {name!r}; expected exactly one",
+                409,
+            )
+        children[name] = item
+    return children
+
+
+def device_identity(disk: Mapping[str, Any]) -> str:
+    """Read a required ID from a disk whose XML scalar shape was validated."""
+    identity = leaf_text(disk.get("UniqueDeviceID"))
+    if not isinstance(identity, str) or not identity.strip():
+        raise HMCError("storage disk has a missing or invalid device identity")
+    return identity
+
+
+def physical_disk_identities(entry: Mapping[str, Any]) -> dict[str, str]:
+    """Index the members of an admitted volume group by name and device ID."""
+    members = named_storage_children(
+        entry["Resource"].get("PhysicalVolumes"), "PhysicalVolume", "VolumeName"
+    )
+    if not members:
+        raise HMCError("volume group has no readable physical disk identities")
+    return {name: device_identity(member) for name, member in members.items()}
+
+
+def verify_physical_disk_identities(
+    observed: Mapping[str, Any], expected: Mapping[str, str]
+) -> None:
+    """Compare an independent guarded group read to the intended membership."""
+    if physical_disk_identities(observed) != expected:
+        raise HMCError("volume group readback shows different physical disk identities")
+
+
+def unlisted_root_disk(
+    owner: str, entries: Sequence[Mapping[str, Any]], backing: Mapping[str, Any]
+) -> bool:
+    """Accept an unlisted rootvg backing only in the absence of a listed claimant."""
+    name = leaf_text(backing.get("DiskName"))
+    if not isinstance(name, str) or not name.strip():
+        return False
+    identity = device_identity(backing) if "UniqueDeviceID" in backing else None
+    roots = []
+    for entry in entries:
+        group = entry["Resource"]
+        root = leaf_text(group.get("GroupName")) == "rootvg"
+        if root:
+            roots.append(entry["UUID"].casefold())
+        elif "VirtualDisks" not in group:
+            raise HMCError("volume group is missing its virtual disk collection")
+        disks = named_storage_children(
+            group.get("VirtualDisks"), "VirtualDisk", "DiskName"
+        )
+        if name in disks or any(
+            "UniqueDeviceID" in disk and device_identity(disk) == identity
+            for disk in disks.values()
+        ):
+            return False
+    return roots == [owner.casefold()]
 
 
 @escapes_string_arguments
