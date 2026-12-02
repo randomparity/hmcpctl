@@ -1,0 +1,290 @@
+"""Observe the one-disk ST42 release through scoped native inventories and the VIOS CLI."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from hmcpctl.client import volume_group_lifecycle
+from hmcpctl.client.volume_group_lifecycle import vios_identity
+from hmcpctl.documents.storage import (
+    device_identity,
+    entry_identity,
+    named_storage_children,
+    volume_group_state,
+)
+from hmcpctl.errors import HMCError
+from hmcpctl.operations.storage.volume_groups import _target
+from hmcpctl.resource_identity import is_uuid
+from hmcpctl.xmlutil import leaf_text
+
+from .arms.storage import vios_command
+from .arms.storage_volume_group import configured_scratch, physical_volumes
+
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+PVID = re.compile(r"[0-9a-fA-F]{16}")
+COMMANDS = (
+    "lspv -field pvname pvid vgname -fmt :",
+    "lspv -free -field pvname pvid size -fmt :",
+    "lsvg",
+)
+
+
+@dataclass(frozen=True)
+class Release:
+    system: str
+    vios: str
+    disk: str
+    pvid: str
+    group: str
+
+    def __post_init__(self):
+        if not all(
+            isinstance(value, str)
+            for value in (self.system, self.vios, self.disk, self.pvid, self.group)
+        ):
+            raise TypeError("ST42 release values must be strings")
+        if (
+            any(
+                not _NAME.fullmatch(name) or is_uuid(name)
+                for name in (self.system, self.vios)
+            )
+            or not configured_scratch(self.disk, self.group)
+            or not PVID.fullmatch(self.pvid)
+            or int(self.pvid, 16) == 0
+        ):
+            raise ValueError(
+                "ST42 requires named system/VIOS, released hdisk and PVID, and run-only group"
+            )
+        object.__setattr__(self, "pvid", self.pvid.lower())
+
+
+@dataclass(frozen=True)
+class Target:
+    system_uuid: str
+    vios_uuid: str
+    partition_id: int
+
+
+@dataclass(frozen=True)
+class Group:
+    name: str
+    uuid: str
+    disk: str
+    native_ids: tuple[str, str]
+    backing: tuple[object, object]
+
+    def verify(self, entry):
+        state = volume_group_state(entry, self.uuid, "ST42 pinned group")
+        if (
+            state.name != self.name
+            or state.pvs != {self.disk}
+            or not state.empty
+            or state.pv_identities[self.disk][:2] != self.native_ids
+            or any(
+                pin is not None and pin != observed
+                for pin, observed in zip(
+                    self.backing, state.group_identifiers, strict=True
+                )
+            )
+        ):
+            raise ValueError(
+                "ST42 group identity, membership or occupancy differs from its verified receipt"
+            )
+        return state
+
+
+def partition_id(value):
+    number = leaf_text(value)
+    if not isinstance(number, str) or not re.fullmatch("[1-9][0-9]*", number):
+        raise ValueError("ST42 VIOS partition number is unreadable")
+    return int(number)
+
+
+async def cli_read(call, command):
+    status, data = await call("hmc_run_command", cmd=command)
+    if status != "PASS" or not isinstance(data, str):
+        raise ValueError("ST42 independent CLI inventory is unreadable")
+    return data
+
+
+def _cli_vios(text):
+    peers, names, numbers, ids = {}, set(), set(), set()
+    for line in text.splitlines():
+        fields = line.split(",")
+        if len(fields) != 4:
+            raise ValueError("ST42 CLI partition inventory is incomplete")
+        name, number, kind, uid = fields
+        number = partition_id(number)
+        uid = uid.lower()
+        if (
+            not name
+            or not is_uuid(uid)
+            or name in names
+            or number in numbers
+            or uid in ids
+        ):
+            raise ValueError("ST42 CLI partition identity is ambiguous")
+        names.add(name)
+        numbers.add(number)
+        ids.add(uid)
+        if kind == "vioserver":
+            peers[uid] = (name, number)
+    return peers
+
+
+async def _resolve(call, release, native):
+    uid, verified = await _target(native, release.vios, release.system)
+    if verified is None or verified.peers is None or verified.selection is None:
+        raise ValueError("ST42 could not resolve a scoped VIOS and its peers")
+    owner, name, system = vios_identity(verified.detail)
+    if (
+        owner != uid
+        or name != release.vios
+        or len(verified.peers) > volume_group_lifecycle.MAX_INSPECTED_VIOS
+    ):
+        raise ValueError("ST42 native target differs from released VIOS")
+    peers = _cli_vios(
+        await cli_read(
+            call, f"lssyscfg -r lpar -m {release.system} -F name,lpar_id,lpar_env,uuid"
+        )
+    )
+    if set(peers) != {vios_identity(row)[0] for row in verified.peers}:
+        raise ValueError("ST42 CLI and native scoped VIOS sets disagree")
+    for row in [*verified.peers, verified.detail]:
+        peer, peer_name, peer_system = vios_identity(row)
+        resource = row["Resource"]
+        if (
+            peer_system != system
+            or peers[peer][0] != peer_name
+            or (
+                "SystemName" in resource
+                and leaf_text(resource["SystemName"]) != release.system
+            )
+            or (
+                "PartitionID" in resource
+                and partition_id(resource["PartitionID"]) != peers[peer][1]
+            )
+        ):
+            raise ValueError("ST42 CLI and native VIOS identity disagree")
+    for row in (verified.selection, verified.detail):
+        if partition_id(row["Resource"].get("PartitionID")) != peers[uid][1]:
+            raise ValueError("ST42 released VIOS partition number is unconfirmed")
+    native.partition_numbers = {peer: number for peer, (_, number) in peers.items()}
+    return Target(system, uid, peers[uid][1]), verified
+
+
+def _disk_table(raw, *, free=False):
+    rows = physical_volumes(raw, free=free)
+    if rows is None:
+        raise ValueError("ST42 physical-volume table is unreadable")
+    return {name: (pvid.lower(), value) for name, (pvid, value) in rows.items()}
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    target: Target
+    inventory: dict
+    free: dict
+    groups: dict
+    native_ids: tuple[str, str]
+
+    def with_group(self, release, uid):
+        return Snapshot(
+            self.target,
+            self.inventory | {release.disk: (release.pvid, release.group)},
+            {name: row for name, row in self.free.items() if name != release.disk},
+            self.groups | {release.group: uid},
+            self.native_ids,
+        )
+
+
+def _group_inventory(entries, release, native_ids, group):
+    groups, owners, selected = {}, [], None
+    for entry in entries:
+        uid = entry_identity(entry, "VolumeGroup")
+        state = volume_group_state(entry, uid, "ST42 group inventory")
+        if state.name in groups or uid in groups.values():
+            raise ValueError("ST42 local group inventory is ambiguous")
+        groups[state.name] = uid
+        if group and uid == group.uuid:
+            selected = group.verify(entry)
+        for alias, identities in state.pv_identities.items():
+            if (
+                alias == release.disk
+                or identities[0] == native_ids[0]
+                or identities[1] == native_ids[1]
+            ):
+                if alias != release.disk or identities[:2] != native_ids:
+                    raise ValueError("ST42 group advertises conflicting disk identity")
+                owners.append(uid)
+    if group is None:
+        if owners or release.group in groups:
+            raise ValueError(
+                "ST42 native disk already has a group owner or scratch name is occupied"
+            )
+    elif owners != [group.uuid] or groups.get(release.group) != group.uuid:
+        raise ValueError("ST42 released disk lacks its single pinned native owner")
+    return groups, selected
+
+
+async def observe(call, release, native, *, group=None):
+    """Observe a free/restored disk or the pinned group's sole member; never write."""
+    target, verified = await _resolve(call, release, native)
+    resource = verified.detail["Resource"]
+    pv = named_storage_children(
+        resource.get("PhysicalVolumes"), "PhysicalVolume", "VolumeName"
+    ).get(release.disk)
+    if pv is None or leaf_text(pv.get("AvailableForUsage")) != (
+        "true" if group is None else "false"
+    ):
+        raise ValueError("ST42 native disk availability contradicts required ownership")
+    device, volume = device_identity(pv), leaf_text(pv.get("VolumeUniqueID"))
+    if not isinstance(volume, str) or not volume.strip():
+        raise ValueError("ST42 released disk lacks its native volume identity")
+    entries = await native._guarded_groups(target.vios_uuid)
+    groups, selected = _group_inventory(entries, release, (device, volume), group)
+    if (
+        group
+        and group.verify(await native._guarded_group(target.vios_uuid, group.uuid))
+        != selected
+    ):
+        raise ValueError("ST42 pinned group listing and detail disagree")
+    member_ids = await volume_group_lifecycle._verify_devices(
+        native,
+        verified,
+        group.uuid if group else "",
+        entries,
+        {release.disk: device},
+        extending=group is None,
+    )
+    if member_ids.get(release.disk) != volume:
+        raise HMCError(
+            "ST42 native VIOS views disagree on the released volume identity"
+        )
+    raw = [
+        await cli_read(call, vios_command(release.system, target.partition_id, cmd))
+        for cmd in COMMANDS
+    ]
+    inventory, free = _disk_table(raw[0]), _disk_table(raw[1], free=True)
+    names = raw[2].splitlines()
+    if (
+        not names
+        or len(names) != len(set(names))
+        or set(names) != set(groups)
+        or any(
+            owner != "None" and owner not in groups for _, owner in inventory.values()
+        )
+        or any(
+            inventory.get(name) != (pvid, "None") for name, (pvid, _) in free.items()
+        )
+        or [alias for alias, (pvid, _) in inventory.items() if pvid == release.pvid]
+        != [release.disk]
+        or inventory.get(release.disk)
+        != (release.pvid, release.group if group else "None")
+        or (release.disk in free) != (group is None)
+    ):
+        raise ValueError(
+            "ST42 released CLI disk identity, owner or group inventories disagree"
+        )
+    return Snapshot(target, inventory, free, groups, (device, volume))

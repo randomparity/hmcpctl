@@ -1,0 +1,194 @@
+"""Native storage client restricted to the released one-disk ST42 scenario."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from functools import partial
+from typing import Any
+
+import httpx
+from defusedxml import ElementTree as DET
+from defusedxml.common import DefusedXmlException
+
+from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_inventory import parsed_inventory
+from hmcpctl.documents.storage import (
+    build_volume_group_document,
+    entry_identity,
+    volume_group_state,
+)
+from hmcpctl.errors import HMCError
+from hmcpctl.resource_identity import is_uuid
+
+from .st42_identity import Group, Release, Target, partition_id
+
+
+class _ObservedTransport(httpx.AsyncBaseTransport):
+    """Borrow the transport chosen by HTTPX; its client still owns its lifetime."""
+
+    def __init__(self, transport, observe):
+        self.transport = transport
+        self.observe = observe
+
+    async def handle_async_request(self, request):
+        self.observe(request)
+        return await self.transport.handle_async_request(request)
+
+
+def _canonical_route(path):
+    return "/".join(part.lower() if is_uuid(part) else part for part in path.split("/"))
+
+
+class ReleasedClient(HMCClient):
+    def __init__(self, config, release: Release):
+        self.release = release
+        self.target: Target | None = None
+        self.group: Group | None = None
+        self.partition_numbers: dict[str, int] = {}
+        self.counts = dict.fromkeys(("PUT", "POST", "DELETE"), 0)
+        self._permit: tuple[str, str, Callable[[], Awaitable[None]]] | None = None
+        self._dispatch: tuple[str, str] | None = None
+        self._consumed: set[str] = set()
+        self.receipt: dict | None = None
+        super().__init__(config)
+
+    def _new_http_client(self, port):
+        client = super()._new_http_client(port)
+        # Observe entry after HTTPX selects a direct or proxy transport. The
+        # original client retains its TLS settings, pool and close semantics.
+        client._transport_for_url = partial(
+            self._select_transport, client._transport_for_url
+        )
+        return client
+
+    def _select_transport(self, select, url):
+        return _ObservedTransport(select(url), self._at_transport)
+
+    def _at_transport(self, request):
+        method, path = request.method, request.url.path
+        if method == "GET" or (
+            path == "/rest/api/web/Logon" and method in {"PUT", "DELETE"}
+        ):
+            return
+        if (
+            self._dispatch != (method, _canonical_route(path))
+            or request.url.query
+            or self.counts.get(method) != 0
+        ):
+            raise HMCError("ST42 refused a storage request outside the released route")
+        self.counts[method] += 1
+
+    def arm_create(self, target, check):
+        self.target = target
+        self._permit = (
+            "PUT",
+            f"/rest/api/uom/VirtualIOServer/{target.vios_uuid}/VolumeGroup",
+            check,
+        )
+
+    def arm_delete(self, check):
+        if self.group is None or self.target is None or self.counts["PUT"] != 1:
+            raise ValueError(
+                "ST42 requires a pinned create receipt before consented deletion"
+            )
+        self._permit = (
+            "DELETE",
+            f"/rest/api/uom/VirtualIOServer/{self.target.vios_uuid}/VolumeGroup/{self.group.uuid}",
+            check,
+        )
+
+    async def _guarded_mapping_view(self, vios_uuid, expected=None):
+        row = await super()._guarded_mapping_view(vios_uuid, expected)
+        if vios_uuid.lower() not in self.partition_numbers:
+            raise HMCError(
+                "ST42 mapping VIOS lacks an independently resolved partition number"
+            )
+        resource = row["Resource"]
+        if (
+            "PartitionID" in resource
+            and partition_id(resource["PartitionID"])
+            != self.partition_numbers[vios_uuid.lower()]
+        ):
+            raise HMCError(
+                "ST42 VIOS mapping partition number contradicts CLI inventory"
+            )
+        return row
+
+    async def _guarded_group(self, vios_uuid, vg_uuid):
+        row = await super()._guarded_group(vios_uuid, vg_uuid)
+        if self.group:
+            if (
+                self.target is None
+                or vios_uuid.lower() != self.target.vios_uuid
+                or vg_uuid.lower() != self.group.uuid
+            ):
+                raise HMCError("ST42 group detail is outside the released scope")
+            self.group.verify(row)
+        return row
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if method == "GET" or (
+            path == "/rest/api/web/Logon" and method in {"PUT", "DELETE"}
+        ):
+            return await super()._request(method, path, **kwargs)
+        permit, self._permit = self._permit, None
+        route = _canonical_route(path)
+        if permit is None or permit[:2] != (method, route) or method in self._consumed:
+            raise HMCError("ST42 native write was stopped at the released boundary")
+        self._consumed.add(method)
+        if method == "PUT" and kwargs.get("content") != build_volume_group_document(
+            self.release.group, [self.release.disk]
+        ):
+            raise HMCError("ST42 create body differs from the released group and disk")
+        await permit[2]()
+        self._dispatch = (method, route)
+        try:
+            response = await super()._request(method, path, **kwargs)
+        finally:
+            self._dispatch = None
+        if method == "PUT" and response.is_success:
+            self.receipt = _receipt(response)
+        return response
+
+
+def _receipt(response):
+    if (
+        not response.content
+        or "link" in response.headers
+        or "content-range" in response.headers
+    ):
+        raise HMCError("ST42 create reply lacks a single complete group")
+    try:
+        root = DET.fromstring(response.content)
+    except (DET.ParseError, DefusedXmlException, LookupError) as exc:
+        raise HMCError("ST42 create reply is unreadable") from exc
+    atom = "{http://www.w3.org/2005/Atom}"
+    collection = root.tag == atom + "feed"
+    url = str(response.request.url)
+    if not collection:
+        uid = (root.findtext(atom + "id") or "").removeprefix("urn:uuid:")
+        if root.tag != atom + "entry" or not is_uuid(uid):
+            raise HMCError("ST42 create reply lacks an identified Atom entry")
+        url += "/" + uid
+    rows = parsed_inventory(response.content, url, "VolumeGroup", collection=collection)
+    if len(rows) != 1:
+        raise HMCError("ST42 create reply must contain exactly one group")
+    return rows[0][1]
+
+
+def pin_receipt(native, baseline, projected):
+    entry = native.receipt
+    if entry is None:
+        raise HMCError("ST42 has no confirmed native create receipt")
+    uid = entry_identity(entry, "VolumeGroup")
+    state = volume_group_state(entry, uid, "ST42 create receipt")
+    release = native.release
+    group = Group(
+        release.group, uid, release.disk, baseline.native_ids, state.group_identifiers
+    )
+    group.verify(entry)
+    if not isinstance(projected, dict):
+        raise HMCError("ST42 create projection lacks an identified volume group")
+    group.verify(projected)
+    native.group = group
+    return group
