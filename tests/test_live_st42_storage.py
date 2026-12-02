@@ -76,7 +76,8 @@ class Inventory:
         self.uuid, self.name, self.system = vios_identity(self.vios)
         self.number = int(self.vios["Resource"]["PartitionID"])
         self.gid = captured_entry("rest-volume-group").find("{*}id").text.lower()
-        self.device, self.volume = "d" * 46, "a" * 42
+        self.device = "d" * 46
+        self.volume = "c" * 42 if fault == "shared-secondary" else "a" * 42
         self.root = "11111111-0000-4000-8000-000000000001"
         self.peer = "22222222-0000-4000-8000-000000000002"
         self.inside = False
@@ -138,8 +139,10 @@ class Inventory:
                 )
         return group
 
-    def vios_entry(self, peer=False):
-        entry = captured_entry("rest-vios-entry")
+    def vios_entry(self, peer=False, *, mappings=False):
+        entry = captured_entry(
+            "rest-vios-scsi-mapping" if mappings else "rest-vios-entry"
+        )
         resource = entry.find("{*}content")[0]
         set_field(
             resource,
@@ -162,8 +165,9 @@ class Inventory:
                 resource.remove(node)
         resource.find("{*}VirtualSCSIMappings").clear()
         volumes = resource.find("{*}PhysicalVolumes")
-        volumes.clear()
-        for root in (True, False):
+        if volumes is not None:
+            volumes.clear()
+        for root in (True, False) if volumes is not None else ():
             member = (
                 group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
                 if root
@@ -183,6 +187,7 @@ class Inventory:
                     not in {
                         "peer-secondary-disagrees",
                         "healthy-peer",
+                        "peer-mapping",
                         "product-peer-number",
                     }
                 )
@@ -230,10 +235,10 @@ class Inventory:
                     "peer-mapping",
                 }:
                     peer_row = self.vios_entry(peer=True)
-                    if (
-                        self.fault == "product-peer-number"
-                        and self.phase == "product-delete"
-                    ):
+                    if self.fault == "product-peer-number" and self.phase in {
+                        "product-create",
+                        "product-delete",
+                    }:
                         set_field(
                             peer_row.find("{*}content")[0],
                             "PartitionID",
@@ -264,18 +269,14 @@ class Inventory:
                     rows = [group]
                 data = atom_feed(rows, path)
             elif path.lower().endswith(("/" + self.uuid, "/" + self.peer)):
-                entry = self.vios_entry(peer=self.peer in path)
-                if request.url.query:
-                    if self.fault == "mapping-number" or (
-                        self.fault == "peer-mapping" and self.peer in path
-                    ):
-                        set_field(entry.find("{*}content")[0], "PartitionID", "600")
-                    for link in entry.findall("{*}link"):
-                        if link.get("rel", "").lower() == "self":
-                            link.set(
-                                "href",
-                                link.attrib["href"] + "?" + request.url.query.decode(),
-                            )
+                entry = self.vios_entry(
+                    peer=self.peer in path, mappings=bool(request.url.query)
+                )
+                if request.url.query and (
+                    self.fault == "mapping-number"
+                    or (self.fault == "peer-mapping" and self.peer in path)
+                ):
+                    set_field(entry.find("{*}content")[0], "PartitionID", "600")
                 data = ET.tostring(entry)
             else:
                 assert path.lower().endswith("/" + self.gid)
@@ -423,6 +424,7 @@ def setup_case(monkeypatch, fault=None):
         ("peer-secondary-disagrees", 0, 0, False),
         ("healthy-peer", 1, 1, True),
         ("neighbor-unassigned", 0, 0, False),
+        ("shared-secondary", 1, 1, True),
         ("occupied-name", 0, 0, False),
         ("wrong-rest-system", 0, 0, False),
         ("partial-feed", 0, 0, False),
@@ -479,6 +481,8 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
     assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}, state.results
     assert state.results[-1]["status"] == ("PASS" if accepted else "FAIL")
     assert state.results[-2]["native_storage_dispatches"] == facts
+    if fault == "peer-mapping":
+        assert any("contradicts CLI" in str(row["data"]) for row in state.results)
     if fault == "peer-secondary-disagrees":
         assert any("same native device" in str(row["data"]) for row in state.results)
     if fault == "baseline-receipt":
@@ -515,6 +519,7 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
         ("checkpoint-before-create", 0, 0),
         ("deferred-checkpoint", 0, 0),
         ("after-request-hook", 0, 0),
+        ("runtime-hook-failure", 0, 0),
         ("receipt", 1, 0),
         ("terminal-delete", 1, 0),
         ("interrupted-after-receipt", 1, 0),
@@ -555,11 +560,10 @@ async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, delete
 
         async def refuse_built(request):
             if request.method == "PUT" and request.url.path.endswith("/VolumeGroup"):
-                raise ValueError(
-                    "selected request rejected after build before transport"
-                )
+                error = RuntimeError if kind == "runtime-hook-failure" else ValueError
+                raise error("selected request rejected after build before transport")
 
-        if kind == "after-request-hook":
+        if kind in {"after-request-hook", "runtime-hook-failure"}:
             native._http.event_hooks["request"].append(refuse_built)
         if kind == "transport-selection":
             original_select = native._http._transport_for_url
@@ -745,24 +749,30 @@ async def test_terminal_recheck_uses_both_current_views(
 
 
 @pytest.mark.parametrize(
-    "fault,op", [("product-peer-number", "delete"), ("product-refusal-error", "reduce")]
+    "fault,op",
+    [
+        ("product-peer-number", "create"),
+        ("product-peer-number", "delete"),
+        ("product-refusal-error", "reduce"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_product_read_must_agree(monkeypatch, fault, op):
-    from hmcpctl.operations.storage import volume_groups
+    from hmcpctl.operations.storage import resources, volume_groups
 
     state, model, native = setup_case(monkeypatch, fault)
-    entry = getattr(volume_groups, f"{op}_volume_group")
+    operations = resources if op == "create" else volume_groups
+    entry = getattr(operations, f"{op}_volume_group")
 
     async def mark_product_read(*args, **kwargs):
-        if op == "reduce" or kwargs.get("acknowledge_data_loss"):
+        if op in {"create", "reduce"} or kwargs.get("acknowledge_data_loss"):
             model.phase = f"product-{op}"
         return await entry(*args, **kwargs)
 
-    monkeypatch.setattr(volume_groups, f"{op}_volume_group", mark_product_read)
+    monkeypatch.setattr(operations, f"{op}_volume_group", mark_product_read)
     async with native:
         counts = await run_released_volume_group(state, model, native, lambda _: None)
-    assert counts == {"PUT": 1, "POST": 0, "DELETE": 0}, state.results
+    assert counts == {"PUT": int(op != "create"), "POST": 0, "DELETE": 0}, state.results
     assert state.results[-1]["status"] == "FAIL"
     if op == "reduce":
         assert any(

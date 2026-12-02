@@ -122,6 +122,10 @@ class ReleasedClient(HMCClient):
                 expected is None
                 or name != expected[0]
                 or (
+                    "SystemName" in resource
+                    and leaf_text(resource["SystemName"]) != self.release.system
+                )
+                or (
                     "PartitionID" in resource
                     and partition_id(resource["PartitionID"]) != expected[1]
                 )
@@ -143,10 +147,18 @@ class ReleasedClient(HMCClient):
                     )
         return uid
 
+    async def list_vios(self, system_uuid):
+        """Use the reconciled scoped collection for the product create selector."""
+        return await self._guarded_peers(system_uuid)
+
     async def _guarded_peers(self, system_uuid):
         rows = await super()._guarded_peers(system_uuid)
         observed = {self.check_vios(row) for row in rows}
-        if self.peers and observed != self.peers.keys():
+        if (
+            len(observed) != len(rows)
+            or any(vios_identity(row)[2] != system_uuid.casefold() for row in rows)
+            or (self.peers and observed != self.peers.keys())
+        ):
             raise HMCError("ST42 native scoped VIOS set differs from CLI inventory")
         return rows
 

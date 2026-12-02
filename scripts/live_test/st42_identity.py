@@ -215,11 +215,7 @@ def _group_inventory(entries, release, native_ids, group):
                     "ST42 native disk has conflicting local group assignments"
                 )
             assignments[alias] = state.name
-            if (
-                alias == release.disk
-                or identities[0] == native_ids[0]
-                or identities[1] == native_ids[1]
-            ):
+            if alias == release.disk or identities[0] == native_ids[0]:
                 if alias != release.disk or identities[:2] != native_ids:
                     raise ValueError("ST42 group advertises conflicting disk identity")
                 owners.append(uid)

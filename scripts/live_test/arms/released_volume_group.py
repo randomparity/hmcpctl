@@ -8,7 +8,6 @@ from functools import partial
 from inspect import iscoroutine
 from typing import TYPE_CHECKING
 
-from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage import resources, volume_groups
 
 from .. import baseline as live_baseline
@@ -122,7 +121,7 @@ class _Scenario:
                 await invoke()
             except ValueError as exc:
                 refused = str(exc) == expected
-            except (HMCError, TypeError, KeyError, OSError) as exc:
+            except Exception as exc:
                 self.state.record(
                     SUBTASK, f"ST42 refusal {operation}", "FAIL", str(exc)
                 )
@@ -166,7 +165,7 @@ class _Scenario:
                 acknowledge_data_loss=True,
                 system_name_or_uuid=target.system_uuid,
             )
-        except (HMCError, ValueError, TypeError, KeyError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001 - keep ordinary failures distinct from interruption
             self.state.record(SUBTASK, "ST42 consented deletion", "FAIL", str(exc))
             if not native.counts["DELETE"]:
                 return False
@@ -177,7 +176,7 @@ class _Scenario:
 
         try:
             restored = await observe(self.call, release, native) == self.baseline
-        except (HMCError, ValueError, TypeError, KeyError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001 - every failed observation gets its own result
             self.state.record(
                 SUBTASK,
                 "ST42 independent inventory observation",
@@ -224,7 +223,7 @@ async def run_released_volume_group(state, client, native: ReleasedClient, check
             passed = await _Scenario(
                 native, state, call, checkpoint, before, source
             ).run()
-        except (HMCError, ValueError, TypeError, KeyError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001 - ordinary failures return measured dispatches
             state.record(SUBTASK, "ST42 native release unconfirmed", "FAIL", str(exc))
         completed = True
     finally:
