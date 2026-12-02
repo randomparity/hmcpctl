@@ -9039,9 +9039,28 @@ def test_unignored_option_shaped_results_refuse_before_credentials(
         runner, "_bootstrap_config", lambda: pytest.fail("entered credential bootstrap")
     )
     assert runner._run_from_arguments([f"--results-file={name}"]) == 1
-    assert "git does not ignore" in capsys.readouterr().out
+    assert f"git does not ignore {name}, {evidence.observations_path(name)}" in (
+        capsys.readouterr().out
+    )
     assert not (repo / name).exists()
     assert not (repo / evidence.observations_path(name)).exists()
+
+
+@pytest.mark.parametrize("first, last", [("--", "report.json"), ("report.json", "--")])
+def test_last_results_filename_wins(first, last):
+    args = runner._parse_arguments(
+        [f"--results-file={first}", f"--results-file={last}"]
+    )
+
+    assert args.results_path == last
+
+
+def test_private_group_refuses_literal_double_hyphen_as_relative_path(capsys):
+    with pytest.raises(SystemExit) as error:
+        runner._run_private_group("system-profiles", None, ["--results-file=--"])
+
+    assert error.value.code == 2
+    assert "Use new canonical absolute results" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["-evidence.json", "--no-index", "--"])
