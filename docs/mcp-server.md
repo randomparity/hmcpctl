@@ -703,6 +703,30 @@ is one-way: restart every hmcpctl process after upgrading. An older process that
 the store as corrupt with `unknown schema version` needs a restart or an upgrade, not a
 deleted store.
 
+### Authorizing an LPAR network boot
+
+For a network boot, explicitly name the power tool and enable the operation in the same
+matching grant in `access-policy.toml`.
+
+```toml
+[[policies.install.grants]]
+tools = ["hmc_power_on_lpar"]
+allow_netboot = true
+connections = ["lab"]
+targets = { managed_system = ["example-system"], lpar = ["example-client"] }
+```
+
+Set `netboot_server_allowlist = "192.0.2.10"` in the `lab` connection profile.
+Use individual profile values when connections require different boot servers.
+Exporting `HMC_NETBOOT_SERVER_ALLOWLIST` overrides every profile in the process.
+An empty list denies network boot. Ordinary PowerOn
+continues to use its existing grants. For this grant, pass `profile="lab"`,
+`system_name_or_uuid="example-system"` and `lpar_name_or_uuid="example-client"`.
+The target must be an inactive AIX/Linux partition. Supply its contained partition
+profile UUID, `operation_type="netboot"` and a `netboot` object with
+`adapter_mac`, `ip_address`, `server_ip_address`, `gateway` and `subnet_mask`.
+The tool looks up the adapter on that profile before submitting PowerOn.
+
 ## Client setup
 
 The [README quick start](../README.md#mcp-quick-start) shows a stdio client configuration.

@@ -1342,6 +1342,8 @@ def _non_default_env_value(field_name: str, field_info) -> str:
     """
     if field_name == "cert_fingerprint":
         return _ENV_FINGERPRINT
+    if field_name == "netboot_server_allowlist":
+        return "192.0.2.10"
     if field_name == "iso_build_entry":
         return "/leak/iso-build-entry"
     if field_name == "iso_build_arguments":
@@ -1450,6 +1452,7 @@ def test_from_mapping_applies_every_supplied_key():
         "agent_id": "row-agent",
         "authorize_power_operations": True,
         "iso_url_allowlist": "iso.example.internal",
+        "netboot_server_allowlist": "192.0.2.10",
         "iso_build_entry": "/opt/build/iso-chain",
         "iso_build_arguments": '["--target", "{target}"]',
     }
@@ -1760,6 +1763,8 @@ def _expected_env_value(field_name: str, field_info):
     """``_non_default_env_value`` as the model parses it."""
     if field_name == "cert_fingerprint":
         return _ENV_FINGERPRINT
+    if field_name == "netboot_server_allowlist":
+        return "192.0.2.10"
     if field_name == "iso_build_entry":
         return "/leak/iso-build-entry"
     if field_name == "iso_build_arguments":
