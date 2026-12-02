@@ -169,6 +169,34 @@ async def test_create_decodes_group_acknowledgement(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("write", "name"), [(_create, "vd-new"), (_delete, "vd-A")])
+async def test_disk_writer_excludes_wrapper_tail_from_standalone_post(
+    mock_hmc, write, name
+):
+    feed = _feed().replace(
+        "</VolumeGroup:VolumeGroup>", "</VolumeGroup:VolumeGroup>&#xD;"
+    )
+    feed = feed.replace(
+        "</VolumeName>",
+        "</VolumeName><Description>bay 1&#xD;&#10;rack 7</Description>&#xD;",
+    )
+    group = _named(_fetched(feed), "VolumeGroup")[0]
+    assert group.tail.startswith("\r\n")
+    route = _routes(mock_hmc, feed=feed)
+
+    await write(name)
+
+    assert route.call_count == 1
+    assert route.calls.last.request.content.endswith(b">")
+    posted = _posted(route)
+    assert posted.tag == group.tag
+    original = _named(group, "Description")[0]
+    retained = _named(posted, "Description")[0]
+    assert retained.text == original.text == "bay 1\r\nrack 7"
+    assert retained.tail == original.tail and retained.tail.startswith("\r\n")
+
+
+@pytest.mark.asyncio
 async def test_create_adds_missing_virtual_disks_collection(mock_hmc):
     route = _routes(mock_hmc, feed=_feed(virtual_disks=""))
 

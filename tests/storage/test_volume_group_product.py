@@ -315,17 +315,20 @@ def test_guarded_mutations_over_http(
         member.remove(member.find("{*}ReservePolicyAlgorithm"))
     if fault == "identity conflict":
         change(pv_element(after, "dev-299"), "UniqueDeviceID", "different-disk")
-    final_bytes = ET.tostring(final, encoding="iso-8859-1", xml_declaration=True)
-    after_bytes = ET.tostring(after, encoding="utf-8")
     description = "final café"
     if fault in ("CRLF description", "LF description"):
-        newline = b"&#13;&#10;" if fault == "CRLF description" else b"&#10;"
-        wire_text = b"bay 1" + newline + b"rack 7"
-        description = (
-            "bay 1" + ("\r\n" if fault == "CRLF description" else "\n") + "rack 7"
-        )
-        final_bytes = final_bytes.replace("final café".encode("iso-8859-1"), wire_text)
-        after_bytes = after_bytes.replace("café".encode(), wire_text)
+        newline = "\r\n" if fault == "CRLF description" else "\n"
+        description = f"bay 1{newline}rack 7"
+        for entry in (final, after):
+            resource = entry.find("{*}content")[0]
+            resource.tail = newline + "  "
+            field = pv_element(resource, "dev-299").find("{*}Description")
+            field.text = description
+            field.tail = newline + "    "
+    final_bytes = ET.tostring(
+        final, encoding="iso-8859-1", xml_declaration=True
+    ).replace(b"\r", b"&#xD;")
+    after_bytes = ET.tostring(after, encoding="utf-8").replace(b"\r", b"&#xD;")
     if fault == "invalid encoding":
         final_bytes = ET.tostring(final, encoding="utf-8").replace(
             "café".encode(), bytes([255])
@@ -413,9 +416,16 @@ def test_guarded_mutations_over_http(
         assert detail.call_count == 3
         assert post.calls.last.request.headers["If-Match"] == '"verified"'
         prepared = DET.fromstring(detail.calls[1].response.content)
-        compare_group_children(
-            post.calls.last.request.content, prepared, operation, description
-        )
+        submitted = post.calls.last.request.content
+        compare_group_children(submitted, prepared, operation, description)
+        if fault in ("CRLF description", "LF description"):
+            assert prepared.find("{*}content")[0].tail == newline + "  "
+            assert submitted.endswith(b">")
+            given = pv_element(prepared, "dev-299").find("{*}Description")
+            sent = pv_element(DET.fromstring(submitted), "dev-299").find(
+                "{*}Description"
+            )
+            assert given.tail == sent.tail == newline + "    "
     if deletion.called:
         assert collection.call_count == 2
         if message == "state unverified":

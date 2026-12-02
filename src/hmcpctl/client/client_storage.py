@@ -14,6 +14,7 @@ import re as _re
 import xml.etree.ElementTree as ET  # nosec B405
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
+from copy import copy
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urlparse
@@ -1197,8 +1198,11 @@ class StorageMixin:
         }
         if etag:
             headers["If-Match"] = etag
+        # An Atom wrapper owns the group's outer tail. The standalone body ends at its root.
+        document = copy(vg_elem)
+        document.tail = None
         # XML parsers normalize literal CR and CRLF. Preserve the admitted text on the wire.
-        body = ET.tostring(vg_elem, encoding="unicode", xml_declaration=False).replace(
+        body = ET.tostring(document, encoding="unicode", xml_declaration=False).replace(
             "\r", "&#13;"
         )
 
