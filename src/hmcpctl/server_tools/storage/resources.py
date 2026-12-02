@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import BeforeValidator, Field, StrictBool
+
+from hmcpctl.documents.storage import (
+    MAX_STORAGE_SELECTOR_LENGTH,
+    MAX_VOLUME_GROUP_DISKS,
+    check_volume_count,
+    check_volume_group_target,
+    check_volume_names,
+    checked_storage_selector,
+)
 from hmcpctl.operations.lpar.profiles.sync import resource_with_change_location
 from hmcpctl.operations.lpar.provisioning.core import (
     AttachDiskResult,
@@ -33,6 +43,11 @@ from hmcpctl.operations.storage.resources import (
     list_storage_mappings,
     list_volume_groups,
     map_storage,
+)
+from hmcpctl.operations.storage.volume_groups import (
+    delete_volume_group,
+    extend_volume_group,
+    reduce_volume_group,
 )
 
 from ..._app import (
@@ -120,6 +135,134 @@ def hmc_create_volume_group(
                 system_name_or_uuid=system_name_or_uuid,
             )
         ).raw
+
+    return with_client(operation, profile=profile)
+
+
+VolumeGroupDiskNames = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=MAX_STORAGE_SELECTOR_LENGTH)]],
+    Field(min_length=1, max_length=MAX_VOLUME_GROUP_DISKS),
+    BeforeValidator(check_volume_count),
+]
+
+
+@tool(effect="mutate", operation="storage.extend_volume_group", target_kind="vios")
+def hmc_extend_volume_group(
+    vios_name_or_uuid: str,
+    vg: str,
+    physical_volumes: VolumeGroupDiskNames,
+    profile: str | None = None,
+    system_name_or_uuid: str | None = None,
+) -> dict[str, Any] | None:
+    """Add free physical volumes to a Volume Group; concurrent changes can be lost.
+
+    Refuses rootvg, and any physical volume the VIOS does not report available,
+    that another volume group holds, or that backs a virtual SCSI mapping, before
+    any write. Returns the volume group as read back after the change. This writes
+    the whole VolumeGroup. From eligibility checks through readback, serialize writers to the
+    same VIOS and every VIOS path to each shared device.
+
+    Args:
+        vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
+        system_name_or_uuid: Optional managed system that scopes a VIOS name.
+        vg: Volume-group name or UUID from ``hmc_list_volume_groups``.
+        physical_volumes: Up to 64 distinct free physical-volume names, each at most 256 characters.
+        profile: TOML profile name, or the environment-default HMC when omitted.
+    """
+
+    check_volume_group_target(vios_name_or_uuid, vg, system_name_or_uuid)
+    check_volume_names(physical_volumes)
+
+    async def operation(hmc):
+        return (
+            await extend_volume_group(
+                hmc,
+                vios_name_or_uuid,
+                vg,
+                physical_volumes,
+                system_name_or_uuid=system_name_or_uuid,
+            )
+        ).raw
+
+    return with_client(operation, profile=profile)
+
+
+@tool(effect="destructive", operation="storage.reduce_volume_group", target_kind="vios")
+def hmc_reduce_volume_group(
+    vios_name_or_uuid: str,
+    vg: str,
+    physical_volume: str,
+    profile: str | None = None,
+    system_name_or_uuid: str | None = None,
+) -> dict[str, Any] | None:
+    """Remove one physical volume from an empty Volume Group.
+
+    Refuses rootvg, the group's last physical volume, and a group holding any
+    virtual disk, media repository or allocated space (REST cannot show which
+    physical volume holds a logical volume), before any write. Returns the volume
+    group as read back after the change. This writes the whole VolumeGroup:
+    from eligibility checks through readback, serialize writers to the same VIOS
+    and every VIOS path to each shared device.
+
+    Args:
+        vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
+        system_name_or_uuid: Optional managed system that scopes a VIOS name.
+        vg: Volume-group name or UUID from ``hmc_list_volume_groups``.
+        physical_volume: The member physical-volume device name to remove.
+        profile: TOML profile name, or the environment-default HMC when omitted.
+    """
+
+    check_volume_group_target(vios_name_or_uuid, vg, system_name_or_uuid)
+    checked_storage_selector(physical_volume, "physical volume")
+
+    async def operation(hmc):
+        return (
+            await reduce_volume_group(
+                hmc,
+                vios_name_or_uuid,
+                vg,
+                physical_volume,
+                system_name_or_uuid=system_name_or_uuid,
+            )
+        ).raw
+
+    return with_client(operation, profile=profile)
+
+
+@tool(effect="destructive", operation="storage.delete_volume_group", target_kind="vios")
+def hmc_delete_volume_group(
+    vios_name_or_uuid: str,
+    vg: str,
+    acknowledge_data_loss: StrictBool = False,
+    profile: str | None = None,
+    system_name_or_uuid: str | None = None,
+) -> None:
+    """Delete an empty, unmapped Volume Group; requires acknowledge_data_loss=True.
+
+    Refuses rootvg, a group holding any virtual disk, media repository or
+    allocated space, and a group whose physical volume backs a virtual SCSI
+    mapping, before any write. Confirms by readback that the group is no longer
+    listed. From eligibility checks through readback, serialize writers to the same VIOS
+    and every VIOS path to each shared device.
+
+    Args:
+        vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
+        system_name_or_uuid: Optional managed system that scopes a VIOS name.
+        vg: Volume-group name or UUID from ``hmc_list_volume_groups``.
+        acknowledge_data_loss: Explicit consent to destroying the group's metadata.
+        profile: TOML profile name, or the environment-default HMC when omitted.
+    """
+
+    check_volume_group_target(vios_name_or_uuid, vg, system_name_or_uuid)
+
+    async def operation(hmc) -> None:
+        await delete_volume_group(
+            hmc,
+            vios_name_or_uuid,
+            vg,
+            acknowledge_data_loss=acknowledge_data_loss,
+            system_name_or_uuid=system_name_or_uuid,
+        )
 
     return with_client(operation, profile=profile)
 

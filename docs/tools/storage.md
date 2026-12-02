@@ -2,7 +2,7 @@
 
 # `storage` tools
 
-8 tools in the `storage` operation domain. This reference covers every tool the server registers, including the ones a default deployment does not expose. See the [tool reference index](index.md) for every domain.
+11 tools in the `storage` operation domain. This reference covers every tool the server registers, including the ones a default deployment does not expose. See the [tool reference index](index.md) for every domain.
 
 The Summary column on each domain page is the first line of the tool's MCP description. The complete text, including the conditions under which a tool refuses, is the tool handler's docstring under `src/hmcpctl/server_tools/`. An MCP client receives that docstring's prose as the tool's description and its argument detail in the input schema; `Returns:` and `Raises:` sections are not sent.
 
@@ -12,7 +12,10 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 | `hmc_create_virtual_disk` | `mutate` | `storage.create_disk` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Create a virtual disk (logical volume); concurrent VolumeGroup changes can be lost. |
 | `hmc_create_volume_group` | `mutate` | `storage.create_volume_group` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Create a Volume Group on a VIOS from one or more physical volumes. |
 | `hmc_delete_virtual_disk` | `destructive` | `storage.delete_disk` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Delete a virtual disk (logical volume); concurrent VolumeGroup changes can be lost. |
+| `hmc_delete_volume_group` | `destructive` | `storage.delete_volume_group` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Delete an empty, unmapped Volume Group; requires acknowledge_data_loss=True. |
 | `hmc_detach_storage_mapping` | `destructive` | `storage.detach_mapping` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Detach a VirtualSCSIMapping by its inventory ID. |
+| `hmc_extend_volume_group` | `mutate` | `storage.extend_volume_group` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Add free physical volumes to a Volume Group; concurrent changes can be lost. |
 | `hmc_list_storage_mappings` | `read` | `storage.list_mappings` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List VirtualSCSIMappings on a VIOS, optionally filtered by LPAR. |
 | `hmc_list_volume_groups` | `read` | `storage.list_volume_groups` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List Volume Groups on a VIOS. |
 | `hmc_map_storage_to_lpar` | `mutate` | `storage.map` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Map backing storage to an LPAR via a Virtual SCSI mapping on a VIOS. |
+| `hmc_reduce_volume_group` | `destructive` | `storage.reduce_volume_group` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Remove one physical volume from an empty Volume Group. |

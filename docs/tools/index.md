@@ -6,15 +6,15 @@ This reference covers every tool the server registers, including the ones a defa
 
 The Summary column on each domain page is the first line of the tool's MCP description. The complete text, including the conditions under which a tool refuses, is the tool handler's docstring under `src/hmcpctl/server_tools/`. An MCP client receives that docstring's prose as the tool's description and its argument detail in the input schema; `Returns:` and `Raises:` sections are not sent.
 
-- **216** tools are registered.
-- **215** are callable in a default deployment.
+- **219** tools are registered.
+- **218** are callable in a default deployment.
 - **11** are listed by `tools/list` in a default deployment (ADR 0330); `hmc_search_tools` finds the rest, which are called by name or through `hmc_invoke_tool`.
 
 | Effect class | Tools |
 | --- | --- |
 | `arbitrary-command` | 1 |
-| `destructive` | 50 |
-| `mutate` | 69 |
+| `destructive` | 52 |
+| `mutate` | 70 |
 | `read` | 96 |
 
 ## Maturity vocabulary
@@ -59,7 +59,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `resource_role` | 1 | [resource_role.md](resource_role.md) |
 | `snapshot` | 4 | [snapshot.md](snapshot.md) |
 | `sriov` | 3 | [sriov.md](sriov.md) |
-| `storage` | 8 | [storage.md](storage.md) |
+| `storage` | 11 | [storage.md](storage.md) |
 | `system` | 9 | [system.md](system.md) |
 | `system_profile` | 5 | [system_profile.md](system_profile.md) |
 | `task_role` | 1 | [task_role.md](task_role.md) |
@@ -134,12 +134,14 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `hmc_delete_vios_partition_profile` | `destructive` | [vios_profile.md](vios_profile.md) |
 | `hmc_delete_virtual_disk` | `destructive` | [storage.md](storage.md) |
 | `hmc_delete_virtual_network` | `destructive` | [network.md](network.md) |
+| `hmc_delete_volume_group` | `destructive` | [storage.md](storage.md) |
 | `hmc_deploy_partition_template` | `mutate` | [template.md](template.md) |
 | `hmc_detach_storage_mapping` | `destructive` | [storage.md](storage.md) |
 | `hmc_dlpar_mem` | `mutate` | [lpar.md](lpar.md) |
 | `hmc_dlpar_proc` | `mutate` | [lpar.md](lpar.md) |
 | `hmc_dump_restart_lpar` | `destructive` | [lpar.md](lpar.md) |
 | `hmc_effective_permissions` | `read` | [permissions.md](permissions.md) |
+| `hmc_extend_volume_group` | `mutate` | [storage.md](storage.md) |
 | `hmc_find_placement` | `read` | [placement.md](placement.md) |
 | `hmc_fleet_health` | `read` | [health.md](health.md) |
 | `hmc_get_adapter` | `read` | [adapter.md](adapter.md) |
@@ -250,6 +252,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `hmc_read_vios_boot_order` | `read` | [vios.md](vios.md) |
 | `hmc_read_vios_partition_profile` | `read` | [vios_profile.md](vios_profile.md) |
 | `hmc_reconfigure_lpar` | `destructive` | [lpar.md](lpar.md) |
+| `hmc_reduce_volume_group` | `destructive` | [storage.md](storage.md) |
 | `hmc_remote_restart_lpar` | `destructive` | [lpar.md](lpar.md) |
 | `hmc_remove_memory_pool` | `destructive` | [memory_pool.md](memory_pool.md) |
 | `hmc_remove_vios_fc_port_label` | `destructive` | [vios_label.md](vios_label.md) |

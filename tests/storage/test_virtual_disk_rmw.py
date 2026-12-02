@@ -132,6 +132,71 @@ async def test_create_posts_whole_group_with_if_match(mock_hmc):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("encoding", "declaration", "charset"),
+    [
+        ("iso-8859-1", None, "iso-8859-1"),
+        ("iso-8859-1", "iso-8859-1", None),
+        ("iso-8859-1", "UTF-8", "iso-8859-1"),
+        ("utf-16", "UTF-16", None),
+        ("utf-16", "UTF-16", "iso-8859-1"),
+        ("utf-8-sig", "iso-8859-1", "iso-8859-1"),
+        ("utf-32", "UTF-32", "iso-8859-1"),
+    ],
+)
+async def test_create_decodes_group_acknowledgement(
+    mock_hmc, encoding, declaration, charset
+):
+    response = _feed().split("?>", 1)[1].lstrip().replace(">datavg<", ">café<")
+    if declaration:
+        response = f'<?xml version="1.0" encoding="{declaration}"?>' + response
+    media = "application/atom+xml"
+    if charset:
+        media += f'; charset="{charset}"'
+    get = mock_hmc.get(VG_PATH).mock(
+        return_value=httpx.Response(200, text=_feed(), headers={"ETag": ETAG})
+    )
+    post = mock_hmc.post(VG_PATH).mock(
+        return_value=httpx.Response(
+            200, content=response.encode(encoding), headers={"Content-Type": media}
+        )
+    )
+
+    result = await _create()
+
+    assert result["Resource"]["GroupName"] == "café"
+    assert get.call_count == post.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("write", "name"), [(_create, "vd-new"), (_delete, "vd-A")])
+async def test_disk_writer_excludes_wrapper_tail_from_standalone_post(
+    mock_hmc, write, name
+):
+    feed = _feed().replace(
+        "</VolumeGroup:VolumeGroup>", "</VolumeGroup:VolumeGroup>&#xD;"
+    )
+    feed = feed.replace(
+        "</VolumeName>",
+        "</VolumeName><Description>bay 1&#xD;&#10;rack 7</Description>&#xD;",
+    )
+    group = _named(_fetched(feed), "VolumeGroup")[0]
+    assert group.tail.startswith("\r\n")
+    route = _routes(mock_hmc, feed=feed)
+
+    await write(name)
+
+    assert route.call_count == 1
+    assert route.calls.last.request.content.endswith(b">")
+    posted = _posted(route)
+    assert posted.tag == group.tag
+    original = _named(group, "Description")[0]
+    retained = _named(posted, "Description")[0]
+    assert retained.text == original.text == "bay 1\r\nrack 7"
+    assert retained.tail == original.tail and retained.tail.startswith("\r\n")
+
+
+@pytest.mark.asyncio
 async def test_create_adds_missing_virtual_disks_collection(mock_hmc):
     route = _routes(mock_hmc, feed=_feed(virtual_disks=""))
 

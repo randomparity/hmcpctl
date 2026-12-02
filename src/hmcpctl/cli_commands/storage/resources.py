@@ -14,6 +14,11 @@ import typer
 from typer._click.globals import get_current_context
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.storage import (
+    check_volume_group_target,
+    check_volume_names,
+    checked_storage_selector,
+)
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.operations.lpar.provisioning.core import (
     AttachDiskResult,
@@ -44,6 +49,11 @@ from hmcpctl.operations.storage.resources import (
     list_volume_groups,
     map_storage,
     resolve_volume_group_uuid,
+)
+from hmcpctl.operations.storage.volume_groups import (
+    delete_volume_group,
+    extend_volume_group,
+    reduce_volume_group,
 )
 
 from ...documents.storage import StorageKind, validate_virtual_disk
@@ -90,6 +100,9 @@ def _confirm_storage(yes: bool, text: str) -> None:
             value = value.value
         if parameter.param_type_name == "argument":
             arguments.append(str(value))
+        elif parameter.multiple:
+            for item in value:
+                options.extend((parameter.opts[0], str(item)))
         else:
             options.append(parameter.opts[0])
             if value is not True:
@@ -238,6 +251,198 @@ def storage_create_vg(
         details_payload=vg.raw,
         job=vg.job,
         location=vg.change_location,
+    )
+
+
+def _validate_vg_input(
+    vios: str, vg: str, system: str | None, pvs: list[str] | str | None = None
+) -> None:
+    try:
+        check_volume_group_target(vios, vg, system)
+        if isinstance(pvs, list):
+            check_volume_names(pvs)
+        elif pvs is not None:
+            checked_storage_selector(pvs, "physical volume")
+    except ValueError as exc:
+        usage_error(f"Invalid value: {exc}")
+
+
+def storage_extend_vg(
+    vios: str = typer.Argument(..., help="VIOS name or UUID"),
+    vg: str = typer.Option(..., "--vg", help="Volume Group name or UUID"),
+    pvs: list[str] = typer.Option(
+        ..., "--pv", help="Free physical volume to add (repeatable)"
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Confirm this mutation; required without terminal stdin",
+    ),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Managed system name or UUID"
+    ),
+    as_json: bool = typer.Option(False, "--json", "-j", help="Output JSON"),
+    format: InventoryFormat | None = typer.Option(
+        None,
+        "--format",
+        help="Output format (default: table on TTY, tsv when redirected)",
+    ),
+    details: bool = typer.Option(
+        False,
+        "--details",
+        help="Original result as JSON; may contain hardware identifiers",
+    ),
+) -> None:
+    """Add free physical volumes to a Volume Group (refuses rootvg and in-use PVs).
+
+    From eligibility checks through readback, serialize writers to the same VIOS
+    and every VIOS path to each shared device.
+    """
+    _validate_vg_input(vios, vg, system, pvs)
+
+    selected = resolve_inventory_format(as_json or details, format)
+    _confirm_storage(
+        yes,
+        f"Add {terminal_field(pvs, err=True)} to VG {terminal_field(vg, err=True)} "
+        f"on VIOS {terminal_field(vios, err=True)}?",
+    )
+    group = with_client(
+        lambda hmc: extend_volume_group(hmc, vios, vg, pvs, system_name_or_uuid=system)
+    )
+    _print_mutation(
+        {
+            "operation": "extend-vg",
+            "verification": "readback confirmed",
+            "target": vg,
+            "vios": vios,
+            "system": system,
+            "physical_volumes": pvs,
+        },
+        selected,
+        details,
+        details_payload=group.raw,
+    )
+
+
+def storage_reduce_vg(
+    vios: str = typer.Argument(..., help="VIOS name or UUID"),
+    vg: str = typer.Option(..., "--vg", help="Volume Group name or UUID"),
+    pv: str = typer.Option(..., "--pv", help="Member physical volume to remove"),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Confirm this mutation; required without terminal stdin",
+    ),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Managed system name or UUID"
+    ),
+    as_json: bool = typer.Option(False, "--json", "-j", help="Output JSON"),
+    format: InventoryFormat | None = typer.Option(
+        None,
+        "--format",
+        help="Output format (default: table on TTY, tsv when redirected)",
+    ),
+    details: bool = typer.Option(
+        False,
+        "--details",
+        help="Original result as JSON; may contain hardware identifiers",
+    ),
+) -> None:
+    """Remove one physical volume from an empty Volume Group.
+
+    From eligibility checks through readback, serialize writers to the same VIOS
+    and every VIOS path to each shared device.
+    """
+    _validate_vg_input(vios, vg, system, pv)
+
+    selected = resolve_inventory_format(as_json or details, format)
+    _confirm_storage(
+        yes,
+        f"Remove {terminal_field(pv, err=True)} from VG {terminal_field(vg, err=True)} "
+        f"on VIOS {terminal_field(vios, err=True)}?",
+    )
+    group = with_client(
+        lambda hmc: reduce_volume_group(hmc, vios, vg, pv, system_name_or_uuid=system)
+    )
+    _print_mutation(
+        {
+            "operation": "reduce-vg",
+            "verification": "readback confirmed",
+            "target": vg,
+            "vios": vios,
+            "system": system,
+            "physical_volume": pv,
+        },
+        selected,
+        details,
+        details_payload=group.raw,
+    )
+
+
+def storage_delete_vg(
+    vios: str = typer.Argument(..., help="VIOS name or UUID"),
+    vg: str = typer.Option(..., "--vg", help="Volume Group name or UUID"),
+    acknowledge_data_loss: bool = typer.Option(
+        False,
+        "--acknowledge-data-loss",
+        help="Confirm that deleting the group destroys its volume-group metadata",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Confirm this mutation; required without terminal stdin",
+    ),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Managed system name or UUID"
+    ),
+    as_json: bool = typer.Option(False, "--json", "-j", help="Output JSON"),
+    format: InventoryFormat | None = typer.Option(
+        None,
+        "--format",
+        help="Output format (default: table on TTY, tsv when redirected)",
+    ),
+    details: bool = typer.Option(
+        False,
+        "--details",
+        help="Original result as JSON; may contain hardware identifiers",
+    ),
+) -> None:
+    """Delete an empty, unmapped Volume Group (refuses rootvg).
+
+    From eligibility checks through readback, serialize writers to the same VIOS
+    and every VIOS path to each shared device.
+    """
+    _validate_vg_input(vios, vg, system)
+
+    selected = resolve_inventory_format(as_json or details, format)
+    _confirm_storage(
+        yes,
+        f"Delete VG {terminal_field(vg, err=True)} on VIOS "
+        f"{terminal_field(vios, err=True)}?",
+    )
+    group = with_client(
+        lambda hmc: delete_volume_group(
+            hmc,
+            vios,
+            vg,
+            acknowledge_data_loss=acknowledge_data_loss,
+            system_name_or_uuid=system,
+        )
+    )
+    _print_mutation(
+        {
+            "operation": "delete-vg",
+            "verification": "readback confirmed",
+            "target": vg,
+            "vios": vios,
+            "system": system,
+        },
+        selected,
+        details,
+        details_payload=group.raw,
     )
 
 
@@ -1327,6 +1532,9 @@ def register_commands(group: typer.Typer) -> None:
     """Register this module’s commands on *group*."""
     group.command("list-vgs")(storage_list_vgs)
     group.command("create-vg")(storage_create_vg)
+    group.command("extend-vg")(storage_extend_vg)
+    group.command("reduce-vg")(storage_reduce_vg)
+    group.command("delete-vg")(storage_delete_vg)
     group.command("create-disk")(storage_create_disk)
     group.command("delete-disk")(storage_delete_disk)
     group.command("attach-disk")(storage_attach_disk)
