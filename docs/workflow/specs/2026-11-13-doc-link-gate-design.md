@@ -26,7 +26,12 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    once across the two copies. Within ordinary paragraphs, headings and list items, the pinned CommonMark
    inline parser identifies code spans and HTML comments before links and explicit anchors
    are extracted. Backslash escapes, link titles and separate inline blocks retain their
-   Markdown meaning. Raw HTML comments continue to use the existing block handling.
+   Markdown meaning. Raw HTML comments can continue past a blank line or out of a
+   blockquote. The checker hides their links and anchors through the closing
+   `-->` or `--!>` and checks visible text on the closing line. A balanced
+   Markdown fence inside a comment protects a closer in its body. An unmatched
+   fence leaves the closer active. Quoted HTML attributes and raw-text elements
+   can contain a literal `<!--`.
    Line breaks are retained so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
    including `<target>` form, and reference definitions `[id]: target`. For titled inline links and images,

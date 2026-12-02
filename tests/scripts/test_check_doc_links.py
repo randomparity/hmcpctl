@@ -598,3 +598,72 @@ def test_indented_fence_before_raw_comment_preserves_hidden_link_and_anchor(tmp_
         "page.md:10: anchor: #ghost",
         "page.md:10: missing: live.md",
     ]
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "Use ` here.\n<!-- ` [example](ghost.md) <a id='ghost'></a> -->",
+        "<!-- start\n\n[example](ghost.md) <a id='ghost'></a>\n-->",
+        "<!-- start\n\n~~~\n[example](ghost.md) <a id='ghost'></a>\n-->",
+    ],
+)
+def test_raw_html_comment_hides_links_and_anchors(tmp_path, comment):
+    page = f"<details>\n{comment}\n</details>\n\n[jump](#ghost) [real](missing.md)\n"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    link_line = page.count("\n")
+    assert _report(root) == [
+        f"page.md:{link_line}: anchor: #ghost",
+        f"page.md:{link_line}: missing: missing.md",
+    ]
+
+
+def test_raw_html_comment_continues_outside_a_blockquote(tmp_path):
+    page = (
+        "> <details>\n> <!-- first\n\n"
+        "--> [first](one.md) <!-- second\n\n~~~\n[example](ghost.md)\n-->\n"
+        "[second](two.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:4: missing: one.md", "page.md:9: missing: two.md"]
+
+
+def test_raw_html_attribute_and_comment_terminator(tmp_path):
+    page = (
+        '<details title="<!-- literal">\n[visible](one.md)\n'
+        "<!-- [example](ghost.md) --!> [visible](two.md)\n</details>\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:2: missing: one.md", "page.md:3: missing: two.md"]
+
+
+def test_paragraph_after_raw_comment_closer_checks_escaped_backtick(tmp_path):
+    page = (
+        "<details>\n<!-- draft\n\nEnd <!-- -->\n"
+        r"Type \` then [live](live.md) then `."
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:5: missing: live.md"]
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        '> <details\n> title="<!-- literal">',
+        '<details title="value\n\n<!-- literal">',
+        "<div>\n<script>\n\n<!-- literal\n\n</script>",
+        "<details>\n~~~\n<!-- literal\n\n~~~",
+        "<details>\n<!-- comment\n\nend --> `<!--`",
+        '<details>\n<!-- comment\n\nend --> [title](page.md "<!--")',
+    ],
+)
+def test_literal_comment_openers_leave_following_markdown_visible(tmp_path, literal):
+    page = literal + "\n\n# Visible\n\n[heading](#visible) [live](live.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{page.count(chr(10)) + 1}: missing: live.md"]
+
+
+def test_raw_comment_closer_preserves_a_spaced_same_line_link(tmp_path):
+    page = "<details>\n<!-- draft\n\n-->    [live](live.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:4: missing: live.md"]

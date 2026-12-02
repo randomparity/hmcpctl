@@ -28,12 +28,14 @@ import subprocess  # nosec B404
 import sys
 from collections import Counter
 from collections.abc import Collection, Iterator
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 from markdown_it.parser_inline import RuleFuncInlineType
+from markdown_it.rules_block import StateBlock, html_block
 from markdown_it.rules_inline import StateInline, backtick, html_inline, image, link
 from markdown_it.token import Token
 
@@ -53,7 +55,8 @@ _LINK = re.compile(
 _REFERENCE = re.compile(
     r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)", re.MULTILINE
 )
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_COMMENT_END = re.compile(r"--!?>")
+_VISIBLE_SUFFIX = re.compile(r"[ \t]*[^ \t\n]")
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _ATX = re.compile(
     r"^(?:[ \t]*(?:>|[-*+]|\d+[.)])[ \t]*)* {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$"
@@ -127,7 +130,177 @@ def _without_fenced_code(
 
 def _legacy_prose(text: str) -> str:
     lines, _ = _without_fenced_code(text.split("\n"))
-    return _HTML_COMMENT.sub(_blank, "\n".join(lines))
+    return "\n".join(lines)
+
+
+class _CommentOpeners(HTMLParser):
+    """Locate comment delimiters in raw HTML, leaving quoted attributes intact."""
+
+    def __init__(self, source: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self.positions: list[tuple[int, int]] = []
+        self.feed(source)
+
+    def handle_comment(self, data: str) -> None:
+        line, column = self.getpos()
+        self.positions.append((line - 1, column))
+
+
+def _literal_end(parser: _CommentOpeners, source: str, pos: int) -> int:
+    """Carry an unfinished tag or raw-text element past a Markdown block boundary."""
+    if parser.cdata_elem:
+        closer = re.compile(rf"</{re.escape(parser.cdata_elem)}\s*>", re.IGNORECASE)
+        match = closer.search(source, pos)
+        return match.end() if match else len(source)
+    if not re.match(r"</?[a-z]", parser.rawdata, re.IGNORECASE):
+        return pos
+    quote = ""
+    delimiters = re.compile(r"""["'>]""")
+    for part, first in ((parser.rawdata, 0), (source, pos)):
+        for match in delimiters.finditer(part, first):
+            char = match.group()
+            if char == quote:
+                quote = ""
+            elif not quote:
+                if char == ">":
+                    return match.end()
+                quote = char
+    return len(source)
+
+
+def _comment_stop(state: StateBlock, opening: int) -> int:
+    protected: dict[int, int] = state.env["balanced_fences"]
+    pos = opening + 4
+    if state.src.startswith((">", "->"), pos):
+        return state.src.index(">", pos) + 1
+    while match := _COMMENT_END.search(state.src, pos):
+        line = bisect.bisect_left(state.eMarks, match.start())
+        if line not in protected or state.bMarks[protected[line]] <= opening:
+            return match.end()
+        pos = match.end()
+    return len(state.src)
+
+
+def _continue_comment(state: StateBlock, opening: int, block_end: int) -> None:
+    ranges: list[tuple[int, int]] = state.env["raw_comments"]
+    while not ranges or opening >= ranges[-1][1]:
+        stop = _comment_stop(state, opening)
+        ranges.append((opening, stop))
+        if stop <= block_end:
+            return
+        next_opening = _suffix_comment(state, stop)
+        if next_opening is None:
+            return
+        opening = next_opening
+
+
+def _suffix_comment(state: StateBlock, stop: int) -> int | None:
+    line = bisect.bisect_left(state.eMarks, stop)
+    suffix = state.src[stop : state.eMarks[line]]
+    if "<!--" not in suffix:
+        return None
+    # A second comment can begin after the closer, in ordinary Markdown.
+    # The inline tokenizer keeps code, titles and escaped openers literal.
+    children = _BLOCKS.parseInline(suffix + "\n-->")[0].children or []
+    return next(
+        (
+            stop + t.meta["source_range"][0]
+            for t in children
+            if t.type == "html_inline" and t.content.startswith("<!--")
+        ),
+        None,
+    )
+
+
+def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    if not html_block(state, start, end, silent):
+        return False
+    if silent:
+        return True
+    token = state.tokens[-1]
+    parser = _CommentOpeners(token.content)
+    boundary = state.eMarks[state.line - 1]
+    literal_end = _literal_end(parser, state.src, boundary)
+    # Flush a final unfinished comment; its actual closer is located in the source.
+    parser.feed("-->")
+    lines = token.content.split("\n")
+    for relative, col in parser.positions:
+        line = start + relative
+        if line in state.env["raw_fences"]:
+            continue
+        raw = state.src[state.bMarks[line] : state.eMarks[line]]
+        shift = raw.rfind("<!--") - lines[relative].rfind("<!--")
+        opening = state.bMarks[line] + shift + col
+        if state.src.startswith("<!--", opening):
+            _continue_comment(state, opening, boundary)
+    if (
+        literal_end > boundary
+        and (opening := _suffix_comment(state, literal_end)) is not None
+    ):
+        _continue_comment(state, opening, boundary)
+    ranges = state.env["raw_comments"]
+    stop = max(literal_end, ranges[-1][1] if ranges else 0)
+    state.env["raw_end"] = stop
+    state.line = max(state.line, min(end, bisect.bisect_left(state.eMarks, stop) + 1))
+    return True
+
+
+def _raw_continuation(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    stop = state.env.get("raw_end", 0)
+    if state.bMarks[start] >= stop:
+        return False
+    if not silent:
+        state.line = min(end, bisect.bisect_left(state.eMarks, stop) + 1)
+    return True
+
+
+_COMMENT_BLOCKS = MarkdownIt("commonmark").disable(["inline", "text_join"])
+_COMMENT_BLOCKS.block.ruler.at(
+    "html_block", _raw_html_block, {"alt": ["paragraph", "reference", "blockquote"]}
+)
+_COMMENT_BLOCKS.block.ruler.before(
+    "code", "raw_comment_continuation", _raw_continuation
+)
+
+
+def _visible_document(text: str) -> tuple[str, list[Token]]:
+    blocks = _BLOCKS.parse(text)
+    if "<!--" not in text:
+        return text, blocks
+    balanced = {}
+    for token in blocks:
+        if token.type == "fence" and token.map:
+            first, end = token.map
+            # A fence token can extend to EOF without a closing marker.
+            if end - first > 1 and token.content.count("\n") == end - first - 2:
+                balanced.update(dict.fromkeys(range(first, end), first))
+    ranges: list[tuple[int, int]] = []
+    raw = {
+        line
+        for token in blocks
+        if token.type == "html_block" and token.map is not None
+        for line in range(*token.map)
+    }
+    _, raw_fences = _without_fenced_code(text.split("\n"), raw)
+    _COMMENT_BLOCKS.parse(
+        text,
+        {"raw_comments": ranges, "balanced_fences": balanced, "raw_fences": raw_fences},
+    )
+    if not ranges:
+        return text, blocks
+    pieces = []
+    start = 0
+    for left, right in ranges:
+        gap = " " + "\n" * text.count("\n", left, right)
+        # A closer followed by prose still makes this a prose line, even
+        # when four spaces separate the delimiter from its visible suffix.
+        if gap.endswith("\n") and _VISIBLE_SUFFIX.match(text, right):
+            gap += text[right - 3 : right]
+        pieces.extend((text[start:left], gap))
+        start = right
+    pieces.append(text[start:])
+    visible = "".join(pieces)
+    return visible, _BLOCKS.parse(visible)
 
 
 def _record_source_range(rule: RuleFuncInlineType) -> RuleFuncInlineType:
@@ -258,21 +431,8 @@ def _raw_excluded_lines(lines: list[str], raw: set[int]) -> set[int]:
     """Delegate legacy comments and fences originating in raw HTML to the existing checker."""
     if not raw:
         return set()
-    # Only original raw HTML can start a comment here. Keep all its possible
-    # closing delimiters so the ordinary raw-HTML matcher owns the continuation.
-    visible, raw_fences = _without_fenced_code(lines, raw)
-    source = "\n".join(
-        line if index in raw else line.replace("<!--", "    ")
-        for index, line in enumerate(visible)
-    )
-    masked = _HTML_COMMENT.sub(_blank, source)
-    return raw_fences | {
-        index
-        for index, (before, after) in enumerate(
-            zip(source.split("\n"), masked.split("\n"), strict=True)
-        )
-        if before != after
-    }
+    _, fences = _without_fenced_code(lines, raw)
+    return fences
 
 
 class _SourceView(NamedTuple):
@@ -345,7 +505,8 @@ def anchors(text: str, source: str = "<input>") -> set[str]:
     slugs: set[str] = set()
     seen: Counter[str] = Counter()
     headings: dict[int, str] = {}
-    for view in _views(text, source, _BLOCKS.parse(text), text):
+    text, blocks = _visible_document(text)
+    for view in _views(text, source, blocks, text):
         html.update(view.html_anchors)
         for index, line in enumerate(view.headings.split("\n"), start=view.offset):
             if index not in view.excluded and (heading := _ATX.match(line)):
@@ -536,7 +697,7 @@ def _view_targets(
 
 def _targets(text: str, source: str) -> list[_Target]:
     """Source location, original spelling and resolution target for each visible link."""
-    blocks = _BLOCKS.parse(text)
+    text, blocks = _visible_document(text)
     titles, prose_source = _titled_links(text, blocks)
     found: Counter[_Target] = Counter()
     for view in _views(text, source, blocks, prose_source):
