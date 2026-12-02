@@ -340,8 +340,11 @@ just nicknames         # the committed config fixture's nicknames table is well-
 just tool-docs-check   # docs/tools/ still matches the MCP tool registry
 just adr-numbering     # every docs/adr/ record's number is unique and matches its H1
 just doc-freshness     # every generated document matches its declared command
-just doc-links         # every relative Markdown link and #anchor in a tracked file resolves
+just doc-links         # offline Lychee checks tracked Markdown links and fragments
 ```
+
+The pinned Lychee binary is installed alongside the development tools by `just setup`.
+Run `just doc-links` to check the current worktree without network access.
 
 Two of those have a **regenerator, not a hand fix**. When `tool-docs-check`
 fails, run `just tool-docs` and commit the result; editing `docs/tools/*.md` by
