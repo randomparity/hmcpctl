@@ -646,6 +646,8 @@ async def test_ordinary_job_retains_first_entry_response(mock_hmc):
         "sibling-poll",
         "wrong-location",
         "held-console",
+        "release-unproven",
+        "wrong-image-and-release-unproven",
         "uncertain",
         *(
             "checkpoint:" + stage
@@ -658,6 +660,7 @@ async def test_ordinary_job_retains_first_entry_response(mock_hmc):
                 "directed submission intent",
                 "directed receipt",
                 "directed terminal",
+                "guest network kernel and image",
             )
         ),
     ],
@@ -715,7 +718,11 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
         system="00000000-1111-4111-8111-000000000001",
         netboot=Netboot(**NETWORK),
         repository="http://example.test/install",
-        image_marker="Booting initrd of Test Linux",
+        image_marker=(
+            "Another initrd"
+            if fault.startswith("wrong-image")
+            else "Booting initrd of Test Linux"
+        ),
     )
     records = {}
 
@@ -732,7 +739,7 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
             raise ValueError("changed attachment")
 
     class Session:
-        released = True
+        released = not fault.endswith("release-unproven")
         _state = "open"
         reads = 0
 
@@ -804,6 +811,19 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
             netboot=fixture.netboot,
             slot_physical_location_code="TEST-C4",
         )
+    if fault == "checkpoint:guest network kernel and image":
+        assert "guest network kernel and image" not in records
+        assert events[-2:] == ["failed", ("release", True)]
+    if fault.endswith("release-unproven"):
+        assert events[-1] == ("release", False)
+        if fault == "release-unproven":
+            assert events[-2] == "guest network kernel and image"
+            assert records["guest network kernel and image"] == {
+                "network_kernel_and_image": True
+            }
+        else:
+            assert "guest network kernel and image" not in records
+            assert events[-2] == "failed"
     if not fault:
         assert events == [
             *arm.netboot_jobs.PHASES[:4],
@@ -811,6 +831,7 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
             *arm.netboot_jobs.PHASES[4:6],
             "PowerOn PUT",
             *arm.netboot_jobs.PHASES[6:],
+            "guest network kernel and image",
             ("release", True),
         ]
         assert terminal.call_count == 1

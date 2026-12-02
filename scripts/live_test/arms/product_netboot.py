@@ -413,6 +413,9 @@ async def _observe_boot(hmc, f, recheck, released, primary_failure):
             raise ValueError(
                 "Expected directed guest image and source were not witnessed"
             )
+        hmc.checkpoint(
+            "guest network kernel and image", {"network_kernel_and_image": True}
+        )
     except BaseException:
         primary_failure()
         raise

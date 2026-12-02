@@ -309,7 +309,8 @@ async def test_console_loss_at_submission_cancels_before_release(monkeypatch, fi
 
 
 @pytest.mark.parametrize(
-    "fault", ["", "alias", "missing", "binding", "release", "partial"]
+    "fault",
+    ["", "alias", "missing", "binding", "release", "release-unproven", "partial"],
 )
 def test_recovery_binds_each_receipt_and_witness_to_one_attempt(fixture, fault, capsys):
     from live_test.arms import netboot_jobs as jobs
@@ -345,9 +346,13 @@ def test_recovery_binds_each_receipt_and_witness_to_one_attempt(fixture, fault, 
     rows.extend(
         [
             row(
+                "guest network kernel and image",
+                {"network_kernel_and_image": True, "binding": token},
+            ),
+            row(
                 "sealed console release",
                 {
-                    "released": True,
+                    "released": fault != "release-unproven",
                     "binding": "unrelated" if fault == "release" else token,
                 },
             ),
