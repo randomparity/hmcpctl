@@ -1978,7 +1978,7 @@ def test_key_start_after_many_escapes_does_not_backtrack() -> None:
 
 #: The quoted key=value rule's value and closing quote, and a scan of it with no
 #: backslash handling.
-_QUOTED_VALUE = r'(?:[^"\n\\]++|\\++(?!"))*+(\\*+)"'
+_QUOTED_VALUE = r'(?>(?:[^"\n\\]++|\\++(?!"))*)(\\*+)"'
 _QUOTED_VALUE_SCAN = r'[^"\n]*+()"'
 
 
@@ -3046,7 +3046,7 @@ def test_free_text_rules_after_a_long_backslash_run_do_not_backtrack() -> None:
         pattern = rule.pattern.replace(export._SCRUB_START, r"(?<![\w\\])")
         pattern = pattern.replace(export._LEAK_START, r"(?<![\w\\])")
         pattern = pattern.replace(r"(?<=\\u)", "(?!)")
-        pattern = pattern.replace(r"(?<!\\)(?:\\\\)++u", "(?!)")
+        pattern = pattern.replace(r"(?<!\\)(?>(?:\\\\)+)u", "(?!)")
         # A start the baseline keeps is measured against itself, so an edited start
         # must fail here rather than pass at a ratio of 1.
         assert pattern != rule.pattern
