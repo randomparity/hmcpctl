@@ -12,12 +12,14 @@ Ordinary runs cannot select destinations within the reserved directory tree.
 This rule applies even if no protected file exists yet. Admission checks the
 chosen result and its derived observations destination, including path and symlink
 aliases. Compare reserved directory names case-insensitively so casing changes
-cannot bypass the rule on case-insensitive filesystems. On Darwin, a file-ID
+cannot bypass the rule on case-insensitive filesystems. Check the identity of
+ancestor directories against the reserved sibling name to recognize filesystem
+short names. On Darwin, a file-ID
 path under `/.vol` can point directly at the attempt directory with no reserved
 component, even after symlink resolution. Inspect the kernel-reported path of
 its existing containing directory before accepting such a destination; keep
-this check valid when its leaf does not yet exist. Ordinary file-ID paths to
-unreserved directories remain usable. An indeterminate destination fails
+this check valid when its leaf does not yet exist. Named attempts require the physical directory
+spelling. Ordinary file-ID paths to unreserved directories remain usable. An indeterminate destination fails
 admission. Directory custody assumes stable mount topology and no alternate
 bind mounts into the private namespace. Both command-line
 startup and programmatic dispatch pass through the shared selection gate before

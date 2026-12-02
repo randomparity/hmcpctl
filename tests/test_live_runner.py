@@ -5911,6 +5911,60 @@ def test_ordinary_runner_checks_physical_directory_of_file_id_alias(tmp_path):
     assert tasks == [0]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS volume file-ID paths")
+def test_named_netboot_requires_physical_attempt_parent(tmp_path):
+    checkout = tmp_path.resolve() / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    source = checkout / "source"
+    attempt = source / ".hmcpctl-netboot-evidence" / "first"
+    attempt.mkdir(mode=0o700, parents=True)
+    info = source.stat()
+    alias = Path("/.vol") / str(info.st_dev) / str(info.st_ino)
+    path = alias / attempt.relative_to(source) / "results.json"
+    with pytest.raises(ValueError, match="netboot evidence"):
+        runner._prepare_selection(None, "lpar-netboot", str(path))
+
+
+def test_ordinary_selection_recognizes_reserved_directory_identity(
+    tmp_path, monkeypatch
+):
+    # Model the alternate directory spelling supplied by a short-name filesystem.
+    reserved = tmp_path / ".hmcpctl-netboot-evidence"
+    attempt = tmp_path / "HMCPC~1" / "attempt"
+    attempt.mkdir(parents=True)
+    reserved.mkdir()
+    original = Path.lstat
+
+    def lstat(path):
+        if path == reserved:
+            return original(attempt.parent)
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(ValueError, match="netboot evidence"):
+        runner._prepare_selection(0, None, str(attempt / "results.json"))
+
+
+@pytest.mark.asyncio
+async def test_ordinary_run_requires_directory_before_dispatch(tmp_path, monkeypatch):
+    _isolate_runner(monkeypatch)
+    parent = tmp_path / "file"
+    parent.touch()
+
+    async def unexpected(_client, _state):
+        pytest.fail("ordinary arm started without a results directory")
+
+    monkeypatch.setitem(runner.SUBTASKS, 0, unexpected)
+    assert (
+        await runner.main(
+            subtask_filter=0,
+            config=live_config.LiveTestConfig(),
+            results_path=str(parent / "results.json"),
+        )
+        == 1
+    )
+
+
 @pytest.mark.asyncio
 async def test_ordinary_run_resumes_own_report_outside_netboot_namespace(
     tmp_path, monkeypatch

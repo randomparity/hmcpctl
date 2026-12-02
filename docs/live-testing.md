@@ -207,8 +207,8 @@ Create a fresh mode-0700 attempt directory outside the checkout under
 `.hmcpctl-netboot-evidence/<attempt>/`. Put the fixture there and set
 `private_results` to the canonical absolute path to its `results.json`.
 The directory name reserves these results and the adjacent
-`results-observations.json` against other live-test runs, including after
-completion. Keep it under operator custody along with earlier archived reports.
+`results-observations.json` against other runs through the shared live-test runner, including
+after completion. Keep it under operator custody along with earlier archived reports.
 Set `LIVE_TEST_NETBOOT_FIXTURE` in the checkout's local `.env` to
 the absolute path of a mode-0600 JSON file. The fixture contains:
 
