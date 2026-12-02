@@ -207,9 +207,13 @@ discovery. Stop if another activation, assignment change or loss of custody
 makes this history uncertain. Confirm both installers wait for human input
 before writing the disk. Keep the guest and boot server untouched by the runner.
 
-Use a fresh canonical mode-0700 directory outside repositories for the results,
-handoff and mode-0600 fixture. Set `LIVE_TEST_NETBOOT_FIXTURE` to its absolute
-fixture path. The fixture includes:
+Create a fresh mode-0700 directory outside repositories at
+`.hmcpctl-netboot-evidence/<attempt>/`. Put the handoff and mode-0600 fixture
+there. Set `private_results` to the canonical absolute path to its `results.json`
+and `LIVE_TEST_NETBOOT_FIXTURE` to the absolute fixture path. The shared runner
+reserves both `results.json` and `results-observations.json` during the attempt
+and after completion. Keep the directory and earlier archives under operator
+custody. The fixture includes:
 
 - Deployed Git `commit` and `tree`, HMC `host`, exact `system`, `partition`,
   `vios` and `profile_uuid` from inventory, and `vios_name` and `profile_name`.
