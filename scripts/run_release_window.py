@@ -278,7 +278,17 @@ class Execution:
         try:
             os.killpg(process.pid, sig)
         except ProcessLookupError:
-            pass
+            return
+        except PermissionError:
+            # Darwin reports EPERM for a group whose only member is an unreaped
+            # zombie. Reap the leader, then check for surviving group members.
+            if process.poll() is None:
+                raise
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            raise
 
     def run(
         self,

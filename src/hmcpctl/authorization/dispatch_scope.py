@@ -164,6 +164,10 @@ def dispatch_authorizer(
             connection, extracted, scoped=argument is not None
         )
 
+        needs_netboot = (
+            name == "hmc_power_on_lpar" and arguments.get("operation_type") == "netboot"
+        )
+        denied_netboot = False
         connection_matched = False
         resolved_targets = False
         # One conjunction per grant, never a union across them. Both conditions
@@ -193,6 +197,9 @@ def dispatch_authorizer(
                     resolved_targets = True
             connection_matched = True
             if targets_permitted(grant.targets, security, extracted):
+                if needs_netboot and grant.allow_netboot is not True:
+                    denied_netboot = True
+                    continue
                 record("allow", "permitted", resolved, audited)
                 return
 
@@ -204,6 +211,11 @@ def dispatch_authorizer(
         if argument is not None and not connection_matched:
             record("deny", "connection-not-granted", resolved, audited)
             raise connection_denial(name, policy.name, argument, token, connection)
+        if denied_netboot:
+            record("deny", "netboot-not-granted", resolved, audited)
+            raise TargetScopeError(
+                "hmc_power_on_lpar: network boot needs allow_netboot=true on a matching grant"
+            )
         record("deny", denial_reason(security, extracted), resolved, audited)
         if resolved_targets:
             raise TargetScopeError(

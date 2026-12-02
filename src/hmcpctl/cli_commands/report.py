@@ -116,6 +116,7 @@ _PROFILE_FIELDS = frozenset(
         "agent_id",
         "authorize_power_operations",
         "iso_url_allowlist",
+        "netboot_server_allowlist",
         "iso_build_entry",
         "iso_build_arguments",
     )

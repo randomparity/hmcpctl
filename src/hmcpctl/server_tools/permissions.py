@@ -102,6 +102,7 @@ class DeclaredGrant:
     all_targets: bool
     targets: dict[str, tuple[str, ...]]
     effects: tuple[str, ...] = ()
+    allow_netboot: bool = False
 
 
 #: The environment variable ``HMCConfig`` reads ``authorize_power_operations``
@@ -210,6 +211,7 @@ def _declared_grant(grant: Grant) -> DeclaredGrant:
             }
         ),
         effects=grant.effects,
+        allow_netboot=grant.allow_netboot,
     )
 
 

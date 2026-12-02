@@ -34,6 +34,7 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 from defusedxml import ElementTree as DET
+from pydantic import BaseModel
 
 from hmcpctl import documents, jobs
 from hmcpctl.documents.access import build_hmc_user_document
@@ -132,7 +133,17 @@ def _is_typed_dict(annotation: Any) -> bool:
 
 def _member_hints(annotation: Any) -> dict[str, Any]:
     """Field-name -> annotation for a dataclass or TypedDict."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return {key: field.annotation for key, field in annotation.model_fields.items()}
     return get_type_hints(annotation)
+
+
+def _structured(annotation: Any) -> bool:
+    return (
+        dataclasses.is_dataclass(annotation)
+        or _is_typed_dict(annotation)
+        or (isinstance(annotation, type) and issubclass(annotation, BaseModel))
+    )
 
 
 _SCALAR_ANNOTATIONS = (str, bool, int, float, type(None))
@@ -164,7 +175,7 @@ def _carries_string(annotation: Any) -> bool:
         return _carries_string(get_args(annotation)[0])
     if origin in (list, dict):
         return any(_carries_string(arg) for arg in get_args(annotation))
-    if dataclasses.is_dataclass(annotation) or _is_typed_dict(annotation):
+    if _structured(annotation):
         return any(_carries_string(h) for h in _member_hints(annotation).values())
     raise UnsupportedAnnotation(annotation)
 
@@ -201,7 +212,7 @@ def _sample(annotation: Any, *, tainted: bool) -> Any:
     if origin is dict:
         key, value = get_args(annotation)
         return {_sample(key, tainted=tainted): _sample(value, tainted=tainted)}
-    if dataclasses.is_dataclass(annotation) or _is_typed_dict(annotation):
+    if _structured(annotation):
         members = {
             name: _sample(hint, tainted=tainted)
             for name, hint in _member_hints(annotation).items()

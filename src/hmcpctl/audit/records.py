@@ -63,6 +63,7 @@ Reason = Literal[
     "target-unboundable",
     "target-selector-absent",
     "target-not-granted",
+    "netboot-not-granted",
 ]
 
 #: Closed vocabulary exposed for validation and documentation checks.

@@ -33,6 +33,7 @@ from .requests import (
     BootMode,
     DeviceType,
     LuType,
+    Netboot,
     PowerOffOperation,
     PowerOnKeylock,
     PowerOnOperationType,
