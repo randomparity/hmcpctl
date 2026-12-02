@@ -106,7 +106,7 @@ def _fragment_errors(cwd: Path, fragments: dict[str, list[str]]) -> list[str]:
 
 
 def _local_links(
-    root: Path, cwd: Path, documents: list[Path]
+    root: Path, cwd: Path, documents: list[Path], problems: list[str]
 ) -> Iterator[tuple[Path, int, SplitResult]]:
     for start in range(0, len(documents), 100):
         batch = documents[start : start + 100]
@@ -125,7 +125,13 @@ def _local_links(
                 *(glob.escape(str(p)) for p in batch),
             ],
         )
-        if report["excludes"] != report["total"]:
+        for source, entries in report["error_map"].items():
+            page = Path(source).relative_to(root)
+            for entry in entries:
+                problems.append(
+                    f"{page}:{entry['span']['line']}: invalid link destination"
+                )
+        if report["excludes"] + report["errors"] != report["total"]:
             raise DocLinksError("Lychee could not extract all document links")
         for source, entries in report["excluded_map"].items():
             page = Path(source)
@@ -170,7 +176,7 @@ def _scan(root: Path) -> tuple[list[str], int, int]:
     checked = 0
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp)
-        for page, line, url in _local_links(root, cwd, documents):
+        for page, line, url in _local_links(root, cwd, documents, problems):
             checked += 1
             target = Path(os.path.normpath(os.fsdecode(unquote_to_bytes(url.path))))
             name = os.path.relpath(target, page.parent)

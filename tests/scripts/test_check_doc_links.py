@@ -611,3 +611,31 @@ def test_diagnostic_stays_on_one_physical_line(tmp_path, capsys):
     root = _repo(tmp_path / "repo", {"a.md": "[missing](notes%0Afinal.md)"})
     assert check_doc_links.main(["--repo-root", str(root)]) == 1
     assert capsys.readouterr().err.splitlines() == [r"a.md:1: missing: notes\nfinal.md"]
+
+
+def test_parse_error_retains_other_diagnostics_in_the_batch(tmp_path):
+    root = _repo(
+        tmp_path / "repo",
+        {
+            "a.md": "[placeholder]()\n[broken](missing.md)\n",
+            "b.md": "[target](a.md#absent)",
+        },
+    )
+    assert _report(root) == [
+        "a.md:1: invalid link destination",
+        "a.md:2: missing: missing.md",
+        "b.md:1: anchor: a.md#absent",
+    ]
+
+
+def test_localhost_file_authority_uses_native_local_membership(tmp_path):
+    root = tmp_path / "repo"
+    path = (root / "guide.md").as_posix()
+    root = _repo(
+        root,
+        {
+            "guide.md": "# Guide",
+            "page.md": f"[a](//localhost{path}#guide) [b](file://localhost{path}#absent)",
+        },
+    )
+    assert _report(root) == ["page.md:1: anchor: guide.md#absent"]

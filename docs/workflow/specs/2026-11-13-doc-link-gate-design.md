@@ -25,7 +25,9 @@ Lychee's native Markdown behavior, including comment and fence boundaries.
 The first offline pass collects URLs and source spans with all destinations
 excluded from access. The wrapper resolves root-relative URLs from the repository
 root and checks the resulting paths against the Git inventory. Hostless file
-URIs follow the same rule. Network authorities and other schemes are skipped.
+URIs follow the same rule. Lychee normalizes a `localhost` file authority to a
+local path, including in scheme-relative URLs. Other network authorities and
+other schemes are skipped.
 The second offline pass checks distinct fragments on tracked Markdown files
 with Lychee, then maps failures back to every original source location. Links to
 directories and non-Markdown files require only the path to exist in the inventory.
@@ -37,7 +39,8 @@ checkout's Lychee configuration and local ignore file cannot suppress findings.
 A missing local destination produces `source:line: missing: target`. A missing
 Markdown fragment produces `source:line: anchor: target`. Diagnostics use a
 normalized path relative to the source, include query and fragment when present,
-and preserve repeated occurrences. For example, a relative and a root-relative
+and preserve repeated occurrences. An unparseable destination is reported on
+its source line alongside broken links from the rest of the batch. For example, a relative and a root-relative
 link to the same destination can produce the same target spelling.
 
 Missing dependencies, unreadable input, failed Git queries, and incomplete tool
