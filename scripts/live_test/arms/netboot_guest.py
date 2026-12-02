@@ -12,6 +12,7 @@ _COMMAND = re.compile(_CLOCK + rb"Kernel command line: (.*)")
 _BANNER = re.compile(
     rb"Welcome to CentOS Stream 9 dracut-[0-9][0-9A-Za-z._+~-]* \(Initramfs\)!"
 )
+_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _COLOR = re.compile(rb"\x1b\[[0-9;]{0,32}m")
 
 
@@ -26,6 +27,23 @@ class Expected:
     netmask: str
     stage2: str
     repo: str | None = None
+
+
+def _static_ip_matches(values: list[str], expected: Expected) -> bool:
+    if len(values) != 1:
+        return False
+    fields = values[0].split(":")
+    if (
+        len(fields) != 7
+        or fields[:4] != [expected.client, "", expected.gateway, expected.netmask]
+        or fields[5:] != [expected.interface, "none"]
+    ):
+        return False
+    hostname = fields[4].removesuffix(".")
+    return not fields[4] or (
+        len(hostname) <= 253
+        and all(_HOST_LABEL.fullmatch(label) for label in hostname.split("."))
+    )
 
 
 def _command_matches(raw: bytes, expected: Expected) -> bool:
@@ -43,12 +61,13 @@ def _command_matches(raw: bytes, expected: Expected) -> bool:
     required = {
         "BOOT_IMAGE": expected.mac.replace(":", "").upper() + "/ppc/ppc64/vmlinuz",
         "ifname": f"{expected.interface}:{expected.mac}",
-        "ip": f"{expected.client}::{expected.gateway}:{expected.netmask}::{expected.interface}:none",
         "inst.stage2": expected.stage2,
     }
     if expected.repo is not None:
         required["inst.repo"] = expected.repo
     repos = args.get("inst.repo", [])
+    if not _static_ip_matches(args.get("ip", []), expected):
+        return False
     if len(repos) > 1 or repos == [""]:
         return False
     return all(args.get(key) == [value] for key, value in required.items())
