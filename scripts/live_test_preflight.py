@@ -63,6 +63,7 @@ from live_test.arms import (
     partition_profile_contract,
     partition_profiles,
     processor_move,
+    product_netboot,
     profiles,
     provision_boot,
     storage_lifecycle,
@@ -1121,7 +1122,28 @@ def _static_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVerdic
     )
 
 
+def _netboot_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    try:
+        product_netboot.fixture(config.netboot_fixture)
+    except (OSError, ValueError) as error:
+        return ArmVerdict(
+            product_netboot.GROUP,
+            False,
+            f"Invalid private netboot fixture: {type(error).__name__}",
+        )
+    return ArmVerdict(
+        product_netboot.GROUP,
+        True,
+        "Private fixture and deployed commit verified",
+        (
+            "Start one inactive partition from its prepared boot server with the recorded disk attached.",
+        ),
+        config.system_name,
+    )
+
+
 _ARM_VERDICTS = {
+    product_netboot.GROUP: _netboot_verdict,
     **{group: functools.partial(_static_verdict, group) for group in _STATIC_VERDICTS},
     "dedicated": _dedicated_verdict,
     "bare-cec": _bare_cec_verdict,

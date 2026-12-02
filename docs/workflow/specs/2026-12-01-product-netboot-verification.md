@@ -44,3 +44,7 @@ private fixture prevents accidental replay after uncertainty. Successful
 recovery requires an independent running-state read in addition to the same
 adapter and attached disk. Inspect any missed witness before deciding on a new
 test window.
+
+Before dispatch, read the HMC's VersionInfo from the same connection used for
+the boot and store its version in the same checkpoint as the tested commit.
+Closeout requires both values and the independent recovery result.

@@ -197,6 +197,46 @@ ambiguous about which run stranded what.
 `scripts/live_test_runner.py` is there for anything these do not cover; see its
 `--help`.
 
+### Directed static IPv4 network boot (ST77)
+
+Use this separately authorized arm with one inactive AIX/Linux partition,
+one Ethernet adapter, and one attached virtual disk. Reserve the interactive
+installer entry on the operator's boot server, confirm that it waits for input
+before writing a disk, and stop the guest cleanly before running the arm.
+Use a fresh private directory outside the checkout, mode 0700, for the fixture
+and results. Set `LIVE_TEST_NETBOOT_FIXTURE` in the checkout's local `.env` to
+the absolute path of a mode-0600 JSON file. The fixture contains:
+
+- The clean deployed Git `commit` and `tree`, expected HMC `host`, and exact
+  `system`, `partition`, `vios`, and `profile_uuid` UUIDs. The runner resolves
+  its configured system and LP3 names as well as fixture `vios_name`.
+- The saved `profile_name`, retained virtual `disk`, `mapping_id` (server
+  adapter/target), `nic_slot`, `scsi_slot`, and port `vlan`.
+- The product's `netboot` object with `adapter_mac`, `ip_address`,
+  `server_ip_address`, `gateway`, and `subnet_mask`; the intended `repository`
+  URL, full initramfs `image_marker` and `interactive_install: true`.
+
+Inspect the current and saved adapter configuration and independently capture
+the baseline before invoking the named procedure from the verified checkout:
+
+```sh
+uv run --no-sync python scripts/live_test_preflight.py --group lpar-netboot
+uv run --no-sync python scripts/live_lpar_netboot.py --results-file "$private_results"
+uv run --no-sync python scripts/live_test_recovery.py --results "$private_results"
+uv run --no-sync python scripts/live_test_evidence.py "$private_results"
+```
+
+Always run recovery after an attempted arm, including a failure. The arm opens
+a sealed console on the inactive guest and submits one product PowerOn after
+checkpointing its intent. The prepared network kernel identifies itself with
+the compact adapter MAC and `/ppc/ppc64/vmlinuz`; its command line must contain
+the expected Ethernet MAC, static client IP and stage2 repository before the
+expected initramfs banner. Keep the fixture's `.attempt` marker, private
+console capture, and result JSON. They are operator artifacts. Recovery reads
+the running partition's adapter and disk mapping. Installation and an additional
+boot require separate operator action.
+
+
 ### Reading the output
 
 Rows print as they complete. **Row subtask ids go up to 42, while the ids you
