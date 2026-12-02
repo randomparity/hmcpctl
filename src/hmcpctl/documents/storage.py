@@ -302,7 +302,7 @@ def _virtual_disks(container: object, owner: str) -> dict[str, Mapping[str, Any]
         link = disk.get("VolumeGroup")
         if isinstance(link, Mapping):
             # The guarded XML reader has already bound this link to the containing group.
-            normalized["VolumeGroup"] = {**link, "href": owner.casefold()}
+            normalized["VolumeGroup"] = {"rel": link["rel"], "href": owner.casefold()}
         disks[name] = normalized
     return disks
 

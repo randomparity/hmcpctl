@@ -150,6 +150,9 @@ def compare_group_children(posted, prepared, operation):
     [
         ("extend", "valid", None, 1),
         ("extend", "supplementary omission", None, 1),
+        ("extend", "unrelated physical mapping", None, 1),
+        ("extend", "physical mapping conflict", "mapped physical volume", 0),
+        ("extend", "physical mapping alias", "mapped physical volume", 0),
         ("extend", "annotated VIOS", None, 1),
         ("extend", "IsFibreChannelBacked", "IsFibreChannelBacked", 0),
         ("extend", "IsISCSIBacked", "IsISCSIBacked", 0),
@@ -187,7 +190,31 @@ def test_guarded_mutations_over_http(
         retained = pv_element(vios, "dev-299")
         retained.remove(retained.find("{*}ReservePolicyAlgorithm"))
     mapping = DET.fromstring(capture("rest-vios-scsi-mapping"))
-    release_virtual_disk_mapping(mapping)
+    if fault in (
+        "unrelated physical mapping",
+        "physical mapping conflict",
+        "physical mapping alias",
+    ):
+        row = mapping.find(".//{*}VirtualSCSIMapping")
+        storage = row.find("{*}Storage")
+        storage.remove(storage.find("{*}VirtualDisk"))
+        physical = copy.deepcopy(pv_element(vios, "dev-310"))
+        if fault == "physical mapping conflict":
+            change(physical, "UniqueDeviceID", "different-device")
+        if fault == "physical mapping alias":
+            change(physical, "VolumeName", "other-local-name")
+        storage.append(physical)
+        change(
+            row.find("{*}ServerAdapter"),
+            "BackingDeviceName",
+            physical.findtext("{*}VolumeName"),
+        )
+        target = row.find("{*}TargetDevice")[0]
+        target.tag = (
+            target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
+        )
+    else:
+        release_virtual_disk_mapping(mapping)
     group = DET.fromstring(capture("rest-volume-group"))
     change(pv_element(group, "dev-299"), "Description", "café")
     retained = pv_element(group, "dev-299")
@@ -268,6 +295,9 @@ def test_guarded_mutations_over_http(
         "annotated readback",
         "changed readback",
         "aliased owner",
+        "link-only alias",
+        "link-only unique",
+        "annotated owner link",
     ],
 )
 def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
@@ -302,6 +332,12 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     target_disk = copy.deepcopy(backed)
     change(target_disk, "UniqueDeviceID", "selected-disk-id")
     target_disk.find("{*}UniqueDeviceID").set("ksv", "V1_14_0")
+    if case == "annotated owner link":
+        ET.SubElement(
+            target_disk,
+            namespace + "VolumeGroup",
+            {"href": GROUP_PATH, "rel": "related"},
+        )
     selected.find(".//{*}VirtualDisks").append(target_disk)
     if case == "hidden root conflict":
         change(target_disk, "DiskName", "other-name")
@@ -314,7 +350,7 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     else:
         peer_disk = copy.deepcopy(backed)
         change(peer_disk, "UniqueDeviceID", "neighbor-disk-id")
-        if case == "aliased owner":
+        if case in ("aliased owner", "link-only alias"):
             change(peer_disk, "DiskName", "another-disk-name")
             change(peer_disk, "UniqueDeviceID", "selected-disk-id")
         group.find("{*}VirtualDisks").append(peer_disk)
@@ -330,11 +366,17 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
             "UniqueDeviceID",
             "neighbor-disk-id" if case == "conflicting owners" else "selected-disk-id",
         )
+    if case in ("link-only alias", "link-only unique"):
+        release_virtual_disk_mapping(projection)
     before = serialized(selected)
     after = DET.fromstring(extended_group(vios, original=before))
     disk_id = after.find(".//{*}VirtualDisks/{*}VirtualDisk/{*}UniqueDeviceID")
     if case in ("annotated readback", "changed readback"):
         disk_id.attrib.pop("ksv")
+    if case == "annotated owner link":
+        after.find(".//{*}VirtualDisks/{*}VirtualDisk/{*}VolumeGroup").set(
+            "ksv", "V1_14_0"
+        )
     if case == "changed readback":
         disk_id.text = "replacement-disk-id"
     respond(mock_hmc, VIOS_PATH, serialized(vios))
@@ -351,7 +393,13 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     post = mock_hmc.post(GROUP_PATH).mock(return_value=httpx.Response(200, text=before))
     deleted = mock_hmc.delete(GROUP_PATH)
     result = call_mutation(surface, "extend")
-    if case in ("matching owners", "annotated readback", "changed readback"):
+    if case in (
+        "matching owners",
+        "annotated readback",
+        "changed readback",
+        "link-only unique",
+        "annotated owner link",
+    ):
         if case == "changed readback":
             assert result is not None and "changed virtual disks" in result
         else:
@@ -363,6 +411,7 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
                 "conflicting owners": "conflicting",
                 "free neighbor": "physical inventory",
                 "aliased owner": "conflicting volume group owners",
+                "link-only alias": "conflicting volume group owners",
                 "hidden root conflict": "attribute mapped",
             }[case]
             in result

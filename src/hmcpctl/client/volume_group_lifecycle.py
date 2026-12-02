@@ -379,20 +379,6 @@ def _backing_owner(
                     return repository_owner
     else:
         link = backing.get("VolumeGroup")
-        if "UniqueDeviceID" in backing:
-            identity = device_identity(backing)
-            id_owners = {
-                uuid
-                for uuid, group in groups.items()
-                if any(
-                    "UniqueDeviceID" in disk and device_identity(disk) == identity
-                    for disk in group.disks.values()
-                )
-            }
-            if len(id_owners) > 1:
-                raise HMCError(
-                    "mapped virtual disk identity has conflicting volume group owners"
-                )
         owners = [
             uuid
             for uuid, group in groups.items()
@@ -414,7 +400,20 @@ def _backing_owner(
                 return linked
             owners = [uuid for uuid in owners if uuid == linked]
         if len(owners) == 1:
-            return owners[0]
+            owner = owners[0]
+            disk = groups[owner].disks[name]
+            if "UniqueDeviceID" in disk:
+                identity = device_identity(disk)
+                if any(
+                    "UniqueDeviceID" in other and device_identity(other) == identity
+                    for uuid, group in groups.items()
+                    if uuid != owner
+                    for other in group.disks.values()
+                ):
+                    raise HMCError(
+                        "mapped virtual disk identity has conflicting volume group owners"
+                    )
+            return owner
     raise HMCError(f"cannot attribute mapped {kind} {name!r} to one volume group")
 
 
@@ -501,6 +500,7 @@ def _inspect_consumers(
                 if "VolumeUniqueID" in known:
                     secondary_ids[name] = known["VolumeUniqueID"]
             aliases.update(paths)
+    physical_names = {identity: name for name, identity in (observed or {}).items()}
     mappings: dict[str, dict[str, object]] = {}
     for view in views:
         if "VirtualSCSIMappings" not in view:
@@ -508,7 +508,16 @@ def _inspect_consumers(
         rows = storage_items(view["VirtualSCSIMappings"], "VirtualSCSIMapping")
         for kind, name, backing, known_mapping in _backings(rows, mappings, vios):
             if kind == "PhysicalVolume":
-                if device_identity(backing) in referenced or name in aliases:
+                identity = device_identity(backing)
+                if (
+                    observed is not None
+                    and name in observed
+                    and observed[name] != identity
+                ) or (identity in physical_names and physical_names[identity] != name):
+                    raise HMCError(
+                        f"mapped physical volume {name!r} conflicts with its VIOS device identity"
+                    )
+                if identity in referenced or name in aliases:
                     if not local:
                         raise HMCError("another VIOS uses the selected disk")
                     raise ValueError(
