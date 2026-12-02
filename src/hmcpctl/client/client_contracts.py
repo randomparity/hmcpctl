@@ -378,8 +378,8 @@ class StorageClient(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def _get_vg_raw_xml(
-        self, vios_uuid: str, vg_uuid: str
-    ) -> tuple[str | None, Element, str]: ...
+        self, vios_uuid: str, vg_uuid: str, *, require_complete: bool = False
+    ) -> tuple[str | None, Element, bytes]: ...
 
     async def _post_vg_xml(
         self,
