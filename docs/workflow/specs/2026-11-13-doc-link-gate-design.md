@@ -29,8 +29,8 @@ that joins `static` and gets its matching prek hook (`id: doc-links`,
    Markdown meaning. Raw HTML comments continue to use the existing block handling.
    Line breaks are retained so that link text wrapped
    across lines (but not across a blank line) is still seen, the guard reads inline links and images `[text](target "title")`,
-   including `<target>` form, and reference definitions `[id]: target`. For inline links
-   spanning lines with a title, CommonMark supplies the boundaries of the outer link
+   including `<target>` form, and reference definitions `[id]: target`. For titled inline links and images,
+   CommonMark supplies the boundaries of the outer link
    and rendered images in its label. Each destination is checked on its own opening
    line. Text inside a title remains literal, including when a quote prefix appears
    on the continuation line.

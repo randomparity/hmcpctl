@@ -242,27 +242,20 @@ def _block_lines(tokens: list[Token], source: str) -> tuple[set[int], set[int]]:
     return code, other
 
 
-def _legacy_views(
-    text: str, code: set[int], other: set[int]
-) -> Iterator[tuple[int, str]]:
-    yield 0, _legacy_prose(text)
+def _prose_ranges(
+    size: int, code: set[int], other: set[int]
+) -> Iterator[tuple[int, int]]:
+    yield 0, size
     if code:
-        lines = text.split("\n")
         start = 0
-        for end in [*sorted(code | other), len(lines)]:
+        for end in [*sorted(code | other), size]:
             if start < end:
-                yield start, _legacy_prose("\n".join(lines[start:end]))
+                yield start, end
             start = end + 1
 
 
-def _raw_excluded_lines(lines: list[str], tokens: list[Token]) -> set[int]:
+def _raw_excluded_lines(lines: list[str], raw: set[int]) -> set[int]:
     """Delegate legacy comments and fences originating in raw HTML to the existing checker."""
-    raw = {
-        index
-        for token in tokens
-        if token.type == "html_block" and token.map is not None
-        for index in range(*token.map)
-    }
     if not raw:
         return set()
     # Only original raw HTML can start a comment here. Keep all its possible
@@ -298,7 +291,20 @@ def _views(
     covered = code.copy()
     lines = text.split("\n")
     prepared_lines = prepared.split("\n") if text != prepared else lines
-    raw_excluded = _raw_excluded_lines(lines, tokens)
+    ranges = list(_prose_ranges(len(lines), code, other))
+    raw = {
+        index
+        for token in tokens
+        if token.type == "html_block" and token.map is not None
+        for index in range(*token.map)
+    }
+    raw_excluded = {
+        start + index
+        for start, end in ranges
+        for index in _raw_excluded_lines(
+            lines[start:end], {i - start for i in range(start, end) if i in raw}
+        )
+    }
     for token in tokens:
         if token.type != "inline" or token.map is None:
             continue
@@ -313,7 +319,8 @@ def _views(
         )
         covered.update(range(start, end))
         yield _SourceView(start, prose, headings, set(), html_anchors)
-    for offset, rendered in _legacy_views(prepared, code, other):
+    for offset, end in ranges:
+        rendered = _legacy_prose("\n".join(prepared_lines[offset:end]))
         prose = _CODE_SPAN.sub(_blank, rendered)
         html_anchors = {
             anchor
@@ -449,10 +456,11 @@ def _block_titles(
         families[-1].append(destination)
 
     for family in families:
-        if not any(
-            d.title is not None and "\n" in content[d.start : d.end] for d in family
-        ):
+        titled = [d.title for d in family if d.title is not None]
+        if not titled:
             continue
+        for first_pos, last_pos in titled:
+            protected.append((position(first_pos), position(last_pos)))
         outer = family[0]
         groups.append(
             _TitledLink(
@@ -464,27 +472,16 @@ def _block_titles(
                 ],
             )
         )
-    if groups:
-        # Protect all sibling titles in this inline block. A delimiter in one
-        # title cannot open a code span that crosses another link.
-        for family in families:
-            for destination in family:
-                if destination.title is not None:
-                    first_pos, last_pos = destination.title
-                    protected.append((position(first_pos), position(last_pos)))
     return groups
 
 
-def _multiline_titles(text: str, blocks: list[Token]) -> tuple[list[_TitledLink], str]:
+def _titled_links(text: str, blocks: list[Token]) -> tuple[list[_TitledLink], str]:
     lines = text.split("\n")
     protected: list[tuple[tuple[int, int], tuple[int, int]]] = []
     groups = [
         title
         for block in blocks
-        if block.type == "inline"
-        and block.map is not None
-        and "\n" in block.content
-        and "](" in block.content
+        if block.type == "inline" and block.map is not None and "](" in block.content
         for title in _block_titles(
             block.content, block.map[0], lines, block.children or [], protected
         )
@@ -540,7 +537,7 @@ def _view_targets(
 def _targets(text: str, source: str) -> list[_Target]:
     """Source location, original spelling and resolution target for each visible link."""
     blocks = _BLOCKS.parse(text)
-    titles, prose_source = _multiline_titles(text, blocks)
+    titles, prose_source = _titled_links(text, blocks)
     found: Counter[_Target] = Counter()
     for view in _views(text, source, blocks, prose_source):
         occurrences = Counter(

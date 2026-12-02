@@ -576,3 +576,25 @@ def test_clean_repository_passes(tmp_path, capsys):
 
 def test_committed_repository_passes():
     assert check_doc_links.main([]) == 0
+
+
+@pytest.mark.parametrize("prefix", ["", "!"])
+@pytest.mark.parametrize("target", ["page.md", "missing.md"])
+def test_escaped_quote_in_title_preserves_real_destination(tmp_path, prefix, target):
+    page = prefix + rf'[help]({target} "type `\" [fake](ghost.md)`")'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == (
+        [] if target == "page.md" else ["page.md:1: missing: missing.md"]
+    )
+
+
+def test_indented_fence_before_raw_comment_preserves_hidden_link_and_anchor(tmp_path):
+    page = (
+        '    ~~~\n<details>\n<!-- draft\n\n[ghost](ghost.md) <a id="ghost"></a>\n\n'
+        "-->\n</details>\n\n[jump](#ghost) [live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:10: anchor: #ghost",
+        "page.md:10: missing: live.md",
+    ]
