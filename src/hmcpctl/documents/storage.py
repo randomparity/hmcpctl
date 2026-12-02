@@ -319,7 +319,9 @@ def _repositories(container: object) -> dict[str, Mapping[str, Any]]:
             normalized["OpticalMedia"] = {
                 **optical,
                 "VirtualOpticalMedia": [
-                    _identity_text(media[key], "MediaName", "MediaUDID")
+                    _identity_text(
+                        media[key], "MediaName", "MediaUDID", "Size", "MountType"
+                    )
                     for key in sorted(media)
                 ],
             }

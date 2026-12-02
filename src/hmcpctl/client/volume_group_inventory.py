@@ -107,11 +107,12 @@ def _check_associations(node: Element, kind: str, request: str, identity: str) -
                 continue
             if (
                 len(association)
+                or (association.text or "").strip()
                 or association.get("rel") != "related"
                 or association.attrib.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
             ):
                 raise ValueError(
-                    "storage ownership association has invalid identity attributes"
+                    "storage ownership association has invalid content or identity attributes"
                 )
             _reference(association.get("href"), request, "")
     if kind == "VolumeGroup":
@@ -147,17 +148,18 @@ def _mapping_identities(node: Element) -> None:
 def _child_identities(node: Element) -> None:
     fields = {
         "VirtualDisk": ("DiskName", "UniqueDeviceID"),
-        "VirtualOpticalMedia": ("MediaName", "MediaUDID"),
+        "VirtualOpticalMedia": ("MediaName", "MediaUDID", "Size", "MountType"),
         "VirtualMediaRepository": ("RepositoryName", "RepositorySize"),
         "LogicalUnit": ("UnitName", "UniqueDeviceID"),
     }
     for child in node.iter():
         names = fields.get(localname(child.tag))
         if names is not None:
-            name, optional = names
+            name, *optional = names
             _scalar(child, _UOM + name)
-            if child.find(_UOM + optional) is not None:
-                _scalar(child, _UOM + optional)
+            for field in optional:
+                if child.find(_UOM + field) is not None:
+                    _scalar(child, _UOM + field)
 
 
 def _resource(node: Element, kind: str, request: str) -> str:

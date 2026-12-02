@@ -324,7 +324,12 @@ def _repository(row: Mapping[str, Any]) -> tuple[object, ...]:
         leaf_text(row.get("RepositorySize")),
         tuple(
             sorted(
-                (name, leaf_text(m.get("MediaUDID")), m.get("Size"), m.get("MountType"))
+                (
+                    name,
+                    leaf_text(m.get("MediaUDID")),
+                    leaf_text(m.get("Size")),
+                    leaf_text(m.get("MountType")),
+                )
                 for name, m in media.items()
             )
         ),

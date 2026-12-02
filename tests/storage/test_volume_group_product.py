@@ -298,6 +298,8 @@ def test_guarded_mutations_over_http(
         "link-only alias",
         "link-only unique",
         "annotated owner link",
+        "accepted malformed owner link",
+        "uncertain malformed owner link",
     ],
 )
 def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
@@ -332,7 +334,7 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     target_disk = copy.deepcopy(backed)
     change(target_disk, "UniqueDeviceID", "selected-disk-id")
     target_disk.find("{*}UniqueDeviceID").set("ksv", "V1_14_0")
-    if case == "annotated owner link":
+    if "owner link" in case:
         ET.SubElement(
             target_disk,
             namespace + "VolumeGroup",
@@ -377,6 +379,10 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
         after.find(".//{*}VirtualDisks/{*}VirtualDisk/{*}VolumeGroup").set(
             "ksv", "V1_14_0"
         )
+    if "malformed owner link" in case:
+        after.find(
+            ".//{*}VirtualDisks/{*}VirtualDisk/{*}VolumeGroup"
+        ).text = "unexpected"
     if case == "changed readback":
         disk_id.text = "replacement-disk-id"
     respond(mock_hmc, VIOS_PATH, serialized(vios))
@@ -390,7 +396,10 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
             httpx.Response(200, content=ET.tostring(after)),
         ]
     )
-    post = mock_hmc.post(GROUP_PATH).mock(return_value=httpx.Response(200, text=before))
+    status = 500 if case == "uncertain malformed owner link" else 200
+    post = mock_hmc.post(GROUP_PATH).mock(
+        return_value=httpx.Response(status, text=before)
+    )
     deleted = mock_hmc.delete(GROUP_PATH)
     result = call_mutation(surface, "extend")
     if case in (
@@ -399,8 +408,18 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
         "changed readback",
         "link-only unique",
         "annotated owner link",
+        "accepted malformed owner link",
+        "uncertain malformed owner link",
     ):
-        if case == "changed readback":
+        if "malformed owner link" in case:
+            assert (
+                result is not None
+                and "unverified" in result
+                and "inspect" in result.lower()
+            )
+            if case == "uncertain malformed owner link":
+                assert "POST" in result and "500" in result
+        elif case == "changed readback":
             assert result is not None and "changed virtual disks" in result
         else:
             assert result is None

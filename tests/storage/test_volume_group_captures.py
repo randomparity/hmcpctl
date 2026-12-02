@@ -45,6 +45,8 @@ from hmcpctl.xmlutil import ATOM_NS
         "annotated media",
         "uncertain reordered media",
         "accepted changed medium",
+        "accepted changed size",
+        "supplementary changed size",
         "uncertain changed medium",
         "all occupied",
         "missing transport",
@@ -65,6 +67,8 @@ async def test_captured_extend(mock_hmc, case):
             "annotated media",
             "uncertain reordered media",
             "accepted changed medium",
+            "accepted changed size",
+            "supplementary changed size",
             "uncertain changed medium",
         )
         else capture("rest-volume-group")
@@ -74,9 +78,18 @@ async def test_captured_extend(mock_hmc, case):
         ".//{*}MediaRepositories/{*}VirtualMediaRepository"
     )
     if case == "annotated media":
-        for field in ("RepositoryName", "RepositorySize", "MediaName", "MediaUDID"):
+        for field in (
+            "RepositoryName",
+            "RepositorySize",
+            "MediaName",
+            "MediaUDID",
+            "Size",
+            "MountType",
+        ):
             for scalar in repo.findall(".//{*}" + field):
                 scalar.set("ksv", "V1_14_0")
+    if case == "supplementary changed size":
+        change(repo.find(".//{*}VirtualOpticalMedia"), "Size", "1.2345")
     if repo is not None:
         entry.find(".//{*}MediaRepositories").append(copy.deepcopy(repo))
     if case == "all occupied":
@@ -121,7 +134,14 @@ async def test_captured_extend(mock_hmc, case):
     )
     if case == "annotated media":
         after_tree = DET.fromstring(after)
-        for field in ("RepositoryName", "RepositorySize", "MediaName", "MediaUDID"):
+        for field in (
+            "RepositoryName",
+            "RepositorySize",
+            "MediaName",
+            "MediaUDID",
+            "Size",
+            "MountType",
+        ):
             for scalar in after_tree.findall(".//{*}" + field):
                 scalar.set("ksv", "V1_14_0")
         after = serialized(after_tree)
@@ -134,6 +154,7 @@ async def test_captured_extend(mock_hmc, case):
         "annotated media",
         "uncertain reordered media",
         "accepted changed medium",
+        "accepted changed size",
         "uncertain changed medium",
     ):
         reordered = DET.fromstring(after)
@@ -143,6 +164,8 @@ async def test_captured_extend(mock_hmc, case):
         media.append(first)
         if "changed medium" in case:
             change(first, "MediaUDID", "different-medium")
+        if case == "accepted changed size":
+            change(first, "Size", "1.2345")
         after = serialized(reordered)
     detail = mock_hmc.get(GROUP_PATH).mock(
         side_effect=[
@@ -159,6 +182,8 @@ async def test_captured_extend(mock_hmc, case):
     errors = {
         "uncertain reordered media": "readback shows physical volumes",
         "accepted changed medium": "changed repositories",
+        "accepted changed size": "changed repositories",
+        "supplementary changed size": "disagree about repository ownership",
         "uncertain changed medium": "state unverified.*changed repositories",
         "unchanged capture": "StoragePools and VolumeGroup inventory disagree",
         "all occupied": "does not report.*available",
@@ -191,6 +216,7 @@ async def test_captured_extend(mock_hmc, case):
             "wrong added secondary identity",
             "uncertain reordered media",
             "accepted changed medium",
+            "accepted changed size",
             "uncertain changed medium",
         )
     )
