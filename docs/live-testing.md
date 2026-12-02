@@ -245,6 +245,53 @@ Never repeat an interrupted run using that reservation. Any additional boot or
 installer interaction requires a new operator decision.
 
 
+### Private operator handoff for ST77
+
+The offline handoff helper accepts one confirmation for an invitation created by
+`live_test.netboot_handoff.await_assignment`. The named hardware arm currently
+uses its original fixture. The helper reads and writes local private files only.
+
+The issuer needs a fresh canonical absolute directory outside repositories,
+owned by the runner account with mode 0700. The issuer binds the attempt UUID,
+baseline SHA-256, successful discovery JobID and selected slot location to
+`switch-request.json`. The baseline digest identifies the HMC, partition, MAC
+and original fixture. The five-minute window uses the host's monotonic clock.
+A new process cannot resume an invitation by reusing its directory.
+
+The coordinator reads the challenge from the invitation and relays it on the
+agreed private operator channel. When the operator confirms the effective
+CentOS Stream 9 assignment for that invitation, publish the confirmation
+under the runner account. For example, using a private response file:
+
+```sh
+uv run --no-sync python scripts/live_netboot_handoff.py "$attempt_directory" < "$private_confirmation"
+```
+
+The UTF-8 JSON input has this shape. Supply the actual challenge, the newly
+confirmed stage2 URL and the operator's affirmative assignment decision.
+
+```json
+{
+  "challenge": "<challenge from switch-request.json>",
+  "effective_assignment": true,
+  "stage2_url": "http://source.example/install-tree"
+}
+```
+
+Include `repo_url` only when the operator has independently supplied the
+package source. Each URL is a literal expected guest value. Nothing fetches
+it or derives a package path. Same-account custody and the private
+conversation establish who supplied the confirmation. The invitation
+challenge correlates the reply with the waiting attempt.
+
+Exit 0 from the helper means it published the response. The issuer checks
+its own original request digest, challenge, affirmative decision and
+deadline. Only a successfully returned `Assignment` represents acceptance.
+Its digest identifies the durably saved `switch-accepted.json`, which includes
+the original request and the validated reply. Retain all private files.
+A timeout, missing acknowledgement, cancellation or validation error
+withholds acceptance. The handoff has no power or restoration operation.
+
 ### Reading the output
 
 Rows print as they complete. **Row subtask ids go up to 42, while the ids you
