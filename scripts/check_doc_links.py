@@ -43,6 +43,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _QUERY_TIMEOUT_SECONDS = 60
 
 _BLOCKS = MarkdownIt("commonmark").disable("text_join")
+_FENCE_BLOCKS = MarkdownIt("commonmark").disable(["html_block", "inline", "text_join"])
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _CODE_SPAN = re.compile(
     r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL
@@ -163,16 +164,19 @@ def _literal_end(parser: _CommentOpeners, source: str, pos: int) -> int:
                 quote = ""
             elif not quote:
                 if char == ">":
+                    parser.feed(source[pos : match.end()])
+                    if parser.cdata_elem:
+                        return _literal_end(parser, source, match.end())
                     return match.end()
                 quote = char
     return len(source)
 
 
 def _comment_stop(state: StateBlock, opening: int) -> int:
-    protected: dict[int, int] = state.env["balanced_fences"]
     pos = opening + 4
     if state.src.startswith((">", "->"), pos):
         return state.src.index(">", pos) + 1
+    protected: dict[int, int] = state.env["balanced_fences"]
     while match := _COMMENT_END.search(state.src, pos):
         line = bisect.bisect_left(state.eMarks, match.start())
         if line not in protected or state.bMarks[protected[line]] <= opening:
@@ -201,12 +205,22 @@ def _suffix_comment(state: StateBlock, stop: int) -> int | None:
         return None
     # A second comment can begin after the closer, in ordinary Markdown.
     # The inline tokenizer keeps code, titles and escaped openers literal.
-    children = _BLOCKS.parseInline(suffix + "\n-->")[0].children or []
+    blank = _BLANK_LINE.search(state.src, stop)
+    start = stop - 3
+    # Resolve a wrapped title or code span in its entire inline block before
+    # deciding whether this line has an opening delimiter at all.
+    blocks = _BLOCKS.parse(
+        "-->" + state.src[stop : blank.start() if blank else len(state.src)]
+    )
+    first = next(token for token in blocks if token.type == "inline")
+    children = _BLOCKS.parseInline(first.content + "\n-->")[0].children or []
     return next(
         (
-            stop + t.meta["source_range"][0]
-            for t in children
-            if t.type == "html_inline" and t.content.startswith("<!--")
+            position
+            for token in children
+            if token.type == "html_inline"
+            and token.content.startswith("<!--")
+            and (position := start + token.meta["source_range"][0]) < state.eMarks[line]
         ),
         None,
     )
@@ -268,11 +282,12 @@ def _visible_document(text: str) -> tuple[str, list[Token]]:
     if "<!--" not in text:
         return text, blocks
     balanced = {}
-    for token in blocks:
+    # Classify fences inside the raw HTML itself. A final newline makes every
+    # content line countable, including the last line of an unclosed fence.
+    for token in _FENCE_BLOCKS.parse(text + "\n"):
         if token.type == "fence" and token.map:
             first, end = token.map
-            # A fence token can extend to EOF without a closing marker.
-            if end - first > 1 and token.content.count("\n") == end - first - 2:
+            if token.content.count("\n") == end - first - 2:
                 balanced.update(dict.fromkeys(range(first, end), first))
     ranges: list[tuple[int, int]] = []
     raw = {
@@ -294,7 +309,7 @@ def _visible_document(text: str) -> tuple[str, list[Token]]:
         gap = " " + "\n" * text.count("\n", left, right)
         # A closer followed by prose still makes this a prose line, even
         # when four spaces separate the delimiter from its visible suffix.
-        if gap.endswith("\n") and _VISIBLE_SUFFIX.match(text, right):
+        if _VISIBLE_SUFFIX.match(text, right):
             gap += text[right - 3 : right]
         pieces.extend((text[start:left], gap))
         start = right

@@ -667,3 +667,21 @@ def test_raw_comment_closer_preserves_a_spaced_same_line_link(tmp_path):
     page = "<details>\n<!-- draft\n\n-->    [live](live.md)"
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:4: missing: live.md"]
+
+
+@pytest.mark.parametrize(
+    ("page", "line"),
+    [
+        ("<details>\n<!-- draft\n\n~~~\n--> [live](live.md)", 5),
+        ("<!-- draft\n\n~~~\n-->\n~~~\n-->\n\n[live](live.md)", 8),
+        ("<!-- draft -->   [live](live.md)", 1),
+        (
+            '<details>\n<!-- draft\n\n--> [guide](page.md "<!--\ncontinued") [live](live.md)',
+            5,
+        ),
+        ("<div>\n<script\n\n>\n<!-- literal\n</script>\n\n[live](live.md)", 8),
+    ],
+)
+def test_visible_link_at_raw_comment_boundaries(tmp_path, page, line):
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{line}: missing: live.md"]
