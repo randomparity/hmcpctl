@@ -185,45 +185,66 @@ def _comment_stop(state: StateBlock, opening: int) -> int:
     return len(state.src)
 
 
-def _continue_comment(state: StateBlock, opening: int, block_end: int) -> None:
+def _continue_comment(state: StateBlock, opening: int) -> int:
     ranges: list[tuple[int, int]] = state.env["raw_comments"]
-    while not ranges or opening >= ranges[-1][1]:
+    while True:
         stop = _comment_stop(state, opening)
         ranges.append((opening, stop))
-        if stop <= block_end:
-            return
         next_opening = _suffix_comment(state, stop)
         if next_opening is None:
-            return
+            return stop
         opening = next_opening
 
 
-def _suffix_comment(state: StateBlock, stop: int) -> int | None:
+def _suffix_tokens(state: StateBlock, stop: int) -> list[Token]:
     line = bisect.bisect_left(state.eMarks, stop)
     suffix = state.src[stop : state.eMarks[line]]
-    if "<!--" not in suffix:
-        return None
+    if "<" not in suffix:
+        return []
     # A second comment can begin after the closer, in ordinary Markdown.
     # The inline tokenizer keeps code, titles and escaped openers literal.
     blank = _BLANK_LINE.search(state.src, stop)
-    start = stop - 3
     # Resolve a wrapped title or code span in its entire inline block before
     # deciding whether this line has an opening delimiter at all.
     blocks = _BLOCKS.parse(
         "-->" + state.src[stop : blank.start() if blank else len(state.src)]
     )
     first = next(token for token in blocks if token.type == "inline")
-    children = _BLOCKS.parseInline(first.content + "\n-->")[0].children or []
+    return _BLOCKS.parseInline(first.content + "\n-->")[0].children or []
+
+
+def _suffix_comment(state: StateBlock, stop: int) -> int | None:
+    end = state.eMarks[bisect.bisect_left(state.eMarks, stop)]
     return next(
         (
-            position
-            for token in children
+            pos
+            for token in _suffix_tokens(state, stop)
             if token.type == "html_inline"
             and token.content.startswith("<!--")
-            and (position := start + token.meta["source_range"][0]) < state.eMarks[line]
+            and (pos := stop - 3 + token.meta["source_range"][0]) < end
         ),
         None,
     )
+
+
+def _html_after_closer(state: StateBlock, stop: int) -> _CommentOpeners:
+    # Carry real tags, including unfinished attributes, into the next source
+    # line. Code, link titles and literal comment openers cannot change HTML state.
+    end = state.eMarks[bisect.bisect_left(state.eMarks, stop)]
+    suffix = "-->" + state.src[stop:end]
+    tokens = _suffix_tokens(state, stop)
+    masks = [(left, right) for left, right, _ in _inline_masks(tokens)]
+    for token in tokens:
+        destination = token.meta.get("destination")
+        if destination and destination.title is not None:
+            left, right = destination.title
+            masks.append((left, right + 1))
+    visible = list(suffix)
+    for left, right in masks:
+        right = min(right, len(visible))
+        if left < right:
+            visible[left:right] = " " * (right - left)
+    return _CommentOpeners("".join(visible).replace("<!--", "    ") + "\n")
 
 
 def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bool:
@@ -231,29 +252,41 @@ def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bo
         return False
     if silent:
         return True
-    token = state.tokens[-1]
-    parser = _CommentOpeners(token.content)
+    lines = state.tokens[-1].content.split("\n")
     boundary = state.eMarks[state.line - 1]
-    literal_end = _literal_end(parser, state.src, boundary)
-    # Flush a final unfinished comment; its actual closer is located in the source.
-    parser.feed("-->")
-    lines = token.content.split("\n")
-    for relative, col in parser.positions:
-        line = start + relative
-        if line in state.env["raw_fences"]:
+    parser = _CommentOpeners("")
+    origin = line = start
+    stop = boundary
+    while line < state.line:
+        part = lines[line - start]
+        parser.feed("\n" if line in state.env["raw_fences"] else part + "\n")
+        if parser.rawdata.startswith("<!--"):
+            parser.feed("-->")
+        if not parser.positions:
+            line += 1
             continue
-        raw = state.src[state.bMarks[line] : state.eMarks[line]]
-        shift = raw.rfind("<!--") - lines[relative].rfind("<!--")
-        opening = state.bMarks[line] + shift + col
-        if state.src.startswith("<!--", opening):
-            _continue_comment(state, opening, boundary)
+        relative, col = parser.positions.pop(0)
+        source_line = origin + relative
+        raw = state.src[state.bMarks[source_line] : state.eMarks[source_line]]
+        shift = raw.rfind("<!--") - lines[source_line - start].rfind("<!--")
+        opening = state.bMarks[source_line] + shift + col
+        if not state.src.startswith("<!--", opening):
+            line += 1
+            continue
+        stop = _continue_comment(state, opening)
+        # A protected delimiter can keep the comment open beyond the end
+        # HTMLParser would choose. Resume only after the actual closing line.
+        origin = bisect.bisect_left(state.eMarks, stop)
+        line = origin + 1
+        parser = _html_after_closer(state, stop)
+        boundary = max(boundary, state.eMarks[origin])
+    literal_end = _literal_end(parser, state.src, boundary)
     if (
         literal_end > boundary
         and (opening := _suffix_comment(state, literal_end)) is not None
     ):
-        _continue_comment(state, opening, boundary)
-    ranges = state.env["raw_comments"]
-    stop = max(literal_end, ranges[-1][1] if ranges else 0)
+        stop = _continue_comment(state, opening)
+    stop = max(stop, literal_end)
     state.env["raw_end"] = stop
     state.line = max(state.line, min(end, bisect.bisect_left(state.eMarks, stop) + 1))
     return True
@@ -306,11 +339,13 @@ def _visible_document(text: str) -> tuple[str, list[Token]]:
     pieces = []
     start = 0
     for left, right in ranges:
-        gap = " " + "\n" * text.count("\n", left, right)
+        gap = "\n" * text.count("\n", left, right)
         # A closer followed by prose still makes this a prose line, even
         # when four spaces separate the delimiter from its visible suffix.
         if _VISIBLE_SUFFIX.match(text, right):
             gap += text[right - 3 : right]
+        elif not gap:
+            gap = " "
         pieces.extend((text[start:left], gap))
         start = right
     pieces.append(text[start:])

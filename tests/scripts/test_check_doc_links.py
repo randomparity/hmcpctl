@@ -685,3 +685,38 @@ def test_raw_comment_closer_preserves_a_spaced_same_line_link(tmp_path):
 def test_visible_link_at_raw_comment_boundaries(tmp_path, page, line):
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == [f"page.md:{line}: missing: live.md"]
+
+
+def test_indented_comment_preserves_same_line_link_and_anchor(tmp_path):
+    page = '   <!-- x -->   [live](live.md) <a id="live"></a>\n\n[jump](#live)'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:1: missing: live.md"]
+
+
+@pytest.mark.parametrize("literal", ['[guide](page.md "<!--")', r"\<!--", "`<!--`"])
+def test_standalone_comment_closer_resumes_markdown(tmp_path, literal):
+    page = f"<!-- a --> {literal} [live](live.md)\n\n# After\n[after](after.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: live.md",
+        "page.md:4: missing: after.md",
+    ]
+
+
+def test_script_inside_protected_comment_does_not_hide_next_comment(tmp_path):
+    page = (
+        "<details>\n<!-- first\n~~~\n-->\n<script>\n~~~\n--> [visible](live.md)\n"
+        "<!-- second [example](ghost.md) -->\n</details>"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:7: missing: live.md"]
+
+
+@pytest.mark.parametrize(
+    "context",
+    ["<script>\n<!-- literal\n</script>", '<span title="\n<!-- literal">'],
+)
+def test_raw_closer_preserves_visible_html_context(tmp_path, context):
+    page = f"<div>\n<!-- x --> {context}\n\n[live](live.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{page.count(chr(10)) + 1}: missing: live.md"]
