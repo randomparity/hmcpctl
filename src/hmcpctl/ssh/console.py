@@ -1536,19 +1536,49 @@ async def capture_lpar_console(
         stop_on_cancel: Return an interrupted outcome after cleanup instead of
             propagating cancellation; the CLI opts in for its SIGINT contract.
     """
+    return await _capture_with_observer(
+        hmc,
+        system_name,
+        lpar_name,
+        duration_seconds=duration_seconds,
+        max_bytes=max_bytes,
+        idle_timeout_seconds=idle_timeout_seconds,
+        on_chunk=on_chunk,
+        stop_on_cancel=stop_on_cancel,
+        on_end=None,
+    )
+
+
+async def _capture_with_observer(
+    hmc: HMCClient,
+    system_name: str,
+    lpar_name: str,
+    *,
+    duration_seconds: float,
+    max_bytes: int,
+    idle_timeout_seconds: float,
+    on_chunk: Callable[[bytes], None] | None,
+    stop_on_cancel: bool,
+    on_end: Callable[[], None] | None,
+) -> ConsoleCapture:
+    """Signal collection end synchronously before verifying session release."""
     _validate_bounds(duration_seconds, max_bytes, idle_timeout_seconds)
     data = b""
     session = ConsoleSession(hmc, system_name, lpar_name)
     try:
         async with session:
-            data, stop_reason, error = await _collect_output(
-                session,
-                duration_seconds,
-                max_bytes,
-                idle_timeout_seconds,
-                on_chunk,
-                stop_on_cancel,
-            )
+            try:
+                data, stop_reason, error = await _collect_output(
+                    session,
+                    duration_seconds,
+                    max_bytes,
+                    idle_timeout_seconds,
+                    on_chunk,
+                    stop_on_cancel,
+                )
+            finally:
+                if on_end is not None:
+                    on_end()
     except asyncio.CancelledError:
         if not stop_on_cancel:
             raise

@@ -5750,6 +5750,53 @@ def test_every_live_workflow_dispatch_has_exactly_client_and_tool_arguments():
 
 
 @pytest.mark.asyncio
+async def test_netboot_overlapping_runners_preserve_owner_receipts(
+    monkeypatch, tmp_path
+):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    _isolate_runner(monkeypatch)
+    path = tmp_path.resolve() / "results.json"
+    prepare = runner._prepare_selection
+    invocations = []
+
+    async def run():
+        return await runner.main(
+            group="lpar-netboot",
+            results_path=str(path),
+            config=live_config.LiveTestConfig(
+                netboot_fixture=str(path.parent / "fixture.json")
+            ),
+        )
+
+    async def record_jobs(_client, state):
+        invocations.append(state)
+        for job in ("discovery", "directed"):
+            state.record(77, job, "PASS", {"job_id": f"{job}-{len(invocations)}"})
+            state.checkpoint()
+
+    def interleave(*args, **kwargs):
+        selection = prepare(*args, **kwargs)
+        # Resume this runner only after the competing invocation has saved both receipts.
+        monkeypatch.setattr(runner, "_prepare_selection", prepare)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(asyncio.run, run()).result(timeout=30) == 0
+        return selection
+
+    monkeypatch.setattr(runner, "_prepare_selection", interleave)
+    monkeypatch.setitem(runner.SUBTASKS, 77, record_jobs)
+    assert await run() == 1
+    assert len(invocations) == 1
+    assert [
+        row["data"]["job_id"] for row in json.loads(path.read_text())["results"]
+    ] == [
+        "discovery-1",
+        "directed-1",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_main_uses_fresh_state_for_repeated_runs(monkeypatch, tmp_path):
     _isolate_runner(monkeypatch)
     seen_states = []
@@ -9178,7 +9225,8 @@ async def test_partial_results_write_failure_does_not_mask_the_run_failure(
     error = RuntimeError("boom")
     _baseline_then_raise(monkeypatch, error)
 
-    def refuse(_path, _document):
+    def refuse(_path, _document, *, durable):
+        assert not durable
         raise OSError("disk full")
 
     monkeypatch.setattr(evidence, "write_results", refuse)
