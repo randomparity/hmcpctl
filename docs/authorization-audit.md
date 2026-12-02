@@ -510,6 +510,7 @@ attach your own handler: your handler has no such queue. See
 | `target-unboundable` | deny | the tool's selectors cannot bound it, so no `targets` table can |
 | `target-selector-absent` | deny | a declared selector was omitted from the call |
 | `target-not-granted` | deny | no grant allowed that combination of targets |
+| `netboot-not-granted` | deny | the matching PowerOn grants did not authorize a network boot |
 
 There is deliberately no `connection-selector-unreadable`: `reason` names the
 *decision* and `state` names the *input*, and the connection dimension has one denial

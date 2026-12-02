@@ -25,7 +25,14 @@ from ...documents.lpar_memory import (
     LparMemoryStatisticsReset,
 )
 from ...documents.lpar_processors import LparProcessorChange, LparProcessorMove
-from ...jobs import BootMode, PowerOnKeylock, PowerOnOperationType
+from ...jobs import (
+    BootMode,
+    Netboot,
+    PowerOnKeylock,
+    PowerOnOperationType,
+    validate_power_on_activation,
+    validate_wait_timing,
+)
 from ...operations.affinity.rest import ProvisionAffinityAssessment
 from ...operations.lpar.activation import (
     LparPowerOnOutcome,
@@ -472,10 +479,11 @@ def hmc_power_on_lpar(
     operation_type: PowerOnOperationType | None = None,
     keylock: PowerOnKeylock | None = None,
     *,
+    netboot: Netboot | None = None,
     profile: str | None = None,
     system_name_or_uuid: str | None = None,
 ) -> LparPowerOnOutcome:
-    """Submit a PowerOn job for a logical partition, optionally against a partition-profile UUID — not `profile`, which selects the HMC connection.
+    """Activate a logical partition, optionally using a partition-profile UUID or an authorized static IPv4 network boot.
 
     lpar_name_or_uuid: accepts either a PartitionName or a UUID
     (find it with hmc_list_lpars). Returns ``already_activated``, nullable ``job``,
@@ -493,11 +501,11 @@ def hmc_power_on_lpar(
     covers memory or processor changes, which the profile activation discards
     too (see ``partition_profile_uuid``).
 
-    The HMC accepts PowerOn only from the 'not activated' state. If the
-    partition is already activated — 'running', 'starting' or 'open firmware' —
+    The HMC accepts PowerOn only from the 'not activated' state. For ordinary
+    activation, if the partition is already activated — 'running', 'starting' or 'open firmware' —
     ``already_activated`` is true, ``job`` is null, and ``message`` names the
     state and explains that no job was submitted. Any other state is refused
-    with an error naming it, and no job is submitted. Pass force=True to skip
+    with an error naming it, and no job is submitted. For ordinary activation, pass force=True to skip
     this check and submit PowerOn unconditionally; the HMC then fails the job
     from any state but 'not activated'.
 
@@ -510,10 +518,10 @@ def hmc_power_on_lpar(
 
     Args:
         lpar_name_or_uuid: PartitionName or UUID of the logical partition to power on.
-        wait: Whether to poll the submitted job until terminal or timed out.
-        timeout_seconds: Maximum polling duration in seconds when waiting.
-        poll_interval: Seconds between job polls when waiting; must be positive.
-        force: Submit PowerOn whatever state the partition reports.
+        wait: Whether to poll the submitted PowerOn job. Netboot always waits for adapter discovery.
+        timeout_seconds: Maximum seconds per job for netboot discovery and, when requested, PowerOn.
+        poll_interval: Positive seconds between netboot discovery polls and any requested PowerOn polls.
+        force: Skip the ordinary activation state check. Netboot requires an inactive partition.
         profile: Optional configured HMC connection profile name — not the
             partition profile, which is partition_profile_uuid; uses the default
             when omitted.
@@ -535,15 +543,30 @@ def hmc_power_on_lpar(
             hmc_modify_lpar, hmc_dlpar_mem or hmc_dlpar_proc, and adapter changes.
             CurrentProfileSync On copies a change into the partition's current
             profile only, so it survives activating that profile and no other.
-            When omitted the partition activates against its current configuration.
+            Ordinary activation uses the current configuration when omitted. Netboot
+            requires this UUID and refuses an active partition even with force.
         operation_type: PowerOn operation type; activate states the default
             explicitly and is never sent, because the HMC refuses an
             OperationType parameter for it.
+        netboot: Static IPv4 network boot coordinates. Set operation_type=netboot,
+            partition_profile_uuid and adapter_mac, ip_address, server_ip_address,
+            gateway and subnet_mask in netboot. The server must be operator-allowlisted
+            and the matching MCP grant must enable allow_netboot. An inactive AIX/Linux
+            partition and a unique MAC match on the profile are required even with force.
         keylock: Keylock position to activate with — manual or norm (normal), the
             PowerOn job's own spelling, not the creation-time normal/manual/auto.
             Omit it to send no keylock parameter and leave the position to the HMC.
     """
 
+    if operation_type == "netboot" or netboot is not None:
+        validate_wait_timing(True, timeout_seconds, poll_interval)
+        validate_power_on_activation(
+            boot_mode,
+            operation_type,
+            keylock,
+            profile_uuid=partition_profile_uuid,
+            netboot=netboot,
+        )
     return with_client(
         lambda hmc: power_on_lpar(
             hmc,
@@ -559,6 +582,7 @@ def hmc_power_on_lpar(
             partition_profile_uuid=partition_profile_uuid,
             operation_type=operation_type,
             keylock=keylock,
+            netboot=netboot,
         ),
         profile=profile,
     )

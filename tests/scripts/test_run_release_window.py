@@ -769,6 +769,43 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(
+    ("returncode", "surviving_group"),
+    [(0, False), (None, True), (0, True)],
+)
+def test_stop_distinguishes_exited_leader_from_live_group(
+    monkeypatch, returncode, surviving_group
+):
+    from unittest.mock import Mock
+
+    import run_release_window as command
+
+    process = Mock(pid=1234)
+    process.poll.return_value = returncode
+    signals = []
+    denied = PermissionError("group signal denied")
+
+    def kill_group(pid, sig):
+        assert pid == process.pid
+        signals.append(sig)
+        if sig:
+            raise denied
+        if not surviving_group:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(command.os, "killpg", kill_group)
+    if surviving_group:
+        with pytest.raises(PermissionError) as error:
+            command.Execution.stop(process, command.signal.SIGKILL)
+        assert error.value is denied
+    else:
+        command.Execution.stop(process, command.signal.SIGKILL)
+    process.poll.assert_called_once_with()
+    assert signals == (
+        [command.signal.SIGKILL] if returncode is None else [command.signal.SIGKILL, 0]
+    )
+
+
+@pytest.mark.parametrize(
     "boundary", ["open", "spawn", "read", "write", "wait", "close"]
 )
 def test_orchestration_failure_retains_bounded_private_context(

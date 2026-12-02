@@ -5,13 +5,16 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import typer
+from pydantic import ValidationError
 from rich.text import Text
 
 from ...jobs import (
     BootMode,
+    Netboot,
     PowerOffOperation,
     PowerOnKeylock,
     PowerOnOperationType,
+    validate_power_on_activation,
     validate_wait_timing,
 )
 from ...operations.lpar.activation import (
@@ -28,14 +31,24 @@ from ..runtime import with_client
 def lpars_power_on(
     name_or_uuid: str = typer.Argument(..., help="Partition name or UUID"),
     wait: bool = typer.Option(
-        False, "--wait/--no-wait", help="Wait for job completion"
+        False,
+        "--wait/--no-wait",
+        help="Wait for PowerOn completion. Netboot always waits for adapter discovery.",
     ),
-    timeout: int = typer.Option(300, "--timeout", help="Seconds to wait (with --wait)"),
+    timeout: int = typer.Option(
+        300,
+        "--timeout",
+        help="Seconds per job for netboot discovery and, with --wait, PowerOn.",
+    ),
     interval: int = typer.Option(
-        5, "--interval", help="Poll interval seconds (with --wait)"
+        5,
+        "--interval",
+        help="Seconds between netboot discovery polls and, with --wait, PowerOn polls.",
     ),
     force: bool = typer.Option(
-        False, "--force", help="Submit whatever the partition state"
+        False,
+        "--force",
+        help="Skip the ordinary activation state check. Netboot requires an inactive partition.",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
     system: str | None = typer.Option(
@@ -72,10 +85,63 @@ def lpars_power_on(
         "--keylock",
         help="Keylock position to activate with (norm is normal); omitted, the HMC decides",
     ),
+    adapter_mac: str | None = typer.Option(
+        None, "--adapter-mac", help="Network boot profile adapter MAC"
+    ),
+    ip_address: str | None = typer.Option(
+        None, "--ip-address", help="Network boot client IPv4 address"
+    ),
+    server_ip_address: str | None = typer.Option(
+        None, "--server-ip-address", help="Allowlisted boot server IPv4 address"
+    ),
+    gateway: str | None = typer.Option(
+        None, "--gateway", help="Network boot IPv4 gateway"
+    ),
+    subnet_mask: str | None = typer.Option(
+        None, "--subnet-mask", help="Network boot dotted IPv4 netmask"
+    ),
 ) -> None:
     """Power on an LPAR (submits a PowerOn job)."""
-    validate_wait_timing(wait, timeout, interval)
-    _confirm_power(name_or_uuid, "PowerOn", yes)
+    if operation_type != "netboot":
+        validate_wait_timing(wait, timeout, interval)
+    coordinates = {
+        "adapter_mac": adapter_mac,
+        "ip_address": ip_address,
+        "server_ip_address": server_ip_address,
+        "gateway": gateway,
+        "subnet_mask": subnet_mask,
+    }
+    supplied = {key: value for key, value in coordinates.items() if value is not None}
+    try:
+        netboot = (
+            Netboot.model_validate(supplied)
+            if supplied or operation_type == "netboot"
+            else None
+        )
+        if netboot is not None:
+            validate_wait_timing(True, timeout, interval)
+            validate_power_on_activation(
+                boot_mode,
+                operation_type,
+                keylock,
+                profile_uuid=partition_profile,
+                netboot=netboot,
+            )
+    except ValidationError as exc:
+        problems = [
+            f"--{str(error['loc'][0]).replace('_', '-')}: {error['msg']}"
+            for error in exc.errors(include_url=False, include_input=False)
+        ]
+        raise typer.BadParameter(terminal_field(", ".join(problems), err=True)) from exc
+    except ValueError as exc:
+        message = (
+            str(exc)
+            .replace("partition_profile_uuid", "--partition-profile")
+            .replace("timeout_seconds", "--timeout")
+            .replace("poll_interval", "--interval")
+        )
+        raise typer.BadParameter(terminal_field(message, err=True)) from exc
+    _confirm_power(name_or_uuid, "PowerOn netboot" if netboot else "PowerOn", yes)
     result = with_client(
         lambda hmc: power_on_lpar(
             hmc,
@@ -90,6 +156,7 @@ def lpars_power_on(
             partition_profile_uuid=partition_profile,
             operation_type=operation_type,
             keylock=keylock,
+            netboot=netboot,
         )
     )
     _render_power_on(result, name_or_uuid)

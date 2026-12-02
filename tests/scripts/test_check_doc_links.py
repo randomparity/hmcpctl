@@ -169,6 +169,236 @@ def test_external_and_code_links_skipped(tmp_path):
     assert _report(root) == ["page.md:17: missing: gone-real.md"]
 
 
+@pytest.mark.parametrize(
+    ("prefix", "indent"),
+    [
+        ("", "    "),
+        ("# Heading\n", "\t"),
+        ("- Item\n\n", "      "),
+        ("10. Item\n\n", "        "),
+    ],
+)
+def test_indented_code_skips_examples_and_preserves_line_numbers(
+    tmp_path, prefix, indent
+):
+    page = (
+        f"{prefix}{indent}[example](literal.md)\n"
+        f"{indent}```\n"
+        "\n[ok](page.md) [broken](real.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{prefix.count(chr(10)) + 4}: missing: real.md"]
+
+
+@pytest.mark.parametrize("prefix", ["Paragraph\n", "- Item\n\n", "10. Item\n\n"])
+def test_indented_continuation_checks_real_links(tmp_path, prefix):
+    page = f"{prefix}    [ok](page.md) [broken](real.md)\n"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [f"page.md:{prefix.count(chr(10)) + 1}: missing: real.md"]
+
+
+@pytest.mark.parametrize(
+    ("page", "reports"),
+    [
+        (
+            "- ```sample``` [real](one.md)\n\n[real](two.md)",
+            [(1, "one.md"), (3, "two.md")],
+        ),
+        ("- ```txt\n  literal\n\n[real](missing.md)", [(4, "missing.md")]),
+        ("[Note]: page.md is current\n    [real](missing.md)", [(2, "missing.md")]),
+        ("<!-- draft\n~~~md\n[example](literal.md)\n~~~", []),
+        (
+            "- item\n> quote\n\n    [example](literal.md)\n[real](real.md)",
+            [(5, "real.md")],
+        ),
+        ("Title\n--\n    [example](literal.md)\n[real](real.md)", [(4, "real.md")]),
+        ("Introduction\n[ref]: page.md\n    [real](missing.md)", [(3, "missing.md")]),
+        (
+            "<!-- note\nends -->\n    [example](literal.md)\n[real](real.md)",
+            [(4, "real.md")],
+        ),
+        (
+            "- " * 9 + "item\nlazy continuation\n\n    [real](real.md)",
+            [(4, "real.md")],
+        ),
+        ("- first\nlazy continuation\n\n    [real](missing.md)", [(4, "missing.md")]),
+        ("> quoted paragraph\n    [real](missing.md)", [(2, "missing.md")]),
+        (
+            "Use `<!--` to open a comment.\n\n    -->\n\n[real](real.md)\n\n<!-- end -->",
+            [(5, "real.md")],
+        ),
+        (
+            '[ref]: page.md "literal `[example](literal.md)`"\n\n[real](gone.md)',
+            [(3, "gone.md")],
+        ),
+        (
+            '[syntax](page.md "Type `") and [guide](missing.md) <!-- literal ` -->',
+            [(1, "missing.md")],
+        ),
+        (
+            '> [syntax](page.md\n> "Type `") and [guide](missing.md) <!-- literal ` -->',
+            [(2, "missing.md")],
+        ),
+        (
+            '![`[example](ghost.md)`](page.md "Type `") [guide](missing.md) <!-- literal ` -->',
+            [(1, "missing.md")],
+        ),
+        ("<!-- [hidden](ghost.md) --->\n[after](missing.md)", [(2, "missing.md")]),
+        ("- A lone `\n- [real](missing.md) <!-- ` -->", [(2, "missing.md")]),
+        (
+            "A lone ` and [real](missing.md)\n<!-- ` [example](ignored.md) -->",
+            [(1, "missing.md")],
+        ),
+        ("<!-- `code` [example](literal.md) -->\n[real](real.md)", [(2, "real.md")]),
+        ("<!-- note -->\n    [example](literal.md)\n[real](real.md)", [(3, "real.md")]),
+    ],
+)
+def test_code_at_paragraph_boundaries(tmp_path, page, reports):
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        f"page.md:{line}: missing: {target}" for line, target in reports
+    ]
+
+
+@pytest.mark.parametrize(
+    "nested",
+    [
+        "- " * 10 + "    `\n# [real](gone.md) `",
+        "- " * 11 + "# H\nplain\n\n    [literal](literal.md)",
+        "> " * 20 + "nested",
+        "> " * 19 + "- item",
+    ],
+)
+@pytest.mark.parametrize("linked", [False, True], ids=["document", "fragment-target"])
+def test_nesting_limit_reports_document_and_opening_line(
+    tmp_path, capsys, nested, linked
+):
+    files = {"nested.md": "# Section\n\n" + nested}
+    if linked:
+        files["a.md"] = "[target](nested.md#section)\n"
+        # A later scan of nested.md cannot produce the expected result: this
+        # intervening document would fail first if fragment lookup skipped it.
+        files["middle.md"] = "> " * 20 + "another deep document"
+    root = _repo(tmp_path / "repo", files)
+    assert check_doc_links.main(["--repo-root", str(root)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == (
+        "ERROR: nested.md:3: Markdown nesting limit reached (20 token levels); "
+        "reduce list or blockquote nesting so the document can be checked.\n"
+    )
+
+
+@pytest.mark.parametrize("literal", ["<!--", "A lone `", "~~~"])
+def test_literal_delimiter_cannot_hide_the_following_link(tmp_path, literal):
+    page = f"    {literal}\n[real](missing.md) ` -->\n"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:2: missing: missing.md"]
+
+
+def test_paragraph_and_indented_fence_markers_cannot_hide_a_link(tmp_path):
+    page = "Paragraph\n    ~~~\n\n    ~~~\n[real](gone.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:5: missing: gone.md"]
+
+
+def test_indented_example_cannot_join_separate_parts_of_a_link(tmp_path):
+    page = "[example](\n\n    literal ~~~\nmissing.md)\n\n[real](page.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == []
+
+
+def test_literal_fence_does_not_expose_an_unclosed_comment(tmp_path):
+    page = "    ~~~\n<!--\n[example](ghost.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == []
+
+
+def test_indented_anchors_do_not_resolve_fragments(tmp_path):
+    page = "    <a id='ghost'></a>\n    > # Ghost\n\n[example](#ghost)\n"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:4: anchor: #ghost"]
+
+
+@pytest.mark.parametrize(
+    ("outer", "images", "expected"),
+    [
+        ("page.md", ["absent.png"], [(2, "absent.png")]),
+        (
+            "absent.md",
+            ["absent.png", "other.png"],
+            [(1, "absent.md"), (2, "absent.png"), (3, "other.png")],
+        ),
+        ("page.md", ["icon.png"], []),
+    ],
+)
+def test_multiline_titled_link_and_rendered_images(tmp_path, outer, images, expected):
+    label = "\n".join(f"> ![icon]({image})" for image in images)
+    page = f'> [outer\n{label}]({outer}\n> "Type [literal](ghost.md)")'
+    root = _repo(tmp_path / "repo", {"page.md": page, "icon.png": "present"})
+    assert _report(root) == [
+        f"page.md:{line}: missing: {target}" for line, target in expected
+    ]
+
+
+@pytest.mark.parametrize("title", ['""', "''", "()", '"Type [sample](ghost.md)"'])
+def test_wrapped_link_reports_outer_destination_with_any_title(tmp_path, title):
+    page = f"> [help](missing.md\n> {title})"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:1: missing: missing.md"]
+
+
+def test_wrapped_title_keeps_source_spelling_and_neighboring_links(tmp_path):
+    page = (
+        "> [before](first.md) [help](<missing file.md>\n"
+        '> "Literal [fake](ghost.md)") [after](last.md)'
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: <missing file.md>",
+        "page.md:1: missing: first.md",
+        "page.md:2: missing: last.md",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        ('> [first](page.md\n> "a `") [second](lost.md\n> "b `")', [(2, "lost.md")]),
+        (
+            '> [outer\n> ![child](pic.png\n> "title")](\n> outer.md)',
+            [(1, "outer.md"), (2, "pic.png")],
+        ),
+        (
+            '> [existing](page&#46;md\n> "") [missing](absent&#46;md\n> "")',
+            [(2, "absent&#46;md")],
+        ),
+    ],
+)
+def test_multiline_title_boundaries_and_resolved_destinations(tmp_path, page, expected):
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        f"page.md:{line}: missing: {target}" for line, target in expected
+    ]
+
+
+def test_wrapped_title_between_single_line_titles(tmp_path):
+    page = '> [one](page.md "a `") [two](lost.md\n> "b `") [end](last.md "c `")'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: lost.md",
+        "page.md:2: missing: last.md",
+    ]
+
+
+def test_ordinary_link_and_indented_multiline_example(tmp_path):
+    page = (
+        '    > [outer\n    > ![pic](fake.png)](fake.md\n    > "")\n\n[real](missing.md)'
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:5: missing: missing.md"]
+
+
 def test_code_span_does_not_cross_a_blank_line(tmp_path):
     page = "A lone ` backtick.\n\n[gone](gone.md)\n\nThen `code`.\n"
     root = _repo(tmp_path / "repo", {"page.md": page})
