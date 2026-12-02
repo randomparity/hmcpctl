@@ -321,6 +321,88 @@ def test_indented_anchors_do_not_resolve_fragments(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("count", "visible"), [(1, True), (2, False), (3, True), (4, False)]
+)
+def test_backtick_escapes_beside_comment(tmp_path, count, visible):
+    slashes = "\\" * count
+    page = (
+        f"Type {slashes}` then [guide](missing.md) <!-- literal ` -->\n"
+        f"\n{slashes}<!-- [comment](comment.md) -->\n"
+        "\n[after](after.md)\n"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    expected = (
+        ["page.md:1: missing: missing.md", "page.md:3: missing: comment.md"]
+        if visible
+        else []
+    )
+    assert _report(root) == [*expected, "page.md:5: missing: after.md"]
+
+
+@pytest.mark.parametrize("slashes, visible", [(1, True), (2, False)])
+def test_escaped_comment_opener_preserves_rendered_html_anchor(
+    tmp_path, slashes, visible
+):
+    page = "\\" * slashes + "<!-- <a id='jump'></a> -->\n\n[go](#jump)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ([] if visible else ["page.md:3: anchor: #jump"])
+
+
+def test_inline_escapes_preserve_existing_raw_comment_mask(tmp_path):
+    page = (
+        "<details>\n<!-- draft\n\n[ghost](ghost.md) <a id='ghost'></a>\n-->\n</details>\n\n"
+        r"Type \` then [live](gone.md) <!-- literal ` -->"
+        "\n\n[jump](#ghost)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:8: missing: gone.md",
+        "page.md:10: anchor: #ghost",
+    ]
+
+
+def test_html_anchor_example_in_link_title_cannot_resolve_fragment(tmp_path):
+    page = """[help](page.md "Type `<a id='ghost'></a>`")
+
+[jump](#ghost)"""
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:3: anchor: #ghost"]
+
+
+def test_fenced_closer_cannot_end_legacy_raw_comment(tmp_path):
+    page = (
+        "<details>\n<!-- draft\n\n~~~\n-->\n~~~\n\n"
+        "[ghost](ghost.md) <a id='ghost'></a>\n\n-->\n</details>\n\n[jump](#ghost)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:13: anchor: #ghost"]
+
+
+@pytest.mark.parametrize("outer", ["page.md", "missing.md"])
+def test_wrapped_quote_link_title_contains_a_literal_link(tmp_path, outer):
+    page = f'> [help]({outer}\n> "Type `[example](ghost.md)`")'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == (
+        [] if outer == "page.md" else ["page.md:1: missing: missing.md"]
+    )
+
+
+def test_legacy_fence_opened_in_raw_html_owns_following_inline_block(tmp_path):
+    page = (
+        '[jump](#ghost)\n\n<details>\n~~~\n\n[hidden](ghost.md) <a id="ghost"></a>\n\n'
+        "</details>\n~~~"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:1: anchor: #ghost"]
+
+
+def test_inline_code_cannot_pair_backticks_across_list_items(tmp_path):
+    page = "- A lone `\n- [one](one.md) ` [two](two.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:2: missing: one.md", "page.md:2: missing: two.md"]
+
+
+@pytest.mark.parametrize(
     ("outer", "images", "expected"),
     [
         ("page.md", ["absent.png"], [(2, "absent.png")]),
@@ -494,3 +576,25 @@ def test_clean_repository_passes(tmp_path, capsys):
 
 def test_committed_repository_passes():
     assert check_doc_links.main([]) == 0
+
+
+@pytest.mark.parametrize("prefix", ["", "!"])
+@pytest.mark.parametrize("target", ["page.md", "missing.md"])
+def test_escaped_quote_in_title_preserves_real_destination(tmp_path, prefix, target):
+    page = prefix + rf'[help]({target} "type `\" [fake](ghost.md)`")'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == (
+        [] if target == "page.md" else ["page.md:1: missing: missing.md"]
+    )
+
+
+def test_indented_fence_before_raw_comment_preserves_hidden_link_and_anchor(tmp_path):
+    page = (
+        '    ~~~\n<details>\n<!-- draft\n\n[ghost](ghost.md) <a id="ghost"></a>\n\n'
+        "-->\n</details>\n\n[jump](#ghost) [live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:10: anchor: #ghost",
+        "page.md:10: missing: live.md",
+    ]
