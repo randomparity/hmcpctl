@@ -1197,7 +1197,10 @@ class StorageMixin:
         }
         if etag:
             headers["If-Match"] = etag
-        body = ET.tostring(vg_elem, encoding="unicode", xml_declaration=False)
+        # XML parsers normalize literal CR and CRLF. Preserve the admitted text on the wire.
+        body = ET.tostring(vg_elem, encoding="unicode", xml_declaration=False).replace(
+            "\r", "&#13;"
+        )
 
         async def dispatch() -> httpx.Response:
             resp = await self._request_with_uuid_path_arguments(

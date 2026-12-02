@@ -115,7 +115,7 @@ def call_mutation(surface, operation):
     return None
 
 
-def compare_group_children(posted, prepared, operation):
+def compare_group_children(posted, prepared, operation, description):
     body = DET.fromstring(posted)
     original = copy.deepcopy(prepared.find(".//{*}content")[0])
     submitted = body.find("{*}PhysicalVolumes").findall("{*}PhysicalVolume")
@@ -137,11 +137,12 @@ def compare_group_children(posted, prepared, operation):
             [representation(child) for child in node],
         )
 
-    assert representation(original) == representation(body)
     member = pv_element(body, "dev-299")
-    assert member.findtext("{*}Description") == "final café"
+    assert pv_element(prepared, "dev-299").findtext("{*}Description") == description
+    assert member.findtext("{*}Description") == description
     assert member.findtext("{*}ReservePolicy") == "NoReserve"
     assert member.findtext("{*}ReservePolicyAlgorithm") == "Failover"
+    assert representation(original) == representation(body)
 
 
 def mapping_observation(vios, fault):
@@ -227,6 +228,10 @@ def mapping_observation(vios, fault):
         ("extend", "unreadable acknowledgement charset", "Unsupported XML encoding", 1),
         ("extend", "invalid acknowledgement bytes", "Failed to parse", 1),
         ("reduce", "valid", None, 1),
+        ("extend", "CRLF description", None, 1),
+        ("extend", "LF description", None, 1),
+        ("reduce", "CRLF description", None, 1),
+        ("reduce", "LF description", None, 1),
         ("reduce", "padded member", None, 1),
         ("reduce", "duplicate padded member", "duplicate PhysicalVolume", 0),
         ("delete", "valid", None, 1),
@@ -311,6 +316,16 @@ def test_guarded_mutations_over_http(
     if fault == "identity conflict":
         change(pv_element(after, "dev-299"), "UniqueDeviceID", "different-disk")
     final_bytes = ET.tostring(final, encoding="iso-8859-1", xml_declaration=True)
+    after_bytes = ET.tostring(after, encoding="utf-8")
+    description = "final café"
+    if fault in ("CRLF description", "LF description"):
+        newline = b"&#13;&#10;" if fault == "CRLF description" else b"&#10;"
+        wire_text = b"bay 1" + newline + b"rack 7"
+        description = (
+            "bay 1" + ("\r\n" if fault == "CRLF description" else "\n") + "rack 7"
+        )
+        final_bytes = final_bytes.replace("final café".encode("iso-8859-1"), wire_text)
+        after_bytes = after_bytes.replace("café".encode(), wire_text)
     if fault == "invalid encoding":
         final_bytes = ET.tostring(final, encoding="utf-8").replace(
             "café".encode(), bytes([255])
@@ -355,7 +370,7 @@ def test_guarded_mutations_over_http(
         side_effect=[
             httpx.Response(200, content=ET.tostring(initial_detail)),
             httpx.Response(200, content=final_bytes, headers={"ETag": '"verified"'}),
-            httpx.Response(200, content=ET.tostring(after)),
+            httpx.Response(200, content=after_bytes),
         ]
     )
     acknowledgement = before.encode()
@@ -397,7 +412,10 @@ def test_guarded_mutations_over_http(
             assert "inspect" in outcome.lower() and "readback shows" in outcome
         assert detail.call_count == 3
         assert post.calls.last.request.headers["If-Match"] == '"verified"'
-        compare_group_children(post.calls.last.request.content, final, operation)
+        prepared = DET.fromstring(detail.calls[1].response.content)
+        compare_group_children(
+            post.calls.last.request.content, prepared, operation, description
+        )
     if deletion.called:
         assert collection.call_count == 2
         if message == "state unverified":
