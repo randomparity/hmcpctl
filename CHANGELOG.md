@@ -18,6 +18,12 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 
 ### Added
 
+- `hmc_extend_volume_group`, `hmc_reduce_volume_group` and `hmc_delete_volume_group`, with CLI
+  `storage extend-vg`, `storage reduce-vg` and `storage delete-vg`, change VIOS volume groups
+  (#2052, ADR 0379). Extend requires eligible free disks. Reduce and delete require an
+  empty, unmapped group; reduce retains at least one member and delete requires explicit
+  data-loss acknowledgement. Each operation protects rootvg and verifies its result by
+  readback. Verification for this change uses captured responses and offline fixtures.
 - `hmc_create_lpar` and `hmcpctl lpars create --virtual-scsi-adapters` accept typed vSCSI
   client adapter records for AIX/Linux and IBM i partitions (#1980, ADR 0376). Each record
   names one ownership-authorized VIOS on the same system and is written in the single

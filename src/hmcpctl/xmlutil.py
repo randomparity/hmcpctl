@@ -432,11 +432,16 @@ def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, A
     return entries
 
 
-def parse_feed(xml_text: str | bytes) -> list[dict[str, Any]]:
-    """Parse an HMC Atom feed into flattened resource dictionaries."""
-    body = xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text
+def parse_feed(
+    xml_text: str | bytes, *, encoding: str | None = None
+) -> list[dict[str, Any]]:
+    """Parse an HMC Atom feed, honoring an explicit transport encoding for its bytes."""
     try:
-        root = DET.fromstring(body)
+        if isinstance(xml_text, bytes) and encoding is not None:
+            root = DET.fromstring(xml_text.decode(encoding))
+        else:
+            body = xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text
+            root = DET.fromstring(body)
     except LookupError as error:
         raise ValueError("Unsupported XML encoding") from error
     root_type = localname(root.tag)

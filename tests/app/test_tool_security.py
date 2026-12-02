@@ -470,6 +470,8 @@ DESTRUCTIVE_WITHOUT_PREFIX = frozenset(
         "hmc_provision_lpar",
         # ADR 0314: allow_disruption=true removes memory or processors live.
         "hmc_reconfigure_lpar",
+        # ADR 0379: removes a member from a volume group.
+        "hmc_reduce_volume_group",
         "hmc_remote_restart_lpar",
         # Reset discards existing statistics history irreversibly (ADR 0288).
         "hmc_reset_lpar_memory_statistics",

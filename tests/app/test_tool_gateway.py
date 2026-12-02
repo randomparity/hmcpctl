@@ -456,3 +456,67 @@ def test_get_job_wire_preserves_corrected_handle_and_raw_entry(monkeypatch, miss
         call("job-1", job_href=stale),
         call("job-1", job_href=None),
     ]
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize(
+    ("disks", "message"),
+    [
+        (["disk"] * 65, "up to 64"),
+        ([{"unexpected": ["nested"]}], "256"),
+        (["d" * 257], "256"),
+        ({"wrong": []}, "up to 64"),
+    ],
+)
+def test_storage_extend_bound_precedes_generic_validation(
+    monkeypatch, records, strict, nested, disks, message
+):
+    from fastmcp.tools import function_tool
+
+    from hmcpctl.server_tools import gateway
+
+    app = _app("hmc_extend_volume_group")
+    app.strict_input_validation = strict
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("oversized visible extend reached generic traversal")
+
+    monkeypatch.setattr(function_tool, "_is_json_data", unexpected)
+    monkeypatch.setattr(gateway, "_argument_size", unexpected)
+    args = {
+        "vios_name_or_uuid": "vios1",
+        "vg": "group",
+        "physical_volumes": disks,
+    }
+
+    async def call():
+        async with Client(app) as client:
+            await client.call_tool(
+                INVOKE if nested else "hmc_extend_volume_group",
+                {"name": "hmc_extend_volume_group", "arguments": args}
+                if nested
+                else args,
+            )
+
+    with pytest.raises(ToolError, match=message):
+        asyncio.run(call())
+    assert [r["tool"] for r in records] == ([INVOKE] if nested else [])
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_withheld_extend_does_not_disclose_early_bound(strict):
+    app = _app()
+    app.strict_input_validation = strict
+
+    async def call(name):
+        async with Client(app) as client:
+            return await client.call_tool(
+                INVOKE,
+                {"name": name, "arguments": {"physical_volumes": ["disk"] * 65}},
+                raise_on_error=False,
+            )
+
+    withheld = asyncio.run(call("hmc_extend_volume_group"))
+    unknown = asyncio.run(call("hmc_unknown_storage_tool"))
+    assert withheld.is_error and withheld.content == unknown.content

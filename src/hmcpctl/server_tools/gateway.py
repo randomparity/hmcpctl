@@ -23,10 +23,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import mcp_types as mt
 from fastmcp import FastMCP
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import Tool, ToolResult
 from mcp.types import TextContent
 
+from ..documents.storage import check_volume_names
 from ..operation_maturity import operation_maturity_meta
 from ..tool_registry import (
     Authorize,
@@ -39,6 +42,55 @@ from ..tool_registry import (
 SEARCH_TOOL_NAME = "hmc_search_tools"
 INVOKE_TOOL_NAME = "hmc_invoke_tool"
 GATEWAY_TOOL_NAMES = frozenset({SEARCH_TOOL_NAME, INVOKE_TOOL_NAME})
+
+_EXTEND_TOOL = "hmc_extend_volume_group"
+
+
+async def _extend_input_error(
+    mcp: FastMCP, name: str, args: Mapping[str, Any]
+) -> str | None:
+    if name == _EXTEND_TOOL and "physical_volumes" in args:
+        try:
+            check_volume_names(args["physical_volumes"])
+        except ValueError as exc:
+            if await mcp.get_tool(name) is not None:
+                return str(exc)
+    return None
+
+
+class StorageRequestBound(Middleware):
+    """Bound decoded disk arguments before strict validation or gateway serialization."""
+
+    def __init__(self, server: FastMCP, authorize: Authorize) -> None:
+        self.server = server
+        self.authorize = authorize
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        args = context.message.arguments or {}
+        if (
+            name == INVOKE_TOOL_NAME
+            and args.get("name") == _EXTEND_TOOL
+            and isinstance(args.get("arguments"), dict)
+            and await self.server.get_tool(name) is not None
+        ):
+            name, args = _EXTEND_TOOL, args["arguments"]
+        error = await _extend_input_error(self.server, name, args)
+        if error is not None:
+            if context.message.name == INVOKE_TOOL_NAME:
+                self.authorize(
+                    INVOKE_TOOL_NAME, INVOKE_SECURITY, context.message.arguments or {}
+                )
+            return ToolResult(
+                content=[TextContent(type="text", text=error)],
+                is_error=True,
+            )
+        return await call_next(context)
+
 
 MAX_QUERY_CHARACTERS = 200
 MAX_SEARCH_RESULTS = 20
@@ -232,6 +284,9 @@ def gateway_handlers(
             arguments: The tool's arguments as one JSON object, at most 64 KiB encoded.
         """
         arguments = {} if arguments is None else arguments
+        error = await _extend_input_error(mcp, name, arguments)
+        if error is not None:
+            raise ValueError(error)
         if _argument_size(arguments) > MAX_ARGUMENT_BYTES:
             raise ValueError(
                 f"arguments_too_large: arguments are limited to {MAX_ARGUMENT_BYTES} "
