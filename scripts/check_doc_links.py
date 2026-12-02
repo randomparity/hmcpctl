@@ -11,7 +11,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import SplitResult, unquote, urlsplit
+from urllib.parse import SplitResult, unquote_to_bytes, urlsplit
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _QUERY_TIMEOUT_SECONDS = 60
@@ -31,8 +31,6 @@ def _tracked(root: Path) -> list[str]:
             cwd=root,
             env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
             capture_output=True,
-            text=True,
-            errors="replace",
             timeout=_QUERY_TIMEOUT_SECONDS,
             check=False,
         )
@@ -41,9 +39,14 @@ def _tracked(root: Path) -> list[str]:
             f"could not run `git ls-files -z` in {root}: {error}"
         ) from error
     if result.returncode != 0:
-        reason = " ".join(result.stderr.split())
+        reason = " ".join(os.fsdecode(result.stderr).split())
         raise DocLinksError(f"`git ls-files -z` failed in {root}: {reason}")
-    return [path for path in result.stdout.split("\0") if path]
+    return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+
+
+def _printable(value: str) -> str:
+    """Keep filenames readable and each diagnostic on one physical line."""
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in value)
 
 
 def _lychee(cwd: Path, args: list[str], stdin: str = "") -> dict:
@@ -92,11 +95,12 @@ def _fragment_errors(cwd: Path, fragments: dict[str, list[str]]) -> list[str]:
         ["--include-fragments", "--default-extension", "md", "--", "-"],
         "".join(f"<{url}>\n" for url in urls),
     )
-    if report["successful"] + report["errors"] != len(urls):
+    errors = report["error_map"].get("stdin", [])
+    if report["successful"] + len(errors) != len(urls):
         raise DocLinksError("Lychee did not check every tracked Markdown fragment")
     return [
         diagnostic
-        for entry in report["error_map"].get("stdin", [])
+        for entry in errors
         for diagnostic in fragments[urls[entry["span"]["line"] - 1]]
     ]
 
@@ -143,6 +147,12 @@ def _scan(root: Path) -> tuple[list[str], int, int]:
         raise DocLinksError(f"no tracked Markdown file found in {root}")
     for path in documents:
         try:
+            str(path).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise DocLinksError(
+                f"rename non-UTF-8 Markdown path {path.relative_to(root)}"
+            ) from exc
+        try:
             path.read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
             raise DocLinksError(
@@ -162,7 +172,7 @@ def _scan(root: Path) -> tuple[list[str], int, int]:
         cwd = Path(tmp)
         for page, line, url in _local_links(root, cwd, documents):
             checked += 1
-            target = Path(os.path.normpath(unquote(url.path)))
+            target = Path(os.path.normpath(os.fsdecode(unquote_to_bytes(url.path))))
             name = os.path.relpath(target, page.parent)
             if url.query:
                 name += "?" + url.query
@@ -198,10 +208,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         problems, checked, documents = _scan(root)
     except DocLinksError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        print(f"ERROR: {_printable(str(error))}", file=sys.stderr)
         return 1
     for problem in problems:
-        print(problem, file=sys.stderr)
+        print(_printable(problem), file=sys.stderr)
     if problems:
         return 1
     print(f"OK: {checked} relative link(s) in {documents} Markdown file(s) resolve.")

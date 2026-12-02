@@ -593,3 +593,21 @@ def test_missing_lychee_executable_reports_setup(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(check_doc_links.sys, "executable", str(tmp_path / "python"))
     assert check_doc_links.main(["--repo-root", str(root)]) == 1
     assert "run `just setup`" in capsys.readouterr().err
+
+
+def test_git_inventory_preserves_filename_bytes(tmp_path):
+    root = _repo(tmp_path / "repo", {"a.md": "# A"})
+    name = os.fsdecode(b"note-\xff.txt")
+    # Store raw path bytes in the index even on filesystems requiring UTF-8.
+    blob = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", ":a.md"], text=True
+    ).strip()
+    _git(root, "update-index", "--add", "--cacheinfo", "100644", blob, name)
+    assert name in check_doc_links._tracked(root)
+    assert "note-\ufffd.txt" not in check_doc_links._tracked(root)
+
+
+def test_diagnostic_stays_on_one_physical_line(tmp_path, capsys):
+    root = _repo(tmp_path / "repo", {"a.md": "[missing](notes%0Afinal.md)"})
+    assert check_doc_links.main(["--repo-root", str(root)]) == 1
+    assert capsys.readouterr().err.splitlines() == [r"a.md:1: missing: notes\nfinal.md"]
