@@ -1278,6 +1278,7 @@ _CLASSIFIED_UOM_SITES = (
             "comparison",
         ),
         ("client_storage", "_filter_optical_mappings", "lpar_uuid", "comparison"),
+        ("volume_group_inventory", "parsed_inventory", "identity", "comparison"),
         # Discovery checks a fixed operation and its validated partition against the
         # supplied request path; the observed JobID only constructs an expected SELF link.
         ("discovery", "DiscoveryJobIdentity.path", "self.lpar_uuid", "request"),
@@ -1415,6 +1416,10 @@ def _uom_path_sites() -> tuple[
                     if (
                         module in {"client_storage", "discovery"}
                         and "expected_link" in targets
+                        or (
+                            owner == ("volume_group_inventory", "parsed_inventory")
+                            and targets == {"direct"}
+                        )
                     ):
                         usages[id(node.value)] = "comparison"
                     elif module == "client_network" and "switch_link" in targets:

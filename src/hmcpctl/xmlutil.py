@@ -261,7 +261,7 @@ def _is_rooted(href: str | None) -> bool:
     return isinstance(href, str) and (href.startswith("/") or "://" in href)
 
 
-def _parse_entry(entry: Element) -> dict[str, Any]:
+def parse_atom_entry(entry: Element) -> dict[str, Any]:
     """Flatten one Atom entry and its wrapped HMC resource."""
     result: dict[str, Any] = {
         "UUID": None,
@@ -397,12 +397,18 @@ def parse_typed_entry(
         raise ValueError(f"Competing {localname(resource_tag)} resource")
     require_element_content(content)
     validate(root, entry, resource)
-    return _parse_entry(entry)
+    return parse_atom_entry(entry)
 
 
 def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any]]:
     """Read a single complete system-child Atom feed before a pool mutation."""
-    root = DET.fromstring(xml_text.encode("utf-8"))
+    return complete_feed_entries(
+        DET.fromstring(xml_text.encode("utf-8")), resource_type
+    )
+
+
+def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, Any]]:
+    """Validate and flatten a parsed collection without selecting nested entries."""
     atom = "{http://www.w3.org/2005/Atom}"
     if root.tag != atom + "feed":
         raise ValueError(f"Expected a complete Atom feed for {resource_type}")
@@ -413,7 +419,7 @@ def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any
         raise ValueError(
             f"Cannot validate {resource_type} on an incomplete paginated feed"
         )
-    entries = [_parse_entry(entry) for entry in root.findall(atom + "entry")]
+    entries = [parse_atom_entry(entry) for entry in root.findall(atom + "entry")]
     for child in root:
         if localname(child.tag) == "totalResults" and (child.text or "").strip() != str(
             len(entries)
@@ -426,16 +432,20 @@ def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any
     return entries
 
 
-def parse_feed(xml_text: str) -> list[dict[str, Any]]:
+def parse_feed(xml_text: str | bytes) -> list[dict[str, Any]]:
     """Parse an HMC Atom feed into flattened resource dictionaries."""
-    root = DET.fromstring(xml_text.encode("utf-8"))
+    body = xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text
+    try:
+        root = DET.fromstring(body)
+    except LookupError as error:
+        raise ValueError("Unsupported XML encoding") from error
     root_type = localname(root.tag)
     if root_type == "feed":
         return [
-            _parse_entry(entry) for entry in root if localname(entry.tag) == "entry"
+            parse_atom_entry(entry) for entry in root if localname(entry.tag) == "entry"
         ]
     if root_type == "entry":
-        return [_parse_entry(root)]
+        return [parse_atom_entry(root)]
     return [
         {
             "UUID": None,
