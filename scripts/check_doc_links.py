@@ -185,10 +185,16 @@ class _CommentOpeners(HTMLParser):
         match = closer.search(source, pos)
         return match.end() if match else len(source)
 
-    def feed_masked(self, source: str, start: int, end: int) -> None:
+    def feed_masked(self, source: str, start: int, end: int) -> _CommentOpeners:
         """Keep HTML raw text visible to its parser inside a Markdown mask."""
-        stop = min(self.raw_text_end(source, start), end)
-        self.feed(source[start:stop] + " " * (end - stop))
+        # A queued tag may already have changed raw-text mode. A closing angle
+        # here can also finish a queued end-tag prefix inside the current mask.
+        parser = self
+        if self.deferred_tag_end or (self.cdata_elem and ">" in source[start:end]):
+            parser = self.complete_probe()
+        stop = min(parser.raw_text_end(source, start), end)
+        parser.feed(source[start:stop] + " " * (end - stop))
+        return parser
 
 
 def _literal_end(parser: _CommentOpeners, source: str, pos: int) -> int:
@@ -298,9 +304,7 @@ def _html_after_closer(state: StateBlock, stop: int) -> _CommentOpeners:
         if left >= right:
             continue
         parser.feed(suffix[pos:left])
-        if parser.deferred_tag_end:
-            parser = parser.complete_probe()
-        parser.feed_masked(suffix, left, right)
+        parser = parser.feed_masked(suffix, left, right)
         pos = right
     parser.feed(suffix[pos:] + "\n")
     return parser.complete_probe()
@@ -319,9 +323,7 @@ def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bo
     while line < state.line:
         part = lines[line - start]
         if line in state.env["raw_fences"]:
-            if parser.deferred_tag_end:
-                parser = parser.complete_probe()
-            parser.feed_masked(part, 0, len(part))
+            parser = parser.feed_masked(part, 0, len(part))
         else:
             parser.feed(part)
         parser.feed("\n")

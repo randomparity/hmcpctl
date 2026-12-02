@@ -790,3 +790,15 @@ def test_short_script_start_tag_completion_before_masked_fence(tmp_path):
     )
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:10: missing: live.md"]
+
+
+def test_split_script_end_tag_inside_balanced_fence(tmp_path):
+    page = (
+        '<div>\n<script>\nconst message = "hello world";\n~~~\n</script\n> <!--\n~~~\n'
+        "</div>\n\n[jump](#absent) [live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:10: anchor: #absent",
+        "page.md:10: missing: live.md",
+    ]
