@@ -37,6 +37,24 @@ async def capture_lpar_console_by_selector(
     when provided it is called with each raw chunk as it arrives so the CLI can
     write bytes to its sink in real time (issue #1674).
     """
+    system_name, lpar_name = await _console_names(
+        hmc, lpar_name_or_uuid, system_name_or_uuid
+    )
+    return await capture_lpar_console(
+        hmc,
+        system_name,
+        lpar_name,
+        duration_seconds=duration_seconds,
+        max_bytes=max_bytes,
+        idle_timeout_seconds=idle_timeout_seconds,
+        on_chunk=on_chunk,
+        stop_on_cancel=stop_on_cancel,
+    )
+
+
+async def _console_names(
+    hmc: HMCClient, lpar_name_or_uuid: str, system_name_or_uuid: str
+) -> tuple[str, str]:
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     lpar_uuid = await resolve_lpar_uuid(
         hmc, lpar_name_or_uuid, system_name_or_uuid=system_uuid
@@ -51,13 +69,4 @@ async def capture_lpar_console_by_selector(
         if not is_uuid(lpar_name_or_uuid)
         else await resolve_lpar_cli_name(hmc.config, lpar_uuid, system_name)
     )
-    return await capture_lpar_console(
-        hmc,
-        system_name,
-        lpar_name,
-        duration_seconds=duration_seconds,
-        max_bytes=max_bytes,
-        idle_timeout_seconds=idle_timeout_seconds,
-        on_chunk=on_chunk,
-        stop_on_cancel=stop_on_cancel,
-    )
+    return system_name, lpar_name

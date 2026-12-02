@@ -17,8 +17,8 @@ Usage:
 `--no-sync` is required: a bare `uv run` prunes the `app` extra and the runner
 stops importing (AGENTS.md).
 
-Registered subtasks span 0 through 76; 26 to 36 are other arms' row ids.
-ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75 and ST76 require named groups and are excluded from default and all selections.
+Registered subtasks span 0 through 77; 26 to 36 are other arms' row ids.
+ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76 and ST77 require named groups and are excluded from default and all selections.
 Subtasks 9, 11, 37, 38, 39, 40, 41, 42, 45, 46, 71, 72, 73 and 74 SKIP outside their
 own `network`, `users`, `vios-backup`, `pcm`, `lpar-config`, `storage` and
 `lpar-power`, `partition-profile-contract`, `partition-profiles`,
@@ -74,7 +74,7 @@ from hmcpctl.config import HMCConfig, env_var_value
 from hmcpctl.server import TOOL_SECURITY, _gates, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from live_test import config as live_config
-from live_test import evidence, scenario_validation
+from live_test import evidence, private_files, scenario_validation
 from live_test.arms.accelerator_qos import exercise_accelerator_qos
 from live_test.arms.bare_cec import exercise_bare_cec
 from live_test.arms.connectivity import inventory_connectivity
@@ -122,6 +122,7 @@ from live_test.arms.processor_move import exercise_processor_move
 from live_test.arms.processor_pool import exercise_processor_pool
 from live_test.arms.processor_quantities import exercise_processor_quantities
 from live_test.arms.processor_sharing_weight import exercise_processor_sharing_weight
+from live_test.arms.product_netboot import exercise_product_netboot
 from live_test.arms.profile_contract_run import (
     exercise as exercise_profile_contract,
 )
@@ -680,6 +681,7 @@ SUBTASKS = {
     74: exercise_lpar_vscsi_client,
     75: exercise_processor_pool,
     76: exercise_partition_processor_pool,
+    77: exercise_product_netboot,
 }
 _SCENARIO_MODULES = frozenset(inspect.getmodule(task) for task in SUBTASKS.values())
 
@@ -740,6 +742,7 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     "lpar-processor-quantities": [56],
     "shared-processor-pool-update": [75],
     "partition-processor-pool": [76],
+    "lpar-netboot": [77],
     "lpar-vtpm": [51],
     # Not in "all": the arm creates, reconfigures, activates and deletes its own
     # partition (#1226).
@@ -777,6 +780,7 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
 _PRIVATE_RESULT_GROUPS = {
     "shared-processor-pool-update": "Processor pool update",
     "partition-processor-pool": "Partition processor pool assignment",
+    "lpar-netboot": "Directed network boot",
     "lpar-paging-switchover": "Paging switch",
     "lpar-memory-statistics": "Statistics reset",
     "lpar-memory-move": "Memory move",
@@ -1169,6 +1173,21 @@ async def main(
         print(str(exc))
         return 1
 
+    if group == "lpar-netboot":
+        try:
+            if Path(results_path).parent != Path(state.config.netboot_fixture).parent:
+                raise ValueError(
+                    "ST77 requires the results and fixture in the same private directory"
+                )
+            private_files.write(results_path, {}, fresh=True)
+        except (ValueError, OSError):
+            print(
+                "ST77 could not reserve its results file; use a fresh private destination."
+            )
+            return 1
+        # The newly reserved file has no artifacts to restore.
+        prior_paths = [prior for prior in prior_paths if prior != results_path]
+
     for prior in prior_paths:
         if Path(prior).exists():
             restored = _restore_artifacts_from_results(state, hmc_config, prior)
@@ -1200,6 +1219,7 @@ async def main(
                 indent=2,
                 default=str,
             ),
+            durable=group == "lpar-netboot",
         )
 
     state.checkpoint = lambda: write_results(partial=True)

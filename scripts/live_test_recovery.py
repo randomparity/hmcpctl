@@ -85,6 +85,7 @@ from live_test.arms import (
     processor_pool,
     processor_quantities,
     processor_sharing_weight,
+    product_netboot,
     provision_boot,
     storage_lifecycle,
     storage_volume_group,
@@ -137,6 +138,7 @@ from live_test.recovery.users import USERS_SUBTASK, check_users, users_witnessed
 #: while checking whether they are bad.
 _READ_ONLY_TOOLS = frozenset(
     {
+        "hmc_get_job",
         "hmc_list_dedicated_pcie_slots",
         "hmc_list_backup_lpar_profiles",
         "hmc_get_lpar_description",
@@ -197,6 +199,7 @@ _WITNESSED_SUBTASKS = (
         processor_quantities.SUBTASK,
         processor_pool.SUBTASK,
         partition_processor_pool.SUBTASK,
+        product_netboot.SUBTASK,
         processor_sharing_weight.SUBTASK,
         lpar_security_policy.SUBTASK,
         lpar_hardware_memory.SUBTASK,
@@ -346,6 +349,14 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
         )
         return 2
     unread: list[str] = []
+    netboot_input = None
+    if product_netboot.SUBTASK in subtasks:
+        try:
+            netboot_input = product_netboot.recovery_input(
+                document, results_path.parent
+            )
+        except (ValueError, TypeError, KeyError) as error:
+            unread.append(str(error))
     pool_input = None
     if processor_pool.SUBTASK in subtasks:
         try:
@@ -414,6 +425,7 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
         for checker, inputs in (
             (check, pcie),
             (processor_pool.recover, pool_input),
+            (product_netboot.recover, netboot_input),
             (check_test_partition, partition),
             (check_vios_backup, vios),
             (check_network, network_inputs),
