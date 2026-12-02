@@ -155,7 +155,9 @@ _NAME_ESCAPE = r"\\++(?!u(?i:{}))".format(
 #: two branches of a segment start with different characters, and each segment ends at
 #: the first `:`, so a prefix matches one way only. A prefix never starts with `!` or
 #: `?`: a comment, CDATA section or processing instruction opens no element.
-_NS_PREFIX = rf"(?![!?])(?:(?:[^{_PREFIX_END_CLASS}\\]|{_NAME_ESCAPE})*+:)*"
+#: Repeat compound expressions inside atomic groups. Early CPython 3.11 releases
+#: can consume part of a failed iteration with a possessive group quantifier (gh-106052).
+_NS_PREFIX = rf"(?![!?])(?:(?>(?:[^{_PREFIX_END_CLASS}\\]|{_NAME_ESCAPE})*):)*"
 #: The namespace prefixes of a closing tag. It holds no attributes, so anything but a tag
 #: delimiter is taken, XML's spaces too: a prefix with a space, a quote, `=`, a `\u0020`
 #: or a leading `!` or `?` still ends a value the backstops read (#1660). A comment, CDATA
@@ -168,9 +170,9 @@ _NS_PREFIX = rf"(?![!?])(?:(?:[^{_PREFIX_END_CLASS}\\]|{_NAME_ESCAPE})*+:)*"
 #: `!` and `?` need no `:` (#1678); JSON whitespace escapes count too.
 _ENCODED_COLON = r"(?:\\++u003[aA]|&#(?:58|x3[aA]);)"
 _CLOSING_PREFIX = (
-    rf"(?:(?:[^:<>&\\]|&(?!#(?:58|x3[aA]);)|\\++(?!u003[aA]))*+"
+    rf"(?:(?>(?:[^:<>&\\]|&(?!#(?:58|x3[aA]);)|\\++(?!u003[aA]))*)"
     rf"(?::|{_ENCODED_COLON}))*"
-    r"(?:[ \t\n\r!?]|\\++[nrt])*+"
+    r"(?>(?:[ \t\n\r!?]|\\++[nrt])*)"
 )
 #: Elements whose whole text a rule replaces: the element name pattern, the text the
 #: rule writes and, optionally, the keywords it keeps as evidence. The same entry builds
@@ -237,7 +239,7 @@ _KEY_VALUE_TOKEN = "(?:<REDACTED-DEVID>|&lt;REDACTED-DEVID&gt;)"
 #: The backslashes the quoted rule keeps before its closing quote, all but the last:
 #: that one is read as the `\` of an escaped quote or escape, as `_FIELD_END` reads it
 #: (#1641).
-_KEPT_BACKSLASHES = r"(?:\\(?=\\))*+"
+_KEPT_BACKSLASHES = r"(?>(?:\\(?=\\))*)"
 #: A quoted field's closing quote, then a space or tab between fields or XML attributes,
 #: or the end of a tag: the quoted rule scrubbed up to that quote (#1641). The backstops
 #: scan `json.dumps` text, where a quote inside a string is `\"` and a raw one opens or
@@ -264,7 +266,7 @@ def _key_value_leak(start: str, key: str, kept: str = "") -> re.Pattern[str]:
 
 #: Element text that is only XML whitespace, raw or as `json.dumps` escapes at any depth:
 #: the indentation of a container element such as V11R2's `<AuthorizedKeysValue>`.
-_INDENT = r"(?:[ \t\r\n]|\\++[nrt])*+"
+_INDENT = r"(?>(?:[ \t\r\n]|\\++[nrt])*)"
 
 
 def _element_rule(
@@ -340,8 +342,8 @@ _KEY_START = rf"(?:(?<!\w)|{_AFTER_ESCAPE})"
 #: dropped; after an escaped backslash, an `n` is a letter the value is joined to. The
 #: run is matched only from its first backslash, so it is scanned once.
 _SCRUB_START = (
-    r"(?:(?<![\w\\])|(?<!\\)(?P<escape>(?:\\\\)++"
-    r"|(?:\\\\)*+\\(?:[bfnrt]|u[0-9A-Fa-f]{4}|(?![bfnrtu]))))"
+    r"(?:(?<![\w\\])|(?<!\\)(?P<escape>(?>(?:\\\\)+)"
+    r"|(?>(?:\\\\)*)\\(?:[bfnrt]|u[0-9A-Fa-f]{4}|(?![bfnrtu]))))"
 )
 #: Where a backstop reads a free-text MAC, WWN or IPv4 address as starting: as
 #: `_SCRUB_START`, but after any `_AFTER_ESCAPE`, even an escaped backslash and an `n`, so a value the scrub
@@ -360,13 +362,13 @@ _MAC_FORMS = (
     ("", r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", r"(?:00:){5}00\b"),
     (
         r"(?<!(?<!\w)[0-9A-Fa-f]{2}-)",
-        r"[0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}\b){5,}+",
-        r"00(?:-00\b){5,}+(?!-[0-9A-Fa-f]{2}\b)",
+        r"[0-9A-Fa-f]{2}(?>(?:-[0-9A-Fa-f]{2}\b){5,})",
+        r"00(?>(?:-00\b){5,})(?!-[0-9A-Fa-f]{2}\b)",
     ),
     (
         r"(?<!(?<!\w)[0-9A-Fa-f]{4}\.)",
-        r"[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}\b){2,}+",
-        r"0000(?:\.0000\b){2,}+(?!\.[0-9A-Fa-f]{4}\b)",
+        r"[0-9A-Fa-f]{4}(?>(?:\.[0-9A-Fa-f]{4}\b){2,})",
+        r"0000(?>(?:\.0000\b){2,})(?!\.[0-9A-Fa-f]{4}\b)",
     ),
 )
 #: A MAC separator and the hex digit after it.
@@ -394,8 +396,8 @@ _AFTER_LITERAL_U = (
 #: fails closed. The backslashes are matched from the first, so a run of them is scanned
 #: once.
 _LITERAL_U = (
-    r"(?<!\\)(?:\\\\)++u"
-    r"(?:(?=[0-9A-Fa-f]{6})(?:00[03]0)?+0*+[1-9A-Fa-f]"
+    r"(?<!\\)(?>(?:\\\\)+)u"
+    r"(?:(?=[0-9A-Fa-f]{6})(?>(?:00[03]0)?)0*+[1-9A-Fa-f]"
     r"|(?!00[03]0)0*+[1-9A-Fa-f][0-9A-Fa-f]*+(?![0-9A-Za-z]))"
 )
 #: A whole hex run directly before a MAC separator and hex, or directly after hex and a
@@ -434,7 +436,7 @@ _LIVE_HEX_RUN = (
 #: backtracks out of the text run, so the scan stays linear.
 _MAC_LEAK = re.compile(
     rf"(?:(?<![^<>])(?=[^<>]*+<\\*+/{_CLOSING_PREFIX}(?i:\w*MACAddress))(?=[^<>]*?{_LIVE_HEX_RUN})"
-    rf"[^<>]++|\]\]>(?=(?:\s|\\[nrt])*+<\\*+/{_CLOSING_PREFIX}(?i:\w*MACAddress)))"
+    rf"[^<>]++|\]\]>(?=(?>(?:\s|\\[nrt])*)<\\*+/{_CLOSING_PREFIX}(?i:\w*MACAddress)))"
 )
 
 
@@ -450,7 +452,7 @@ _RAW_IDENTIFIER_VALUE = (
 )
 _RAW_IDENTIFIER_LEAK = re.compile(rf"(?<=\\u){_RAW_IDENTIFIER_VALUE}")
 #: Only an even slash run is a literal backslash-u in JSON produced by the caller.
-_JSON_RAW_IDENTIFIER_LEAK = re.compile(rf"(?<!\\)(?:\\\\)++u{_RAW_IDENTIFIER_VALUE}")
+_JSON_RAW_IDENTIFIER_LEAK = re.compile(rf"(?<!\\)(?>(?:\\\\)+)u{_RAW_IDENTIFIER_VALUE}")
 
 
 #: An IPv6 address, or a colon-separated HMC record `_ipv6` keeps, up to a word boundary.
@@ -511,7 +513,7 @@ def _ipv6(match: re.Match[str]) -> str:
 # A vocabulary CLI key begins with a command and its structural ` :: ` separator.
 # Consume only that prefix; the field name and every value are still scanned.
 _IPV6_LEAK_TOKEN = re.compile(
-    r'(?i)"ls[a-z0-9_-]+(?: [^":\\\r\n ]++)*+ :: (?=[^"\\\r\n]*+"\s*:)'
+    r'(?i)"ls[a-z0-9_-]+(?>(?: [^":\\\r\n ]++)*) :: (?=[^"\\\r\n]*+"\s*:)'
     r'|\\{1,2}(?:u[0-9a-f]{4}|[bfnrt])|\\[\\"/]|[0-9a-z_.:]++'
 )
 
@@ -667,14 +669,14 @@ IDENTIFIER_RULES: tuple[tuple[re.Pattern[str], Replacement], ...] = (
     (
         re.compile(
             rf'(?i)"({_DEVICE_ID_KEY}|{_KEYWORD_SERIAL_KEY}'
-            rf'(?!={_SERIAL_KEPT_RE}\\?"))=(?:[^"\n\\]++|\\++(?!"))*+(\\*+)"'
+            rf'(?!={_SERIAL_KEPT_RE}\\?"))=(?>(?:[^"\n\\]++|\\++(?!"))*)(\\*+)"'
         ),
         r'"\g<1>=<REDACTED-DEVID>\g<2>"',
     ),
     (
         re.compile(
             rf"(?i){_KEY_START}({_DEVICE_ID_KEY}|{_KEYWORD_SERIAL_KEY}"
-            rf"(?!={_SERIAL_KEPT_RE}{_FIELD_END}))=(?:[^,\n\r\"<]++|\r(?!\n))++"
+            rf"(?!={_SERIAL_KEPT_RE}{_FIELD_END}))=(?>(?:[^,\n\r\"<]++|\r(?!\n))+)"
         ),
         r"\g<1>=<REDACTED-DEVID>",
     ),

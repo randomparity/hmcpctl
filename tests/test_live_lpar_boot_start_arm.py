@@ -255,12 +255,22 @@ async def test_physical_timeout_selection_and_cancellation(
         selected.append(seconds)
         return asyncio.timeout(0 if expire else None)
 
+    outcomes = []
+
+    async def yield_transport():
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            outcomes.append("cancelled")
+            raise
+        outcomes.append("completed")
+
     async def handle(request):
-        await asyncio.sleep(0)
+        await yield_transport()
         return httpx.Response(200, content=b"ok", request=request)
 
     async def ssh(*args, **kwargs):
-        await asyncio.sleep(0)
+        await yield_transport()
         return ""
 
     # Observe the requested deadline but use deterministic next-turn expiry.
@@ -300,11 +310,11 @@ async def test_physical_timeout_selection_and_cancellation(
 
     try:
         if expire:
-            with pytest.raises(TimeoutError) as error:
+            with pytest.raises(TimeoutError):
                 await dispatch()
-            assert isinstance(error.value.__cause__, asyncio.CancelledError)
         else:
             await dispatch()
+        assert outcomes == ["cancelled" if expire else "completed"]
         assert selected == [maximum]
         assert h.budget.used[0:2] == ([0, 1] if route.endswith("ssh") else [1, 0])
     finally:
