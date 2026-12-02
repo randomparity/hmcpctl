@@ -270,10 +270,10 @@ def entry_identity(entry: Mapping[str, Any], kind: str) -> str:
         atom = {}
     if not isinstance(atom, Mapping):
         raise HMCError(f"{kind} inventory contains ambiguous Atom identity")
-    atom_id = atom.get("AtomID")
+    atom_id = leaf_text(atom.get("AtomID"))
     fields = [entry.get("UUID"), atom_id]
     if kind == "VirtualIOServer":
-        fields.append(resource.get("PartitionUUID"))
+        fields.append(leaf_text(resource.get("PartitionUUID")))
     normalized: set[str] = set()
     for value in fields:
         if value is not None:
@@ -291,13 +291,19 @@ def group_backing_identifiers(resource: Mapping[str, Any]) -> tuple[object, obje
     )
 
 
+def _identity_text(row: Mapping[str, Any], *fields: str) -> dict[str, Any]:
+    return {**row, **{key: leaf_text(row[key]) for key in fields if key in row}}
+
+
 def _virtual_disks(container: object, owner: str) -> dict[str, Mapping[str, Any]]:
     disks = named_storage_children(container, "VirtualDisk", "DiskName")
     for name, disk in disks.items():
+        normalized = _identity_text(disk, "DiskName", "UniqueDeviceID")
         link = disk.get("VolumeGroup")
         if isinstance(link, Mapping):
             # The guarded XML reader has already bound this link to the containing group.
-            disks[name] = {**disk, "VolumeGroup": {**link, "href": owner.casefold()}}
+            normalized["VolumeGroup"] = {**link, "href": owner.casefold()}
+        disks[name] = normalized
     return disks
 
 
@@ -306,16 +312,18 @@ def _repositories(container: object) -> dict[str, Mapping[str, Any]]:
         container, "VirtualMediaRepository", "RepositoryName"
     )
     for name, repo in repositories.items():
+        normalized = _identity_text(repo, "RepositoryName", "RepositorySize")
         optical = repo.get("OpticalMedia")
         media = named_storage_children(optical, "VirtualOpticalMedia", "MediaName")
         if isinstance(optical, Mapping) and "VirtualOpticalMedia" in optical:
-            repositories[name] = {
-                **repo,
-                "OpticalMedia": {
-                    **optical,
-                    "VirtualOpticalMedia": [media[key] for key in sorted(media)],
-                },
+            normalized["OpticalMedia"] = {
+                **optical,
+                "VirtualOpticalMedia": [
+                    _identity_text(media[key], "MediaName", "MediaUDID")
+                    for key in sorted(media)
+                ],
             }
+        repositories[name] = normalized
     return repositories
 
 

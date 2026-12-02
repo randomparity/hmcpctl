@@ -237,10 +237,10 @@ def parent_system(resource: Mapping[str, Any]) -> str:
 def vios_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
     uuid = entry_identity(entry, "VirtualIOServer")
     resource = entry["Resource"]
-    name = resource.get("PartitionName")
+    name = leaf_text(resource.get("PartitionName"))
     if (
-        resource.get("PartitionType") != "Virtual IO Server"
-        or not resource.get("PartitionUUID")
+        leaf_text(resource.get("PartitionType")) != "Virtual IO Server"
+        or not leaf_text(resource.get("PartitionUUID"))
         or not isinstance(name, str)
         or not name.strip()
     ):
@@ -320,11 +320,11 @@ def _repository(row: Mapping[str, Any]) -> tuple[object, ...]:
         row.get("OpticalMedia"), "VirtualOpticalMedia", "MediaName"
     )
     return (
-        row.get("RepositoryName"),
-        row.get("RepositorySize"),
+        leaf_text(row.get("RepositoryName")),
+        leaf_text(row.get("RepositorySize")),
         tuple(
             sorted(
-                (name, m.get("MediaUDID"), m.get("Size"), m.get("MountType"))
+                (name, leaf_text(m.get("MediaUDID")), m.get("Size"), m.get("MountType"))
                 for name, m in media.items()
             )
         ),
@@ -379,6 +379,20 @@ def _backing_owner(
                     return repository_owner
     else:
         link = backing.get("VolumeGroup")
+        if "UniqueDeviceID" in backing:
+            identity = device_identity(backing)
+            id_owners = {
+                uuid
+                for uuid, group in groups.items()
+                if any(
+                    "UniqueDeviceID" in disk and device_identity(disk) == identity
+                    for disk in group.disks.values()
+                )
+            }
+            if len(id_owners) > 1:
+                raise HMCError(
+                    "mapped virtual disk identity has conflicting volume group owners"
+                )
         owners = [
             uuid
             for uuid, group in groups.items()
@@ -416,9 +430,12 @@ def _same_advertised_id(
 
 
 def _reconcile_physical_claims(
-    known: dict[str, object], disk: Mapping[str, Any]
+    known: dict[str, object], disk: Mapping[str, Any], *, candidate: bool = False
 ) -> None:
-    for key in ("VolumeUniqueID", "ReservePolicy", "ReservePolicyAlgorithm"):
+    keys = ("VolumeUniqueID", "ReservePolicy", "ReservePolicyAlgorithm")
+    if candidate:
+        keys += ("IsFibreChannelBacked", "IsISCSIBacked")
+    for key in keys:
         if key in disk:
             value = leaf_text(disk[key])
             if known.setdefault(key, value) != value:
@@ -448,6 +465,11 @@ def _inspect_consumers(
         _reconcile_groups(vios, view, groups)
         if "PhysicalVolumes" in view:
             pvs = _physical_paths(view, members)
+            for name in members:
+                if leaf_text(pvs[name].get("AvailableForUsage")) != "false":
+                    raise HMCError(
+                        f"VIOS physical inventory does not confirm group member {name!r} is in use"
+                    )
             identities = {name: device_identity(pv) for name, pv in pvs.items()}
             if observed is not None and identities != observed:
                 raise HMCError(
@@ -471,7 +493,11 @@ def _inspect_consumers(
                 known = scalar_claims.setdefault(name, {})
                 if local and name in members:
                     _reconcile_physical_claims(known, members[name])
-                _reconcile_physical_claims(known, pvs[name])
+                _reconcile_physical_claims(
+                    known,
+                    pvs[name],
+                    candidate=local and extending and name not in members,
+                )
                 if "VolumeUniqueID" in known:
                     secondary_ids[name] = known["VolumeUniqueID"]
             aliases.update(paths)

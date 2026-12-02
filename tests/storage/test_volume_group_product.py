@@ -139,7 +139,7 @@ def compare_group_children(posted, prepared, operation):
 
     assert representation(original) == representation(body)
     member = pv_element(body, "dev-299")
-    assert member.findtext("{*}Description") == "café"
+    assert member.findtext("{*}Description") == "final café"
     assert member.findtext("{*}ReservePolicy") == "NoReserve"
     assert member.findtext("{*}ReservePolicyAlgorithm") == "Failover"
 
@@ -150,6 +150,10 @@ def compare_group_children(posted, prepared, operation):
     [
         ("extend", "valid", None, 1),
         ("extend", "supplementary omission", None, 1),
+        ("extend", "annotated VIOS", None, 1),
+        ("extend", "IsFibreChannelBacked", "IsFibreChannelBacked", 0),
+        ("extend", "IsISCSIBacked", "IsISCSIBacked", 0),
+        ("extend", "UTF-16 acknowledgement", None, 1),
         ("reduce", "valid", None, 1),
         ("delete", "valid", None, 1),
         ("extend", "ReservePolicy", "ReservePolicy", 0),
@@ -170,6 +174,15 @@ def test_guarded_mutations_over_http(
         change(pv_element(vios, DISK), "AvailableForUsage", "false")
     if fault in ("ReservePolicy", "ReservePolicyAlgorithm"):
         change(pv_element(vios, "dev-299"), fault, "different")
+    if fault == "annotated VIOS":
+        resource = vios.find(".//{*}VirtualIOServer")
+        for field in (
+            "Metadata/{*}Atom/{*}AtomID",
+            "PartitionUUID",
+            "PartitionType",
+            "PartitionName",
+        ):
+            resource.find("{*}" + field).set("ksv", "V1_14_0")
     if fault == "supplementary omission":
         retained = pv_element(vios, "dev-299")
         retained.remove(retained.find("{*}ReservePolicyAlgorithm"))
@@ -186,6 +199,7 @@ def test_guarded_mutations_over_http(
     )
     pv_element(after, "dev-299").find("{*}UniqueDeviceID").attrib.pop("ksv")
     final = DET.fromstring(before)
+    change(pv_element(final, "dev-299"), "Description", "final café")
     if fault in ("final omission", "readback omission"):
         member = pv_element(final if fault == "final omission" else after, "dev-299")
         member.remove(member.find("{*}ReservePolicyAlgorithm"))
@@ -199,7 +213,11 @@ def test_guarded_mutations_over_http(
     elif fault == "unknown encoding":
         final_bytes = final_bytes.replace(b"iso-8859-1", b"unknown-fixture-encoding")
     respond(mock_hmc, VIOS_PATH, serialized(vios))
-    respond(mock_hmc, PEERS, feed(PEERS, serialized(vios)))
+    system_view = copy.deepcopy(vios)
+    if fault in ("IsFibreChannelBacked", "IsISCSIBacked"):
+        flag = pv_element(system_view, DISK).find("{*}" + fault)
+        flag.text = "true" if flag.text == "false" else "false"
+    respond(mock_hmc, PEERS, feed(PEERS, serialized(system_view)))
     respond(mock_hmc, VIOS_PATH + "?group=ViosSCSIMapping", serialized(mapping))
     collection = mock_hmc.get(GROUPS).mock(
         side_effect=[
@@ -216,7 +234,14 @@ def test_guarded_mutations_over_http(
             httpx.Response(200, content=ET.tostring(after)),
         ]
     )
-    post = mock_hmc.post(GROUP_PATH).mock(return_value=httpx.Response(200, text=before))
+    acknowledgement = (
+        ET.tostring(DET.fromstring(before), encoding="utf-16", xml_declaration=True)
+        if fault == "UTF-16 acknowledgement"
+        else before.encode()
+    )
+    post = mock_hmc.post(GROUP_PATH).mock(
+        return_value=httpx.Response(200, content=acknowledgement)
+    )
     deletion = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(204))
     outcome = call_mutation(surface, operation)
     if message is None:
@@ -234,7 +259,16 @@ def test_guarded_mutations_over_http(
 
 @pytest.mark.parametrize("surface", ["client", "cli", "mcp", "gateway"])
 @pytest.mark.parametrize(
-    "case", ["matching owners", "conflicting owners", "hidden root conflict"]
+    "case",
+    [
+        "matching owners",
+        "conflicting owners",
+        "hidden root conflict",
+        "free neighbor",
+        "annotated readback",
+        "changed readback",
+        "aliased owner",
+    ],
 )
 def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     neighbor = "aaaaaaaa-abcd-4ef0-8abc-000000000050"
@@ -259,6 +293,8 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     members = group.find("{*}PhysicalVolumes")
     members.remove(members.find("{*}PhysicalVolume"))
     members.append(copy.deepcopy(pv_element(vios, "dev-310")))
+    if case == "free neighbor":
+        change(pv_element(vios, "dev-310"), "AvailableForUsage", "true")
     projection = DET.fromstring(capture("rest-vios-scsi-mapping"))
     mapping = projection.find(".//{*}VirtualSCSIMapping")
     backed = mapping.find("{*}Storage/{*}VirtualDisk")
@@ -278,6 +314,9 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
     else:
         peer_disk = copy.deepcopy(backed)
         change(peer_disk, "UniqueDeviceID", "neighbor-disk-id")
+        if case == "aliased owner":
+            change(peer_disk, "DiskName", "another-disk-name")
+            change(peer_disk, "UniqueDeviceID", "selected-disk-id")
         group.find("{*}VirtualDisks").append(peer_disk)
         explicit = copy.deepcopy(mapping)
         disk = explicit.find("{*}Storage/{*}VirtualDisk")
@@ -289,9 +328,15 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
         change(
             backed,
             "UniqueDeviceID",
-            "selected-disk-id" if case == "matching owners" else "neighbor-disk-id",
+            "neighbor-disk-id" if case == "conflicting owners" else "selected-disk-id",
         )
     before = serialized(selected)
+    after = DET.fromstring(extended_group(vios, original=before))
+    disk_id = after.find(".//{*}VirtualDisks/{*}VirtualDisk/{*}UniqueDeviceID")
+    if case in ("annotated readback", "changed readback"):
+        disk_id.attrib.pop("ksv")
+    if case == "changed readback":
+        disk_id.text = "replacement-disk-id"
     respond(mock_hmc, VIOS_PATH, serialized(vios))
     respond(mock_hmc, PEERS, feed(PEERS, serialized(vios)))
     respond(mock_hmc, VIOS_PATH + "?group=ViosSCSIMapping", serialized(projection))
@@ -300,20 +345,27 @@ def test_mapping_owner_corroboration_over_http(mock_hmc, surface, case):
         side_effect=[
             httpx.Response(200, text=before),
             httpx.Response(200, text=before, headers={"ETag": '"verified"'}),
-            httpx.Response(200, text=extended_group(vios, original=before)),
+            httpx.Response(200, content=ET.tostring(after)),
         ]
     )
     post = mock_hmc.post(GROUP_PATH).mock(return_value=httpx.Response(200, text=before))
     deleted = mock_hmc.delete(GROUP_PATH)
     result = call_mutation(surface, "extend")
-    if case == "matching owners":
-        assert result is None
+    if case in ("matching owners", "annotated readback", "changed readback"):
+        if case == "changed readback":
+            assert result is not None and "changed virtual disks" in result
+        else:
+            assert result is None
         assert post.call_count == 1 and detail.call_count == 3
     else:
         assert result is not None and (
-            "conflicting" in result
-            if case == "conflicting owners"
-            else "attribute mapped" in result
+            {
+                "conflicting owners": "conflicting",
+                "free neighbor": "physical inventory",
+                "aliased owner": "conflicting volume group owners",
+                "hidden root conflict": "attribute mapped",
+            }[case]
+            in result
         )
         assert not post.called
     assert not deleted.called

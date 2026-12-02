@@ -33,6 +33,13 @@ from .client_resolution import (
 _logger = logging.getLogger(__name__)
 
 
+def _unique_summary_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate fields in guarded managed system summary")
+    return result
+
+
 class SystemsMixin:
     # -- Convenience wrappers for the common resources ----------------- #
     async def get_console_info(self: SystemsClient) -> dict[str, Any] | None:
@@ -106,7 +113,11 @@ class SystemsMixin:
                 "Cannot select a managed system from an incomplete quick summary"
             )
         try:
-            summaries = resp.json()
+            summaries = (
+                resp.json(object_pairs_hook=_unique_summary_fields)
+                if require_complete
+                else resp.json()
+            )
         except ValueError as exc:
             raise HMCError(
                 "GET /rest/api/uom/ManagedSystem/quick/All returned invalid "

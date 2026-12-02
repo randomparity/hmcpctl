@@ -1215,7 +1215,7 @@ class StorageMixin:
             )
         else:
             resp = await dispatch()
-        entries = _parse_feed(resp.text, path) if resp.text else []
+        entries = _parse_feed(resp.content, path) if resp.content else []
         return entries[0] if entries else None
 
     def _find_or_create_media_repos(self, vg_elem: ET.Element) -> ET.Element:

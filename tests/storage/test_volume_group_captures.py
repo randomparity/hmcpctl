@@ -42,6 +42,7 @@ from hmcpctl.xmlutil import ATOM_NS
         "extend",
         "unchanged capture",
         "with media",
+        "annotated media",
         "uncertain reordered media",
         "accepted changed medium",
         "uncertain changed medium",
@@ -61,6 +62,7 @@ async def test_captured_extend(mock_hmc, case):
         if case
         in (
             "with media",
+            "annotated media",
             "uncertain reordered media",
             "accepted changed medium",
             "uncertain changed medium",
@@ -71,6 +73,10 @@ async def test_captured_extend(mock_hmc, case):
     repo = DET.fromstring(group).find(
         ".//{*}MediaRepositories/{*}VirtualMediaRepository"
     )
+    if case == "annotated media":
+        for field in ("RepositoryName", "RepositorySize", "MediaName", "MediaUDID"):
+            for scalar in repo.findall(".//{*}" + field):
+                scalar.set("ksv", "V1_14_0")
     if repo is not None:
         entry.find(".//{*}MediaRepositories").append(copy.deepcopy(repo))
     if case == "all occupied":
@@ -113,12 +119,19 @@ async def test_captured_extend(mock_hmc, case):
         identity="replaced" if case == "wrong added identity" else None,
         original=group,
     )
+    if case == "annotated media":
+        after_tree = DET.fromstring(after)
+        for field in ("RepositoryName", "RepositorySize", "MediaName", "MediaUDID"):
+            for scalar in after_tree.findall(".//{*}" + field):
+                scalar.set("ksv", "V1_14_0")
+        after = serialized(after_tree)
     if case == "wrong added secondary identity":
         changed = DET.fromstring(after)
         change(pv_element(changed, DISK), "VolumeUniqueID", "different-volume")
         after = serialized(changed)
     if case in (
         "with media",
+        "annotated media",
         "uncertain reordered media",
         "accepted changed medium",
         "uncertain changed medium",
@@ -158,7 +171,7 @@ async def test_captured_extend(mock_hmc, case):
         "shared rootvg device": "conflicting physical-volume ownership",
     }
     async with HMCClient(make_config()) as hmc:
-        if case in ("extend", "with media"):
+        if case in ("extend", "with media", "annotated media"):
             result = await hmc.extend_volume_group(VIOS, GROUP, [DISK])
             pvs = result["Resource"]["PhysicalVolumes"]["PhysicalVolume"]
             assert {(pv["VolumeName"], pv["UniqueDeviceID"]) for pv in pvs} == {
@@ -173,6 +186,7 @@ async def test_captured_extend(mock_hmc, case):
         in (
             "extend",
             "with media",
+            "annotated media",
             "wrong added identity",
             "wrong added secondary identity",
             "uncertain reordered media",
@@ -775,10 +789,15 @@ async def test_extend_reconciles_captured_storage_evidence(mock_hmc, case):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["named system", "partial quick", "different system name"]
+    "case",
+    ["named system", "partial quick", "different system name", "SystemName", "UUID"],
 )
 async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
     quick = capture("rest-ms-quick-all")
+    if case in ("SystemName", "UUID"):
+        field = f'"{case}":'
+        assert field in quick
+        quick = quick.replace(field, field + '"conflicting-fixture-value",' + field, 1)
     path = "/rest/api/uom/ManagedSystem/quick/All"
     mock_hmc.get(path).mock(
         return_value=httpx.Response(
@@ -817,7 +836,8 @@ async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
             )
         else:
             with pytest.raises(
-                HMCError, match="incomplete quick summary|system name conflicts"
+                HMCError,
+                match="incomplete quick summary|system name conflicts|duplicate fields",
             ):
                 await delete_volume_group(
                     hmc,
