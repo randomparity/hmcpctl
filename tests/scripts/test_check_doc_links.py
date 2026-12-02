@@ -68,15 +68,20 @@ def test_missing_file_is_reported(tmp_path, capsys):
 @pytest.mark.parametrize(
     ("good", "bad", "reported"),
     [
-        pytest.param("[a](/docs/x.md)", "[a](/docs/y.md)", "/docs/y.md", id="rooted"),
+        pytest.param("[a](/docs/x.md)", "[a](/docs/y.md)", "y.md", id="rooted"),
         pytest.param("[a](#top)", "[a](#bottom)", "#bottom", id="self-fragment"),
-        pytest.param("[a](<x.md>)", "[a](<y.md>)", "<y.md>", id="angle"),
+        pytest.param("[a](<x.md>)", "[a](<y.md>)", "y.md", id="angle"),
         pytest.param('[a](x.md "t")', '[a](y.md "t")', "y.md", id="title"),
-        pytest.param("[a]: x.md", "[b]: y.md", "y.md", id="reference-definition"),
+        pytest.param(
+            "[a]: x.md\n[b]: y.md",
+            "See [a] and [b].",
+            "y.md",
+            id="reference-definition",
+        ),
         pytest.param(
             "[a](x.md?plain=1)", "[a](y.md?plain=1)", "y.md?plain=1", id="query"
         ),
-        pytest.param("[a](sp%20ace.md)", "[a](no%20pe.md)", "no%20pe.md", id="percent"),
+        pytest.param("[a](sp%20ace.md)", "[a](no%20pe.md)", "no pe.md", id="percent"),
         pytest.param(
             "[a](#caf%C3%A9)", "[a](#caf%C3%A8)", "#caf%C3%A8", id="percent-fragment"
         ),
@@ -84,8 +89,8 @@ def test_missing_file_is_reported(tmp_path, capsys):
         pytest.param(
             "[wrapped\ntext](x.md)", "[wrapped\ntext](y.md)", "y.md", id="wrapped"
         ),
-        pytest.param("[a](../docs/)", "[a](../nodir/)", "../nodir/", id="directory"),
-        pytest.param("[a](../)", "[a](../../)", "../../", id="repository-root"),
+        pytest.param("[a](../docs/)", "[a](../nodir/)", "../nodir", id="directory"),
+        pytest.param("[a](../)", "[a](../../)", "../..", id="repository-root"),
     ],
 )
 def test_resolution_forms(tmp_path, good, bad, reported):
@@ -104,38 +109,6 @@ def test_resolution_forms(tmp_path, good, bad, reported):
 
 def _kind(target: str) -> str:
     return "anchor: " if target.startswith("#") else "missing: "
-
-
-@pytest.mark.parametrize(
-    ("heading", "slug"),
-    [
-        ("Plain Title", "plain-title"),
-        ("`code` and **bold**", "code-and-bold"),
-        ("A [link](https://example.test) here", "a-link-here"),
-        ("Q&A: what? (yes)", "qa-what-yes"),
-        ("Keep_under-score", "keep_under-score"),
-        ("<span>Tagged</span> text", "tagged-text"),
-        ("Trailing hashes ##", "trailing-hashes"),
-    ],
-)
-def test_slugify(heading, slug):
-    assert check_doc_links.anchors(f"## {heading}\n") == {slug}
-
-
-def test_duplicate_heading_suffix():
-    text = "# Same\n\n```sh\n# Same\n```\n\n## Same\n\n### Same\n"
-    assert check_doc_links.anchors(text) == {"same", "same-1", "same-2"}
-
-
-def test_duplicate_suffix_skips_a_literal_suffixed_heading():
-    text = '# Same\n# Same\n# Same 1\n<a id="other"></a>\n# Other\n'
-    assert check_doc_links.anchors(text) == {"same", "same-1", "same-1-1", "other"}
-    assert check_doc_links.anchors("# A\n# A 1\n# A\n") == {"a", "a-1", "a-2"}
-
-
-def test_quoted_and_listed_headings_are_anchors():
-    text = "> # Quoted\n- # Listed\n1. ## Numbered\n"
-    assert check_doc_links.anchors(text) == {"quoted", "listed", "numbered"}
 
 
 def test_html_anchor(tmp_path):
@@ -260,58 +233,11 @@ def test_code_at_paragraph_boundaries(tmp_path, page, reports):
     ]
 
 
-@pytest.mark.parametrize(
-    "nested",
-    [
-        "- " * 10 + "    `\n# [real](gone.md) `",
-        "- " * 11 + "# H\nplain\n\n    [literal](literal.md)",
-        "> " * 20 + "nested",
-        "> " * 19 + "- item",
-    ],
-)
-@pytest.mark.parametrize("linked", [False, True], ids=["document", "fragment-target"])
-def test_nesting_limit_reports_document_and_opening_line(
-    tmp_path, capsys, nested, linked
-):
-    files = {"nested.md": "# Section\n\n" + nested}
-    if linked:
-        files["a.md"] = "[target](nested.md#section)\n"
-        # A later scan of nested.md cannot produce the expected result: this
-        # intervening document would fail first if fragment lookup skipped it.
-        files["middle.md"] = "> " * 20 + "another deep document"
-    root = _repo(tmp_path / "repo", files)
-    assert check_doc_links.main(["--repo-root", str(root)]) == 1
-    output = capsys.readouterr()
-    assert output.out == ""
-    assert output.err == (
-        "ERROR: nested.md:3: Markdown nesting limit reached (20 token levels); "
-        "reduce list or blockquote nesting so the document can be checked.\n"
-    )
-
-
 @pytest.mark.parametrize("literal", ["<!--", "A lone `", "~~~"])
 def test_literal_delimiter_cannot_hide_the_following_link(tmp_path, literal):
     page = f"    {literal}\n[real](missing.md) ` -->\n"
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:2: missing: missing.md"]
-
-
-def test_paragraph_and_indented_fence_markers_cannot_hide_a_link(tmp_path):
-    page = "Paragraph\n    ~~~\n\n    ~~~\n[real](gone.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:5: missing: gone.md"]
-
-
-def test_indented_example_cannot_join_separate_parts_of_a_link(tmp_path):
-    page = "[example](\n\n    literal ~~~\nmissing.md)\n\n[real](page.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == []
-
-
-def test_literal_fence_does_not_expose_an_unclosed_comment(tmp_path):
-    page = "    ~~~\n<!--\n[example](ghost.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == []
 
 
 def test_indented_anchors_do_not_resolve_fragments(tmp_path):
@@ -348,34 +274,12 @@ def test_escaped_comment_opener_preserves_rendered_html_anchor(
     assert _report(root) == ([] if visible else ["page.md:3: anchor: #jump"])
 
 
-def test_inline_escapes_preserve_existing_raw_comment_mask(tmp_path):
-    page = (
-        "<details>\n<!-- draft\n\n[ghost](ghost.md) <a id='ghost'></a>\n-->\n</details>\n\n"
-        r"Type \` then [live](gone.md) <!-- literal ` -->"
-        "\n\n[jump](#ghost)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [
-        "page.md:8: missing: gone.md",
-        "page.md:10: anchor: #ghost",
-    ]
-
-
 def test_html_anchor_example_in_link_title_cannot_resolve_fragment(tmp_path):
     page = """[help](page.md "Type `<a id='ghost'></a>`")
 
 [jump](#ghost)"""
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:3: anchor: #ghost"]
-
-
-def test_fenced_closer_cannot_end_legacy_raw_comment(tmp_path):
-    page = (
-        "<details>\n<!-- draft\n\n~~~\n-->\n~~~\n\n"
-        "[ghost](ghost.md) <a id='ghost'></a>\n\n-->\n</details>\n\n[jump](#ghost)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:13: anchor: #ghost"]
 
 
 @pytest.mark.parametrize("outer", ["page.md", "missing.md"])
@@ -385,15 +289,6 @@ def test_wrapped_quote_link_title_contains_a_literal_link(tmp_path, outer):
     assert _report(root) == (
         [] if outer == "page.md" else ["page.md:1: missing: missing.md"]
     )
-
-
-def test_legacy_fence_opened_in_raw_html_owns_following_inline_block(tmp_path):
-    page = (
-        '[jump](#ghost)\n\n<details>\n~~~\n\n[hidden](ghost.md) <a id="ghost"></a>\n\n'
-        "</details>\n~~~"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:1: anchor: #ghost"]
 
 
 def test_inline_code_cannot_pair_backticks_across_list_items(tmp_path):
@@ -430,15 +325,15 @@ def test_wrapped_link_reports_outer_destination_with_any_title(tmp_path, title):
     assert _report(root) == ["page.md:1: missing: missing.md"]
 
 
-def test_wrapped_title_keeps_source_spelling_and_neighboring_links(tmp_path):
+def test_wrapped_title_reports_normalized_destination_and_neighboring_links(tmp_path):
     page = (
         "> [before](first.md) [help](<missing file.md>\n"
         '> "Literal [fake](ghost.md)") [after](last.md)'
     )
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == [
-        "page.md:1: missing: <missing file.md>",
         "page.md:1: missing: first.md",
+        "page.md:1: missing: missing file.md",
         "page.md:2: missing: last.md",
     ]
 
@@ -453,7 +348,7 @@ def test_wrapped_title_keeps_source_spelling_and_neighboring_links(tmp_path):
         ),
         (
             '> [existing](page&#46;md\n> "") [missing](absent&#46;md\n> "")',
-            [(2, "absent&#46;md")],
+            [(2, "absent.md")],
         ),
     ],
 )
@@ -588,55 +483,6 @@ def test_escaped_quote_in_title_preserves_real_destination(tmp_path, prefix, tar
     )
 
 
-def test_indented_fence_before_raw_comment_preserves_hidden_link_and_anchor(tmp_path):
-    page = (
-        '    ~~~\n<details>\n<!-- draft\n\n[ghost](ghost.md) <a id="ghost"></a>\n\n'
-        "-->\n</details>\n\n[jump](#ghost) [live](live.md)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [
-        "page.md:10: anchor: #ghost",
-        "page.md:10: missing: live.md",
-    ]
-
-
-@pytest.mark.parametrize(
-    "comment",
-    [
-        "Use ` here.\n<!-- ` [example](ghost.md) <a id='ghost'></a> -->",
-        "<!-- start\n\n[example](ghost.md) <a id='ghost'></a>\n-->",
-        "<!-- start\n\n~~~\n[example](ghost.md) <a id='ghost'></a>\n-->",
-    ],
-)
-def test_raw_html_comment_hides_links_and_anchors(tmp_path, comment):
-    page = f"<details>\n{comment}\n</details>\n\n[jump](#ghost) [real](missing.md)\n"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    link_line = page.count("\n")
-    assert _report(root) == [
-        f"page.md:{link_line}: anchor: #ghost",
-        f"page.md:{link_line}: missing: missing.md",
-    ]
-
-
-def test_raw_html_comment_continues_outside_a_blockquote(tmp_path):
-    page = (
-        "> <details>\n> <!-- first\n\n"
-        "--> [first](one.md) <!-- second\n\n~~~\n[example](ghost.md)\n-->\n"
-        "[second](two.md)\n"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:4: missing: one.md", "page.md:9: missing: two.md"]
-
-
-def test_raw_html_attribute_and_comment_terminator(tmp_path):
-    page = (
-        '<details title="<!-- literal">\n[visible](one.md)\n'
-        "<!-- [example](ghost.md) --!> [visible](two.md)\n</details>\n"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:2: missing: one.md", "page.md:3: missing: two.md"]
-
-
 def test_paragraph_after_raw_comment_closer_checks_escaped_backtick(tmp_path):
     page = (
         "<details>\n<!-- draft\n\nEnd <!-- -->\n"
@@ -644,152 +490,6 @@ def test_paragraph_after_raw_comment_closer_checks_escaped_backtick(tmp_path):
     )
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:5: missing: live.md"]
-
-
-@pytest.mark.parametrize(
-    "literal",
-    [
-        '> <details\n> title="<!-- literal">',
-        '<details title="value\n\n<!-- literal">',
-        "<div>\n<script>\n\n<!-- literal\n\n</script>",
-        "<details>\n~~~\n<!-- literal\n\n~~~",
-        "<details>\n<!-- comment\n\nend --> `<!--`",
-        '<details>\n<!-- comment\n\nend --> [title](page.md "<!--")',
-    ],
-)
-def test_literal_comment_openers_leave_following_markdown_visible(tmp_path, literal):
-    page = literal + "\n\n# Visible\n\n[heading](#visible) [live](live.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [f"page.md:{page.count(chr(10)) + 1}: missing: live.md"]
-
-
-def test_raw_comment_closer_preserves_a_spaced_same_line_link(tmp_path):
-    page = "<details>\n<!-- draft\n\n-->    [live](live.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:4: missing: live.md"]
-
-
-@pytest.mark.parametrize(
-    ("page", "line"),
-    [
-        ("<details>\n<!-- draft\n\n~~~\n--> [live](live.md)", 5),
-        ("<!-- draft\n\n~~~\n-->\n~~~\n-->\n\n[live](live.md)", 8),
-        ("<!-- draft -->   [live](live.md)", 1),
-        (
-            '<details>\n<!-- draft\n\n--> [guide](page.md "<!--\ncontinued") [live](live.md)',
-            5,
-        ),
-        ("<div>\n<script\n\n>\n<!-- literal\n</script>\n\n[live](live.md)", 8),
-    ],
-)
-def test_visible_link_at_raw_comment_boundaries(tmp_path, page, line):
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [f"page.md:{line}: missing: live.md"]
-
-
-def test_indented_comment_preserves_same_line_link_and_anchor(tmp_path):
-    page = '   <!-- x -->   [live](live.md) <a id="live"></a>\n\n[jump](#live)'
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:1: missing: live.md"]
-
-
-@pytest.mark.parametrize("literal", ['[guide](page.md "<!--")', r"\<!--", "`<!--`"])
-def test_standalone_comment_closer_resumes_markdown(tmp_path, literal):
-    page = f"<!-- a --> {literal} [live](live.md)\n\n# After\n[after](after.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [
-        "page.md:1: missing: live.md",
-        "page.md:4: missing: after.md",
-    ]
-
-
-def test_script_inside_protected_comment_does_not_hide_next_comment(tmp_path):
-    page = (
-        "<details>\n<!-- first\n~~~\n-->\n<script>\n~~~\n--> [visible](live.md)\n"
-        "<!-- second [example](ghost.md) -->\n</details>"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:7: missing: live.md"]
-
-
-@pytest.mark.parametrize(
-    "context",
-    ["<script>\n<!-- literal\n</script>", '<span title="\n<!-- literal">'],
-)
-def test_raw_closer_preserves_visible_html_context(tmp_path, context):
-    page = f"<div>\n<!-- x --> {context}\n\n[live](live.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [f"page.md:{page.count(chr(10)) + 1}: missing: live.md"]
-
-
-def test_literal_opener_in_script_text_on_closing_line_preserves_later_link(tmp_path):
-    page = '<details>\n<!-- x --> <script>const marker = "<!--";</script>\n</details>\n\n[live](live.md)'
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:5: missing: live.md"]
-
-
-def test_closing_line_prose_preserves_following_indented_code(tmp_path):
-    page = '<!-- x --> [live](live.md)\n    [example](ghost.md) <a id="ghost"></a>\n\n[jump](#ghost)'
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:1: missing: live.md", "page.md:4: anchor: #ghost"]
-
-
-def test_script_comment_scan_preserves_literal_opener_in_link_destination(tmp_path):
-    page = "<!-- a --> [go](foo<!--bar)\n\n[after](after.md)"
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [
-        "page.md:1: missing: foo<!--bar",
-        "page.md:3: missing: after.md",
-    ]
-
-
-def test_two_scripts_on_a_boundary_line_preserve_later_link(tmp_path):
-    page = (
-        "<div>\n<!-- x --> <script>\n\n</script><script>\n"
-        "<!-- legacy script comment\n</script>\n</div>\n\n[live](live.md)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:9: missing: live.md"]
-
-
-def test_fence_cannot_hide_end_of_script_from_comment_scan(tmp_path):
-    page = (
-        "<div>\n<!-- x --> <script>\n~~~\n0;\n</script>\n~~~\n"
-        '<!-- [example](ghost.md) <a id="ghost"></a> -->\n</div>\n\n'
-        "[jump](#ghost) [live](live.md)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == [
-        "page.md:10: anchor: #ghost",
-        "page.md:10: missing: live.md",
-    ]
-
-
-def test_split_script_end_tag_preserves_following_comment(tmp_path):
-    page = (
-        '<div>\n<script>\n</script\n\n>\n<!-- [example](ghost.md) <a id="ghost"></a> -->\n'
-        "</div>\n\n[jump](#ghost) [live](live.md)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:9: anchor: #ghost", "page.md:9: missing: live.md"]
-
-
-def test_short_attribute_closer_and_comment_at_raw_block_boundary(tmp_path):
-    page = (
-        '<div>\n<span title="' + "x" * 120 + '\n"> <!-- [hidden](hidden.md) -->\n'
-        "\n<!-- [other](other.md) -->\n\n[live](live.md)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:7: missing: live.md"]
-
-
-def test_short_script_start_tag_completion_before_masked_fence(tmp_path):
-    page = (
-        '<div>\n<script title="text\n">\n~~~\n</script>\n~~~\n'
-        "<!-- [hidden](hidden.md) -->\n</div>\n\n[live](live.md)"
-    )
-    root = _repo(tmp_path / "repo", {"page.md": page})
-    assert _report(root) == ["page.md:10: missing: live.md"]
 
 
 def test_split_script_end_tag_inside_balanced_fence(tmp_path):
@@ -812,3 +512,84 @@ def test_unmatched_fence_in_comment_does_not_hide_the_next_comment(tmp_path):
     )
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:8: anchor: #ghost"]
+
+
+def test_tracked_paths_and_native_ignore_rules(tmp_path):
+    root = _repo(
+        tmp_path / "repo",
+        {
+            "[x].md": "# X\n\n[one](dir/) [two](local/) [three](file.txt#example)",
+            "dir/child": "",
+            "file.txt": "",
+            ".hidden/ignored.md": "[hidden](/missing.md)",
+            ".gitignore": ".hidden/\n",
+        },
+    )
+    _git(root, "add", "--force", ".hidden/ignored.md")
+    (root / "local").mkdir()
+    (root / "x.md").write_text("[untracked](ghost.md)")
+    (root / ".lycheeignore").write_text(".*")
+    (root / "lychee.toml").write_text("invalid TOML")
+    assert _report(root) == [
+        ".hidden/ignored.md:1: missing: ../missing.md",
+        "[x].md:3: missing: local",
+    ]
+
+
+def test_rendered_reference_and_repeated_links_use_source_lines(tmp_path):
+    root = _repo(
+        tmp_path / "repo",
+        {
+            "page.md": '[a]: page.md "Type `"\n[b]: absent.md "Another `"\n[unused]: ghost.md\n'
+            "\nRead [a] and [b].\nAgain [b]."
+        },
+    )
+    assert _report(root) == [
+        "page.md:5: missing: absent.md",
+        "page.md:6: missing: absent.md",
+    ]
+
+
+def test_local_file_uri_and_remote_authority(tmp_path):
+    root = tmp_path / "repo"
+    root = _repo(
+        root,
+        {
+            "page.md": f"[local]({(root / 'local.md').as_uri()}#a)\n"
+            "[remote](file://server/file.md) [network](//server/dir)"
+        },
+    )
+    (root / "local.md").write_text("# A")
+    assert _report(root) == ["page.md:1: missing: local.md#a"]
+
+
+def test_fragment_reads_worktree_and_retains_each_source_location(tmp_path):
+    root = _repo(
+        tmp_path / "repo",
+        {
+            "dir/page.md": "[one](/target.md#new)\n[two](/target.md#old) [three](/target.md#old)",
+            "target.md": "# Old",
+        },
+    )
+    (root / "target.md").write_text("# New")
+    assert _report(root) == ["dir/page.md:2: anchor: ../target.md#old"] * 2
+
+
+def test_native_heading_fragments_and_duplicate_suffix(tmp_path):
+    root = _repo(
+        tmp_path / "repo",
+        {
+            "guide.md": "# Plain Title\n\n> # Quoted\n\n- # Listed\n\n# Repeat\n\n# Repeat\n",
+            "page.md": "[plain](guide.md#plain-title) [quote](guide.md#quoted) "
+            "[list](guide.md#listed) [second](guide.md#repeat-1)"
+            "\n[missing](guide.md#absent)",
+        },
+    )
+    assert _report(root) == ["page.md:2: anchor: guide.md#absent"]
+
+
+def test_missing_lychee_executable_reports_setup(tmp_path, monkeypatch, capsys):
+    root = _repo(tmp_path / "repo", {"page.md": "[link](#missing)"})
+    monkeypatch.setattr(check_doc_links.sys, "executable", str(tmp_path / "python"))
+    assert check_doc_links.main(["--repo-root", str(root)]) == 1
+    assert "run `just setup`" in capsys.readouterr().err
