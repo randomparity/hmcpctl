@@ -73,7 +73,14 @@ def _check_links(
     links = [link for link in atom_links if link.get("rel", "").casefold() == "self"]
     if element.tag == _ATOM + "feed":
         for link in atom_links:
-            if link.get("rel", "").casefold() in {"first", "last"} and (
+            relation = link.attrib["rel"]
+            if (
+                relation != relation.strip()
+                or len(link)
+                or (link.text or "").strip(" \t\r\n")
+            ):
+                raise ValueError("storage collection has an unreadable Atom link")
+            if relation.casefold() in {"first", "last"} and (
                 _reference(link.get("href"), request, urlsplit(request).query)
                 not in paths
             ):
@@ -221,6 +228,33 @@ def _check_requested_identity(identity: str, request: str) -> None:
         raise ValueError("resource identity differs from the requested detail")
 
 
+def _guarded_feed(
+    root: Element, kind: str
+) -> tuple[list[Element], list[dict[str, Any]]]:
+    """Admit the complete Atom envelope before relying on a collection observation."""
+    require_element_content(root)
+    elements = root.findall(_ATOM + "entry")
+    envelope_tags = {_ATOM + "feed", _ATOM + "content", _UOM + kind}
+    if list(root.iter(_ATOM + "entry")) != elements or any(
+        descendant.tag in envelope_tags
+        for child in root
+        if child.tag != _ATOM + "entry"
+        for descendant in child.iter()
+    ):
+        raise ValueError("storage collection contains misplaced entries or content")
+    totals = [child for child in root if localname(child.tag) == "totalResults"]
+    if len(totals) > 1 or any(len(total) for total in totals):
+        raise ValueError("storage collection has an ambiguous result count")
+    offsets = [child for child in root if localname(child.tag) == "startIndex"]
+    if offsets and (
+        len(offsets) != 1 or len(offsets[0]) or (offsets[0].text or "").strip() != "1"
+    ):
+        raise ValueError(
+            "storage collection has an incomplete or ambiguous result offset"
+        )
+    return elements, complete_feed_entries(root, kind)
+
+
 def parsed_inventory(
     body: bytes, request: str, kind: str, *, collection: bool = False
 ) -> list[tuple[Element, dict[str, Any]]]:
@@ -250,22 +284,13 @@ def parsed_inventory(
             elements = [root]
             rows = [parse_atom_entry(root)]
         else:
-            offsets = [child for child in root if localname(child.tag) == "startIndex"]
-            if offsets and (
-                len(offsets) != 1
-                or len(offsets[0])
-                or (offsets[0].text or "").strip() != "1"
-            ):
-                raise ValueError(
-                    "storage collection has an incomplete or ambiguous result offset"
-                )
-            rows = complete_feed_entries(root, kind)
-            elements = root.findall(_ATOM + "entry")
+            elements, rows = _guarded_feed(root, kind)
             _check_links(root, {requested}, request, required=not rows)
         if not collection and len(rows) != 1:
             raise ValueError(f"{kind} detail needs exactly one entry")
         result = []
         for element, row in zip(elements, rows, strict=True):
+            require_element_content(element)
             bodies = [child for child in element if localname(child.tag) == "content"]
             ids = [child for child in element if localname(child.tag) == "id"]
             if (
@@ -276,6 +301,7 @@ def parsed_inventory(
                 or ids[0].tag != _ATOM + "id"
             ):
                 raise ValueError(f"{kind} contains ambiguous content or Atom identity")
+            require_element_content(bodies[0])
             node = bodies[0][0]
             media = bodies[0].get("type")
             if media and not _content_type(media, kind):

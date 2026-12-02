@@ -448,38 +448,33 @@ def _reconcile_physical_claims(
                 )
 
 
-def _record_secondary_ids(
-    known: dict[str, object], disks: Mapping[str, Mapping[str, Any]]
+def _record_secondary_id(
+    known: dict[str, object], name: str, disk: Mapping[str, Any]
 ) -> None:
-    for name, disk in disks.items():
-        if "VolumeUniqueID" in disk:
-            secondary = leaf_text(disk["VolumeUniqueID"])
-            if known.setdefault(name, secondary) != secondary:
-                raise HMCError(
-                    f"physical inventories disagree on VolumeUniqueID for {name!r}"
-                )
+    if "VolumeUniqueID" in disk:
+        secondary = leaf_text(disk["VolumeUniqueID"])
+        if known.setdefault(name, secondary) != secondary:
+            raise HMCError(
+                f"physical inventories disagree on VolumeUniqueID for {name!r}"
+            )
 
 
 def _physical_mapping_identity(
     name: str,
     backing: Mapping[str, Any],
-    paths: Mapping[str, str],
-    names_by_id: Mapping[str, str],
-    secondary_ids: Mapping[str, object],
+    paths: dict[str, str],
+    names_by_id: dict[str, str],
+    secondary_ids: dict[str, object],
 ) -> str:
     identity = device_identity(backing)
-    if paths.get(name, identity) != identity or names_by_id.get(identity, name) != name:
+    if (
+        paths.setdefault(name, identity) != identity
+        or names_by_id.setdefault(identity, name) != name
+    ):
         raise HMCError(
             f"mapped physical volume {name!r} conflicts with its VIOS device identity"
         )
-    if (
-        name in secondary_ids
-        and "VolumeUniqueID" in backing
-        and secondary_ids[name] != leaf_text(backing["VolumeUniqueID"])
-    ):
-        raise HMCError(
-            f"mapped physical volume {name!r} conflicts with its VIOS VolumeUniqueID"
-        )
+    _record_secondary_id(secondary_ids, name, backing)
     return identity
 
 
@@ -500,7 +495,8 @@ def _inspect_consumers(
     observed: dict[str, str] | None = None
     scalar_claims: dict[str, dict[str, object]] = {}
     secondary_ids: dict[str, object] = {}
-    _record_secondary_ids(secondary_ids, members)
+    for name, disk in members.items():
+        _record_secondary_id(secondary_ids, name, disk)
     for view in views:
         _reconcile_groups(vios, view, groups)
         if "PhysicalVolumes" in view:
@@ -516,7 +512,8 @@ def _inspect_consumers(
                     "VIOS physical inventories disagree about disk names and identities"
                 )
             observed = identities
-            _record_secondary_ids(secondary_ids, pvs)
+            for name, disk in pvs.items():
+                _record_secondary_id(secondary_ids, name, disk)
             paths = {
                 name: ident for name, ident in identities.items() if ident in referenced
             }
@@ -540,7 +537,8 @@ def _inspect_consumers(
                     candidate=local and extending and name not in members,
                 )
             aliases.update(paths)
-    physical_names = {identity: name for name, identity in (observed or {}).items()}
+    physical_paths = observed if observed is not None else {}
+    physical_names = {identity: name for name, identity in physical_paths.items()}
     mappings: dict[str, dict[str, object]] = {}
     for view in views:
         if "VirtualSCSIMappings" not in view:
@@ -549,7 +547,7 @@ def _inspect_consumers(
         for kind, name, backing, known_mapping in _backings(rows, mappings, vios):
             if kind == "PhysicalVolume":
                 identity = _physical_mapping_identity(
-                    name, backing, observed or {}, physical_names, secondary_ids
+                    name, backing, physical_paths, physical_names, secondary_ids
                 )
                 if identity in referenced or name in aliases:
                     if not local:

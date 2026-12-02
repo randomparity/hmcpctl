@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import xml.etree.ElementTree as ET  # nosec B405
 
 import httpx
@@ -816,7 +817,17 @@ async def test_extend_reconciles_captured_storage_evidence(mock_hmc, case):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["named system", "partial quick", "different system name", "SystemName", "UUID"],
+    [
+        "named system",
+        "repeated UUID",
+        "equivalent UUID",
+        "distinct UUID",
+        "conflicting name",
+        "partial quick",
+        "different system name",
+        "SystemName",
+        "UUID",
+    ],
 )
 async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
     quick = capture("rest-ms-quick-all")
@@ -824,6 +835,23 @@ async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
         field = f'"{case}":'
         assert field in quick
         quick = quick.replace(field, field + '"conflicting-fixture-value",' + field, 1)
+    if case in (
+        "repeated UUID",
+        "equivalent UUID",
+        "distinct UUID",
+        "conflicting name",
+    ):
+        rows = json.loads(quick)
+        row = next(row for row in rows if row["SystemName"] == "sys-R1")
+        repeated = dict(row)
+        if case in ("equivalent UUID", "conflicting name"):
+            repeated["UUID"] = row["UUID"].upper()
+        if case == "distinct UUID":
+            repeated["UUID"] = "ffffffff-abcd-4ef0-8abc-000000000003"
+        if case == "conflicting name":
+            repeated["SystemName"] = "other-system"
+        rows.append(repeated)
+        quick = json.dumps(rows)
     path = "/rest/api/uom/ManagedSystem/quick/All"
     mock_hmc.get(path).mock(
         return_value=httpx.Response(
@@ -851,8 +879,9 @@ async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
     )
     respond(mock_hmc, GROUP_PATH, group)
     delete = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(204))
+    selected = case in ("named system", "repeated UUID", "equivalent UUID")
     async with HMCClient(make_config()) as hmc:
-        if case == "named system":
+        if selected:
             await delete_volume_group(
                 hmc,
                 VIOS,
@@ -862,8 +891,8 @@ async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
             )
         else:
             with pytest.raises(
-                HMCError,
-                match="incomplete quick summary|system name conflicts|duplicate fields",
+                (HMCError, ValueError),
+                match="incomplete quick summary|system name conflicts|duplicate fields|Ambiguous managed-system name|conflicting names",
             ):
                 await delete_volume_group(
                     hmc,
@@ -872,7 +901,7 @@ async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
                     system_name_or_uuid="sys-R1",
                     acknowledge_data_loss=True,
                 )
-    assert delete.call_count == (case == "named system")
+    assert delete.call_count == selected
 
 
 @pytest.mark.asyncio

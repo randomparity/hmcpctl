@@ -30,8 +30,8 @@ async def _target(
             system = system_selector
         else:
             system_name = system_selector
-            summaries = await hmc._system_summaries(require_complete=True)
-            for row in summaries:
+            summaries = []
+            for row in await hmc._system_summaries(require_complete=True):
                 if (
                     not isinstance(row, dict)
                     or not isinstance(row.get("SystemName"), str)
@@ -42,16 +42,17 @@ async def _target(
                     raise HMCError(
                         "incomplete managed-system name or UUID in selector inventory"
                     )
+                summaries.append(
+                    {"SystemName": row["SystemName"], "UUID": row["UUID"].casefold()}
+                )
             match = summary_matching(summaries, system_selector)
-            if match is None or not is_uuid(match["UUID"]):
+            if match is None:
                 raise ValueError(
                     f"No identified managed system matches {system_selector!r}"
                 )
             system = match["UUID"]
             if any(
-                isinstance(row, dict)
-                and str(row.get("UUID")).casefold() == system.casefold()
-                and row.get("SystemName") != system_selector
+                row["UUID"] == system and row["SystemName"] != system_selector
                 for row in summaries
             ):
                 raise HMCError(

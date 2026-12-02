@@ -153,7 +153,7 @@ def mapping_observation(vios, fault):
         "mapping secondary conflict",
         "mapping secondary omitted",
         "path secondary omitted",
-    ):
+    ) or fault.startswith("paired mapping "):
         row = mapping.find(".//{*}VirtualSCSIMapping")
         storage = row.find("{*}Storage")
         storage.remove(storage.find("{*}VirtualDisk"))
@@ -164,7 +164,10 @@ def mapping_observation(vios, fault):
             change(physical, "VolumeName", "other-local-name")
         if fault == "mapping secondary conflict":
             change(physical, "VolumeUniqueID", "different-secondary-id")
-        if fault in ("mapping secondary omitted", "path secondary omitted"):
+        if fault in (
+            "mapping secondary omitted",
+            "path secondary omitted",
+        ) or fault.startswith("paired mapping "):
             disk = (
                 physical
                 if fault == "mapping secondary omitted"
@@ -181,6 +184,17 @@ def mapping_observation(vios, fault):
         target.tag = (
             target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
         )
+        if fault.startswith("paired mapping "):
+            other = copy.deepcopy(row)
+            change(other.find("{*}ServerAdapter"), "AdapterName", "vhost90")
+            change(other.find("{*}TargetDevice")[0], "TargetName", "vtscsi90")
+            second = other.find("{*}Storage/{*}PhysicalVolume")
+            if fault == "paired mapping conflict":
+                change(second, "VolumeUniqueID", "different-secondary-id")
+            if fault in ("paired mapping first omits", "paired mapping second omits"):
+                disk = physical if fault == "paired mapping first omits" else second
+                disk.remove(disk.find("{*}VolumeUniqueID"))
+            mapping.find(".//{*}VirtualSCSIMappings").append(other)
     else:
         release_virtual_disk_mapping(mapping)
     return mapping
@@ -198,6 +212,10 @@ def mapping_observation(vios, fault):
         ("extend", "mapping secondary conflict", "VolumeUniqueID", 0),
         ("extend", "mapping secondary omitted", None, 1),
         ("extend", "path secondary omitted", None, 1),
+        ("extend", "paired mapping agreement", None, 1),
+        ("extend", "paired mapping first omits", None, 1),
+        ("extend", "paired mapping second omits", None, 1),
+        ("extend", "paired mapping conflict", "VolumeUniqueID", 0),
         ("extend", "transport annotation", None, 1),
         ("extend", "malformed FC flag", "IsFibreChannelBacked", 0),
         ("extend", "malformed iSCSI flag", "IsISCSIBacked", 0),
@@ -219,6 +237,14 @@ def mapping_observation(vios, fault):
         ("extend", "unknown encoding", "inventory", 0),
         ("extend", "identity conflict", "changed disk identities", 1),
         ("delete", "retained", "still listed", 1),
+        ("delete", "readback feed whitespace", None, 1),
+        ("delete", "accepted feed text", "state unverified", 1),
+        ("delete", "accepted feed tail", "state unverified", 1),
+        ("delete", "uncertain feed text", "state unverified", 1),
+        ("delete", "uncertain feed tail", "state unverified", 1),
+        ("delete", "misplaced feed content", "state unverified", 1),
+        ("delete", "unreadable feed link", "state unverified", 1),
+        ("delete", "unreadable feed count", "state unverified", 1),
     ],
 )
 def test_guarded_mutations_over_http(
@@ -295,12 +321,31 @@ def test_guarded_mutations_over_http(
         flag.text = "true" if flag.text == "false" else "false"
     respond(mock_hmc, PEERS, feed(PEERS, serialized(system_view)))
     respond(mock_hmc, VIOS_PATH + "?group=ViosSCSIMapping", serialized(mapping))
+    readback = DET.fromstring(
+        feed(GROUPS, before) if fault == "retained" else feed(GROUPS)
+    )
+    if "feed" in fault:
+        if fault.endswith("text"):
+            readback.text = "unreadable collection"
+        elif fault.endswith("tail"):
+            readback.find("{*}link").tail = "unreadable collection"
+        elif fault == "unreadable feed link":
+            readback.find("{*}link").text = "incomplete"
+        elif fault == "unreadable feed count":
+            count = ET.SubElement(
+                readback, "{http://a9.com/-/spec/opensearch/1.1/}totalResults"
+            )
+            count.text = "0"
+            ET.SubElement(count, "more").text = "1"
+        elif fault == "misplaced feed content":
+            readback.append(copy.deepcopy(group.find("{*}content")))
+        else:
+            readback.text = "\n"
+            readback.find("{*}link").tail = "\t"
     collection = mock_hmc.get(GROUPS).mock(
         side_effect=[
             httpx.Response(200, text=feed(GROUPS, before)),
-            httpx.Response(
-                200, text=feed(GROUPS, before) if fault == "retained" else feed(GROUPS)
-            ),
+            httpx.Response(200, content=ET.tostring(readback)),
         ]
     )
     detail = mock_hmc.get(GROUP_PATH).mock(
@@ -318,7 +363,8 @@ def test_guarded_mutations_over_http(
     post = mock_hmc.post(GROUP_PATH).mock(
         return_value=httpx.Response(200, content=acknowledgement)
     )
-    deletion = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(204))
+    status = 500 if fault.startswith("uncertain feed") else 204
+    deletion = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(status))
     outcome = call_mutation(surface, operation)
     if message is None:
         assert outcome is None
@@ -331,6 +377,10 @@ def test_guarded_mutations_over_http(
         compare_group_children(post.calls.last.request.content, final, operation)
     if deletion.called:
         assert collection.call_count == 2
+        if message == "state unverified":
+            assert "inspect" in outcome.lower() and "the group absent" not in outcome
+            if status == 500:
+                assert "500" in outcome and "DELETE" in outcome
 
 
 @pytest.mark.parametrize("surface", ["client", "cli", "mcp", "gateway"])
