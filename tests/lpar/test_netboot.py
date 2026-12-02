@@ -878,7 +878,7 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
                 await asyncio.Future()
             if self.reads > 1:
                 return b""
-            cmd = b"[    0.001000] Kernel command line: BOOT_IMAGE=020000000010/ppc/ppc64/vmlinuz ifname=net0:02:00:00:00:00:10 ip=192.0.2.20::192.0.2.1:255.255.255.0::net0:none inst.stage2=http://source.example/tree\n"
+            cmd = b"[    0.001000] Kernel command line: BOOT_IMAGE=020000000010/ppc/ppc64/vmlinuz ifname=net0:02:00:00:00:00:10 ip=192.0.2.20::192.0.2.1:255.255.255.0:node.example:net0:none inst.stage2=http://source.example/tree\n"
             marker = b"Welcome to CentOS Stream 9 dracut-099.el9 (Initramfs)!\n"
             if fault == "wrong-image":
                 marker = marker.replace(b"CentOS Stream 9", b"Fedora 42")

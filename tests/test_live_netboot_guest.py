@@ -40,6 +40,49 @@ def test_release_with_color_and_variable_build():
     assert guest_result(capture(KERNEL, COMMAND, banner), EXPECTED) == "verified"
 
 
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        b"",
+        b"n",
+        b"Node-2.example",
+        b"node.example.",
+        b".".join([b"a" * 63] * 3 + [b"z" * 61]),
+    ],
+)
+def test_static_ip_optional_hostname(hostname):
+    command = COMMAND.replace(b"::eth3", b":" + hostname + b":eth3")
+    assert guest_result(capture(KERNEL, command, BANNER), EXPECTED) == "verified"
+
+
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        b".",
+        b"node..",
+        b"a..b",
+        b"-a",
+        b"a-",
+        b"a_b",
+        b"x:y",
+        b"a" * 64,
+        b".".join([b"a" * 63] * 3 + [b"z" * 62]),
+    ],
+)
+def test_invalid_static_ip_hostname(hostname):
+    command = COMMAND.replace(b"::eth3", b":" + hostname + b":eth3")
+    assert guest_result(capture(KERNEL, command, BANNER), EXPECTED) == "mismatch"
+
+
+def test_duplicate_populated_static_ip():
+    command = COMMAND.replace(b"::eth3", b":node:eth3")
+    ip = next(arg for arg in command.split() if arg.startswith(b"ip="))
+    assert (
+        guest_result(capture(KERNEL, command + b" " + ip, BANNER), EXPECTED)
+        == "mismatch"
+    )
+
+
 def test_package_source_bound_only_when_independently_identified():
     plain = capture(KERNEL, COMMAND, BANNER)
     with_repo = capture(KERNEL, COMMAND + REPO, BANNER)
@@ -85,6 +128,9 @@ def test_missing_guest_lines(stream):
         (b"::198.51.100.1:", b"::198.51.100.2:"),
         (b"255.255.255.0", b"255.255.0.0"),
         (b"eth3:none", b"eth4:none"),
+        (b"eth3:none", b"eth3:dhcp"),
+        (b"::eth3", b":eth3"),
+        (b"::198.51.100.1:", b":peer:198.51.100.1:"),
         (b"inst.stage2=", b"inst.repo="),
         (b"/stream9", b"/other"),
     ],

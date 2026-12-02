@@ -274,7 +274,8 @@ The console remains free throughout both HMC jobs. After successful directed
 terminal, product return and verified Running/attachment readback, ST77 opens
 one passive console and retains the bounded bytes and acknowledgement offset.
 The guest must show one ordered ppc64le Linux version, guest kernel command
-line with the MAC-selected boot image and complete static interface settings,
+line with the MAC-selected boot image and complete static interface settings
+(the optional hostname in the single dracut `ip=` argument may be empty or a valid DNS hostname),
 and the CentOS Stream 9 dracut initramfs banner. Its stage2 URL must match the
 operator's confirmation. Missing early lines, contradictory sources or release
 failure leaves the arm incomplete. No installer input is part of the procedure.
