@@ -74,7 +74,7 @@ from hmcpctl.config import HMCConfig, env_var_value
 from hmcpctl.server import TOOL_SECURITY, _gates, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from live_test import config as live_config
-from live_test import evidence, scenario_validation
+from live_test import evidence, private_files, scenario_validation
 from live_test.arms.accelerator_qos import exercise_accelerator_qos
 from live_test.arms.bare_cec import exercise_bare_cec
 from live_test.arms.connectivity import inventory_connectivity
@@ -1172,6 +1172,17 @@ async def main(
     except (ValueError, OSError, RuntimeError) as exc:
         print(str(exc))
         return 1
+
+    if group == "lpar-netboot":
+        try:
+            private_files.write(results_path, {}, fresh=True)
+        except (ValueError, OSError):
+            print(
+                "ST77 could not reserve its results file; use a fresh private destination."
+            )
+            return 1
+        # The newly reserved file has no artifacts to restore.
+        prior_paths = [prior for prior in prior_paths if prior != results_path]
 
     for prior in prior_paths:
         if Path(prior).exists():

@@ -647,7 +647,7 @@ async def recover(call, baseline):
             print(f"ST77 {kind} prior {previous or 'unknown'}; current job {current}")
         except (ValueError, TypeError, KeyError, HMCError, OSError, StateUnreadable):
             unread.append(
-                f"ST77 {kind} receipt recorded; current job unreadable or contradictory"
+                f"ST77 {kind} prior {previous or 'unknown'}; current job unreadable or contradictory"
             )
 
     if unread:

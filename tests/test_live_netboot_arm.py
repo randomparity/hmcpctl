@@ -473,6 +473,10 @@ async def test_recovery_reads_directed_job_despite_inventory_and_discovery_failu
         )
     assert reads == ["d", "p"]
     assert "directed prior unknown; current job COMPLETED_OK" in capsys.readouterr().out
+    assert (
+        "discovery prior COMPLETED_OK; current job unreadable or contradictory"
+        in str(failure.value)
+    )
     assert "private" not in str(failure.value)
 
 
