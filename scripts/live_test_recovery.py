@@ -138,6 +138,7 @@ from live_test.recovery.users import USERS_SUBTASK, check_users, users_witnessed
 #: while checking whether they are bad.
 _READ_ONLY_TOOLS = frozenset(
     {
+        "hmc_get_job",
         "hmc_list_dedicated_pcie_slots",
         "hmc_list_backup_lpar_profiles",
         "hmc_get_lpar_description",

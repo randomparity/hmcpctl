@@ -228,16 +228,21 @@ uv run --no-sync python scripts/live_test_recovery.py --results "$private_result
 uv run --no-sync python scripts/live_test_evidence.py "$private_results"
 ```
 
-Always run recovery after an attempted arm, including a failure. The arm opens
-a sealed console on the inactive guest and submits one product PowerOn after
-checkpointing its intent. The prepared network kernel identifies itself with
-the compact adapter MAC and `/ppc/ppc64/vmlinuz`; its command line must contain
-the expected Ethernet MAC, static client IP and stage2 repository on the most
-recent kernel command line before the expected initramfs banner. The arm
-refuses an observed Kickstart or noninteractive boot option. Keep the fixture's `.attempt` marker, private
-console capture, and result JSON. They are operator artifacts. Recovery reads
-the running partition's adapter and disk mapping. Installation and an additional
-boot require separate operator action.
+Always run recovery after an attempted arm, including a failure. Reserve the
+partition for the entire operation. On the tested HMC, device discovery coincided
+with terminal cycling, an Open Firmware activation and shutdown. The arm spends
+its single reservation before discovery and leaves the console available. After
+a successful discovery it independently rechecks the inactive partition, saved
+profile, attached disk and adapters, then opens the sealed console immediately
+before the directed PowerOn. Keep both job receipts in the private results file,
+along with the fixture, its permanent `.attempt` and the private console capture.
+
+The last kernel command line before the intended initramfs banner must identify
+the MAC-selected network kernel, interface MAC, static address and expected
+stage2 repository. Recovery separately checks the job receipts, running partition
+and attached disk. An intent without a receipt leaves submission uncertain.
+Never repeat an interrupted run using that reservation. Any additional boot or
+installer interaction requires a new operator decision.
 
 
 ### Reading the output

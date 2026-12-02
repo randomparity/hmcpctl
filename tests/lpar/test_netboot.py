@@ -631,3 +631,190 @@ async def test_ordinary_job_retains_first_entry_response(mock_hmc):
     assert (
         submitted["Resource"]["JobID"] == polled["Resource"]["JobID"] == "discovery-1"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "alias",
+        "same-id",
+        "missing-id",
+        "drift",
+        "bad-mac",
+        "sibling-poll",
+        "wrong-location",
+        "held-console",
+        "uncertain",
+        *(
+            "checkpoint:" + stage
+            for stage in (
+                "discovery intent",
+                "discovery receipt",
+                "discovery terminal",
+                "post-discovery fixture",
+                "sealed console ready",
+                "directed submission intent",
+                "directed receipt",
+                "directed terminal",
+            )
+        ),
+    ],
+)
+async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "scripts"))
+    from live_test.arms import product_netboot as arm
+
+    from hmcpctl.ssh import console
+
+    target = route_netboot_target(mock_hmc)
+    events = []
+    activated = asyncio.Event()
+    finished = asyncio.Event()
+    submit = mock_hmc.put(target + "/do/GetNetworkBootDevices").mock(
+        return_value=httpx.Response(200, text=discovery_entry())
+    )
+    completed = discovery_entry()
+    if fault == "bad-mac":
+        completed = completed.replace("020000000010", "020000000011")
+    poll = mock_hmc.get("/rest/api/uom/jobs/discovery-1").mock(
+        return_value=httpx.Response(200, text=completed)
+    )
+    directed_id = "1787837921266"
+    response = JOB_ENTRY
+    if fault == "alias":
+        response = response.replace("/jobs/" + directed_id, "/jobs/another")
+    if fault == "same-id":
+        response = response.replace(directed_id, "discovery-1")
+    if fault == "missing-id":
+        response = response.replace(directed_id + "</JobID>", "</JobID>")
+
+    def power(request):
+        events.append("PowerOn PUT")
+        activated.set()
+        if fault == "uncertain":
+            raise httpx.ReadTimeout("response lost", request=request)
+        return httpx.Response(200, text=response)
+
+    put = mock_hmc.put(target + "/do/PowerOn").mock(side_effect=power)
+    final = JOB_ENTRY.replace("NOT_STARTED", "COMPLETED_OK")
+    if fault == "sibling-poll":
+        final = final.replace(directed_id + "</JobID>", "different</JobID>")
+    terminal = mock_hmc.get("/rest/api/uom/jobs/" + directed_id).mock(
+        return_value=httpx.Response(200, text=final)
+    )
+    cfg = make_config(netboot_server_allowlist=SERVER)
+    fixture = SimpleNamespace(
+        partition=LPAR,
+        profile_uuid=PROFILE,
+        system="00000000-1111-4111-8111-000000000001",
+        netboot=Netboot(**NETWORK),
+        repository="http://example.test/install",
+        image_marker="Booting initrd of Test Linux",
+    )
+    records = {}
+
+    def checkpoint(stage, values):
+        if fault == "checkpoint:" + stage:
+            raise OSError("simulated private checkpoint failure")
+        events.append(stage)
+        records[stage] = values
+
+    async def recheck():
+        assert submit.call_count == poll.call_count == 1 and not put.called
+        asyncio.current_task().add_done_callback(lambda _: finished.set())
+        if fault == "drift":
+            raise ValueError("changed attachment")
+
+    class Session:
+        released = True
+        _state = "open"
+        reads = 0
+
+        async def __aenter__(self):
+            events.append("console open")
+            if fault == "held-console":
+                raise console.ConsoleHeldError("held")
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def read(self):
+            self.reads += 1
+            if self.reads == 1:
+                return b"Open Completed."
+            if self.reads == 2:
+                await activated.wait()
+                return b"command line: BOOT_IMAGE=020000000010/ppc/ppc64/vmlinuz ifname=net0:02:00:00:00:00:10 ip=192.0.2.20::192.0.2.1 inst.stage2=http://example.test/install\nBooting initrd of Test Linux"
+            await finished.wait()
+            return b""
+
+    monkeypatch.setattr(console, "ConsoleSession", lambda *args: Session())
+    monkeypatch.setattr(
+        arm,
+        "_console_names",
+        AsyncMock(return_value=("private-system", "private-lpar")),
+    )
+    if fault == "wrong-location":
+        monkeypatch.setattr(
+            "hmcpctl.operations.lpar.netboot._matching_location", lambda *_: "OTHER-C4"
+        )
+    async with arm.netboot_jobs.ObservedClient(cfg, fixture, checkpoint) as hmc:
+        monkeypatch.setattr(
+            hmc, "list_logical_partitions", AsyncMock(return_value=[{"UUID": LPAR}])
+        )
+        monkeypatch.setattr(
+            hmc, "get_quick_property", AsyncMock(return_value="running")
+        )
+        run = arm._observe_boot(
+            hmc,
+            fixture,
+            recheck,
+            lambda released, _: events.append(("release", released)),
+            lambda: events.append("failed"),
+        )
+        async with asyncio.timeout(4):
+            if fault:
+                with pytest.raises((ValueError, HMCError, OSError)):
+                    await run
+            else:
+                await run
+    checkpoint_failure = fault.removeprefix("checkpoint:")
+    if (
+        fault in {"drift", "bad-mac", "wrong-location", "held-console"}
+        or checkpoint_failure in arm.netboot_jobs.PHASES[:6]
+    ):
+        assert not put.called
+        if fault in {"drift", "bad-mac", "wrong-location"}:
+            assert "console open" not in events
+
+    else:
+        assert put.call_count == 1 and events.index("console open") < events.index(
+            "PowerOn PUT"
+        )
+        assert put.calls.last.request.content.decode() == power_on_lpar_job(
+            profile_uuid=PROFILE,
+            operation_type="netboot",
+            netboot=fixture.netboot,
+            slot_physical_location_code="TEST-C4",
+        )
+    if not fault:
+        assert events == [
+            *arm.netboot_jobs.PHASES[:4],
+            "console open",
+            *arm.netboot_jobs.PHASES[4:6],
+            "PowerOn PUT",
+            *arm.netboot_jobs.PHASES[6:],
+            ("release", True),
+        ]
+        assert terminal.call_count == 1
+        assert records["directed terminal"]["job_id"] == directed_id
+        assert records["discovery terminal"]["job_id"] == "discovery-1"
+    elif fault in {"alias", "same-id", "missing-id"}:
+        assert not terminal.called

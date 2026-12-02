@@ -82,80 +82,6 @@ def fixture():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["", "disk", "job", "console", "reserved"])
-async def test_one_activation_after_open_and_release_on_failure(
-    monkeypatch, fixture, failure
-):
-    import asyncio
-    from types import SimpleNamespace
-
-    booted = asyncio.Event()
-    calls = []
-
-    async def capture(hmc, *names, on_chunk, **kwargs):
-        on_chunk(b"Open Completed.")
-        try:
-            await booted.wait()
-        except asyncio.CancelledError:
-            return SimpleNamespace(released=True, error=None)
-        kernel = "disk" if failure == "disk" else "020000000001"
-        on_chunk(
-            (
-                f"command line: BOOT_IMAGE={kernel}/ppc/ppc64/vmlinuz "
-                "ifname=net0:02:00:00:00:00:01 ip=192.0.2.4::192.0.2.1 "
-                "inst.stage2=http://example.test/install\nBooting initrd of Test Linux"
-            ).encode()
-        )
-        return SimpleNamespace(released=failure != "console", error=None)
-
-    async def activate(hmc, lpar, **kwargs):
-        calls.append("boot")
-        assert lpar == str(fixture.partition)
-        assert (
-            kwargs["netboot"] is fixture.netboot
-            and kwargs["operation_type"] == "netboot"
-        )
-        assert kwargs["partition_profile_uuid"] == str(fixture.profile_uuid)
-        booted.set()
-        return SimpleNamespace(
-            warnings=(),
-            job={
-                "Resource": {
-                    "JobID": "job1",
-                    "Status": "FAILED" if failure == "job" else "COMPLETED_OK",
-                }
-            },
-        )
-
-    def reserve():
-        calls.append("reserve")
-        if failure == "reserved":
-            raise FileExistsError("previous attempt")
-
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lp")))
-    monkeypatch.setattr(arm, "_capture_with_observer", capture)
-    monkeypatch.setattr(arm, "power_on_lpar", activate)
-    run = arm._observe_boot(
-        None,
-        fixture,
-        reserve,
-        lambda released, data: calls.append(("release", released)),
-    )
-    if failure:
-        with pytest.raises((ValueError, FileExistsError)):
-            await run
-    else:
-        await run
-    assert calls == [
-        "reserve",
-        *(["boot"] if failure != "reserved" else []),
-        ("release", failure != "console"),
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("drift", ["", "ethernet", "disk", "power", "missing_witness"])
 async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
     reads = []
@@ -205,9 +131,11 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
         rows["hmc_list_storage_mappings"][0]["backing_name"] = "other"
     if drift in {"ethernet", "disk", "missing_witness"}:
         with pytest.raises(arm.StateUnreadable):
-            await arm.recover(call, (fixture, before, drift != "missing_witness"))
+            await arm.recover(
+                call, (fixture, before, drift != "missing_witness", {}, None)
+            )
     else:
-        findings = await arm.recover(call, (fixture, before, True))
+        findings = await arm.recover(call, (fixture, before, True, {}, None))
         assert bool(findings) == (drift == "power")
     assert reads.count("hmc_list_storage_mappings") == 2
 
@@ -290,7 +218,7 @@ async def test_existing_console_capture_holds_new_attempt(
     arm.private_files.write(path + ".console.json", {"first": True}, fresh=True)
     monkeypatch.setattr(arm, "fixture", lambda _: fixture)
     monkeypatch.setattr(arm, "_baseline", AsyncMock(return_value={}))
-    monkeypatch.setattr(arm, "HMCClient", MagicMock())
+    monkeypatch.setattr(arm.netboot_jobs, "ObservedClient", MagicMock())
     observe = AsyncMock()
     monkeypatch.setattr(arm, "_observe_boot", observe)
     state = MagicMock()
@@ -322,19 +250,15 @@ def test_validation_masks_nested_network_errors_on_recovery(fixture):
 
 
 @pytest.mark.asyncio
-async def test_console_loss_during_discovery_holds_power_on_and_reservation(
-    monkeypatch, fixture, tmp_path
-):
+async def test_console_loss_at_submission_cancels_before_release(monkeypatch, fixture):
     import asyncio
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from hmcpctl.ssh import console
 
-    discovery = asyncio.Event()
+    ready_to_send = asyncio.Event()
     releasing = asyncio.Event()
     calls = []
-    path = tmp_path / "intent"
 
     class Session:
         _state = "open"
@@ -344,7 +268,7 @@ async def test_console_loss_during_discovery_holds_power_on_and_reservation(
             return self
 
         async def read(self):
-            if not discovery.is_set():
+            if not ready_to_send.is_set():
                 return b"Open Completed."
             return b""
 
@@ -352,24 +276,150 @@ async def test_console_loss_during_discovery_holds_power_on_and_reservation(
             releasing.set()
             await asyncio.sleep(0)
 
-    async def activate(*args, **kwargs):
-        discovery.set()
-        await releasing.wait()
-        calls.append("PowerOn")
-        return SimpleNamespace(job=None, warnings=())
-
+    observer = arm._BootObserver(None, fixture)
     monkeypatch.setattr(console, "ConsoleSession", lambda *args: Session())
     monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lp")))
-    monkeypatch.setattr(arm, "power_on_lpar", activate)
-    released = []
-    with pytest.raises(ValueError, match="Console ended"):
+
+    async def operate():
+        await observer.open()
+        observer.start_evidence()
+        ready_to_send.set()
+        await releasing.wait()
+        calls.append("PowerOn")
+
+    observer.activation = asyncio.create_task(operate())
+    with pytest.raises(asyncio.CancelledError):
         async with asyncio.timeout(2):
-            await arm._observe_boot(
-                None,
-                fixture,
-                lambda: arm.private_files.write(path, {"reserved": True}, fresh=True),
-                lambda success, _: released.append(success),
-            )
+            await observer.activation
+    assert (await observer.close()).released
     assert not calls
-    assert released == [True]
-    assert arm.private_files.read(path) == {"reserved": True}
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "alias", "missing", "binding", "release", "partial"]
+)
+def test_recovery_binds_each_receipt_and_witness_to_one_attempt(fixture, fault, capsys):
+    from live_test.arms import netboot_jobs as jobs
+
+    baseline = {
+        "fixture": fixture.model_dump(),
+        "observed": {},
+        "firmware": [10, 3, 1060],
+        "connection": {"host": fixture.host},
+        "attempt": "44444444-5555-4666-8777-888888888888",
+    }
+    token = jobs.binding(baseline)
+
+    def row(tool, data):
+        return {"tool": tool, "subtask": 77, "status": "PASS", "data": data}
+
+    rows = [row(arm.BASELINE, baseline)]
+    for phase in jobs.PHASES:
+        if fault == "partial" and phase == "directed receipt":
+            break
+        data = {"binding": token}
+        if phase.endswith(("receipt", "terminal")):
+            data["job_id"] = (
+                "d" if phase.startswith("discovery") or fault == "alias" else "p"
+            )
+        if phase.endswith("terminal"):
+            data["status"] = "COMPLETED_OK"
+        if fault == "missing" and phase == "directed receipt":
+            del data["job_id"]
+        if fault == "binding" and phase == "directed terminal":
+            data["binding"] = "another"
+        rows.append(row(phase, data))
+    rows.extend(
+        [
+            row(
+                "sealed console release",
+                {
+                    "released": True,
+                    "binding": "unrelated" if fault == "release" else token,
+                },
+            ),
+            row(arm.WITNESS, {"network_kernel_and_image": True, "binding": token}),
+        ]
+    )
+    doc = {
+        "results": rows,
+        "hmc": baseline["connection"],
+        "run": {"tested_commit": fixture.commit},
+    }
+    if fault in {"alias", "missing", "binding"}:
+        with pytest.raises(ValueError):
+            arm.recovery_input(doc)
+        return
+    _, _, witnessed, receipts, _ = arm.recovery_input(doc)
+    assert witnessed == (fault == "")
+    assert receipts["discovery"] == ("d", "COMPLETED_OK")
+    if fault == "partial":
+        assert "uncertain" in capsys.readouterr().out and "directed" not in receipts
+    else:
+        assert receipts["directed"] == ("p", "COMPLETED_OK")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["reaped", "changed", "unreadable"])
+async def test_recovery_checks_recorded_job_on_original_connection(
+    fixture, monkeypatch, capsys, status
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    connection = SimpleNamespace(
+        host=fixture.host, port=443, user="user", verify_ssl=True
+    )
+    monkeypatch.setattr(arm, "HMCConfig", lambda: connection)
+    monkeypatch.setattr(arm, "_inventory", AsyncMock(return_value={"state": "running"}))
+    reads = []
+
+    async def call(tool, *, job_id):
+        assert tool == "hmc_get_job"
+        reads.append(job_id)
+        if status == "unreadable":
+            return "FAIL", None
+        if status == "changed":
+            return "PASS", {"found": True, "job": {"Resource": {"JobID": "incorrect"}}}
+        return "PASS", {"found": False, "job": None}
+
+    args = (
+        fixture,
+        {"state": "not activated"},
+        True,
+        {
+            "discovery": ("discovery-private", "COMPLETED_OK"),
+            "directed": ("directed-private", "COMPLETED_OK"),
+        },
+        arm.hmc_identity(connection),
+    )
+    if status == "reaped":
+        assert await arm.recover(call, args) == []
+        assert reads == ["discovery-private", "directed-private"]
+        output = capsys.readouterr().out
+        assert "current job unavailable" in output and "directed-private" not in output
+    else:
+        with pytest.raises(arm.StateUnreadable):
+            await arm.recover(call, args)
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "https://other.test:443/rest/api/uom/jobs/job",
+        "/rest/api/uom/jobs/else",
+        "//example.test/rest/api/uom/jobs/job",
+        "/rest/api/uom/jobs/job?",
+        "https://example.test:0/rest/api/uom/jobs/job",
+        "https://user@example.test/rest/api/uom/jobs/job",
+        "/rest/api/uom/jobs/job%00",
+        "/rest/api/uom/jobs/job\n",
+    ],
+)
+def test_job_link_never_retargets(href):
+    from types import SimpleNamespace
+
+    with pytest.raises(ValueError):
+        arm.netboot_jobs.check_href(
+            href, "job", SimpleNamespace(host="example.test", port=443)
+        )

@@ -35,9 +35,15 @@ the firmware level, guest image, tested commit and recovery outcome separately.
 
 The selected installer is the previously observed interactive entry. The lab
 operator must reserve that same entry with no unattended installation and leave
-the guest inactive. Open a sealed console on the inactive guest, await its HMC
-open acknowledgement before accepting a boot, and restrict the witness to bytes
-received after dispatch starts. Require the prepared boot loader’s MAC-specific network kernel path, static
+the guest inactive. Checkpoint the one-use reservation before device discovery and leave its console
+available. After the product verifies the discovery result, independently recheck
+the inactive target and retained disk before opening its sealed console.
+Require the HMC open acknowledgement and start the guest evidence interval at
+the directed submission boundary. Checkpoint distinct, source-bound discovery
+and PowerOn JobIDs as soon as each typed receipt is validated. An interrupted
+submission without a receipt remains uncertain. Recovery reads each known JobID
+on the originally recorded HMC and retains prior terminal observations when a
+job has been reaped. Require the prepared boot loader’s MAC-specific network kernel path, static
 network arguments and stage2 repository on the last kernel command line
 before the intended guest marker. A disk boot followed by
 access to the repository does not qualify. A new attempt marker beside the
