@@ -772,3 +772,21 @@ def test_split_script_end_tag_preserves_following_comment(tmp_path):
     )
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == ["page.md:9: anchor: #ghost", "page.md:9: missing: live.md"]
+
+
+def test_short_attribute_closer_and_comment_at_raw_block_boundary(tmp_path):
+    page = (
+        '<div>\n<span title="' + "x" * 120 + '\n"> <!-- [hidden](hidden.md) -->\n'
+        "\n<!-- [other](other.md) -->\n\n[live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:7: missing: live.md"]
+
+
+def test_short_script_start_tag_completion_before_masked_fence(tmp_path):
+    page = (
+        '<div>\n<script title="text\n">\n~~~\n</script>\n~~~\n'
+        "<!-- [hidden](hidden.md) -->\n</div>\n\n[live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:10: missing: live.md"]

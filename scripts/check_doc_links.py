@@ -140,7 +140,30 @@ class _CommentOpeners(HTMLParser):
     def __init__(self, source: str) -> None:
         super().__init__(convert_charrefs=False)
         self.positions: list[tuple[int, int]] = []
+        self.fragments: list[str] = []
+        self.deferred = self.deferred_tag_end = False
         self.feed(source)
+
+    def feed(self, data: str) -> None:
+        if not data:
+            return
+        self.fragments.append(data)
+        position = self.getpos()
+        expected_length = len(self.rawdata) + len(data)
+        super().feed(data)
+        # A processed chunk advances the input position or joins rawdata.
+        self.deferred = (
+            self.getpos() == position and len(self.rawdata) < expected_length
+        )
+        self.deferred_tag_end = self.deferred and (self.deferred_tag_end or ">" in data)
+
+    def complete_probe(self) -> _CommentOpeners:
+        # On newer Python patches a short feed after an unfinished token may
+        # remain queued. Replay this bounded block or line in one feed so both
+        # callbacks and unfinished lexical state describe the entire probe.
+        if self.deferred:
+            return _CommentOpeners("".join(self.fragments))
+        return self
 
     def handle_comment(self, data: str) -> None:
         line, column = self.getpos()
@@ -184,6 +207,9 @@ def _literal_end(parser: _CommentOpeners, source: str, pos: int) -> int:
             elif not quote:
                 if char == ">":
                     parser.feed(source[pos : match.end()])
+                    # This probe ends at a complete tag. Flush deferred feeds
+                    # before inspecting the raw-text mode selected by that tag.
+                    parser.close()
                     return parser.raw_text_end(source, match.end())
                 quote = char
     return len(source)
@@ -237,6 +263,7 @@ def _suffix_comment(state: StateBlock, stop: int) -> int | None:
     parser = _html_after_closer(state, stop)
     if parser.rawdata.startswith("<!--"):
         parser.feed("-->")
+    parser.close()
     return next(
         (
             pos
@@ -271,10 +298,12 @@ def _html_after_closer(state: StateBlock, stop: int) -> _CommentOpeners:
         if left >= right:
             continue
         parser.feed(suffix[pos:left])
+        if parser.deferred_tag_end:
+            parser = parser.complete_probe()
         parser.feed_masked(suffix, left, right)
         pos = right
     parser.feed(suffix[pos:] + "\n")
-    return parser
+    return parser.complete_probe()
 
 
 def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bool:
@@ -290,21 +319,28 @@ def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bo
     while line < state.line:
         part = lines[line - start]
         if line in state.env["raw_fences"]:
+            if parser.deferred_tag_end:
+                parser = parser.complete_probe()
             parser.feed_masked(part, 0, len(part))
         else:
             parser.feed(part)
         parser.feed("\n")
+        if line + 1 == state.line:
+            parser = parser.complete_probe()
         if parser.rawdata.startswith("<!--"):
+            # Only its opening position is needed from this probe. The source
+            # scanner finds the real end and constructs a fresh parser there.
             parser.feed("-->")
-        if not parser.positions:
-            line += 1
-            continue
-        relative, col = parser.positions.pop(0)
-        source_line = origin + relative
-        raw = state.src[state.bMarks[source_line] : state.eMarks[source_line]]
-        shift = raw.rfind("<!--") - lines[source_line - start].rfind("<!--")
-        opening = state.bMarks[source_line] + shift + col
-        if not state.src.startswith("<!--", opening):
+            parser.close()
+        for relative, col in parser.positions:
+            source_line = origin + relative
+            raw = state.src[state.bMarks[source_line] : state.eMarks[source_line]]
+            shift = raw.rfind("<!--") - lines[source_line - start].rfind("<!--")
+            opening = state.bMarks[source_line] + shift + col
+            if state.src.startswith("<!--", opening):
+                break
+        else:
+            parser.positions.clear()
             line += 1
             continue
         stop = _continue_comment(state, opening)
