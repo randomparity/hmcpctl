@@ -92,7 +92,7 @@ async def test_one_activation_after_open_and_release_on_failure(
     booted = asyncio.Event()
     calls = []
 
-    async def capture(hmc, lpar, *, on_chunk, **kwargs):
+    async def capture(hmc, *names, on_chunk, **kwargs):
         on_chunk(b"Open Completed.")
         try:
             await booted.wait()
@@ -132,7 +132,10 @@ async def test_one_activation_after_open_and_release_on_failure(
         if failure == "reserved":
             raise FileExistsError("previous attempt")
 
-    monkeypatch.setattr(arm, "capture_lpar_console_by_selector", capture)
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lp")))
+    monkeypatch.setattr(arm, "_capture_with_observer", capture)
     monkeypatch.setattr(arm, "power_on_lpar", activate)
     run = arm._observe_boot(
         None,
@@ -324,30 +327,49 @@ async def test_console_loss_during_discovery_holds_power_on_and_reservation(
 ):
     import asyncio
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hmcpctl.ssh import console
 
     discovery = asyncio.Event()
+    releasing = asyncio.Event()
     calls = []
     path = tmp_path / "intent"
 
-    async def capture(hmc, partition, *, on_chunk, **kwargs):
-        on_chunk(b"Open Completed.")
-        await discovery.wait()
-        return SimpleNamespace(released=True, error="disconnected")
+    class Session:
+        _state = "open"
+        released = True
+
+        async def __aenter__(self):
+            return self
+
+        async def read(self):
+            if not discovery.is_set():
+                return b"Open Completed."
+            return b""
+
+        async def __aexit__(self, *exc):
+            releasing.set()
+            await asyncio.sleep(0)
 
     async def activate(*args, **kwargs):
         discovery.set()
-        await asyncio.Event().wait()
+        await releasing.wait()
         calls.append("PowerOn")
+        return SimpleNamespace(job=None, warnings=())
 
-    monkeypatch.setattr(arm, "capture_lpar_console_by_selector", capture)
+    monkeypatch.setattr(console, "ConsoleSession", lambda *args: Session())
+    monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lp")))
     monkeypatch.setattr(arm, "power_on_lpar", activate)
+    released = []
     with pytest.raises(ValueError, match="Console ended"):
         async with asyncio.timeout(2):
             await arm._observe_boot(
                 None,
                 fixture,
                 lambda: arm.private_files.write(path, {"reserved": True}, fresh=True),
-                lambda *args: None,
+                lambda success, _: released.append(success),
             )
     assert not calls
+    assert released == [True]
     assert arm.private_files.read(path) == {"reserved": True}

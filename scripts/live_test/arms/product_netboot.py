@@ -13,13 +13,14 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, Netboot, job_identifier, job_outcome
 from hmcpctl.operations.lpar.activation import power_on_lpar
-from hmcpctl.operations.lpar.console import capture_lpar_console_by_selector
+from hmcpctl.operations.lpar.console import _console_names
 from hmcpctl.operations.lpar.profiles.sync import profile_adapter_warnings
 from hmcpctl.resource_identity import (
     resolve_lpar_uuid,
     resolve_system_uuid,
     resolve_vios_uuid,
 )
+from hmcpctl.ssh.console import _capture_with_observer
 from hmcpctl.xmlutil import console_version, leaf_text
 from live_test import private_files
 from live_test.recovery.common import Finding, StateUnreadable
@@ -264,45 +265,29 @@ def guest_witness(
     return False
 
 
-async def _while_observing(hmc, f, capture):
-    activation = asyncio.create_task(
-        power_on_lpar(
-            hmc,
-            str(f.partition),
-            system_name_or_uuid=str(f.system),
-            partition_profile_uuid=str(f.profile_uuid),
-            operation_type="netboot",
-            netboot=f.netboot,
-            wait=True,
-        )
-    )
-    try:
-        await asyncio.wait((activation, capture), return_when=asyncio.FIRST_COMPLETED)
-        if not activation.done():
-            raise ValueError(
-                "Console ended during directed boot; inspect the target before any further action"
-            )
-        return await activation
-    finally:
-        if not activation.done():
-            activation.cancel()
-            await asyncio.gather(activation, return_exceptions=True)
-
-
 async def _observe_boot(hmc, f, reserve, record_release):
     opened = asyncio.Event()
     stream = bytearray()
+    ended = False
+    activation = None
+
+    def stop_activation():
+        nonlocal ended
+        ended = True
+        if activation is not None and not activation.done():
+            activation.cancel()
 
     def collect(chunk):
         stream.extend(chunk)
         if not opened.is_set() and b"Open Completed." in stream:
             opened.set()
 
+    names = await _console_names(hmc, str(f.partition), str(f.system))
     capture = asyncio.create_task(
-        capture_lpar_console_by_selector(
+        _capture_with_observer(
             hmc,
-            str(f.partition),
-            system_name_or_uuid=str(f.system),
+            *names,
+            on_end=stop_activation,
             duration_seconds=900,
             idle_timeout_seconds=660,
             max_bytes=262144,
@@ -315,17 +300,35 @@ async def _observe_boot(hmc, f, reserve, record_release):
         await asyncio.wait(
             (capture, ready), timeout=45, return_when=asyncio.FIRST_COMPLETED
         )
-        if capture.done() or not opened.is_set():
+        if ended or capture.done() or not opened.is_set():
             raise ValueError("No sealed console before activation")
         stream.clear()
         reserve()
-        activation = await _while_observing(hmc, f, capture)
-        job = activation.job or {}
+        activation = asyncio.create_task(
+            power_on_lpar(
+                hmc,
+                str(f.partition),
+                system_name_or_uuid=str(f.system),
+                partition_profile_uuid=str(f.profile_uuid),
+                operation_type="netboot",
+                netboot=f.netboot,
+                wait=True,
+            )
+        )
+        try:
+            result = await activation
+        except asyncio.CancelledError:
+            if not ended:
+                raise
+            raise ValueError(
+                "Console ended during directed boot; inspect the target before any further action"
+            ) from None
+        job = result.job or {}
         identifier = job_identifier(job)
         if (
             not identifier
             or job_outcome(identifier, job).status not in SUCCESSFUL_JOB_STATUSES
-            or activation.warnings
+            or result.warnings
         ):
             raise ValueError(
                 "Directed netboot did not return a successful job without profile warnings"
@@ -343,7 +346,7 @@ async def _observe_boot(hmc, f, reserve, record_release):
             )
     finally:
         ready.cancel()
-        if not capture.done():
+        if not ended and not capture.done():
             capture.cancel()
         outcome = await capture
         record_release(outcome.released, bytes(stream))
