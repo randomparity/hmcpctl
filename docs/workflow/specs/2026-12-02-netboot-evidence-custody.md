@@ -6,7 +6,8 @@ canonical path ending in `.hmcpctl-netboot-evidence/<attempt>/results.json`.
 The operator creates the fresh private attempt directory outside all checkouts
 under an operator-controlled parent. The existing named-arm mode and ownership
 checks apply. Observations use the existing derivation, `results-observations.json`.
-The fixture and handoff sidecars may live in the same directory.
+The fixture must be in the attempt directory. The runner uses that directory
+for its handoff records.
 
 Ordinary runs cannot select destinations within the reserved directory tree.
 This rule applies even if no protected file exists yet. Admission checks the
