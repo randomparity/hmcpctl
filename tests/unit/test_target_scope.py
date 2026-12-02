@@ -557,6 +557,7 @@ def test_each_denial_template_has_exactly_one_reason_code():
             "permitted",
             "configuration-unreadable",
             "connection-not-granted",
+            "netboot-not-granted",
         }
         == REASONS
     )
