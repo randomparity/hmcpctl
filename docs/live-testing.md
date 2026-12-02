@@ -254,14 +254,17 @@ uses its original fixture. The helper reads and writes local private files only.
 The issuer needs a fresh canonical absolute directory outside repositories,
 owned by the runner account with mode 0700. The issuer binds the attempt UUID,
 baseline SHA-256, successful discovery JobID and selected slot location to
-`switch-request.json`. The baseline digest identifies the HMC, partition, MAC
-and original fixture. The five-minute window uses the host's monotonic clock.
+`switch-request.json`. The caller computes the baseline digest from the verified HMC, partition, MAC
+and original fixture. Keep the host awake throughout the five-minute window,
+which uses its monotonic clock.
 A new process cannot resume an invitation by reusing its directory.
 
 The coordinator reads the challenge from the invitation and relays it on the
 agreed private operator channel. When the operator confirms the effective
 CentOS Stream 9 assignment for that invitation, publish the confirmation
-under the runner account. For example, using a private response file:
+under the runner account. The affirmative decision covers the intended MAC
+and static client, boot server, interactive CentOS selection and uninterrupted
+custody. To submit a private response file, run the following command.
 
 ```sh
 uv run --no-sync python scripts/live_netboot_handoff.py "$attempt_directory" < "$private_confirmation"
@@ -290,7 +293,9 @@ deadline. Only a successfully returned `Assignment` represents acceptance.
 Its digest identifies the durably saved `switch-accepted.json`, which includes
 the original request and the validated reply. Retain all private files.
 A timeout, missing acknowledgement, cancellation or validation error
-withholds acceptance. The handoff has no power or restoration operation.
+withholds acceptance. After refusal or expiry, retain the used directory,
+including its invitation. A separately authorized attempt needs a fresh one.
+The handoff has no power or restoration operation.
 
 ### Reading the output
 

@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -145,6 +146,7 @@ async def test_monotonic_deadline(private, monkeypatch, delay):
         "malformed",
         "symlink",
         "permissive",
+        "oversized",
         "fifo",
     ],
 )
@@ -171,6 +173,8 @@ async def test_invalid_or_interrupted_handoff_never_releases_values(
         if change == "stale-challenge":
             packet["challenge"] = "0" * 32
         dest.write_bytes(b"{" if change == "malformed" else encoded(packet))
+        if change == "oversized":
+            dest.write_bytes(b" " * 8193)
         dest.chmod(0o644 if change == "permissive" else 0o600)
 
     monkeypatch.setattr(handoff, "sleep", act)
@@ -186,6 +190,8 @@ async def test_invalid_or_interrupted_handoff_never_releases_values(
     [
         {"stage2_url": "file:///etc/hosts"},
         {"stage2_url": "https://host:65536/path"},
+        {"stage2_url": "http://host:/x"},
+        {"stage2_url": "http://host:0/x"},
         {"stage2_url": "http://u:p@example.test/x"},
         {"stage2_url": "https://host/path#x"},
         {"stage2_url": "http:///path"},
@@ -250,7 +256,7 @@ async def test_retargeted_sibling_request_cannot_be_accepted(private, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_parallel_issuers_share_exactly_one_result(private):
+async def test_second_issuer_cannot_replace_the_invitation(private):
     first = asyncio.create_task(handoff.await_assignment(private, BINDING))
     await asyncio.sleep(0)
     with pytest.raises(FileExistsError):
@@ -304,3 +310,63 @@ async def test_failed_acceptance_write_withholds_returned_assignment(
     with pytest.raises(OSError, match="write error"):
         await handoff.await_assignment(private, BINDING)
     assert not (private / handoff.ACCEPTED).exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attempt": BINDING.attempt.replace("-", "")},
+        {"baseline_sha256": "A" * 64},
+        {"discovery_job_id": ""},
+        {"slot_location": "slot 2"},
+    ],
+)
+def test_invalid_discovery_binding(change):
+    with pytest.raises(ValueError):
+        replace(BINDING, **change)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["repository", "symlink"])
+async def test_unsafe_paths_refuse_issuer_and_helper(private, kind):
+    directory = private / "custody"
+    directory.mkdir(mode=0o700)
+    path = directory
+    if kind == "repository":
+        (private / ".git").mkdir()
+    else:
+        path = private / "alias"
+        path.symlink_to(directory)
+    with pytest.raises(ValueError, match="canonical"):
+        await handoff.await_assignment(path, BINDING)
+    payload = {
+        "challenge": "c" * 32,
+        "stage2_url": STAGE2,
+        "effective_assignment": True,
+    }
+    assert helper(path, encoded(payload)).returncode == 1
+    assert not list(directory.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_permission_change_during_wait_withholds_assignment(private, monkeypatch):
+    async def act(_):
+        handoff.publish_confirmation(private, encoded(confirmation(private)))
+        private.chmod(0o750)
+
+    monkeypatch.setattr(handoff, "sleep", act)
+    with pytest.raises(ValueError, match="directory changed"):
+        await handoff.await_assignment(private, BINDING)
+    assert (private / handoff.ACCEPTED).exists()
+
+
+def test_helper_refuses_valid_input_without_invitation(private):
+    payload = {
+        "challenge": "a" * 32,
+        "stage2_url": STAGE2,
+        "effective_assignment": True,
+    }
+    result = helper(private, encoded(payload))
+    assert result.returncode == 1
+    assert STAGE2.encode() not in result.stderr + result.stdout
+    assert not list(private.iterdir())
