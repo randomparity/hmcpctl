@@ -716,10 +716,30 @@ def _st77_inventory_and_operator(
         arm.private_files, "validate_deployed_candidate", lambda _: None
     )
     count = 0
+    if fault == "slow-post-switch":
+        real_timeout = asyncio.timeout
+        calls = 0
+
+        def shorten_post_switch(delay):
+            nonlocal calls
+            if delay == 60:
+                calls += 1
+                if calls == 2:
+                    delay = 0
+            return real_timeout(delay)
+
+        monkeypatch.setattr(asyncio, "timeout", shorten_post_switch)
 
     async def baseline(*args, required_state="not activated"):
         nonlocal count
         count += 1
+        if fault == "slow-readiness" and count == 4:
+            client = args[0]
+            assert client.readiness.when() == client.terminal_time + 60
+            client.readiness.reschedule(asyncio.get_running_loop().time())
+            await asyncio.sleep(0)
+        if fault == "slow-post-switch" and count == 3:
+            await asyncio.sleep(0)
         if fault == "session-expired" and count == 3:
             raise OSError("expired session")
         observed = {"state": required_state, "nic": "fixture"}
@@ -786,10 +806,18 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
     from hmcpctl.ssh import console
 
     _, _, put, terminal, _ = routes
+    if fault == "ack-timeout":
+        real_wait = asyncio.wait
+
+        async def short_wait(tasks, *, timeout, return_when):
+            assert timeout == 45
+            return await real_wait(tasks, timeout=0.005, return_when=return_when)
+
+        monkeypatch.setattr(asyncio, "wait", short_wait)
 
     class Session:
         _state = "open"
-        released = fault != "release-unproven"
+        released = fault not in {"release-unproven", "cancel-capture"}
         reads = 0
 
         async def __aenter__(self):
@@ -807,6 +835,12 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
 
         async def read(self):
             self.reads += 1
+            if fault == "ack-timeout":
+                await asyncio.Future()
+            if fault == "no-ack":
+                return b""
+            if fault == "cancel-capture" and self.reads == 2:
+                await asyncio.Future()
             if self.reads > 1:
                 return b""
             cmd = b"[    0.001000] Kernel command line: BOOT_IMAGE=020000000010/ppc/ppc64/vmlinuz ifname=net0:02:00:00:00:00:10 ip=192.0.2.20::192.0.2.1:255.255.255.0::net0:none inst.stage2=http://source.example/tree\n"
@@ -840,6 +874,8 @@ def _st77_state(arm, cfg, fixture_path, events, fault):
     def record(subtask, tool, status, data):
         events.append(tool)
         actual_record(subtask, tool, status, data)
+        if fault == "cancel-capture" and tool == "passive console ready":
+            asyncio.current_task().cancel()
 
     def checkpoint():
         if rows and fault == "checkpoint:" + rows[-1]["tool"]:
@@ -866,6 +902,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
             "cancel-before",
             "session-expired",
             "post-switch-drift",
+            "slow-post-switch",
         }
         or fault.removeprefix("checkpoint:") in arm.netboot_jobs.PHASES[: idx + 1]
     )
@@ -887,6 +924,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
         "same-id",
         "missing-id",
         "running-drift",
+        "slow-readiness",
         "checkpoint:directed receipt",
         "checkpoint:directed terminal",
         "checkpoint:running fixture",
@@ -899,6 +937,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
     passed = fault in {
         "",
         "restoration-outstanding",
+        "unchanged-after-acceptance",
         "tampered-handoff",
         "tampered-terminal",
         "tampered-witness",
@@ -924,7 +963,9 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
             {
                 "attempt": baseline_doc["attempt"],
                 "baseline_sha256": arm.netboot_jobs.binding(baseline_doc),
-                "assignment": "restored",
+                "assignment": "unchanged"
+                if fault == "unchanged-after-acceptance"
+                else "restored",
             },
             fresh=True,
         )
@@ -955,6 +996,10 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         assert facts.directed_intent and "directed" not in facts.receipts
     if fault == "release-unproven":
         assert facts.guest_result == "verified" and facts.console_release == "unproven"
+    if fault in {"ack-timeout", "no-ack", "checkpoint:passive console ready"}:
+        assert (
+            facts.console_release == "verified" and facts.guest_result == "unobserved"
+        )
     if fault in {"wrong-image", "late-console"}:
         assert facts.guest_result == (
             "mismatch" if fault == "wrong-image" else "missing"
@@ -962,7 +1007,9 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         assert facts.console_release == "verified"
     if passed:
         assert facts.restoration == (
-            "outstanding" if fault == "restoration-outstanding" else "restored"
+            "outstanding"
+            if fault in {"restoration-outstanding", "unchanged-after-acceptance"}
+            else "restored"
         )
 
     return facts
@@ -989,9 +1036,15 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "cancel-before",
         "cancel-after",
         "unconfirmed",
+        "no-ack",
+        "ack-timeout",
+        "slow-post-switch",
+        "cancel-capture",
         "session-expired",
         "running-drift",
+        "slow-readiness",
         "restoration-outstanding",
+        "unchanged-after-acceptance",
         "tampered-handoff",
         "tampered-terminal",
         "tampered-witness",

@@ -255,6 +255,7 @@ def test_only_guest_bytes_after_complete_console_acknowledgement():
 
     async def collect():
         observer = arm._BootObserver()
+        observer.accept_until = asyncio.get_running_loop().time() + 45
         observer.collect(b"old guest line containing Open Completed.\r\n")
         observer.collect(b" Open Com")
         assert observer.offset is None
@@ -446,3 +447,14 @@ async def test_repeated_cancellation_waits_for_capture_release(monkeypatch):
     allow_release.set()
     report, interrupted = await cleanup
     assert report.released and interrupted
+
+
+@pytest.mark.asyncio
+async def test_late_acknowledgement_is_preserved_as_raw_bytes_only():
+    import asyncio
+
+    observer = arm._BootObserver()
+    observer.accept_until = asyncio.get_running_loop().time()
+    observer.collect(b" Open Completed. \r\nboot output\r\n")
+    assert observer.offset is None and not observer.opened.is_set()
+    assert observer.stream.endswith(b"boot output\r\n")

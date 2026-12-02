@@ -270,17 +270,25 @@ class _BootObserver:
         self.stream = bytearray()
         self.offset = None
         self.ack_time = None
+        self.accept_until = None
         self.capture = None
 
     def collect(self, chunk):
         self.stream.extend(chunk[: 262144 - len(self.stream)])
-        if self.offset is None and (match := self.ACK.search(self.stream)):
+        now = asyncio.get_running_loop().time()
+        if (
+            self.offset is None
+            and self.accept_until is not None
+            and now < self.accept_until
+            and (match := self.ACK.search(self.stream))
+        ):
             self.offset = match.end()
-            self.ack_time = asyncio.get_running_loop().time()
+            self.ack_time = now
             self.opened.set()
 
     async def open(self, hmc, names):
         deadline = asyncio.get_running_loop().time() + 45
+        self.accept_until = deadline
         self.capture = asyncio.create_task(
             _capture_with_observer(
                 hmc,
@@ -305,6 +313,7 @@ class _BootObserver:
             ):
                 raise ValueError("Passive console acknowledgement missing")
         finally:
+            self.accept_until = None
             ready.cancel()
 
     async def finish(self):
@@ -385,10 +394,13 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
             raise TimeoutError("Readiness exceeded the directed terminal budget")
     hmc.advance("running fixture")
     observer = _BootObserver()
-    hmc.advance("console open intent")
     if asyncio.get_running_loop().time() >= deadline:
         raise TimeoutError("Readiness expired before passive console open")
+    hmc.advance("console open intent")
+    was_cancelled = False
     try:
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Readiness expired during open checkpoint")
         await observer.open(hmc, names)
         hmc.advance(
             "passive console ready",
@@ -420,6 +432,9 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
         )
         if result != "verified":
             raise ValueError("CentOS guest witness incomplete or contradictory")
+    except asyncio.CancelledError:
+        was_cancelled = True
+        raise
     finally:
         outcome = None
         interrupted = False
@@ -433,7 +448,7 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
                 observer.offset,
                 outcome.stop_reason if outcome else "unproven",
             )
-        if interrupted:
+        if was_cancelled or interrupted:
             raise asyncio.CancelledError
         if not outcome or not outcome.released:
             raise ValueError("Console release was not proven")
@@ -599,7 +614,7 @@ def _read_capture(directory, data, fixture, assignment, offset):
     if len(raw) > 262144:
         raise ValueError("ST77 console capture exceeds its bound")
     ack = _BootObserver.ACK.search(raw)
-    if (ack.end() if ack else None) != offset:
+    if offset is not None and (ack.end() if ack else None) != offset:
         raise ValueError("ST77 console acknowledgement boundary differs")
     if offset is None or capture.get("termination") not in {
         "duration",
@@ -679,7 +694,7 @@ def _read_stages(rows, baseline, facts, directory):
                 type(offset) is not int
                 or not 0 < offset <= 262144
                 or type(latency) not in (float, int)
-                or not 0 <= latency <= 105
+                or not 0 <= latency < 105
             ):
                 raise ValueError("ST77 passive console timing or offset invalid")
         if phase == "guest network kernel and image":
@@ -692,15 +707,16 @@ def _read_stages(rows, baseline, facts, directory):
             ):
                 raise ValueError("ST77 guest record invalid")
         if phase == "sealed console release":
+            if data.get("released") is True and row.get("status") == "PASS":
+                facts.console_release = "verified"
+            elif data.get("released") != "False" or row.get("status") != "FAIL":
+                # RunState redacts failed-row leaves into text before persisting them.
+                raise ValueError("ST77 console release record contradictory")
             actual = _read_capture(directory, data, facts.fixture, assignment, offset)
             if guest_claim is not None and actual != guest_claim:
                 raise ValueError("ST77 console differs from recorded guest evidence")
             if guest_claim is not None:
                 facts.guest_result = actual
-            if data.get("released") is True and row.get("status") == "PASS":
-                facts.console_release = "verified"
-            elif data.get("released") is not False or row.get("status") != "FAIL":
-                raise ValueError("ST77 console release record contradictory")
         if phase == WITNESS:
             if (
                 facts.guest_result != "verified"

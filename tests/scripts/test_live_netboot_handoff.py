@@ -370,3 +370,45 @@ def test_helper_refuses_valid_input_without_invitation(private):
     assert result.returncode == 1
     assert STAGE2.encode() not in result.stderr + result.stdout
     assert not list(private.iterdir())
+
+
+def test_rehearsal_directory_cannot_be_reused_for_actual_discovery(private):
+    handoff.require_fresh_directory(private)
+    (private / "switch-restoration.json").touch()
+    with pytest.raises(ValueError, match="unused"):
+        handoff.require_fresh_directory(private)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"assignment": "outstanding"},
+        {"assignment": "unchanged"},
+        {"assignment": "restored"},
+        {"assignment": "unknown"},
+        {"attempt": "other"},
+        {"baseline_sha256": "b" * 64},
+    ],
+)
+def test_restoration_is_bound_to_exact_operator_attempt(private, change):
+    token = "a" * 64
+    value = {
+        "attempt": BINDING.attempt,
+        "baseline_sha256": token,
+        "assignment": "restored",
+    } | change
+    dest = private / "switch-restoration.json"
+    dest.write_bytes(encoded(value))
+    dest.chmod(0o600)
+    if set(change) == {"assignment"} and change["assignment"] in {
+        "outstanding",
+        "unchanged",
+        "restored",
+    }:
+        assert (
+            handoff.restoration_status(private, BINDING.attempt, token)
+            == change["assignment"]
+        )
+    else:
+        with pytest.raises(ValueError, match="Restoration"):
+            handoff.restoration_status(private, BINDING.attempt, token)

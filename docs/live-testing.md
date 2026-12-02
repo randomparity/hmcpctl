@@ -288,7 +288,8 @@ Record this private testimony under the runner account in mode-0600
 `switch-restoration.json` in the original directory, with `attempt` and
 `baseline_sha256` copied from the invitation and `assignment` equal to
 `restored`, `unchanged` or `outstanding`. Keep custody when restoration
-is unknown. This note records what the operator observed on the boot server.
+is unknown. After an accepted switch, an unchanged report leaves restoration
+outstanding until the operator confirms that Fedora is effective again. This note records what the operator observed on the boot server.
 
 Always run the named recovery, including after failure. It compares attached
 storage, NIC and power state, rechecks known HMC job receipts and reports guest,
