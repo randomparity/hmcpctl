@@ -34,7 +34,7 @@ ENVIRONMENT_KEYS = ("LIVE_TEST_ENV_HMC_RELEASE", "LIVE_TEST_ENV_HARDWARE_FAMILY"
 RUN_HMC_RELEASE = re.compile(r"V\d+R\d+M\d+")
 
 
-def write_results(path: Path, document: str) -> None:
+def write_results(path: Path, document: str, *, durable: bool = False) -> None:
     """Atomically replace the persisted live-test report."""
     descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", text=True
@@ -43,7 +43,16 @@ def write_results(path: Path, document: str) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(document)
+            if durable:
+                file.flush()
+                os.fsync(file.fileno())
         temporary.replace(path)
+        if durable:
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     except OSError:
         temporary.unlink(missing_ok=True)
         raise

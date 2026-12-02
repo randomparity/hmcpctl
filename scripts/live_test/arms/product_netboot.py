@@ -17,6 +17,7 @@ from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.console import _console_names
 from hmcpctl.operations.lpar.profiles.sync import profile_adapter_warnings
 from hmcpctl.resource_identity import (
+    is_uuid,
     resolve_lpar_uuid,
     resolve_system_uuid,
     resolve_vios_uuid,
@@ -119,6 +120,10 @@ async def _inventory(call, f: Fixture):
         await read("hmc_list_storage_mappings", vios_name_or_uuid=str(f.vios)),
         "disk mapping",
     )
+    for adapter in (network, scsi):
+        identifier = adapter.get("UUID")
+        if not isinstance(identifier, str) or not is_uuid(identifier):
+            raise ValueError("ST77 inventory lacks a valid adapter UUID")
     eth = network["Resource"]
     vs = scsi["Resource"]
     peer = scsi["paired_identity"]
@@ -603,44 +608,50 @@ async def recover(call, baseline):
     f, before, witnessed, receipts, connection = baseline
     if connection is not None and hmc_identity(HMCConfig()) != connection:
         raise StateUnreadable("ST77 recovery requires the original HMC connection")
+    unread = []
+    findings = []
     try:
         actual = await _inventory(call, f)
-    except (ValueError, KeyError, TypeError) as error:
-        raise StateUnreadable(
-            "Cannot independently verify netboot partition and disk"
-        ) from error
-    findings = []
-    if actual != {**before, "state": "running"}:
-        findings.append(
-            Finding(
-                "ST77 target differs",
-                "Power state, adapter or disk changed",
-                "Inspect the designated partition without another boot.",
+        if actual != {**before, "state": "running"}:
+            findings.append(
+                Finding(
+                    "ST77 target differs",
+                    "Power state, adapter or disk changed",
+                    "Inspect the designated partition without another boot.",
+                )
             )
-        )
-    diagnostics = []
-    for kind, (identifier, previous) in receipts.items():
-        status, data = await call("hmc_get_job", job_id=identifier)
-        if status != "PASS" or not isinstance(data, dict):
-            raise StateUnreadable(
-                f"ST77 {kind} receipt recorded; current job unreadable", findings
-            )
-        elif data.get("found") is False and data.get("job") is None:
-            diagnostics.append(f"{kind} receipt recorded; current job unavailable")
-        else:
-            try:
-                entry = data["job"]
-                if netboot_jobs.raw_id(entry) != identifier or (
-                    previous and entry["Resource"].get("Status") != previous
-                ):
-                    raise ValueError("Job identity or terminal observation differs")
-            except (ValueError, KeyError, TypeError) as error:
-                raise StateUnreadable(
-                    "Job readback conflicts with the retained ST77 receipt", findings
-                ) from error
-    for message in diagnostics:
-        print("ST77", message)
+    except (ValueError, KeyError, TypeError, HMCError, OSError, StateUnreadable):
+        unread.append("Cannot independently verify netboot partition and disk")
 
+    for kind, (identifier, previous) in receipts.items():
+        try:
+            status, data = await call("hmc_get_job", job_id=identifier)
+            if status != "PASS" or not isinstance(data, dict):
+                raise ValueError("job unavailable")
+            if data.get("found") is False and data.get("job") is None:
+                current = "unavailable"
+            else:
+                entry = data["job"]
+                current = entry["Resource"]["Status"]
+                if (
+                    data.get("found") is not True
+                    or netboot_jobs.raw_id(entry) != identifier
+                    or (previous is not None and current != previous)
+                ):
+                    raise ValueError("job readback differs")
+                current = (
+                    current
+                    if current in netboot_jobs.TERMINAL_JOB_STATUSES
+                    else "pending"
+                )
+            print(f"ST77 {kind} prior {previous or 'unknown'}; current job {current}")
+        except (ValueError, TypeError, KeyError, HMCError, OSError, StateUnreadable):
+            unread.append(
+                f"ST77 {kind} receipt recorded; current job unreadable or contradictory"
+            )
+
+    if unread:
+        raise StateUnreadable(". ".join(unread), findings)
     if findings:
         return findings
     if not witnessed:

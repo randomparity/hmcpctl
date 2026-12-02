@@ -82,13 +82,16 @@ def fixture():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("drift", ["", "ethernet", "disk", "power", "missing_witness"])
+@pytest.mark.parametrize(
+    "drift",
+    ["", "ethernet", "disk", "power", "missing_witness", "missing-scsi", "missing-nic"],
+)
 async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
     reads = []
     rows = {
         "ClientNetworkAdapter": [
             {
-                "UUID": "n",
+                "UUID": "abcdef01-2222-4333-8444-555555555555",
                 "Resource": {
                     "MACAddress": fixture.netboot.adapter_mac,
                     "VirtualSlotNumber": "2",
@@ -98,7 +101,7 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
         ],
         "VirtualSCSIClientAdapter": [
             {
-                "UUID": "s",
+                "UUID": "abcdef02-2222-4333-8444-555555555555",
                 "Resource": {"VirtualSlotNumber": "3"},
                 "paired_identity": {
                     "remote_vios_uuid": str(fixture.vios),
@@ -123,6 +126,16 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
         assert arguments["lpar_name_or_uuid"] == str(fixture.partition)
         return "PASS", rows[arguments.get("adapter_type", tool)]
 
+    if drift.startswith("missing-"):
+        kind = (
+            "VirtualSCSIClientAdapter"
+            if drift == "missing-scsi"
+            else "ClientNetworkAdapter"
+        )
+        rows[kind][0]["UUID"] = None
+        with pytest.raises(ValueError, match="valid adapter UUID"):
+            await arm._inventory(call, fixture)
+        return
     before = await arm._inventory(call, fixture)
     rows["hmc_get_lpar_state"] = "Not Activated" if drift == "power" else "Running"
     if drift == "ethernet":
@@ -423,3 +436,69 @@ def test_job_link_never_retargets(href):
         arm.netboot_jobs.check_href(
             href, "job", SimpleNamespace(host="example.test", port=443)
         )
+
+
+@pytest.mark.asyncio
+async def test_recovery_reads_directed_job_despite_inventory_and_discovery_failures(
+    fixture, monkeypatch, capsys
+):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        arm, "_inventory", AsyncMock(side_effect=ValueError("private host error"))
+    )
+    reads = []
+
+    async def call(tool, *, job_id):
+        reads.append(job_id)
+        if job_id == "d":
+            raise OSError("private connection error")
+        return "PASS", {
+            "found": True,
+            "job": {"Resource": {"JobID": "p", "Status": "COMPLETED_OK"}},
+        }
+
+    with pytest.raises(
+        arm.StateUnreadable, match="partition and disk.*discovery"
+    ) as failure:
+        await arm.recover(
+            call,
+            (
+                fixture,
+                {},
+                False,
+                {"discovery": ("d", "COMPLETED_OK"), "directed": ("p", None)},
+                None,
+            ),
+        )
+    assert reads == ["d", "p"]
+    assert "directed prior unknown; current job COMPLETED_OK" in capsys.readouterr().out
+    assert "private" not in str(failure.value)
+
+
+def test_durable_results_sync_file_before_replace_and_directory_after(
+    tmp_path, monkeypatch
+):
+    import os
+    import stat
+
+    from live_test import evidence
+
+    sync = os.fsync
+    replace = os.replace
+    events = []
+
+    def traced_sync(fd):
+        events.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+        return sync(fd)
+
+    def traced_replace(*args):
+        events.append("replace")
+        return replace(*args)
+
+    monkeypatch.setattr(os, "fsync", traced_sync)
+    monkeypatch.setattr(os, "replace", traced_replace)
+    path = tmp_path / "report.json"
+    evidence.write_results(path, "{}", durable=True)
+    assert path.read_text() == "{}"
+    assert events == ["file", "replace", "directory"]

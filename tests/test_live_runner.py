@@ -9159,7 +9159,8 @@ async def test_partial_results_write_failure_does_not_mask_the_run_failure(
     error = RuntimeError("boom")
     _baseline_then_raise(monkeypatch, error)
 
-    def refuse(_path, _document):
+    def refuse(_path, _document, *, durable):
+        assert not durable
         raise OSError("disk full")
 
     monkeypatch.setattr(evidence, "write_results", refuse)

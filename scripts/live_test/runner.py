@@ -1194,6 +1194,7 @@ async def main(
                 indent=2,
                 default=str,
             ),
+            durable=group == "lpar-netboot",
         )
 
     state.checkpoint = lambda: write_results(partial=True)
