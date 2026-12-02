@@ -170,7 +170,7 @@ async def _resolve(call, release, native):
     for row in (verified.selection, verified.detail):
         if partition_id(row["Resource"].get("PartitionID")) != peers[uid][1]:
             raise ValueError("ST42 released VIOS partition number is unconfirmed")
-    native.partition_numbers = {peer: number for peer, (_, number) in peers.items()}
+    native.peers = peers
     return Target(system, uid, peers[uid][1]), verified
 
 
@@ -200,7 +200,7 @@ class Snapshot:
 
 
 def _group_inventory(entries, release, native_ids, group):
-    groups, owners, selected = {}, [], None
+    groups, assignments, owners, selected = {}, {}, [], None
     for entry in entries:
         uid = entry_identity(entry, "VolumeGroup")
         state = volume_group_state(entry, uid, "ST42 group inventory")
@@ -210,6 +210,11 @@ def _group_inventory(entries, release, native_ids, group):
         if group and uid == group.uuid:
             selected = group.verify(entry)
         for alias, identities in state.pv_identities.items():
+            if alias in assignments:
+                raise ValueError(
+                    "ST42 native disk has conflicting local group assignments"
+                )
+            assignments[alias] = state.name
             if (
                 alias == release.disk
                 or identities[0] == native_ids[0]
@@ -225,7 +230,11 @@ def _group_inventory(entries, release, native_ids, group):
             )
     elif owners != [group.uuid] or groups.get(release.group) != group.uuid:
         raise ValueError("ST42 released disk lacks its single pinned native owner")
-    return groups, selected
+    if selected is not None:
+        volume_group_lifecycle._check_other_backings(
+            entries, group.uuid, selected, "ST42 pinned group"
+        )
+    return groups, assignments, selected
 
 
 async def observe(call, release, native, *, group=None):
@@ -243,13 +252,18 @@ async def observe(call, release, native, *, group=None):
     if not isinstance(volume, str) or not volume.strip():
         raise ValueError("ST42 released disk lacks its native volume identity")
     entries = await native._guarded_groups(target.vios_uuid)
-    groups, selected = _group_inventory(entries, release, (device, volume), group)
+    groups, assignments, selected = _group_inventory(
+        entries, release, (device, volume), group
+    )
     if (
         group
         and group.verify(await native._guarded_group(target.vios_uuid, group.uuid))
         != selected
     ):
         raise ValueError("ST42 pinned group listing and detail disagree")
+    native.disk_ids = (device, volume)
+    for row in [*verified.peers, verified.detail]:
+        native.check_vios(row)
     member_ids = await volume_group_lifecycle._verify_devices(
         native,
         verified,
@@ -272,9 +286,8 @@ async def observe(call, release, native, *, group=None):
         not names
         or len(names) != len(set(names))
         or set(names) != set(groups)
-        or any(
-            owner != "None" and owner not in groups for _, owner in inventory.values()
-        )
+        or {alias: owner for alias, (_, owner) in inventory.items() if owner != "None"}
+        != assignments
         or any(
             inventory.get(name) != (pvid, "None") for name, (pvid, _) in free.items()
         )

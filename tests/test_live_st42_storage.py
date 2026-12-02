@@ -90,6 +90,18 @@ class Inventory:
         if root:
             if self.fault in {"local-owned", "local-owned-available"}:
                 return group_xml("rootvg", PV, self.root, self.device, self.volume)
+            if self.fault in {"late-serial-claim", "late-device-claim"}:
+                group = group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+                claim = (
+                    "GroupSerialID"
+                    if self.fault == "late-serial-claim"
+                    else "UniqueDeviceID"
+                )
+                value = self.gid + (
+                    "-serial" if self.fault == "late-serial-claim" else "-device"
+                )
+                set_field(group.find("{*}content")[0], claim, value)
+                return group
             return group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
         uid = self.uuid if self.fault == "reused-group" and not detail else self.gid
         volume = "changed" if detail and self.fault == "changed-detail" else self.volume
@@ -152,11 +164,29 @@ class Inventory:
         volumes = resource.find("{*}PhysicalVolumes")
         volumes.clear()
         for root in (True, False):
-            member = self.group(root=root).find(".//{*}PhysicalVolume")
+            member = (
+                group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+                if root
+                else self.group()
+            ).find(".//{*}PhysicalVolume")
+            if peer and not root and self.fault == "peer-secondary-disagrees":
+                set_field(member, "VolumeUniqueID", "e" * 42)
             set_field(
                 member,
                 "AvailableForUsage",
-                "false" if root or self.inside or peer else "true",
+                "false"
+                if root
+                or (self.inside and not peer)
+                or (
+                    peer
+                    and self.fault
+                    not in {
+                        "peer-secondary-disagrees",
+                        "healthy-peer",
+                        "product-peer-number",
+                    }
+                )
+                else "true",
             )
             if self.fault in {"local-owned", "not-free"} and not root:
                 set_field(member, "AvailableForUsage", "false")
@@ -192,11 +222,25 @@ class Inventory:
                 entries = [] if self.fault == "wrong-vios" else [self.vios_entry()]
                 if self.fault in {
                     "peer-owned",
+                    "peer-secondary-disagrees",
+                    "healthy-peer",
+                    "product-peer-number",
                     "peer-collision",
                     "rest-only-peer",
                     "peer-mapping",
                 }:
-                    entries.append(self.vios_entry(peer=True))
+                    peer_row = self.vios_entry(peer=True)
+                    if (
+                        self.fault == "product-peer-number"
+                        and self.phase == "product-delete"
+                    ):
+                        set_field(
+                            peer_row.find("{*}content")[0],
+                            "PartitionID",
+                            str(self.number),
+                        )
+                        self.phase = "conflicting-product-peer-read"
+                    entries.append(peer_row)
                 data = atom_feed(entries, path)
             elif path.endswith("/VolumeGroup"):
                 rows = [self.group(root=True)]
@@ -235,6 +279,11 @@ class Inventory:
                 data = ET.tostring(entry)
             else:
                 assert path.lower().endswith("/" + self.gid)
+                if (
+                    self.fault == "product-refusal-error"
+                    and self.phase == "product-reduce"
+                ):
+                    return httpx.Response(503)
                 self.detail_reads += 1
                 group = self.group(detail=True)
                 if self.fault == "divergent-native" and self.detail_reads == 3:
@@ -250,8 +299,25 @@ class Inventory:
             assert path.lower().endswith("/" + self.uuid + "/volumegroup")
             self.created += 1
             self.inside = self.fault != "delayed"
+            doc = DET.fromstring(request.content)
+            assert doc.findtext("{*}GroupName") == GROUP
+            assert [
+                m.findtext("{*}VolumeName")
+                for m in doc.findall("{*}PhysicalVolumes/{*}PhysicalVolume")
+            ] == [PV]
             if self.fault == "lost-create":
-                return httpx.Response(500)
+                raise httpx.ReadError("reply lost", request=request)
+            if self.fault in {"baseline-receipt", "padded-receipt"}:
+                receipt = group_xml(
+                    GROUP,
+                    PV,
+                    self.root if self.fault == "baseline-receipt" else self.gid,
+                    self.device,
+                    self.volume,
+                )
+                if self.fault == "padded-receipt":
+                    receipt.find("{*}id").text = " " + self.gid + " "
+                return httpx.Response(201, content=ET.tostring(receipt))
             if self.fault == "single-feed-receipt":
                 return httpx.Response(201, content=atom_feed([self.group()], path))
             if self.fault == "unreadable-receipt":
@@ -271,11 +337,12 @@ class Inventory:
             )
             return httpx.Response(201, content=body)
         assert method == "DELETE" and path.lower().endswith("/" + self.gid)
+        assert request.content == b""
         self.consent += 1
         self.inside = self.fault == "delayed-delete"
-        return httpx.Response(
-            500 if self.fault in {"lost-delete", "lost-and-unreadable"} else 204
-        )
+        if self.fault in {"lost-delete", "lost-and-unreadable"}:
+            raise httpx.ReadError("reply lost", request=request)
+        return httpx.Response(204)
 
     async def call_tool(self, tool, args):
         self.calls.append((tool, args))
@@ -288,6 +355,9 @@ class Inventory:
             selected = f"{self.name},{number},vioserver,{self.root if self.fault == 'wrong-cli-uuid' else self.uuid}"
             if self.fault in {
                 "cli-only-peer",
+                "peer-secondary-disagrees",
+                "healthy-peer",
+                "product-peer-number",
                 "peer-owned",
                 "peer-collision",
                 "peer-mapping",
@@ -302,7 +372,8 @@ class Inventory:
             extra = f"\nhdisk8:{PVID}:None" if self.fault == "duplicate-pvid" else ""
             if self.fault == "other-assignment":
                 extra = "\nhdisk7:0000000000000007:unlisted"
-            return f"{PV}:{pvid}:{GROUP if self.inside else 'None'}\nhdisk0:0000000000000001:rootvg{extra}"
+            owner = "None" if self.fault == "neighbor-unassigned" else "rootvg"
+            return f"{PV}:{pvid}:{GROUP if self.inside else 'None'}\nhdisk0:0000000000000001:{owner}{extra}"
         if inner == st42.COMMANDS[1]:
             if self.consent and self.fault in {"readback", "lost-and-unreadable"}:
                 raise RuntimeError("independent disk inventory failed")
@@ -347,6 +418,11 @@ def setup_case(monkeypatch, fault=None):
     [
         (None, 1, 1, True),
         ("case-route", 1, 1, True),
+        ("baseline-receipt", 1, 0, False),
+        ("padded-receipt", 1, 1, True),
+        ("peer-secondary-disagrees", 0, 0, False),
+        ("healthy-peer", 1, 1, True),
+        ("neighbor-unassigned", 0, 0, False),
         ("occupied-name", 0, 0, False),
         ("wrong-rest-system", 0, 0, False),
         ("partial-feed", 0, 0, False),
@@ -403,6 +479,11 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
     assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}, state.results
     assert state.results[-1]["status"] == ("PASS" if accepted else "FAIL")
     assert state.results[-2]["native_storage_dispatches"] == facts
+    if fault == "peer-secondary-disagrees":
+        assert any("same native device" in str(row["data"]) for row in state.results)
+    if fault == "baseline-receipt":
+        assert [e.event for e in events] == ["create-intent"]
+        assert native.group is None
     if fault in {"readback", "lost-and-unreadable"}:
         outcomes = {row["tool"]: row["status"] for row in state.results}
         assert outcomes["ST42 consented deletion"] == (
@@ -437,6 +518,9 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
         ("receipt", 1, 0),
         ("terminal-delete", 1, 0),
         ("interrupted-after-receipt", 1, 0),
+        ("interrupt-create-intent", 0, 0),
+        ("unexpected-callback-failure", 0, 0),
+        ("transport-selection", 0, 0),
     ],
 )
 @pytest.mark.asyncio
@@ -448,6 +532,10 @@ async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, delete
 
     def checkpoint(event):
         events.append(event)
+        if kind == "interrupt-create-intent" and event.event == "create-intent":
+            raise asyncio.CancelledError()
+        if kind == "unexpected-callback-failure":
+            raise RuntimeError("checkpoint X-API-Session: sham-session-secret")
         if kind == "deferred-checkpoint":
 
             async def deferred():
@@ -473,19 +561,30 @@ async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, delete
 
         if kind == "after-request-hook":
             native._http.event_hooks["request"].append(refuse_built)
-        if kind == "interrupted-after-receipt":
+        if kind == "transport-selection":
+            original_select = native._http._transport_for_url
+
+            def select(url):
+                if url.path.endswith("/VolumeGroup") and native.pending_method == "PUT":
+                    raise ValueError("no transport selected")
+                return original_select(url)
+
+            monkeypatch.setattr(native._http, "_transport_for_url", select)
+        if kind in {"interrupted-after-receipt", "interrupt-create-intent"}:
             with pytest.raises(asyncio.CancelledError):
                 await run_released_volume_group(state, model, native, checkpoint)
-            assert events[-1].group.uuid == model.gid
-            assert events[-1].dispatches["PUT"] == 1
-            assert state.results[-2]["native_storage_dispatches"]["PUT"] == 1
-            assert state.results[-2]["native_storage_dispatches"]["DELETE"] is None
+            observed = state.results[-2]["native_storage_dispatches"]
+            assert observed == {"PUT": puts if puts else None, "POST": 0, "DELETE": 0}
+            if puts:
+                assert events[-1].group.uuid == model.gid
+                assert events[-1].dispatches["PUT"] == 1
         else:
             facts = await run_released_volume_group(state, model, native, checkpoint)
             assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}
     assert (model.created, model.consent) == (puts, deletes)
     assert not any(method == "POST" for method, _ in model.requests)
     assert state.results[-1]["status"] == "FAIL"
+    assert "sham-session-secret" not in json.dumps(state.results)
 
 
 @pytest.mark.asyncio
@@ -612,6 +711,8 @@ async def test_native_and_served_evidence_reach_their_actual_consumers(
         ("local-owned-available", "arm_create", 0),
         ("late-detail-occupancy", "arm_delete", 1),
         ("late-list-occupancy", "arm_delete", 1),
+        ("late-serial-claim", "arm_delete", 1),
+        ("late-device-claim", "arm_delete", 1),
     ],
 )
 @pytest.mark.asyncio
@@ -637,3 +738,37 @@ async def test_terminal_recheck_uses_both_current_views(
     assert (model.created, model.consent) == (puts, 0)
     assert model.inside == bool(puts)
     assert model.fault == fault
+    if fault == "local-owned-available":
+        assert any(
+            "already has a group owner" in str(row["data"]) for row in state.results
+        )
+
+
+@pytest.mark.parametrize(
+    "fault,op", [("product-peer-number", "delete"), ("product-refusal-error", "reduce")]
+)
+@pytest.mark.asyncio
+async def test_product_read_must_agree(monkeypatch, fault, op):
+    from hmcpctl.operations.storage import volume_groups
+
+    state, model, native = setup_case(monkeypatch, fault)
+    entry = getattr(volume_groups, f"{op}_volume_group")
+
+    async def mark_product_read(*args, **kwargs):
+        if op == "reduce" or kwargs.get("acknowledge_data_loss"):
+            model.phase = f"product-{op}"
+        return await entry(*args, **kwargs)
+
+    monkeypatch.setattr(volume_groups, f"{op}_volume_group", mark_product_read)
+    async with native:
+        counts = await run_released_volume_group(state, model, native, lambda _: None)
+    assert counts == {"PUT": 1, "POST": 0, "DELETE": 0}, state.results
+    assert state.results[-1]["status"] == "FAIL"
+    if op == "reduce":
+        assert any(
+            row["tool"] == "ST42 refusal reduce" and row["status"] == "FAIL"
+            for row in state.results
+        )
+    else:
+        assert model.phase == "conflicting-product-peer-read"
+        assert any("contradicts CLI" in str(row["data"]) for row in state.results)

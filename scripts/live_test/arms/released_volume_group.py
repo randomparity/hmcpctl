@@ -43,16 +43,20 @@ class _Scenario:
     source: dict
 
     def save(self, event):
-        outcome = self.checkpoint(
-            Checkpoint(
-                event,
-                self.native.release,
-                self.source,
-                self.baseline,
-                self.native.group,
-                self.native.counts.copy(),
-            )
+        event_row = Checkpoint(
+            event,
+            self.native.release,
+            self.source,
+            self.baseline,
+            self.native.group,
+            self.native.counts.copy(),
         )
+        if event in {"create-intent", "delete-intent"}:
+            self.native.pending_method = "PUT" if event == "create-intent" else "DELETE"
+        try:
+            outcome = self.checkpoint(event_row)
+        except Exception as exc:
+            raise ValueError(f"ST42 {event} checkpoint failed: {exc}") from exc
 
         if outcome is not None:
             if iscoroutine(outcome):
@@ -112,12 +116,17 @@ class _Scenario:
             ),
         )
         for operation, invoke, expected in probes:
-            await self.owns(group)
             refused = False
             try:
+                await self.owns(group)
                 await invoke()
             except ValueError as exc:
                 refused = str(exc) == expected
+            except (HMCError, TypeError, KeyError, OSError) as exc:
+                self.state.record(
+                    SUBTASK, f"ST42 refusal {operation}", "FAIL", str(exc)
+                )
+                raise
             self.state.record(
                 SUBTASK,
                 f"ST42 refusal {operation}",
@@ -158,9 +167,7 @@ class _Scenario:
                 system_name_or_uuid=target.system_uuid,
             )
         except (HMCError, ValueError, TypeError, KeyError, OSError) as exc:
-            self.state.record(
-                SUBTASK, "ST42 consented deletion", "FAIL", None, str(exc)
-            )
+            self.state.record(SUBTASK, "ST42 consented deletion", "FAIL", str(exc))
             if not native.counts["DELETE"]:
                 return False
             removed = False
@@ -175,7 +182,6 @@ class _Scenario:
                 SUBTASK,
                 "ST42 independent inventory observation",
                 "FAIL",
-                None,
                 str(exc),
             )
             return False
@@ -219,14 +225,14 @@ async def run_released_volume_group(state, client, native: ReleasedClient, check
                 native, state, call, checkpoint, before, source
             ).run()
         except (HMCError, ValueError, TypeError, KeyError, OSError) as exc:
-            state.record(
-                SUBTASK, "ST42 native release unconfirmed", "FAIL", None, str(exc)
-            )
+            state.record(SUBTASK, "ST42 native release unconfirmed", "FAIL", str(exc))
         completed = True
     finally:
         counts = {
             method: (value - initial_counts[method])
-            if completed or value != initial_counts[method]
+            if completed
+            or method != native.pending_method
+            or value != initial_counts[method]
             else None
             for method, value in native.counts.items()
         }

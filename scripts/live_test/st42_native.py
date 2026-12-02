@@ -12,13 +12,17 @@ from defusedxml.common import DefusedXmlException
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_inventory import parsed_inventory
+from hmcpctl.client.volume_group_lifecycle import vios_identity
 from hmcpctl.documents.storage import (
     build_volume_group_document,
+    device_identity,
     entry_identity,
+    named_storage_children,
     volume_group_state,
 )
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
+from hmcpctl.xmlutil import leaf_text
 
 from .st42_identity import Group, Release, Target, partition_id
 
@@ -44,7 +48,9 @@ class ReleasedClient(HMCClient):
         self.release = release
         self.target: Target | None = None
         self.group: Group | None = None
-        self.partition_numbers: dict[str, int] = {}
+        self.peers: dict[str, tuple[str, int]] = {}
+        self.disk_ids: tuple[str, str] | None = None
+        self.pending_method: str | None = None
         self.counts = dict.fromkeys(("PUT", "POST", "DELETE"), 0)
         self._permit: tuple[str, str, Callable[[], Awaitable[None]]] | None = None
         self._dispatch: tuple[str, str] | None = None
@@ -76,6 +82,16 @@ class ReleasedClient(HMCClient):
             or self.counts.get(method) != 0
         ):
             raise HMCError("ST42 refused a storage request outside the released route")
+        if (
+            method == "PUT"
+            and request.content
+            != build_volume_group_document(
+                self.release.group, [self.release.disk]
+            ).encode()
+        ):
+            raise HMCError(
+                "ST42 final create body differs from the released group and disk"
+            )
         self.counts[method] += 1
 
     def arm_create(self, target, check):
@@ -97,21 +113,46 @@ class ReleasedClient(HMCClient):
             check,
         )
 
-    async def _guarded_mapping_view(self, vios_uuid, expected=None):
-        row = await super()._guarded_mapping_view(vios_uuid, expected)
-        if vios_uuid.lower() not in self.partition_numbers:
-            raise HMCError(
-                "ST42 mapping VIOS lacks an independently resolved partition number"
-            )
+    def check_vios(self, row):
+        uid, name, _ = vios_identity(row)
         resource = row["Resource"]
-        if (
-            "PartitionID" in resource
-            and partition_id(resource["PartitionID"])
-            != self.partition_numbers[vios_uuid.lower()]
-        ):
-            raise HMCError(
-                "ST42 VIOS mapping partition number contradicts CLI inventory"
+        if self.peers:
+            expected = self.peers.get(uid)
+            if (
+                expected is None
+                or name != expected[0]
+                or (
+                    "PartitionID" in resource
+                    and partition_id(resource["PartitionID"]) != expected[1]
+                )
+            ):
+                raise HMCError("ST42 native VIOS identity contradicts CLI inventory")
+        if self.disk_ids and "PhysicalVolumes" in resource:
+            primary, secondary = self.disk_ids
+            paths = named_storage_children(
+                resource["PhysicalVolumes"], "PhysicalVolume", "VolumeName"
             )
+            for path in paths.values():
+                if (
+                    device_identity(path) == primary
+                    and "VolumeUniqueID" in path
+                    and leaf_text(path["VolumeUniqueID"]) != secondary
+                ):
+                    raise HMCError(
+                        "ST42 same native device advertises conflicting volume identifiers"
+                    )
+        return uid
+
+    async def _guarded_peers(self, system_uuid):
+        rows = await super()._guarded_peers(system_uuid)
+        observed = {self.check_vios(row) for row in rows}
+        if self.peers and observed != self.peers.keys():
+            raise HMCError("ST42 native scoped VIOS set differs from CLI inventory")
+        return rows
+
+    async def _guarded_vios(self, vios_uuid, *, mappings=False):
+        row = await super()._guarded_vios(vios_uuid, mappings=mappings)
+        self.check_vios(row)
         return row
 
     async def _guarded_group(self, vios_uuid, vg_uuid):
@@ -146,6 +187,7 @@ class ReleasedClient(HMCClient):
             response = await super()._request(method, path, **kwargs)
         finally:
             self._dispatch = None
+        self.pending_method = None
         if method == "PUT" and response.is_success:
             self.receipt = _receipt(response)
         return response
@@ -166,7 +208,7 @@ def _receipt(response):
     collection = root.tag == atom + "feed"
     url = str(response.request.url)
     if not collection:
-        uid = (root.findtext(atom + "id") or "").removeprefix("urn:uuid:")
+        uid = (root.findtext(atom + "id") or "").strip().removeprefix("urn:uuid:")
         if root.tag != atom + "entry" or not is_uuid(uid):
             raise HMCError("ST42 create reply lacks an identified Atom entry")
         url += "/" + uid
@@ -181,6 +223,8 @@ def pin_receipt(native, baseline, projected):
     if entry is None:
         raise HMCError("ST42 has no confirmed native create receipt")
     uid = entry_identity(entry, "VolumeGroup")
+    if uid in baseline.groups.values():
+        raise HMCError("ST42 create receipt identifies a pre-existing volume group")
     state = volume_group_state(entry, uid, "ST42 create receipt")
     release = native.release
     group = Group(
