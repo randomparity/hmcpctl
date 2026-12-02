@@ -1175,6 +1175,10 @@ async def main(
 
     if group == "lpar-netboot":
         try:
+            if Path(results_path).parent != Path(state.config.netboot_fixture).parent:
+                raise ValueError(
+                    "ST77 requires the results and fixture in the same private directory"
+                )
             private_files.write(results_path, {}, fresh=True)
         except (ValueError, OSError):
             print(

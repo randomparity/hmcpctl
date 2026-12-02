@@ -1,5 +1,6 @@
 """Static IPv4 network boot contracts, using synthetic partition and network data."""
 
+import asyncio
 from html import escape
 from unittest.mock import AsyncMock
 
@@ -633,58 +634,14 @@ async def test_ordinary_job_retains_first_entry_response(mock_hmc):
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "",
-        "alias",
-        "same-id",
-        "missing-id",
-        "drift",
-        "bad-mac",
-        "sibling-poll",
-        "wrong-location",
-        "held-console",
-        "release-unproven",
-        "wrong-image-and-release-unproven",
-        "uncertain",
-        *(
-            "checkpoint:" + stage
-            for stage in (
-                "discovery intent",
-                "discovery receipt",
-                "discovery terminal",
-                "post-discovery fixture",
-                "sealed console ready",
-                "directed submission intent",
-                "directed receipt",
-                "directed terminal",
-                "guest network kernel and image",
-            )
-        ),
-    ],
-)
-async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
-    import asyncio
-    from pathlib import Path
-    from types import SimpleNamespace
-
-    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "scripts"))
-    from live_test.arms import product_netboot as arm
-
-    from hmcpctl.ssh import console
-
+def _st77_http(arm, mock_hmc, directory, events, fault):
     target = route_netboot_target(mock_hmc)
-    events = []
-    activated = asyncio.Event()
-    finished = asyncio.Event()
-    submit = mock_hmc.put(target + "/do/GetNetworkBootDevices").mock(
-        return_value=httpx.Response(200, text=discovery_entry())
-    )
     completed = discovery_entry()
     if fault == "bad-mac":
         completed = completed.replace("020000000010", "020000000011")
+    discover = mock_hmc.put(target + "/do/GetNetworkBootDevices").mock(
+        return_value=httpx.Response(200, text=discovery_entry())
+    )
     poll = mock_hmc.get("/rest/api/uom/jobs/discovery-1").mock(
         return_value=httpx.Response(200, text=completed)
     )
@@ -698,8 +655,11 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
         response = response.replace(directed_id + "</JobID>", "</JobID>")
 
     def power(request):
-        events.append("PowerOn PUT")
-        activated.set()
+        events.append("PUT")
+        assert (directory / arm.netboot_handoff.ACCEPTED).exists()
+        assert events[-2] == "directed submission intent"
+        if fault == "cancel-after":
+            raise asyncio.CancelledError
         if fault == "uncertain":
             raise httpx.ReadTimeout("response lost", request=request)
         return httpx.Response(200, text=response)
@@ -711,40 +671,133 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
     terminal = mock_hmc.get("/rest/api/uom/jobs/" + directed_id).mock(
         return_value=httpx.Response(200, text=final)
     )
-    cfg = make_config(netboot_server_allowlist=SERVER)
-    fixture = SimpleNamespace(
-        partition=LPAR,
-        profile_uuid=PROFILE,
-        system="00000000-1111-4111-8111-000000000001",
-        netboot=Netboot(**NETWORK),
-        repository="http://example.test/install",
-        image_marker=(
-            "Another initrd"
-            if fault.startswith("wrong-image")
-            else "Booting initrd of Test Linux"
-        ),
+    return discover, poll, put, terminal, directed_id
+
+
+def _st77_fixture(arm, cfg, fixture_path):
+    fixture = arm.Fixture.model_validate(
+        {
+            "commit": "a" * 40,
+            "tree": "b" * 40,
+            "host": cfg.host,
+            "partition": LPAR,
+            "profile_uuid": PROFILE,
+            "system": "00000000-1111-4111-8111-000000000001",
+            "vios": "33333333-3333-4333-8333-333333333333",
+            "vios_name": "vios",
+            "profile_name": "test",
+            "disk": "disk",
+            "mapping_id": "mapping",
+            "nic_slot": 2,
+            "scsi_slot": 3,
+            "vlan": 1,
+            "netboot": Netboot(**NETWORK),
+            "initial_assignment": "fedora",
+            "release_selection": "centos_9le_stream",
+            "interactive_install": True,
+            "first_use_attested": True,
+            "exclusive_custody_attested": True,
+            "interface": "net0",
+        }
     )
-    records = {}
+    arm.private_files.write(
+        str(fixture_path), fixture.model_dump(mode="json"), fresh=True
+    )
+    return fixture
 
-    def checkpoint(stage, values):
-        if fault == "checkpoint:" + stage:
-            raise OSError("simulated private checkpoint failure")
-        events.append(stage)
-        records[stage] = values
 
-    async def recheck():
-        assert submit.call_count == poll.call_count == 1 and not put.called
-        asyncio.current_task().add_done_callback(lambda _: finished.set())
-        if fault == "drift":
-            raise ValueError("changed attachment")
+def _st77_inventory_and_operator(
+    arm, monkeypatch, fixture, directory, events, routes, fault
+):
+    import json
+
+    discover, poll, put, _, _ = routes
+    monkeypatch.setattr(
+        arm.private_files, "validate_deployed_candidate", lambda _: None
+    )
+    count = 0
+
+    async def baseline(*args, required_state="not activated"):
+        nonlocal count
+        count += 1
+        if fault == "session-expired" and count == 3:
+            raise OSError("expired session")
+        observed = {"state": required_state, "nic": "fixture"}
+        if (fault, count) in {
+            ("drift", 2),
+            ("post-switch-drift", 3),
+            ("running-drift", 4),
+        }:
+            observed["nic"] = "changed"
+        return {
+            "fixture": fixture.model_dump(mode="json"),
+            "firmware": [10, 3, 1],
+            "observed": observed,
+        }
+
+    async def operator(_):
+        assert (
+            not put.called
+            and poll.call_count == discover.call_count == 1
+            and "console open" not in events
+        )
+        request = arm.private_files.read(str(directory / arm.netboot_handoff.REQUEST))
+        assert request["slot_location"] == "TEST-C4"
+        if fault == "cancel-before":
+            raise asyncio.CancelledError
+        if fault == "unconfirmed":
+            raise TimeoutError("operator did not reply")
+        arm.netboot_handoff.publish_confirmation(
+            directory,
+            json.dumps(
+                {
+                    "challenge": request["challenge"],
+                    "effective_assignment": True,
+                    "stage2_url": "http://source.example/tree",
+                }
+            ).encode(),
+        )
+
+    monkeypatch.setattr(arm, "_baseline", baseline)
+    monkeypatch.setattr(
+        arm,
+        "_inventory",
+        AsyncMock(return_value={"state": "not activated", "nic": "fixture"}),
+    )
+    monkeypatch.setattr(arm.netboot_handoff, "sleep", operator)
+    monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lpar")))
+    monkeypatch.setattr(
+        arm.netboot_jobs.ObservedClient,
+        "list_logical_partitions",
+        AsyncMock(return_value=[{"UUID": LPAR}]),
+    )
+    monkeypatch.setattr(
+        arm.netboot_jobs.ObservedClient,
+        "get_quick_property",
+        AsyncMock(return_value="running"),
+    )
+    if fault == "wrong-location":
+        monkeypatch.setattr(
+            "hmcpctl.operations.lpar.netboot._matching_location", lambda *_: "OTHER-C4"
+        )
+
+
+def _st77_passive_console(monkeypatch, events, routes, fault):
+    from hmcpctl.ssh import console
+
+    _, _, put, terminal, _ = routes
 
     class Session:
-        released = not fault.endswith("release-unproven")
         _state = "open"
+        released = fault != "release-unproven"
         reads = 0
 
         async def __aenter__(self):
             events.append("console open")
+            assert (
+                terminal.call_count == put.call_count == 1
+                and "running fixture" in events
+            )
             if fault == "held-console":
                 raise console.ConsoleHeldError("held")
             return self
@@ -754,88 +807,259 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, fault):
 
         async def read(self):
             self.reads += 1
-            if self.reads == 1:
-                return b"Open Completed."
-            if self.reads == 2:
-                await activated.wait()
-                return b"command line: BOOT_IMAGE=020000000010/ppc/ppc64/vmlinuz ifname=net0:02:00:00:00:00:10 ip=192.0.2.20::192.0.2.1 inst.stage2=http://example.test/install\nBooting initrd of Test Linux"
-            await finished.wait()
-            return b""
+            if self.reads > 1:
+                return b""
+            cmd = b"[    0.001000] Kernel command line: BOOT_IMAGE=020000000010/ppc/ppc64/vmlinuz ifname=net0:02:00:00:00:00:10 ip=192.0.2.20::192.0.2.1:255.255.255.0::net0:none inst.stage2=http://source.example/tree\n"
+            marker = b"Welcome to CentOS Stream 9 dracut-099.el9 (Initramfs)!\n"
+            if fault == "wrong-image":
+                marker = marker.replace(b"CentOS Stream 9", b"Fedora 42")
+            if fault == "late-console":
+                return b" Open Completed. \r\n" + marker
+            return (
+                b"stale output\n Open Completed. \r\n[    0.000000] Linux version 5.14.el9.ppc64le (builder)\n"
+                + cmd
+                + marker
+            )
 
-    monkeypatch.setattr(console, "ConsoleSession", lambda *args: Session())
-    monkeypatch.setattr(
-        arm,
-        "_console_names",
-        AsyncMock(return_value=("private-system", "private-lpar")),
+    monkeypatch.setattr(console, "ConsoleSession", lambda *_: Session())
+
+
+def _st77_state(arm, cfg, fixture_path, events, fault):
+    rows = []
+    from live_test.config import LiveTestConfig
+    from live_test.runner import RunState
+
+    state = RunState(
+        config=LiveTestConfig(netboot_fixture=str(fixture_path)),
+        group=arm.GROUP,
+        hmc_config=cfg,
+        results=rows,
     )
-    if fault == "wrong-location":
-        monkeypatch.setattr(
-            "hmcpctl.operations.lpar.netboot._matching_location", lambda *_: "OTHER-C4"
-        )
-    async with arm.netboot_jobs.ObservedClient(cfg, fixture, checkpoint) as hmc:
-        monkeypatch.setattr(
-            hmc, "list_logical_partitions", AsyncMock(return_value=[{"UUID": LPAR}])
-        )
-        monkeypatch.setattr(
-            hmc, "get_quick_property", AsyncMock(return_value="running")
-        )
-        run = arm._observe_boot(
-            hmc,
-            fixture,
-            recheck,
-            lambda released, _: events.append(("release", released)),
-            lambda: events.append("failed"),
-        )
-        async with asyncio.timeout(4):
-            if fault:
-                with pytest.raises((ValueError, HMCError, OSError)):
-                    await run
-            else:
-                await run
-    checkpoint_failure = fault.removeprefix("checkpoint:")
-    if (
-        fault in {"drift", "bad-mac", "wrong-location", "held-console"}
-        or checkpoint_failure in arm.netboot_jobs.PHASES[:6]
-    ):
-        assert not put.called
-        if fault in {"drift", "bad-mac", "wrong-location"}:
-            assert "console open" not in events
+    actual_record = state.record
 
-    else:
-        assert put.call_count == 1 and events.index("console open") < events.index(
-            "PowerOn PUT"
-        )
+    def record(subtask, tool, status, data):
+        events.append(tool)
+        actual_record(subtask, tool, status, data)
+
+    def checkpoint():
+        if rows and fault == "checkpoint:" + rows[-1]["tool"]:
+            rows.pop()
+            raise OSError("injected private checkpoint failure")
+
+    state.record = record
+    state.checkpoint = checkpoint
+    state.call = AsyncMock()
+    return state
+
+
+def _assert_st77_delegations(arm, fixture, events, routes, fault):
+    discover, _, put, _, _ = routes
+    assert discover.call_count <= 1 and put.call_count <= 1
+    idx = arm.netboot_jobs.PHASES.index("directed submission intent")
+    early = (
+        fault
+        in {
+            "bad-mac",
+            "wrong-location",
+            "drift",
+            "unconfirmed",
+            "cancel-before",
+            "session-expired",
+            "post-switch-drift",
+        }
+        or fault.removeprefix("checkpoint:") in arm.netboot_jobs.PHASES[: idx + 1]
+    )
+    assert events.count("PUT") == (0 if early else 1)
+    if fault != "cancel-after":
+        assert put.call_count == events.count("PUT")
+    if put.called:
         assert put.calls.last.request.content.decode() == power_on_lpar_job(
             profile_uuid=PROFILE,
             operation_type="netboot",
             netboot=fixture.netboot,
             slot_physical_location_code="TEST-C4",
         )
-    if fault == "checkpoint:guest network kernel and image":
-        assert "guest network kernel and image" not in records
-        assert events[-2:] == ["failed", ("release", True)]
-    if fault.endswith("release-unproven"):
-        assert events[-1] == ("release", False)
-        if fault == "release-unproven":
-            assert events[-2] == "guest network kernel and image"
-            assert records["guest network kernel and image"] == {
-                "network_kernel_and_image": True
-            }
-        else:
-            assert "guest network kernel and image" not in records
-            assert events[-2] == "failed"
-    if not fault:
-        assert events == [
-            *arm.netboot_jobs.PHASES[:4],
-            "console open",
-            *arm.netboot_jobs.PHASES[4:6],
-            "PowerOn PUT",
-            *arm.netboot_jobs.PHASES[6:],
-            "guest network kernel and image",
-            ("release", True),
-        ]
-        assert terminal.call_count == 1
-        assert records["directed terminal"]["job_id"] == directed_id
-        assert records["discovery terminal"]["job_id"] == "discovery-1"
-    elif fault in {"alias", "same-id", "missing-id"}:
-        assert not terminal.called
+    if early or fault in {
+        "uncertain",
+        "cancel-after",
+        "sibling-poll",
+        "alias",
+        "same-id",
+        "missing-id",
+        "running-drift",
+        "checkpoint:directed receipt",
+        "checkpoint:directed terminal",
+        "checkpoint:running fixture",
+        "checkpoint:console open intent",
+    }:
+        assert "console open" not in events
+
+
+def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault):
+    passed = fault in {
+        "",
+        "restoration-outstanding",
+        "tampered-handoff",
+        "tampered-terminal",
+        "tampered-witness",
+        "tampered-capture",
+    }
+    if not fault.startswith("cancel-"):
+        witness_row = rows[-1]
+        assert (witness_row["tool"], witness_row["status"]) == (
+            arm.WITNESS,
+            "PASS" if passed else "FAIL",
+        )
+    if fault == "release-unproven":
+        assert (
+            next(r for r in rows if r["tool"] == "guest network kernel and image")[
+                "data"
+            ]["guest_result"]
+            == "verified"
+        )
+    baseline_doc = rows[0]["data"]
+    if fault != "restoration-outstanding":
+        arm.private_files.write(
+            str(directory / "switch-restoration.json"),
+            {
+                "attempt": baseline_doc["attempt"],
+                "baseline_sha256": arm.netboot_jobs.binding(baseline_doc),
+                "assignment": "restored",
+            },
+            fresh=True,
+        )
+    if fault == "tampered-handoff":
+        (directory / arm.netboot_handoff.ACCEPTED).write_bytes(b"{}")
+    if fault == "tampered-terminal":
+        next(r for r in rows if r["tool"] == "directed terminal")["data"][
+            "handoff_sha256"
+        ] = "f" * 64
+    if fault == "tampered-capture":
+        (directory / "passive-console.json").write_text("{}")
+    if fault == "tampered-witness":
+        rows[-3], rows[-2] = rows[-2], rows[-3]
+    facts = arm.recovery_input(
+        {
+            "results": rows,
+            "hmc": arm.hmc_identity(cfg),
+            "run": {"tested_commit": fixture.commit},
+        },
+        directory,
+    )
+    assert facts.witnessed == (passed and not fault.startswith("tampered"))
+    if fault == "tampered-handoff":
+        assert facts.receipts == {"discovery": ("discovery-1", "COMPLETED_OK")}
+    if fault == "tampered-terminal":
+        assert facts.receipts["directed"] == (directed_id, None)
+    if fault in {"uncertain", "cancel-after"}:
+        assert facts.directed_intent and "directed" not in facts.receipts
+    if fault == "release-unproven":
+        assert facts.guest_result == "verified" and facts.console_release == "unproven"
+    if fault in {"wrong-image", "late-console"}:
+        assert facts.guest_result == (
+            "mismatch" if fault == "wrong-image" else "missing"
+        )
+        assert facts.console_release == "verified"
+    if passed:
+        assert facts.restoration == (
+            "outstanding" if fault == "restoration-outstanding" else "restored"
+        )
+
+    return facts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "alias",
+        "same-id",
+        "missing-id",
+        "post-switch-drift",
+        "drift",
+        "bad-mac",
+        "sibling-poll",
+        "wrong-location",
+        "held-console",
+        "release-unproven",
+        "wrong-image",
+        "late-console",
+        "uncertain",
+        "cancel-before",
+        "cancel-after",
+        "unconfirmed",
+        "session-expired",
+        "running-drift",
+        "restoration-outstanding",
+        "tampered-handoff",
+        "tampered-terminal",
+        "tampered-witness",
+        "tampered-capture",
+        *(
+            "checkpoint:" + stage
+            for stage in (
+                "discovery intent",
+                "discovery receipt",
+                "discovery terminal",
+                "post-discovery fixture",
+                "switch invitation intent",
+                "switch accepted",
+                "post-switch fixture",
+                "directed submission intent",
+                "directed receipt",
+                "directed terminal",
+                "running fixture",
+                "console open intent",
+                "passive console ready",
+                "guest network kernel and image",
+            )
+        ),
+    ],
+)
+async def test_st77_real_product_sequence(mock_hmc, monkeypatch, tmp_path, fault):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "scripts"))
+    from live_test.arms import product_netboot as arm
+
+    directory = tmp_path.resolve()
+    fixture_path = directory / "fixture.json"
+    events = []
+    cfg = make_config(netboot_server_allowlist=SERVER)
+    fixture = _st77_fixture(arm, cfg, fixture_path)
+    routes = _st77_http(arm, mock_hmc, directory, events, fault)
+    _st77_inventory_and_operator(
+        arm, monkeypatch, fixture, directory, events, routes, fault
+    )
+    _st77_passive_console(monkeypatch, events, routes, fault)
+    state = _st77_state(arm, cfg, fixture_path, events, fault)
+    if fault.startswith("cancel-"):
+        with pytest.raises(asyncio.CancelledError):
+            await arm.exercise_product_netboot(None, state)
+    else:
+        await arm.exercise_product_netboot(None, state)
+    _assert_st77_delegations(arm, fixture, events, routes, fault)
+    facts = _assert_st77_recovery(
+        arm, cfg, fixture, directory, state.results, routes[-1], fault
+    )
+    monkeypatch.setattr(arm, "HMCConfig", lambda: cfg)
+    expected_power = "running" if facts.directed_intent else "not activated"
+    monkeypatch.setattr(
+        arm,
+        "_inventory",
+        AsyncMock(return_value={**facts.before, "state": expected_power}),
+    )
+
+    async def read_job(tool, *, job_id):
+        assert tool == "hmc_get_job"
+        return "PASS", {
+            "found": True,
+            "job": {"Resource": {"JobID": job_id, "Status": "COMPLETED_OK"}},
+        }
+
+    if fault:
+        with pytest.raises(arm.StateUnreadable):
+            await arm.recover(read_job, facts)
+    else:
+        assert await arm.recover(read_job, facts) == []

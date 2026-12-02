@@ -199,27 +199,35 @@ ambiguous about which run stranded what.
 
 ### Directed static IPv4 network boot (ST77)
 
-Use this separately authorized arm with one inactive AIX/Linux partition,
-one Ethernet adapter, and one attached virtual disk. Reserve the interactive
-installer entry on the operator's boot server, confirm that it waits for input
-before writing a disk, and stop the guest cleanly before running the arm.
-Use a fresh private directory outside the checkout, mode 0700, for the fixture
-and results. Set `LIVE_TEST_NETBOOT_FIXTURE` in the checkout's local `.env` to
-the absolute path of a mode-0600 JSON file. The fixture contains:
+Reserve one inactive partition, its attached disk, console, runner and boot entry
+for the entire attempt. Arrange a private channel with the operator who controls
+the boot server. The operator must attest that this partition has never booted
+CentOS Stream 9 and that the interactive Fedora entry remains effective through
+discovery. Stop if another activation, assignment change or loss of custody
+makes this history uncertain. Confirm both installers wait for human input
+before writing the disk. Keep the guest and boot server untouched by the runner.
 
-- The clean deployed Git `commit` and `tree`, expected HMC `host`, and exact
-  `system`, `partition`, `vios`, and `profile_uuid` UUIDs. The runner resolves
-  its configured system and LP3 names as well as fixture `vios_name`.
-- The saved `profile_name`, retained virtual `disk`, `mapping_id` (server
-  adapter/target), `nic_slot`, `scsi_slot`, and port `vlan`.
-- The product's `netboot` object with `adapter_mac`, `ip_address`,
-  `server_ip_address`, `gateway`, and `subnet_mask`; the intended `repository`
-  URL, full initramfs `image_marker` and `interactive_install: true`. Preserve
-  UUID casing from the HMC and configure the approved server through
-  `HMC_NETBOOT_SERVER_ALLOWLIST` on the test process.
+Use a fresh canonical mode-0700 directory outside repositories for the results,
+handoff and mode-0600 fixture. Set `LIVE_TEST_NETBOOT_FIXTURE` to its absolute
+fixture path. The fixture includes:
 
-Inspect the current and saved adapter configuration and independently capture
-the baseline before invoking the named procedure from the verified checkout:
+- Deployed Git `commit` and `tree`, HMC `host`, exact `system`, `partition`,
+  `vios` and `profile_uuid` from inventory, and `vios_name` and `profile_name`.
+- Attached virtual `disk`, server adapter/target `mapping_id`, `nic_slot`,
+  `scsi_slot` and `vlan`. Preserve the HMC's original UUID spelling.
+- The static IPv4 `netboot` object with `adapter_mac`, `ip_address`,
+  `server_ip_address`, `gateway` and `subnet_mask`, and the guest `interface`.
+  Configure the authorized server in `HMC_NETBOOT_SERVER_ALLOWLIST`.
+- Exact strings `initial_assignment` = `fedora` and `release_selection` =
+  `centos_9le_stream`. The operator confirms `first_use_attested`,
+  `exclusive_custody_attested` and `interactive_install` as JSON true.
+  The effective CentOS install-tree URL comes from the private switch reply.
+
+Verify deployed revision, independently capture the inactive inventory and
+rehearse the handoff on synthetic files first. Keep the host awake. Allow
+time for both 300-second HMC jobs, 60-second discovery settlement, five-minute
+operator window, 60-second recheck, 60-second readiness, 45-second console
+acquisition, 900-second capture and cleanup. From the tested checkout:
 
 ```sh
 uv run --no-sync python scripts/live_test_preflight.py --group lpar-netboot
@@ -228,50 +236,22 @@ uv run --no-sync python scripts/live_test_recovery.py --results "$private_result
 uv run --no-sync python scripts/live_test_evidence.py "$private_results"
 ```
 
-Always run recovery after an attempted arm, including a failure. Reserve the
-partition for the entire operation. On the tested HMC, device discovery coincided
-with terminal cycling, an Open Firmware activation and shutdown. The arm spends
-its single reservation before discovery and leaves the console available. After
-a successful discovery it independently rechecks the inactive partition, saved
-profile, attached disk and adapters, then opens the sealed console immediately
-before the directed PowerOn. Keep both job receipts in the private results file,
-along with the fixture, its permanent `.attempt` and the private console capture.
+#### Operator handoff
 
-The last kernel command line before the intended initramfs banner must identify
-the MAC-selected network kernel, interface MAC, static address and expected
-stage2 repository. Recovery separately checks the job receipts, running partition
-and attached disk. An intent without a receipt leaves submission uncertain.
-Never repeat an interrupted run using that reservation. Any additional boot or
-installer interaction requires a new operator decision.
-
-
-### Private operator handoff for ST77
-
-The offline handoff helper accepts one confirmation for an invitation created by
-`live_test.netboot_handoff.await_assignment`. The named hardware arm currently
-uses its original fixture. The helper reads and writes local private files only.
-
-The issuer needs a fresh canonical absolute directory outside repositories,
-owned by the runner account with mode 0700. The issuer binds the attempt UUID,
-baseline SHA-256, successful discovery JobID and selected slot location to
-`switch-request.json`. The caller computes the baseline digest from the verified HMC, partition, MAC
-and original fixture. Keep the host awake throughout the five-minute window,
-which uses its monotonic clock.
-A new process cannot resume an invitation by reusing its directory.
-
-The coordinator reads the challenge from the invitation and relays it on the
-agreed private operator channel. When the operator confirms the effective
-CentOS Stream 9 assignment for that invitation, publish the confirmation
-under the runner account. The affirmative decision covers the intended MAC
-and static client, boot server, interactive CentOS selection and uninterrupted
-custody. To submit a private response file, run the following command.
+ST77 records discovery intent and its distinct JobID, confirms terminal success,
+then verifies that the partition is inactive with its original profile, disk
+and adapters. Wait for the private `switch-request.json` invitation.
+The caller binds the original fixture and discovered slot to the attempt.
+The coordinator relays its challenge on the agreed private channel. The operator
+then assigns the interactive CentOS Stream 9 entry and confirms its precedence
+for the same MAC, static client and boot server, with uninterrupted custody.
+The coordinator submits those values under the runner's account:
 
 ```sh
 uv run --no-sync python scripts/live_netboot_handoff.py "$attempt_directory" < "$private_confirmation"
 ```
 
-The UTF-8 JSON input has this shape. Supply the actual challenge, the newly
-confirmed stage2 URL and the operator's affirmative assignment decision.
+A mode-0600 JSON response has this shape:
 
 ```json
 {
@@ -281,21 +261,41 @@ confirmed stage2 URL and the operator's affirmative assignment decision.
 }
 ```
 
-Include `repo_url` only when the operator has independently supplied the
-package source. Each URL is a literal expected guest value. Nothing fetches
-it or derives a package path. Same-account custody and the private
-conversation establish who supplied the confirmation. The invitation
-challenge correlates the reply with the waiting attempt.
+Supply `repo_url` only for an independently confirmed package repository.
+The helper publishes one response. The waiting arm validates its original
+request, challenge, affirmative decision, literal URLs and five-minute deadline,
+then saves the accepted reply. It rechecks the inactive inventory and exact
+pending request in the original HMC session before issuing the directed PowerOn.
+A timeout, cancellation or mismatch withholds the submission. A directed intent
+without a matching receipt leaves the submission uncertain. Keep the reservation
+and all private files on either outcome. Never retry the activation.
 
-Exit 0 from the helper means it published the response. The issuer checks
-its own original request digest, challenge, affirmative decision and
-deadline. Only a successfully returned `Assignment` represents acceptance.
-Its digest identifies the durably saved `switch-accepted.json`, which includes
-the original request and the validated reply. Retain all private files.
-A timeout, missing acknowledgement, cancellation or validation error
-withholds acceptance. After refusal or expiry, retain the used directory,
-including its invitation. A separately authorized attempt needs a fresh one.
-The handoff has no power or restoration operation.
+The console remains free throughout both HMC jobs. After successful directed
+terminal, product return and verified Running/attachment readback, ST77 opens
+one passive console and retains the bounded bytes and acknowledgement offset.
+The guest must show one ordered ppc64le Linux version, guest kernel command
+line with the MAC-selected boot image and complete static interface settings,
+and the CentOS Stream 9 dracut initramfs banner. Its stage2 URL must match the
+operator's confirmation. Missing early lines, contradictory sources or release
+failure leaves the arm incomplete. No installer input is part of the procedure.
+
+#### Recovery and restoring the operator assignment
+
+After any invitation, contact the operator even when the reply timed out.
+Inspect the effective boot entry. When safe for the running guest, the operator
+restores Fedora or confirms that the original assignment remained effective.
+Record this private testimony under the runner account in mode-0600
+`switch-restoration.json` in the original directory, with `attempt` and
+`baseline_sha256` copied from the invitation and `assignment` equal to
+`restored`, `unchanged` or `outstanding`. Keep custody when restoration
+is unknown. This note records what the operator observed on the boot server.
+
+Always run the named recovery, including after failure. It compares attached
+storage, NIC and power state, rechecks known HMC job receipts and reports guest,
+console and restoration outcomes. A possible directed submission spends the
+first-use opportunity. A later trial requires a separately qualified signal
+and fresh authorization. Keep raw receipts and console data private. Publish
+only the commit-stamped, filtered evidence from the evidence script.
 
 ### Reading the output
 

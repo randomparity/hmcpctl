@@ -121,6 +121,13 @@ def _private_directory(directory):
         os.close(fd)
 
 
+def require_fresh_directory(directory):
+    """Check custody and the single-use handoff before any firmware job."""
+    with _private_directory(directory) as fd:
+        if any(name.startswith("switch-") for name in os.listdir(fd)):
+            raise ValueError("Netboot handoff requires an unused attempt directory")
+
+
 def _read(directory, name):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
@@ -257,3 +264,58 @@ async def await_assignment(directory: Path, binding: DiscoveryBinding) -> Assign
             return Assignment(
                 response["stage2_url"], response.get("repo_url"), _digest(accepted)
             )
+
+
+def verify_acceptance(directory, binding, expected_digest):
+    """Verify the retained acceptance against independent discovery and report records."""
+    with _private_directory(directory) as fd:
+        accepted = _read(fd, ACCEPTED)
+        if set(accepted) != {"request", "confirmation", "validated_monotonic_ns"} or (
+            _digest(accepted) != expected_digest
+        ):
+            raise ValueError("Retained handoff acceptance differs")
+        request = accepted["request"]
+        if (
+            request != _read(fd, REQUEST)
+            or set(request)
+            != set(asdict(binding)) | {"challenge", "issued_monotonic_ns"}
+            or any(request[key] != value for key, value in asdict(binding).items())
+        ):
+            raise ValueError("Handoff acceptance has a different discovery")
+        packet = accepted["confirmation"]
+        if packet != _read(fd, _response_name(request["challenge"])) or (
+            packet.get("request_sha256") != _digest(request)
+            or packet.get("challenge") != request["challenge"]
+        ):
+            raise ValueError("Handoff acceptance has a different response")
+        _validate_confirmation(
+            {key: value for key, value in packet.items() if key != "request_sha256"}
+        )
+        issued, accepted_at = (
+            request["issued_monotonic_ns"],
+            accepted["validated_monotonic_ns"],
+        )
+        if (
+            type(issued) is not int
+            or type(accepted_at) is not int
+            or not 0 <= accepted_at - issued < WINDOW_NS
+        ):
+            raise ValueError("Retained handoff time is invalid")
+        return Assignment(packet["stage2_url"], packet.get("repo_url"), expected_digest)
+
+
+def restoration_status(directory, attempt, baseline_sha256):
+    """Read independent end-of-run operator testimony without changing the assignment."""
+    with _private_directory(directory) as fd:
+        try:
+            note = _read(fd, "switch-restoration.json")
+        except FileNotFoundError:
+            return "outstanding"
+    if (
+        set(note) != {"attempt", "baseline_sha256", "assignment"}
+        or note["attempt"] != attempt
+        or note["baseline_sha256"] != baseline_sha256
+        or note["assignment"] not in ("restored", "unchanged", "outstanding")
+    ):
+        raise ValueError("Restoration note differs from the original attempt")
+    return note["assignment"]

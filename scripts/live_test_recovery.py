@@ -352,7 +352,9 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
     netboot_input = None
     if product_netboot.SUBTASK in subtasks:
         try:
-            netboot_input = product_netboot.recovery_input(document)
+            netboot_input = product_netboot.recovery_input(
+                document, results_path.parent
+            )
         except (ValueError, TypeError, KeyError) as error:
             unread.append(str(error))
     pool_input = None

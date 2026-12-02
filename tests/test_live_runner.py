@@ -5765,7 +5765,9 @@ async def test_netboot_overlapping_runners_preserve_owner_receipts(
         return await runner.main(
             group="lpar-netboot",
             results_path=str(path),
-            config=live_config.LiveTestConfig(),
+            config=live_config.LiveTestConfig(
+                netboot_fixture=str(path.parent / "fixture.json")
+            ),
         )
 
     async def record_jobs(_client, state):

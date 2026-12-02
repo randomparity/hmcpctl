@@ -10,43 +10,9 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test.arms import product_netboot as arm
 
 
-def test_guest_evidence_needs_network_kernel_and_matching_installer():
-    marker = b"Booting initrd of Test Linux"
-    mac = "02:00:00:00:00:01"
-    repository = "http://example.test/install"
-    command = (
-        b"command line: BOOT_IMAGE=020000000001/ppc/ppc64/vmlinuz "
-        b"ifname=net0:02:00:00:00:00:01 ip=192.0.2.4::192.0.2.1:255.255.255.0 "
-        b"inst.stage2=http://example.test/install\n"
-    )
-    assert arm.guest_witness(
-        command + marker, mac, repository, marker.decode(), "192.0.2.4"
-    )
-    for invalid in (
-        marker + command,
-        *(
-            command.rstrip() + b" " + extra + b"\n" + marker
-            for extra in (
-                b"inst.stage2=http://other.test/install",
-                b"BOOT_IMAGE=/dev/disk",
-                b"ip=dhcp",
-                b"ifname=other:02:00:00:00:00:02",
-            )
-        ),
-        command + b"command line: BOOT_IMAGE=/dev/disk\n" + marker,
-        command.rstrip() + b" inst.ks=http://example.test/automatic\n" + marker,
-        command.replace(b"020000000001/", b"disk/") + marker,
-        command.replace(b"example.test", b"unrelated.test") + marker,
-        command + b"some other operating system",
-    ):
-        assert not arm.guest_witness(
-            invalid, mac, repository, marker.decode(), "192.0.2.4"
-        )
-
-
 def test_recovery_refuses_run_without_completed_observer():
     with pytest.raises(ValueError, match="witness"):
-        arm.recovery_input({"results": []})
+        arm.recovery_input({"results": []}, Path("/unused"))
 
 
 @pytest.fixture
@@ -74,8 +40,11 @@ def fixture():
                 "gateway": "192.0.2.1",
                 "subnet_mask": "255.255.255.0",
             },
-            "repository": "http://example.test/install",
-            "image_marker": "Booting initrd of Test Linux",
+            "initial_assignment": "fedora",
+            "release_selection": "centos_9le_stream",
+            "first_use_attested": True,
+            "exclusive_custody_attested": True,
+            "interface": "net0",
             "interactive_install": True,
         }
     )
@@ -123,6 +92,8 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
 
     async def call(tool, **arguments):
         reads.append(tool)
+        if tool == "hmc_get_job":
+            return "PASS", {"found": False, "job": None}
         assert arguments["lpar_name_or_uuid"] == str(fixture.partition)
         return "PASS", rows[arguments.get("adapter_type", tool)]
 
@@ -145,10 +116,23 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
     if drift in {"ethernet", "disk", "missing_witness"}:
         with pytest.raises(arm.StateUnreadable):
             await arm.recover(
-                call, (fixture, before, drift != "missing_witness", {}, None)
+                call,
+                arm.RecoveryFacts(
+                    fixture,
+                    before,
+                    None,
+                    {"directed": ("p", "COMPLETED_OK")},
+                    drift != "missing_witness",
+                    True,
+                ),
             )
     else:
-        findings = await arm.recover(call, (fixture, before, True, {}, None))
+        findings = await arm.recover(
+            call,
+            arm.RecoveryFacts(
+                fixture, before, None, {"directed": ("p", "COMPLETED_OK")}, True, True
+            ),
+        )
         assert bool(findings) == (drift == "power")
     assert reads.count("hmc_list_storage_mappings") == 2
 
@@ -228,7 +212,9 @@ async def test_existing_console_capture_holds_new_attempt(
     from unittest.mock import AsyncMock, MagicMock
 
     path = str(tmp_path / "fixture")
-    arm.private_files.write(path + ".console.json", {"first": True}, fresh=True)
+    arm.private_files.write(
+        str(tmp_path / "passive-console.json"), {"first": True}, fresh=True
+    )
     monkeypatch.setattr(arm, "fixture", lambda _: fixture)
     monkeypatch.setattr(arm, "_baseline", AsyncMock(return_value={}))
     monkeypatch.setattr(arm.netboot_jobs, "ObservedClient", MagicMock())
@@ -240,7 +226,9 @@ async def test_existing_console_capture_holds_new_attempt(
     await arm.exercise_product_netboot(MagicMock(), state)
     observe.assert_not_awaited()
     assert state.record.call_args.args[2] == "FAIL"
-    assert arm.private_files.read(path + ".console.json") == {"first": True}
+    assert arm.private_files.read(str(tmp_path / "passive-console.json")) == {
+        "first": True
+    }
     assert not Path(path + ".attempt").exists()
 
 
@@ -258,123 +246,22 @@ def test_validation_masks_nested_network_errors_on_recovery(fixture):
         ]
     }
     with pytest.raises(ValueError, match="Invalid private ST77 fixture") as error:
-        arm.recovery_input(doc)
+        arm.recovery_input(doc, Path("/unused"))
     assert "private-network-value" not in str(error.value)
 
 
-@pytest.mark.asyncio
-async def test_console_loss_at_submission_cancels_before_release(monkeypatch, fixture):
+def test_only_guest_bytes_after_complete_console_acknowledgement():
     import asyncio
-    from unittest.mock import AsyncMock
 
-    from hmcpctl.ssh import console
+    async def collect():
+        observer = arm._BootObserver()
+        observer.collect(b"old guest line containing Open Completed.\r\n")
+        observer.collect(b" Open Com")
+        assert observer.offset is None
+        observer.collect(b"pleted. \r\ncurrent guest data")
+        assert observer.stream[observer.offset :] == b"current guest data"
 
-    ready_to_send = asyncio.Event()
-    releasing = asyncio.Event()
-    calls = []
-
-    class Session:
-        _state = "open"
-        released = True
-
-        async def __aenter__(self):
-            return self
-
-        async def read(self):
-            if not ready_to_send.is_set():
-                return b"Open Completed."
-            return b""
-
-        async def __aexit__(self, *exc):
-            releasing.set()
-            await asyncio.sleep(0)
-
-    observer = arm._BootObserver(None, fixture)
-    monkeypatch.setattr(console, "ConsoleSession", lambda *args: Session())
-    monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lp")))
-
-    async def operate():
-        await observer.open()
-        observer.start_evidence()
-        ready_to_send.set()
-        await releasing.wait()
-        calls.append("PowerOn")
-
-    observer.activation = asyncio.create_task(operate())
-    with pytest.raises(asyncio.CancelledError):
-        async with asyncio.timeout(2):
-            await observer.activation
-    assert (await observer.close()).released
-    assert not calls
-
-
-@pytest.mark.parametrize(
-    "fault",
-    ["", "alias", "missing", "binding", "release", "release-unproven", "partial"],
-)
-def test_recovery_binds_each_receipt_and_witness_to_one_attempt(fixture, fault, capsys):
-    from live_test.arms import netboot_jobs as jobs
-
-    baseline = {
-        "fixture": fixture.model_dump(),
-        "observed": {},
-        "firmware": [10, 3, 1060],
-        "connection": {"host": fixture.host},
-        "attempt": "44444444-5555-4666-8777-888888888888",
-    }
-    token = jobs.binding(baseline)
-
-    def row(tool, data):
-        return {"tool": tool, "subtask": 77, "status": "PASS", "data": data}
-
-    rows = [row(arm.BASELINE, baseline)]
-    for phase in jobs.PHASES:
-        if fault == "partial" and phase == "directed receipt":
-            break
-        data = {"binding": token}
-        if phase.endswith(("receipt", "terminal")):
-            data["job_id"] = (
-                "d" if phase.startswith("discovery") or fault == "alias" else "p"
-            )
-        if phase.endswith("terminal"):
-            data["status"] = "COMPLETED_OK"
-        if fault == "missing" and phase == "directed receipt":
-            del data["job_id"]
-        if fault == "binding" and phase == "directed terminal":
-            data["binding"] = "another"
-        rows.append(row(phase, data))
-    rows.extend(
-        [
-            row(
-                "guest network kernel and image",
-                {"network_kernel_and_image": True, "binding": token},
-            ),
-            row(
-                "sealed console release",
-                {
-                    "released": fault != "release-unproven",
-                    "binding": "unrelated" if fault == "release" else token,
-                },
-            ),
-            row(arm.WITNESS, {"network_kernel_and_image": True, "binding": token}),
-        ]
-    )
-    doc = {
-        "results": rows,
-        "hmc": baseline["connection"],
-        "run": {"tested_commit": fixture.commit},
-    }
-    if fault in {"alias", "missing", "binding"}:
-        with pytest.raises(ValueError):
-            arm.recovery_input(doc)
-        return
-    _, _, witnessed, receipts, _ = arm.recovery_input(doc)
-    assert witnessed == (fault == "")
-    assert receipts["discovery"] == ("d", "COMPLETED_OK")
-    if fault == "partial":
-        assert "uncertain" in capsys.readouterr().out and "directed" not in receipts
-    else:
-        assert receipts["directed"] == ("p", "COMPLETED_OK")
+    asyncio.run(collect())
 
 
 @pytest.mark.asyncio
@@ -401,15 +288,16 @@ async def test_recovery_checks_recorded_job_on_original_connection(
             return "PASS", {"found": True, "job": {"Resource": {"JobID": "incorrect"}}}
         return "PASS", {"found": False, "job": None}
 
-    args = (
+    args = arm.RecoveryFacts(
         fixture,
         {"state": "not activated"},
-        True,
+        arm.hmc_identity(connection),
         {
             "discovery": ("discovery-private", "COMPLETED_OK"),
             "directed": ("directed-private", "COMPLETED_OK"),
         },
-        arm.hmc_identity(connection),
+        witnessed=True,
+        directed_intent=True,
     )
     if status == "reaped":
         assert await arm.recover(call, args) == []
@@ -468,12 +356,13 @@ async def test_recovery_reads_directed_job_despite_inventory_and_discovery_failu
     ) as failure:
         await arm.recover(
             call,
-            (
+            arm.RecoveryFacts(
                 fixture,
-                {},
-                False,
-                {"discovery": ("d", "COMPLETED_OK"), "directed": ("p", None)},
+                {"state": "not activated"},
                 None,
+                {"discovery": ("d", "COMPLETED_OK"), "directed": ("p", None)},
+                witnessed=True,
+                directed_intent=True,
             ),
         )
     assert reads == ["d", "p"]
@@ -511,3 +400,49 @@ def test_durable_results_sync_file_before_replace_and_directory_after(
     evidence.write_results(path, "{}", durable=True)
     assert path.read_text() == "{}"
     assert events == ["file", "replace", "directory"]
+
+
+@pytest.mark.parametrize(
+    "field", ["first_use_attested", "exclusive_custody_attested", "interactive_install"]
+)
+def test_fixture_requires_explicit_operator_attestations(fixture, field):
+    raw = fixture.model_dump(mode="json")
+    raw[field] = 1
+    with pytest.raises(ValueError, match="Invalid private"):
+        arm._validated_fixture(raw)
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_waits_for_capture_release(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    started = asyncio.Event()
+    releasing = asyncio.Event()
+    allow_release = asyncio.Event()
+
+    async def capture(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            releasing.set()
+            await allow_release.wait()
+            return SimpleNamespace(released=True)
+
+    observer = arm._BootObserver()
+    monkeypatch.setattr(arm, "_capture_with_observer", capture)
+    open_task = asyncio.create_task(observer.open(None, ("sys", "partition")))
+    await started.wait()
+    open_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await open_task
+    cleanup = asyncio.create_task(observer.finish())
+    await releasing.wait()
+    for _ in range(2):
+        cleanup.cancel()
+        await asyncio.sleep(0)
+        assert not cleanup.done()
+    allow_release.set()
+    report, interrupted = await cleanup
+    assert report.released and interrupted
