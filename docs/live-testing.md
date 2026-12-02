@@ -214,7 +214,9 @@ the absolute path of a mode-0600 JSON file. The fixture contains:
   adapter/target), `nic_slot`, `scsi_slot`, and port `vlan`.
 - The product's `netboot` object with `adapter_mac`, `ip_address`,
   `server_ip_address`, `gateway`, and `subnet_mask`; the intended `repository`
-  URL, full initramfs `image_marker` and `interactive_install: true`.
+  URL, full initramfs `image_marker` and `interactive_install: true`. Preserve
+  UUID casing from the HMC and configure the approved server through
+  `HMC_NETBOOT_SERVER_ALLOWLIST` on the test process.
 
 Inspect the current and saved adapter configuration and independently capture
 the baseline before invoking the named procedure from the verified checkout:
@@ -230,8 +232,9 @@ Always run recovery after an attempted arm, including a failure. The arm opens
 a sealed console on the inactive guest and submits one product PowerOn after
 checkpointing its intent. The prepared network kernel identifies itself with
 the compact adapter MAC and `/ppc/ppc64/vmlinuz`; its command line must contain
-the expected Ethernet MAC, static client IP and stage2 repository before the
-expected initramfs banner. Keep the fixture's `.attempt` marker, private
+the expected Ethernet MAC, static client IP and stage2 repository on the most
+recent kernel command line before the expected initramfs banner. The arm
+refuses an observed Kickstart or noninteractive boot option. Keep the fixture's `.attempt` marker, private
 console capture, and result JSON. They are operator artifacts. Recovery reads
 the running partition's adapter and disk mapping. Installation and an additional
 boot require separate operator action.

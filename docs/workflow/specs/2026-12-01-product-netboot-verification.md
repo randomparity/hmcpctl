@@ -37,8 +37,9 @@ The selected installer is the previously observed interactive entry. The lab
 operator must reserve that same entry with no unattended installation and leave
 the guest inactive. Open a sealed console on the inactive guest, await its HMC
 open acknowledgement before accepting a boot, and restrict the witness to bytes
-received after dispatch starts. Require the selected Ethernet device's firmware
-network-load trace before the intended guest marker. A disk boot followed by
+received after dispatch starts. Require the prepared boot loader’s MAC-specific network kernel path, static
+network arguments and stage2 repository on the last kernel command line
+before the intended guest marker. A disk boot followed by
 access to the repository does not qualify. A new attempt marker beside the
 private fixture prevents accidental replay after uncertainty. Successful
 recovery requires an independent running-state read in addition to the same

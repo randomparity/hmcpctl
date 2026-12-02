@@ -24,6 +24,8 @@ def test_guest_evidence_needs_network_kernel_and_matching_installer():
     )
     for invalid in (
         marker + command,
+        command + b"command line: BOOT_IMAGE=/dev/disk\n" + marker,
+        command.rstrip() + b" inst.ks=http://example.test/automatic\n" + marker,
         command.replace(b"020000000001/", b"disk/") + marker,
         command.replace(b"example.test", b"unrelated.test") + marker,
         command + b"some other operating system",
@@ -196,3 +198,94 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
         findings = await arm.recover(call, (fixture, before, True))
         assert bool(findings) == (drift == "power")
     assert reads.count("hmc_list_storage_mappings") == 2
+
+
+def test_fixture_preserves_hmc_uuid_spelling_and_masks_invalid_input(fixture):
+    from pydantic import ValidationError
+
+    raw = fixture.model_dump()
+    raw["partition"] = "ABCDEF01-2222-4333-8444-555555555555"
+    assert arm.Fixture.model_validate(raw).partition == raw["partition"]
+    raw["partition"] = "private-value-sentinel"
+    with pytest.raises(ValidationError) as error:
+        arm.Fixture.model_validate(raw)
+    assert raw["partition"] not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_profile_warning_prevents_console_and_activation(fixture, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    hmc = AsyncMock()
+    hmc.config = SimpleNamespace(host=fixture.host)
+    current = {
+        "LogicalPartitionProfile": [
+            {
+                "UUID": fixture.profile_uuid,
+                "Resource": {
+                    "ProfileName": fixture.profile_name,
+                    "IOConfigurationInstance": {
+                        "ProfileVirtualIOAdapters": {
+                            "ProfileVirtualIOAdapterSubclass": [
+                                {
+                                    "ProfileClientNetworkAdapter": {
+                                        "VirtualSlotNumber": "2",
+                                        "PortVLANID": "1",
+                                    }
+                                },
+                                {
+                                    "ProfileVirtualSCSIClientAdapter": {
+                                        "VirtualSlotNumber": "3",
+                                        "RemoteSlotNumber": "4",
+                                        "RemotePartitionID": "5",
+                                    }
+                                },
+                            ]
+                        }
+                    },
+                },
+            }
+        ],
+        "VirtualFibreChannelClientAdapter": [{"Resource": {"VirtualSlotNumber": "9"}}],
+    }
+
+    async def read(kind, resource_id, child):
+        return current.get(child, [])
+
+    hmc.list_child.side_effect = read
+    for method, value in (
+        ("resolve_system_uuid", fixture.system),
+        ("resolve_lpar_uuid", fixture.partition),
+        ("resolve_vios_uuid", fixture.vios),
+        ("_inventory", {"state": "not activated", "remote_slot": 4, "remote_id": 5}),
+    ):
+        monkeypatch.setattr(arm, method, AsyncMock(return_value=value))
+    config = SimpleNamespace(system_name="system", lp3_name="partition")
+    with pytest.raises(ValueError, match="omit a current adapter"):
+        await arm._baseline(hmc, SimpleNamespace(config=config), AsyncMock(), fixture)
+    hmc.submit_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_existing_console_capture_holds_new_attempt(
+    fixture, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    path = str(tmp_path / "fixture")
+    arm.private_files.write(path + ".console.json", {"first": True}, fresh=True)
+    monkeypatch.setattr(arm, "fixture", lambda _: fixture)
+    monkeypatch.setattr(arm, "_baseline", AsyncMock(return_value={}))
+    monkeypatch.setattr(arm, "HMCClient", MagicMock())
+    observe = AsyncMock()
+    monkeypatch.setattr(arm, "_observe_boot", observe)
+    state = MagicMock()
+    state.group = arm.GROUP
+    state.config = SimpleNamespace(netboot_fixture=path)
+    await arm.exercise_product_netboot(MagicMock(), state)
+    observe.assert_not_awaited()
+    assert state.record.call_args.args[2] == "FAIL"
+    assert arm.private_files.read(path + ".console.json") == {"first": True}
+    assert not Path(path + ".attempt").exists()

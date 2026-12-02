@@ -6,7 +6,6 @@ import asyncio
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,6 +14,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, Netboot, job_identifier, job_outcome
 from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.console import capture_lpar_console_by_selector
+from hmcpctl.operations.lpar.profiles.sync import profile_adapter_warnings
 from hmcpctl.resource_identity import (
     resolve_lpar_uuid,
     resolve_system_uuid,
@@ -32,18 +32,23 @@ Text = Annotated[str, Field(min_length=1, max_length=1024)]
 Sha = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
 
 
+WireUUID = Annotated[
+    str, Field(pattern=r"^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")
+]
+
+
 class Fixture(BaseModel):
     """Values recorded privately for this single physical test."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     commit: Sha
     tree: Sha
     host: Text
-    system: UUID
-    partition: UUID
-    vios: UUID
+    system: WireUUID
+    partition: WireUUID
+    vios: WireUUID
     vios_name: Text
-    profile_uuid: UUID
+    profile_uuid: WireUUID
     profile_name: Text
     disk: Text
     mapping_id: Text
@@ -169,6 +174,7 @@ def _check_profile(rows, f, inventory):
         for k in ("VirtualSlotNumber", "RemoteSlotNumber", "RemotePartitionID")
     ) != (str(f.scsi_slot), str(inventory["remote_slot"]), str(inventory["remote_id"])):
         raise ValueError("Saved profile would change the retained disk connection")
+    return profile
 
 
 async def _baseline(hmc, state, call, f):
@@ -191,11 +197,21 @@ async def _baseline(hmc, state, call, f):
         raise ValueError(
             "An orderly operator stop and an inactive partition are required"
         )
-    _check_profile(
+    profile = _check_profile(
         await hmc.list_child("LogicalPartition", lpar, "LogicalPartitionProfile"),
         f,
         observed,
     )
+    if await profile_adapter_warnings(hmc, lpar, profile):
+        raise ValueError(
+            "Selected profile would omit a current adapter or its inventory is unreadable"
+        )
+    if f.netboot.server_ip_address not in hmc.config.netboot_server_allowlist.split(
+        ","
+    ):
+        raise ValueError(
+            "Configure the approved server in HMC_NETBOOT_SERVER_ALLOWLIST"
+        )
     console = await hmc.get_console_info()
     firmware = console_version((console or {}).get("Resource", {}))
     if not firmware:
@@ -215,20 +231,24 @@ def guest_witness(
     before, separator, _ = text.partition(image_marker)
     if not separator:
         return False
-    for line in before.splitlines():
+    for line in reversed(before.splitlines()):
         if "command line:" not in line.casefold():
             continue
         args = line.split()
-        if (
-            f"BOOT_IMAGE={_mac(mac).upper()}/ppc/ppc64/vmlinuz" in args
+        return (
+            not any(
+                arg.partition("=")[0]
+                in {"inst.ks", "ks", "inst.cmdline", "inst.noninteractive"}
+                for arg in args
+            )
+            and f"BOOT_IMAGE={_mac(mac).upper()}/ppc/ppc64/vmlinuz" in args
             and any(
                 a.lower().endswith(":" + mac.lower()) and a.startswith("ifname=")
                 for a in args
             )
             and any(a.startswith(f"ip={client_ip}:") for a in args)
             and f"inst.stage2={repository}" in args
-        ):
-            return True
+        )
     return False
 
 
@@ -316,6 +336,9 @@ async def exercise_product_netboot(client, state):
             state.record(SUBTASK, BASELINE, "PASS", baseline)
             state.checkpoint()
 
+            console_path = path + ".console.json"
+            private_files.write(console_path, {"pending": True}, fresh=True)
+
             def reserve():
                 private_files.write(path + ".attempt", {"commit": f.commit}, fresh=True)
                 state.record(
@@ -325,9 +348,8 @@ async def exercise_product_netboot(client, state):
 
             def released(value, console_bytes):
                 private_files.write(
-                    path + ".console.json",
+                    console_path,
                     {"text": console_bytes.decode(errors="replace")},
-                    fresh=True,
                     maximum=4 * private_files.LIMIT,
                 )
                 state.record(
