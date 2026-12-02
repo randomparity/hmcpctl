@@ -215,13 +215,16 @@ def _suffix_tokens(state: StateBlock, stop: int) -> list[Token]:
 
 def _suffix_comment(state: StateBlock, stop: int) -> int | None:
     end = state.eMarks[bisect.bisect_left(state.eMarks, stop)]
+    if state.src.find("<!--", stop, end) < 0:
+        return None
+    parser = _html_after_closer(state, stop)
+    if parser.rawdata.startswith("<!--"):
+        parser.feed("-->")
     return next(
         (
             pos
-            for token in _suffix_tokens(state, stop)
-            if token.type == "html_inline"
-            and token.content.startswith("<!--")
-            and (pos := stop - 3 + token.meta["source_range"][0]) < end
+            for _, col in parser.positions
+            if state.src.startswith("<!--", pos := stop - 3 + col)
         ),
         None,
     )
@@ -233,18 +236,35 @@ def _html_after_closer(state: StateBlock, stop: int) -> _CommentOpeners:
     end = state.eMarks[bisect.bisect_left(state.eMarks, stop)]
     suffix = "-->" + state.src[stop:end]
     tokens = _suffix_tokens(state, stop)
-    masks = [(left, right) for left, right, _ in _inline_masks(tokens)]
-    for token in tokens:
-        destination = token.meta.get("destination")
-        if destination and destination.title is not None:
-            left, right = destination.title
-            masks.append((left, right + 1))
-    visible = list(suffix)
-    for left, right in masks:
-        right = min(right, len(visible))
-        if left < right:
-            visible[left:right] = " " * (right - left)
-    return _CommentOpeners("".join(visible).replace("<!--", "    ") + "\n")
+    masks = [
+        (left, right) for left, right, comment in _inline_masks(tokens) if not comment
+    ]
+    masks.extend(
+        (match.end() - 1, match.end())
+        for match in re.finditer(r"(\\+)<", suffix)
+        if len(match.group(1)) % 2
+    )
+    masks.extend(
+        token.meta["link_suffix"] for token in tokens if "link_suffix" in token.meta
+    )
+    parser = _CommentOpeners("")
+    pos = 0
+    for left, right in sorted(masks):
+        left, right = max(pos, left), min(right, len(suffix))
+        if left >= right:
+            continue
+        parser.feed(suffix[pos:left])
+        if parser.cdata_elem:
+            # Markdown syntax inside a raw-text element cannot hide its HTML end tag.
+            close = re.compile(rf"</{re.escape(parser.cdata_elem)}\s*>", re.IGNORECASE)
+            match = close.search(suffix, left)
+            literal_end = min(match.end(), right) if match else right
+            parser.feed(suffix[left:literal_end])
+            left = literal_end
+        parser.feed(" " * (right - left))
+        pos = right
+    parser.feed(suffix[pos:] + "\n")
+    return parser
 
 
 def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bool:
@@ -337,7 +357,8 @@ def _visible_document(text: str) -> tuple[str, list[Token]]:
     if not ranges:
         return text, blocks
     pieces = []
-    start = 0
+    after_closer = set()
+    start = line = 0
     for left, right in ranges:
         gap = "\n" * text.count("\n", left, right)
         # A closer followed by prose still makes this a prose line, even
@@ -346,10 +367,19 @@ def _visible_document(text: str) -> tuple[str, list[Token]]:
             gap += text[right - 3 : right]
         elif not gap:
             gap = " "
+        line += text.count("\n", start, right)
+        after_closer.add(line + 1)
         pieces.extend((text[start:left], gap))
         start = right
     pieces.append(text[start:])
-    visible = "".join(pieces)
+    lines = "".join(pieces).split("\n")
+    # Closing-line text remains visible as Markdown prose. Keep that new
+    # paragraph from absorbing an existing indented example on the next line.
+    for token in blocks:
+        if token.type == "code_block" and token.map and token.map[0] in after_closer:
+            first, end = token.map
+            lines[first:end] = [""] * (end - first)
+    visible = "\n".join(lines)
     return visible, _BLOCKS.parse(visible)
 
 
@@ -599,6 +629,7 @@ def _locate_destination(rule: RuleFuncInlineType) -> RuleFuncInlineType:
         )
         title = None
         if direct:
+            token.meta["link_suffix"] = (label_end + 1, state.pos)
             pos = label_end + 2
             while state.src[pos] in " \t\n":
                 pos += 1

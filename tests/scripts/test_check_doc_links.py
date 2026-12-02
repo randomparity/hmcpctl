@@ -720,3 +720,24 @@ def test_raw_closer_preserves_visible_html_context(tmp_path, context):
     page = f"<div>\n<!-- x --> {context}\n\n[live](live.md)"
     root = _repo(tmp_path / "repo", {"page.md": page})
     assert _report(root) == [f"page.md:{page.count(chr(10)) + 1}: missing: live.md"]
+
+
+def test_literal_opener_in_script_text_on_closing_line_preserves_later_link(tmp_path):
+    page = '<details>\n<!-- x --> <script>const marker = "<!--";</script>\n</details>\n\n[live](live.md)'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:5: missing: live.md"]
+
+
+def test_closing_line_prose_preserves_following_indented_code(tmp_path):
+    page = '<!-- x --> [live](live.md)\n    [example](ghost.md) <a id="ghost"></a>\n\n[jump](#ghost)'
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:1: missing: live.md", "page.md:4: anchor: #ghost"]
+
+
+def test_script_comment_scan_preserves_literal_opener_in_link_destination(tmp_path):
+    page = "<!-- a --> [go](foo<!--bar)\n\n[after](after.md)"
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:1: missing: foo<!--bar",
+        "page.md:3: missing: after.md",
+    ]
