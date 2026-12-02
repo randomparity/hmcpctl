@@ -5767,7 +5767,9 @@ async def test_netboot_overlapping_runners_preserve_owner_receipts(
         return await runner.main(
             group="lpar-netboot",
             results_path=str(path),
-            config=live_config.LiveTestConfig(),
+            config=live_config.LiveTestConfig(
+                netboot_fixture=str(path.parent / "fixture.json")
+            ),
         )
 
     async def record_jobs(_client, state):
@@ -5805,7 +5807,7 @@ async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
     attempt.mkdir(mode=0o700, parents=True)
     results = attempt / "results.json"
     observations = evidence.observations_path(str(results))
-    config = live_config.LiveTestConfig()
+    config = live_config.LiveTestConfig(netboot_fixture=str(attempt / "fixture.json"))
     repo = tmp_path / "source"
     repo.mkdir()
     _live_repo(repo)

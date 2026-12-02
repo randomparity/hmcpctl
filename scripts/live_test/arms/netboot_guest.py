@@ -1,0 +1,94 @@
+"""Release and source witness from the bounded, post-acquisition ST77 console bytes."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+_CLOCK = rb"\[ *[0-9]+\.[0-9]+\] "
+_KERNEL = re.compile(_CLOCK + rb"Linux version (\S+) .+")
+_COMMAND = re.compile(_CLOCK + rb"Kernel command line: (.*)")
+_BANNER = re.compile(
+    rb"Welcome to CentOS Stream 9 dracut-[0-9][0-9A-Za-z._+~-]* \(Initramfs\)!"
+)
+_COLOR = re.compile(rb"\x1b\[[0-9;]{0,32}m")
+
+
+@dataclass(frozen=True)
+class Expected:
+    """Values frozen by the fixture and accepted private handoff."""
+
+    mac: str
+    interface: str
+    client: str
+    gateway: str
+    netmask: str
+    stage2: str
+    repo: str | None = None
+
+
+def _command_matches(raw: bytes, expected: Expected) -> bool:
+    if not raw.isascii():
+        return False
+    command = raw.decode("ascii")
+    if not command.isprintable() or any(char in command for char in "\"'\\"):
+        return False
+    args: dict[str, list[str]] = {}
+    for arg in command.split():
+        key, _, value = arg.partition("=")
+        args.setdefault(key, []).append(value)
+    if args.keys() & {"--", "ks", "inst.ks", "inst.noninteractive", "inst.cmdline"}:
+        return False
+    required = {
+        "BOOT_IMAGE": expected.mac.replace(":", "").upper() + "/ppc/ppc64/vmlinuz",
+        "ifname": f"{expected.interface}:{expected.mac}",
+        "ip": f"{expected.client}::{expected.gateway}:{expected.netmask}::{expected.interface}:none",
+        "inst.stage2": expected.stage2,
+    }
+    if expected.repo is not None:
+        required["inst.repo"] = expected.repo
+    repos = args.get("inst.repo", [])
+    if len(repos) > 1 or repos == [""]:
+        return False
+    return all(args.get(key) == [value] for key, value in required.items())
+
+
+def _boot_event(line: bytes, expected: Expected) -> str | None:
+    if kernel := _KERNEL.fullmatch(line):
+        return "kernel" if kernel[1].endswith(b".ppc64le") else "mismatch"
+    if command := _COMMAND.fullmatch(line):
+        return "command" if _command_matches(command[1], expected) else "mismatch"
+    if _BANNER.fullmatch(line):
+        return "banner"
+    if line.startswith(b"Welcome to ") and b"(Initramfs)" in line:
+        return "mismatch"
+    if b"Booting initrd of " in line:
+        return "mismatch"
+    if line.strip() == b"Welcome to Open Firmware" or line.startswith(
+        b"Preparing to boot Linux version "
+    ):
+        return "firmware"
+    return None
+
+
+def guest_result(
+    stream: bytes, expected: Expected
+) -> Literal["verified", "missing", "mismatch"]:
+    """Classify complete LF-terminated guest lines from one passive observation."""
+    if len(stream) > 262_144:
+        return "mismatch"
+    order = ("kernel", "command", "banner")
+    seen: list[str] = []
+    for raw in stream.split(b"\n")[:-1]:
+        line = _COLOR.sub(b"", raw.removesuffix(b"\r"))
+        event = _boot_event(line, expected)
+        if event in order:
+            seen.append(event)
+        elif event == "mismatch" or (event == "firmware" and seen):
+            return "mismatch"
+    if tuple(seen) == order:
+        return "verified"
+    if seen != [stage for stage in order if stage in seen]:
+        return "mismatch"
+    return "missing"

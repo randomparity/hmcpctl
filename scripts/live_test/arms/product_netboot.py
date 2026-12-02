@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import re
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
@@ -22,10 +25,10 @@ from hmcpctl.resource_identity import (
     resolve_system_uuid,
     resolve_vios_uuid,
 )
-from hmcpctl.ssh.console import LOST_HOLD_SENTINEL, _capture_with_observer
+from hmcpctl.ssh.console import _capture_with_observer
 from hmcpctl.xmlutil import console_version, leaf_text
-from live_test import private_files
-from live_test.arms import netboot_jobs
+from live_test import netboot_handoff, private_files
+from live_test.arms import netboot_guest, netboot_jobs
 from live_test.config import hmc_identity
 from live_test.recovery.common import Finding, StateUnreadable
 
@@ -61,9 +64,24 @@ class Fixture(BaseModel):
     scsi_slot: int = Field(gt=0)
     vlan: int = Field(ge=1, le=4094)
     netboot: Netboot
-    repository: Text
-    image_marker: Text
+    initial_assignment: Literal["fedora"]
+    release_selection: Literal["centos_9le_stream"]
+    first_use_attested: Literal[True]
+    exclusive_custody_attested: Literal[True]
+    interface: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,15}$")
     interactive_install: Literal[True]
+
+    @field_validator(
+        "first_use_attested",
+        "exclusive_custody_attested",
+        "interactive_install",
+        mode="before",
+    )
+    @classmethod
+    def _affirmative(cls, value):
+        if value is not True:
+            raise ValueError("An explicit true operator attestation is required")
+        return value
 
 
 def _validated_fixture(raw):
@@ -80,6 +98,7 @@ def fixture(path: str) -> Fixture:
         raise ValueError(
             "set LIVE_TEST_NETBOOT_FIXTURE to the private absolute fixture path"
         )
+    netboot_handoff.require_fresh_directory(Path(path).parent)
     result = _validated_fixture(private_files.read(path))
     private_files.validate_deployed_candidate(
         {"commit": result.commit, "tree": result.tree}
@@ -195,7 +214,7 @@ def _check_profile(rows, f, inventory):
     return profile
 
 
-async def _baseline(hmc, state, call, f):
+async def _baseline(hmc, state, call, f, *, required_state="not activated"):
     system = await resolve_system_uuid(hmc, state.config.system_name)
     lpar = await resolve_lpar_uuid(
         hmc, state.config.lp3_name, system_name_or_uuid=system
@@ -211,9 +230,9 @@ async def _baseline(hmc, state, call, f):
             "Fixture HMC, managed system, partition or serving VIOS differs"
         )
     observed = await _inventory(call, f)
-    if observed["state"] != "not activated":
+    if observed["state"] != required_state:
         raise ValueError(
-            "An orderly operator stop and an inactive partition are required"
+            "Partition power state differs from the required fixture state"
         )
     profile = _check_profile(
         await hmc.list_child("LogicalPartition", lpar, "LogicalPartitionProfile"),
@@ -241,72 +260,41 @@ async def _baseline(hmc, state, call, f):
     }
 
 
-def guest_witness(
-    data: bytes, mac: str, repository: str, image_marker: str, client_ip: str
-) -> bool:
-    """Match the MAC-selected network kernel and stage2 before the intended initramfs."""
-    text = data.decode(errors="replace")
-    before, separator, _ = text.partition(image_marker)
-    if not separator:
-        return False
-    for line in reversed(before.splitlines()):
-        if "command line:" not in line.casefold():
-            continue
-        args = line.split()
-        expected = {"BOOT_IMAGE", "ifname", "ip", "inst.stage2"}
-        keys = [arg.partition("=")[0] for arg in args]
-        return (
-            all(keys.count(key) == 1 for key in expected)
-            and not any(
-                arg.partition("=")[0]
-                in {"inst.ks", "ks", "inst.cmdline", "inst.noninteractive"}
-                for arg in args
-            )
-            and f"BOOT_IMAGE={_mac(mac).upper()}/ppc/ppc64/vmlinuz" in args
-            and any(
-                a.lower().endswith(":" + mac.lower()) and a.startswith("ifname=")
-                for a in args
-            )
-            and any(a.startswith(f"ip={client_ip}:") for a in args)
-            and f"inst.stage2={repository}" in args
-        )
-    return False
-
-
 class _BootObserver:
-    def __init__(self, hmc, fixture):
-        self.hmc = hmc
-        self.fixture = fixture
+    """Capture one bounded passive session after a verified directed activation."""
+
+    ACK = re.compile(rb"(?:^|\n)[ \t]*Open Completed\.[ \t]*\r?\n")
+
+    def __init__(self):
         self.opened = asyncio.Event()
         self.stream = bytearray()
-        self.tail = b""
-        self.ended = False
+        self.offset = None
+        self.ack_time = None
+        self.accept_until = None
         self.capture = None
-        self.activation = None
-
-    def stop(self):
-        self.ended = True
-        if self.activation is not None and not self.activation.done():
-            self.activation.cancel()
 
     def collect(self, chunk):
-        self.stream.extend(chunk)
-        if LOST_HOLD_SENTINEL in self.tail + chunk:
-            self.stop()
-        self.tail = (self.tail + chunk)[-(len(LOST_HOLD_SENTINEL) - 1) :]
-        if not self.opened.is_set() and b"Open Completed." in self.stream:
+        self.stream.extend(chunk[: 262144 - len(self.stream)])
+        now = asyncio.get_running_loop().time()
+        if (
+            self.offset is None
+            and self.accept_until is not None
+            and now < self.accept_until
+            and (match := self.ACK.search(self.stream))
+        ):
+            self.offset = match.end()
+            self.ack_time = now
             self.opened.set()
 
-    async def open(self):
-        names = await _console_names(
-            self.hmc, self.fixture.partition, self.fixture.system
-        )
+    async def open(self, hmc, names):
+        deadline = asyncio.get_running_loop().time() + 45
+        self.accept_until = deadline
         self.capture = asyncio.create_task(
             _capture_with_observer(
-                self.hmc,
+                hmc,
                 *names,
                 on_chunk=self.collect,
-                on_end=self.stop,
+                on_end=None,
                 duration_seconds=900,
                 idle_timeout_seconds=660,
                 max_bytes=262144,
@@ -318,22 +306,28 @@ class _BootObserver:
             await asyncio.wait(
                 (self.capture, ready), timeout=45, return_when=asyncio.FIRST_COMPLETED
             )
-            if self.ended or self.capture.done() or not self.opened.is_set():
-                raise ValueError("No sealed console before directed submission")
+            if (
+                self.offset is None
+                or self.ack_time is None
+                or self.ack_time >= deadline
+            ):
+                raise ValueError("Passive console acknowledgement missing")
         finally:
+            self.accept_until = None
             ready.cancel()
 
-    def start_evidence(self):
-        if self.ended or self.capture is None or self.capture.done():
-            raise ValueError("Console ended before directed submission")
-        self.stream.clear()
-
-    async def close(self):
+    async def finish(self):
         if self.capture is None:
-            raise ValueError("ST77 console was never opened")
-        if not self.ended and not self.capture.done():
+            raise ValueError("Passive capture was never started")
+        if not self.capture.done():
             self.capture.cancel()
-        return await self.capture
+        cancelled = False
+        while not self.capture.done():
+            try:
+                await asyncio.shield(self.capture)
+            except asyncio.CancelledError:
+                cancelled = True
+        return self.capture.result(), cancelled
 
 
 async def _after_discovery(hmc, state, call, f, baseline):
@@ -359,75 +353,116 @@ async def _after_discovery(hmc, state, call, f, baseline):
             raise ValueError("Directed boot fixture changed during discovery")
 
 
-async def _observe_boot(hmc, f, recheck, released, primary_failure):
-    observer = _BootObserver(hmc, f)
+def _guest_expectations(f, assignment):
+    return netboot_guest.Expected(
+        f.netboot.adapter_mac.lower(),
+        f.interface,
+        f.netboot.ip_address,
+        f.netboot.gateway,
+        f.netboot.subnet_mask,
+        assignment.stage2_url,
+        assignment.repo_url,
+    )
 
-    async def open_observer():
-        await recheck()
-        hmc.advance("post-discovery fixture")
-        await observer.open()
-        hmc.advance("sealed console ready")
 
-    hmc.open_observer = open_observer
-    hmc.start_evidence = observer.start_evidence
+async def _release_observation(observer, released):
+    outcome = None
+    interrupted = False
     try:
-        observer.activation = asyncio.create_task(
-            power_on_lpar(
-                hmc,
-                f.partition,
-                system_name_or_uuid=f.system,
-                partition_profile_uuid=f.profile_uuid,
-                operation_type="netboot",
-                netboot=f.netboot,
-                wait=True,
-            )
+        if observer.capture is not None:
+            outcome, interrupted = await observer.finish()
+    finally:
+        released(
+            bool(outcome and outcome.released),
+            bytes(observer.stream),
+            observer.offset,
+            outcome.stop_reason if outcome else "unproven",
         )
-        try:
-            result = await observer.activation
-        except asyncio.CancelledError:
-            if not observer.ended:
-                raise
-            raise ValueError(
-                "Console ended during directed boot; submission may be uncertain"
-            ) from None
+    if interrupted:
+        raise asyncio.CancelledError
+    if not outcome or not outcome.released:
+        raise ValueError("Console release was not proven")
+
+
+async def _observe_boot(hmc, f, prepare_directed, running, released):
+    hmc.prepare_directed = prepare_directed
+    async with asyncio.timeout(None) as readiness:
+        hmc.readiness = readiness
+        result = await power_on_lpar(
+            hmc,
+            f.partition,
+            system_name_or_uuid=f.system,
+            partition_profile_uuid=f.profile_uuid,
+            operation_type="netboot",
+            netboot=f.netboot,
+            wait=True,
+        )
         job = result.job or {}
         if (
-            hmc.next_phase != len(netboot_jobs.PHASES)
+            hmc.terminal_time is None
+            or result.already_activated
             or netboot_jobs.raw_id(job) != hmc.directed_id
             or job_outcome(hmc.directed_id, job).status not in SUCCESSFUL_JOB_STATUSES
             or result.warnings
         ):
-            raise ValueError(
-                "Directed boot did not complete against the retained receipt without profile warnings"
-            )
-        if observer.capture is None:
-            raise ValueError("ST77 console was never opened")
-        completed = await observer.capture
-        if completed.error or not guest_witness(
-            bytes(observer.stream),
-            f.netboot.adapter_mac,
-            f.repository,
-            f.image_marker,
-            f.netboot.ip_address,
-        ):
-            raise ValueError(
-                "Expected directed guest image and source were not witnessed"
-            )
-        hmc.checkpoint(
-            "guest network kernel and image", {"network_kernel_and_image": True}
+            raise ValueError("Directed terminal and product result did not agree")
+        deadline = hmc.terminal_time + 60
+        await running()
+        names = await _console_names(hmc, f.partition, f.system)
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Readiness exceeded the directed terminal budget")
+    hmc.advance("running fixture")
+    observer = _BootObserver()
+    if asyncio.get_running_loop().time() >= deadline:
+        raise TimeoutError("Readiness expired before passive console open")
+    hmc.advance("console open intent")
+    task = asyncio.current_task()
+    cancellations = task.cancelling() if task else 0
+    was_cancelled = False
+    try:
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Readiness expired during open checkpoint")
+        await observer.open(hmc, names)
+        hmc.advance(
+            "passive console ready",
+            offset=observer.offset,
+            terminal_to_ack_seconds=observer.ack_time - hmc.terminal_time,
         )
-    except BaseException:
-        primary_failure()
+        if observer.capture is None or observer.ack_time - hmc.terminal_time >= 105:
+            raise ValueError("Passive capture missing or late after acknowledgement")
+        outcome = await asyncio.shield(observer.capture)
+        if outcome.error or outcome.stop_reason not in {
+            "remote-close",
+            "max_bytes",
+            "duration",
+            "idle",
+        }:
+            raise ValueError("Passive capture ended without a usable collection")
+        assignment = hmc.assignment
+        expected = _guest_expectations(f, assignment)
+        result = netboot_guest.guest_result(
+            bytes(observer.stream[observer.offset :]), expected
+        )
+        hmc.checkpoint(
+            "guest network kernel and image",
+            {
+                "guest_result": result,
+                "package_source_verified": result == "verified"
+                and assignment.repo_url is not None,
+            },
+        )
+        if result != "verified":
+            raise ValueError("CentOS guest witness incomplete or contradictory")
+    except asyncio.CancelledError:
+        was_cancelled = True
         raise
     finally:
-        if observer.capture is not None:
-            outcome = None
-            try:
-                outcome = await observer.close()
-            finally:
-                released(bool(outcome and outcome.released), bytes(observer.stream))
-            if not outcome.released:
-                raise ValueError("Console release was not proven")
+        try:
+            await _release_observation(observer, released)
+        except Exception:
+            if was_cancelled or (task and task.cancelling() > cancellations):
+                raise asyncio.CancelledError from None
+            raise
 
 
 async def exercise_product_netboot(client, state):
@@ -442,6 +477,8 @@ async def exercise_product_netboot(client, state):
         attempt = str(uuid4())
 
         def checkpoint(phase, values):
+            if hmc.assignment is not None:
+                values = {**values, "handoff_sha256": hmc.assignment.handoff_sha256}
             state.record(SUBTASK, phase, "PASS", {"binding": digest, **values})
             state.checkpoint()
 
@@ -452,56 +489,79 @@ async def exercise_product_netboot(client, state):
             state.record(SUBTASK, BASELINE, "PASS", baseline)
             state.checkpoint()
 
-            console_path = path + ".console.json"
+            console_path = str(Path(path).parent / "passive-console.json")
             private_files.write(console_path, {"pending": True}, fresh=True)
 
             private_files.write(
                 path + ".attempt", {"attempt": attempt, "binding": digest}, fresh=True
             )
 
-            def released(value, console_bytes):
+            directory = Path(path).parent
+            call = partial(state.call, client)
+
+            async def prepare_directed():
+                await _after_discovery(hmc, state, call, f, baseline)
+                hmc.advance("post-discovery fixture")
+                if not isinstance(hmc.discovery_id, str) or hmc.location is None:
+                    raise ValueError("Discovery identity or selected location missing")
+                invitation = netboot_handoff.DiscoveryBinding(
+                    attempt,
+                    digest,
+                    hmc.discovery_id,
+                    hmc.location,
+                )
+                hmc.advance(
+                    "switch invitation intent",
+                    discovery_job_id=hmc.discovery_id,
+                    slot_location=hmc.location,
+                )
+                hmc.assignment = await netboot_handoff.await_assignment(
+                    directory, invitation
+                )
+                hmc.advance("switch accepted")
+                async with asyncio.timeout(60):
+                    after = await _baseline(hmc, state, call, f)
+                if any(after[key] != baseline[key] for key in after):
+                    raise ValueError("Fixture changed during assignment handoff")
+                hmc.advance("post-switch fixture")
+
+            async def running():
+                after = await _baseline(hmc, state, call, f, required_state="running")
+                expected = {
+                    **baseline,
+                    "observed": {**baseline["observed"], "state": "running"},
+                }
+                if any(after[key] != expected[key] for key in after):
+                    raise ValueError("Running partition and attached disk not verified")
+
+            def released(value, console_bytes, offset, reason):
+                if hmc.assignment is None:
+                    raise ValueError("Missing accepted handoff for console release")
+                capture = {
+                    "binding": digest,
+                    "handoff_sha256": hmc.assignment.handoff_sha256,
+                    "raw_base64": base64.b64encode(console_bytes).decode("ascii"),
+                    "ack_offset": offset,
+                    "termination": reason,
+                }
                 private_files.write(
-                    console_path,
-                    {"text": console_bytes.decode(errors="replace")},
-                    maximum=4 * private_files.LIMIT,
+                    console_path, capture, maximum=4 * private_files.LIMIT
                 )
                 state.record(
                     SUBTASK,
                     "sealed console release",
                     "PASS" if value else "FAIL",
-                    {"binding": digest, "released": value},
+                    {
+                        "binding": digest,
+                        "handoff_sha256": hmc.assignment.handoff_sha256,
+                        "released": value,
+                        "capture_sha256": netboot_jobs.binding(capture),
+                    },
                 )
                 state.checkpoint()
 
-            def primary_failure():
-                state.record(
-                    SUBTASK,
-                    "product or guest observation",
-                    "FAIL",
-                    "Review private stage receipts",
-                )
-                state.checkpoint()
-
-            await _observe_boot(
-                hmc,
-                f,
-                partial(
-                    _after_discovery,
-                    hmc,
-                    state,
-                    partial(state.call, client),
-                    f,
-                    baseline,
-                ),
-                released,
-                primary_failure,
-            )
-            state.record(
-                SUBTASK,
-                WITNESS,
-                "PASS",
-                {"binding": digest, "network_kernel_and_image": True},
-            )
+            await _observe_boot(hmc, f, prepare_directed, running, released)
+            checkpoint(WITNESS, {"network_kernel_and_image": True})
     except (ValueError, OSError, HMCError, KeyError, TypeError, TimeoutError) as error:
         state.record(
             SUBTASK,
@@ -512,110 +572,260 @@ async def exercise_product_netboot(client, state):
     state.checkpoint()
 
 
-def recovery_input(document):
-    def unique(label):
-        rows = [
-            r
-            for r in document.get("results", [])
-            if isinstance(r, dict)
-            and r.get("subtask") == SUBTASK
-            and r.get("tool") == label
-        ]
-        if len(rows) != 1 or rows[0].get("status") != "PASS":
-            raise ValueError(f"Cannot witness ST77: expected one successful {label}")
-        return rows[0].get("data")
+@dataclass
+class RecoveryFacts:
+    fixture: Fixture
+    before: dict
+    connection: dict
+    receipts: dict = field(default_factory=dict)
+    witnessed: bool = False
+    directed_intent: bool = False
+    error: str = ""
+    restoration: str = "not invited"
+    guest_result: str = "unobserved"
+    console_release: str = "not opened"
+    slot_location: str | None = None
 
-    baseline = unique(BASELINE)
-    f = _validated_fixture(baseline["fixture"])
-    firmware = baseline.get("firmware")
-    if f.commit != document.get("run", {}).get("tested_commit") or not (
-        isinstance(firmware, list)
-        and len(firmware) == 3
-        and all(type(n) is int for n in firmware)
-    ):
-        raise ValueError("Cannot witness ST77 tested commit and firmware")
-    receipts = {}
-    stages = []
-    digest = netboot_jobs.binding(baseline)
-    for row in document.get("results", []):
+
+def _job_record(phase, data, facts):
+    kind, _, action = phase.partition(" ")
+    if action == "receipt":
+        job = data.get("job_id")
+        if not netboot_jobs.valid_id(job) or job in {
+            r[0] for r in facts.receipts.values()
+        }:
+            raise ValueError("Invalid or duplicate ST77 job receipt")
+        facts.receipts[kind] = (job, None)
+    if action == "terminal":
+        job, _ = facts.receipts[kind]
+        status = data.get("status")
         if (
-            not isinstance(row, dict)
-            or row.get("subtask") != SUBTASK
-            or row.get("tool") not in netboot_jobs.PHASES
+            data.get("job_id") != job
+            or status not in netboot_jobs.TERMINAL_JOB_STATUSES
         ):
-            continue
-        phase = row["tool"]
-        data = row.get("data")
+            raise ValueError("Invalid ST77 terminal status")
+        facts.receipts[kind] = (job, status)
+        if status not in SUCCESSFUL_JOB_STATUSES:
+            raise ValueError("ST77 HMC job ended unsuccessfully")
+
+
+def _read_capture(directory, data, fixture, assignment, offset):
+    capture = private_files.read(
+        str(directory / "passive-console.json"), maximum=4 * private_files.LIMIT
+    )
+    if (
+        not isinstance(capture, dict)
+        or netboot_jobs.binding(capture) != data.get("capture_sha256")
+        or capture.get("binding") != data["binding"]
+        or capture.get("handoff_sha256") != assignment.handoff_sha256
+        or capture.get("ack_offset") != offset
+    ):
+        raise ValueError("ST77 passive console artifact differs")
+    raw = base64.b64decode(capture["raw_base64"], validate=True)
+    if len(raw) > 262144:
+        raise ValueError("ST77 console capture exceeds its bound")
+    ack = _BootObserver.ACK.search(raw)
+    if offset is not None and (ack.end() if ack else None) != offset:
+        raise ValueError("ST77 console acknowledgement boundary differs")
+    if offset is None or capture.get("termination") not in {
+        "duration",
+        "idle",
+        "max_bytes",
+        "remote-close",
+    }:
+        return "unobserved"
+    return netboot_guest.guest_result(
+        raw[offset:], _guest_expectations(fixture, assignment)
+    )
+
+
+def _read_stages(rows, baseline, facts, directory):
+    digest = netboot_jobs.binding(baseline)
+    invitation = assignment = offset = None
+    guest_claim = None
+    ordered = (
+        *netboot_jobs.PHASES,
+        "guest network kernel and image",
+        "sealed console release",
+        WITNESS,
+    )
+    index = 0
+    for row in rows:
+        phase, data = row.get("tool"), row.get("data")
+        if phase == WITNESS and row.get("status") == "FAIL":
+            raise ValueError("ST77 operation incomplete")
         if (
-            row.get("status") != "PASS"
+            phase == "sealed console release"
+            and facts.console_release == "unproven"
+            and ordered[index]
+            in {"passive console ready", "guest network kernel and image"}
+        ):
+            index = ordered.index(phase)
+        if (
+            index >= len(ordered)
+            or phase != ordered[index]
             or not isinstance(data, dict)
             or data.get("binding") != digest
-            or len(stages) >= len(netboot_jobs.PHASES)
-            or phase != netboot_jobs.PHASES[len(stages)]
         ):
-            raise ValueError("Invalid ST77 receipt sequence or attempt binding")
-        stages.append(phase)
-        kind = phase.split()[0]
-        if phase.endswith(" receipt"):
-            identifier = data.get("job_id")
-            if not netboot_jobs.valid_id(identifier) or any(
-                item[0] == identifier for item in receipts.values()
-            ):
-                raise ValueError("Invalid or reused ST77 JobID")
-            receipts[kind] = (identifier, None)
-        if phase.endswith(" terminal"):
-            identifier, _ = receipts[kind]
-            status = data.get("status")
-            if (
-                identifier != data.get("job_id")
-                or status not in netboot_jobs.TERMINAL_JOB_STATUSES
-            ):
-                raise ValueError("Invalid ST77 terminal receipt")
-            receipts[kind] = (identifier, status)
-    try:
-        witnessed = (
-            len(stages) == len(netboot_jobs.PHASES)
-            and all(
-                status in SUCCESSFUL_JOB_STATUSES for _, status in receipts.values()
+            raise ValueError("ST77 phase or baseline binding differs")
+        index += 1
+        if phase != "sealed console release" and row.get("status") != "PASS":
+            raise ValueError("ST77 operation incomplete")
+        if phase == "switch invitation intent":
+            facts.restoration = "outstanding"
+            if data.get("discovery_job_id") != facts.receipts["discovery"][0]:
+                raise ValueError("Switch uses a different discovery job")
+            invitation = netboot_handoff.DiscoveryBinding(
+                baseline["attempt"],
+                digest,
+                data["discovery_job_id"],
+                data["slot_location"],
             )
-            and unique("sealed console release")
-            == {"binding": digest, "released": True}
-            and unique(WITNESS) == {"binding": digest, "network_kernel_and_image": True}
-        )
-    except ValueError:
-        witnessed = False
-    if stages and "attempt" not in baseline:
-        raise ValueError("ST77 job evidence has no attempt identity")
-    if "attempt" in baseline:
+            facts.slot_location = invitation.slot_location
+        if phase == "switch accepted":
+            assignment = netboot_handoff.verify_acceptance(
+                directory, invitation, data.get("handoff_sha256")
+            )
         if (
-            not isinstance(baseline["attempt"], str)
-            or str(UUID(baseline["attempt"])) != baseline["attempt"]
+            assignment is not None
+            and data.get("handoff_sha256") != assignment.handoff_sha256
         ):
-            raise ValueError("Invalid ST77 attempt identity")
-        if (
-            not isinstance(baseline.get("connection"), dict)
-            or baseline.get("connection") != document.get("hmc")
-            or baseline["connection"]["host"] != f.host
-        ):
-            raise ValueError("Recovery connection differs from the bound attempt")
-    if "directed submission intent" in stages and "directed" not in receipts:
-        print(
-            "ST77 directed submission uncertain: intent recorded without a matching receipt"
-        )
-    elif "attempt" in baseline and "directed submission intent" not in stages:
-        print("ST77 directed submission boundary was not checkpointed")
-    return f, baseline["observed"], witnessed, receipts, baseline.get("connection")
+            raise ValueError("ST77 stage differs from accepted handoff")
+        if assignment is None and "handoff_sha256" in data:
+            raise ValueError("ST77 handoff boundary out of order")
+        _job_record(phase, data, facts)
+        if phase == "directed submission intent":
+            facts.directed_intent = True
+        if phase == "console open intent":
+            facts.console_release = "unproven"
+        if phase == "passive console ready":
+            offset = data["offset"]
+            latency = data["terminal_to_ack_seconds"]
+            if (
+                type(offset) is not int
+                or not 0 < offset <= 262144
+                or type(latency) not in (float, int)
+                or not 0 <= latency < 105
+            ):
+                raise ValueError("ST77 passive console timing or offset invalid")
+        if phase == "guest network kernel and image":
+            guest_claim = data["guest_result"]
+            if (
+                assignment is None
+                or guest_claim not in ("verified", "missing", "mismatch")
+                or data.get("package_source_verified")
+                is not (guest_claim == "verified" and assignment.repo_url is not None)
+            ):
+                raise ValueError("ST77 guest record invalid")
+        if phase == "sealed console release":
+            if data.get("released") is True and row.get("status") == "PASS":
+                facts.console_release = "verified"
+            elif data.get("released") != "False" or row.get("status") != "FAIL":
+                # RunState redacts failed-row leaves into text before persisting them.
+                raise ValueError("ST77 console release record contradictory")
+            actual = _read_capture(directory, data, facts.fixture, assignment, offset)
+            if guest_claim is not None and actual != guest_claim:
+                raise ValueError("ST77 console differs from recorded guest evidence")
+            if guest_claim is not None:
+                facts.guest_result = actual
+        if phase == WITNESS:
+            if (
+                facts.guest_result != "verified"
+                or facts.console_release != "verified"
+                or data.get("network_kernel_and_image") is not True
+            ):
+                raise ValueError("ST77 guest or release unverified")
+            facts.witnessed = True
 
 
-async def recover(call, baseline):
-    f, before, witnessed, receipts, connection = baseline
-    if connection is not None and hmc_identity(HMCConfig()) != connection:
+def recovery_input(document, directory):
+    rows = [
+        row
+        for row in document.get("results", [])
+        if isinstance(row, dict) and row.get("subtask") == SUBTASK
+    ]
+    if (
+        not rows
+        or rows[0].get("tool") != BASELINE
+        or rows[0].get("status") != "PASS"
+        or sum(row.get("tool") == BASELINE for row in rows) != 1
+    ):
+        raise ValueError("Cannot witness ST77 without one original baseline")
+    baseline = rows[0]["data"]
+    f = _validated_fixture(baseline["fixture"])
+    firmware = baseline.get("firmware")
+    if (
+        f.commit != document.get("run", {}).get("tested_commit")
+        or not isinstance(firmware, list)
+        or len(firmware) != 3
+        or any(type(n) is not int for n in firmware)
+    ):
+        raise ValueError("Cannot witness ST77 tested commit and firmware")
+    connection = baseline.get("connection")
+    if (
+        not isinstance(connection, dict)
+        or connection != document.get("hmc")
+        or connection.get("host") != f.host
+    ):
+        raise ValueError("Recovery connection differs from the bound attempt")
+    attempt = baseline["attempt"]
+    if not isinstance(attempt, str) or str(UUID(attempt)) != attempt:
+        raise ValueError("Invalid ST77 attempt identity")
+    facts = RecoveryFacts(f, baseline["observed"], connection)
+    try:
+        _read_stages(rows[1:], baseline, facts, directory)
+    except (ValueError, OSError, TypeError, KeyError):
+        # Later intent rows can warn of side effects even when their evidence is unusable.
+        if any(row.get("tool") == "directed submission intent" for row in rows):
+            facts.directed_intent = True
+        if facts.console_release == "not opened" and any(
+            row.get("tool") == "console open intent" for row in rows
+        ):
+            facts.console_release = "unproven"
+        facts.witnessed = False
+        facts.error = "ST77 stage failed, incomplete or contradictory; retaining verified job prefix"
+    if facts.restoration == "outstanding":
+        try:
+            facts.restoration = netboot_handoff.restoration_status(
+                directory,
+                attempt,
+                netboot_jobs.binding(baseline),
+                acceptance_reported=any(
+                    row.get("tool") == "switch accepted" for row in rows
+                ),
+            )
+        except (ValueError, OSError, TypeError):
+            facts.restoration = "outstanding"
+        print(f"ST77 operator assignment restoration: {facts.restoration}")
+    if facts.directed_intent and "directed" not in facts.receipts:
+        print("ST77 directed submission uncertain: intent without verified receipt")
+    print(
+        f"ST77 guest evidence: {facts.guest_result}; console release: {facts.console_release}"
+    )
+    return facts
+
+
+async def recover(call, facts):
+    f, before, witnessed, receipts = (
+        facts.fixture,
+        facts.before,
+        facts.witnessed,
+        facts.receipts,
+    )
+    if facts.connection is not None and hmc_identity(HMCConfig()) != facts.connection:
         raise StateUnreadable("ST77 recovery requires the original HMC connection")
     unread = []
     findings = []
     try:
         actual = await _inventory(call, f)
-        if actual != {**before, "state": "running"}:
+        current = actual["state"]
+        print(
+            f"ST77 observed partition state: {current if current in {'running', 'not activated', 'starting', 'shutting down', 'open firmware'} else 'other'}"
+        )
+        expected_state = "not activated" if not facts.directed_intent else current
+        if receipts.get("directed", (None, None))[1] in SUCCESSFUL_JOB_STATUSES:
+            expected_state = "running"
+        if actual != {**before, "state": expected_state}:
             findings.append(
                 Finding(
                     "ST77 target differs",
@@ -642,6 +852,13 @@ async def recover(call, baseline):
                     or (previous is not None and current != previous)
                 ):
                     raise ValueError("job readback differs")
+                if kind == "directed":
+                    netboot_jobs.check_directed_echo(
+                        entry,
+                        f,
+                        facts.slot_location,
+                        (facts.connection or {}).get("port"),
+                    )
                 current = (
                     current
                     if current in netboot_jobs.TERMINAL_JOB_STATUSES
@@ -653,6 +870,12 @@ async def recover(call, baseline):
                 f"ST77 {kind} prior {previous or 'unknown'}; current job unreadable or contradictory"
             )
 
+    if facts.error:
+        unread.append(facts.error)
+    if facts.restoration == "outstanding":
+        unread.append(
+            "ST77 operator assignment restoration outstanding; retain custody"
+        )
     if unread:
         raise StateUnreadable(". ".join(unread), findings)
     if findings:

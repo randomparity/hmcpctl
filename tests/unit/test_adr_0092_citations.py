@@ -43,6 +43,7 @@ _MUTATOR_PREFIXES = (
     "delete_",
     "deploy_",
     "detach_",
+    "extend_",
     "install_",
     "load_",
     "map_",
@@ -52,6 +53,7 @@ _MUTATOR_PREFIXES = (
     "power_",
     "provision_",
     "recover_",
+    "reduce_",
     "remote_",
     "remove_",
     "rename_",
@@ -92,6 +94,7 @@ _INVENTORY_PATHS = tuple(
         "operations/storage/resources.py",
         "operations/storage/optical.py",
         "operations/storage/iso_upload.py",
+        "operations/storage/volume_groups.py",
         "operations/templates/core.py",
         "operations/vios/install.py",
     )
@@ -154,6 +157,9 @@ _NON_LPAR_MUTATORS = frozenset(
     {
         "delete_backup_profile_artifact",
         "create_volume_group",
+        "extend_volume_group",
+        "reduce_volume_group",
+        "delete_volume_group",
         "create_virtual_disk",
         "delete_virtual_disk",
         "create_media_repository",

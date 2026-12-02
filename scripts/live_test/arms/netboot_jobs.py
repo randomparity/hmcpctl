@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -17,16 +18,22 @@ from hmcpctl.jobs import (
 )
 from hmcpctl.jobs.core import canonical_job_path
 from hmcpctl.operations.lpar.netboot import _matching_location
+from hmcpctl.xmlutil import leaf_text
 
 PHASES = (
     "discovery intent",
     "discovery receipt",
     "discovery terminal",
     "post-discovery fixture",
-    "sealed console ready",
+    "switch invitation intent",
+    "switch accepted",
+    "post-switch fixture",
     "directed submission intent",
     "directed receipt",
     "directed terminal",
+    "running fixture",
+    "console open intent",
+    "passive console ready",
 )
 _JOB = re.compile(r"[a-zA-Z0-9_-]{1,256}")
 
@@ -48,9 +55,7 @@ def raw_id(entry):
     return value
 
 
-def check_href(href, identifier, config):
-    if href is None:
-        return
+def _hmc_path(href, host, port):
     if (
         not isinstance(href, str)
         or not href.isascii()
@@ -62,8 +67,8 @@ def check_href(href, identifier, config):
     parsed = urlsplit(href)
     same_authority = (
         parsed.scheme == "https"
-        and parsed.hostname == config.host.casefold()
-        and (443 if parsed.port is None else parsed.port) == config.port
+        and parsed.hostname == host.casefold()
+        and (443 if parsed.port is None else parsed.port) == port
         and parsed.username is None
         and parsed.password is None
     )
@@ -76,9 +81,87 @@ def check_href(href, identifier, config):
         or "#" in href
         or "%" in href
         or "\\" in href
-        or canonical_job_path(parsed.path) != f"/rest/api/uom/jobs/{identifier}"
     ):
-        raise ValueError("ST77 job link differs from the original HMC or JobID")
+        raise ValueError("ST77 job link differs from the original HMC")
+    return parsed.path
+
+
+def check_href(href, identifier, config):
+    if (
+        href is not None
+        and canonical_job_path(_hmc_path(href, config.host, config.port))
+        != f"/rest/api/uom/jobs/{identifier}"
+    ):
+        raise ValueError("ST77 job link differs from the JobID")
+
+
+def _echo_object(parent, key):
+    value = parent.get(key, {})
+    if not isinstance(value, dict):
+        raise TypeError(f"Invalid ST77 {key} echo")
+    return value
+
+
+def _check_parameters(request, fixture, location):
+    expected = {
+        "OperationType": "netboot",
+        "LogicalPartitionProfileUUID": fixture.profile_uuid.lower(),
+        "SlotPhysicalLocationCode": location,
+        "ConnectionSpeed": "auto",
+        "DuplexMode": "auto",
+        "IPAddress": fixture.netboot.ip_address,
+        "ServerIPAddress": fixture.netboot.server_ip_address,
+        "Gateway": fixture.netboot.gateway,
+        "SubnetMask": fixture.netboot.subnet_mask,
+    }
+    parameters = _echo_object(request, "JobParameters").get("JobParameter", [])
+    if not isinstance(parameters, list):
+        parameters = [parameters]
+    for parameter in parameters:
+        if not isinstance(parameter, dict):
+            raise TypeError("Invalid ST77 JobParameter echo")
+        name = leaf_text(parameter.get("ParameterName"))
+        value = leaf_text(parameter.get("ParameterValue"))
+        if (
+            not isinstance(name, str)
+            or name not in expected
+            or not isinstance(value, str)
+        ):
+            raise ValueError("Unexpected ST77 directed job parameter")
+        if name == "LogicalPartitionProfileUUID":
+            value = value.lower()
+        if value != expected.pop(name):
+            raise ValueError("ST77 directed job parameter differs")
+
+
+def check_directed_echo(entry, fixture, location, port):
+    resource = entry["Resource"]
+    if "TargetUuid" in resource:
+        target = leaf_text(resource["TargetUuid"])
+        if not isinstance(target, str) or target.lower() != fixture.partition.lower():
+            raise ValueError("ST77 directed job target differs")
+    if "RequestURL" in resource:
+        href = _echo_object(resource, "RequestURL").get("href")
+        if isinstance(href, str) and href.startswith("LogicalPartition/"):
+            href = "/rest/api/uom/" + href
+        path = _hmc_path(href, fixture.host, port)
+        target_path, _, operation = path.rpartition("/do/")
+        collection, _, partition = target_path.rpartition("/")
+        if (
+            collection != "/rest/api/uom/LogicalPartition"
+            or partition.lower() != fixture.partition.lower()
+            or operation != "PowerOn"
+        ):
+            raise ValueError("ST77 directed job RequestURL differs")
+    request = _echo_object(resource, "JobRequestInstance")
+    operation = _echo_object(request, "RequestedOperation")
+    for key, expected in (
+        ("OperationName", "PowerOn"),
+        ("GroupName", "LogicalPartition"),
+    ):
+        if key in operation and leaf_text(operation[key]) != expected:
+            raise ValueError(f"ST77 directed job {key} differs")
+    _check_parameters(request, fixture, location)
 
 
 class ObservedClient(HMCClient):
@@ -93,14 +176,17 @@ class ObservedClient(HMCClient):
         self.discovery_id = None
         self.directed_id = None
         self.location = None
-        self.open_observer = None
-        self.start_evidence = None
+        self.assignment = None
+        self.prepare_directed = None
+        self.readiness = None
+        self.terminal_time = None
+        self.discovery_time = None
 
     def advance(self, name, **values):
         if self.next_phase >= len(PHASES) or PHASES[self.next_phase] != name:
             raise ValueError("Unexpected ST77 job phase")
-        self.next_phase += 1
         self.checkpoint(name, values)
+        self.next_phase += 1
 
     async def submit_job(
         self,
@@ -131,10 +217,10 @@ class ObservedClient(HMCClient):
             kind = "discovery"
         else:
             if (
-                self.next_phase != 3
+                self.next_phase != PHASES.index("post-discovery fixture")
                 or self.location is None
-                or self.open_observer is None
-                or self.start_evidence is None
+                or self.prepare_directed is None
+                or self.discovery_time is None
             ):
                 raise ValueError(
                     "Directed submission requires a completed matching discovery"
@@ -155,9 +241,19 @@ class ObservedClient(HMCClient):
                 raise ValueError(
                     "ST77 directed request differs from the verified discovery"
                 )
-            await self.open_observer()
-            self.advance("directed submission intent")
-            self.start_evidence()
+            await self.prepare_directed()
+            if job_request_xml != power_on_lpar_job(
+                profile_uuid=self.fixture.profile_uuid,
+                operation_type="netboot",
+                netboot=self.fixture.netboot,
+                slot_physical_location_code=self.location,
+            ):
+                raise ValueError("Pending directed request changed during handoff")
+            self.advance(
+                "directed submission intent",
+                after_discovery_seconds=asyncio.get_running_loop().time()
+                - self.discovery_time,
+            )
             kind = "directed"
         entry = await super().submit_job(
             job_path,
@@ -173,6 +269,7 @@ class ObservedClient(HMCClient):
             if identifier == self.discovery_id:
                 raise ValueError("Directed receipt reused the discovery JobID")
             check_href(entry.get("link"), identifier, self.config)
+            check_directed_echo(entry, self.fixture, self.location, self.config.port)
             self.directed_id = identifier
         else:
             self.discovery_id = identifier
@@ -183,13 +280,16 @@ class ObservedClient(HMCClient):
         if discovery is not None:
             if (
                 discovery != self.discovery
-                or self.next_phase != 2
+                or self.next_phase != PHASES.index("discovery terminal")
                 or job_id != self.discovery_id
                 or job_href is not None
             ):
                 raise ValueError("ST77 discovery poll identity differs")
             return "discovery"
-        if self.next_phase != 7 or job_id != self.directed_id:
+        if (
+            self.next_phase != PHASES.index("directed terminal")
+            or job_id != self.directed_id
+        ):
             raise ValueError("ST77 directed poll identity differs")
         check_href(job_href, job_id, self.config)
         return "directed"
@@ -204,6 +304,9 @@ class ObservedClient(HMCClient):
                 raise ValueError("ST77 returned poll JobID differs")
             if kind == "directed":
                 check_href(entry.get("link"), job_id, self.config)
+                check_directed_echo(
+                    entry, self.fixture, self.location, self.config.port
+                )
         return entry
 
     async def wait_for_job_entry(
@@ -226,6 +329,13 @@ class ObservedClient(HMCClient):
         status = (entry or {}).get("Resource", {}).get("Status")
         if entry is None or status not in TERMINAL_JOB_STATUSES:
             raise ValueError("ST77 job has no terminal observation")
+        if kind == "discovery":
+            self.discovery_time = asyncio.get_running_loop().time()
+        else:
+            self.terminal_time = asyncio.get_running_loop().time()
+            if self.readiness is None:
+                raise ValueError("No active directed-readiness deadline")
+            self.readiness.reschedule(self.terminal_time + 60)
         self.advance(kind + " terminal", job_id=job_id, status=status)
         if kind == "discovery" and status in SUCCESSFUL_JOB_STATUSES:
             self.location = _matching_location(entry, self.fixture.netboot.adapter_mac)

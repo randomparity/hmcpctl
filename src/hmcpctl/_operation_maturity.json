@@ -1046,11 +1046,25 @@
       "observed_at": "2026-10-07T00:37:57Z"
     },
     {
+      "operation": "storage.delete_volume_group",
+      "implementation": "implemented",
+      "verification": "unevidenced",
+      "reason": null,
+      "observed_at": null
+    },
+    {
       "operation": "storage.detach_mapping",
       "implementation": "implemented",
       "verification": "stale",
       "reason": "closure-changed",
       "observed_at": "2026-10-07T00:37:38Z"
+    },
+    {
+      "operation": "storage.extend_volume_group",
+      "implementation": "implemented",
+      "verification": "unevidenced",
+      "reason": null,
+      "observed_at": null
     },
     {
       "operation": "storage.list_mappings",
@@ -1072,6 +1086,13 @@
       "verification": "stale",
       "reason": "closure-changed",
       "observed_at": "2026-10-07T00:37:38Z"
+    },
+    {
+      "operation": "storage.reduce_volume_group",
+      "implementation": "implemented",
+      "verification": "unevidenced",
+      "reason": null,
+      "observed_at": null
     },
     {
       "operation": "system.get",
