@@ -412,3 +412,24 @@ def test_restoration_is_bound_to_exact_operator_attempt(private, change):
     else:
         with pytest.raises(ValueError, match="Restoration"):
             handoff.restoration_status(private, BINDING.attempt, token)
+
+
+@pytest.mark.parametrize("acceptance", ["recorded", "unreadable-file", "absent"])
+def test_unchanged_note_requires_no_evidence_of_acceptance(private, acceptance):
+    token = "c" * 64
+    note = private / "switch-restoration.json"
+    note.write_bytes(
+        encoded(
+            {
+                "attempt": BINDING.attempt,
+                "baseline_sha256": token,
+                "assignment": "unchanged",
+            }
+        )
+    )
+    note.chmod(0o600)
+    if acceptance == "unreadable-file":
+        (private / handoff.ACCEPTED).symlink_to(private / "missing")
+    assert handoff.restoration_status(
+        private, BINDING.attempt, token, acceptance_reported=acceptance == "recorded"
+    ) == ("unchanged" if acceptance == "absent" else "outstanding")

@@ -831,7 +831,8 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
             return self
 
         async def __aexit__(self, *exc):
-            return None
+            if fault == "cancel-capture-close":
+                raise OSError("simulated failed release")
 
         async def read(self):
             self.reads += 1
@@ -839,7 +840,11 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
                 await asyncio.Future()
             if fault == "no-ack":
                 return b""
-            if fault == "cancel-capture" and self.reads == 2:
+            if (
+                fault
+                in {"cancel-capture", "cancel-capture-write", "cancel-capture-close"}
+                and self.reads == 2
+            ):
                 await asyncio.Future()
             if self.reads > 1:
                 return b""
@@ -874,7 +879,10 @@ def _st77_state(arm, cfg, fixture_path, events, fault):
     def record(subtask, tool, status, data):
         events.append(tool)
         actual_record(subtask, tool, status, data)
-        if fault == "cancel-capture" and tool == "passive console ready":
+        if (
+            fault in {"cancel-capture", "cancel-capture-write", "cancel-capture-close"}
+            and tool == "passive console ready"
+        ):
             asyncio.current_task().cancel()
 
     def checkpoint():
@@ -964,7 +972,12 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
                 "attempt": baseline_doc["attempt"],
                 "baseline_sha256": arm.netboot_jobs.binding(baseline_doc),
                 "assignment": "unchanged"
-                if fault == "unchanged-after-acceptance"
+                if fault
+                in {
+                    "unchanged-after-acceptance",
+                    "tampered-handoff",
+                    "checkpoint:switch accepted",
+                }
                 else "restored",
             },
             fresh=True,
@@ -990,6 +1003,9 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
     assert facts.witnessed == (passed and not fault.startswith("tampered"))
     if fault == "tampered-handoff":
         assert facts.receipts == {"discovery": ("discovery-1", "COMPLETED_OK")}
+        assert facts.restoration == "outstanding"
+    if fault == "checkpoint:switch accepted":
+        assert facts.restoration == "outstanding"
     if fault == "tampered-terminal":
         assert facts.receipts["directed"] == (directed_id, None)
     if fault in {"uncertain", "cancel-after"}:
@@ -1008,7 +1024,12 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
     if passed:
         assert facts.restoration == (
             "outstanding"
-            if fault in {"restoration-outstanding", "unchanged-after-acceptance"}
+            if fault
+            in {
+                "restoration-outstanding",
+                "unchanged-after-acceptance",
+                "tampered-handoff",
+            }
             else "restored"
         )
 
@@ -1040,6 +1061,8 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "ack-timeout",
         "slow-post-switch",
         "cancel-capture",
+        "cancel-capture-write",
+        "cancel-capture-close",
         "session-expired",
         "running-drift",
         "slow-readiness",
@@ -1087,6 +1110,15 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, tmp_path, fault
     )
     _st77_passive_console(monkeypatch, events, routes, fault)
     state = _st77_state(arm, cfg, fixture_path, events, fault)
+    if fault == "cancel-capture-write":
+        real_write = arm.private_files.write
+
+        def refuse_evidence(path, value, **options):
+            if str(path).endswith("passive-console.json") and not options.get("fresh"):
+                raise OSError("private capture checkpoint unavailable")
+            return real_write(path, value, **options)
+
+        monkeypatch.setattr(arm.private_files, "write", refuse_evidence)
     if fault.startswith("cancel-"):
         with pytest.raises(asyncio.CancelledError):
             await arm.exercise_product_netboot(None, state)

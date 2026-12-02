@@ -304,18 +304,27 @@ def verify_acceptance(directory, binding, expected_digest):
         return Assignment(packet["stage2_url"], packet.get("repo_url"), expected_digest)
 
 
-def restoration_status(directory, attempt, baseline_sha256):
+def restoration_status(
+    directory, attempt, baseline_sha256, *, acceptance_reported=False
+):
     """Read independent end-of-run operator testimony without changing the assignment."""
     with _private_directory(directory) as fd:
         try:
             note = _read(fd, "switch-restoration.json")
         except FileNotFoundError:
             return "outstanding"
-    if (
-        set(note) != {"attempt", "baseline_sha256", "assignment"}
-        or note["attempt"] != attempt
-        or note["baseline_sha256"] != baseline_sha256
-        or note["assignment"] not in ("restored", "unchanged", "outstanding")
-    ):
-        raise ValueError("Restoration note differs from the original attempt")
-    return note["assignment"]
+        if (
+            set(note) != {"attempt", "baseline_sha256", "assignment"}
+            or note["attempt"] != attempt
+            or note["baseline_sha256"] != baseline_sha256
+            or note["assignment"] not in ("restored", "unchanged", "outstanding")
+        ):
+            raise ValueError("Restoration note differs from the original attempt")
+        if note["assignment"] != "unchanged":
+            return note["assignment"]
+        if not acceptance_reported:
+            try:
+                os.stat(ACCEPTED, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return "unchanged"
+        return "outstanding"

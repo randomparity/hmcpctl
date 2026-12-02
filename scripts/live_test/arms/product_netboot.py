@@ -365,6 +365,25 @@ def _guest_expectations(f, assignment):
     )
 
 
+async def _release_observation(observer, released):
+    outcome = None
+    interrupted = False
+    try:
+        if observer.capture is not None:
+            outcome, interrupted = await observer.finish()
+    finally:
+        released(
+            bool(outcome and outcome.released),
+            bytes(observer.stream),
+            observer.offset,
+            outcome.stop_reason if outcome else "unproven",
+        )
+    if interrupted:
+        raise asyncio.CancelledError
+    if not outcome or not outcome.released:
+        raise ValueError("Console release was not proven")
+
+
 async def _observe_boot(hmc, f, prepare_directed, running, released):
     hmc.prepare_directed = prepare_directed
     async with asyncio.timeout(None) as readiness:
@@ -397,6 +416,8 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
     if asyncio.get_running_loop().time() >= deadline:
         raise TimeoutError("Readiness expired before passive console open")
     hmc.advance("console open intent")
+    task = asyncio.current_task()
+    cancellations = task.cancelling() if task else 0
     was_cancelled = False
     try:
         if asyncio.get_running_loop().time() >= deadline:
@@ -436,22 +457,12 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
         was_cancelled = True
         raise
     finally:
-        outcome = None
-        interrupted = False
         try:
-            if observer.capture is not None:
-                outcome, interrupted = await observer.finish()
-        finally:
-            released(
-                bool(outcome and outcome.released),
-                bytes(observer.stream),
-                observer.offset,
-                outcome.stop_reason if outcome else "unproven",
-            )
-        if was_cancelled or interrupted:
-            raise asyncio.CancelledError
-        if not outcome or not outcome.released:
-            raise ValueError("Console release was not proven")
+            await _release_observation(observer, released)
+        except Exception:
+            if was_cancelled or (task and task.cancelling() > cancellations):
+                raise asyncio.CancelledError from None
+            raise
 
 
 async def exercise_product_netboot(client, state):
@@ -573,7 +584,6 @@ class RecoveryFacts:
     restoration: str = "not invited"
     guest_result: str = "unobserved"
     console_release: str = "not opened"
-    accepted: bool = False
 
 
 def _job_record(phase, data, facts):
@@ -674,7 +684,6 @@ def _read_stages(rows, baseline, facts, directory):
             assignment = netboot_handoff.verify_acceptance(
                 directory, invitation, data.get("handoff_sha256")
             )
-            facts.accepted = True
         if (
             assignment is not None
             and data.get("handoff_sha256") != assignment.handoff_sha256
@@ -769,11 +778,14 @@ def recovery_input(document, directory):
     if facts.restoration == "outstanding":
         try:
             facts.restoration = netboot_handoff.restoration_status(
-                directory, attempt, netboot_jobs.binding(baseline)
+                directory,
+                attempt,
+                netboot_jobs.binding(baseline),
+                acceptance_reported=any(
+                    row.get("tool") == "switch accepted" for row in rows
+                ),
             )
         except (ValueError, OSError, TypeError):
-            facts.restoration = "outstanding"
-        if facts.restoration == "unchanged" and facts.accepted:
             facts.restoration = "outstanding"
         print(f"ST77 operator assignment restoration: {facts.restoration}")
     if facts.directed_intent and "directed" not in facts.receipts:
