@@ -17,7 +17,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs.requests import Netboot, power_on_lpar_job
 from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.netboot import _matching_location
-from hmcpctl.xmlutil import ATOM_NS, WEB_NS
+from hmcpctl.xmlutil import ATOM_NS, WEB_NS, parse_atom_entry
 
 PROFILE = "00000000-0000-0000-0000-000000000123"
 MAC = "02:00:00:00:00:10"
@@ -634,6 +634,23 @@ async def test_ordinary_job_retains_first_entry_response(mock_hmc):
     )
 
 
+def _st77_power_response():
+    request = ET.fromstring(
+        power_on_lpar_job(
+            profile_uuid=PROFILE,
+            operation_type="netboot",
+            netboot=Netboot(**NETWORK),
+            slot_physical_location_code="TEST-C4",
+        )
+    )
+    entry = ET.fromstring(
+        JOB_ENTRY.replace("00000001-ABCD-4EF0-8ABC-000000000001", LPAR.upper())
+    )
+    instance = entry.find(".//{*}JobRequestInstance")
+    instance[:] = list(request)
+    return ET.tostring(entry, encoding="unicode")
+
+
 def _st77_http(arm, mock_hmc, directory, events, fault):
     target = route_netboot_target(mock_hmc)
     completed = discovery_entry()
@@ -646,13 +663,14 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
         return_value=httpx.Response(200, text=completed)
     )
     directed_id = "1787837921266"
-    response = JOB_ENTRY
+    matching = _st77_power_response()
+    response = JOB_ENTRY if fault == "captured-receipt" else matching
     if fault == "alias":
         response = response.replace("/jobs/" + directed_id, "/jobs/another")
     if fault == "same-id":
         response = response.replace(directed_id, "discovery-1")
     if fault == "missing-id":
-        response = response.replace(directed_id + "</JobID>", "</JobID>")
+        response = response.replace(f">{directed_id}<", "><")
 
     def power(request):
         events.append("PUT")
@@ -665,9 +683,21 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
         return httpx.Response(200, text=response)
 
     put = mock_hmc.put(target + "/do/PowerOn").mock(side_effect=power)
-    final = JOB_ENTRY.replace("NOT_STARTED", "COMPLETED_OK")
+    final = matching.replace("NOT_STARTED", "COMPLETED_OK")
     if fault == "sibling-poll":
-        final = final.replace(directed_id + "</JobID>", "different</JobID>")
+        final = final.replace(f">{directed_id}<", ">different<")
+    if fault == "url-poll":
+        final = final.replace(
+            f"LogicalPartition/{LPAR.upper()}/do", f"LogicalPartition/{PROFILE}/do"
+        )
+    if fault == "operation-poll":
+        final = final.replace(">PowerOn<", ">PowerOff<")
+    if fault == "type-poll":
+        final = final.replace(">netboot<", ">activate<")
+    if fault == "sms-poll":
+        final = final.replace(">OperationType<", ">bootmode<").replace(
+            ">netboot<", ">sms<"
+        )
     terminal = mock_hmc.get("/rest/api/uom/jobs/" + directed_id).mock(
         return_value=httpx.Response(200, text=final)
     )
@@ -927,6 +957,11 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
     if early or fault in {
         "uncertain",
         "cancel-after",
+        "captured-receipt",
+        "url-poll",
+        "operation-poll",
+        "type-poll",
+        "sms-poll",
         "sibling-poll",
         "alias",
         "same-id",
@@ -950,6 +985,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "tampered-terminal",
         "tampered-witness",
         "tampered-capture",
+        "recovery-target",
     }
     if not fault.startswith("cancel-"):
         witness_row = rows[-1]
@@ -1004,6 +1040,10 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
     if fault == "tampered-handoff":
         assert facts.receipts == {"discovery": ("discovery-1", "COMPLETED_OK")}
         assert facts.restoration == "outstanding"
+    if fault == "captured-receipt":
+        assert "directed" not in facts.receipts
+    if fault in {"url-poll", "operation-poll", "type-poll", "sms-poll"}:
+        assert facts.receipts["directed"] == (directed_id, None)
     if fault == "checkpoint:switch accepted":
         assert facts.restoration == "outstanding"
     if fault == "tampered-terminal":
@@ -1047,6 +1087,11 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "post-switch-drift",
         "drift",
         "bad-mac",
+        "captured-receipt",
+        "url-poll",
+        "operation-poll",
+        "type-poll",
+        "sms-poll",
         "sibling-poll",
         "wrong-location",
         "held-console",
@@ -1072,6 +1117,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "tampered-terminal",
         "tampered-witness",
         "tampered-capture",
+        "recovery-target",
         *(
             "checkpoint:" + stage
             for stage in (
@@ -1093,7 +1139,9 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         ),
     ],
 )
-async def test_st77_real_product_sequence(mock_hmc, monkeypatch, tmp_path, fault):
+async def test_st77_real_product_sequence(
+    mock_hmc, monkeypatch, tmp_path, fault, capsys
+):
     from pathlib import Path
 
     monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "scripts"))
@@ -1128,8 +1176,17 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, tmp_path, fault
     facts = _assert_st77_recovery(
         arm, cfg, fixture, directory, state.results, routes[-1], fault
     )
+    if fault == "tampered-handoff":
+        output = capsys.readouterr().out
+        assert "directed submission uncertain" in output
+        assert "console release: unproven" in output
+        assert facts.directed_intent and facts.guest_result == "unobserved"
     monkeypatch.setattr(arm, "HMCConfig", lambda: cfg)
-    expected_power = "running" if facts.directed_intent else "not activated"
+    expected_power = (
+        "running"
+        if facts.directed_intent and fault != "tampered-handoff"
+        else "not activated"
+    )
     monkeypatch.setattr(
         arm,
         "_inventory",
@@ -1138,13 +1195,28 @@ async def test_st77_real_product_sequence(mock_hmc, monkeypatch, tmp_path, fault
 
     async def read_job(tool, *, job_id):
         assert tool == "hmc_get_job"
+        if fault == "tampered-handoff":
+            assert job_id == "discovery-1"
+        if job_id == routes[-1]:
+            response = _st77_power_response().replace("NOT_STARTED", "COMPLETED_OK")
+            if fault == "recovery-target":
+                response = response.replace(f">{LPAR.upper()}<", f">{PROFILE}<")
+            return "PASS", {
+                "found": True,
+                "job": parse_atom_entry(ET.fromstring(response)),
+            }
         return "PASS", {
             "found": True,
             "job": {"Resource": {"JobID": job_id, "Status": "COMPLETED_OK"}},
         }
 
     if fault:
-        with pytest.raises(arm.StateUnreadable):
+        message = (
+            "current job unreadable or contradictory"
+            if fault == "recovery-target"
+            else None
+        )
+        with pytest.raises(arm.StateUnreadable, match=message):
             await arm.recover(read_job, facts)
     else:
         assert await arm.recover(read_job, facts) == []

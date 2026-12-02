@@ -584,6 +584,7 @@ class RecoveryFacts:
     restoration: str = "not invited"
     guest_result: str = "unobserved"
     console_release: str = "not opened"
+    slot_location: str | None = None
 
 
 def _job_record(phase, data, facts):
@@ -680,6 +681,7 @@ def _read_stages(rows, baseline, facts, directory):
                 data["discovery_job_id"],
                 data["slot_location"],
             )
+            facts.slot_location = invitation.slot_location
         if phase == "switch accepted":
             assignment = netboot_handoff.verify_acceptance(
                 directory, invitation, data.get("handoff_sha256")
@@ -773,6 +775,13 @@ def recovery_input(document, directory):
     try:
         _read_stages(rows[1:], baseline, facts, directory)
     except (ValueError, OSError, TypeError, KeyError):
+        # Later intent rows can warn of side effects even when their evidence is unusable.
+        if any(row.get("tool") == "directed submission intent" for row in rows):
+            facts.directed_intent = True
+        if facts.console_release == "not opened" and any(
+            row.get("tool") == "console open intent" for row in rows
+        ):
+            facts.console_release = "unproven"
         facts.witnessed = False
         facts.error = "ST77 stage failed, incomplete or contradictory; retaining verified job prefix"
     if facts.restoration == "outstanding":
@@ -843,6 +852,13 @@ async def recover(call, facts):
                     or (previous is not None and current != previous)
                 ):
                     raise ValueError("job readback differs")
+                if kind == "directed":
+                    netboot_jobs.check_directed_echo(
+                        entry,
+                        f,
+                        facts.slot_location,
+                        (facts.connection or {}).get("port"),
+                    )
                 current = (
                     current
                     if current in netboot_jobs.TERMINAL_JOB_STATUSES
