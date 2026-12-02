@@ -1,16 +1,117 @@
 from __future__ import annotations
 
 import html
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal, get_args
 
 from ..errors import HMCError
+from ..resource_identity import is_uuid, optional_system_selector
 from ..xmlutil import ATOM_NS, WEB_NS, escapes_string_arguments, leaf_text
 from .common import UOM_NS, document_envelope
 
 StorageKind = Literal["PhysicalVolume", "VirtualDisk"]
 STORAGE_KINDS = frozenset(get_args(StorageKind))
 VIRTUAL_DISK_NAME_MAX = 15
+
+
+#: A plain non-negative decimal, optionally with a fractional part. Deliberately
+#: ASCII-only and narrower than `float()`: it admits neither a sign, exponent,
+#: nor the `nan`/`inf` literals, none of which name a storage quantity.
+#:
+#: The widths are bounded because parsing an unbounded digit string goes wrong at
+#: some length either way — `int()` raises past CPython's 4300-digit conversion
+#: limit, `float()` saturates to an `inf` that `json.dumps` emits as invalid JSON.
+#: 10**20 MiB exceeds any real storage quantity, so anything wider is malformed
+#: input and takes the same `HMCError` as any other malformed value.
+_DECIMAL_TEXT = re.compile(r"[0-9]{1,20}(?:\.[0-9]{1,10})?\Z")
+
+
+def storage_quantity(
+    resource: Mapping[str, Any], field: str, operation: str
+) -> Decimal | None:
+    """Keep the HMC's decimal precision when making storage safety decisions."""
+    value = resource.get(field)
+    if value is None:
+        return None
+    if type(value) is int or isinstance(value, str) and _DECIMAL_TEXT.fullmatch(value):
+        return Decimal(value)
+    raise HMCError(f"{operation} returned an invalid {field}")
+
+
+SYSTEM_GROUP = "rootvg"
+MAX_VOLUME_GROUP_DISKS = 64
+MAX_STORAGE_SELECTOR_LENGTH = 256
+VOLUME_COUNT_ERROR = f"extend_volume_group needs one or more distinct physical volume names (up to {MAX_VOLUME_GROUP_DISKS})"
+
+
+def checked_storage_selector(value: str, label: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= MAX_STORAGE_SELECTOR_LENGTH
+        or not value.strip()
+        or not value.isprintable()
+    ):
+        raise ValueError(
+            f"{label} must be a printable name or UUID of 1 to {MAX_STORAGE_SELECTOR_LENGTH} characters"
+        )
+    return value
+
+
+def check_volume_group_target(vios: str, vg: str, system: str | None) -> None:
+    checked_storage_selector(vios, "VIOS")
+    checked_storage_selector(vg, "volume group")
+    checked_storage_system(system)
+
+
+def checked_storage_system(system: str | None) -> str | None:
+    if system is not None and (
+        not isinstance(system, str) or len(system) > MAX_STORAGE_SELECTOR_LENGTH
+    ):
+        raise ValueError(
+            f"managed system must be at most {MAX_STORAGE_SELECTOR_LENGTH} characters"
+        )
+    scoped = optional_system_selector(system)
+    if scoped:
+        checked_storage_selector(scoped, "managed system")
+    return scoped
+
+
+def check_volume_count(names: object) -> object:
+    if not isinstance(names, list) or not 1 <= len(names) <= MAX_VOLUME_GROUP_DISKS:
+        raise ValueError(VOLUME_COUNT_ERROR)
+    return names
+
+
+def check_volume_names(names: list[str]) -> list[str]:
+    check_volume_count(names)
+    names = names.copy()
+    for name in names:
+        checked_storage_selector(name, "physical volume")
+    if len(set(names)) != len(names):
+        raise ValueError(
+            "extend_volume_group needs one or more distinct physical volume names"
+        )
+    return names
+
+
+@dataclass(frozen=True)
+class VolumeGroupState:
+    name: str
+    pvs: frozenset[str]
+    group_identifiers: tuple[object, object]
+    pv_identities: dict[str, tuple[str, object, object, object, object]]
+    disks: dict[str, Mapping[str, Any]]
+    repositories: dict[str, Mapping[str, Any]]
+    child_collections: frozenset[str]
+    capacity: Decimal
+    free: Decimal
+
+    @property
+    def empty(self) -> bool:
+        return not self.disks and not self.repositories and self.free == self.capacity
 
 
 def storage_items(container: object, key: str) -> list[Any]:
@@ -111,6 +212,199 @@ def unlisted_root_disk(
         ):
             return False
     return roots == [owner.casefold()]
+
+
+def select_volume_group(
+    entries: list[dict[str, Any]], vios_uuid: str, value: str
+) -> dict[str, Any]:
+    """Select one identified inventory entry for the VIOS."""
+    uuid_selector = is_uuid(value)
+    candidates = []
+    matches = []
+    incomplete = False
+    for entry in entries:
+        resource = entry.get("Resource", entry)
+        name = (
+            leaf_text(resource.get("GroupName"))
+            if isinstance(resource, Mapping)
+            else None
+        )
+        uuid = entry.get("UUID")
+        if not isinstance(uuid, str):
+            uuid = ""
+        valid_uuid = is_uuid(uuid)
+        candidates.append(f"{name!r} ({uuid!r})")
+        if uuid_selector:
+            incomplete |= not valid_uuid
+            matched = valid_uuid and uuid.casefold() == value.casefold()
+        else:
+            incomplete |= not isinstance(name, str) or not name
+            matched = name == value
+        if matched:
+            incomplete |= not valid_uuid
+            matches.append(entry)
+    if incomplete or len(matches) != 1:
+        if incomplete:
+            reason = "incomplete identity"
+        elif matches:
+            reason = "ambiguous"
+        else:
+            reason = "not found"
+        raise ValueError(
+            f"VolumeGroup {value!r} on VIOS {vios_uuid!r}: {reason}. "
+            f"Candidates: {', '.join(candidates) or 'none'}. "
+            f"Inspect with storage list-vgs {vios_uuid}."
+        )
+    return matches[0]
+
+
+def entry_identity(entry: Mapping[str, Any], kind: str) -> str:
+    resource = entry.get("Resource", entry)
+    if not isinstance(resource, Mapping) or entry.get("ResourceType", kind) != kind:
+        raise HMCError(f"{kind} inventory contains an invalid resource")
+    metadata = resource.get("Metadata", {})
+    if not isinstance(metadata, Mapping):
+        raise HMCError(f"{kind} inventory contains ambiguous Metadata identity")
+    atom = metadata.get("Atom", {})
+    if atom == "":
+        atom = {}
+    if not isinstance(atom, Mapping):
+        raise HMCError(f"{kind} inventory contains ambiguous Atom identity")
+    atom_id = atom.get("AtomID")
+    fields = [entry.get("UUID"), atom_id]
+    if kind == "VirtualIOServer":
+        fields.append(resource.get("PartitionUUID"))
+    normalized: set[str] = set()
+    for value in fields:
+        if value is not None:
+            if not isinstance(value, str) or not is_uuid(value):
+                raise HMCError(f"{kind} inventory contains an invalid identity")
+            normalized.add(value.casefold())
+    if len(normalized) != 1:
+        raise HMCError(f"{kind} inventory contains an absent or conflicting identity")
+    return normalized.pop()
+
+
+def group_backing_identifiers(resource: Mapping[str, Any]) -> tuple[object, object]:
+    return leaf_text(resource.get("GroupSerialID")), leaf_text(
+        resource.get("UniqueDeviceID")
+    )
+
+
+def _virtual_disks(container: object, owner: str) -> dict[str, Mapping[str, Any]]:
+    disks = named_storage_children(container, "VirtualDisk", "DiskName")
+    for name, disk in disks.items():
+        link = disk.get("VolumeGroup")
+        if isinstance(link, Mapping):
+            # The guarded XML reader has already bound this link to the containing group.
+            disks[name] = {**disk, "VolumeGroup": {**link, "href": owner.casefold()}}
+    return disks
+
+
+def _repositories(container: object) -> dict[str, Mapping[str, Any]]:
+    repositories = named_storage_children(
+        container, "VirtualMediaRepository", "RepositoryName"
+    )
+    for name, repo in repositories.items():
+        optical = repo.get("OpticalMedia")
+        media = named_storage_children(optical, "VirtualOpticalMedia", "MediaName")
+        if isinstance(optical, Mapping) and "VirtualOpticalMedia" in optical:
+            repositories[name] = {
+                **repo,
+                "OpticalMedia": {
+                    **optical,
+                    "VirtualOpticalMedia": [media[key] for key in sorted(media)],
+                },
+            }
+    return repositories
+
+
+def volume_group_state(
+    entry: Mapping[str, Any] | None, expected_uuid: str, operation: str
+) -> VolumeGroupState:
+    if entry is None:
+        raise HMCError(f"{operation}: the volume group could not be read")
+    resource = entry.get("Resource", entry)
+    if not isinstance(resource, Mapping):
+        raise HMCError(f"{operation}: the volume group has an invalid shape")
+    if entry.get("ResourceType", "VolumeGroup") != "VolumeGroup":
+        raise HMCError(f"{operation}: unexpected volume-group resource type")
+    if entry_identity(entry, "VolumeGroup") != expected_uuid.casefold():
+        raise HMCError(
+            f"{operation}: volume group detail identity does not match the selected UUID"
+        )
+    name = leaf_text(resource.get("GroupName"))
+    capacity = storage_quantity(resource, "GroupCapacity", operation)
+    free = storage_quantity(resource, "FreeSpace", operation)
+    if not isinstance(name, str) or not name or capacity is None or free is None:
+        raise HMCError(
+            f"{operation}: the volume group reports no readable GroupName, "
+            "GroupCapacity or FreeSpace; refusing to guess whether it is in use"
+        )
+    if capacity <= 0 or free < 0 or free > capacity:
+        raise HMCError(f"{operation}: inconsistent volume group capacity or free space")
+    pvs = named_storage_children(
+        resource.get("PhysicalVolumes"), "PhysicalVolume", "VolumeName"
+    )
+    if not pvs:
+        raise HMCError(
+            f"{operation}: volume group has no readable physical-volume membership"
+        )
+    if "VirtualDisks" not in resource and name != SYSTEM_GROUP:
+        raise HMCError(f"{operation}: missing virtual disk collection")
+    if any(
+        "AvailableForUsage" in pv and leaf_text(pv["AvailableForUsage"]) != "false"
+        for pv in pvs.values()
+    ):
+        raise HMCError(
+            f"{operation}: owned physical volume reports conflicting availability"
+        )
+    return VolumeGroupState(
+        name=name,
+        pvs=frozenset(pvs),
+        group_identifiers=group_backing_identifiers(resource),
+        pv_identities={
+            name: (
+                device_identity(pv),
+                leaf_text(pv.get("VolumeUniqueID")),
+                leaf_text(pv.get("ReservePolicy")),
+                leaf_text(pv.get("ReservePolicyAlgorithm")),
+                leaf_text(pv.get("AvailableForUsage")),
+            )
+            for name, pv in pvs.items()
+        },
+        disks=_virtual_disks(resource.get("VirtualDisks"), expected_uuid),
+        repositories=_repositories(resource.get("MediaRepositories")),
+        child_collections=frozenset(
+            key for key in ("VirtualDisks", "MediaRepositories") if key in resource
+        ),
+        capacity=capacity,
+        free=free,
+    )
+
+
+def refuse_system_group(state: VolumeGroupState) -> None:
+    if state.name == SYSTEM_GROUP:
+        raise ValueError(
+            f"Refusing to change {SYSTEM_GROUP}: it holds the VIOS's own system volumes."
+        )
+
+
+def require_empty_group(state: VolumeGroupState, operation: str) -> None:
+    if state.empty:
+        return
+    held = [
+        f"virtual disks {sorted(state.disks)}" if state.disks else "",
+        f"media repository {sorted(state.repositories)}" if state.repositories else "",
+        f"{state.capacity - state.free:g} GiB allocated"
+        if state.free < state.capacity
+        else "",
+    ]
+    raise ValueError(
+        f"Refusing to {operation} volume group {state.name!r}: it is not empty "
+        f"({', '.join(part for part in held if part)}). Remove its logical volumes "
+        "first; REST cannot show which physical volume holds them (ADR 0379)."
+    )
 
 
 @escapes_string_arguments

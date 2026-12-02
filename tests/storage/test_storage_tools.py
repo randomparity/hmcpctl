@@ -19,6 +19,7 @@ import httpx
 import pytest
 from conftest import COMPLETED_JOB_ENTRY, JOB_ENTRY, JOB_ID, mock_change_location
 
+import hmcpctl.server_tools.storage.resources as storage_tools
 from hmcpctl.client.client_contracts import ADAPTER_TYPES
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.operations.storage.resources import StorageMutationResult
@@ -30,6 +31,7 @@ from hmcpctl.server_tools.storage.resources import (
     hmc_create_volume_group,
     hmc_delete_logical_unit,
     hmc_delete_media_repository,
+    hmc_delete_volume_group,
     hmc_detach_storage_mapping,
     hmc_get_shared_storage_pool,
     hmc_list_clusters,
@@ -518,6 +520,31 @@ def test_create_volume_group_builds_xml(monkeypatch, mock_hmc):
     assert '<GroupName kb="CUR" kxe="false">vg_data</GroupName>' in body
     assert body.count("<PhysicalVolume ") == 2
     assert "hdisk10" in body and "hdisk11" in body
+
+
+@pytest.mark.parametrize("consent", [True, False])
+def test_delete_volume_group_tool_passes_consent_through(
+    monkeypatch, mock_hmc, consent
+):
+    """hmc_delete_volume_group forwards acknowledge_data_loss unchanged."""
+    _hmc_env(monkeypatch)
+    seen = {}
+
+    async def fake_delete(_hmc, vios, vg, **kwargs):
+        seen.update(vios=vios, vg=vg, **kwargs)
+
+    monkeypatch.setattr(storage_tools, "delete_volume_group", fake_delete)
+
+    assert (
+        hmc_delete_volume_group(VIOS_UUID, "vg-R1", acknowledge_data_loss=consent)
+        is None
+    )
+    assert seen == {
+        "vios": VIOS_UUID,
+        "vg": "vg-R1",
+        "acknowledge_data_loss": consent,
+        "system_name_or_uuid": None,
+    }
 
 
 def test_create_volume_group_declares_hmc_resource_result() -> None:

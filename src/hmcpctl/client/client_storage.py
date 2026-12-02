@@ -11,9 +11,10 @@ import re as _re
 # ElementTree is retained for element construction, traversal, typing, and
 # serialization only. Every inbound HMC response is parsed with defusedxml.
 import xml.etree.ElementTree as ET  # nosec B405
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urlparse
 
 import httpx
@@ -23,18 +24,28 @@ from defusedxml.common import DefusedXmlException
 from ..documents.storage import (
     STORAGE_KINDS,
     StorageKind,
+    VolumeGroupState,
     build_virtual_disk_element,
     build_virtual_optical_mapping_document,
     build_volume_group_document,
     build_vscsi_mapping_document,
     build_web_file_document,
+    refuse_system_group,
+    require_empty_group,
+    storage_items,
+    volume_group_state,
 )
 from ..errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from ..resource_identity import is_uuid
 from ..xmlutil import WEB_NS, element_to_dict, localname
+from . import volume_group_lifecycle
 from .client_contracts import StorageClient, _reject_non_uuid_path_argument
 from .client_parse import _parse_feed
-from .volume_group_inventory import parsed_inventory
+from .volume_group_inventory import parsed_inventory, read_inventory
+from .volume_group_lifecycle import VolumeGroupPreparationError
+
+if TYPE_CHECKING:
+    from .core import HMCClient
 
 _DispatchResult = TypeVar("_DispatchResult")
 
@@ -253,6 +264,48 @@ def _virtual_disks(vg_elem: ET.Element) -> ET.Element:
     )
     ET.SubElement(ET.SubElement(disks, f"{{{_UOM_NS}}}Metadata"), f"{{{_UOM_NS}}}Atom")
     return disks
+
+
+@contextmanager
+def _before_volume_group_post() -> Generator[None, None, None]:
+    try:
+        yield
+    except HMCTLSFingerprintError:
+        raise
+    except HMCError as exc:
+        raise VolumeGroupPreparationError(exc) from exc
+
+
+def _checked_membership_document(
+    element: ET.Element, vg_uuid: str, expected: VolumeGroupState | None
+) -> VolumeGroupState:
+    state = volume_group_state(
+        {"Resource": element_to_dict(element)}, vg_uuid, "VolumeGroup membership update"
+    )
+    if expected is not None and state != expected:
+        raise ValueError(
+            "VolumeGroup changed since its safety checks; refusing the membership update."
+        )
+    return state
+
+
+def _physical_volume_collection(vg_elem: ET.Element) -> ET.Element:
+    found = _children_named(vg_elem, "PhysicalVolumes")
+    if len(found) != 1:
+        raise HMCError(
+            f"VolumeGroup has {len(found)} PhysicalVolumes collections; expected one. "
+            "Nothing was written.",
+            409,
+        )
+    return found[0]
+
+
+def _members_named(collection: ET.Element, name: str) -> list[ET.Element]:
+    return [
+        volume
+        for volume in _children_named(collection, "PhysicalVolume")
+        if any(child.text == name for child in _children_named(volume, "VolumeName"))
+    ]
 
 
 def _disks_named(disks: ET.Element, disk_name: str) -> list[ET.Element]:
@@ -701,6 +754,209 @@ class StorageMixin:
             vios_uuid, vg_uuid, vg_elem, operation="delete_virtual_disk", etag=etag
         )
 
+    async def _guarded_groups(self: HMCClient, vios_uuid: str) -> list[dict[str, Any]]:
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup"
+        return await read_inventory(
+            self, path, "VolumeGroup", {"vios_uuid": vios_uuid}, collection=True
+        )
+
+    async def _guarded_group(
+        self: HMCClient, vios_uuid: str, vg_uuid: str
+    ) -> dict[str, Any]:
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
+        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
+        rows = await read_inventory(
+            self, path, "VolumeGroup", {"vios_uuid": vios_uuid, "vg_uuid": vg_uuid}
+        )
+        return rows[0]
+
+    async def _guarded_vios(
+        self: HMCClient, vios_uuid: str, *, mappings: bool = False
+    ) -> dict[str, Any]:
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}"
+        if mappings:
+            path += "?group=ViosSCSIMapping"
+        rows = await read_inventory(
+            self, path, "VirtualIOServer", {"vios_uuid": vios_uuid}
+        )
+        if volume_group_lifecycle.vios_identity(rows[0])[0] != vios_uuid.casefold():
+            raise HMCError("VIOS inventory identity differs from the selected VIOS")
+        return rows[0]
+
+    async def _guarded_peers(self: HMCClient, system_uuid: str) -> list[dict[str, Any]]:
+        _reject_non_uuid_path_argument("system_uuid", system_uuid)
+        path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualIOServer"
+        return await read_inventory(
+            self, path, "VirtualIOServer", {"system_uuid": system_uuid}, collection=True
+        )
+
+    async def _guarded_mapping_view(
+        self: HMCClient, vios_uuid: str, expected: tuple[str, str, str] | None = None
+    ) -> dict[str, Any]:
+        entry = await self._guarded_vios(vios_uuid, mappings=True)
+        if (
+            expected is not None
+            and volume_group_lifecycle.vios_identity(entry) != expected
+        ):
+            raise HMCError(
+                "grouped VIOS name or managed system conflicts with the authorized target"
+            )
+        collection = entry["Resource"].get("VirtualSCSIMappings")
+        if not isinstance(collection, dict) and collection != "":
+            raise HMCError("VIOS mapping collection missing or malformed")
+        rows = storage_items(collection, "VirtualSCSIMapping")
+        if any(not isinstance(row, dict) for row in rows):
+            raise HMCError("VIOS mapping collection has an unreadable entry")
+        return entry
+
+    async def extend_volume_group(
+        self: HMCClient, vios_uuid: str, vg_uuid: str, physical_volumes: list[str]
+    ) -> dict[str, Any] | None:
+        """Perform the guarded extend and verify its outcome (ADR 0379)."""
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
+        return await volume_group_lifecycle.extend_volume_group(
+            self, vios_uuid, vg_uuid, physical_volumes
+        )
+
+    async def reduce_volume_group(
+        self: HMCClient, vios_uuid: str, vg_uuid: str, physical_volume: str
+    ) -> dict[str, Any] | None:
+        """Perform the guarded reduce and verify its outcome (ADR 0379)."""
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
+        return await volume_group_lifecycle.reduce_volume_group(
+            self, vios_uuid, vg_uuid, physical_volume
+        )
+
+    async def delete_volume_group(
+        self: HMCClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        *,
+        acknowledge_data_loss: bool = False,
+    ) -> dict[str, Any] | None:
+        """Perform the guarded delete and verify its outcome (ADR 0379)."""
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
+        return await volume_group_lifecycle.delete_volume_group(
+            self, vios_uuid, vg_uuid, acknowledge_data_loss=acknowledge_data_loss
+        )
+
+    async def _extend_volume_group(
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        physical_volumes: list[str],
+        *,
+        expected: VolumeGroupState | None = None,
+    ) -> dict[str, Any] | None:
+        """Add physical volumes to a Volume Group (ADR 0379).
+
+        Read-modify-write: GET the whole group, append one ``PhysicalVolume`` per
+        name, and POST it back with If-Match set to the GET's ETag. Refuses, without
+        writing, an empty or duplicated name list, a name the group already holds,
+        and a GET with no ETag. The HMC may ignore If-Match (ADR 0328), so callers
+        must serialize writers to the same VolumeGroup.
+        """
+        if not physical_volumes or len(set(physical_volumes)) != len(physical_volumes):
+            raise HMCError(
+                "extend_volume_group needs one or more distinct physical volume names",
+                409,
+            )
+        with _before_volume_group_post():
+            etag, vg_elem, _ = await self._get_vg_raw_xml(
+                vios_uuid, vg_uuid, require_complete=True
+            )
+            etag = _required_etag(etag)
+            collection = _physical_volume_collection(vg_elem)
+            state = _checked_membership_document(vg_elem, vg_uuid, expected)
+            refuse_system_group(state)
+            for name in physical_volumes:
+                if _members_named(collection, name):
+                    raise HMCError(
+                        f"Physical volume {name!r} is already a member of the volume group; "
+                        "nothing was written.",
+                        409,
+                    )
+            for name in physical_volumes:
+                volume = ET.SubElement(
+                    collection,
+                    f"{{{_UOM_NS}}}PhysicalVolume",
+                    {"schemaVersion": "V1_0"},
+                )
+                metadata = ET.SubElement(volume, f"{{{_UOM_NS}}}Metadata")
+                ET.SubElement(metadata, f"{{{_UOM_NS}}}Atom")
+                ET.SubElement(
+                    volume, f"{{{_UOM_NS}}}VolumeName", {"kb": "CUR", "kxe": "false"}
+                ).text = name
+        return await self._post_vg_xml(
+            vios_uuid,
+            vg_uuid,
+            vg_elem,
+            operation="extend_volume_group",
+            etag=etag,
+            reconcile=False,
+        )
+
+    async def _reduce_volume_group(
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        physical_volume: str,
+        *,
+        expected: VolumeGroupState | None = None,
+    ) -> dict[str, Any] | None:
+        """Remove one physical volume from a Volume Group (ADR 0379).
+
+        Read-modify-write like :meth:`extend_volume_group`. Refuses, without
+        writing, a name the group does not hold exactly once, the group's last
+        physical volume, and a GET with no ETag.
+        """
+        with _before_volume_group_post():
+            etag, vg_elem, _ = await self._get_vg_raw_xml(
+                vios_uuid, vg_uuid, require_complete=True
+            )
+            etag = _required_etag(etag)
+            collection = _physical_volume_collection(vg_elem)
+            state = _checked_membership_document(vg_elem, vg_uuid, expected)
+            refuse_system_group(state)
+            require_empty_group(state, "reduce")
+            matches = _members_named(collection, physical_volume)
+            if len(matches) != 1:
+                raise HMCError(
+                    f"Refusing to reduce: the volume group holds {len(matches)} physical "
+                    f"volumes named {physical_volume!r}; expected exactly one.",
+                    409 if matches else 404,
+                )
+            if len(_children_named(collection, "PhysicalVolume")) == 1:
+                raise HMCError(
+                    f"Refusing to reduce: {physical_volume!r} is the last physical volume "
+                    "of the volume group; delete the group instead.",
+                    409,
+                )
+            collection.remove(matches[0])
+        return await self._post_vg_xml(
+            vios_uuid,
+            vg_uuid,
+            vg_elem,
+            operation="reduce_volume_group",
+            etag=etag,
+            reconcile=False,
+        )
+
+    async def _delete_volume_group(
+        self: StorageClient, vios_uuid: str, vg_uuid: str
+    ) -> None:
+        """DELETE a Volume Group by UUID; the caller owns every safety guard."""
+        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
+        await self._delete(
+            path, uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid}
+        )
+
     async def map_storage_to_lpar(
         self: StorageClient,
         vios_uuid: str,
@@ -906,6 +1162,7 @@ class StorageMixin:
         *,
         operation: str = "update_virtual_media_repository",
         etag: str | None = None,
+        reconcile: bool = True,
     ) -> dict[str, Any] | None:
         """POST the serialised VolumeGroup element and return the parsed response.
 
@@ -945,16 +1202,19 @@ class StorageMixin:
                 raise HMCError(f"POST {path} failed", resp.status_code, resp.text)
             return resp
 
-        resp = await self._reconcile_storage_mutation(
-            operation,
-            lambda: self._get(
-                path,
-                "VolumeGroup",
-                include_schema_version=False,
-                uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
-            ),
-            dispatch,
-        )
+        if reconcile:
+            resp = await self._reconcile_storage_mutation(
+                operation,
+                lambda: self._get(
+                    path,
+                    "VolumeGroup",
+                    include_schema_version=False,
+                    uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
+                ),
+                dispatch,
+            )
+        else:
+            resp = await dispatch()
         entries = _parse_feed(resp.text, path) if resp.text else []
         return entries[0] if entries else None
 
@@ -1313,7 +1573,9 @@ class StorageMixin:
 
     # Virtual Optical Mapping (VirtualSCSIMapping for VirtualOpticalMedia)
     async def list_optical_mappings(
-        self: StorageClient, vios_uuid: str, lpar_uuid: str | None = None
+        self: StorageClient,
+        vios_uuid: str,
+        lpar_uuid: str | None = None,
     ) -> list[dict[str, Any]]:
         """List VirtualSCSIMappings for optical media on a VIOS, optionally filtered by LPAR.
 

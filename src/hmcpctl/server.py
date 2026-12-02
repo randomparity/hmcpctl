@@ -83,6 +83,7 @@ from .server_tools.command import (
 from .server_tools.gateway import (
     INVOKE_TOOL_NAME,
     SEARCH_TOOL_NAME,
+    StorageRequestBound,
     register_gateway_tools,
 )
 from .server_tools.inventory.logical import register_inventory_tool
@@ -193,6 +194,7 @@ def create_mcp(
     register_handoff_tool(
         application, TOOL_SECURITY, permits=permits, authorize=authorize
     )
+    application.add_middleware(StorageRequestBound(application, authorize))
     application.add_middleware(
         OperationMaturityMiddleware(
             TOOL_SECURITY,

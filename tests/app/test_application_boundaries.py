@@ -129,8 +129,9 @@ def test_create_mcp_returns_independent_complete_applications():
     # #1285 adds the optical media load and unload tools (ADR 0317).
     # #643 adds five persistent-memory volume tools (ADR 0373); #663 adds hmc_get_adapter.
     # #1976 adds the shared processor pool update.
-    assert len(asyncio.run(first.list_tools(run_middleware=False))) == 215
-    assert len(asyncio.run(second.list_tools(run_middleware=False))) == 215
+    # #1978 adds volume-group extend, reduce and delete (ADR 0379).
+    assert len(asyncio.run(first.list_tools(run_middleware=False))) == 218
+    assert len(asyncio.run(second.list_tools(run_middleware=False))) == 218
 
 
 def test_operations_do_not_import_application_modules():

@@ -3164,6 +3164,64 @@ def test_storage_create_vg(fake_hmc):
     assert args[2] == ["hdisk1", "hdisk2"]
 
 
+@pytest.mark.parametrize(
+    ("argv", "function", "expected"),
+    [
+        (
+            [
+                "extend-vg",
+                VIOS_UUID,
+                "--vg",
+                "vg-R1",
+                "--pv",
+                "hdisk1",
+                "--pv",
+                "hdisk2",
+            ],
+            "extend_volume_group",
+            ((VIOS_UUID, "vg-R1", ["hdisk1", "hdisk2"]), {"system_name_or_uuid": None}),
+        ),
+        (
+            ["reduce-vg", VIOS_UUID, "--vg", "vg-R1", "--pv", "hdisk2"],
+            "reduce_volume_group",
+            ((VIOS_UUID, "vg-R1", "hdisk2"), {"system_name_or_uuid": None}),
+        ),
+        (
+            ["delete-vg", VIOS_UUID, "--vg", "vg-R1", "--acknowledge-data-loss"],
+            "delete_volume_group",
+            (
+                (VIOS_UUID, "vg-R1"),
+                {"acknowledge_data_loss": True, "system_name_or_uuid": None},
+            ),
+        ),
+        (
+            ["delete-vg", VIOS_UUID, "--vg", "vg-R1"],
+            "delete_volume_group",
+            (
+                (VIOS_UUID, "vg-R1"),
+                {"acknowledge_data_loss": False, "system_name_or_uuid": None},
+            ),
+        ),
+    ],
+)
+def test_storage_volume_group_changes_forward_arguments(
+    fake_hmc, monkeypatch, argv, function, expected
+):
+    seen = []
+
+    async def fake(_hmc, *args, **kwargs):
+        seen.append((args, kwargs))
+        return StorageMutationResult.from_raw(None)
+
+    monkeypatch.setattr(cli_storage_resources, function, fake)
+
+    result = RUNNER.invoke(cli.app, ["storage", *argv, "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [expected]
+    assert "readback confirmed" in result.stdout
+
+
 def test_storage_create_vg_requires_pvs(fake_hmc):
     result = RUNNER.invoke(
         cli.app,

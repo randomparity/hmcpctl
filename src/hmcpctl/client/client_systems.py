@@ -83,6 +83,11 @@ class SystemsMixin:
         where the full ManagedSystem feed times out (#1309). Items are
         returned unvalidated; each caller decides what an unreadable one means.
         """
+        return await self._system_summaries(require_complete=False)
+
+    async def _system_summaries(
+        self: SystemsClient, *, require_complete: bool
+    ) -> list[Any]:
         resp = await self._request(
             "GET",
             "/rest/api/uom/ManagedSystem/quick/All",
@@ -93,6 +98,12 @@ class SystemsMixin:
                 "GET /rest/api/uom/ManagedSystem/quick/All failed",
                 resp.status_code,
                 resp.text,
+            )
+        if require_complete and (
+            "link" in resp.headers or "content-range" in resp.headers
+        ):
+            raise HMCError(
+                "Cannot select a managed system from an incomplete quick summary"
             )
         try:
             summaries = resp.json()
