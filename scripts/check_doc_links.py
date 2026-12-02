@@ -146,13 +146,23 @@ class _CommentOpeners(HTMLParser):
         line, column = self.getpos()
         self.positions.append((line - 1, column))
 
+    def raw_text_end(self, source: str, pos: int) -> int:
+        if not self.cdata_elem:
+            return pos
+        closer = re.compile(rf"</{re.escape(self.cdata_elem)}\s*>", re.IGNORECASE)
+        match = closer.search(source, pos)
+        return match.end() if match else len(source)
+
+    def feed_masked(self, source: str, start: int, end: int) -> None:
+        """Keep HTML raw text visible to its parser inside a Markdown mask."""
+        stop = min(self.raw_text_end(source, start), end)
+        self.feed(source[start:stop] + " " * (end - stop))
+
 
 def _literal_end(parser: _CommentOpeners, source: str, pos: int) -> int:
     """Carry an unfinished tag or raw-text element past a Markdown block boundary."""
     if parser.cdata_elem:
-        closer = re.compile(rf"</{re.escape(parser.cdata_elem)}\s*>", re.IGNORECASE)
-        match = closer.search(source, pos)
-        return match.end() if match else len(source)
+        return parser.raw_text_end(source, pos)
     if not re.match(r"</?[a-z]", parser.rawdata, re.IGNORECASE):
         return pos
     quote = ""
@@ -165,9 +175,7 @@ def _literal_end(parser: _CommentOpeners, source: str, pos: int) -> int:
             elif not quote:
                 if char == ">":
                     parser.feed(source[pos : match.end()])
-                    if parser.cdata_elem:
-                        return _literal_end(parser, source, match.end())
-                    return match.end()
+                    return parser.raw_text_end(source, match.end())
                 quote = char
     return len(source)
 
@@ -254,14 +262,7 @@ def _html_after_closer(state: StateBlock, stop: int) -> _CommentOpeners:
         if left >= right:
             continue
         parser.feed(suffix[pos:left])
-        if parser.cdata_elem:
-            # Markdown syntax inside a raw-text element cannot hide its HTML end tag.
-            close = re.compile(rf"</{re.escape(parser.cdata_elem)}\s*>", re.IGNORECASE)
-            match = close.search(suffix, left)
-            literal_end = min(match.end(), right) if match else right
-            parser.feed(suffix[left:literal_end])
-            left = literal_end
-        parser.feed(" " * (right - left))
+        parser.feed_masked(suffix, left, right)
         pos = right
     parser.feed(suffix[pos:] + "\n")
     return parser
@@ -279,7 +280,11 @@ def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bo
     stop = boundary
     while line < state.line:
         part = lines[line - start]
-        parser.feed("\n" if line in state.env["raw_fences"] else part + "\n")
+        if line in state.env["raw_fences"]:
+            parser.feed_masked(part, 0, len(part))
+        else:
+            parser.feed(part)
+        parser.feed("\n")
         if parser.rawdata.startswith("<!--"):
             parser.feed("-->")
         if not parser.positions:
@@ -300,13 +305,14 @@ def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bo
         line = origin + 1
         parser = _html_after_closer(state, stop)
         boundary = max(boundary, state.eMarks[origin])
-    literal_end = _literal_end(parser, state.src, boundary)
-    if (
-        literal_end > boundary
-        and (opening := _suffix_comment(state, literal_end)) is not None
-    ):
-        stop = _continue_comment(state, opening)
-    stop = max(stop, literal_end)
+    # A raw-text end tag can share its physical line with another start tag
+    # or comment. Parse the visible suffix before advancing to the next line.
+    while (literal_end := _literal_end(parser, state.src, boundary)) > boundary:
+        stop = literal_end
+        if (opening := _suffix_comment(state, stop)) is not None:
+            stop = _continue_comment(state, opening)
+        parser = _html_after_closer(state, stop)
+        boundary = state.eMarks[bisect.bisect_left(state.eMarks, stop)]
     state.env["raw_end"] = stop
     state.line = max(state.line, min(end, bisect.bisect_left(state.eMarks, stop) + 1))
     return True

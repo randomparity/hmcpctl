@@ -741,3 +741,25 @@ def test_script_comment_scan_preserves_literal_opener_in_link_destination(tmp_pa
         "page.md:1: missing: foo<!--bar",
         "page.md:3: missing: after.md",
     ]
+
+
+def test_two_scripts_on_a_boundary_line_preserve_later_link(tmp_path):
+    page = (
+        "<div>\n<!-- x --> <script>\n\n</script><script>\n"
+        "<!-- legacy script comment\n</script>\n</div>\n\n[live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:9: missing: live.md"]
+
+
+def test_fence_cannot_hide_end_of_script_from_comment_scan(tmp_path):
+    page = (
+        "<div>\n<!-- x --> <script>\n~~~\n0;\n</script>\n~~~\n"
+        '<!-- [example](ghost.md) <a id="ghost"></a> -->\n</div>\n\n'
+        "[jump](#ghost) [live](live.md)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == [
+        "page.md:10: anchor: #ghost",
+        "page.md:10: missing: live.md",
+    ]
