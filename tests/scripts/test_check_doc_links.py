@@ -802,3 +802,13 @@ def test_split_script_end_tag_inside_balanced_fence(tmp_path):
         "page.md:10: anchor: #absent",
         "page.md:10: missing: live.md",
     ]
+
+
+def test_unmatched_fence_in_comment_does_not_hide_the_next_comment(tmp_path):
+    page = (
+        "<div>\n<!-- first\n~~~\n-->\n"
+        '<!-- [ghost](ghost.md) <a id="ghost"></a> -->\n</div>\n\n'
+        "[visible](#ghost)"
+    )
+    root = _repo(tmp_path / "repo", {"page.md": page})
+    assert _report(root) == ["page.md:8: anchor: #ghost"]

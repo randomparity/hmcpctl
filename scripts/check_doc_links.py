@@ -101,32 +101,64 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def _without_fenced_code(
-    lines: list[str], raw: Collection[int] = ()
-) -> tuple[list[str], set[int]]:
-    """Mask legacy fences and identify continuations of fences opened inside raw HTML."""
-    lines = lines.copy()
+def _fence_rows(lines: list[str], first: int = 0) -> Iterator[tuple[int, int | None]]:
+    """Yield each source line and the opening line of its enclosing legacy fence."""
     fence = ""
-    start = 0
-    raw_fences: set[int] = set()
-    for index, line in enumerate(lines):
-        match = _FENCE.match(line)
-        if not fence:
-            if not match:
-                continue
+    opening = None
+    for index in range(first, len(lines)):
+        match = _FENCE.match(lines[index])
+        if not fence and match:
             fence = match.group(1)
-            start = index
+            opening = index
         elif (
             match
+            and fence
             and match.group(1)[0] == fence[0]
             and len(match.group(1)) >= len(fence)
             and not match.group(2).strip()
         ):
             fence = ""
-        if start in raw:
-            raw_fences.add(index)
-        lines[index] = ""
-    return lines, raw_fences
+        yield index, opening
+        if not fence:
+            opening = None
+
+
+def _without_fenced_code(
+    lines: list[str], raw: Collection[int] = ()
+) -> tuple[list[str], set[int]]:
+    """Mask legacy fences and identify continuations of fences opened inside raw HTML."""
+    masked = lines.copy()
+    raw_fences: set[int] = set()
+    for index, opening in _fence_rows(lines):
+        if opening is not None:
+            masked[index] = ""
+            if opening in raw:
+                raw_fences.add(index)
+    return masked, raw_fences
+
+
+class _RawFenceMask:
+    """Advance through raw HTML in source order, skipping recognized comment bodies."""
+
+    def __init__(self, lines: list[str], raw: set[int]):
+        self.lines = lines
+        self.raw = raw
+        self.rows = _fence_rows(lines)
+        self.line = -1
+        self.opening: int | None = None
+
+    def masks(self, line: int) -> bool:
+        while self.line < line:
+            self.line, self.opening = next(self.rows)
+        return self.opening is not None and self.opening in self.raw
+
+    def skip_comment(self, first: int, last: int) -> None:
+        # Keep a fence opened outside this comment. Its closer still belongs
+        # to that outer context. Fences within the comment end with it.
+        if self.opening is None or self.opening >= first:
+            self.rows = _fence_rows(self.lines, last + 1)
+            self.line = last
+            self.opening = None
 
 
 def _legacy_prose(text: str) -> str:
@@ -239,6 +271,10 @@ def _continue_comment(state: StateBlock, opening: int) -> int:
     while True:
         stop = _comment_stop(state, opening)
         ranges.append((opening, stop))
+        state.env["raw_fences"].skip_comment(
+            bisect.bisect_left(state.eMarks, opening),
+            bisect.bisect_left(state.eMarks, stop),
+        )
         next_opening = _suffix_comment(state, stop)
         if next_opening is None:
             return stop
@@ -322,7 +358,7 @@ def _raw_html_block(state: StateBlock, start: int, end: int, silent: bool) -> bo
     stop = boundary
     while line < state.line:
         part = lines[line - start]
-        if line in state.env["raw_fences"]:
+        if state.env["raw_fences"].masks(line):
             parser = parser.feed_masked(part, 0, len(part))
         else:
             parser.feed(part)
@@ -402,7 +438,7 @@ def _visible_document(text: str) -> tuple[str, list[Token]]:
         if token.type == "html_block" and token.map is not None
         for line in range(*token.map)
     }
-    _, raw_fences = _without_fenced_code(text.split("\n"), raw)
+    raw_fences = _RawFenceMask(text.split("\n"), raw)
     _COMMENT_BLOCKS.parse(
         text,
         {"raw_comments": ranges, "balanced_fences": balanced, "raw_fences": raw_fences},
