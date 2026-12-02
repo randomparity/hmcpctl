@@ -197,7 +197,7 @@ def test_power_on_lpar_job_accepts_every_boot_mode(boot_mode):
     ("kwargs", "permitted"),
     [
         ({"bootmode": "warp"}, BOOT_MODES),
-        ({"operation_type": "netboot"}, POWER_ON_OPERATION_TYPES),
+        ({"operation_type": "changeKeylock"}, POWER_ON_OPERATION_TYPES),
         ({"operation_type": ""}, POWER_ON_OPERATION_TYPES),
         # The creation-time Keylock spelling is not the job's (ADR 0161 amendment).
         ({"keylock": "normal"}, POWER_ON_KEYLOCKS),

@@ -1,9 +1,25 @@
 # AIX/Linux network boot on HMC V10R3 SP1060
 
-**Verdict: inconclusive for build 2408210051.** The HMC identified the LogicalPartition
+**November 19 schema verdict: inconclusive for build 2408210051.** The HMC identified the LogicalPartition
 PowerOn operation. Its templates advertised zero parameters. The retrieved schemas
 describe partition resources and their types. They establish neither the accepted AIX/Linux
 network-boot request nor which companions the job requires. [Discovery issue #2032](https://github.com/randomparity/hmcpctl/issues/2032)
+
+## December 1 direct PowerOn experiment
+
+An inactive AIX/Linux partition booted the intended Fedora Linux 42 Server Edition
+initramfs. A freshly saved profile supplied the partition-profile UUID. GetNetworkBootDevices
+returned the intended adapter MAC and its physical location. PowerOn used root and HTTP
+schema version `V1_2_0`, `OperationType=netboot`, `LogicalPartitionProfileUUID`,
+`SlotPhysicalLocationCode`, `ConnectionSpeed=auto`, `DuplexMode=auto`, `IPAddress`,
+`ServerIPAddress`, `Gateway` and `SubnetMask`. HTTP 200 and COMPLETED_OK preceded the
+independent guest-console observation. The backing disk remained mapped.
+
+This establishes one accepted static IPv4 combination. The templates and schemas below
+did not specify the firmware's omission rules. The client requires the demonstrated
+companions. Installation and product-path verification remain separate.
+[Direct experiment](https://github.com/randomparity/hmcpctl/issues/868#issuecomment-7315724486)
+and [product verification](https://github.com/randomparity/hmcpctl/issues/2033).
 
 ## What the HMC returned
 
@@ -51,7 +67,7 @@ A case-insensitive search across all 118 XML bodies found no `netboot`, `Operati
 Their resource occurrence constraints apply to those resources. The PowerOn-related enums
 in `inc/Enumerations.xsd` describe power policy or hardware settings.
 
-## What remains unresolved
+## What the November schema inspection left unresolved
 
 | Candidates in the IBM reference | What the build evidence leaves open for AIX/Linux PowerOn |
 | --- | --- |

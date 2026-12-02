@@ -28,6 +28,7 @@ import threading
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import urlsplit
@@ -312,6 +313,13 @@ class HMCConfig(BaseSettings):
         ),
     )
 
+    netboot_server_allowlist: str = Field(
+        default="",
+        description=(
+            "Comma-separated IPv4 addresses permitted as LPAR network boot servers. "
+            "An empty list denies network boot. (HMC_NETBOOT_SERVER_ALLOWLIST)"
+        ),
+    )
     iso_url_allowlist: str = Field(
         default="",
         description=(
@@ -419,6 +427,18 @@ class HMCConfig(BaseSettings):
             config, "__pydantic_fields_set__", set(values) & set(cls.model_fields)
         )
         return config
+
+    @field_validator("netboot_server_allowlist")
+    @classmethod
+    def _validate_boot_servers(cls, value: str) -> str:
+        if not value:
+            return ""
+        try:
+            return ",".join(str(IPv4Address(item.strip())) for item in value.split(","))
+        except ValueError as exc:
+            raise ValueError(
+                "HMC_NETBOOT_SERVER_ALLOWLIST must contain comma-separated IPv4 addresses"
+            ) from exc
 
     @field_validator("iso_url_allowlist")
     @classmethod

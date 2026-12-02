@@ -13,7 +13,7 @@ from ..xmlutil import find_text, localname, parse_complete_feed, parse_feed
 from .pcm_payloads import metric_links, pcm_preferences_to_dict
 
 _T = TypeVar("_T")
-_XML = TypeVar("_XML", str, bytes)
+_XML = TypeVar("_XML", bound=str | bytes)
 _P = ParamSpec("_P")
 
 

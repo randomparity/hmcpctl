@@ -14,6 +14,7 @@ from hmcpctl.operations.affinity.rest import (
     classify_affinity_outcome,
     validate_affinity_request,
 )
+from hmcpctl.operations.lpar.netboot import _require_netboot_target, _submit_netboot
 from hmcpctl.operations.lpar.ownership import (
     resolve_and_authorize_lpar_mutation,
 )
@@ -27,6 +28,7 @@ from ...jobs import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
     BootMode,
+    Netboot,
     PowerOffOperation,
     PowerOnKeylock,
     PowerOnOperationType,
@@ -159,6 +161,7 @@ async def power_on_lpar(
     partition_profile_uuid: str | None = None,
     operation_type: PowerOnOperationType | None = None,
     keylock: PowerOnKeylock | None = None,
+    netboot: Netboot | None = None,
 ) -> LparPowerOnOutcome:
     """Activate an LPAR and optionally assess its resulting affinity.
 
@@ -213,6 +216,7 @@ async def power_on_lpar(
         partition_profile_uuid=partition_profile_uuid,
         operation_type=operation_type,
         keylock=keylock,
+        netboot=netboot,
     )
     if (
         wait
@@ -369,6 +373,7 @@ async def submit_power_on_lpar(
     partition_profile_uuid: str | None = None,
     operation_type: PowerOnOperationType | None = None,
     keylock: PowerOnKeylock | None = None,
+    netboot: Netboot | None = None,
 ) -> LparPowerResult:
     """Submit activation and optionally wait, retaining the raw job result.
 
@@ -385,12 +390,26 @@ async def submit_power_on_lpar(
         HMCError: Target/profile reads, submission or polling fail, or the current
             partition state does not admit activation without ``force``.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
-    validate_power_on_activation(boot_mode, operation_type, keylock)
+    validate_wait_timing(wait or netboot is not None, timeout_seconds, poll_interval)
+    validate_power_on_activation(
+        boot_mode,
+        operation_type,
+        keylock,
+        profile_uuid=partition_profile_uuid,
+        netboot=netboot,
+    )
+    if netboot is not None and netboot.server_ip_address not in filter(
+        None, hmc.config.netboot_server_allowlist.split(",")
+    ):
+        raise ValueError(
+            "PowerOn netboot server_ip_address must be listed in HMC_NETBOOT_SERVER_ALLOWLIST"
+        )
     lpar_uuid = await _resolve_power_target(
         hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
     )
-    if not force:
+    if netboot is not None:
+        await _require_netboot_target(hmc, lpar_uuid)
+    elif not force:
         state = await hmc.get_quick_property(
             "LogicalPartition", lpar_uuid, "PartitionState"
         )
@@ -426,15 +445,25 @@ async def submit_power_on_lpar(
         )
         partition_profile_uuid = str(profile["UUID"])
         warnings = await profile_adapter_warnings(hmc, lpar_uuid, profile)
-    job = await hmc.submit_job(
-        f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn",
-        power_on_lpar_job(
-            profile_uuid=partition_profile_uuid,
-            bootmode=boot_mode,
-            operation_type=operation_type,
-            keylock=keylock,
-        ),
-    )
+    if netboot is not None and partition_profile_uuid is not None:
+        job = await _submit_netboot(
+            hmc,
+            lpar_uuid,
+            partition_profile_uuid,
+            netboot,
+            timeout_seconds=timeout_seconds,
+            poll_interval=poll_interval,
+        )
+    else:
+        job = await hmc.submit_job(
+            f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn",
+            power_on_lpar_job(
+                profile_uuid=partition_profile_uuid,
+                bootmode=boot_mode,
+                operation_type=operation_type,
+                keylock=keylock,
+            ),
+        )
     selected_job = await wait_for_submitted_job(
         hmc, job, wait, timeout_seconds, poll_interval
     )
