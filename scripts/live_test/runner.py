@@ -859,6 +859,7 @@ def _prepare_selection(
     state: RunState | None = None,
 ) -> tuple[list[int], list[str]]:
     """One selection gate for CLI startup and direct programmatic dispatch."""
+    evidence.validate_netboot_destination(subtask, group, results_path)
     tasks = _selected_tasks(subtask, group)
     _validate_private_results(tasks, group, results_path)
     if _fresh_results_required(tasks, results_path, state):
