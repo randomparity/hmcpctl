@@ -61,12 +61,21 @@ class Fixture(BaseModel):
     interactive_install: Literal[True]
 
 
+def _validated_fixture(raw):
+    try:
+        return Fixture.model_validate(raw)
+    except ValueError:
+        raise ValueError(
+            "Invalid private ST77 fixture; check its fields and network values"
+        ) from None
+
+
 def fixture(path: str) -> Fixture:
     if not path or not Path(path).is_absolute():
         raise ValueError(
             "set LIVE_TEST_NETBOOT_FIXTURE to the private absolute fixture path"
         )
-    result = Fixture.model_validate(private_files.read(path))
+    result = _validated_fixture(private_files.read(path))
     private_files.validate_deployed_candidate(
         {"commit": result.commit, "tree": result.tree}
     )
@@ -235,8 +244,11 @@ def guest_witness(
         if "command line:" not in line.casefold():
             continue
         args = line.split()
+        expected = {"BOOT_IMAGE", "ifname", "ip", "inst.stage2"}
+        keys = [arg.partition("=")[0] for arg in args]
         return (
-            not any(
+            all(keys.count(key) == 1 for key in expected)
+            and not any(
                 arg.partition("=")[0]
                 in {"inst.ks", "ks", "inst.cmdline", "inst.noninteractive"}
                 for arg in args
@@ -250,6 +262,31 @@ def guest_witness(
             and f"inst.stage2={repository}" in args
         )
     return False
+
+
+async def _while_observing(hmc, f, capture):
+    activation = asyncio.create_task(
+        power_on_lpar(
+            hmc,
+            str(f.partition),
+            system_name_or_uuid=str(f.system),
+            partition_profile_uuid=str(f.profile_uuid),
+            operation_type="netboot",
+            netboot=f.netboot,
+            wait=True,
+        )
+    )
+    try:
+        await asyncio.wait((activation, capture), return_when=asyncio.FIRST_COMPLETED)
+        if not activation.done():
+            raise ValueError(
+                "Console ended during directed boot; inspect the target before any further action"
+            )
+        return await activation
+    finally:
+        if not activation.done():
+            activation.cancel()
+            await asyncio.gather(activation, return_exceptions=True)
 
 
 async def _observe_boot(hmc, f, reserve, record_release):
@@ -266,8 +303,8 @@ async def _observe_boot(hmc, f, reserve, record_release):
             hmc,
             str(f.partition),
             system_name_or_uuid=str(f.system),
-            duration_seconds=420,
-            idle_timeout_seconds=180,
+            duration_seconds=900,
+            idle_timeout_seconds=660,
             max_bytes=262144,
             on_chunk=collect,
             stop_on_cancel=True,
@@ -282,15 +319,7 @@ async def _observe_boot(hmc, f, reserve, record_release):
             raise ValueError("No sealed console before activation")
         stream.clear()
         reserve()
-        activation = await power_on_lpar(
-            hmc,
-            str(f.partition),
-            system_name_or_uuid=str(f.system),
-            partition_profile_uuid=str(f.profile_uuid),
-            operation_type="netboot",
-            netboot=f.netboot,
-            wait=True,
-        )
+        activation = await _while_observing(hmc, f, capture)
         job = activation.job or {}
         identifier = job_identifier(job)
         if (
@@ -383,7 +412,7 @@ def recovery_input(document):
         return rows[0].get("data")
 
     baseline = unique(BASELINE)
-    f = Fixture.model_validate(baseline["fixture"])
+    f = _validated_fixture(baseline["fixture"])
     firmware = baseline.get("firmware")
     if f.commit != document.get("run", {}).get("tested_commit") or not (
         isinstance(firmware, list)

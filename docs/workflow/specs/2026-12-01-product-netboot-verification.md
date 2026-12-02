@@ -49,3 +49,17 @@ test window.
 Before dispatch, read the HMC's VersionInfo from the same connection used for
 the boot and store its version in the same checkpoint as the tested commit.
 Closeout requires both values and the independent recovery result.
+
+## Failure model
+
+The operator exclusively reserves the partition and interactive boot entry for
+this run. A concurrent profile or boot-server edit invalidates that assumption.
+ST77 checks the partition's live configuration and intended profile before
+dispatch, then independently compares its adapter and attached disk afterward.
+The product can report a profile warning after submission. That makes the run
+fail and requires inspection. A single reservation survives an interrupted
+discovery, an uncertain submission, a lost observer, or a failed result write.
+If the console closes during the product operation, stop the local operation.
+Cancellation cannot retract a request the HMC may already have received.
+Ambiguous source or missing guest evidence fails verification even when
+recovery finds a running partition with its original disk attached.

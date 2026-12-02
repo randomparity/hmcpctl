@@ -24,6 +24,15 @@ def test_guest_evidence_needs_network_kernel_and_matching_installer():
     )
     for invalid in (
         marker + command,
+        *(
+            command.rstrip() + b" " + extra + b"\n" + marker
+            for extra in (
+                b"inst.stage2=http://other.test/install",
+                b"BOOT_IMAGE=/dev/disk",
+                b"ip=dhcp",
+                b"ifname=other:02:00:00:00:00:02",
+            )
+        ),
         command + b"command line: BOOT_IMAGE=/dev/disk\n" + marker,
         command.rstrip() + b" inst.ks=http://example.test/automatic\n" + marker,
         command.replace(b"020000000001/", b"disk/") + marker,
@@ -289,3 +298,56 @@ async def test_existing_console_capture_holds_new_attempt(
     assert state.record.call_args.args[2] == "FAIL"
     assert arm.private_files.read(path + ".console.json") == {"first": True}
     assert not Path(path + ".attempt").exists()
+
+
+def test_validation_masks_nested_network_errors_on_recovery(fixture):
+    raw = fixture.model_dump()
+    raw["netboot"]["ip_address"] = "private-network-value"
+    doc = {
+        "results": [
+            {
+                "subtask": 77,
+                "tool": arm.BASELINE,
+                "status": "PASS",
+                "data": {"fixture": raw},
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="Invalid private ST77 fixture") as error:
+        arm.recovery_input(doc)
+    assert "private-network-value" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_console_loss_during_discovery_holds_power_on_and_reservation(
+    monkeypatch, fixture, tmp_path
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    discovery = asyncio.Event()
+    calls = []
+    path = tmp_path / "intent"
+
+    async def capture(hmc, partition, *, on_chunk, **kwargs):
+        on_chunk(b"Open Completed.")
+        await discovery.wait()
+        return SimpleNamespace(released=True, error="disconnected")
+
+    async def activate(*args, **kwargs):
+        discovery.set()
+        await asyncio.Event().wait()
+        calls.append("PowerOn")
+
+    monkeypatch.setattr(arm, "capture_lpar_console_by_selector", capture)
+    monkeypatch.setattr(arm, "power_on_lpar", activate)
+    with pytest.raises(ValueError, match="Console ended"):
+        async with asyncio.timeout(2):
+            await arm._observe_boot(
+                None,
+                fixture,
+                lambda: arm.private_files.write(path, {"reserved": True}, fresh=True),
+                lambda *args: None,
+            )
+    assert not calls
+    assert arm.private_files.read(path) == {"reserved": True}
