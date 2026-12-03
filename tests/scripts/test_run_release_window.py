@@ -72,6 +72,9 @@ def window(tmp_path):
             source.split('if __name__ == "__main__":')[0]
             + 'if __name__ == "__main__":\n    raise SystemExit("offline hardware boundary")\n'
         )
+    for name in ("config.py", "_operator_file.py", "_operator_acl.py"):
+        relative = Path("src/hmcpctl") / name
+        shutil.copyfile(ROOT / relative, root / relative)
     claims = root / "docs/capabilities/releases/v0.0.0.json"
     claims.write_text(
         json.dumps(
@@ -87,7 +90,7 @@ def window(tmp_path):
             }
         )
     )
-    git(root, "add", "scripts", str(claims))
+    git(root, "add", "scripts", "src/hmcpctl", str(claims))
     git(root, "commit", "-qm", "Prepare offline window fixture")
     defaults = live_config.LiveTestConfig()
     values = {
@@ -927,3 +930,16 @@ def test_dry_run_checks_the_physical_default_branch(window, tmp_path, physical_d
         )
     assert not list(output.iterdir())
     assert not list(root.glob("test-results-*.json"))
+
+
+def test_dry_run_reports_a_value_free_file_remedy(window):
+    root, _, output, _ = window
+    source = root / ".env"
+    source.chmod(0o666)
+    result = invoke(window, "--dry-run")
+    assert result.returncode == 2
+    assert "supplementary live settings file" in result.stderr
+    assert "ACL grants" in result.stderr
+    assert str(root) not in result.stderr
+    assert "HMC_PASSWORD" not in result.stderr
+    assert not list(output.iterdir())

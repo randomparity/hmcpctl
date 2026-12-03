@@ -3016,7 +3016,7 @@ def _startup_gate(monkeypatch, tmp_path) -> list[dict[str, object]]:
         classmethod(lambda _cls: live_config.LiveTestConfig()),
     )
     monkeypatch.setattr(evidence, "read_environment", lambda *_a: ("V10R3", "POWER10"))
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
     started: list[dict[str, object]] = []
 
     async def _record(**kwargs: object) -> int:
@@ -3032,7 +3032,6 @@ def test_the_startup_gate_runs_with_the_schema_version_absent(monkeypatch, tmp_p
     _clear(monkeypatch, "HMC_SCHEMA_VERSION")
     _isolated_environ(monkeypatch)
     started = _startup_gate(monkeypatch, tmp_path)
-    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
 
     assert runner._run_from_arguments([]) == 0
     assert started, "the gate refused to start a run with HMC_SCHEMA_VERSION absent"
@@ -3435,7 +3434,8 @@ def test_a_dotenv_entry_never_outranks_a_case_variant_export(monkeypatch, tmp_pa
     env_file.write_text("HMC_HOST=prod-hmc.example.com\nHMC_SCHEMA_VERSION=V1_0\n")
     monkeypatch.setattr(live_config, "ENV_FILE", env_file)
 
-    runner._load_dotenv()
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
+    assert runner._bootstrap_config()
 
     # `host` is left to the environment deliberately: a constructor argument
     # outranks every environment source, which is the one precedence this test
@@ -3452,22 +3452,19 @@ def test_bootstrap_propagates_unexpected_profile_loader_failure(monkeypatch):
     def fail_to_load_profile():
         raise RuntimeError("profile loader defect")
 
-    fallback = pytest.fail
-    monkeypatch.setattr("hmcpctl.config.load_profile", fail_to_load_profile)
-    monkeypatch.setattr(runner, "_load_dotenv", fallback)
+    monkeypatch.setattr(live_config, "_profile_document", fail_to_load_profile)
 
     with pytest.raises(RuntimeError, match="profile loader defect"):
         runner._bootstrap_config()
 
 
-def test_bootstrap_redacts_config_error_before_dotenv_fallback(monkeypatch, capsys):
+def test_bootstrap_reports_remedy_without_echoing_config_error(monkeypatch, capsys):
     secret_path = "/home/operator/private/config.toml"
 
     def fail_to_load_profile():
         raise ConfigError(f"{secret_path}: password=runner-secret")
 
-    monkeypatch.setattr("hmcpctl.config.load_profile", fail_to_load_profile)
-    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.setattr(live_config, "_profile_document", fail_to_load_profile)
     monkeypatch.delenv("HMC_PASSWORD", raising=False)
 
     assert not runner._bootstrap_config()
@@ -3475,8 +3472,7 @@ def test_bootstrap_redacts_config_error_before_dotenv_fallback(monkeypatch, caps
     output = capsys.readouterr().out
     assert secret_path not in output
     assert "runner-secret" not in output
-    assert "<REDACTED-PATH>" in output
-    assert "<REDACTED-SECRET>" in output
+    assert "Check the selected profile" in output
 
 
 @pytest.mark.parametrize(
@@ -3529,13 +3525,11 @@ def test_the_no_credentials_message_names_this_platforms_config_directory(
     """It printed a Linux literal, which on macOS names a directory the
     resolver never reads — so the operator it is instructing cannot follow it.
     """
-    from hmcpctl.config import ConfigError, config_dir
+    from hmcpctl.config import ConfigDocument, config_dir
 
-    def fail_to_load_profile():
-        raise ConfigError("no profile")
-
-    monkeypatch.setattr("hmcpctl.config.load_profile", fail_to_load_profile)
-    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.setattr(
+        live_config, "_profile_document", lambda: ConfigDocument(None, {})
+    )
     monkeypatch.delenv("HMC_PASSWORD", raising=False)
 
     assert not runner._bootstrap_config()
@@ -3563,7 +3557,15 @@ def test_a_case_variant_of_an_exact_case_reader_does_not_suppress_its_dotenv_lin
     env_file.write_text("HMC_PROFILE=lab\nHMC_HOST=prod-hmc.example.com\n")
     monkeypatch.setattr(live_config, "ENV_FILE", env_file)
 
-    runner._load_dotenv()
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
+    from hmcpctl.config import ConfigDocument
+
+    monkeypatch.setattr(
+        live_config,
+        "_profile_document",
+        lambda: ConfigDocument(None, {"profiles": {"lab": {"user": "tester"}}}),
+    )
+    assert runner._bootstrap_config()
 
     assert os.environ["HMC_PROFILE"] == "lab"
     assert HMCConfig(user="u", password="p").host == "lab-hmc.example.com"
@@ -3595,7 +3597,8 @@ def test_the_already_set_gate_folds_down_like_the_loader(monkeypatch, tmp_path):
     env_file.write_text(f"{kelvin}=/home/op/from-dotenv\n")
     monkeypatch.setattr(live_config, "ENV_FILE", env_file)
 
-    runner._load_dotenv()
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
+    assert runner._bootstrap_config()
 
     config = HMCConfig(host="h", user="u", password="p")
     assert config.ssh_key_file == "/home/op/exported"

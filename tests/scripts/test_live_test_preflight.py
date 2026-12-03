@@ -175,16 +175,10 @@ def test_an_absent_schema_version_is_reported_without_stopping_the_run(
 def test_a_dotenv_only_schema_version_is_reported_as_set(
     workspace, monkeypatch, capsys
 ):
-    """#875. The mirror of the runner's own `.env` load, and for the same reason.
-
-    `_bootstrap_config` reads `.env` only when the TOML profile fails, so a
-    resolved profile that does not pin the variable would leave preflight
-    naming a request environment the run will not use.
-    """
+    """#875: the shared credential loader also supplies an unexported schema version."""
     (workspace / ".env").write_text(
         _env_text(**_DEDICATED) + "HMC_SCHEMA_VERSION=V1_0\n", encoding="utf-8"
     )
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
     monkeypatch.setattr(live_config, "ENV_FILE", workspace / ".env")
     for key in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
         monkeypatch.setenv(key, f"value-for-{key}")

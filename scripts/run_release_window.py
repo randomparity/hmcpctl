@@ -96,6 +96,7 @@ def read_json(path: Path, limit: int) -> Any:
     return json.loads(content, object_pairs_hook=unique)
 
 
+@live_config.startup_inputs()
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     root = Path.cwd().resolve()
     if Path(git(root, "rev-parse", "--show-toplevel")).resolve() != root:
@@ -138,13 +139,13 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         raise WindowError(
             "prior runner outputs exist; preserve them outside this attempt"
         )
+    live_config.inputs(live_config.ENV_FILE)
     with (
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(io.StringIO()),
     ):
         if not runner._bootstrap_config():
             raise WindowError("configure the normal runner HMC environment first")
-        runner._load_dotenv()
         config = live_config.LiveTestConfig.from_env_file()
         hmc = HMCConfig()
         verdicts = [preflight.arm_verdicts(config, arm)[0] for arm in arms]
@@ -544,6 +545,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             previous[sig] = signal.signal(sig, execution.interrupt)
         passed = run_window(plan, execution)
         exit_code = 0 if passed else 1
+    except live_config.LiveFileError as error:
+        print(error, file=sys.stderr)
+        exit_code = 2
     except (WindowError, OSError, ValueError, capability_schema.InventoryError):
         print(
             "FAIL: release-window authorization, configuration or phase check failed; inspect --dry-run and private phase output",

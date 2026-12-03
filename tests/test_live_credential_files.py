@@ -1,0 +1,238 @@
+"""Offline shared credential settings through actual live startup paths."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from hmcpctl.config import HMCConfig
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from live_test import runner  # noqa: E402 — runner scripts live outside the package
+
+FIXTURE_VALUE = "fixture-secret'"
+
+
+def _run_entry(entry, home):
+    from hmcpctl.config import config_dir
+
+    profile = config_dir() / "config.toml"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text((home / "profile").read_text())
+    if (home / "writable-profile").exists():
+        profile.chmod(0o666)
+    if (home / "acl-profile").exists():
+        from test_live_operator_files import _grant
+
+        _grant(profile, "write")
+    offline = AssertionError("connection-only validation must stay offline")
+    with (
+        patch.object(socket, "getaddrinfo", side_effect=offline),
+        patch.object(socket.socket, "connect", side_effect=offline),
+        patch.object(subprocess, "run", side_effect=offline),
+    ):
+        return _check_entry(entry, home)
+
+
+def _check_entry(entry, home):
+    import live_test_preflight as preflight
+    import live_test_recovery as recovery
+    from live_test import config
+
+    from hmcpctl.config import config_dir
+
+    config.ENV_FILE = home / ".env"
+    profile = config_dir() / "config.toml"
+    opened = []
+    checked_read = config.read_operator_bytes
+
+    def read_once(path, **kwargs):
+        result = checked_read(path, **kwargs)
+        opened.append(path)
+        if (home / "snapshot").exists():
+            path.write_text("replaced after checked read")
+        return result
+
+    config.read_operator_bytes = read_once
+    if entry == "preflight":
+        ok = preflight.main(["--group", "vios-backup", "--skip-hardware"]) == 0
+    elif entry == "invalid-preflight":
+        return [preflight.main(["--group", "vios-backup", "--skip-hardware"])]
+    elif entry == "execute":
+        runner.evidence.destination_is_ignored = lambda _p: True
+        runner.main = AsyncMock(return_value=0)
+        ok = runner._run_from_arguments(["1"]) == 0
+        assert bool(runner.main.await_count) is ok
+    else:
+        path = home / "results.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "run": {"subtasks": [43], "partial": False},
+                    "config": {"system_name": "test-system"},
+                    "results": [],
+                    "artifacts": {},
+                }
+            )
+        )
+        recovery._run_checks = AsyncMock(return_value=[])
+        ok = recovery.main(["--results", str(path)]) == 0
+        assert bool(recovery._run_checks.await_count) is ok
+    if not ok:
+        return [False]
+    assert opened == [profile, config.ENV_FILE]
+    effective = HMCConfig()
+    return [
+        True,
+        effective.host,
+        effective.verify_ssl,
+        "port" in effective.model_fields_set,
+        effective.cert_fingerprint,
+        effective.password == FIXTURE_VALUE,
+        os.environ.get("OTHER_LIVE_SETTING"),
+        "exported" if os.environ.get("NAMED_PASSWORD") else None,
+    ]
+
+
+@pytest.mark.parametrize("entry", ["preflight", "execute", "recover"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "profile",
+        "omitted",
+        "export",
+        "missing",
+        "named-secret",
+        "exported-secret",
+        "scenario-secret",
+        "known-scenario-secret",
+        "observation-secret",
+        "split-pair",
+        "exported-scenario-secret",
+        "unrecognized-scenario",
+        "unsafe-file",
+        "unknown",
+        "clear-pin",
+        "snapshot",
+        "writable-profile",
+        "acl-profile",
+        "invalid-name",
+        "invalid-value",
+    ],
+)
+def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mode):
+    pin = ":".join(["ab"] * 32)
+    named = (
+        "NAMED_PASSWORD"
+        if mode in ("named-secret", "exported-secret")
+        else "HMC_PASSWORD"
+    )
+    if mode in ("scenario-secret", "exported-scenario-secret"):
+        named = "LIVE_TEST_FIXTURE_PASSWORD"
+    if mode == "known-scenario-secret":
+        named = "LIVE_TEST_ISO_HTTP_PORT"
+    if mode == "observation-secret":
+        named = "LIVE_TEST_ENV_HMC_RELEASE"
+    profile = f'default_profile="selected"\n[profiles.selected]\nhost="profile.test"\nuser="operator"\npassword_env="{named}"\n'
+    if mode != "omitted":
+        profile += "verify_ssl=true\nport=443\n"
+    if mode == "clear-pin":
+        profile += 'cert_fingerprint=""\n'
+    if mode == "snapshot":
+        (tmp_path / "snapshot").touch()
+    if mode == "invalid-name":
+        profile = profile.replace(named, FIXTURE_VALUE)
+    if mode in ("writable-profile", "acl-profile"):
+        (tmp_path / mode).touch()
+    (tmp_path / "profile").write_text(profile)
+    verify = "true" if mode == "omitted" else "false"
+    private_pin = FIXTURE_VALUE if mode == "invalid-value" else pin
+    content = (ROOT / ".env.example").read_text().replace(
+        "example-lt-609", "offline-case"
+    ) + (
+        f"\nHMC_HOST=supplement.test\nHMC_VERIFY_SSL={verify}\nHMC_CERT_FINGERPRINT={private_pin}\nOTHER_LIVE_SETTING=untouched\n"
+    )
+    if mode not in ("missing", "exported-secret", "exported-scenario-secret"):
+        content += f'{named}="{FIXTURE_VALUE}"\n'
+    if mode == "split-pair":
+        content += 'HMC_ISO_BUILD_ARGUMENTS=["--target", "{target}"]\n'
+    if mode == "unrecognized-scenario":
+        content += "LIVE_TEST_MISSPELLED=fixture\n"
+    if mode == "unsafe-file":
+        (tmp_path / "original").write_text(content)
+        (tmp_path / ".env").symlink_to(tmp_path / "original")
+    else:
+        (tmp_path / ".env").write_text(content)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.lower().startswith(("hmc_", "live_test_"))
+        and k not in {"OTHER_LIVE_SETTING", "NAMED_PASSWORD"}
+    }
+    env.update(
+        HOME=str(tmp_path),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+        PYTHONPATH=os.pathsep.join([str(ROOT / "scripts"), str(ROOT / "tests")]),
+    )
+    if mode == "split-pair":
+        env["HMC_ISO_BUILD_ENTRY"] = "/opt/build/iso-chain"
+    if mode == "export":
+        env.update(hmc_host="export.test", hmc_verify_ssl="false")
+    if mode in ("exported-secret", "exported-scenario-secret"):
+        env[named] = FIXTURE_VALUE
+    if mode == "unknown":
+        env["HMC_PROFILE"] = "absent"
+    program = "import json,sys; from pathlib import Path; from test_live_credential_files import _run_entry; print(json.dumps(_run_entry(sys.argv[1],Path(sys.argv[2]))))"
+    result = subprocess.run(
+        [sys.executable, "-c", program, entry, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if mode == "invalid-value" and entry == "preflight":
+        env["HMC_ISO_URL_ALLOWLIST"] = f"user:{FIXTURE_VALUE}@invalid.test"
+        refusal = subprocess.run(
+            [sys.executable, "-c", program, "invalid-preflight", str(tmp_path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(refusal.stdout.splitlines()[-1]) == [1]
+        assert FIXTURE_VALUE not in refusal.stdout + refusal.stderr
+    assert FIXTURE_VALUE not in result.stdout + result.stderr
+    actual = json.loads(result.stdout.splitlines()[-1])
+    if mode in (
+        "writable-profile",
+        "acl-profile",
+        "unknown",
+        "missing",
+        "invalid-name",
+        "invalid-value",
+        "unsafe-file",
+        "known-scenario-secret",
+        "observation-secret",
+    ) or (mode == "unrecognized-scenario" and entry != "recover"):
+        assert actual == [False]
+        if mode in ("writable-profile", "unsafe-file", "acl-profile"):
+            assert "regular UTF-8" in result.stdout and "ACL grants" in result.stdout
+    else:
+        assert actual == [
+            True,
+            "export.test" if mode == "export" else "profile.test",
+            mode != "export",
+            mode != "omitted",
+            None if mode == "clear-pin" else pin.upper(),
+            True,
+            None,
+            "exported" if mode == "exported-secret" else None,
+        ]

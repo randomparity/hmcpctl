@@ -22,6 +22,30 @@ That directory is `~/.config/hmcpctl` on Linux (or `$XDG_CONFIG_HOME/hmcpctl`)
 and `~/Library/Application Support/hmcpctl` on macOS. The runner resolves it
 per platform; when it finds nothing it prints the path it looked in.
 
+The live preflight, runner and standalone recovery use the same settings loader.
+An explicitly selected profile must resolve. A profile’s `password_env` uses
+the exact variable name, first from the environment and then from `.env`.
+Use a dedicated name; scenario and observation settings cannot carry a password.
+A matching pair of surrounding quotes in `.env` delimits the value. Quotes
+inside the pair remain part of the password.
+
+Keep both files and their directory chains under the control of your account
+or root. Use regular files of at most 1 MiB, with no final symlink or group or
+other write access. Trusted sticky directories such as `/tmp` can contain a
+checked entry. Profiles containing a literal password and supplementary files
+containing `HMC_PASSWORD` or any profile’s named password require private access.
+Set the file to mode `0600`. A singly linked file can also use an enclosing
+directory that only the operator or root can traverse. A readable nonsecret profile
+can use mode `0644`.
+
+On macOS, use a local volume with ownership enabled. Check extended access entries
+with `ls -le` on the file and its directories. Remove write or permissions-changing
+grants to other accounts and restrict read or directory-search grants on the
+object providing privacy. The live loader treats applicable allow entries
+conservatively. On Linux, the access mask from a POSIX ACL contributes to the
+file’s group permission bits. The live loader supports local ext2/3/4, XFS,
+Btrfs, F2FS, tmpfs and overlay mounts with an available process mount table.
+
 Scenario settings — every `LIVE_TEST_*` key — come **only** from `.env`. That
 file is git-ignored and must stay that way; it names the managed system a run
 will create and delete partitions on.

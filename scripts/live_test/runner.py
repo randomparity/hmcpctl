@@ -196,67 +196,90 @@ def _already_set(name: str) -> bool:
     return name in os.environ
 
 
-def _load_dotenv() -> None:
-    """Load key=value pairs from .env into os.environ (simple, no deps)."""
-    if not live_config.ENV_FILE.exists():
-        return
-    for line in live_config.ENV_FILE.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, val = line.partition("=")
-        key = key.strip()
-        val = val.strip().strip('"').strip("'")
-        if key and not _already_set(key):
-            os.environ[key] = val
+def _admitted_setting(key: str) -> bool:
+    return (
+        key.lower() in _FOLDED_ENV_NAMES
+        or key
+        in {
+            "HMC_PROFILE",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "LIVE_TEST_ENV_HMC_RELEASE",
+            "LIVE_TEST_ENV_HARDWARE_FAMILY",
+        }
+        or key in LiveTestConfig._CONFIG_FIELDS
+        or key in LiveTestConfig._OPTIONAL_CONFIG_FIELDS
+    )
 
 
 def _bootstrap_config() -> bool:
-    """Populate HMC_* env vars from config.toml profile, then .env fallback.
+    """Resolve the selected profile and compose one environment for every live caller."""
+    from hmcpctl.config import (
+        ConfigError,
+        NoProfileSelectedError,
+        _resolved_profile_fields,
+        config_dir,
+    )
 
-    Priority (highest first):
-      1. Already-set HMC_* environment variables
-      2. The default profile in the platform config directory's config.toml
-      3. Local .env file (legacy key=value pairs)
-
-    Exits with a clear message when no usable credentials are found.
-    """
-    from hmcpctl.config import ConfigError, config_dir, load_profile
-
-    # Try the TOML config first.
     try:
-        cfg = load_profile()
-        # Inject values that are not already set by the environment.
-        mapping = {
-            "HMC_HOST": cfg.host,
-            "HMC_PORT": str(cfg.port),
-            "HMC_USER": cfg.user,
-            "HMC_PASSWORD": cfg.password,
-            "HMC_VERIFY_SSL": str(cfg.verify_ssl).lower(),
-            "HMC_SCHEMA_VERSION": cfg.schema_version,
+        shared = live_config.inputs(live_config.ENV_FILE)
+        document = shared.document
+        supplement = {}
+        for _, key, value in shared.entries or ():
+            supplement.setdefault(key, value)
+        selected = os.environ.get("HMC_PROFILE", supplement.get("HMC_PROFILE"))
+        try:
+            profile = _resolved_profile_fields(
+                document.data,
+                document.path,
+                selected,
+                supplementary_passwords=supplement,
+            )
+        except NoProfileSelectedError:
+            profile = {}
+        pending = {
+            f"HMC_{name.upper()}": value
+            for name, value in profile.items()
+            if name in HMCConfig.model_fields and value is not None
         }
-        for key, val in mapping.items():
-            if val and not _already_set(key):
-                os.environ[key] = val
-        print("  Credentials loaded from configured profile")
-        return True
-    except ConfigError as exc:
+        folded = {key.lower() for key in pending}
+        for key, value in supplement.items():
+            if _admitted_setting(key) and not (
+                key.lower() in _FOLDED_ENV_NAMES and key.lower() in folded
+            ):
+                pending[key] = value
+                folded.add(key.lower())
+        updates = {
+            key: value for key, value in pending.items() if not _already_set(key)
+        }
+        fields: dict[str, Any] = {
+            key[4:].lower(): value
+            for key, value in updates.items()
+            if key.lower() in _FOLDED_ENV_NAMES
+        }
+        effective = HMCConfig(**fields)
+        if not effective.password:
+            print(
+                f"No HMC password found. Configure {config_dir() / 'config.toml'} or the private live environment."
+            )
+            return False
+        for key in updates:
+            if key.lower() in _FOLDED_ENV_NAMES:
+                value = getattr(effective, key[4:].lower())
+                if isinstance(value, bool):
+                    updates[key] = str(value).lower()
+                else:
+                    updates[key] = "" if value is None else str(value)
+        if any("\0" in val for val in updates.values()):
+            raise ValueError("Invalid control character in the live environment")
+        os.environ.update(updates)
+    except live_config.LiveFileError as error:
+        print(error)
+        return False
+    except (ConfigError, OSError, ValueError):
         print(
-            f"  ⚠️  config.toml: {redact_failure_text(str(exc))} — falling back to .env"
+            "Could not load the live connection. Check the selected profile, its named password and the private live settings."
         )
-
-    # Fallback: local .env
-    _load_dotenv()
-
-    # env_var_value, not os.environ.get: this predicts whether `HMCConfig` will
-    # resolve a password, and `HMCConfig` reads the name case-blind. An exact-case
-    # test refused to start on a lower- or mixed-case `hmc_password` export that
-    # would have connected (#543).
-    if not env_var_value("HMC_PASSWORD"):
-        print("❌  No HMC credentials found.")
-        # The resolved path, not a Linux literal: this same message sent a
-        # macOS operator to a directory their platform never reads.
-        print(f"   Configure {config_dir() / 'config.toml'} or a local .env file.")
         return False
     return True
 
@@ -957,6 +980,7 @@ def _run_private_group(
         os.umask(previous)
 
 
+@live_config.startup_inputs()
 def _run_from_arguments(argv: list[str] | None = None) -> int:
     """Validate arguments, then bootstrap configuration and execute the live run."""
     arguments = _parse_arguments(argv)
@@ -997,11 +1021,6 @@ def _run_from_arguments(argv: list[str] | None = None) -> int:
         return 1
     if not _bootstrap_config():
         return 1
-    # `_bootstrap_config` reads `.env` only when the TOML profile fails, so a
-    # resolved profile would otherwise leave every `.env`-only `HMC_*` value
-    # unread — including the HMC_SCHEMA_VERSION the run header reports below.
-    # Loading it here and not earlier keeps the profile's priority over `.env`.
-    _load_dotenv()
     return asyncio.run(
         main(
             subtask_filter=arguments.subtask,

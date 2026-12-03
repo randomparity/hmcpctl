@@ -459,7 +459,16 @@ def test_actual_recovery_route_requires_named_flag(
     path.write_text(json.dumps(document))
     for key in ("HOST", "PORT", "USER", "PASSWORD", "VERIFY_SSL", "SCHEMA_VERSION"):
         monkeypatch.delenv("HMC_" + key, raising=False)
-    monkeypatch.setattr(config_owner, "load_profile", lambda: state.hmc_config)
+    profile = tmp_path / "config.toml"
+    fields = state.hmc_config.model_dump(
+        include={"host", "user", "password", "schema_version"}
+    )
+    profile.write_text(
+        'default_profile="fixture"\n[profiles.fixture]\n'
+        + "\n".join(f"{key}={json.dumps(value)}" for key, value in fields.items())
+    )
+    monkeypatch.setattr(config_owner, "config_dir", lambda: profile.parent)
+    monkeypatch.setattr(recovery.runner.live_config, "ENV_FILE", tmp_path / ".env")
     calls = boundary.command.await_count
     args = ["--results", str(path)] + (["--memory-statistics"] if named else [])
     assert recovery.main(args) == (0 if named else 2)
