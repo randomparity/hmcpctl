@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable, Collection, Generator
+from collections.abc import Collection, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 
 import asyncssh
 
@@ -96,31 +97,44 @@ async def run_hmc_command(
     )
 
 
+@dataclass
+class _BoundedOutput:
+    maximum: int
+    received: int = 0
+    failure: str | None = None
+
+    def charge(self, size: int) -> None:
+        self.received += size
+        if self.received > self.maximum:
+            self.reject(f"exceeded {self.maximum} output bytes")
+
+    def reject(self, reason: str) -> Never:
+        if self.failure is None:
+            self.failure = f"SSH command {reason}; completion is unknown. Read back before retrying."
+        raise HMCCLIError(self.failure) from None
+
+
 @contextmanager
-def _output_budget(limit: int | None) -> Generator[Callable[[int], None] | None]:
-    """Keep an observed overflow authoritative through reader and channel cleanup."""
+def _output_budget(limit: int | None) -> Generator[_BoundedOutput | None]:
+    """Preserve an observed incomplete response across reader and channel cleanup."""
     if limit is None:
         yield None
         return
-    remaining = limit
-    message = (
-        f"SSH command exceeded {limit} output bytes; "
-        "completion is unknown. Read back before retrying."
-    )
-
-    def charge(size: int) -> None:
-        nonlocal remaining
-        remaining -= size
-        if remaining < 0:
-            raise HMCCLIError(message)
-
+    budget = _BoundedOutput(limit)
+    task = asyncio.current_task()
+    assert task is not None  # This scope runs inside the SSH command coroutine.
+    cancellations = task.cancelling()
     try:
-        yield charge
+        yield budget
     except Exception:
-        if remaining >= 0:
+        if budget.failure is None:
             raise
-    if remaining < 0:
-        raise HMCCLIError(message) from None
+    if budget.failure is not None:
+        # gather can deliver a reader error after accepting parent cancellation.
+        # The command's timeout has already withdrawn its own cancellation here.
+        if task.cancelling() > cancellations:
+            raise asyncio.CancelledError() from None
+        raise HMCCLIError(budget.failure) from None
 
 
 async def _run_hmc_command(
@@ -134,15 +148,15 @@ async def _run_hmc_command(
     """Run *cmd*, naming it as *shown* in every error this builds."""
     connect_kwargs = _connect_kwargs(config)
     try:
-        with _output_budget(max_output_bytes) as charge:
+        with _output_budget(max_output_bytes) as budget:
             async with asyncio.timeout(config.ssh_timeout):
                 async with asyncssh.connect(**connect_kwargs) as connection:
-                    if charge is None:
+                    if budget is None:
                         result = await connection.run(
                             cmd, check=True, timeout=config.ssh_timeout
                         )
                     else:
-                        result = await _run_bounded_command(connection, cmd, charge)
+                        result = await _run_bounded_command(connection, cmd, budget)
                     stdout = _command_stdout(result.stdout)
                     stderr = _command_stdout(result.stderr) if include_stderr else ""
                     if stderr:
@@ -171,7 +185,7 @@ async def _run_hmc_command(
 async def _run_bounded_command(
     connection: asyncssh.SSHClientConnection,
     cmd: str,
-    charge: Callable[[int], None],
+    budget: _BoundedOutput,
 ) -> asyncssh.SSHCompletedProcess:
     """Retain a finite aggregate payload without disabling native backpressure."""
     process = None
@@ -180,7 +194,7 @@ async def _run_bounded_command(
     async def read(reader: asyncssh.SSHReader[bytes]) -> bytes:
         chunks = bytearray()
         while chunk := await reader.read(4096):
-            charge(len(chunk))
+            budget.charge(len(chunk))
             chunks.extend(chunk)
         return bytes(chunks)
 
@@ -197,15 +211,9 @@ async def _run_bounded_command(
         try:
             stdout, stderr = stdout_bytes.decode("utf-8"), stderr_bytes.decode("utf-8")
         except UnicodeDecodeError:
-            raise HMCCLIError(
-                "SSH command returned invalid UTF-8; completion is unknown. "
-                "Read back before retrying."
-            ) from None
+            budget.reject("returned invalid UTF-8")
         if process.exit_status is None:
-            raise HMCCLIError(
-                "SSH command supplied no exit status; completion is unknown. "
-                "Read back before retrying."
-            )
+            budget.reject("supplied no exit status")
         result = asyncssh.SSHCompletedProcess(
             process.env,
             process.command,

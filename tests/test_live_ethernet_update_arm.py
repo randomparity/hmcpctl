@@ -450,12 +450,12 @@ async def test_logical_reservation_survives_real_rest_stream_overflow():
 
 @pytest.mark.asyncio
 async def test_logical_reservation_survives_real_ssh_chunk_overflow(monkeypatch):
-    from unit.test_ssh_output_limits import connection
+    from ssh_streams import bounded_connection
 
     from hmcpctl.config import HMCConfig
     from hmcpctl.ssh.transport import HMCCLIError
 
-    conn, process = connection(monkeypatch, b"x" * (arm.SSH_CAP + 4096))
+    conn, process = bounded_connection(monkeypatch, b"x" * (arm.SSH_CAP + 4096))
     config = HMCConfig.from_mapping(
         {
             "host": "hmc.test",

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from unit.test_ssh_output_limits import connection
+from ssh_streams import bounded_connection
 
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.ssh.transport import HMCCLIError, run_hmc_command
@@ -682,7 +682,9 @@ async def test_observed_fixture_drift_never_authorizes_cleanup(rig, fault):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 async def test_observation_collection_bound_precedes_effects(rig, monkeypatch, stream):
-    conn, process = connection(monkeypatch, **{stream: b"x" * (arm.files.LIMIT + 8192)})
+    conn, process = bounded_connection(
+        monkeypatch, **{stream: b"x" * (arm.files.LIMIT + 8192)}
+    )
     rig.hmc.config = rig.hmc.config.model_copy(update={"password": "fixture"})
     monkeypatch.setattr(arm, "run_hmc_command", run_hmc_command)
     with pytest.raises(HMCCLIError, match="exceeded 1048576 output bytes"):

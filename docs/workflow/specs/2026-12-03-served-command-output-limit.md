@@ -19,9 +19,10 @@ the collector aborts the connection and reports that command completion is
 unknown. The overflow diagnostic names the limit and omits the command and
 partial response. Remove the command interpolation from the shared collector's
 overflow error itself so all bounded consumers receive this safe diagnostic.
-Keep an observed overflow authoritative through reader cleanup, disconnect and
-deadline handling. External cancellation still propagates. Invalid UTF-8 and
-a missing exit status also yield command-free incomplete-response diagnostics.
+Preserve the first observed overflow, invalid UTF-8, or missing exit status
+through reader cleanup, disconnect and command deadline handling. Each yields
+a command-free incomplete-response diagnostic. A new external cancellation
+request takes precedence, including when it races a reader's failure.
 Completed nonzero exits retain their existing handler.
 Callers must check the outcome before retrying a command
 that can change state.

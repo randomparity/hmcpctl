@@ -336,26 +336,26 @@ async def call_served_command(monkeypatch, command):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "case",
-    ["overflow-timeout", "overflow-disconnect", "missing-status", "invalid-utf8"],
-)
+@pytest.mark.parametrize("observed", ["overflow", "missing-status", "invalid-utf8"])
+@pytest.mark.parametrize("cleanup", ["normal", "timeout", "disconnect"])
 async def test_served_command_incomplete_errors_hide_arguments_and_output(
-    monkeypatch, caplog, case
+    monkeypatch, capfd, observed, cleanup
 ):
+    from hmcpctl.audit import sink
+
     command = "lshmc -V synthetic-command-marker"
     stdout = b"synthetic-stdout"
     stderr = b"synthetic-stderr"
-    if case.startswith("overflow-"):
+    if observed == "overflow":
         stdout = stdout.ljust(1024 * 1024, b"x")
-    elif case == "invalid-utf8":
+    elif observed == "invalid-utf8":
         stdout += b"\xff"
     conn, _ = bounded_connection(monkeypatch, stdout, stderr, exit_status=None)
-    if case.startswith("overflow-"):
+    if cleanup != "normal":
 
-        async def deadline_on_disconnect(*_):
+        async def interrupt_disconnect(*_):
             conn.abort.assert_called_once()
-            if case == "overflow-disconnect":
+            if cleanup == "disconnect":
                 raise OSError("synthetic-cleanup-marker")
             # Move this command loop past its outer deadline only after the abort.
             loop = asyncio.get_running_loop()
@@ -364,25 +364,64 @@ async def test_served_command_incomplete_errors_hide_arguments_and_output(
                 clock.setattr(loop, "time", lambda: expired)
                 await loop.create_future()
 
-        conn.__aexit__.side_effect = deadline_on_disconnect
+        conn.__aexit__.side_effect = interrupt_disconnect
 
+    assert sink._sink().drain(5)
+    capfd.readouterr()
     result = await call_served_command(monkeypatch, command)
     assert result.is_error
-    message = result.content[0].text
+    assert sink._sink().drain(5)
+    logged = capfd.readouterr().err
+    assert "Error calling tool 'hmc_run_command'" in logged
     cause = {
-        "overflow-timeout": "exceeded 1048576 output bytes",
-        "overflow-disconnect": "exceeded 1048576 output bytes",
+        "overflow": "exceeded 1048576 output bytes",
         "missing-status": "no exit status",
         "invalid-utf8": "invalid UTF-8",
-    }[case]
-    assert cause in message
-    assert "completion is unknown" in message
-    for marker in (
-        "synthetic-command-marker",
-        "synthetic-stdout",
-        "synthetic-stderr",
-        "synthetic-cleanup-marker",
-    ):
-        assert marker not in message
-        assert marker not in caplog.text
+    }[observed]
+    for text in (result.content[0].text, logged):
+        assert cause in text
+        assert "completion is unknown" in text
+        for marker in (
+            "synthetic-command-marker",
+            "synthetic-stdout",
+            "synthetic-stderr",
+            "synthetic-cleanup-marker",
+        ):
+            assert marker not in text
+    conn.create_process.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_new_cancellation_wins_race_with_reader_overflow(monkeypatch):
+    conn, process = bounded_connection(monkeypatch)
+    sibling_started = asyncio.Event()
+    sibling_done = asyncio.Event()
+    cancellations = []
+
+    def cancel_command():
+        cancellations.append(command.cancel())
+
+    async def read_stdout(_size):
+        await sibling_started.wait()
+        # Queue cancellation before gather can deliver this reader's overflow.
+        asyncio.get_running_loop().call_soon(cancel_command)
+        return b"xx"
+
+    async def read_stderr(_size):
+        sibling_started.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        finally:
+            sibling_done.set()
+
+    process.stdout.read = read_stdout
+    process.stderr.read = read_stderr
+    command = asyncio.create_task(
+        run_hmc_command(make_config(), "lshmc -V", max_output_bytes=1)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await command
+    assert cancellations == [True]
+    assert sibling_done.is_set()
+    conn.abort.assert_called_once()
     conn.create_process.assert_awaited_once()
