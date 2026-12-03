@@ -136,10 +136,18 @@ class ReleasedClient(HMCClient):
             paths = named_storage_children(
                 resource["PhysicalVolumes"], "PhysicalVolume", "VolumeName"
             )
-            for path in paths.values():
+            matching = {
+                alias: path
+                for alias, path in paths.items()
+                if device_identity(path) == primary
+            }
+            if name == self.release.vios and matching.keys() != {self.release.disk}:
+                raise HMCError(
+                    "ST42 released local disk alias and primary identity disagree"
+                )
+            for path in matching.values():
                 if (
-                    device_identity(path) == primary
-                    and "VolumeUniqueID" in path
+                    "VolumeUniqueID" in path
                     and leaf_text(path["VolumeUniqueID"]) != secondary
                 ):
                     raise HMCError(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shlex
 import sys
@@ -139,6 +140,27 @@ class Inventory:
                 )
         return group
 
+    def set_mapping_backing(self, collection, mappings):
+        if mappings and self.fault in {"mapped-neighbor", "mapped-release"}:
+            row = collection.find("{*}VirtualSCSIMapping")
+            storage = row.find("{*}Storage")
+            storage.remove(storage.find("{*}VirtualDisk"))
+            physical = self.group(root=self.fault == "mapped-neighbor").find(
+                ".//{*}PhysicalVolume"
+            )
+            storage.append(physical)
+            set_field(
+                row.find("{*}ServerAdapter"),
+                "BackingDeviceName",
+                physical.findtext("{*}VolumeName"),
+            )
+            target = row.find("{*}TargetDevice")[0]
+            target.tag = (
+                target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
+            )
+        else:
+            collection.clear()
+
     def vios_entry(self, peer=False, *, mappings=False):
         entry = captured_entry(
             "rest-vios-scsi-mapping" if mappings else "rest-vios-entry"
@@ -163,7 +185,7 @@ class Inventory:
         for node in list(resource):
             if localname(node.tag) not in keep:
                 resource.remove(node)
-        resource.find("{*}VirtualSCSIMappings").clear()
+        self.set_mapping_backing(resource.find("{*}VirtualSCSIMappings"), mappings)
         volumes = resource.find("{*}PhysicalVolumes")
         if volumes is not None:
             volumes.clear()
@@ -173,6 +195,22 @@ class Inventory:
                 if root
                 else self.group()
             ).find(".//{*}PhysicalVolume")
+            if (
+                not peer
+                and not root
+                and self.phase == "product-create"
+                and self.fault
+                in {"alias-conflict", "primary-conflict", "missing-released-path"}
+            ):
+                self.phase = "contradictory-selected-read"
+                if self.fault == "missing-released-path":
+                    continue
+                if self.fault == "alias-conflict":
+                    set_field(member, "UniqueDeviceID", "e" * 46)
+                else:
+                    set_field(member, "VolumeName", "hdisk7")
+            if peer and not root and self.fault == "healthy-peer":
+                set_field(member, "VolumeName", "hdisk71")
             if peer and not root and self.fault == "peer-secondary-disagrees":
                 set_field(member, "VolumeUniqueID", "e" * 42)
             set_field(
@@ -425,6 +463,8 @@ def setup_case(monkeypatch, fault=None):
         ("healthy-peer", 1, 1, True),
         ("neighbor-unassigned", 0, 0, False),
         ("shared-secondary", 1, 1, True),
+        ("mapped-neighbor", 1, 1, True),
+        ("mapped-release", 0, 0, False),
         ("occupied-name", 0, 0, False),
         ("wrong-rest-system", 0, 0, False),
         ("partial-feed", 0, 0, False),
@@ -481,6 +521,8 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
     assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}, state.results
     assert state.results[-1]["status"] == ("PASS" if accepted else "FAIL")
     assert state.results[-2]["native_storage_dispatches"] == facts
+    if fault == "mapped-release":
+        assert any("mapping" in str(row["data"]).lower() for row in state.results)
     if fault == "peer-mapping":
         assert any("contradicts CLI" in str(row["data"]) for row in state.results)
     if fault == "peer-secondary-disagrees":
@@ -530,8 +572,6 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
 )
 @pytest.mark.asyncio
 async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, deletes):
-    import asyncio
-
     state, model, native = setup_case(monkeypatch)
     events = []
 
@@ -703,9 +743,10 @@ async def test_native_and_served_evidence_reach_their_actual_consumers(
         )
     }
     accepted = promotion._rows(rows, run, fingerprints, now)
-    assert [(row["operation"], row["observation"]["id"]) for row in accepted] == [
-        (operation, "st3-hmc-list-volume-groups")
-    ]
+    assert [
+        (row["operation"], row["observation"]["id"], row["observation"]["result"])
+        for row in accepted
+    ] == [(operation, "st3-hmc-list-volume-groups", "passed")]
     assert not any("cli_observation" in row for row in state.results)
 
 
@@ -782,3 +823,81 @@ async def test_product_read_must_agree(monkeypatch, fault, op):
     else:
         assert model.phase == "conflicting-product-peer-read"
         assert any("contradicts CLI" in str(row["data"]) for row in state.results)
+
+
+@pytest.mark.parametrize(
+    "fault", ["alias-conflict", "primary-conflict", "missing-released-path"]
+)
+@pytest.mark.asyncio
+async def test_selected_disk_agrees_in_product_create_read(monkeypatch, fault):
+    from hmcpctl.operations.storage import resources
+
+    state, model, native = setup_case(monkeypatch, fault)
+    create = resources.create_volume_group
+
+    async def product_create(*args, **kwargs):
+        model.phase = "product-create"
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(resources, "create_volume_group", product_create)
+    intents = []
+
+    def checkpoint(event):
+        intents.append(event.event)
+        raise OSError("test stopped at an unexpected intent")
+
+    async with native:
+        counts = await run_released_volume_group(state, model, native, checkpoint)
+    assert model.phase == "contradictory-selected-read"
+    assert not intents
+    assert counts == {"PUT": 0, "POST": 0, "DELETE": 0}
+    assert all(method == "GET" for method, _ in model.requests)
+    assert any("released local disk" in str(row["data"]) for row in state.results)
+
+
+@pytest.mark.parametrize(
+    "entered", [False, True], ids=["before-transport", "after-transport"]
+)
+@pytest.mark.asyncio
+async def test_cancellation_at_consented_delete(monkeypatch, entered):
+    original_transport = Inventory.transport
+
+    def transport(model, request):
+        response = original_transport(model, request)
+        if (
+            entered
+            and request.method == "DELETE"
+            and request.url.path.endswith(model.gid)
+        ):
+            raise asyncio.CancelledError()
+        return response
+
+    monkeypatch.setattr(Inventory, "transport", transport)
+    state, model, native = setup_case(monkeypatch)
+    events = []
+    async with native:
+
+        async def stop_before(request):
+            if (
+                not entered
+                and request.method == "DELETE"
+                and request.url.path.endswith(model.gid)
+            ):
+                raise asyncio.CancelledError()
+
+        native._http.event_hooks["request"].append(stop_before)
+        with pytest.raises(asyncio.CancelledError):
+            await run_released_volume_group(state, model, native, events.append)
+    trace = Counter(method for method, _ in model.requests)
+    assert (trace["PUT"], trace["POST"], trace["DELETE"]) == (1, 0, int(entered))
+    assert [event.event for event in events] == [
+        "create-intent",
+        "created",
+        "delete-intent",
+    ]
+    assert events[1].group.uuid == model.gid
+    assert state.results[-2]["native_storage_dispatches"] == {
+        "PUT": 1,
+        "POST": 0,
+        "DELETE": 1 if entered else None,
+    }
