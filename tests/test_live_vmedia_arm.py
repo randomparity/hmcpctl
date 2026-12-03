@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import json
 import os
 import shlex
 import socket
@@ -781,6 +782,74 @@ async def test_st18_uploads_under_a_run_tagged_name_and_removes_it(arm, tmp_path
     assert name.startswith("install_") and name.endswith(".iso") and len(name) == 20
     assert hmc.media == {OPERATOR_MEDIA: 2048}
     assert state.artifacts.vmedia_iso_name is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "collision_status", "expected_exit"),
+    [
+        ("expected", "SKIP", 0),
+        ("accepted", "FAIL", 1),
+        ("unrelated", "FAIL", 1),
+        ("invalid-dispatch", "FAIL", 1),
+        ("cleanup-failure", "SKIP", 1),
+    ],
+)
+async def test_st18_runner_exit_and_results(
+    arm, tmp_path, monkeypatch, reply, collision_status, expected_exit
+):
+    state, hmc = arm
+    iso = tmp_path / "install.iso"
+    iso.write_bytes(b"iso")
+    config = replace(state.config, iso_path=str(iso))
+    results = tmp_path / "results.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(http_fixture.IsoHttpServer, "start", lambda self, config: None)
+
+    async def call(_state, client, tool, **kwargs):
+        if tool == "hmc_upload_iso" and kwargs["media_name"] in hmc.media:
+            if reply == "accepted":
+                return "PASS", {"status": "uploaded"}
+            if reply == "unrelated":
+                return "FAIL", _failure("HMCError: HTTP 503 password=fixture-secret")
+            if reply == "invalid-dispatch":
+                return "FAIL", observation.CallFailure(
+                    "InvalidDispatch", "already exists in repository", "", None, False
+                )
+        if tool == "hmc_delete_optical_media" and reply == "cleanup-failure":
+            return "FAIL", _failure("HMCError: delete failed")
+        return await hmc.call(client, tool, **kwargs)
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    assert await runner.main(16, str(results), config=config) == 0
+    assert await runner.main(18, str(results), config=config) == expected_exit
+
+    rows = json.loads(results.read_text())["results"]
+    (collision,) = [
+        r for r in rows if r["tool"] == "hmc_upload_iso (same-name reupload)"
+    ]
+    assert collision["status"] == collision_status
+    (verified,) = [
+        r
+        for r in rows
+        if r["tool"] == "hmc_upload_iso (round trip)"
+        and r["result"] in {"passed", "failed"}
+        and "MANUAL" not in r["note"]
+    ]
+    assert verified["status"] == ("FAIL" if expected_exit else "PASS")
+    if reply in {"accepted", "unrelated", "invalid-dispatch"}:
+        assert "reupload-refused" in verified["note"]
+    if reply == "unrelated":
+        assert "HTTP 503" in collision["data"]
+        assert "fixture-secret" not in results.read_text()
+    (name,) = {k["media_name"] for t, k in hmc.calls if t == "hmc_upload_iso"}
+    assert hmc.media == (
+        {OPERATOR_MEDIA: 2048, name: 1024}
+        if reply == "cleanup-failure"
+        else {OPERATOR_MEDIA: 2048}
+    )
+    if reply == "cleanup-failure":
+        assert "cleanup failed" in verified["note"]
 
 
 def test_the_iso_name_keeps_the_configured_stem_and_suffix():
