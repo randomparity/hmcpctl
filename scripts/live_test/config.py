@@ -7,6 +7,7 @@ import socket
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -108,7 +109,7 @@ class LiveInputs:
 
 def _parse_lines(text: str):
     entries = []
-    for number, raw in enumerate(text.splitlines(), 1):
+    for number, raw in enumerate(StringIO(text, newline=None), 1):
         key, separator, value = raw.strip().partition("=")
         key = key.strip()
         if not separator or not key or key.startswith("#"):

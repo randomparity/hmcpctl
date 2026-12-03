@@ -860,11 +860,15 @@ def _selected_tasks(subtask: int | None, group: str | None) -> list[int]:
     return list(tasks)
 
 
+def _serves_iso(subtask: int | None, group: str | None) -> bool:
+    return not {18, 20, 72}.isdisjoint(_selected_tasks(subtask, group))
+
+
 def validate_iso_bind_selection(
     config: LiveTestConfig, subtask: int | None, group: str | None
 ) -> None:
     """Require a specific bind before dispatching a task that serves an ISO."""
-    if {18, 20, 72}.intersection(_selected_tasks(subtask, group)):
+    if _serves_iso(subtask, group):
         config.iso_bind_address()
 
 
@@ -1194,7 +1198,12 @@ async def main(
     if detach_probe and (group != "lpar-power" or subtask_filter is not None):
         print("--detach-probe requires --group lpar-power without a subtask")
         return 1
-    with _run_environment(publish=hmc_config is None) as added:
+    try:
+        publishes = hmc_config is None or _serves_iso(subtask_filter, group)
+    except ValueError as exc:
+        print(f"❌ {redact_failure_text(str(exc))}")
+        return 1
+    with _run_environment(publish=publishes) as added:
         if added is None:
             return 1
         with live_config.startup_inputs():

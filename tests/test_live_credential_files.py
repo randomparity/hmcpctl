@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from live_test import runner  # noqa: E402 — runner scripts live outside the package
 
-FIXTURE_VALUE = "fixture-secret'"
+FIXTURE_VALUE = "fixture\u2028secret'"
 
 
 def _run_entry(entry, home):
@@ -202,7 +202,7 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
     if mode == "partial-observations":
         content = "\n".join(
             line
-            for line in content.splitlines()
+            for line in content.split("\n")
             if not line.startswith("LIVE_TEST_ENV_HARDWARE_FAMILY=")
         )
     if mode == "split-pair":
@@ -399,12 +399,25 @@ async def test_explicit_connection_blocks_a_derived_run_but_allows_other_explici
         return 0
 
     monkeypatch.setattr(runner, "_execute_run", dispatch)
-    first = asyncio.create_task(runner.main(hmc_config=explicit))
+    first = asyncio.create_task(runner.main(subtask_filter=1, hmc_config=explicit))
     try:
         await asyncio.wait_for(entered.wait(), timeout=5)
         assert await runner.main() == 1
-        assert await runner.main(hmc_config=explicit) == 0
+        for iso_task in (18, 20, 72):
+            assert await runner.main(subtask_filter=iso_task, hmc_config=explicit) == 1
+        assert await runner.main(subtask_filter=1, hmc_config=explicit) == 0
     finally:
         release.set()
         assert await first == 0
     assert observed == ["", ""]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_supplementary_records_preserve_quoted_unicode(newline):
+    from live_test import config
+
+    value = " start\u2028inside\u2029end "
+    assert config._parse_lines(f'FIRST="{value}"{newline}NEXT=done{newline}') == (
+        (1, "FIRST", value),
+        (2, "NEXT", "done"),
+    )
