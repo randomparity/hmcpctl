@@ -18,6 +18,8 @@ from live_test import config as live_config
 from live_test import runner
 from live_test.arms import profiles
 
+pytestmark = pytest.mark.usefixtures("isolated_live_profile_dir")
+
 
 def listing(*names, status="COMPLETED_OK"):
     return {

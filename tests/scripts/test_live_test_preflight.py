@@ -21,6 +21,8 @@ from live_test import config as live_config  # noqa: E402
 from live_test import runner  # noqa: E402
 from live_test.arms import provision_boot  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_live_profile_dir")
+
 
 def _env_text(**overrides: str) -> str:
     """A complete, valid `.env`, derived from `LiveTestConfig`'s own defaults.
@@ -64,7 +66,7 @@ def workspace(tmp_path, monkeypatch):
     """An isolated working directory with no ambient HMC credentials.
 
     The environ is swapped for a copy rather than only cleared: the credential
-    check reaches `runner._load_dotenv`, which assigns into `os.environ`
+    check reaches `runner._bootstrap_config`, which assigns into `os.environ`
     directly, and `monkeypatch` cannot take back a key it never recorded.
     """
     monkeypatch.setattr(os, "environ", dict(os.environ))

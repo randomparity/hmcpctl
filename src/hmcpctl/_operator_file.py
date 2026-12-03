@@ -10,7 +10,7 @@ from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 
-from ._operator_acl import access_checks
+from ._operator_acl import access_checks, parent_can_protect
 
 
 class MissingOperatorFile(FileNotFoundError):
@@ -91,7 +91,7 @@ def _parents(stack, path: Path, check):
     raise ValueError("live file directory chain exceeds the traversal limit")
 
 
-def _private_parent(chain, check) -> bool:
+def _private_parent(chain, check, device) -> bool:
     """Confirm the enclosing directory relationship and privacy after the read."""
     private = False
     for index, (fd, _) in enumerate(chain):
@@ -102,7 +102,9 @@ def _private_parent(chain, check) -> bool:
             parent = os.stat("..", dir_fd=fd)
             if not os.path.samestat(parent, os.fstat(chain[index - 1][0])):
                 raise ValueError("live directory moved during the read")
-        private |= not info.st_mode & 0o011 and not search_grant
+        private |= (
+            info.st_dev == device and not info.st_mode & 0o011 and not search_grant
+        )
     return private
 
 
@@ -137,5 +139,8 @@ def read_operator_bytes(path: Path, *, limit: int) -> tuple[bytes, bool]:
         private_file = not info.st_mode & 0o044 and not read_grant
         private_parent = any(private for _, private in chain)
         return raw, private_file or (
-            info.st_nlink == 1 and private_parent and _private_parent(chain, check)
+            info.st_nlink == 1
+            and private_parent
+            and parent_can_protect(fd)
+            and _private_parent(chain, check, info.st_dev)
         )

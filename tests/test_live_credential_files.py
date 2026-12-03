@@ -87,6 +87,7 @@ def _check_entry(entry, home):
         ok = recovery.main(["--results", str(path)]) == 0
         assert bool(recovery._run_checks.await_count) is ok
     if not ok:
+        assert len(opened) == len(set(opened))
         return [False]
     assert opened == [profile, config.ENV_FILE]
     effective = HMCConfig()
@@ -115,6 +116,7 @@ def _check_entry(entry, home):
         "scenario-secret",
         "known-scenario-secret",
         "observation-secret",
+        "inactive-observation",
         "split-pair",
         "exported-scenario-secret",
         "unrecognized-scenario",
@@ -144,6 +146,11 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
     profile = f'default_profile="selected"\n[profiles.selected]\nhost="profile.test"\nuser="operator"\npassword_env="{named}"\n'
     if mode != "omitted":
         profile += "verify_ssl=true\nport=443\n"
+    if mode == "inactive-observation":
+        profile += (
+            "[profiles.inactive]\n"
+            'password_env="LIVE_TEST_ENV_HMC_RELEASE"\n'  # pragma: allowlist secret
+        )
     if mode == "clear-pin":
         profile += 'cert_fingerprint=""\n'
     if mode == "snapshot":
@@ -221,6 +228,7 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
         "unsafe-file",
         "known-scenario-secret",
         "observation-secret",
+        "inactive-observation",
     ) or (mode == "unrecognized-scenario" and entry != "recover"):
         assert actual == [False]
         if mode in ("writable-profile", "unsafe-file", "acl-profile"):

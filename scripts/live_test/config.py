@@ -27,7 +27,11 @@ ENVIRONMENT_PREFIX = "LIVE_TEST_ENV_"
 ENVIRONMENT_KEYS = ("LIVE_TEST_ENV_HMC_RELEASE", "LIVE_TEST_ENV_HARDWARE_FAMILY")
 
 
-class LiveFileError(ValueError):
+class LiveInputError(ValueError):
+    """Safe startup diagnostic for a shared input that cannot be consumed."""
+
+
+class LiveFileError(LiveInputError):
     """Only value-free file policy remediation may be emitted by outer commands."""
 
     def __init__(self, source: str):
@@ -48,23 +52,39 @@ def _checked_text(path: Path, source: str) -> tuple[str | None, bool]:
         raise LiveFileError(source) from None
 
 
+def _contains_literal_password(document: dict) -> bool:
+    pending = [document]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if any(name.lower() == "password" for name in item):
+                return True
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
 def _profile_document() -> ConfigDocument:
     from hmcpctl.config import _coerce_profiles, _parse_config_text, config_dir
 
-    path = config_dir() / "config.toml"
+    try:
+        path = config_dir() / "config.toml"
+    except (RuntimeError, OSError, ValueError):
+        raise LiveInputError(
+            "Set HOME to a resolvable operator-controlled home directory for the live TOML profile"
+        ) from None
     text, private = _checked_text(path, "live TOML profile")
     if text is None:
         return ConfigDocument(None, {})
     try:
         data = _parse_config_text(text, path)
-        profiles = _coerce_profiles(data.get("profiles"), path)
+        _coerce_profiles(data.get("profiles"), path)
     except ValueError:
-        raise ValueError(
+        raise LiveInputError(
             "Check the selected profile and its TOML configuration"
         ) from None
-    if not private and any(
-        isinstance(p, dict) and "password" in p for p in profiles.values()
-    ):
+    if not private and _contains_literal_password(data):
         raise LiveFileError("credential-bearing live TOML profile")
     return ConfigDocument(path, data)
 
@@ -95,17 +115,23 @@ def _read_inputs(path: Path) -> LiveInputs:
     text, private = _checked_text(path, "supplementary live settings file")
     entries = _parse_lines(text) if text is not None else None
     named = _selected_secret(entries or (), document)
-    if not private:
-        profiles = document.data.get("profiles") or {}
-        names = {
-            p["password_env"]
-            for p in profiles.values()
-            if isinstance(p, dict) and isinstance(p.get("password_env"), str)
-        }
-        if any(
-            key.lower() == "hmc_password" or key in names for _, key, _ in entries or ()
-        ):
-            raise LiveFileError("credential-bearing supplementary live settings file")
+    profiles = document.data.get("profiles") or {}
+    names = {
+        profile["password_env"]
+        for profile in profiles.values()
+        if isinstance(profile, dict) and isinstance(profile.get("password_env"), str)
+    }
+    keys = {key for _, key, _ in entries or ()}
+    if not private and (
+        names & keys or any(key.lower() == "hmc_password" for key in keys)
+    ):
+        raise LiveFileError("credential-bearing supplementary live settings file")
+    if any(
+        _public_setting(name) for name in names if name in keys or name in os.environ
+    ):
+        raise LiveInputError(
+            "Use a dedicated profile password variable, separate from connection, scenario and observation settings"
+        )
     return LiveInputs(document, entries, named)
 
 
@@ -138,7 +164,6 @@ def _selected_secret(
 ) -> str | None:
     from hmcpctl.config import (
         ConfigError,
-        HMCConfig,
         NoProfileSelectedError,
         _selected_profile_entry,
     )
@@ -153,30 +178,37 @@ def _selected_secret(
     except NoProfileSelectedError:
         return None
     except (ConfigError, OSError, ValueError):
-        raise ValueError(
+        raise LiveInputError(
             "Check the selected profile and its named password setting"
         ) from None
     name = entry.get("password_env")
     if name is not None and (not isinstance(name, str) or not name):
-        raise ValueError("Check the password variable named by the selected profile")
-    if name:
-        public_connection = (
-            name.lower().startswith("hmc_")
-            and name[4:].lower() in HMCConfig.model_fields
-            and name.lower() != "hmc_password"
+        raise LiveInputError(
+            "Check the password variable named by the selected profile"
         )
-        if (
-            public_connection
-            or name in {"HMC_PROFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"}
-            or name in LiveTestConfig._CONFIG_FIELDS
-            or name in LiveTestConfig._OPTIONAL_CONFIG_FIELDS
-            or name in LiveTestConfig._RETIRED_CONFIG_KEYS
-            or name in ENVIRONMENT_KEYS
-        ):
-            raise ValueError(
-                "Use a dedicated profile password variable, separate from connection, scenario and observation settings"
-            )
+    if name and _public_setting(name):
+        raise LiveInputError(
+            "Use a dedicated profile password variable, separate from connection, scenario and observation settings"
+        )
     return name
+
+
+def _public_setting(name: str) -> bool:
+    from hmcpctl.config import HMCConfig
+
+    connection = name.lower().removeprefix("hmc_")
+    return (
+        (
+            name.lower().startswith("hmc_")
+            and connection in HMCConfig.model_fields
+            and connection != "password"
+        )
+        or name in {"HMC_PROFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+        or name in LiveTestConfig._CONFIG_FIELDS
+        or name in LiveTestConfig._OPTIONAL_CONFIG_FIELDS
+        or name in LiveTestConfig._RETIRED_CONFIG_KEYS
+        or name in ENVIRONMENT_KEYS
+    )
 
 
 @dataclass(frozen=True)

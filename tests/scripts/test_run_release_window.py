@@ -118,6 +118,8 @@ def window(tmp_path):
         if key in os.environ
     }
     env.update(
+        HOME=str(tmp_path / "home"),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
         HMC_HOST="hmc.example.test",
         HMC_USER="fixture",
         HMC_PASSWORD="fixture",  # pragma: allowlist secret — offline boundary fixture

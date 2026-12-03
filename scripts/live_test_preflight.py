@@ -1322,7 +1322,7 @@ def _check_configuration(
         config = live_config.LiveTestConfig.from_env_file()
         runner.validate_iso_bind_selection(config, None, group)
         return config, ""
-    except live_config.LiveFileError:
+    except live_config.LiveInputError:
         raise
     except ValueError as exc:
         return None, str(exc)
@@ -1488,7 +1488,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config, config_error = _check_configuration(args.group)
-    except live_config.LiveFileError as error:
+    except live_config.LiveInputError as error:
         print(error)
         return 1
     credentials_ok, present = _check_credentials()

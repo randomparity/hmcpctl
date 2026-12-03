@@ -99,7 +99,7 @@ LIVE_WORKFLOW_MODULES = (
 
 from live_test import runner  # noqa: E402
 
-pytestmark = pytest.mark.usefixtures("isolated_git")
+pytestmark = pytest.mark.usefixtures("isolated_git", "isolated_live_profile_dir")
 
 
 class _FakeClient:
@@ -3520,13 +3520,14 @@ def test_failure_redaction_still_hides_a_hostname(hostname):
 
 
 def test_the_no_credentials_message_names_this_platforms_config_directory(
-    monkeypatch, capsys
+    monkeypatch, capsys, tmp_path
 ):
     """It printed a Linux literal, which on macOS names a directory the
     resolver never reads — so the operator it is instructing cannot follow it.
     """
     from hmcpctl.config import ConfigDocument, config_dir
 
+    monkeypatch.setattr(live_config, "ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(
         live_config, "_profile_document", lambda: ConfigDocument(None, {})
     )

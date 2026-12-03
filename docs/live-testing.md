@@ -35,7 +35,9 @@ other write access. Trusted sticky directories such as `/tmp` can contain a
 checked entry. Profiles containing a literal password and supplementary files
 containing `HMC_PASSWORD` or any profile’s named password require private access.
 Set the file to mode `0600`. A singly linked file can also use an enclosing
-directory that only the operator or root can traverse. A readable nonsecret profile
+directory on the same filesystem that only the operator or root can traverse.
+On Linux this requires a single visible mount of the filesystem at its root.
+Use file-level privacy when a filesystem has a bind mount or another mount alias. A readable nonsecret profile
 can use mode `0644`.
 
 On macOS, use a local volume with ownership enabled. Check extended access entries

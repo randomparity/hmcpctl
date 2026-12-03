@@ -273,7 +273,7 @@ def _bootstrap_config() -> bool:
         if any("\0" in val for val in updates.values()):
             raise ValueError("Invalid control character in the live environment")
         os.environ.update(updates)
-    except live_config.LiveFileError as error:
+    except live_config.LiveInputError as error:
         print(error)
         return False
     except (ConfigError, OSError, ValueError):

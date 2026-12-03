@@ -197,3 +197,80 @@ def test_unknown_access_metadata_produces_an_actionable_refusal(
         config.inputs(source)
     assert "ACL grants" in str(error.value)
     assert "private provider" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "field", ["LIVE_TEST_SYSTEM_NAME", "LIVE_TEST_ENV_HMC_RELEASE", "HMC_HOST"]
+)
+def test_an_inactive_password_declaration_cannot_publish_a_populated_field(
+    public_dir, field
+):
+    profile = public_dir / "config.toml"
+    profile.write_text(
+        f'default_profile="a"\n[profiles.a]\nuser="test"\n[profiles.b]\npassword_env="{field}"\n'
+    )
+    source = public_dir / ".env"
+    source.write_text(f"{field}=private-fixture\n")
+    source.chmod(0o600)
+    with pytest.raises(config.LiveInputError, match="dedicated") as caught:
+        config.inputs(source)
+    assert "private-fixture" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        'password="fixture"',  # pragma: allowlist secret
+        '[other]\npassword="fixture"',  # pragma: allowlist secret
+        'values=[{password="fixture"}]',  # pragma: allowlist secret
+    ],
+)
+def test_misplaced_literal_passwords_also_require_toml_privacy(public_dir, table):
+    profile = public_dir / "config.toml"
+    profile.write_text(table)
+    profile.chmod(0o644)
+    with pytest.raises(config.LiveFileError, match="credential-bearing live TOML"):
+        config.inputs(public_dir / ".env")
+    profile.chmod(0o600)
+    assert config.inputs(public_dir / ".env").document.data
+
+
+@pytest.mark.parametrize("alias", ["none", "subtree", "whole-volume"])
+def test_directory_privacy_requires_an_unaliased_linux_volume(
+    public_dir, monkeypatch, alias
+):
+    from hmcpctl import _operator_acl as acl
+
+    def topology():
+        root = b"/" if alias != "subtree" else b"/restricted"
+        mounts = {b"7": (b"ext4", b"8:1", root)}
+        if alias == "whole-volume":
+            mounts[b"8"] = (b"ext4", b"8:1", b"/")
+        return mounts
+
+    monkeypatch.setattr(acl.sys, "platform", "linux")
+    monkeypatch.setattr(acl, "_linux_mounts", topology)
+    monkeypatch.setattr(acl, "_linux_mount", lambda fd: b"7")
+    private = public_dir / "private"
+    private.mkdir(mode=0o700)
+    source = private / "input"
+    source.write_bytes(b"fixture")
+    source.chmod(0o644)
+    assert read(source) == (b"fixture", alias == "none")
+    source.chmod(0o600)
+    assert read(source) == (b"fixture", True)
+
+
+def test_missing_home_has_a_value_free_remedy(monkeypatch, capsys):
+    from live_test import runner
+
+    from hmcpctl import config as policy
+
+    def missing():
+        raise RuntimeError("private fixture location")
+
+    monkeypatch.setattr(policy, "config_dir", missing)
+    assert not runner._bootstrap_config()
+    message = capsys.readouterr().out
+    assert "Set HOME" in message and "live TOML profile" in message
+    assert "private fixture" not in message

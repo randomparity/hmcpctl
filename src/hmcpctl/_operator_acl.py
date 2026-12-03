@@ -6,6 +6,7 @@ import ctypes
 import errno
 import struct
 import sys
+from collections import Counter
 from functools import cache
 from pathlib import Path
 
@@ -91,15 +92,44 @@ def _darwin_rights(fd: int) -> int:
         lib.acl_free(acl)
 
 
-def _linux_mounts() -> dict[bytes, bytes]:
+def _linux_mounts() -> dict[bytes, tuple[bytes, bytes, bytes]]:
     with Path("/proc/self/mountinfo").open("rb") as stream:
         data = stream.read(2 * 1024 * 1024 + 1)
     if len(data) > 2 * 1024 * 1024:
         raise ValueError("unbounded Linux mount table")
-    return {
-        line.split(b" ", 1)[0]: line.split(b" - ", 1)[1].split(b" ", 1)[0]
-        for line in data.splitlines()
-    }
+    mounts = {}
+    for line in data.splitlines():
+        before, separator, after = line.partition(b" - ")
+        fields = before.split()
+        kinds = after.split()
+        if not separator or len(fields) < 6 or not kinds:
+            raise ValueError("cannot interpret Linux mount metadata")
+        mounts[fields[0]] = (kinds[0], fields[2], fields[3])
+    return mounts
+
+
+def _linux_mount(fd: int) -> bytes:
+    try:
+        with Path(f"/proc/self/fdinfo/{fd}").open("rb") as stream:
+            lines = stream.read(4096).splitlines()
+    except OSError:
+        raise ValueError("cannot establish Linux mount identity") from None
+    return next(
+        (line.split()[-1] for line in lines if line.startswith(b"mnt_id:")), b""
+    )
+
+
+def parent_can_protect(fd: int) -> bool:
+    """A visible subtree or peer mount can expose the inode beyond the chosen directory."""
+    if sys.platform == "linux":
+        mounts = _linux_mounts()
+        mount = mounts.get(_linux_mount(fd))
+        if mount is None:
+            return False
+        _, device, root = mount
+        aliases = Counter(item[1] for item in mounts.values())
+        return root == b"/" and aliases[device] == 1
+    return True
 
 
 def access_checks():
@@ -117,15 +147,8 @@ def access_checks():
         mounts = _linux_mounts()
 
         def check(fd: int, directory: bool) -> bool:
-            try:
-                with Path(f"/proc/self/fdinfo/{fd}").open("rb") as stream:
-                    lines = stream.read(4096).splitlines()
-            except OSError:
-                raise ValueError("cannot establish Linux mount identity") from None
-            mount = next(
-                (line.split()[-1] for line in lines if line.startswith(b"mnt_id:")), b""
-            )
-            if mounts.get(mount, b"").decode("ascii") not in _LOCAL_POSIX:
+            mount = mounts.get(_linux_mount(fd))
+            if mount is None or mount[0].decode("ascii") not in _LOCAL_POSIX:
                 raise ValueError("live file requires local POSIX access controls")
             # The POSIX ACL mask is reflected in the group bits from fstat().
             return False

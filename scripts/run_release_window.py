@@ -545,7 +545,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             previous[sig] = signal.signal(sig, execution.interrupt)
         passed = run_window(plan, execution)
         exit_code = 0 if passed else 1
-    except live_config.LiveFileError as error:
+    except live_config.LiveInputError as error:
         print(error, file=sys.stderr)
         exit_code = 2
     except (WindowError, OSError, ValueError, capability_schema.InventoryError):
