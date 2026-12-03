@@ -275,19 +275,19 @@ async def test_resolve_system_name_ssh_fallback_uses_supplied_config():
 
 def test_hmc_run_command_profile_reaches_ssh(monkeypatch):
     """hmc_run_command(cmd, profile=...) routes SSH to the profile's HMC host."""
+    import asyncssh
+    from ssh_streams import bounded_connection
+
     from hmcpctl.server_tools.command import hmc_run_command
 
+    bounded_connection(monkeypatch, b"output")
     with patch(
         "hmcpctl.server_tools.command.build_config", return_value=DEV_CONFIG
     ) as mock_config:
-        conn = _make_ssh_mock("output")
-        with patch(
-            "hmcpctl.ssh.transport.asyncssh.connect", return_value=conn
-        ) as mock_connect:
-            hmc_run_command("lshmc -v", profile="dev")
+        assert hmc_run_command("lshmc -v", profile="dev") == "output"
 
     mock_config.assert_called_once_with(profile="dev")
-    assert mock_connect.call_args.kwargs["host"] == DEV_HOST
+    assert asyncssh.connect.call_args.kwargs["host"] == DEV_HOST
 
 
 def test_hmc_restore_vios_profile_reaches_ssh(monkeypatch):

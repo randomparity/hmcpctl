@@ -7,8 +7,9 @@ import logging
 import re
 from collections.abc import Collection, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 
 import asyncssh
 
@@ -96,6 +97,46 @@ async def run_hmc_command(
     )
 
 
+@dataclass
+class _BoundedOutput:
+    maximum: int
+    received: int = 0
+    failure: str | None = None
+
+    def charge(self, size: int) -> None:
+        self.received += size
+        if self.received > self.maximum:
+            self.reject(f"exceeded {self.maximum} output bytes")
+
+    def reject(self, reason: str) -> Never:
+        if self.failure is None:
+            self.failure = f"SSH command {reason}; completion is unknown. Read back before retrying."
+        raise HMCCLIError(self.failure) from None
+
+
+@contextmanager
+def _output_budget(limit: int | None) -> Generator[_BoundedOutput | None]:
+    """Preserve an observed incomplete response across reader and channel cleanup."""
+    if limit is None:
+        yield None
+        return
+    budget = _BoundedOutput(limit)
+    task = asyncio.current_task()
+    assert task is not None  # This scope runs inside the SSH command coroutine.
+    cancellations = task.cancelling()
+    try:
+        yield budget
+    except Exception:
+        if budget.failure is None and task.cancelling() <= cancellations:
+            raise
+    # gather can deliver a reader error after accepting parent cancellation.
+    # The command's timeout has already withdrawn its own cancellation here.
+    if task.cancelling() > cancellations:
+        raise asyncio.CancelledError() from None
+    if budget.failure is not None:
+        raise HMCCLIError(budget.failure) from None
+
+
 async def _run_hmc_command(
     config: HMCConfig,
     cmd: str,
@@ -107,26 +148,25 @@ async def _run_hmc_command(
     """Run *cmd*, naming it as *shown* in every error this builds."""
     connect_kwargs = _connect_kwargs(config)
     try:
-        async with asyncio.timeout(config.ssh_timeout):
-            async with asyncssh.connect(**connect_kwargs) as connection:
-                if max_output_bytes is None:
-                    result = await connection.run(
-                        cmd, check=True, timeout=config.ssh_timeout
-                    )
-                else:
-                    result = await _run_bounded_command(
-                        connection, cmd, max_output_bytes, shown=shown
-                    )
-                stdout = _command_stdout(result.stdout)
-                stderr = _command_stdout(result.stderr) if include_stderr else ""
-                if stderr:
-                    return (
-                        stdout
-                        + ("" if not stdout or stdout.endswith("\n") else "\n")
-                        + "[stderr]\n"
-                        + stderr
-                    )
-                return stdout
+        with _output_budget(max_output_bytes) as budget:
+            async with asyncio.timeout(config.ssh_timeout):
+                async with asyncssh.connect(**connect_kwargs) as connection:
+                    if budget is None:
+                        result = await connection.run(
+                            cmd, check=True, timeout=config.ssh_timeout
+                        )
+                    else:
+                        result = await _run_bounded_command(connection, cmd, budget)
+                    stdout = _command_stdout(result.stdout)
+                    stderr = _command_stdout(result.stderr) if include_stderr else ""
+                    if stderr:
+                        return (
+                            stdout
+                            + ("" if not stdout or stdout.endswith("\n") else "\n")
+                            + "[stderr]\n"
+                            + stderr
+                        )
+                    return stdout
     except TimeoutError as exc:
         error = _command_timeout_error(config, shown)
         if max_output_bytes is not None:
@@ -145,29 +185,16 @@ async def _run_hmc_command(
 async def _run_bounded_command(
     connection: asyncssh.SSHClientConnection,
     cmd: str,
-    max_output_bytes: int,
-    *,
-    shown: str,
+    budget: _BoundedOutput,
 ) -> asyncssh.SSHCompletedProcess:
     """Retain a finite aggregate payload without disabling native backpressure."""
     process = None
     readers: list[asyncio.Task[bytes]] = []
-    received = 0
-    aborted = False
 
     async def read(reader: asyncssh.SSHReader[bytes]) -> bytes:
-        nonlocal received, aborted
         chunks = bytearray()
         while chunk := await reader.read(4096):
-            if received + len(chunk) > max_output_bytes:
-                if not aborted:
-                    connection.abort()
-                    aborted = True
-                raise HMCCLIError(
-                    f"SSH command {shown!r} exceeded {max_output_bytes} output bytes; "
-                    "completion is unknown. Read back before retrying."
-                )
-            received += len(chunk)
+            budget.charge(len(chunk))
             chunks.extend(chunk)
         return bytes(chunks)
 
@@ -184,15 +211,9 @@ async def _run_bounded_command(
         try:
             stdout, stderr = stdout_bytes.decode("utf-8"), stderr_bytes.decode("utf-8")
         except UnicodeDecodeError:
-            raise HMCCLIError(
-                f"SSH command {shown!r} returned invalid UTF-8; completion is unknown. "
-                "Read back before retrying."
-            ) from None
+            budget.reject("returned invalid UTF-8")
         if process.exit_status is None:
-            raise HMCCLIError(
-                f"SSH command {shown!r} supplied no exit status; completion is unknown. "
-                "Read back before retrying."
-            )
+            budget.reject("supplied no exit status")
         result = asyncssh.SSHCompletedProcess(
             process.env,
             process.command,
@@ -218,8 +239,7 @@ async def _run_bounded_command(
     except BaseException:
         # Abort before leaving the connection context: its graceful exit can wait
         # for a peer which is still writing or never acknowledges channel close.
-        if not aborted:
-            connection.abort()
+        connection.abort()
         if process is not None:
             process.close()
         raise

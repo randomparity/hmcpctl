@@ -169,18 +169,6 @@ def _hmc_env(monkeypatch) -> None:
     monkeypatch.setenv("HMC_PASSWORD", "abc123")
 
 
-def _make_ssh_mock(stdout: str = "") -> MagicMock:
-    """Return a minimal asyncssh connection mock."""
-    result = MagicMock()
-    result.stdout = stdout
-
-    conn = AsyncMock()
-    conn.run = AsyncMock(return_value=result)
-    conn.__aenter__ = AsyncMock(return_value=conn)
-    conn.__aexit__ = AsyncMock(return_value=False)
-    return conn
-
-
 # ---------------------------------------------------------------------- #
 # hmc_run_command (SSH passthrough)
 # ---------------------------------------------------------------------- #
@@ -189,13 +177,12 @@ def _make_ssh_mock(stdout: str = "") -> MagicMock:
 def test_run_command_passes_cmd_through(monkeypatch):
     """hmc_run_command runs the exact command over SSH and returns stdout."""
     _hmc_env(monkeypatch)
-    conn_mock = _make_ssh_mock("lpar1  running\n")
+    from ssh_streams import bounded_connection
 
-    with patch("hmcpctl.ssh.transport.asyncssh.connect", return_value=conn_mock):
-        result = hmc_run_command("lssyscfg -r lpar -m server1")
+    conn, _ = bounded_connection(monkeypatch, b"lpar1  running\n")
+    result = hmc_run_command("lssyscfg -r lpar -m server1")
 
-    called_cmd = conn_mock.run.call_args[0][0]
-    assert called_cmd == "lssyscfg -r lpar -m server1"
+    assert conn.create_process.call_args.args == ("lssyscfg -r lpar -m server1",)
     assert result == "lpar1  running\n"
 
 

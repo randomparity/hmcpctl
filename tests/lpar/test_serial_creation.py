@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from unit.test_ssh_output_limits import connection
+from ssh_streams import bounded_connection
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -627,7 +627,7 @@ async def test_serial_keylock_combination_refused_before_reads(target):
 async def test_profile_collection_bound_stops_dependent_effects(
     target, monkeypatch, stream
 ):
-    conn, process = connection(monkeypatch, **{stream: b"x" * (1048576 + 8192)})
+    conn, process = bounded_connection(monkeypatch, **{stream: b"x" * (1048576 + 8192)})
     target.hmc.config = target.hmc.config.model_copy(update={"password": "fixture"})
 
     async def command(config, text, **kwargs):

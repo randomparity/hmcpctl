@@ -284,16 +284,13 @@ def external_hmc(monkeypatch):
             )
         raise AssertionError(f"unexpected external SSH: {command}")
 
-    async def arbitrary(command, config):
-        return await remote(config, command)
-
     for module in (
         "hmcpctl.ssh.lpar",
         "hmcpctl.ssh.profiles",
         "hmcpctl.operations.lpar.linux_roles",
     ):
         monkeypatch.setattr(module + ".run_hmc_command", remote)
-    monkeypatch.setattr("hmcpctl.server_tools.command.run_hmc_cli", arbitrary)
+    monkeypatch.setattr("hmcpctl.server_tools.command.run_hmc_command", remote)
     monkeypatch.setattr("live_test.arms.lpar_config._COMPARE_REREAD_DELAY_S", 0)
     monkeypatch.setattr("live_test.arms.lpar_config._ABSENCE_REREAD_DELAY_S", 0)
     for name, value in {
