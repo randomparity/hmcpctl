@@ -4,8 +4,11 @@ The optional MCP tool `hmc_run_command` collects at most 1 MiB (1,048,576
 bytes) of stdout and stderr combined. The allowance applies to the SSH payload
 before text decoding on success and failure, including stderr that the tool
 discards on success. A response exactly at the boundary is allowed. This
-fixed allowance lets callers request ordinary inventory while bounding memory
-per invocation. Operators can narrow the inventory when the response is too
+fixed allowance matches the existing ST63 SSH read budget. The 62 checked-in
+CLI captures in `tests/fixtures/live/cli-*.json` on the issue base include up
+to 6,426 combined UTF-8 output bytes (the slot inventory). The optical storage
+reader already uses a narrower 64 KiB limit. These captures establish scale for
+the choice, while the allowance gives larger inventories room to grow. Operators can narrow the inventory when the response is too
 large. No per-call override is provided.
 
 The handler builds the selected profile and uses the existing bounded SSH
@@ -14,7 +17,10 @@ and process-error handling for complete responses. Other command consumers
 retain their own collection policies. When the aggregate exceeds the allowance,
 the collector aborts the connection and reports that command completion is
 unknown. The overflow diagnostic names the limit and omits the command and
-partial response. Callers must check the outcome before retrying a command
+partial response. Remove the command interpolation from the shared collector's
+overflow error itself so all bounded consumers receive this safe diagnostic.
+Leave completed nonzero exits and other error paths on their existing handlers.
+Callers must check the outcome before retrying a command
 that can change state.
 
 Offline tests dispatch the registered MCP tool through the SSH boundary. They
