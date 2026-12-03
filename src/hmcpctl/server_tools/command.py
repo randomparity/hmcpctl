@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 
 from .._app import run_sync
 from ..config import build_config
-from ..ssh.transport import run_hmc_cli
+from ..ssh.transport import run_hmc_command
 from ..tool_registry import (
     Authorize,
     ToolSecurity,
@@ -17,19 +17,25 @@ from ..tool_registry import (
     validate_security,
 )
 
+_SERVED_OUTPUT_BYTES = 1024 * 1024
+
 
 def hmc_run_command(cmd: str, profile: str | None = None) -> str:
     """Execute an arbitrary HMC CLI command over SSH.
 
     This operator escape hatch can change HMC state. Prefer a dedicated tool
     when one exists. SSH authentication comes from the selected HMC profile.
+    Stdout and stderr together may contain up to 1 MiB. If output exceeds
+    this limit, check the command outcome before retrying.
 
     Args:
         cmd: Complete HMC CLI command to execute without shell mediation.
         profile: TOML profile name, or the environment-default HMC when omitted.
     """
     config = build_config(profile=profile)
-    return run_sync(lambda: run_hmc_cli(cmd, config))
+    return run_sync(
+        lambda: run_hmc_command(config, cmd, max_output_bytes=_SERVED_OUTPUT_BYTES)
+    )
 
 
 HMC_RUN_COMMAND_SECURITY = ToolSecurity(

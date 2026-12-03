@@ -4,53 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import asyncssh
 import pytest
 from conftest import make_config
+from ssh_streams import bounded_connection
 
 from hmcpctl.ssh.transport import HMCCLIError, run_hmc_command
-
-
-class Reader:
-    def __init__(self, data=b""):
-        self.data = data
-        self.sizes = []
-        self.tasks = []
-
-    async def read(self, size):
-        assert 0 < size <= 4096
-        self.sizes.append(size)
-        self.tasks.append(asyncio.current_task())
-        await asyncio.sleep(0)
-        result, self.data = self.data[:size], self.data[size:]
-        return result
-
-
-def connection(monkeypatch, stdout=b"", stderr=b"", **metadata):
-    process = SimpleNamespace(
-        stdout=Reader(stdout),
-        stderr=Reader(stderr),
-        env={},
-        command="lshmc -V",
-        subsystem=None,
-        exit_status=0,
-        exit_signal=None,
-        returncode=0,
-        close=MagicMock(),
-        wait_closed=AsyncMock(),
-    )
-    for key, value in metadata.items():
-        setattr(process, key, value)
-    conn = AsyncMock()
-    conn.__aenter__.return_value = conn
-    conn.__aexit__.return_value = False
-    conn.create_process.return_value = process
-    conn.abort = MagicMock()
-    conn.run.side_effect = AssertionError("unbounded collector selected")
-    monkeypatch.setattr(asyncssh, "connect", MagicMock(return_value=conn))
-    return conn, process
 
 
 @pytest.mark.asyncio
@@ -85,7 +46,7 @@ def connection(monkeypatch, stdout=b"", stderr=b"", **metadata):
 async def test_limit_stdout_stderr_combined(
     monkeypatch, stdout, stderr, limit, overflow, include_stderr
 ):
-    conn, process = connection(monkeypatch, stdout, stderr)
+    conn, process = bounded_connection(monkeypatch, stdout, stderr)
     if overflow:
         with pytest.raises(HMCCLIError, match="completion.*unknown") as caught:
             await run_hmc_command(
@@ -134,7 +95,7 @@ async def test_bounded_exit_metadata(monkeypatch, case):
         metadata = {"exit_status": None, "returncode": None}
     stdout = b"\xff" if case == "utf8" else b"out"
     stderr = b"x" * 33 if case == "overflow" else b"err"
-    _, process = connection(monkeypatch, stdout, stderr, **metadata)
+    _, process = bounded_connection(monkeypatch, stdout, stderr, **metadata)
     if case == "success":
         assert (
             await run_hmc_command(make_config(), "lshmc -V", max_output_bytes=32)
@@ -167,7 +128,7 @@ async def test_bounded_exit_metadata(monkeypatch, case):
     ],
 )
 async def test_bounded_cleanup(monkeypatch, phase, stop):
-    conn, process = connection(monkeypatch)
+    conn, process = bounded_connection(monkeypatch)
     entered = asyncio.Event()
     finished = asyncio.Event()
 
@@ -219,7 +180,7 @@ async def test_invalid_limit_precedes_io(monkeypatch, limit):
 
 @pytest.mark.asyncio
 async def test_omitted_limit_compatibility(monkeypatch):
-    conn, _ = connection(monkeypatch)
+    conn, _ = bounded_connection(monkeypatch)
     conn.run.side_effect = None
     conn.run.return_value = SimpleNamespace(stdout="old\n", stderr="detail")
     for kwargs in [{}, {"max_output_bytes": None}]:
@@ -297,3 +258,74 @@ async def test_loopback_bounded_streams(monkeypatch, case):
             for peer in peers:
                 peer.abort()
             await asyncio.gather(*(peer.wait_closed() for peer in peers))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stdout_size", "stderr_size", "exit_status", "expected"),
+    [
+        (21, 21, 0, "stdout"),
+        (512 * 1024, 512 * 1024, 0, "stdout"),
+        (1024 * 1024 + 1, 0, 0, "overflow"),
+        (0, 1024 * 1024 + 1, 1, "overflow"),
+        (512 * 1024, 512 * 1024 + 1, 0, "overflow"),
+        (512 * 1024 + 1, 512 * 1024, 1, "overflow"),
+        (21, 21, 7, "nonzero"),
+    ],
+)
+async def test_registered_command_collects_bounded_output(
+    monkeypatch, stdout_size, stderr_size, exit_status, expected
+):
+    from fastmcp import Client
+
+    from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
+    from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
+    from hmcpctl.server import TOOL_SECURITY, _serve_application
+
+    command = "lshmc -V synthetic-command-value"
+    stdout = (b"synthetic-stdout".ljust(stdout_size - 1, b"x") + b"\n")[:stdout_size]
+    stderr = b"synthetic-stderr".ljust(stderr_size, b"y")[:stderr_size]
+    conn, process = bounded_connection(
+        monkeypatch,
+        stdout,
+        stderr,
+        first_read=asyncio.Barrier(2),
+        exit_status=exit_status,
+        returncode=exit_status,
+    )
+    monkeypatch.setattr(
+        "hmcpctl.server_tools.command.build_config", lambda **_: make_config()
+    )
+    policy = compile_legacy_policy(
+        TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,), include_arbitrary_command=True
+    )
+    application = await asyncio.to_thread(_serve_application, True, policy)
+    async with Client(application) as client:
+        result = await client.call_tool(
+            "hmc_run_command", {"cmd": command}, raise_on_error=False
+        )
+
+    assert conn.create_process.await_count == 1
+    assert conn.create_process.call_args.args == (command,)
+    conn.run.assert_not_awaited()
+    text = result.content[0].text
+    if expected == "overflow":
+        assert result.is_error
+        assert "exceeded 1048576 output bytes" in text
+        assert "completion is unknown" in text
+        assert all(
+            marker not in text
+            for marker in ("synthetic-command", "synthetic-stdout", "synthetic-stderr")
+        )
+        conn.abort.assert_called_once()
+    else:
+        assert result.is_error == (expected == "nonzero")
+        if expected == "nonzero":
+            assert "synthetic-stderr" in text
+        else:
+            assert text == stdout.decode()
+        if not exit_status:
+            conn.abort.assert_not_called()
+    for reader, size in ((process.stdout, stdout_size), (process.stderr, stderr_size)):
+        if size > 4096:
+            assert len(reader.sizes) > 1

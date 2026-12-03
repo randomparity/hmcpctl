@@ -164,7 +164,7 @@ async def _run_bounded_command(
                     connection.abort()
                     aborted = True
                 raise HMCCLIError(
-                    f"SSH command {shown!r} exceeded {max_output_bytes} output bytes; "
+                    f"SSH command exceeded {max_output_bytes} output bytes; "
                     "completion is unknown. Read back before retrying."
                 )
             received += len(chunk)

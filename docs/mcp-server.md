@@ -550,6 +550,11 @@ JSON-RPC channel, and nothing inside the process can detect that.
 > `hmc_run_command` escape hatch is disabled unless the server starts with
 > `--enable-arbitrary-command`.
 
+An authorized `hmc_run_command` call can collect up to 1 MiB of stdout and
+stderr combined. If the response exceeds that limit, the tool aborts the SSH
+connection and returns an error. Check the outcome before retrying a command
+that changes state. For read-only inventory, narrow the query to reduce output.
+
 Every tool is documented in the
 [MCP tool reference](tools/index.md):
 one page per operation domain, each row carrying the tool's effect class, operation, target
