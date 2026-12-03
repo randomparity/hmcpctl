@@ -1423,7 +1423,6 @@ _NATIVE_PREFLIGHTS = {
 }
 
 
-@live_config.startup_inputs()
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1489,12 +1488,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.detach_probe and args.group != "lpar-power":
         parser.error("--detach-probe requires --group lpar-power")
 
-    try:
-        config, config_error = _check_configuration(args.group)
-    except live_config.LiveInputError as error:
-        print(error)
-        return 1
-    credentials_ok, present = _check_credentials()
+    with live_config.startup_inputs():
+        try:
+            config, config_error = _check_configuration(args.group)
+        except live_config.LiveInputError as error:
+            print(error)
+            return 1
+        credentials_ok, present = _check_credentials()
     verdicts = (
         arm_verdicts(config, args.group)
         if config is not None and credentials_ok

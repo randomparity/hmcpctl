@@ -81,9 +81,9 @@ def _check_entry(entry, home):
             capture_connection(kwargs["hmc_config"])
             return 0
 
-        runner.main = AsyncMock(side_effect=record)
+        runner._execute_run = AsyncMock(side_effect=record)
         ok = runner._run_from_arguments(["1"]) == 0
-        assert bool(runner.main.await_count) is ok
+        assert bool(runner._execute_run.await_count) is ok
     elif entry == "direct":
 
         class DispatchReached(Exception):
@@ -283,3 +283,128 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
             None,
             "exported" if mode == "exported-secret" else None,
         ]
+
+
+@pytest.fixture
+def private_connection(tmp_path, monkeypatch):
+    from live_test import config
+
+    from hmcpctl import config as policy
+
+    for name in list(os.environ):
+        if name.lower().startswith(("hmc_", "live_test_")):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(policy, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
+    profile = tmp_path / "config.toml"
+    profile.touch(mode=0o600)
+    config.ENV_FILE.touch(mode=0o600)
+    config.ENV_FILE.write_text(
+        (ROOT / ".env.example").read_text().replace("example-lt-609-", "offline-")
+        + "\nHMC_SSH_TIMEOUT=3600\n"
+    )
+
+    def select(host):
+        profile.write_text(
+            f'default_profile="selected"\n[profiles.selected]\nhost="{host}"\n'
+            f'password="fixture-{host}"\n'  # pragma: allowlist secret - disposable test value
+        )
+
+    select("first.test")
+    return select
+
+
+@pytest.mark.asyncio
+async def test_direct_calls_release_file_settings_on_return_error_and_cancellation(
+    private_connection,
+    monkeypatch,
+):
+    from live_test import config
+
+    monkeypatch.setenv("hmc_user", "caller")
+    waiting = asyncio.Event()
+    seen = []
+
+    async def dispatch(*, hmc_config, **kwargs):
+        assert config._current_inputs.get() is None
+        ambient = HMCConfig()
+        assert hmc_config.host == ambient.host
+        assert hmc_config.user == ambient.user == "caller"
+        assert hmc_config.password == ambient.password == f"fixture-{ambient.host}"
+        seen.append(ambient.host)
+        if ambient.host == "second.test":
+            raise RuntimeError("offline dispatch error")
+        if ambient.host == "third.test":
+            waiting.set()
+            await asyncio.Future()
+        return 0
+
+    monkeypatch.setattr(runner, "_execute_run", dispatch)
+    assert await runner.main() == 0
+    private_connection("second.test")
+    with pytest.raises(RuntimeError, match="offline dispatch error"):
+        await runner.main()
+    private_connection("third.test")
+    task = asyncio.create_task(runner.main())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert await runner.main() == 1
+        assert await runner.main(hmc_config=HMCConfig.from_mapping({})) == 1
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    private_connection("fourth.test")
+    assert await runner.main() == 0
+    assert seen == ["first.test", "second.test", "third.test", "fourth.test"]
+    assert "HMC_HOST" not in os.environ and "HMC_PASSWORD" not in os.environ
+    assert os.environ["hmc_user"] == "caller"
+
+
+def test_preflight_releases_parsed_inputs_before_the_first_probe(
+    private_connection, monkeypatch
+):
+    import live_test_preflight as preflight
+    from live_test import config
+
+    reached = []
+
+    async def probe(system):
+        assert config._current_inputs.get() is None
+        reached.append(system)
+        return "offline fixture"
+
+    monkeypatch.setattr(preflight, "_probe_environment", probe)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    assert preflight.main(["--group", "vios-backup"]) == 0
+    assert len(reached) == 1
+
+
+@pytest.mark.asyncio
+async def test_explicit_connection_blocks_a_derived_run_but_allows_other_explicit_runs(
+    private_connection,
+    monkeypatch,
+):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    explicit = HMCConfig.from_mapping({"host": "explicit.test"})
+    observed = []
+
+    async def dispatch(*, hmc_config, **kwargs):
+        assert hmc_config is explicit
+        observed.append(HMCConfig().host)
+        if len(observed) == 1:
+            entered.set()
+            await release.wait()
+        return 0
+
+    monkeypatch.setattr(runner, "_execute_run", dispatch)
+    first = asyncio.create_task(runner.main(hmc_config=explicit))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert await runner.main() == 1
+        assert await runner.main(hmc_config=explicit) == 0
+    finally:
+        release.set()
+        assert await first == 0
+    assert observed == ["", ""]

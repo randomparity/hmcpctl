@@ -339,3 +339,32 @@ def test_unestablished_mount_ownership_refuses(public_dir, monkeypatch, case):
     )
     with source.open("rb") as stream, pytest.raises(ValueError):
         acl.access_checks()(stream.fileno(), False)
+
+
+@pytest.mark.parametrize("separator", [b"\r", b"\v", b"\f"])
+def test_linux_mount_path_preserves_bytes_other_than_ascii_space(separator):
+    from hmcpctl import _operator_acl as acl
+
+    row = b"7 1 1:2 / /operator" + separator + b"work rw - xfs disk rw\n"
+    assert acl._parse_mounts(row)[b"7"] == (b"xfs", b"1:2", frozenset({b"rw"}))
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="inspects the actual Linux root mount"
+)
+def test_actual_overlay_root_refuses_even_a_private_input_on_another_mount(tmp_path):
+    from hmcpctl import _operator_acl as acl
+
+    root = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        kind = acl._linux_mounts()[acl._linux_mount(root)][0]
+    finally:
+        os.close(root)
+    if kind != b"overlay":
+        pytest.skip("requires an overlay root")
+    for parent in (tmp_path, Path("/dev/shm")):
+        with tempfile.TemporaryDirectory(dir=parent) as directory:
+            leaf = Path(directory) / "input"
+            leaf.touch(mode=0o600)
+            with pytest.raises(ValueError, match="local POSIX access controls"):
+                read(leaf)

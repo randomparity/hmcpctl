@@ -45,8 +45,17 @@ directories with `ls -le`. Remove applicable ACL allow entries that permit other
 accounts to read credentials or permit changes to inputs. The loader treats
 allow entries conservatively, so remove redundant owner-only allow entries
 with these rights as well. On Linux, the effective POSIX ACL mask contributes
-to the mode bits. Use local ext2/3/4, XFS, Btrfs, F2FS, tmpfs or overlay
-storage with unmapped ownership and readable procfs mount and identity records.
+to the mode bits. Use local ext2/3/4, XFS, Btrfs, F2FS or tmpfs with unmapped ownership
+and readable procfs mount and identity records. The check covers `/` and each
+ancestor of both files. An OverlayFS mount can hide the ownership of its backing
+layers, so live configuration refuses an overlay-root container even when the
+files are on a mounted volume. Run directly on a supported Linux host or VM
+with a supported root filesystem, or on local macOS storage as described above.
+
+A runner invocation that publishes settings from files requires exclusive use of
+the process environment and removes those values on exit, including cancellation.
+Wait for that run to finish before starting another in the same process. Direct
+async calls with explicit connections can continue to run concurrently with each other.
 
 Scenario settings — every `LIVE_TEST_*` key — come **only** from `.env`. That
 file is git-ignored and must stay that way; it names the managed system a run

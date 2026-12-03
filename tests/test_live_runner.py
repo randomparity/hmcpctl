@@ -3024,7 +3024,7 @@ def _startup_gate(monkeypatch, tmp_path) -> list[dict[str, object]]:
         started.append(kwargs)
         return 0
 
-    monkeypatch.setattr(runner, "main", _record)
+    monkeypatch.setattr(runner, "_execute_run", _record)
     return started
 
 
@@ -3056,7 +3056,8 @@ def test_the_startup_gate_resolves_a_dotenv_only_schema_version(monkeypatch, tmp
     assert runner._run_from_arguments([]) == 0
 
     assert started
-    assert runner.env_var_value("HMC_SCHEMA_VERSION") == "V1_0"
+    assert started[0]["hmc_config"].schema_version == "V1_0"
+    assert runner.env_var_value("HMC_SCHEMA_VERSION") is None
 
 
 @pytest.mark.asyncio

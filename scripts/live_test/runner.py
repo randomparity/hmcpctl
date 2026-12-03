@@ -58,8 +58,9 @@ import asyncio
 import inspect
 import json
 import os
+import threading
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -212,7 +213,39 @@ def _admitted_setting(key: str) -> bool:
     )
 
 
-def _bootstrap_config() -> HMCConfig | None:
+_run_lock = threading.Lock()
+_active_runs = 0
+_environment_writer = False
+
+
+@contextmanager
+def _run_environment(*, publish: bool):
+    """Explicit runs may share the ambient environment; file-derived settings need exclusive use."""
+    global _active_runs, _environment_writer
+    with _run_lock:
+        admitted = not _environment_writer and (not publish or _active_runs == 0)
+        if admitted:
+            _active_runs += 1
+            _environment_writer = publish
+    if not admitted:
+        print("Another live runner invocation is active. Wait for it to finish.")
+        yield None
+        return
+    added: dict[str, str] = {}
+    try:
+        yield added
+    finally:
+        try:
+            for key, value in added.items():
+                if os.environ.get(key) == value:
+                    del os.environ[key]
+        finally:
+            with _run_lock:
+                _active_runs -= 1
+                _environment_writer = False
+
+
+def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
     """Resolve the selected profile and compose one environment for every live caller."""
     from hmcpctl.config import (
         ConfigError,
@@ -272,6 +305,8 @@ def _bootstrap_config() -> HMCConfig | None:
                     updates[key] = "" if value is None else str(value)
         if any("\0" in val for val in updates.values()):
             raise ValueError("Invalid control character in the live environment")
+        if added is not None:
+            added.update(updates)
         os.environ.update(updates)
     except live_config.LiveInputError as error:
         print(error)
@@ -988,51 +1023,56 @@ def _run_from_arguments(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, RuntimeError) as exc:
         print(str(exc))
         return 1
-    with live_config.startup_inputs():
-        try:
-            config = LiveTestConfig.from_env_file()
-            validate_iso_bind_selection(config, arguments.subtask, arguments.group)
-            # Validated here, beside the rest of the configuration: `evidence.emit_observations`
-            # runs after a completed hardware run, and an uncaught ValueError there
-            # would replace the run summary and failed-test listing with a traceback.
-            environment = evidence.read_environment()
-        except ValueError as exc:
-            print(f"❌ {exc}")
+    with _run_environment(publish=True) as added:
+        if added is None:
             return 1
-        # Both destinations are checked before the run, not after it. The results
-        # document holds every tool response verbatim on the success path — the raw
-        # HMC data `.gitignore` line 1 describes as internal hostnames, addresses and
-        # serials — so a `--results-file` stem no pattern covers must cost a startup
-        # exit, never a completed run against real hardware whose output then has
-        # nowhere safe to land.
-        unsafe = [
-            str(path)
-            for path in (
-                Path(arguments.results_path),
-                evidence.observations_path(arguments.results_path),
+        with live_config.startup_inputs():
+            try:
+                config = LiveTestConfig.from_env_file()
+                validate_iso_bind_selection(config, arguments.subtask, arguments.group)
+                # Validated here, beside the rest of the configuration: `evidence.emit_observations`
+                # runs after a completed hardware run, and an uncaught ValueError there
+                # would replace the run summary and failed-test listing with a traceback.
+                environment = evidence.read_environment()
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                return 1
+            # Both destinations are checked before the run, not after it. The results
+            # document holds every tool response verbatim on the success path — the raw
+            # HMC data `.gitignore` line 1 describes as internal hostnames, addresses and
+            # serials — so a `--results-file` stem no pattern covers must cost a startup
+            # exit, never a completed run against real hardware whose output then has
+            # nowhere safe to land.
+            unsafe = [
+                str(path)
+                for path in (
+                    Path(arguments.results_path),
+                    evidence.observations_path(arguments.results_path),
+                )
+                if not evidence.destination_is_ignored(path)
+            ]
+            if unsafe:
+                print(
+                    "❌ git does not ignore "
+                    + ", ".join(unsafe)
+                    + " — choose a results "
+                    "path matching an ignored pattern (see .gitignore)"
+                )
+                return 1
+            hmc_config = _bootstrap_config(added)
+            if hmc_config is None:
+                return 1
+        return asyncio.run(
+            _execute_run(
+                subtask_filter=arguments.subtask,
+                results_path=arguments.results_path,
+                group=arguments.group,
+                detach_probe=arguments.detach_probe,
+                hmc_config=hmc_config,
+                config=config,
+                environment=environment,
             )
-            if not evidence.destination_is_ignored(path)
-        ]
-        if unsafe:
-            print(
-                "❌ git does not ignore " + ", ".join(unsafe) + " — choose a results "
-                "path matching an ignored pattern (see .gitignore)"
-            )
-            return 1
-        hmc_config = _bootstrap_config()
-        if hmc_config is None:
-            return 1
-    return asyncio.run(
-        main(
-            subtask_filter=arguments.subtask,
-            results_path=arguments.results_path,
-            group=arguments.group,
-            detach_probe=arguments.detach_probe,
-            hmc_config=hmc_config,
-            config=config,
-            environment=environment,
         )
-    )
 
 
 def _restore_artifacts_from_results(
@@ -1154,19 +1194,43 @@ async def main(
     if detach_probe and (group != "lpar-power" or subtask_filter is not None):
         print("--detach-probe requires --group lpar-power without a subtask")
         return 1
-    with live_config.startup_inputs():
-        try:
-            if config is None:
-                config = LiveTestConfig.from_env_file()
-                if environment is None:
-                    environment = evidence.read_environment()
-            if hmc_config is None:
-                hmc_config = _bootstrap_config()
-                if hmc_config is None:
-                    return 1
-        except ValueError as exc:
-            print(f"❌ {redact_failure_text(str(exc))}")
+    with _run_environment(publish=hmc_config is None) as added:
+        if added is None:
             return 1
+        with live_config.startup_inputs():
+            try:
+                if config is None:
+                    config = LiveTestConfig.from_env_file()
+                    if environment is None:
+                        environment = evidence.read_environment()
+                if hmc_config is None:
+                    hmc_config = _bootstrap_config(added)
+                    if hmc_config is None:
+                        return 1
+            except ValueError as exc:
+                print(f"❌ {redact_failure_text(str(exc))}")
+                return 1
+        return await _execute_run(
+            subtask_filter=subtask_filter,
+            results_path=results_path,
+            group=group,
+            config=config,
+            hmc_config=hmc_config,
+            environment=environment,
+            detach_probe=detach_probe,
+        )
+
+
+async def _execute_run(
+    *,
+    subtask_filter: int | None,
+    results_path: str,
+    group: str | None,
+    config: LiveTestConfig,
+    hmc_config: HMCConfig,
+    environment: tuple[str, str] | None,
+    detach_probe: bool,
+) -> int:
     try:
         validate_iso_bind_selection(config, subtask_filter, group)
         scenario_validation.validate_declared_outcomes(_SCENARIO_MODULES)

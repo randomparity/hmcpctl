@@ -14,7 +14,7 @@ from pathlib import Path
 _READ_DATA = 1 << 1
 _SEARCH = 1 << 3
 _READ_METADATA = sum(1 << bit for bit in (7, 9, 11, 20))
-_LOCAL_POSIX = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "overlay"}
+_LOCAL_POSIX = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs"}
 
 
 @cache
@@ -102,14 +102,19 @@ def _linux_mounts() -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
 
 def _parse_mounts(data: bytes) -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
     mounts = {}
-    for line in data.splitlines():
+    for line in data.removesuffix(b"\n").split(b"\n"):
         before, separator, after = line.partition(b" - ")
-        fields = before.split()
-        kinds = after.split()
+        fields = before.split(b" ")
+        kinds = after.split(b" ")
         if (
             not separator
             or len(fields) < 6
-            or len(kinds) < 3
+            or len(kinds) != 3
+            or b"" in fields
+            or b"" in kinds
+            or not fields[1].isdigit()
+            or not fields[3].startswith(b"/")
+            or not fields[4].startswith(b"/")
             or not fields[0].isdigit()
             or fields[0] in mounts
         ):

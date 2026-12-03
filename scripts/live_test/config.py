@@ -38,7 +38,8 @@ class LiveFileError(LiveInputError):
         super().__init__(
             f"Check the {source} and its directories. Use an operator-owned regular UTF-8 "
             "file in an operator-controlled directory on a supported local mount with "
-            "unmapped ownership. Use chmod 600 for credentials. Remove unsafe ACL grants, "
+            "unmapped ownership through the root directory. On Linux, use a host or VM "
+            "without OverlayFS in the chain. Use chmod 600 for credentials. Remove unsafe ACL grants, "
             "including redundant owner allow entries on macOS."
         )
 
