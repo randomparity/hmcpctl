@@ -553,7 +553,9 @@ JSON-RPC channel, and nothing inside the process can detect that.
 An authorized `hmc_run_command` call can collect up to 1 MiB of stdout and
 stderr combined. If the response exceeds that limit, the tool aborts the SSH
 connection and returns an error. Check the outcome before retrying a command
-that changes state. For read-only inventory, narrow the query to reduce output.
+that changes state. A channel closed without an exit status also leaves the
+outcome unknown, even for a small response. For read-only inventory, narrow
+the query to reduce output.
 
 Every tool is documented in the
 [MCP tool reference](tools/index.md):

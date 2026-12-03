@@ -276,12 +276,6 @@ async def test_loopback_bounded_streams(monkeypatch, case):
 async def test_registered_command_collects_bounded_output(
     monkeypatch, stdout_size, stderr_size, exit_status, expected
 ):
-    from fastmcp import Client
-
-    from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
-    from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
-    from hmcpctl.server import TOOL_SECURITY, _serve_application
-
     command = "lshmc -V synthetic-command-value"
     stdout = (b"synthetic-stdout".ljust(stdout_size - 1, b"x") + b"\n")[:stdout_size]
     stderr = b"synthetic-stderr".ljust(stderr_size, b"y")[:stderr_size]
@@ -293,17 +287,7 @@ async def test_registered_command_collects_bounded_output(
         exit_status=exit_status,
         returncode=exit_status,
     )
-    monkeypatch.setattr(
-        "hmcpctl.server_tools.command.build_config", lambda **_: make_config()
-    )
-    policy = compile_legacy_policy(
-        TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,), include_arbitrary_command=True
-    )
-    application = await asyncio.to_thread(_serve_application, True, policy)
-    async with Client(application) as client:
-        result = await client.call_tool(
-            "hmc_run_command", {"cmd": command}, raise_on_error=False
-        )
+    result = await call_served_command(monkeypatch, command)
 
     assert conn.create_process.await_count == 1
     assert conn.create_process.call_args.args == (command,)
@@ -329,3 +313,76 @@ async def test_registered_command_collects_bounded_output(
     for reader, size in ((process.stdout, stdout_size), (process.stderr, stderr_size)):
         if size > 4096:
             assert len(reader.sizes) > 1
+
+
+async def call_served_command(monkeypatch, command):
+    from fastmcp import Client
+
+    from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
+    from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
+    from hmcpctl.server import TOOL_SECURITY, _serve_application
+
+    monkeypatch.setattr(
+        "hmcpctl.server_tools.command.build_config", lambda **_: make_config()
+    )
+    policy = compile_legacy_policy(
+        TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,), include_arbitrary_command=True
+    )
+    application = await asyncio.to_thread(_serve_application, True, policy)
+    async with Client(application) as client:
+        return await client.call_tool(
+            "hmc_run_command", {"cmd": command}, raise_on_error=False
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["overflow-timeout", "overflow-disconnect", "missing-status", "invalid-utf8"],
+)
+async def test_served_command_incomplete_errors_hide_arguments_and_output(
+    monkeypatch, caplog, case
+):
+    command = "lshmc -V synthetic-command-marker"
+    stdout = b"synthetic-stdout"
+    stderr = b"synthetic-stderr"
+    if case.startswith("overflow-"):
+        stdout = stdout.ljust(1024 * 1024, b"x")
+    elif case == "invalid-utf8":
+        stdout += b"\xff"
+    conn, _ = bounded_connection(monkeypatch, stdout, stderr, exit_status=None)
+    if case.startswith("overflow-"):
+
+        async def deadline_on_disconnect(*_):
+            conn.abort.assert_called_once()
+            if case == "overflow-disconnect":
+                raise OSError("synthetic-cleanup-marker")
+            # Move this command loop past its outer deadline only after the abort.
+            loop = asyncio.get_running_loop()
+            expired = loop.time() + 2 * make_config().ssh_timeout
+            with monkeypatch.context() as clock:
+                clock.setattr(loop, "time", lambda: expired)
+                await loop.create_future()
+
+        conn.__aexit__.side_effect = deadline_on_disconnect
+
+    result = await call_served_command(monkeypatch, command)
+    assert result.is_error
+    message = result.content[0].text
+    cause = {
+        "overflow-timeout": "exceeded 1048576 output bytes",
+        "overflow-disconnect": "exceeded 1048576 output bytes",
+        "missing-status": "no exit status",
+        "invalid-utf8": "invalid UTF-8",
+    }[case]
+    assert cause in message
+    assert "completion is unknown" in message
+    for marker in (
+        "synthetic-command-marker",
+        "synthetic-stdout",
+        "synthetic-stderr",
+        "synthetic-cleanup-marker",
+    ):
+        assert marker not in message
+        assert marker not in caplog.text
+    conn.create_process.assert_awaited_once()

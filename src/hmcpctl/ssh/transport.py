@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Collection, Generator
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -96,6 +96,33 @@ async def run_hmc_command(
     )
 
 
+@contextmanager
+def _output_budget(limit: int | None) -> Generator[Callable[[int], None] | None]:
+    """Keep an observed overflow authoritative through reader and channel cleanup."""
+    if limit is None:
+        yield None
+        return
+    remaining = limit
+    message = (
+        f"SSH command exceeded {limit} output bytes; "
+        "completion is unknown. Read back before retrying."
+    )
+
+    def charge(size: int) -> None:
+        nonlocal remaining
+        remaining -= size
+        if remaining < 0:
+            raise HMCCLIError(message)
+
+    try:
+        yield charge
+    except Exception:
+        if remaining >= 0:
+            raise
+    if remaining < 0:
+        raise HMCCLIError(message) from None
+
+
 async def _run_hmc_command(
     config: HMCConfig,
     cmd: str,
@@ -107,26 +134,25 @@ async def _run_hmc_command(
     """Run *cmd*, naming it as *shown* in every error this builds."""
     connect_kwargs = _connect_kwargs(config)
     try:
-        async with asyncio.timeout(config.ssh_timeout):
-            async with asyncssh.connect(**connect_kwargs) as connection:
-                if max_output_bytes is None:
-                    result = await connection.run(
-                        cmd, check=True, timeout=config.ssh_timeout
-                    )
-                else:
-                    result = await _run_bounded_command(
-                        connection, cmd, max_output_bytes, shown=shown
-                    )
-                stdout = _command_stdout(result.stdout)
-                stderr = _command_stdout(result.stderr) if include_stderr else ""
-                if stderr:
-                    return (
-                        stdout
-                        + ("" if not stdout or stdout.endswith("\n") else "\n")
-                        + "[stderr]\n"
-                        + stderr
-                    )
-                return stdout
+        with _output_budget(max_output_bytes) as charge:
+            async with asyncio.timeout(config.ssh_timeout):
+                async with asyncssh.connect(**connect_kwargs) as connection:
+                    if charge is None:
+                        result = await connection.run(
+                            cmd, check=True, timeout=config.ssh_timeout
+                        )
+                    else:
+                        result = await _run_bounded_command(connection, cmd, charge)
+                    stdout = _command_stdout(result.stdout)
+                    stderr = _command_stdout(result.stderr) if include_stderr else ""
+                    if stderr:
+                        return (
+                            stdout
+                            + ("" if not stdout or stdout.endswith("\n") else "\n")
+                            + "[stderr]\n"
+                            + stderr
+                        )
+                    return stdout
     except TimeoutError as exc:
         error = _command_timeout_error(config, shown)
         if max_output_bytes is not None:
@@ -145,29 +171,16 @@ async def _run_hmc_command(
 async def _run_bounded_command(
     connection: asyncssh.SSHClientConnection,
     cmd: str,
-    max_output_bytes: int,
-    *,
-    shown: str,
+    charge: Callable[[int], None],
 ) -> asyncssh.SSHCompletedProcess:
     """Retain a finite aggregate payload without disabling native backpressure."""
     process = None
     readers: list[asyncio.Task[bytes]] = []
-    received = 0
-    aborted = False
 
     async def read(reader: asyncssh.SSHReader[bytes]) -> bytes:
-        nonlocal received, aborted
         chunks = bytearray()
         while chunk := await reader.read(4096):
-            if received + len(chunk) > max_output_bytes:
-                if not aborted:
-                    connection.abort()
-                    aborted = True
-                raise HMCCLIError(
-                    f"SSH command exceeded {max_output_bytes} output bytes; "
-                    "completion is unknown. Read back before retrying."
-                )
-            received += len(chunk)
+            charge(len(chunk))
             chunks.extend(chunk)
         return bytes(chunks)
 
@@ -185,12 +198,12 @@ async def _run_bounded_command(
             stdout, stderr = stdout_bytes.decode("utf-8"), stderr_bytes.decode("utf-8")
         except UnicodeDecodeError:
             raise HMCCLIError(
-                f"SSH command {shown!r} returned invalid UTF-8; completion is unknown. "
+                "SSH command returned invalid UTF-8; completion is unknown. "
                 "Read back before retrying."
             ) from None
         if process.exit_status is None:
             raise HMCCLIError(
-                f"SSH command {shown!r} supplied no exit status; completion is unknown. "
+                "SSH command supplied no exit status; completion is unknown. "
                 "Read back before retrying."
             )
         result = asyncssh.SSHCompletedProcess(
@@ -218,8 +231,7 @@ async def _run_bounded_command(
     except BaseException:
         # Abort before leaving the connection context: its graceful exit can wait
         # for a peer which is still writing or never acknowledges channel close.
-        if not aborted:
-            connection.abort()
+        connection.abort()
         if process is not None:
             process.close()
         raise
