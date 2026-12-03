@@ -65,13 +65,13 @@ def test_literal_in_another_profile_and_nonsecret_profile(public_dir):
     assert config.inputs(public_dir / ".env").named_password is None
 
 
-def test_only_the_physical_parent_and_single_link_can_establish_privacy(public_dir):
+def test_privacy_uses_the_opened_file_across_private_directories_and_links(public_dir):
     private = public_dir / "private"
     private.mkdir(mode=0o700)
     leaf = private / "input"
     leaf.write_bytes(b"fixture")
     leaf.chmod(0o644)
-    assert read(leaf) == (b"fixture", True)
+    assert read(leaf) == (b"fixture", False)
     alias = public_dir / "alias"
     os.link(leaf, alias)
     assert read(leaf) == (b"fixture", False)
@@ -150,7 +150,8 @@ def test_actual_file_acl_and_directory_search_acl(public_dir):
     private.mkdir(mode=0o700)
     moved = private / ".env"
     source.rename(moved)
-    assert config.inputs(moved).entries
+    with pytest.raises(config.LiveFileError):
+        config.inputs(moved)
     _grant(private, "search")
     with pytest.raises(config.LiveFileError):
         config.inputs(moved)
@@ -235,30 +236,56 @@ def test_misplaced_literal_passwords_also_require_toml_privacy(public_dir, table
     assert config.inputs(public_dir / ".env").document.data
 
 
-@pytest.mark.parametrize("alias", ["none", "subtree", "whole-volume"])
-def test_directory_privacy_requires_an_unaliased_linux_volume(
-    public_dir, monkeypatch, alias
+@pytest.mark.parametrize(
+    "options,allowed",
+    [(b"rw,relatime", True), (b"rw,idmapped", False), (b"garbled", False)],
+)
+def test_linux_ownership_uses_the_held_descriptors_mount(
+    public_dir, monkeypatch, options, allowed
 ):
     from hmcpctl import _operator_acl as acl
 
-    def topology():
-        root = b"/" if alias != "subtree" else b"/restricted"
-        mounts = {b"7": (b"ext4", b"8:1", root)}
-        if alias == "whole-volume":
-            mounts[b"8"] = (b"ext4", b"8:1", b"/")
-        return mounts
-
+    source = public_dir / "input"
+    source.touch(mode=0o600)
+    device = source.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    data = b"7 1 " + number + b" / / " + options + b" - ext4 device rw"
     monkeypatch.setattr(acl.sys, "platform", "linux")
-    monkeypatch.setattr(acl, "_linux_mounts", topology)
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
+    monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(data))
     monkeypatch.setattr(acl, "_linux_mount", lambda fd: b"7")
-    private = public_dir / "private"
-    private.mkdir(mode=0o700)
-    source = private / "input"
-    source.write_bytes(b"fixture")
-    source.chmod(0o644)
-    assert read(source) == (b"fixture", alias == "none")
-    source.chmod(0o600)
-    assert read(source) == (b"fixture", True)
+    with source.open("rb") as stream:
+        if allowed:
+            assert not acl.access_checks()(stream.fileno(), False)
+        else:
+            with pytest.raises(ValueError):
+                acl.access_checks()(stream.fileno(), False)
+
+
+def test_sticky_shared_directory_can_only_be_an_ancestor(public_dir):
+    shared = public_dir / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    leaf = shared / "settings"
+    leaf.touch(mode=0o600)
+    with pytest.raises(ValueError, match="immediate directory"):
+        read(leaf)
+    controlled = shared / "controlled"
+    controlled.mkdir(mode=0o700)
+    target = controlled / "settings"
+    leaf.rename(target)
+    assert read(target) == (b"", True)
+
+
+def test_password_profile_and_nickname_identifiers_can_be_public(public_dir):
+    profile = public_dir / "config.toml"
+    for data in (
+        '[profiles.password]\nuser="test"\n',
+        '[profiles.lab]\nuser="test"\n[nicknames]\npassword="lab"\n',  # pragma: allowlist secret - nickname fixture
+    ):
+        profile.write_text(data)
+        profile.chmod(0o644)
+        assert config.inputs(public_dir / ".env").document.data
 
 
 def test_missing_home_has_a_value_free_remedy(monkeypatch, capsys):
@@ -274,3 +301,41 @@ def test_missing_home_has_a_value_free_remedy(monkeypatch, capsys):
     message = capsys.readouterr().out
     assert "Set HOME" in message and "live TOML profile" in message
     assert "private fixture" not in message
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="requires the native Darwin ACL facility"
+)
+def test_owner_only_darwin_acl_has_an_applicable_remedy(public_dir):
+    import pwd
+
+    profile = public_dir / "config.toml"
+    profile.touch(mode=0o600)
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    subprocess.run(["chmod", "+a", f"user:{owner} allow write", profile], check=True)
+    with pytest.raises(config.LiveFileError, match="redundant owner allow entries"):
+        config.inputs(public_dir / ".env")
+
+
+@pytest.mark.parametrize(
+    "case", ["missing-record", "duplicate", "device-mismatch", "user-map"]
+)
+def test_unestablished_mount_ownership_refuses(public_dir, monkeypatch, case):
+    from hmcpctl import _operator_acl as acl
+
+    source = public_dir / "input"
+    source.touch(mode=0o600)
+    device = source.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    if case == "device-mismatch":
+        number += b"1"
+    row = b"7 1 " + number + b" / / rw - ext4 device rw"
+    records = row + b"\n" + row if case == "duplicate" else row
+    monkeypatch.setattr(acl.sys, "platform", "linux")
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: case != "user-map")
+    monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(records))
+    monkeypatch.setattr(
+        acl, "_linux_mount", lambda _fd: b"8" if case == "missing-record" else b"7"
+    )
+    with source.open("rb") as stream, pytest.raises(ValueError):
+        acl.access_checks()(stream.fileno(), False)

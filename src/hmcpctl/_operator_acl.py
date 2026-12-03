@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import os
 import struct
 import sys
-from collections import Counter
 from functools import cache
 from pathlib import Path
 
@@ -92,43 +92,60 @@ def _darwin_rights(fd: int) -> int:
         lib.acl_free(acl)
 
 
-def _linux_mounts() -> dict[bytes, tuple[bytes, bytes, bytes]]:
+def _linux_mounts() -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
     with Path("/proc/self/mountinfo").open("rb") as stream:
         data = stream.read(2 * 1024 * 1024 + 1)
     if len(data) > 2 * 1024 * 1024:
         raise ValueError("unbounded Linux mount table")
+    return _parse_mounts(data)
+
+
+def _parse_mounts(data: bytes) -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
     mounts = {}
     for line in data.splitlines():
         before, separator, after = line.partition(b" - ")
         fields = before.split()
         kinds = after.split()
-        if not separator or len(fields) < 6 or not kinds:
+        if (
+            not separator
+            or len(fields) < 6
+            or len(kinds) < 3
+            or not fields[0].isdigit()
+            or fields[0] in mounts
+        ):
             raise ValueError("cannot interpret Linux mount metadata")
-        mounts[fields[0]] = (kinds[0], fields[2], fields[3])
+        options = frozenset(fields[5].split(b","))
+        if len(options.intersection({b"ro", b"rw"})) != 1 or b"" in options:
+            raise ValueError("cannot verify Linux mount options")
+        mounts[fields[0]] = (kinds[0], fields[2], options)
     return mounts
 
 
 def _linux_mount(fd: int) -> bytes:
     try:
         with Path(f"/proc/self/fdinfo/{fd}").open("rb") as stream:
-            lines = stream.read(4096).splitlines()
+            data = stream.read(4097)
     except OSError:
         raise ValueError("cannot establish Linux mount identity") from None
-    return next(
-        (line.split()[-1] for line in lines if line.startswith(b"mnt_id:")), b""
-    )
+    identifiers = [
+        line.split()[1:] for line in data.splitlines() if line.startswith(b"mnt_id:")
+    ]
+    if (
+        len(data) > 4096
+        or len(identifiers) != 1
+        or len(identifiers[0]) != 1
+        or not identifiers[0][0].isdigit()
+    ):
+        raise ValueError("cannot establish Linux mount identity")
+    return identifiers[0][0]
 
 
-def parent_can_protect(fd: int) -> bool:
-    """A visible subtree or peer mount can expose the inode beyond the chosen directory."""
-    if sys.platform == "linux":
-        mounts = _linux_mounts()
-        mount = mounts.get(_linux_mount(fd))
-        if mount is None:
-            return False
-        _, device, root = mount
-        aliases = Counter(item[1] for item in mounts.values())
-        return root == b"/" and aliases[device] == 1
+def _identity_namespace() -> bool:
+    # An identity map preserves the numeric ownership used by fstat.
+    for name in ("uid_map", "gid_map"):
+        with Path("/proc/self", name).open("rb") as stream:
+            if stream.read(128).split() != [b"0", b"0", b"4294967295"]:
+                return False
     return True
 
 
@@ -144,11 +161,22 @@ def access_checks():
 
         return check
     if sys.platform == "linux":
+        if not _identity_namespace():
+            raise ValueError("live settings require authoritative Linux ownership")
         mounts = _linux_mounts()
 
         def check(fd: int, directory: bool) -> bool:
             mount = mounts.get(_linux_mount(fd))
-            if mount is None or mount[0].decode("ascii") not in _LOCAL_POSIX:
+            device = os.fstat(fd).st_dev
+            device_number = f"{os.major(device)}:{os.minor(device)}".encode("ascii")
+            # Upstream Linux reports idmapped in these VFS options since v5.12,
+            # the release introducing ID-mapped mounts (fs/proc_namespace.c).
+            if (
+                mount is None
+                or mount[0].decode("ascii") not in _LOCAL_POSIX
+                or mount[1] != device_number
+                or b"idmapped" in mount[2]
+            ):
                 raise ValueError("live file requires local POSIX access controls")
             # The POSIX ACL mask is reflected in the group bits from fstat().
             return False

@@ -10,7 +10,7 @@ from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 
-from ._operator_acl import access_checks, parent_can_protect
+from ._operator_acl import access_checks
 
 
 class MissingOperatorFile(FileNotFoundError):
@@ -28,23 +28,27 @@ def _directory(stack, path, parent, check):
     stack.callback(os.close, fd)
     info = os.fstat(fd)
     _controlled(info, directory=True)
-    search_grant = check(fd, True)
-    return fd, not info.st_mode & 0o011 and not search_grant
+    check(fd, True)
+    return fd
 
 
 def _link_target(parent, name, check):
     original = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if not stat.S_ISLNK(original.st_mode) or original.st_uid not in (0, os.geteuid()):
         raise ValueError("untrusted live directory link")
-    if sys.platform == "darwin":
-        # O_SYMLINK opens the link itself; combining it with O_NOFOLLOW rejects it.
-        fd = os.open(name, os.O_SYMLINK | os.O_NONBLOCK, dir_fd=parent)
-        try:
-            if not os.path.samestat(original, os.fstat(fd)):
-                raise ValueError("live directory link changed")
-            check(fd, False)
-        finally:
-            os.close(fd)
+    # Both flags open the link object itself, including its mount identity.
+    flags = (
+        os.O_SYMLINK | os.O_NONBLOCK
+        if sys.platform == "darwin"
+        else os.O_PATH | os.O_NOFOLLOW
+    )
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        if not os.path.samestat(original, os.fstat(fd)):
+            raise ValueError("live directory link changed")
+        check(fd, False)
+    finally:
+        os.close(fd)
     target = Path(os.readlink(name, dir_fd=parent))
     after = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if (
@@ -62,13 +66,13 @@ def _parents(stack, path: Path, check):
     links = 0
     for _ in range(256):
         if not pending:
-            return chain
+            return chain[-1]
         name, required = pending.popleft()
         if name == "..":
             if len(chain) > 1:
                 chain.pop()
             continue
-        parent = chain[-1][0]
+        parent = chain[-1]
         try:
             child = _directory(stack, name, parent, check)
         except FileNotFoundError:
@@ -91,30 +95,16 @@ def _parents(stack, path: Path, check):
     raise ValueError("live file directory chain exceeds the traversal limit")
 
 
-def _private_parent(chain, check, device) -> bool:
-    """Confirm the enclosing directory relationship and privacy after the read."""
-    private = False
-    for index, (fd, _) in enumerate(chain):
-        info = os.fstat(fd)
-        _controlled(info, directory=True)
-        search_grant = check(fd, True)
-        if index:
-            parent = os.stat("..", dir_fd=fd)
-            if not os.path.samestat(parent, os.fstat(chain[index - 1][0])):
-                raise ValueError("live directory moved during the read")
-        private |= (
-            info.st_dev == device and not info.st_mode & 0o011 and not search_grant
-        )
-    return private
-
-
 def read_operator_bytes(path: Path, *, limit: int) -> tuple[bytes, bool]:
-    """Return checked bytes and whether file or containing directories restrict readership."""
+    """Return checked bytes and whether the opened file itself restricts readership."""
     check = access_checks()
     path = path.absolute()
     with ExitStack() as stack:
-        chain = _parents(stack, path, check)
-        parent = chain[-1][0]
+        parent = _parents(stack, path, check)
+        if os.fstat(parent).st_mode & 0o022:
+            raise ValueError(
+                "live file requires an operator-controlled immediate directory"
+            )
         try:
             leaf = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
@@ -136,11 +126,4 @@ def read_operator_bytes(path: Path, *, limit: int) -> tuple[bytes, bool]:
         raw = stream.read(limit + 1)
         if len(raw) > limit or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
             raise ValueError("live input exceeds the limit or changed during the read")
-        private_file = not info.st_mode & 0o044 and not read_grant
-        private_parent = any(private for _, private in chain)
-        return raw, private_file or (
-            info.st_nlink == 1
-            and private_parent
-            and parent_can_protect(fd)
-            and _private_parent(chain, check, info.st_dev)
-        )
+        return raw, not info.st_mode & 0o044 and not read_grant

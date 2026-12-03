@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -27,6 +28,7 @@ def _run_entry(entry, home):
     profile = config_dir() / "config.toml"
     profile.parent.mkdir(parents=True, exist_ok=True)
     profile.write_text((home / "profile").read_text())
+    profile.chmod(0o600)
     if (home / "writable-profile").exists():
         profile.chmod(0o666)
     if (home / "acl-profile").exists():
@@ -55,22 +57,49 @@ def _check_entry(entry, home):
     checked_read = config.read_operator_bytes
 
     def read_once(path, **kwargs):
-        result = checked_read(path, **kwargs)
         opened.append(path)
+        result = checked_read(path, **kwargs)
         if (home / "snapshot").exists():
             path.write_text("replaced after checked read")
         return result
 
     config.read_operator_bytes = read_once
+    dispatched = []
+
+    def capture_connection(connection):
+        assert config._current_inputs.get() is None
+        dispatched.append(connection)
+
     if entry == "preflight":
         ok = preflight.main(["--group", "vios-backup", "--skip-hardware"]) == 0
     elif entry == "invalid-preflight":
         return [preflight.main(["--group", "vios-backup", "--skip-hardware"])]
     elif entry == "execute":
         runner.evidence.destination_is_ignored = lambda _p: True
-        runner.main = AsyncMock(return_value=0)
+
+        async def record(**kwargs):
+            capture_connection(kwargs["hmc_config"])
+            return 0
+
+        runner.main = AsyncMock(side_effect=record)
         ok = runner._run_from_arguments(["1"]) == 0
         assert bool(runner.main.await_count) is ok
+    elif entry == "direct":
+
+        class DispatchReached(Exception):
+            pass
+
+        def captured(*_args, state):
+            capture_connection(state.hmc_config)
+            raise DispatchReached
+
+        runner.evidence.repository_root = lambda: None
+        runner._prepare_selection = captured
+        try:
+            ok = asyncio.run(runner.main(subtask_filter=1)) == 0
+        except DispatchReached:
+            ok = True
+        assert bool(dispatched) is ok
     else:
         path = home / "results.json"
         path.write_text(
@@ -90,7 +119,7 @@ def _check_entry(entry, home):
         assert len(opened) == len(set(opened))
         return [False]
     assert opened == [profile, config.ENV_FILE]
-    effective = HMCConfig()
+    effective = dispatched[0] if dispatched else HMCConfig()
     return [
         True,
         effective.host,
@@ -103,7 +132,7 @@ def _check_entry(entry, home):
     ]
 
 
-@pytest.mark.parametrize("entry", ["preflight", "execute", "recover"])
+@pytest.mark.parametrize("entry", ["preflight", "execute", "direct", "recover"])
 @pytest.mark.parametrize(
     "mode",
     [
@@ -124,6 +153,7 @@ def _check_entry(entry, home):
         "unknown",
         "clear-pin",
         "snapshot",
+        "partial-observations",
         "writable-profile",
         "acl-profile",
         "invalid-name",
@@ -169,6 +199,12 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
     )
     if mode not in ("missing", "exported-secret", "exported-scenario-secret"):
         content += f'{named}="{FIXTURE_VALUE}"\n'
+    if mode == "partial-observations":
+        content = "\n".join(
+            line
+            for line in content.splitlines()
+            if not line.startswith("LIVE_TEST_ENV_HARDWARE_FAMILY=")
+        )
     if mode == "split-pair":
         content += 'HMC_ISO_BUILD_ARGUMENTS=["--target", "{target}"]\n'
     if mode == "unrecognized-scenario":
@@ -178,6 +214,7 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
         (tmp_path / ".env").symlink_to(tmp_path / "original")
     else:
         (tmp_path / ".env").write_text(content)
+        (tmp_path / ".env").chmod(0o600)
     env = {
         k: v
         for k, v in os.environ.items()
@@ -229,7 +266,9 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
         "known-scenario-secret",
         "observation-secret",
         "inactive-observation",
-    ) or (mode == "unrecognized-scenario" and entry != "recover"):
+    ) or (
+        mode in ("unrecognized-scenario", "partial-observations") and entry != "recover"
+    ):
         assert actual == [False]
         if mode in ("writable-profile", "unsafe-file", "acl-profile"):
             assert "regular UTF-8" in result.stdout and "ACL grants" in result.stdout

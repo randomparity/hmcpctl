@@ -1320,6 +1320,7 @@ def _check_configuration(
     """Run the runner's own `.env` validator and report its verdict."""
     try:
         config = live_config.LiveTestConfig.from_env_file()
+        runner.evidence.read_environment()
         runner.validate_iso_bind_selection(config, None, group)
         return config, ""
     except live_config.LiveInputError:
@@ -1338,7 +1339,9 @@ def _check_credentials() -> tuple[bool, dict[str, bool]]:
     """
     with contextlib.redirect_stdout(io.StringIO()):
         resolved = runner._bootstrap_config()
-    return resolved, {key: env_var_value(key) is not None for key in _CREDENTIAL_KEYS}
+    return bool(resolved), {
+        key: env_var_value(key) is not None for key in _CREDENTIAL_KEYS
+    }
 
 
 def _print_arms(

@@ -467,6 +467,7 @@ def test_actual_recovery_route_requires_named_flag(
         'default_profile="fixture"\n[profiles.fixture]\n'
         + "\n".join(f"{key}={json.dumps(value)}" for key, value in fields.items())
     )
+    profile.chmod(0o600)
     monkeypatch.setattr(config_owner, "config_dir", lambda: profile.parent)
     monkeypatch.setattr(recovery.runner.live_config, "ENV_FILE", tmp_path / ".env")
     calls = boundary.command.await_count

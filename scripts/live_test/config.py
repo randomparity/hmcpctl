@@ -37,8 +37,9 @@ class LiveFileError(LiveInputError):
     def __init__(self, source: str):
         super().__init__(
             f"Check the {source} and its directories. Use an operator-owned regular UTF-8 "
-            "file on a supported local filesystem. Remove other accounts' write grants "
-            "and restrict credential access to the operator, including ACL grants."
+            "file in an operator-controlled directory on a supported local mount with "
+            "unmapped ownership. Use chmod 600 for credentials. Remove unsafe ACL grants, "
+            "including redundant owner allow entries on macOS."
         )
 
 
@@ -53,7 +54,15 @@ def _checked_text(path: Path, source: str) -> tuple[str | None, bool]:
 
 
 def _contains_literal_password(document: dict) -> bool:
-    pending = [document]
+    # Profile and nickname table keys identify records; descend into their contents.
+    pending = []
+    for key, value in document.items():
+        if key.lower() == "password":
+            return True
+        if key in ("profiles", "nicknames") and isinstance(value, dict):
+            pending.extend(value.values())
+        else:
+            pending.append(value)
     while pending:
         item = pending.pop()
         if isinstance(item, dict):

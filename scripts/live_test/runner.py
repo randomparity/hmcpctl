@@ -212,7 +212,7 @@ def _admitted_setting(key: str) -> bool:
     )
 
 
-def _bootstrap_config() -> bool:
+def _bootstrap_config() -> HMCConfig | None:
     """Resolve the selected profile and compose one environment for every live caller."""
     from hmcpctl.config import (
         ConfigError,
@@ -262,7 +262,7 @@ def _bootstrap_config() -> bool:
             print(
                 f"No HMC password found. Configure {config_dir() / 'config.toml'} or the private live environment."
             )
-            return False
+            return None
         for key in updates:
             if key.lower() in _FOLDED_ENV_NAMES:
                 value = getattr(effective, key[4:].lower())
@@ -275,13 +275,13 @@ def _bootstrap_config() -> bool:
         os.environ.update(updates)
     except live_config.LiveInputError as error:
         print(error)
-        return False
+        return None
     except (ConfigError, OSError, ValueError):
         print(
             "Could not load the live connection. Check the selected profile, its named password and the private live settings."
         )
-        return False
-    return True
+        return None
+    return effective
 
 
 #: Stand-in for an argument whose value is not knowable without running the
@@ -980,7 +980,6 @@ def _run_private_group(
         os.umask(previous)
 
 
-@live_config.startup_inputs()
 def _run_from_arguments(argv: list[str] | None = None) -> int:
     """Validate arguments, then bootstrap configuration and execute the live run."""
     arguments = _parse_arguments(argv)
@@ -989,44 +988,47 @@ def _run_from_arguments(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, RuntimeError) as exc:
         print(str(exc))
         return 1
-    try:
-        config = LiveTestConfig.from_env_file()
-        validate_iso_bind_selection(config, arguments.subtask, arguments.group)
-        # Validated here, beside the rest of the configuration: `evidence.emit_observations`
-        # runs after a completed hardware run, and an uncaught ValueError there
-        # would replace the run summary and failed-test listing with a traceback.
-        environment = evidence.read_environment()
-    except ValueError as exc:
-        print(f"❌ {exc}")
-        return 1
-    # Both destinations are checked before the run, not after it. The results
-    # document holds every tool response verbatim on the success path — the raw
-    # HMC data `.gitignore` line 1 describes as internal hostnames, addresses and
-    # serials — so a `--results-file` stem no pattern covers must cost a startup
-    # exit, never a completed run against real hardware whose output then has
-    # nowhere safe to land.
-    unsafe = [
-        str(path)
-        for path in (
-            Path(arguments.results_path),
-            evidence.observations_path(arguments.results_path),
-        )
-        if not evidence.destination_is_ignored(path)
-    ]
-    if unsafe:
-        print(
-            "❌ git does not ignore " + ", ".join(unsafe) + " — choose a results "
-            "path matching an ignored pattern (see .gitignore)"
-        )
-        return 1
-    if not _bootstrap_config():
-        return 1
+    with live_config.startup_inputs():
+        try:
+            config = LiveTestConfig.from_env_file()
+            validate_iso_bind_selection(config, arguments.subtask, arguments.group)
+            # Validated here, beside the rest of the configuration: `evidence.emit_observations`
+            # runs after a completed hardware run, and an uncaught ValueError there
+            # would replace the run summary and failed-test listing with a traceback.
+            environment = evidence.read_environment()
+        except ValueError as exc:
+            print(f"❌ {exc}")
+            return 1
+        # Both destinations are checked before the run, not after it. The results
+        # document holds every tool response verbatim on the success path — the raw
+        # HMC data `.gitignore` line 1 describes as internal hostnames, addresses and
+        # serials — so a `--results-file` stem no pattern covers must cost a startup
+        # exit, never a completed run against real hardware whose output then has
+        # nowhere safe to land.
+        unsafe = [
+            str(path)
+            for path in (
+                Path(arguments.results_path),
+                evidence.observations_path(arguments.results_path),
+            )
+            if not evidence.destination_is_ignored(path)
+        ]
+        if unsafe:
+            print(
+                "❌ git does not ignore " + ", ".join(unsafe) + " — choose a results "
+                "path matching an ignored pattern (see .gitignore)"
+            )
+            return 1
+        hmc_config = _bootstrap_config()
+        if hmc_config is None:
+            return 1
     return asyncio.run(
         main(
             subtask_filter=arguments.subtask,
             results_path=arguments.results_path,
             group=arguments.group,
             detach_probe=arguments.detach_probe,
+            hmc_config=hmc_config,
             config=config,
             environment=environment,
         )
@@ -1152,9 +1154,16 @@ async def main(
     if detach_probe and (group != "lpar-power" or subtask_filter is not None):
         print("--detach-probe requires --group lpar-power without a subtask")
         return 1
-    if config is None:
+    with live_config.startup_inputs():
         try:
-            config = LiveTestConfig.from_env_file()
+            if config is None:
+                config = LiveTestConfig.from_env_file()
+                if environment is None:
+                    environment = evidence.read_environment()
+            if hmc_config is None:
+                hmc_config = _bootstrap_config()
+                if hmc_config is None:
+                    return 1
         except ValueError as exc:
             print(f"❌ {redact_failure_text(str(exc))}")
             return 1
@@ -1169,7 +1178,6 @@ async def main(
         print(f"❌ {redact_failure_text(str(exc))}")
         return 1
     state = RunState(config=config, known_gaps=known_gaps, group=group)
-    hmc_config = hmc_config or HMCConfig()
     state.hmc_config = hmc_config
     print(f"Starting live integration tests at {datetime.now(UTC).isoformat()}")
     schema_version = env_var_value("HMC_SCHEMA_VERSION") or "(not set)"

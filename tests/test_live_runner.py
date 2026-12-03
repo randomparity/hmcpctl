@@ -1595,6 +1595,7 @@ async def test_main_records_the_dispatched_group(monkeypatch, tmp_path) -> None:
         results_path=str(tmp_path / "results.json"),
         group="profiles",
         config=live_config.LiveTestConfig(),
+        hmc_config=HMCConfig(),
     )
 
     assert seen == ["profiles"]
@@ -3087,7 +3088,10 @@ async def test_the_run_header_records_which_way_the_run_went(
         assert HMCConfig(host="h", user="u", password="p").schema_version == "V1_0"
 
     await runner.main(
-        999, str(tmp_path / "results.json"), config=live_config.LiveTestConfig()
+        999,
+        str(tmp_path / "results.json"),
+        config=live_config.LiveTestConfig(),
+        hmc_config=HMCConfig(),
     )
 
     assert reported in capsys.readouterr().out
@@ -5774,6 +5778,7 @@ async def test_netboot_overlapping_runners_preserve_owner_receipts(
             config=live_config.LiveTestConfig(
                 netboot_fixture=str(path.parent / "fixture.json")
             ),
+            hmc_config=HMCConfig(),
         )
 
     async def record_jobs(_client, state):
@@ -5833,7 +5838,10 @@ async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
         for path in (results, observations):
             assert (
                 await runner.main(
-                    subtask_filter=0, config=config, results_path=str(path)
+                    subtask_filter=0,
+                    config=config,
+                    hmc_config=HMCConfig(),
+                    results_path=str(path),
                 )
                 == 1
             )
@@ -5853,6 +5861,7 @@ async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
         await runner.main(
             group="lpar-netboot",
             config=config,
+            hmc_config=HMCConfig(),
             results_path=str(results),
             environment=("V10R3M1060", "POWER10"),
         )
@@ -5965,6 +5974,7 @@ async def test_ordinary_run_requires_directory_before_dispatch(tmp_path, monkeyp
         await runner.main(
             subtask_filter=0,
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
             results_path=str(parent / "results.json"),
         )
         == 1
@@ -5987,7 +5997,10 @@ async def test_ordinary_run_resumes_own_report_outside_netboot_namespace(
     for _ in range(2):
         assert (
             await runner.main(
-                subtask_filter=0, results_path=path, config=live_config.LiveTestConfig()
+                subtask_filter=0,
+                results_path=path,
+                config=live_config.LiveTestConfig(),
+                hmc_config=HMCConfig(),
             )
             == 0
         )
@@ -6023,14 +6036,18 @@ async def test_main_uses_fresh_state_for_repeated_runs(monkeypatch, tmp_path):
 
     assert (
         await runner.main(
-            results_path=str(first_path), config=live_config.LiveTestConfig()
+            results_path=str(first_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 0
     )
     seen_states[0].artifacts.system_uuid = "mutated-after-run"
     assert (
         await runner.main(
-            results_path=str(second_path), config=live_config.LiveTestConfig()
+            results_path=str(second_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 0
     )
@@ -6079,6 +6096,7 @@ async def test_main_stamps_run_provenance_into_the_results_document(
         await runner.main(
             results_path=str(results_path),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
             environment=("V10R3", "POWER10"),
         )
         == 0
@@ -6123,7 +6141,9 @@ async def test_main_redacts_direct_failure_before_persisting(
 
     assert (
         await runner.main(
-            results_path=str(results_path), config=live_config.LiveTestConfig()
+            results_path=str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6210,7 +6230,9 @@ async def test_main_scrubs_session_failure_data(monkeypatch, tmp_path, capsys, b
     results_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(results_path), config=live_config.LiveTestConfig()
+            results_path=str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6328,7 +6350,9 @@ async def test_header_entity_decoding_preserves_unrelated_diagnostics(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6464,7 +6488,9 @@ async def test_session_header_echoes_are_redacted_at_both_sinks(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6521,7 +6547,9 @@ async def test_xml_cookie_echoes_before_complete_or_truncated_source(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6628,7 +6656,9 @@ async def test_raw_cookie_and_truncated_attribute_echoes(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6679,7 +6709,9 @@ async def test_named_container_credentials_reach_both_failure_sinks(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6751,7 +6783,9 @@ async def test_failure_redaction_resource_exhaustion_fails_closed(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6827,7 +6861,12 @@ async def test_main_rejects_unknown_numeric_workflow(monkeypatch, tmp_path):
     results_path = tmp_path / "unknown.json"
 
     assert (
-        await runner.main(999, str(results_path), config=live_config.LiveTestConfig())
+        await runner.main(
+            999,
+            str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
+        )
         == 1
     )
 
@@ -9089,6 +9128,7 @@ async def test_an_unrecordable_schema_version_is_warned_before_the_run(
         await runner.main(
             results_path=str(tmp_path / "results.json"),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
             environment=("V10R3", "POWER10"),
         )
         == 0
@@ -9406,7 +9446,9 @@ async def test_main_writes_partial_results_when_a_subtask_raises(
 
     with pytest.raises(type(error)) as raised:
         await runner.main(
-            results_path=str(results_path), config=live_config.LiveTestConfig()
+            results_path=str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
 
     assert raised.value is error
@@ -9440,6 +9482,7 @@ async def test_partial_results_write_failure_does_not_mask_the_run_failure(
         await runner.main(
             results_path=str(tmp_path / "results.json"),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
 
     assert raised.value is error
@@ -9510,6 +9553,7 @@ async def test_detach_probe_dispatches_only_the_probe_and_stamps_private_results
             detach_probe=True,
             results_path=str(path),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 0
     )
@@ -9873,6 +9917,7 @@ async def test_system_profiles_checkpoint_precedes_effect(monkeypatch, tmp_path)
             group="system-profiles",
             results_path=str(destination),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
     assert effects == ["effect-boundary"]
     assert json.loads(destination.read_text())["run"]["partial"] is True
@@ -10076,6 +10121,7 @@ def test_runner_writes_publishable_source_provenance_outside_checkout(
                 subtask_filter=52,
                 results_path=str(path),
                 config=live_config.LiveTestConfig(),
+                hmc_config=HMCConfig(),
             )
         )
         == 0
