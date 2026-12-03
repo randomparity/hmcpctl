@@ -1,0 +1,903 @@
+"""ST42 guard and recovery behavior against an offline VIOS model."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shlex
+import sys
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import httpx
+import pytest
+from defusedxml import ElementTree as DET
+
+from hmcpctl.client.volume_group_lifecycle import vios_identity
+from hmcpctl.config import HMCConfig
+from hmcpctl.xmlutil import localname, parse_feed
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+from live_test import config as live_config
+from live_test import runner
+from live_test import st42_identity as st42
+from live_test.arms.released_volume_group import run_released_volume_group
+from live_test.st42_native import ReleasedClient
+
+from hmcpctl.client.core import HMCClient
+
+PV = "hdisk9"
+PVID = "0000000000000009"
+GROUP = "hpvg1234abcd"
+
+
+def captured_entry(name):
+    path = Path(__file__).parent / "fixtures" / "live" / f"{name}.json"
+    return DET.fromstring(json.loads(path.read_text())["body"])
+
+
+def atom_feed(entries, path):
+    ns = "{http://www.w3.org/2005/Atom}"
+    feed = ET.Element(ns + "feed")
+    ET.SubElement(feed, ns + "link", {"rel": "self", "href": path})
+    feed.extend(entries)
+    return ET.tostring(feed)
+
+
+def set_field(node, tag, value):
+    node.find("{*}" + tag).text = value
+
+
+def group_xml(name, pv, uid, device, volume):
+    entry = captured_entry("rest-volume-group")
+    original = entry.find("{*}id").text
+    entry = DET.fromstring(ET.tostring(entry).replace(original.encode(), uid.encode()))
+    resource = entry.find("{*}content")[0]
+    set_field(resource, "GroupName", name)
+    set_field(resource, "GroupSerialID", uid + "-serial")
+    set_field(resource, "UniqueDeviceID", uid + "-device")
+    member = resource.find("{*}PhysicalVolumes/{*}PhysicalVolume")
+    for field, value in (
+        ("VolumeName", pv),
+        ("UniqueDeviceID", device),
+        ("VolumeUniqueID", volume),
+    ):
+        set_field(member, field, value)
+    return entry
+
+
+class Inventory:
+    """Replay capture-shaped REST responses and independent VIOS CLI observations."""
+
+    def __init__(self, fault):
+        self.fault = fault
+        self.vios = parse_feed(ET.tostring(captured_entry("rest-vios-entry")))[0]
+        self.uuid, self.name, self.system = vios_identity(self.vios)
+        self.number = int(self.vios["Resource"]["PartitionID"])
+        self.gid = captured_entry("rest-volume-group").find("{*}id").text.lower()
+        self.device = "d" * 46
+        self.volume = "c" * 42 if fault == "shared-secondary" else "a" * 42
+        self.root = "11111111-0000-4000-8000-000000000001"
+        self.peer = "22222222-0000-4000-8000-000000000002"
+        self.inside = False
+        self.created = self.consent = 0
+        self.calls = []
+        self.requests = []
+        self.detail_reads = 0
+        self.phase = None
+
+    def group(self, *, root=False, detail=False):
+        if root:
+            if self.fault in {"local-owned", "local-owned-available"}:
+                return group_xml("rootvg", PV, self.root, self.device, self.volume)
+            if self.fault in {"late-serial-claim", "late-device-claim"}:
+                group = group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+                claim = (
+                    "GroupSerialID"
+                    if self.fault == "late-serial-claim"
+                    else "UniqueDeviceID"
+                )
+                value = self.gid + (
+                    "-serial" if self.fault == "late-serial-claim" else "-device"
+                )
+                set_field(group.find("{*}content")[0], claim, value)
+                return group
+            return group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+        uid = self.uuid if self.fault == "reused-group" and not detail else self.gid
+        volume = "changed" if detail and self.fault == "changed-detail" else self.volume
+        group = group_xml(GROUP, PV, uid, self.device, volume)
+        resource = group.find("{*}content")[0]
+        if (
+            self.created
+            and self.fault
+            in {
+                "backing-changed",
+                "backing-lost",
+                "device-backing-changed",
+                "device-backing-lost",
+            }
+            and self.phase == "created"
+        ):
+            field = resource.find(
+                "{*}UniqueDeviceID"
+                if self.fault.startswith("device-")
+                else "{*}GroupSerialID"
+            )
+            if self.fault.endswith("changed"):
+                field.text = "replacement"
+            else:
+                resource.remove(field)
+        if self.fault == ("late-detail-occupancy" if detail else "late-list-occupancy"):
+            set_field(resource, "FreeSpace", "1")
+        if self.fault == "case-route" and self.phase == "created":
+            group.find("{*}id").text = self.gid.upper()
+            resource.find("{*}Metadata/{*}Atom/{*}AtomID").text = self.gid.upper()
+            for link in group.findall("{*}link"):
+                link.set(
+                    "href", link.attrib["href"].replace(self.gid, self.gid.upper())
+                )
+        return group
+
+    def set_mapping_backing(self, collection, mappings):
+        if mappings and self.fault in {"mapped-neighbor", "mapped-release"}:
+            row = collection.find("{*}VirtualSCSIMapping")
+            storage = row.find("{*}Storage")
+            storage.remove(storage.find("{*}VirtualDisk"))
+            physical = self.group(root=self.fault == "mapped-neighbor").find(
+                ".//{*}PhysicalVolume"
+            )
+            storage.append(physical)
+            set_field(
+                row.find("{*}ServerAdapter"),
+                "BackingDeviceName",
+                physical.findtext("{*}VolumeName"),
+            )
+            target = row.find("{*}TargetDevice")[0]
+            target.tag = (
+                target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
+            )
+        else:
+            collection.clear()
+
+    def vios_entry(self, peer=False, *, mappings=False):
+        entry = captured_entry(
+            "rest-vios-scsi-mapping" if mappings else "rest-vios-entry"
+        )
+        resource = entry.find("{*}content")[0]
+        set_field(
+            resource,
+            "SystemName",
+            "wrong-system" if self.fault == "wrong-rest-system" else "sys-A",
+        )
+        keep = {
+            "Metadata",
+            "PartitionType",
+            "PartitionID",
+            "PartitionUUID",
+            "PartitionName",
+            "SystemName",
+            "AssociatedManagedSystem",
+            "VirtualSCSIMappings",
+            "PhysicalVolumes",
+        }
+        for node in list(resource):
+            if localname(node.tag) not in keep:
+                resource.remove(node)
+        self.set_mapping_backing(resource.find("{*}VirtualSCSIMappings"), mappings)
+        volumes = resource.find("{*}PhysicalVolumes")
+        if volumes is not None:
+            volumes.clear()
+        for root in (True, False) if volumes is not None else ():
+            member = (
+                group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+                if root
+                else self.group()
+            ).find(".//{*}PhysicalVolume")
+            if (
+                not peer
+                and not root
+                and self.phase == "product-create"
+                and self.fault
+                in {"alias-conflict", "primary-conflict", "missing-released-path"}
+            ):
+                self.phase = "contradictory-selected-read"
+                if self.fault == "missing-released-path":
+                    continue
+                if self.fault == "alias-conflict":
+                    set_field(member, "UniqueDeviceID", "e" * 46)
+                else:
+                    set_field(member, "VolumeName", "hdisk7")
+            if peer and not root and self.fault == "healthy-peer":
+                set_field(member, "VolumeName", "hdisk71")
+            if peer and not root and self.fault == "peer-secondary-disagrees":
+                set_field(member, "VolumeUniqueID", "e" * 42)
+            set_field(
+                member,
+                "AvailableForUsage",
+                "false"
+                if root
+                or (self.inside and not peer)
+                or (
+                    peer
+                    and self.fault
+                    not in {
+                        "peer-secondary-disagrees",
+                        "healthy-peer",
+                        "peer-mapping",
+                        "product-peer-number",
+                    }
+                )
+                else "true",
+            )
+            if self.fault in {"local-owned", "not-free"} and not root:
+                set_field(member, "AvailableForUsage", "false")
+            volumes.append(member)
+        if peer:
+            set_field(resource, "PartitionName", "peer-vios")
+            set_field(
+                resource,
+                "PartitionID",
+                str(self.number) if self.fault == "peer-collision" else "14",
+            )
+            return DET.fromstring(
+                ET.tostring(entry)
+                .replace(self.uuid.upper().encode(), self.peer.encode())
+                .replace(self.uuid.encode(), self.peer.encode())
+            )
+        return entry
+
+    def transport(self, request):
+        path, method = request.url.path, request.method
+        if path == "/rest/api/web/Logon":
+            return httpx.Response(
+                200,
+                text="<LogonResponse><X-API-Session>test</X-API-Session></LogonResponse>",
+            )
+        self.requests.append((method, path))
+        if method == "GET":
+            if path.endswith("/quick/All"):
+                return httpx.Response(
+                    200, json=[{"SystemName": "sys-A", "UUID": self.system}]
+                )
+            if path.endswith("/VirtualIOServer"):
+                entries = [] if self.fault == "wrong-vios" else [self.vios_entry()]
+                if self.fault in {
+                    "peer-owned",
+                    "peer-secondary-disagrees",
+                    "healthy-peer",
+                    "product-peer-number",
+                    "peer-collision",
+                    "rest-only-peer",
+                    "peer-mapping",
+                }:
+                    peer_row = self.vios_entry(peer=True)
+                    if self.fault == "product-peer-number" and self.phase in {
+                        "product-create",
+                        "product-delete",
+                    }:
+                        set_field(
+                            peer_row.find("{*}content")[0],
+                            "PartitionID",
+                            str(self.number),
+                        )
+                        self.phase = "conflicting-product-peer-read"
+                    entries.append(peer_row)
+                data = atom_feed(entries, path)
+            elif path.endswith("/VolumeGroup"):
+                rows = [self.group(root=True)]
+                if self.inside:
+                    rows.append(self.group())
+                elif self.fault == "occupied-name":
+                    rows.append(
+                        group_xml(GROUP, "hdisk7", self.gid, "e" * 46, "f" * 42)
+                    )
+                if self.peer in path:
+                    rows = []
+                if self.peer in path and self.fault == "peer-owned":
+                    group = group_xml(
+                        "peer-owned", PV, self.gid, self.device, self.volume
+                    )
+                    group = DET.fromstring(
+                        ET.tostring(group).replace(
+                            self.uuid.upper().encode(), self.peer.encode()
+                        )
+                    )
+                    rows = [group]
+                data = atom_feed(rows, path)
+            elif path.lower().endswith(("/" + self.uuid, "/" + self.peer)):
+                entry = self.vios_entry(
+                    peer=self.peer in path, mappings=bool(request.url.query)
+                )
+                if request.url.query and (
+                    self.fault == "mapping-number"
+                    or (self.fault == "peer-mapping" and self.peer in path)
+                ):
+                    set_field(entry.find("{*}content")[0], "PartitionID", "600")
+                data = ET.tostring(entry)
+            else:
+                assert path.lower().endswith("/" + self.gid)
+                if (
+                    self.fault == "product-refusal-error"
+                    and self.phase == "product-reduce"
+                ):
+                    return httpx.Response(503)
+                self.detail_reads += 1
+                group = self.group(detail=True)
+                if self.fault == "divergent-native" and self.detail_reads == 3:
+                    volumes = group.find(".//{*}PhysicalVolumes")
+                    volumes.append(self.group(root=True).find(".//{*}PhysicalVolume"))
+                data = ET.tostring(group)
+            if self.fault == "partial-feed" and path.endswith("/VolumeGroup"):
+                return httpx.Response(
+                    200, content=data, headers={"Content-Range": "items 0-0/2"}
+                )
+            return httpx.Response(200, content=data)
+        if method == "PUT":
+            assert path.lower().endswith("/" + self.uuid + "/volumegroup")
+            self.created += 1
+            self.inside = self.fault != "delayed"
+            doc = DET.fromstring(request.content)
+            assert doc.findtext("{*}GroupName") == GROUP
+            assert [
+                m.findtext("{*}VolumeName")
+                for m in doc.findall("{*}PhysicalVolumes/{*}PhysicalVolume")
+            ] == [PV]
+            if self.fault == "lost-create":
+                raise httpx.ReadError("reply lost", request=request)
+            if self.fault in {"baseline-receipt", "padded-receipt"}:
+                receipt = group_xml(
+                    GROUP,
+                    PV,
+                    self.root if self.fault == "baseline-receipt" else self.gid,
+                    self.device,
+                    self.volume,
+                )
+                if self.fault == "padded-receipt":
+                    receipt.find("{*}id").text = " " + self.gid + " "
+                return httpx.Response(201, content=ET.tostring(receipt))
+            if self.fault == "single-feed-receipt":
+                return httpx.Response(201, content=atom_feed([self.group()], path))
+            if self.fault == "unreadable-receipt":
+                return httpx.Response(201, content=b"<entry>")
+            if self.fault == "multiple-receipts":
+                return httpx.Response(
+                    201, content=atom_feed([self.group(), self.group()], path)
+                )
+            body = (
+                b""
+                if self.fault == "missing-receipt"
+                else ET.tostring(
+                    self.group(detail=False)
+                    if self.fault != "reused-group"
+                    else group_xml(GROUP, PV, self.gid, self.device, self.volume)
+                )
+            )
+            return httpx.Response(201, content=body)
+        assert method == "DELETE" and path.lower().endswith("/" + self.gid)
+        assert request.content == b""
+        self.consent += 1
+        self.inside = self.fault == "delayed-delete"
+        if self.fault in {"lost-delete", "lost-and-unreadable"}:
+            raise httpx.ReadError("reply lost", request=request)
+        return httpx.Response(204)
+
+    async def call_tool(self, tool, args):
+        self.calls.append((tool, args))
+        assert tool == "hmc_run_command"
+        return SimpleNamespace(data=self.command(args["cmd"]))
+
+    def command(self, cmd):
+        if cmd.startswith("lssyscfg"):
+            number = self.number + (self.fault == "wrong-cli")
+            selected = f"{self.name},{number},vioserver,{self.root if self.fault == 'wrong-cli-uuid' else self.uuid}"
+            if self.fault in {
+                "cli-only-peer",
+                "peer-secondary-disagrees",
+                "healthy-peer",
+                "product-peer-number",
+                "peer-owned",
+                "peer-collision",
+                "peer-mapping",
+            }:
+                return selected + f"\npeer-vios,14,vioserver,{self.peer}"
+            return selected
+        parts = shlex.split(cmd)
+        assert parts[:5] == ["viosvrcmd", "-m", "sys-A", "--id", str(self.number)]
+        inner = parts[-1]
+        if inner == st42.COMMANDS[0]:
+            pvid = "000000000000beef" if self.fault == "reused-disk" else PVID
+            extra = f"\nhdisk8:{PVID}:None" if self.fault == "duplicate-pvid" else ""
+            if self.fault == "other-assignment":
+                extra = "\nhdisk7:0000000000000007:unlisted"
+            owner = "None" if self.fault == "neighbor-unassigned" else "rootvg"
+            return f"{PV}:{pvid}:{GROUP if self.inside else 'None'}\nhdisk0:0000000000000001:{owner}{extra}"
+        if inner == st42.COMMANDS[1]:
+            if self.consent and self.fault in {"readback", "lost-and-unreadable"}:
+                raise RuntimeError("independent disk inventory failed")
+            pvid = "000000000000beef" if self.fault == "reused-disk" else PVID
+            return ":" if self.inside else f"{PV}:{pvid}:1000"
+        if inner == "lsvg":
+            return f"rootvg\n{GROUP}" if self.inside else "rootvg"
+        if inner == f"lsvg -pv {GROUP} -field pvname -fmt :":
+            return PV + ("\nhdisk8" if self.fault == "extra-member" else "")
+        assert inner == f"lsvg -lv {GROUP}"
+        header = "another-group" if self.fault == "wrong-lv-header" else GROUP
+        return f"{header}:\nLV NAME TYPE LPs PPs PVs LV STATE MOUNT POINT\n" + (
+            "op-disk jfs2 1 1 1 open/syncd N/A\n" if self.fault == "nonempty" else ""
+        )
+
+
+def setup_case(monkeypatch, fault=None):
+    model = Inventory(fault)
+    config = HMCConfig(
+        host="hmc.test", port=443, user="tester", password="p", verify_ssl=True
+    )
+    state = runner.RunState(
+        config=live_config.LiveTestConfig(
+            system_name="sys-A", vdisk_volume_group_name="rootvg"
+        ),
+        hmc_config=config,
+    )
+    release = st42.Release("sys-A", model.name, PV, PVID, GROUP)
+    monkeypatch.setattr(
+        HMCClient,
+        "_new_http_client",
+        lambda self, port: httpx.AsyncClient(
+            base_url=self.config.base_url,
+            transport=httpx.MockTransport(model.transport),
+        ),
+    )
+    return state, model, ReleasedClient(config, release)
+
+
+@pytest.mark.parametrize(
+    "fault, puts, deletes, accepted",
+    [
+        (None, 1, 1, True),
+        ("case-route", 1, 1, True),
+        ("baseline-receipt", 1, 0, False),
+        ("padded-receipt", 1, 1, True),
+        ("peer-secondary-disagrees", 0, 0, False),
+        ("healthy-peer", 1, 1, True),
+        ("neighbor-unassigned", 0, 0, False),
+        ("shared-secondary", 1, 1, True),
+        ("mapped-neighbor", 1, 1, True),
+        ("mapped-release", 0, 0, False),
+        ("occupied-name", 0, 0, False),
+        ("wrong-rest-system", 0, 0, False),
+        ("partial-feed", 0, 0, False),
+        ("other-assignment", 0, 0, False),
+        ("wrong-cli", 0, 0, False),
+        ("wrong-vios", 0, 0, False),
+        ("peer-owned", 0, 0, False),
+        ("divergent-native", 1, 0, False),
+        ("unreadable-receipt", 1, 0, False),
+        ("delayed", 1, 0, False),
+        ("readback", 1, 1, False),
+        ("lost-and-unreadable", 1, 1, False),
+        ("local-owned", 0, 0, False),
+        ("local-owned-available", 0, 0, False),
+        ("not-free", 0, 0, False),
+        ("mapping-number", 0, 0, False),
+        ("peer-collision", 0, 0, False),
+        ("peer-mapping", 0, 0, False),
+        ("cli-only-peer", 0, 0, False),
+        ("rest-only-peer", 0, 0, False),
+        ("wrong-cli-uuid", 0, 0, False),
+        ("reused-disk", 0, 0, False),
+        ("duplicate-pvid", 0, 0, False),
+        ("backing-changed", 1, 0, False),
+        ("backing-lost", 1, 0, False),
+        ("device-backing-changed", 1, 0, False),
+        ("device-backing-lost", 1, 0, False),
+        ("reused-group", 1, 0, False),
+        ("changed-detail", 1, 0, False),
+        ("missing-receipt", 1, 0, False),
+        ("multiple-receipts", 1, 0, False),
+        ("single-feed-receipt", 1, 1, True),
+        ("lost-create", 1, 0, False),
+        ("lost-delete", 1, 1, False),
+        ("delayed-delete", 1, 1, False),
+        ("extra-member", 1, 0, False),
+        ("nonempty", 1, 0, False),
+        ("wrong-lv-header", 1, 0, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
+    state, model, native = setup_case(monkeypatch, fault)
+    events = []
+
+    def checkpoint(event):
+        events.append(event)
+        model.phase = event.event
+
+    async with native:
+        facts = await run_released_volume_group(state, model, native, checkpoint)
+    trace = Counter(method for method, _ in model.requests)
+    assert facts == {key: trace[key] for key in ("PUT", "POST", "DELETE")}
+    assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}, state.results
+    assert state.results[-1]["status"] == ("PASS" if accepted else "FAIL")
+    assert state.results[-2]["native_storage_dispatches"] == facts
+    if fault == "mapped-release":
+        assert any("mapping" in str(row["data"]).lower() for row in state.results)
+    if fault == "peer-mapping":
+        assert any("contradicts CLI" in str(row["data"]) for row in state.results)
+    if fault == "peer-secondary-disagrees":
+        assert any("same native device" in str(row["data"]) for row in state.results)
+    if fault == "baseline-receipt":
+        assert [e.event for e in events] == ["create-intent"]
+        assert native.group is None
+    if fault in {"readback", "lost-and-unreadable"}:
+        outcomes = {row["tool"]: row["status"] for row in state.results}
+        assert outcomes["ST42 consented deletion"] == (
+            "FAIL" if fault == "lost-and-unreadable" else "PASS"
+        )
+        assert outcomes["ST42 independent inventory observation"] == "FAIL"
+    if accepted:
+        assert [e.event for e in events] == [
+            "create-intent",
+            "created",
+            "delete-intent",
+        ]
+        assert events[1].group.native_ids == (model.device, model.volume)
+        assert events[1].group.uuid == model.gid
+        assert events[1].dispatches == {"PUT": 1, "POST": 0, "DELETE": 0}
+        assert (
+            sum(
+                row["tool"].startswith("ST42 refusal") and row["status"] == "PASS"
+                for row in state.results
+            )
+            == 3
+        )
+        assert not model.inside and not state.observations
+
+
+@pytest.mark.parametrize(
+    "kind,puts,deletes",
+    [
+        ("checkpoint-before-create", 0, 0),
+        ("deferred-checkpoint", 0, 0),
+        ("after-request-hook", 0, 0),
+        ("runtime-hook-failure", 0, 0),
+        ("receipt", 1, 0),
+        ("terminal-delete", 1, 0),
+        ("interrupted-after-receipt", 1, 0),
+        ("interrupt-create-intent", 0, 0),
+        ("unexpected-callback-failure", 0, 0),
+        ("transport-selection", 0, 0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, deletes):
+    state, model, native = setup_case(monkeypatch)
+    events = []
+
+    def checkpoint(event):
+        events.append(event)
+        if kind == "interrupt-create-intent" and event.event == "create-intent":
+            raise asyncio.CancelledError()
+        if kind == "unexpected-callback-failure":
+            raise RuntimeError("checkpoint X-API-Session: sham-session-secret")
+        if kind == "deferred-checkpoint":
+
+            async def deferred():
+                pytest.fail("deferred checkpoint must never authorize a write")
+
+            return deferred()
+        if event.event == "create-intent" and kind == "checkpoint-before-create":
+            raise OSError("checkpoint unavailable")
+        if event.event == "created" and kind == "receipt":
+            raise OSError("receipt checkpoint unavailable")
+        if event.event == "delete-intent" and kind == "terminal-delete":
+            raise OSError("removal checkpoint unavailable")
+        if event.event == "created" and kind == "interrupted-after-receipt":
+            raise asyncio.CancelledError()
+
+    async with native:
+
+        async def refuse_built(request):
+            if request.method == "PUT" and request.url.path.endswith("/VolumeGroup"):
+                error = RuntimeError if kind == "runtime-hook-failure" else ValueError
+                raise error("selected request rejected after build before transport")
+
+        if kind in {"after-request-hook", "runtime-hook-failure"}:
+            native._http.event_hooks["request"].append(refuse_built)
+        if kind == "transport-selection":
+            original_select = native._http._transport_for_url
+
+            def select(url):
+                if url.path.endswith("/VolumeGroup") and native.pending_method == "PUT":
+                    raise ValueError("no transport selected")
+                return original_select(url)
+
+            monkeypatch.setattr(native._http, "_transport_for_url", select)
+        if kind in {"interrupted-after-receipt", "interrupt-create-intent"}:
+            with pytest.raises(asyncio.CancelledError):
+                await run_released_volume_group(state, model, native, checkpoint)
+            observed = state.results[-2]["native_storage_dispatches"]
+            assert observed == {"PUT": puts if puts else None, "POST": 0, "DELETE": 0}
+            if puts:
+                assert events[-1].group.uuid == model.gid
+                assert events[-1].dispatches["PUT"] == 1
+        else:
+            facts = await run_released_volume_group(state, model, native, checkpoint)
+            assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}
+    assert (model.created, model.consent) == (puts, deletes)
+    assert not any(method == "POST" for method, _ in model.requests)
+    assert state.results[-1]["status"] == "FAIL"
+    assert "sham-session-secret" not in json.dumps(state.results)
+
+
+@pytest.mark.asyncio
+async def test_mismatched_reader_source_refuses_without_storage_reads(monkeypatch):
+    state, model, native = setup_case(monkeypatch)
+    state.hmc_config = HMCConfig(host="another.test", user="tester")
+    async with native:
+        facts = await run_released_volume_group(
+            state, model, native, lambda event: pytest.fail("unexpected checkpoint")
+        )
+    assert facts == {"PUT": 0, "POST": 0, "DELETE": 0}
+    assert model.requests == []
+
+
+@pytest.fixture
+def promotion_repo(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "candidate"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            str(Path(__file__).resolve().parents[1]),
+            str(repo),
+        ],
+        check=True,
+    )
+    head = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+    return repo, head
+
+
+@pytest.mark.asyncio
+async def test_native_and_served_evidence_reach_their_actual_consumers(
+    monkeypatch, promotion_repo
+):
+    from datetime import UTC, datetime
+
+    import promote_live_observations as promotion
+    from fastmcp import Client
+    from live_test import evidence
+    from live_test.arms import storage
+
+    from hmcpctl.authorization.access_policy import compile_access_policy
+    from hmcpctl.server import TOOL_SECURITY, create_mcp
+
+    state, model, native = setup_case(monkeypatch)
+    async with native:
+        assert await run_released_volume_group(
+            state, model, native, lambda _: None
+        ) == {"PUT": 1, "POST": 0, "DELETE": 1}
+    assert not state.observations and not any(
+        "cli_observation" in row for row in state.results
+    )
+    tool = "hmc_list_volume_groups"
+    grant = {"tools": [tool], "connections": ["<default>"], "targets": "all-targets"}
+    policy = compile_access_policy(
+        {"policies": {"reads": {"grants": [grant]}}},
+        "reads",
+        TOOL_SECURITY,
+        "test.toml",
+    )
+    for key, value in {
+        "HMC_HOST": "hmc.test",
+        "HMC_PORT": "443",
+        "HMC_USER": "tester",
+        "HMC_PASSWORD": "p",
+    }.items():
+        monkeypatch.setenv(key, value)
+    async with Client(create_mcp(policy, catalog="registered")) as served:
+        status, groups = await state.call(served, tool, vios_name_or_uuid=model.uuid)
+    assert status == "PASS" and {group["name"] for group in groups} == {"rootvg"}
+    state.artifacts.vios_partition_id = model.number
+    await storage._verify_volume_groups(model, state, groups, True)
+
+    repo, head = promotion_repo
+    results = repo / "test-results-storage.json"
+    sidecar = evidence.observations_path(str(results))
+    assert evidence.emit_observations(
+        state, sidecar, ("V10R3", "POWER10"), "V1_0", repo
+    )
+    now = datetime.now(UTC)
+    results.write_text(
+        json.dumps(
+            {
+                "run": {
+                    "group": "storage",
+                    "subtasks": runner.SUBTASK_GROUPS["storage"],
+                    "partial": False,
+                    "tree_clean": True,
+                    "tested_commit": head,
+                    "schema_version": "V1_0",
+                    "finished": now.isoformat(),
+                },
+                "results": state.results,
+            }
+        )
+    )
+    run, rows = promotion._read_run(results, head, now)
+    operation = "storage.list_volume_groups"
+    registry = {
+        tool.operation: tool.handler
+        for tool in evidence.capability_registry.discover_registry()
+    }
+    fingerprints = {
+        operation: evidence.capability_closure.closure_fingerprint(
+            repo, registry[operation].rsplit(".", 1)[0]
+        )
+    }
+    accepted = promotion._rows(rows, run, fingerprints, now)
+    assert [
+        (row["operation"], row["observation"]["id"], row["observation"]["result"])
+        for row in accepted
+    ] == [(operation, "st3-hmc-list-volume-groups", "passed")]
+    assert not any("cli_observation" in row for row in state.results)
+
+
+@pytest.mark.parametrize(
+    "fault,method,puts",
+    [
+        ("local-owned-available", "arm_create", 0),
+        ("late-detail-occupancy", "arm_delete", 1),
+        ("late-list-occupancy", "arm_delete", 1),
+        ("late-serial-claim", "arm_delete", 1),
+        ("late-device-claim", "arm_delete", 1),
+    ],
+)
+@pytest.mark.asyncio
+async def test_terminal_recheck_uses_both_current_views(
+    monkeypatch, fault, method, puts
+):
+    state, model, native = setup_case(monkeypatch)
+    original = getattr(native, method)
+
+    def late_change(*args):
+        *bindings, check = args
+
+        async def observe_changed_inventory():
+            model.fault = fault
+            await check()
+
+        original(*bindings, observe_changed_inventory)
+
+    monkeypatch.setattr(native, method, late_change)
+    async with native:
+        counts = await run_released_volume_group(state, model, native, lambda _: None)
+    assert counts == {"PUT": puts, "POST": 0, "DELETE": 0}
+    assert (model.created, model.consent) == (puts, 0)
+    assert model.inside == bool(puts)
+    assert model.fault == fault
+    if fault == "local-owned-available":
+        assert any(
+            "already has a group owner" in str(row["data"]) for row in state.results
+        )
+
+
+@pytest.mark.parametrize(
+    "fault,op",
+    [
+        ("product-peer-number", "create"),
+        ("product-peer-number", "delete"),
+        ("product-refusal-error", "reduce"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_product_read_must_agree(monkeypatch, fault, op):
+    from hmcpctl.operations.storage import resources, volume_groups
+
+    state, model, native = setup_case(monkeypatch, fault)
+    operations = resources if op == "create" else volume_groups
+    entry = getattr(operations, f"{op}_volume_group")
+
+    async def mark_product_read(*args, **kwargs):
+        if op in {"create", "reduce"} or kwargs.get("acknowledge_data_loss"):
+            model.phase = f"product-{op}"
+        return await entry(*args, **kwargs)
+
+    monkeypatch.setattr(operations, f"{op}_volume_group", mark_product_read)
+    async with native:
+        counts = await run_released_volume_group(state, model, native, lambda _: None)
+    assert counts == {"PUT": int(op != "create"), "POST": 0, "DELETE": 0}, state.results
+    assert state.results[-1]["status"] == "FAIL"
+    if op == "reduce":
+        assert any(
+            row["tool"] == "ST42 refusal reduce" and row["status"] == "FAIL"
+            for row in state.results
+        )
+    else:
+        assert model.phase == "conflicting-product-peer-read"
+        assert any("contradicts CLI" in str(row["data"]) for row in state.results)
+
+
+@pytest.mark.parametrize(
+    "fault", ["alias-conflict", "primary-conflict", "missing-released-path"]
+)
+@pytest.mark.asyncio
+async def test_selected_disk_agrees_in_product_create_read(monkeypatch, fault):
+    from hmcpctl.operations.storage import resources
+
+    state, model, native = setup_case(monkeypatch, fault)
+    create = resources.create_volume_group
+
+    async def product_create(*args, **kwargs):
+        model.phase = "product-create"
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(resources, "create_volume_group", product_create)
+    intents = []
+
+    def checkpoint(event):
+        intents.append(event.event)
+        raise OSError("test stopped at an unexpected intent")
+
+    async with native:
+        counts = await run_released_volume_group(state, model, native, checkpoint)
+    assert model.phase == "contradictory-selected-read"
+    assert not intents
+    assert counts == {"PUT": 0, "POST": 0, "DELETE": 0}
+    assert all(method == "GET" for method, _ in model.requests)
+    assert any("released local disk" in str(row["data"]) for row in state.results)
+
+
+@pytest.mark.parametrize(
+    "entered", [False, True], ids=["before-transport", "after-transport"]
+)
+@pytest.mark.asyncio
+async def test_cancellation_at_consented_delete(monkeypatch, entered):
+    original_transport = Inventory.transport
+
+    def transport(model, request):
+        response = original_transport(model, request)
+        if (
+            entered
+            and request.method == "DELETE"
+            and request.url.path.endswith(model.gid)
+        ):
+            raise asyncio.CancelledError()
+        return response
+
+    monkeypatch.setattr(Inventory, "transport", transport)
+    state, model, native = setup_case(monkeypatch)
+    events = []
+    async with native:
+
+        async def stop_before(request):
+            if (
+                not entered
+                and request.method == "DELETE"
+                and request.url.path.endswith(model.gid)
+            ):
+                raise asyncio.CancelledError()
+
+        native._http.event_hooks["request"].append(stop_before)
+        with pytest.raises(asyncio.CancelledError):
+            await run_released_volume_group(state, model, native, events.append)
+    trace = Counter(method for method, _ in model.requests)
+    assert (trace["PUT"], trace["POST"], trace["DELETE"]) == (1, 0, int(entered))
+    assert [event.event for event in events] == [
+        "create-intent",
+        "created",
+        "delete-intent",
+    ]
+    assert events[1].group.uuid == model.gid
+    assert state.results[-2]["native_storage_dispatches"] == {
+        "PUT": 1,
+        "POST": 0,
+        "DELETE": 1 if entered else None,
+    }
