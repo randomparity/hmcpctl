@@ -127,13 +127,13 @@ def _output_budget(limit: int | None) -> Generator[_BoundedOutput | None]:
     try:
         yield budget
     except Exception:
-        if budget.failure is None:
+        if budget.failure is None and task.cancelling() <= cancellations:
             raise
+    # gather can deliver a reader error after accepting parent cancellation.
+    # The command's timeout has already withdrawn its own cancellation here.
+    if task.cancelling() > cancellations:
+        raise asyncio.CancelledError() from None
     if budget.failure is not None:
-        # gather can deliver a reader error after accepting parent cancellation.
-        # The command's timeout has already withdrawn its own cancellation here.
-        if task.cancelling() > cancellations:
-            raise asyncio.CancelledError() from None
         raise HMCCLIError(budget.failure) from None
 
 

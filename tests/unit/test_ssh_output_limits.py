@@ -392,7 +392,10 @@ async def test_served_command_incomplete_errors_hide_arguments_and_output(
 
 
 @pytest.mark.asyncio
-async def test_new_cancellation_wins_race_with_reader_overflow(monkeypatch):
+@pytest.mark.parametrize("reader_failure", ["overflow", "read-error"])
+async def test_new_cancellation_wins_race_with_reader_failure(
+    monkeypatch, reader_failure
+):
     conn, process = bounded_connection(monkeypatch)
     sibling_started = asyncio.Event()
     sibling_done = asyncio.Event()
@@ -403,8 +406,10 @@ async def test_new_cancellation_wins_race_with_reader_overflow(monkeypatch):
 
     async def read_stdout(_size):
         await sibling_started.wait()
-        # Queue cancellation before gather can deliver this reader's overflow.
+        # Queue cancellation before gather can deliver this reader's failure.
         asyncio.get_running_loop().call_soon(cancel_command)
+        if reader_failure == "read-error":
+            raise OSError("simulated reader close")
         return b"xx"
 
     async def read_stderr(_size):
