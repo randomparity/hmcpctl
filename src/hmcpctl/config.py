@@ -580,6 +580,14 @@ class ConfigError(ValueError):
     """Raised when hmcpctl/config.toml is invalid or a profile cannot be selected."""
 
 
+class _MissingProfilePassword(ConfigError):
+    """Preserve nonsecret field presence when the selected password cannot resolve."""
+
+    def __init__(self, message: str, entry: dict[str, Any]):
+        super().__init__(message)
+        self.identity = {key: entry[key] for key in ("host", "user") if key in entry}
+
+
 class NoProfileSelectedError(ConfigError):
     """Raised when no argument, environment variable, or default selects a profile."""
 
@@ -991,8 +999,8 @@ def _resolved_profile_fields(
         if secret is None and supplementary_passwords is not None:
             secret = supplementary_passwords.get(var)
         if secret is None:
-            raise ConfigError(
-                f"{path}: profile {name!r}: password_env={var!r} is not set"
+            raise _MissingProfilePassword(
+                f"{path}: profile {name!r}: password_env={var!r} is not set", entry
             )
         entry["password"] = secret
 

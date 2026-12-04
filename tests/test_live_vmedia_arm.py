@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, Mock
 
 import click
 import pytest
+from live_connection import offline_hmc_config
 from typer.main import get_command
 
 from hmcpctl import cli
@@ -824,7 +825,7 @@ async def test_st18_runner_exit_and_results(
         return await hmc.call(client, tool, **kwargs)
 
     monkeypatch.setattr(runner.RunState, "call", call)
-    hmc_config = runner.HMCConfig.from_mapping({})
+    hmc_config = offline_hmc_config()
     assert (
         await runner.main(16, str(results), config=config, hmc_config=hmc_config) == 0
     )
@@ -1474,11 +1475,13 @@ async def test_st18_upload_restores_original_iso_policy(
     supplement = tmp_path / ".env"
     monkeypatch.setattr(live_config, "ENV_FILE", supplement)
     name = "HMC_ISO_URL_ALLOWLIST"
-    explicit = policy.HMCConfig.from_mapping({})
+    explicit = offline_hmc_config()
     if source == "export":
         monkeypatch.setenv(name, "first.test")
         monkeypatch.setenv(name.lower(), "last.test")
     if source == "file":
+        monkeypatch.setenv("HMC_HOST", "hmc.test")
+        monkeypatch.setenv("HMC_USER", "operator")
         monkeypatch.setenv("HMC_PASSWORD", "fixture")
         supplement.touch(mode=0o600)
         supplement.write_text(f"{name}=from-file.test\n")

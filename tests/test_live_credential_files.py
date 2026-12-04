@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from live_connection import offline_hmc_config
 
 from hmcpctl.config import HMCConfig
 
@@ -26,7 +27,9 @@ def _run_entry(entry, home):
     from hmcpctl.config import config_dir
 
     profile = config_dir() / "config.toml"
-    profile.parent.mkdir(parents=True, exist_ok=True)
+    for parent in reversed(profile.parents):
+        if parent.is_relative_to(home) and parent != home:
+            parent.mkdir(mode=0o700, exist_ok=True)
     profile.write_text((home / "profile").read_text())
     profile.chmod(0o600)
     if (home / "writable-profile").exists():
@@ -39,7 +42,8 @@ def _run_entry(entry, home):
     with (
         patch.object(socket, "getaddrinfo", side_effect=offline),
         patch.object(socket.socket, "connect", side_effect=offline),
-        patch.object(subprocess, "run", side_effect=offline),
+        patch.object(subprocess, "Popen", side_effect=offline),
+        patch("asyncssh.connect", side_effect=offline),
     ):
         return _check_entry(entry, home)
 
@@ -140,6 +144,9 @@ def _check_entry(entry, home):
         "omitted",
         "export",
         "missing",
+        "empty-host",
+        "partial-account",
+        "empty-password",
         "named-secret",
         "exported-secret",
         "scenario-secret",
@@ -174,6 +181,8 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
     if mode == "observation-secret":
         named = "LIVE_TEST_ENV_HMC_RELEASE"
     profile = f'default_profile="selected"\n[profiles.selected]\nhost="profile.test"\nuser="operator"\npassword_env="{named}"\n'
+    if mode == "partial-account":
+        profile = profile.replace('user="operator"\n', "")
     if mode != "omitted":
         profile += "verify_ssl=true\nport=443\n"
     if mode == "inactive-observation":
@@ -199,6 +208,10 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
     )
     if mode not in ("missing", "exported-secret", "exported-scenario-secret"):
         content += f'{named}="{FIXTURE_VALUE}"\n'
+    if mode == "partial-account":
+        content = "\n".join(
+            line for line in content.split("\n") if not line.startswith("HMC_USER=")
+        )
     if mode == "partial-observations":
         content = "\n".join(
             line
@@ -226,6 +239,9 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
         XDG_CONFIG_HOME=str(tmp_path / "xdg"),
         PYTHONPATH=os.pathsep.join([str(ROOT / "scripts"), str(ROOT / "tests")]),
     )
+    if mode in ("empty-host", "empty-password"):
+        field = mode.removeprefix("empty-").upper()
+        env[f"HMC_{field}"] = ""
     if mode == "split-pair":
         env["HMC_ISO_BUILD_ENTRY"] = "/opt/build/iso-chain"
     if mode == "export":
@@ -255,6 +271,15 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
         assert FIXTURE_VALUE not in refusal.stdout + refusal.stderr
     assert FIXTURE_VALUE not in result.stdout + result.stderr
     actual = json.loads(result.stdout.splitlines()[-1])
+    if mode in ("empty-host", "partial-account", "empty-password", "missing"):
+        assert actual == [False]
+        if entry == "preflight":
+            field = "user" if mode == "partial-account" else mode.removeprefix("empty-")
+            missing = "HMC_PASSWORD" if mode == "missing" else f"HMC_{field.upper()}"
+            for name in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
+                expected = "MISSING" if name == missing else "set"
+                assert f"{name}={expected}" in result.stdout
+        return
     if mode in (
         "writable-profile",
         "acl-profile",
@@ -307,6 +332,7 @@ def private_connection(tmp_path, monkeypatch):
     def select(host):
         profile.write_text(
             f'default_profile="selected"\n[profiles.selected]\nhost="{host}"\n'
+            'user="operator"\n'
             f'password="fixture-{host}"\n'  # pragma: allowlist secret - disposable test value
         )
 
@@ -387,7 +413,7 @@ async def test_explicit_connection_blocks_a_derived_run_but_allows_other_explici
 ):
     entered = asyncio.Event()
     release = asyncio.Event()
-    explicit = HMCConfig.from_mapping({"host": "explicit.test"})
+    explicit = offline_hmc_config(host="explicit.test")
     observed = []
 
     async def dispatch(*, hmc_config, **kwargs):

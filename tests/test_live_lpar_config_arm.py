@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from live_connection import offline_hmc_config
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.operations.lpar.assignments import LparPcieWorkflowResult
@@ -754,7 +755,7 @@ async def test_actual_runner_preserves_exit_and_recovery_baseline(
     code = await runner.main(
         group="lpar-config",
         config=config,
-        hmc_config=HMCConfig.from_mapping({}),
+        hmc_config=offline_hmc_config(),
         results_path=str(result_path),
     )
     assert code == (0 if mode == "ok" else 1)

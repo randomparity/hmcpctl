@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from live_connection import offline_hmc_config
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -388,7 +389,7 @@ async def test_default_selection_excludes_new_arm_before_client_entry(
             None,
             str(result),
             config=config.LiveTestConfig(system_name="system"),
-            hmc_config=HMCConfig.from_mapping({}),
+            hmc_config=offline_hmc_config(),
             group=group,
         )
     tasks = json.loads(result.read_text())["run"]["subtasks"]

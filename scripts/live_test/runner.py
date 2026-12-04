@@ -245,11 +245,14 @@ def _run_environment(*, publish: bool):
                 _environment_writer = False
 
 
-def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
+def _bootstrap_config(
+    added: dict[str, str] | None = None, *, presence: dict[str, bool] | None = None
+) -> HMCConfig | None:
     """Resolve the selected profile and compose one environment for every live caller."""
     from hmcpctl.config import (
         ConfigError,
         NoProfileSelectedError,
+        _MissingProfilePassword,
         _resolved_profile_fields,
         config_dir,
     )
@@ -261,6 +264,7 @@ def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
         for _, key, value in shared.entries or ():
             supplement.setdefault(key, value)
         selected = os.environ.get("HMC_PROFILE", supplement.get("HMC_PROFILE"))
+        missing_password = False
         try:
             profile = _resolved_profile_fields(
                 document.data,
@@ -270,6 +274,9 @@ def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
             )
         except NoProfileSelectedError:
             profile = {}
+        except _MissingProfilePassword as error:
+            missing_password = True
+            profile = error.identity
         pending = {
             f"HMC_{name.upper()}": value
             for name, value in profile.items()
@@ -291,9 +298,22 @@ def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
             if key.lower() in _FOLDED_ENV_NAMES
         }
         effective = HMCConfig(**fields)
-        if not effective.password:
+        if presence is not None:
+            presence.update(
+                HMC_HOST=bool(effective.host),
+                HMC_USER=bool(effective.user),
+                HMC_PASSWORD=not missing_password and bool(effective.password),
+            )
+        if missing_password:
             print(
-                f"No HMC password found. Configure {config_dir() / 'config.toml'} or the private live environment."
+                "Could not resolve the selected profile password. Check its named password setting."
+            )
+            return None
+        try:
+            effective.validate_credentials()
+        except ValueError as error:
+            print(
+                f"{error}. Configure {config_dir() / 'config.toml'} or the private live environment."
             )
             return None
         for key in updates:
@@ -1216,6 +1236,8 @@ async def main(
                     hmc_config = _bootstrap_config(added)
                     if hmc_config is None:
                         return 1
+                else:
+                    hmc_config.validate_credentials()
             except ValueError as exc:
                 print(f"❌ {redact_failure_text(str(exc))}")
                 return 1

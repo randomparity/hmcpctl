@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from live_connection import offline_hmc_config
 from lpar.test_processor_quantities import (
     processor_boundary,  # noqa: F401 -- shared network boundary fixture
     processor_entry,
@@ -407,7 +408,7 @@ async def test_processor_arm_is_not_selected_by_default(monkeypatch, tmp_path):
         await runner.main(
             results_path=str(tmp_path / "results.json"),
             config=config.LiveTestConfig(system_name="sys-R1"),
-            hmc_config=HMCConfig.from_mapping({}),
+            hmc_config=offline_hmc_config(),
         )
         == 0
     )

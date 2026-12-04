@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, Mock
 import click
 import pytest
 from conftest import live_fixture
+from live_connection import offline_hmc_config
 from typer.main import get_command
 
 from hmcpctl import cli
@@ -57,8 +58,6 @@ def unarmed_creation_results(monkeypatch, tmp_path, request):
     from live_test import config as settings
     from live_test.arms import creation_memory_layout as arm
 
-    from hmcpctl.config import HMCConfig
-
     @asynccontextmanager
     async def served_client():
         yield object()
@@ -85,7 +84,7 @@ def unarmed_creation_results(monkeypatch, tmp_path, request):
                 group=arm.GROUP,
                 results_path=str(destination),
                 config=config,
-                hmc_config=HMCConfig.from_mapping({}),
+                hmc_config=offline_hmc_config(),
             )
         )
         == 0
@@ -3659,8 +3658,6 @@ def test_c07_real_unarmed_writer_recovery_route_and_forgery(
     from live_test import config as settings
     from live_test.arms import creation_memory as arm
 
-    from hmcpctl.config import HMCConfig
-
     @asynccontextmanager
     async def served():
         yield object()
@@ -3677,7 +3674,7 @@ def test_c07_real_unarmed_writer_recovery_route_and_forgery(
                 group=arm.GROUP,
                 results_path=str(path),
                 config=settings.LiveTestConfig(),
-                hmc_config=HMCConfig.from_mapping({}),
+                hmc_config=offline_hmc_config(),
             )
         )
         == 0

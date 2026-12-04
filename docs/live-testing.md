@@ -61,6 +61,35 @@ layers, so live configuration refuses an overlay-root container even when the
 files are on a mounted volume. Run directly on a supported Linux host or VM
 with a supported root filesystem, or on local macOS storage as described above.
 
+The private ST42 volume-group producer requires a host, account and REST
+password. Its served inventory uses that admitted configuration with the
+registered command on SSH port 22. The private selector supports literal
+`Host`, `HostName`, `Port` and `HostKeyAlias` directives, including a
+`Host *` section. Use the configured host and port 22; executable predicates,
+includes, host or port redirection and other directives refuse admission. An
+explicit key must be operator-private. Its adjacent `-cert.pub` or `.pub`
+companion, when present, must be readable, nonempty, valid and match the key.
+The private SSH connection requires a credential challenge, an account spelling
+preserved by SSH and a currently valid user certificate when one is selected.
+Enabled host verification requires a readable known-hosts file and binds the
+active conventional X.509 sources. The native client binds session cleanup to
+the origin that issued the token and retires that session before replacing it.
+
+On Linux, the private ST42 native client resolves OpenSSL's system CA file
+and directory before opening the connection and supplies those paths to TLS.
+If it cannot identify a usable default file or hashed CA directory, set
+`HMC_CA_BUNDLE` to the operator-approved PEM bundle.
+
+A selected certificate supplies the certified identity. The bound connection
+disables agent lookup and uses the admitted authentication method.
+
+The native source witness records the authenticated account, negotiated HTTPS
+port and nonsecret source digests. An implicit HTTPS port can fall back from
+443 to 12443. An explicitly configured port must match. The private recovery
+check compares the retained and current sources before logon, including for a
+confirmed zero-write observation. These checks support the private producer;
+the named lifecycle and terminal recovery integration are tracked separately.
+
 A runner invocation that publishes settings from files or serves an ISO requires
 exclusive use of the process environment. It removes file-derived settings on exit
 and restores the original ISO allowlist, including the case of caller exports,
