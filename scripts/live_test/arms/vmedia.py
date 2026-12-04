@@ -581,10 +581,27 @@ async def _delete_run_media(
     return absent
 
 
-def _refused_as_collision(st: str, data: object) -> bool:
+async def _check_iso_collision(client: Client, state: RunState, name: str) -> bool:
+    tool = "hmc_upload_iso (same-name reupload)"
+    status, data = await state.call(
+        client,
+        "hmc_upload_iso",
+        vios_name_or_uuid=state.artifacts.vios_uuid,
+        vg_uuid=state.artifacts.vmedia_vg_uuid,
+        media_name=name,
+        iso_source=state.config.iso_url,
+        expected=[_MEDIA_NAME_COLLISION],
+    )
+    if status == "PASS":
+        state.record(
+            18, tool, "FAIL", data, "Upload accepted a name already in the repository"
+        )
+        return False
+    state.record_with_expected(18, tool, status, data, [_MEDIA_NAME_COLLISION])
     return (
-        st == "FAIL"
+        status == "FAIL"
         and isinstance(data, CallFailure)
+        and data.exception_type != "InvalidDispatch"
         and _MEDIA_NAME_COLLISION.matches(data)
     )
 
@@ -626,18 +643,7 @@ async def vmedia_upload_iso(client: Client, state: RunState) -> None:
     uploaded, _ = await _upload_iso(client, state, 18, "http", name)
     after = await _list_media(client, state, 18, "post-upload")
     listed = after is not None and name in after
-    refused = False
-    if listed:
-        st, data = await state.call(
-            client,
-            "hmc_upload_iso",
-            vios_name_or_uuid=state.artifacts.vios_uuid,
-            vg_uuid=state.artifacts.vmedia_vg_uuid,
-            media_name=name,
-            iso_source=config.iso_url,
-        )
-        state.record(18, "hmc_upload_iso (same-name reupload)", st, data)
-        refused = _refused_as_collision(st, data)
+    refused = await _check_iso_collision(client, state, name) if listed else False
     # Whatever the upload returned, a listed run-owned ISO is removed here.
     removed = await _delete_run_media(client, state, 18, name) if listed else True
     if not listed and after is not None:
