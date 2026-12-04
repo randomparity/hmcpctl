@@ -119,7 +119,7 @@ def test_packet_digest_and_paths_before_credentials(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def live_boundary(tmp_path, monkeypatch):
+def ethernet_transport(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -156,10 +156,14 @@ def live_boundary(tmp_path, monkeypatch):
     rows = [adapter(UUID)]
     rows[0]["Resource"]["QualityOfServicePriority"] = "0"
     state = SimpleNamespace(
-        writes=[], reads=[], rows=rows, packet=value_packet, root=tmp_path
+        writes=[],
+        reads=[],
+        rows=rows,
+        packet=value_packet,
+        root=tmp_path,
+        config=config,
     )
     monkeypatch.setattr(arm.files, "validate_deployed_candidate", lambda _: None)
-    monkeypatch.setattr(arm, "load_profile", lambda _: config)
 
     async def transport(self, method, path, **kwargs):
         state.reads.append((method, path))
@@ -228,6 +232,12 @@ def live_boundary(tmp_path, monkeypatch):
     state.native = AsyncMock(side_effect=native)
     monkeypatch.setattr(ethernet, "run_hmc_command", state.native)
     return state
+
+
+@pytest.fixture
+def live_boundary(ethernet_transport, monkeypatch):
+    monkeypatch.setattr(arm, "load_profile", lambda _: ethernet_transport.config)
+    return ethernet_transport
 
 
 async def run_preflight(boundary):
@@ -1062,41 +1072,56 @@ def test_supervisor_preserves_normal_child_exit(monkeypatch):
 @pytest.mark.parametrize("stage", ["preflight", "recover"])
 @pytest.mark.parametrize("trusted", [False, True])
 def test_delegated_toml_before_logon(
-    stage, trusted, live_boundary, monkeypatch, capsys
+    stage, trusted, ethernet_transport, monkeypatch, capsys
 ):
     import asyncio
 
-    from live_test import packet_profile
     from packet_profile_support import arguments, private_json, target_profile
 
-    root = live_boundary.root.resolve()
+    root = ethernet_transport.root.resolve()
     original = root / "original.json"
     if stage == "recover":
-        digest, preflight_path, _ = asyncio.run(run_preflight(live_boundary))
-        assert asyncio.run(
-            arm.execute(
-                live_boundary.packet, digest, preflight_path, original, digest, True
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(
+                arm, "load_profile", lambda _: ethernet_transport.config
             )
-        )["complete"]
+            digest, preflight_path, _ = asyncio.run(run_preflight(ethernet_transport))
+            assert asyncio.run(
+                arm.execute(
+                    ethernet_transport.packet,
+                    digest,
+                    preflight_path,
+                    original,
+                    digest,
+                    True,
+                )
+            )["complete"]
     path = root / "packet.json"
-    digest = private_json(path, live_boundary.packet)
+    digest = private_json(path, ethernet_transport.packet)
     target_profile(root, monkeypatch, trusted=trusted)
-    monkeypatch.setattr(arm, "load_profile", packet_profile.load_profile)
+    observed = []
+    counted = arm.CountedHMC
+
+    def capture(config, budget):
+        observed.append((config.user, config.password))
+        return counted(config, budget)
+
+    monkeypatch.setattr(arm, "CountedHMC", capture)
     # Keep the real worker and offline HMC, replacing only its subprocess boundary.
     monkeypatch.setattr(arm, "supervise", lambda argv, _limit: arm.worker(argv))
-    before = len(live_boundary.reads)
+    before = len(ethernet_transport.reads)
     entry, argv = arguments(
         arm.GROUP, stage, path, digest, original, root / "next.json"
     )
     status = entry(argv)
     text = capsys.readouterr().err
     if trusted:
-        assert len(live_boundary.reads) > before
-        if stage == "recover":
-            assert (
-                status == 2
-            )  # New connection differs from the saved operator binding.
+        assert observed == [("operator-default", "from-the-process")]
+        assert len(ethernet_transport.reads) > before
+        assert (
+            status == 2
+        )  # Selected operator differs from the fixture ownership/binding.
     else:
-        assert status == 2 and len(live_boundary.reads) == before
+        assert not observed and status == 2 and len(ethernet_transport.reads) == before
         assert "TOML profile" in text and "chmod 600" in text
     assert "from-the-process" not in text
