@@ -10,9 +10,9 @@ ST42 accepts a fresh custom results destination and derives a sibling observatio
 
 ## Decision
 
-Place one durable current reservation per released PVID under the effective operating-system account's private journal directory. Bind each attempt to its release, current connection witness, original result and claimed output pair. Archive a terminal record before allocating another attempt on the same disk. Only evidence associated with the original attempt can qualify for retirement.
+Place one durable current reservation per released PVID under the effective operating-system account's private journal directory. Bind each attempt to its release, current connection witness, original result and claimed output pair. The enabled legacy ST42 writer uses the same PVID interlock through its guarded transaction; a conflict refuses before storage submission. Archive a terminal record before allocating another attempt on the same disk. Only evidence associated with the original attempt can qualify for retirement.
 
-Claim both custom outputs before the named arm starts. Serialize claims and cooperating publishers with a lock on the output's parent directory, holding it across the ownership check and actual create, truncation or replacement. Check the file identity observed on the actual filesystem. A late diagnostics writer and an ordinary observations writer use the same rule as the selected result writer.
+Claim both custom outputs before the named arm starts. Persist a separate private marker for each leaf, bound to one claim token and pair, across replacement or omission of observations. Serialize claims and cooperating publishers with a lock on the output's parent directory, holding it across the ownership check and actual create, truncation or replacement. Check the file identity observed on the actual filesystem. A late diagnostics writer holds this lock only through ownership verification and open; a writer performing atomic replacement holds it through the replacement.
 
 The producer alone measures storage submissions. The journal records their link to the release and the result; recovery checks both and independently verifies storage when a measured DELETE qualifies. Missing evidence preserves the reservation. The [ST42 recovery specification](../workflow/specs/2026-12-04-st42-reservation-recovery.md) defines the terminal cases.
 
