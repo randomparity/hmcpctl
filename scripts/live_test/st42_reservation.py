@@ -10,7 +10,7 @@ import pwd
 import stat
 import uuid
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from hmcpctl._operator_acl import access_checks
@@ -22,6 +22,7 @@ from .st42_identity import Release
 
 GROUP = "vg-lifecycle"
 METHODS = {"PUT", "POST", "DELETE"}
+_JOURNAL_DIRECTORY = ".hmcpctl-st42"
 
 
 def release_from(config):
@@ -49,8 +50,12 @@ def release_absent(config):
     )
 
 
+def account_journal_path():
+    return Path(pwd.getpwuid(os.geteuid()).pw_dir) / _JOURNAL_DIRECTORY
+
+
 def directory():
-    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    home = account_journal_path().parent
     if (
         not home.is_absolute()
         or any(part.is_symlink() for part in (home, *home.parents))
@@ -61,8 +66,8 @@ def directory():
         raise ValueError("ST42 could not resolve its operator account directory")
     home = home.resolve()
     with ExitStack() as stack:
-        _parents(stack, home / ".hmcpctl-st42", access_checks())
-    return home / ".hmcpctl-st42"
+        _parents(stack, home / _JOURNAL_DIRECTORY, access_checks())
+    return home / _JOURNAL_DIRECTORY
 
 
 def digest(value):
@@ -75,52 +80,84 @@ def _key(pvid):
     return hashlib.sha256(pvid.lower().encode()).hexdigest()
 
 
-def current(release):
-    return directory() / f"{_key(release.pvid)}.json"
+@dataclass(frozen=True)
+class Journal:
+    path: Path
+    descriptor: int
+
+    def checked(self, path):
+        if path.parent != self.path or not os.path.samestat(
+            self.path.lstat(), os.fstat(self.descriptor)
+        ):
+            raise ValueError("ST42 reservation directory identity changed")
+        return path
 
 
-def _archive(release, attempt):
+def current(release, journal):
+    return journal.checked(journal.path / f"{_key(release.pvid)}.json")
+
+
+def _archive(release, attempt, journal):
     if str(uuid.UUID(attempt)) != attempt:
         raise ValueError("ST42 attempt identifier is invalid")
-    return directory() / f"{_key(release.pvid)}-{attempt}.json"
+    return journal.checked(journal.path / f"{_key(release.pvid)}-{attempt}.json")
+
+
+@contextmanager
+def _open_journal(*, create=False):
+    root = directory()
+    check = access_checks()
+    with ExitStack() as stack:
+        parent = _parents(stack, root, check)
+        if create:
+            try:
+                os.mkdir(root.name, mode=0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            os.fsync(parent)
+        descriptor = os.open(
+            root.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+        )
+        stack.callback(os.close, descriptor)
+        info = os.fstat(descriptor)
+        if (
+            info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+            or check(descriptor, True)
+            or check(descriptor, False)
+        ):
+            raise ValueError(
+                "ST42 reservation needs a private operator-owned directory"
+            )
+        yield Journal(root, descriptor)
 
 
 @contextmanager
 def locked(pvid):
-    root = directory()
-    root.mkdir(mode=0o700, exist_ok=True)
-    info = root.lstat()
-    if (
-        not stat.S_ISDIR(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or info.st_mode & 0o077
-    ):
-        raise ValueError("ST42 reservation needs a private operator-owned directory")
-    fd = os.open(root.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    fd = os.open(
-        root / f"{_key(pvid)}.lock",
-        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
-        0o600,
-    )
-    try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-        ):
-            raise ValueError("ST42 disk lock is not a private regular file")
+    with _open_journal(create=True) as journal:
+        lock = journal.checked(journal.path / f"{_key(pvid)}.lock")
+        descriptor = os.open(
+            lock.name,
+            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=journal.descriptor,
+        )
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError("ST42 disk is held by another operation") from exc
-        yield
-    finally:
-        os.close(fd)
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600
+            ):
+                raise ValueError("ST42 disk lock is not a private regular file")
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("ST42 disk is held by another operation") from exc
+            journal.checked(lock)
+            yield journal
+        finally:
+            os.close(descriptor)
 
 
 def storage_submitted(row):
@@ -161,13 +198,13 @@ def storage_submitted(row):
     return True
 
 
-def prior_terminal(active):
+def prior_terminal(active, journal):
     """Refuse any earlier attempt lacking its linked terminal evidence."""
     try:
-        active.lstat()
+        journal.checked(active).lstat()
     except FileNotFoundError:
         return None
-    old = private_files.read(active)
+    old = private_files.read(journal.checked(active))
     if not isinstance(old, dict) or old.get("disposition") not in (
         "restored",
         "pre-write",
@@ -181,19 +218,21 @@ def prior_terminal(active):
     document = st42_history.read_result(original)
     if st42_history.kind(original, document) != "named":
         raise ValueError("ST42 completed reservation lacks its original report")
-    previous_slot, previous, _ = st42_history.matching(original, document)
+    previous_slot, previous, _ = st42_history.matching(
+        original, document, journal=journal
+    )
     disposition = "restored" if storage_submitted(previous) else "pre-write"
     if previous_slot != active or previous != old or disposition != old["disposition"]:
         raise ValueError("ST42 active receipt and completed result disagree")
     return old
 
 
-def reserve(release, path, binding, owner):
-    active = current(release)
-    old = prior_terminal(active)
+def reserve(release, path, binding, owner, journal):
+    active = current(release, journal)
+    old = prior_terminal(active, journal)
     fresh = old is None
     if old is not None:
-        receipt = _archive(release, old["attempt"])
+        receipt = _archive(release, old["attempt"], journal)
         if not receipt.exists():
             private_files.write(receipt, old, fresh=True)
         elif old != private_files.read(receipt):
@@ -213,15 +252,18 @@ def reserve(release, path, binding, owner):
         "completed": None,
         "disposition": "outstanding",
     }
-    private_files.write(active, row, fresh=fresh)
+    private_files.write(journal.checked(active), row, fresh=fresh)
     return row
 
 
-def lookup(release, attempt):
-    path = current(release)
+def lookup(release, attempt, journal=None):
+    if journal is None:
+        with _open_journal() as opened:
+            return lookup(release, attempt, opened)
+    path = current(release, journal)
     row = private_files.read(path)
     if not isinstance(row, dict) or row.get("attempt") != attempt:
-        path = _archive(release, attempt)
+        path = _archive(release, attempt, journal)
         row = private_files.read(path)
     if (
         not isinstance(row, dict)

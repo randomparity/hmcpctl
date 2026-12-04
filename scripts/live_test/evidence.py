@@ -40,28 +40,31 @@ def write_results(
     path: Path, document: str, *, durable: bool = False, st42_owner: str | None = None
 ) -> None:
     """Atomically replace the persisted live-test report."""
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", text=True
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(document)
-            if durable:
-                file.flush()
-                os.fsync(file.fileno())
-        from . import st42_output
+    from . import st42_output
 
-        with st42_output.publish(path, st42_owner) as destination:
+    with st42_output.publish(path, st42_owner) as destination:
+        descriptor, name = tempfile.mkstemp(
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            text=True,
+        )
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                file.write(document)
+                if durable:
+                    file.flush()
+                    os.fsync(file.fileno())
             temporary.replace(destination)
-        if durable:
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
+            if durable:
+                directory = os.open(destination.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def read_environment(path: Path | None = None) -> tuple[str, str] | None:

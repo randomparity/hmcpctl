@@ -243,17 +243,23 @@ def test_actual_processor_receipt_cannot_hide_conventional_storage_conflict(
     import live_test_recovery as recovery
 
     saved = json.dumps(completed(live_boundary))
+    live_boundary.command.reset_mock()
     monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
     monkeypatch.setattr(procedures, "HMCConfig", lambda: CONFIG)
     ordinary = tmp_path / "result.json"
     ordinary.write_text(saved)
     assert recovery.main(["--results", str(ordinary)]) == 0
-    reads = live_boundary.command.await_count
+    assert live_boundary.command.await_count == 7
+    live_boundary.command.reset_mock()
+    capsys.readouterr()
     conflict = tmp_path / "test-results-storage.json"
     conflict.write_text(saved)
     assert recovery.main(["--results", str(conflict)]) == 2
-    assert str(conflict) in capsys.readouterr().err
-    assert live_boundary.command.await_count == reads
+    report = capsys.readouterr()
+    assert str(conflict) in report.err
+    assert "both original baselines confirmed" in report.out
+    assert "CLEAN:" not in report.out
+    assert live_boundary.command.await_count == 7
 
 
 def test_canonical_baseline_retains_all_snapshot_fields(live_boundary):

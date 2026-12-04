@@ -373,8 +373,10 @@ async def exercise_volume_group(client: Client, state: RunState) -> None:
 
     pvid = baseline.inventory[pv][0]
     try:
-        with custody.locked(pvid):
-            custody.prior_terminal(custody.directory() / (custody._key(pvid) + ".json"))
+        with custody.locked(pvid) as journal:
+            custody.prior_terminal(
+                journal.path / (custody._key(pvid) + ".json"), journal
+            )
             if await scenario.snapshot("before locked create") != baseline:
                 raise ValueError(
                     "scratch disk or neighboring inventory changed before create"

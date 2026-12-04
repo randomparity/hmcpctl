@@ -15,11 +15,7 @@ from .st42_native import ReleasedClient
 
 def validate_destination(path):
     for candidate in (Path(path), evidence.observations_path(path)):
-        location = evidence._physical_destination(candidate)
-        if ".hmcpctl-st42" in location.parts and location.is_relative_to(
-            custody.directory()
-        ):
-            raise ValueError("ST42 output cannot occupy the disk reservation directory")
+        st42_output.outside_journal(candidate)
 
 
 def claim_outputs(path, *, disabled=False):
@@ -45,12 +41,12 @@ async def _run_reserved(client, state):
     release = custody.release_from(state.config)
     if state.hmc_config is None or state.checkpoint is None or not state.st42_result:
         raise ValueError("ST42 requires authenticated sources and a private checkpoint")
-    with custody.locked(release.pvid):
+    with custody.locked(release.pvid) as journal:
         async with ReleasedClient(state.hmc_config, release) as native:
             binding = st42_connection.negotiated_witness(native, state.hmc_config)
-            slot = custody.current(release)
+            slot = custody.current(release, journal)
             row = custody.reserve(
-                release, state.st42_result, binding, state.st42_output_owner
+                release, state.st42_result, binding, state.st42_output_owner, journal
             )
             state.artifacts.st42_attempt = row["attempt"]
             state.artifacts.st42_connection = binding
@@ -69,7 +65,7 @@ async def _run_reserved(client, state):
                         "owner",
                     )
                 }
-                private_files.write(slot, row)
+                private_files.write(journal.checked(slot), row)
                 state.checkpoint()
 
             persist()
@@ -102,8 +98,8 @@ async def recover(path, document, config):
 
     saved_config = decode_saved_config(document["config"])
     release = custody.release_from(saved_config)
-    with custody.locked(release.pvid):
-        slot, row, _ = st42_history.matching(path, document)
+    with custody.locked(release.pvid) as journal:
+        slot, row, _ = st42_history.matching(path, document, journal=journal)
         retained = row["connection"]
         pinned = st42_connection.pin_for_recovery(config, retained)
         if custody.storage_submitted(row):
@@ -130,7 +126,11 @@ async def recover(path, document, config):
             disposition = "pre-write"
         st42_connection.pin_for_recovery(config, retained)
         if row["disposition"] != disposition:
-            if row["disposition"] != "outstanding" or slot != custody.current(release):
+            if row["disposition"] != "outstanding" or slot != custody.current(
+                release, journal
+            ):
                 raise ValueError("ST42 completed receipt and recovery facts conflict")
-            private_files.write(slot, row | {"disposition": disposition})
+            private_files.write(
+                journal.checked(slot), row | {"disposition": disposition}
+            )
         return disposition

@@ -10,7 +10,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import evidence, private_files
+from . import evidence, private_files, st42_reservation
 
 _MARKERS = ".hmcpctl-st42-owners"
 
@@ -62,6 +62,28 @@ def _outside_marker_directory(path):
             continue
 
 
+def outside_journal(path):
+    journal = st42_reservation.account_journal_path()
+    root = evidence._physical_destination(journal.parent) / journal.name
+    physical = evidence._physical_destination(path)
+    if physical.is_relative_to(root):
+        raise ValueError("ST42 output cannot occupy the disk reservation directory")
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        return
+    for candidate in (physical, *physical.parents):
+        try:
+            if os.path.samestat(candidate.stat(), info):
+                raise ValueError(
+                    "ST42 output cannot occupy the disk reservation directory"
+                )
+        except FileNotFoundError:
+            continue
+
+
 def _receipt(path):
     if _marker_directory(path.parent) is None:
         return None
@@ -90,6 +112,7 @@ def publish(path, token=None):
     parent = evidence._physical_destination(path.parent)
     leaf = parent / path.name
     with _directory_lock(parent):
+        outside_journal(leaf)
         _outside_marker_directory(leaf)
         if token is not None and leaf.is_symlink():
             raise ValueError("ST42 output safety requires a non-symlink destination")
@@ -131,6 +154,7 @@ def claim(paths, *, disabled=False):
     }
     with _directory_lock(result.parent) as parent_fd:
         for path in (result, observations):
+            outside_journal(path)
             _outside_marker_directory(path)
             private_files.private_path(path, fresh=True)
         marker_dir = _marker_directory(result.parent, create=True)

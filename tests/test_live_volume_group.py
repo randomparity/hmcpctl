@@ -749,7 +749,9 @@ async def test_legacy_create_respects_a_pending_named_disk(
     )
 
 
-@pytest.mark.parametrize("case", ["pending", "failed-read", "missing-pass"])
+@pytest.mark.parametrize(
+    "case", ["pending", "pending-no-tasks", "failed-read", "missing-pass"]
+)
 def test_actual_legacy_receipt_through_standalone_recovery(
     scratch, monkeypatch, tmp_path, case, capsys
 ):
@@ -767,7 +769,7 @@ def test_actual_legacy_receipt_through_standalone_recovery(
         state.artifacts.vios_partition_id = seed.artifacts.vios_partition_id
 
     async def call(_state, client, tool, **kwargs):
-        if case != "pending":
+        if case in ("failed-read", "missing-pass"):
             if tool == "hmc_list_volume_groups":
                 if case == "missing-pass":
                     return "PASS", None
@@ -811,6 +813,9 @@ def test_actual_legacy_receipt_through_standalone_recovery(
         return
 
     assert doc["artifacts"]["storage_volume_group_name"] == GROUP
+    if case == "pending-no-tasks":
+        del doc["run"]["subtasks"]
+        path.write_text(json.dumps(doc))
     observed = []
 
     async def checks(selected, **_kwargs):

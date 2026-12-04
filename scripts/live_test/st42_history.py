@@ -303,10 +303,10 @@ def kind(path, document):
     )
 
 
-def matching(path, document):
+def matching(path, document, *, journal=None):
     release = reservation.release_from(decode_saved_config(document["config"]))
     attempt = document["artifacts"]["st42_attempt"]
-    slot, row = reservation.lookup(release, attempt)
+    slot, row = reservation.lookup(release, attempt, journal)
     binding = row["connection"]
     counts, completed = reservation.terminal_dispatch(document["results"])
     fields = (

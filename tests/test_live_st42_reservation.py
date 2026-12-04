@@ -169,7 +169,16 @@ def test_complete_attempt_recovered_after_readback(
     monkeypatch, tmp_path, fault, capsys
 ):
     window = Window(monkeypatch, tmp_path, fault, fallback=True)
-    assert window.run() == int(fault is not None)
+    if fault is None:
+
+        async def failed_baseline(_client, state):
+            window.visits.append(0)
+            state.record(
+                0, "hmc_list_adapters CNA (baseline)", "FAIL", "private fixture detail"
+            )
+
+        monkeypatch.setitem(runner.SUBTASKS, 0, failed_baseline)
+    assert window.run() == 1
     assert window.visits == [0]
     assert window.writes() == ["PUT", "DELETE"]
     assert window.row()["connection"]["negotiated_port"] == 12443
@@ -181,6 +190,8 @@ def test_complete_attempt_recovered_after_readback(
     assert "ST42 restored" in report
     assert ("Saved ST42 checks reported FAIL" in report) is (fault is not None)
     assert ("ST42 consented deletion" in report) is (fault is not None)
+    assert ("Saved ST0 checks reported FAIL" in report) is (fault is None)
+    assert "private fixture detail" not in report
     assert window.logons[-1] == ("hmc.test", 12443) and len(window.logons) == 3
     assert window.row()["disposition"] == "restored"
     assert window.recover() == 0
@@ -244,6 +255,50 @@ def test_partial_run_keeps_method_specific_dispatch(
     window.model.inside = False
     assert window.recover() == 2
     assert window.row()["disposition"] == disposition
+
+
+def test_journal_checks_effective_access_on_the_open_root(monkeypatch, tmp_path):
+    root = tmp_path / "account-journal"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(custody, "directory", lambda: root)
+
+    def check(descriptor, directory):
+        if directory and os.path.samestat(os.fstat(descriptor), root.stat()):
+            raise ValueError("fixture declined effective directory access")
+        return False
+
+    monkeypatch.setattr(custody, "access_checks", lambda: check)
+    with (
+        pytest.raises(ValueError, match="fixture declined effective directory access"),
+        custody.locked(PVID),
+    ):
+        pytest.fail("unverified directory must not acquire a disk lock")
+    assert not list(root.iterdir())
+
+
+def test_publication_reserves_the_journal_and_its_directory_alias(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path)
+    journal = window.account / ".hmcpctl-st42"
+    journal.mkdir(mode=0o700)
+    aliases = tmp_path / "journal-alias"
+    aliases.symlink_to(journal, target_is_directory=True)
+    make_temporary = evidence.tempfile.mkstemp
+
+    def only_ordinary_destination(*args, **kwargs):
+        assert not kwargs["dir"].samefile(journal)
+        return make_temporary(*args, **kwargs)
+
+    monkeypatch.setattr(evidence.tempfile, "mkstemp", only_ordinary_destination)
+    for directory in (journal, aliases):
+        path = directory / "fixture.json"
+        with pytest.raises(ValueError, match="disk reservation directory"):
+            evidence.write_results(path, "{}")
+        assert not path.exists()
+    ordinary = tmp_path / "result.json"
+    evidence.write_results(ordinary, "{}")
+    assert json.loads(ordinary.read_bytes()) == {}
 
 
 def test_claim_survives_replacement_and_missing_observations(tmp_path):
@@ -524,7 +579,7 @@ def test_checked_recovery_source_reaches_pre_logon_boundary(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("partial", [False, True])
 def test_absent_and_incomplete_release_through_preflight_and_runner(
-    monkeypatch, tmp_path, partial
+    monkeypatch, tmp_path, partial, capsys
 ):
     import live_test_preflight as preflight
 
@@ -550,9 +605,19 @@ def test_absent_and_incomplete_release_through_preflight_and_runner(
     assert bool(error) is partial
     if not partial:
         assert preflight._vg_lifecycle_verdict(config).reason == custody.NO_RELEASE
-    assert window.run() == int(partial)
     if not partial:
+
+        async def failed_baseline(_client, state):
+            state.record(
+                0, "hmc_list_adapters CNA (baseline)", "FAIL", "private fixture detail"
+            )
+
+        monkeypatch.setitem(runner.SUBTASKS, 0, failed_baseline)
+    assert window.run() == 1
+    if not partial:
+        capsys.readouterr()
         assert window.recover() == 0
+        assert "Saved ST0 checks reported FAIL" in capsys.readouterr().out
     assert not window.logons and not window.writes()
 
 
