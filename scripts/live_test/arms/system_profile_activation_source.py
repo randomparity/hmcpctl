@@ -1477,8 +1477,12 @@ def _main(argv=None):
                         )
 
     try:
+        from .. import st42_output
+
+        with st42_output.publish(output / "diagnostics.log") as path:
+            diagnostic = path.open("w")
         with (
-            output.joinpath("diagnostics.log").open("w") as private,
+            diagnostic as private,
             contextlib.redirect_stdout(private),
             contextlib.redirect_stderr(private),
         ):

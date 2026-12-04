@@ -1105,3 +1105,20 @@ async def test_clone_low_budget_admission_spends_no_prereads_before_cleanup(
     assert not world.puts and len(world.posts) == 1
     assert "copy-a" not in result["attempted"]
     assert (await flow.recover(hmc, config))["status"] == "CLEAN"
+
+
+def test_st42_claim_blocks_profile_save_after_directory_admission(tmp_path):
+    import json
+
+    from live_test import st42_output
+
+    result = tmp_path / "diagnostics.json"
+    observations = tmp_path / "diagnostics-observations.json"
+    st42_output.claim([(result, {}), (observations, [])])
+    before = result.read_bytes()
+    with pytest.raises(ValueError, match="owned output"):
+        arm.save(result, {"diagnostic": "new"})
+    assert result.read_bytes() == before
+    unclaimed = tmp_path / "other.json"
+    arm.save(unclaimed, {"diagnostic": "permitted"})
+    assert json.loads(unclaimed.read_bytes()) == {"diagnostic": "permitted"}

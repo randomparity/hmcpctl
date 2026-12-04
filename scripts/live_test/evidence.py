@@ -36,7 +36,9 @@ ENVIRONMENT_KEYS = live_config.ENVIRONMENT_KEYS
 RUN_HMC_RELEASE = re.compile(r"V\d+R\d+M\d+")
 
 
-def write_results(path: Path, document: str, *, durable: bool = False) -> None:
+def write_results(
+    path: Path, document: str, *, durable: bool = False, st42_owner: str | None = None
+) -> None:
     """Atomically replace the persisted live-test report."""
     descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", text=True
@@ -48,16 +50,18 @@ def write_results(path: Path, document: str, *, durable: bool = False) -> None:
             if durable:
                 file.flush()
                 os.fsync(file.fileno())
-        temporary.replace(path)
+        from . import st42_output
+
+        with st42_output.publish(path, st42_owner) as destination:
+            temporary.replace(destination)
         if durable:
             directory = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory)
             finally:
                 os.close(directory)
-    except OSError:
+    finally:
         temporary.unlink(missing_ok=True)
-        raise
 
 
 def read_environment(path: Path | None = None) -> tuple[str, str] | None:

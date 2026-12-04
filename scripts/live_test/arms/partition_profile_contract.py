@@ -267,7 +267,13 @@ def save(path, value):
         stream.write(payload)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    from .. import st42_output
+
+    try:
+        with st42_output.publish(path) as destination:
+            os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class Journal:
