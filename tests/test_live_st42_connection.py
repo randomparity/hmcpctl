@@ -303,12 +303,8 @@ async def test_producer_owns_bound_served_read(
 async def test_negotiated_origin_disagreement_refuses_before_inventory(
     operator, monkeypatch, which
 ):
-    from contextlib import nullcontext
-
     import httpx
     from live_test.arms.released_volume_group import run_released_volume_group
-
-    from hmcpctl.errors import HMCError
 
     state, model, native = setup_case(monkeypatch)
     observed = []
@@ -321,26 +317,18 @@ async def test_negotiated_origin_disagreement_refuses_before_inventory(
         return route(request)
 
     native._http._transport = httpx.MockTransport(deliver)
-    cleanup = (
-        pytest.raises(HMCError, match="authenticated origin")
-        if which == "http"
-        else nullcontext()
-    )
-    with cleanup:
-        async with native:
-            if which == "http":
-                native._http.base_url = httpx.URL("https://other.test")
-            else:
-                native._rest_base_url = "https://other.test"
-            facts = await run_released_volume_group(
-                state, native, lambda _: pytest.fail("checkpoint")
-            )
+    async with native:
+        if which == "http":
+            native._http.base_url = httpx.URL("https://other.test")
+        else:
+            native._rest_base_url = "https://other.test"
+        facts = await run_released_volume_group(
+            state, native, lambda _: pytest.fail("checkpoint")
+        )
     assert facts == {"PUT": 0, "POST": 0, "DELETE": 0}
     assert model.requests == [] and model.calls == []
-    expected = [("PUT", "hmc.test", False)]
-    if which == "rest":
-        expected.append(("DELETE", "hmc.test", True))
-    assert observed == expected and not native.is_logged_on
+    assert observed == [("PUT", "hmc.test", False), ("DELETE", "hmc.test", True)]
+    assert not native.is_logged_on
 
 
 def test_bound_key_keeps_companion_name_and_refuses_target_change(
@@ -1165,3 +1153,174 @@ def test_private_linux_system_tls_admits_a_hashed_directory_without_default_file
     (directory / "1234abcd.0").mkdir()
     with pytest.raises(ValueError, match="HMC_CA_BUNDLE"):
         st42_connection.resolved_tls(operator)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retirement_status", [200, 202, 204, 409])
+async def test_replacement_logon_retires_at_recorded_origin_after_port_drift(
+    operator, monkeypatch, retirement_status
+):
+    import httpx
+
+    from hmcpctl.errors import HMCError
+
+    _, model, native = setup_case(monkeypatch)
+    deliveries = []
+
+    def route(request):
+        deliveries.append(
+            (
+                request.method,
+                request.url.port or 443,
+                "Cookie" in request.headers,
+                "X-API-Session" in request.headers,
+            )
+        )
+        if request.method == "DELETE":
+            return httpx.Response(retirement_status)
+        response = model.transport(request)
+        response.headers["Set-Cookie"] = "session=fixture; Path=/; Secure"
+        return response
+
+    native._http._transport = httpx.MockTransport(route)
+    async with native:
+        native._http.base_url = native._http.base_url.copy_with(port=12443)
+        failure = (
+            "logoff failed" if retirement_status == 409 else "Logon origin changed"
+        )
+        with pytest.raises(HMCError, match=failure):
+            await native.logon()
+        assert not native.is_logged_on and not native._http.cookies
+        assert "X-API-Session" not in native._http.headers
+        assert native.authenticated_origin is None and native.authenticated_user is None
+    assert deliveries == [("PUT", 443, False, False), ("DELETE", 443, True, True)]
+
+
+@pytest.mark.asyncio
+async def test_cookie_only_request_must_stay_at_the_authenticated_origin(
+    operator, monkeypatch
+):
+    import httpx
+
+    from hmcpctl.errors import HMCError
+
+    _, model, native = setup_case(monkeypatch)
+    deliveries = []
+
+    def route(request):
+        if request.url.path == "/rest/api/web/Logon":
+            return model.transport(request)
+        deliveries.append(
+            (
+                request.url.port or 443,
+                "Cookie" in request.headers,
+                "X-API-Session" in request.headers,
+            )
+        )
+        return httpx.Response(204)
+
+    native._http._transport = httpx.MockTransport(route)
+    async with native:
+        for port in (443, 12443):
+            request = httpx.Request(
+                "GET",
+                native.authenticated_origin.copy_with(port=port, path="/synthetic"),
+                headers={"Cookie": "fixture=sample"},
+            )
+            if port == 443:
+                assert (await native._http.send(request)).status_code == 204
+            else:
+                with pytest.raises(HMCError, match="authenticated origin"):
+                    await native._http.send(request)
+    assert deliveries == [(443, True, False)]
+
+
+def test_unloadable_compiled_linux_ca_reports_the_explicit_bundle_remedy(
+    operator, monkeypatch, tmp_path
+):
+    import ssl
+    from types import SimpleNamespace
+
+    from live_test.st42_identity import Release
+    from live_test.st42_native import ReleasedClient
+
+    cafile = tmp_path / "compiled-system-ca"
+    cafile.write_text("fixture without a CA certificate")
+    defaults = ssl.get_default_verify_paths()._replace(
+        cafile=str(cafile),
+        openssl_cafile=str(cafile),
+        capath=None,
+        openssl_capath=str(tmp_path / "absent"),
+    )
+    monkeypatch.setattr(st42_connection, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: defaults)
+    with pytest.raises(ValueError, match="Configure HMC_CA_BUNDLE") as failure:
+        ReleasedClient(operator, Release("test", "vios", PV, PVID, GROUP))
+    assert str(cafile) not in str(failure.value)
+
+
+def _complete_memory_tls(client, server, hostname):
+    import ssl
+
+    client_in, client_out, server_in, server_out = (ssl.MemoryBIO() for _ in range(4))
+    request = client.wrap_bio(client_in, client_out, server_hostname=hostname)
+    response = server.wrap_bio(server_in, server_out, server_side=True)
+    for _ in range(20):
+        complete = 0
+        for endpoint, outgoing, incoming in (
+            (request, client_out, server_in),
+            (response, server_out, client_in),
+        ):
+            try:
+                endpoint.do_handshake()
+                complete += 1
+            except ssl.SSLWantReadError:
+                pass
+            if outgoing.pending:
+                incoming.write(outgoing.read())
+        if complete == 2:
+            return request.getpeercert()
+    pytest.fail("offline TLS handshake did not finish")
+
+
+@pytest.mark.asyncio
+async def test_pinned_native_capath_only_context_verifies_through_lazy_lookup(
+    operator, monkeypatch, tmp_path
+):
+    import ssl
+    from contextlib import AsyncExitStack
+    from types import SimpleNamespace
+
+    from live_test.st42_identity import Release
+    from live_test.st42_native import ReleasedClient
+    from tls_fixture import self_signed_cert, ssl_cert_dir_hash
+
+    cert, key = self_signed_cert(tmp_path)
+    directory = tmp_path / "roots.d"
+    directory.mkdir()
+    hashed = directory / f"{ssl_cert_dir_hash(cert)}.0"
+    hashed.symlink_to(cert)
+    defaults = ssl.get_default_verify_paths()._replace(
+        cafile=None,
+        openssl_cafile=str(tmp_path / "absent"),
+        capath=str(directory),
+        openssl_capath=str(directory),
+    )
+    monkeypatch.setattr(st42_connection, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: defaults)
+    config = operator.model_copy(update={"host": "127.0.0.1"})
+    witness = st42_connection.source(config) | {"negotiated_port": 443}
+    pinned = st42_connection.pin_for_recovery(config, witness)
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(cert, key)
+    async with AsyncExitStack() as cleanup:
+        contexts = []
+        for _ in range(2):
+            native = ReleasedClient(pinned, Release("test", "vios", PV, PVID, GROUP))
+            cleanup.push_async_callback(native._http.aclose)
+            contexts.append(native._http._transport._pool._ssl_context)
+        admitted, without_entry = contexts
+        assert _complete_memory_tls(admitted, server, config.host)
+        hashed.unlink()
+        with pytest.raises(ssl.SSLCertVerificationError):
+            _complete_memory_tls(without_entry, server, config.host)

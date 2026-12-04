@@ -27,6 +27,9 @@ def _digest(value) -> str:
     ).hexdigest()
 
 
+_LINUX_CA_REMEDY = "ST42 cannot bind Linux system CA inputs. Configure HMC_CA_BUNDLE."
+
+
 @dataclass(frozen=True)
 class LinuxSystemTrust:
     cafile: str | None
@@ -36,26 +39,28 @@ class LinuxSystemTrust:
         # OpenSSL's default path loader consults the environment. Supply both
         # observed inputs explicitly, including the directory used for lazy lookups.
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.load_verify_locations(cafile=self.cafile, capath=self.capath)
+        try:
+            ctx.load_verify_locations(cafile=self.cafile, capath=self.capath)
+        except (OSError, ValueError):
+            raise ValueError(_LINUX_CA_REMEDY) from None
         return ctx
 
 
 def _linux_system_trust() -> LinuxSystemTrust:
     paths = ssl.get_default_verify_paths()
-    remedy = "ST42 cannot bind Linux system CA inputs. Configure HMC_CA_BUNDLE."
     # truststore uses OpenSSL's default file or hashed directory before OS fallback
     # bundles. Only the former layout has public, inspectable source locations.
     if any(
         name in os.environ
         for name in (paths.openssl_cafile_env, paths.openssl_capath_env)
     ):
-        raise ValueError(remedy)
+        raise ValueError(_LINUX_CA_REMEDY)
     file = Path(paths.openssl_cafile) if paths.openssl_cafile else None
     directory = Path(paths.openssl_capath) if paths.openssl_capath else None
     if any(path is not None and not path.is_absolute() for path in (file, directory)):
-        raise ValueError(remedy)
+        raise ValueError(_LINUX_CA_REMEDY)
     if directory is not None and os.pathsep in str(directory):
-        raise ValueError(remedy)
+        raise ValueError(_LINUX_CA_REMEDY)
     try:
         cafile = _direct._trust_target(file) if file and file.is_file() else None
         capath = (
@@ -64,7 +69,7 @@ def _linux_system_trust() -> LinuxSystemTrust:
             else None
         )
         if capath and os.pathsep in capath:
-            raise ValueError(remedy)
+            raise ValueError(_LINUX_CA_REMEDY)
         if cafile:
             return LinuxSystemTrust(cafile, capath)
         if capath:
@@ -78,7 +83,7 @@ def _linux_system_trust() -> LinuxSystemTrust:
                     return LinuxSystemTrust(None, capath)
     except (OSError, ValueError):
         pass
-    raise ValueError(remedy)
+    raise ValueError(_LINUX_CA_REMEDY)
 
 
 def resolved_tls(config: HMCConfig) -> tuple[str, str] | LinuxSystemTrust:

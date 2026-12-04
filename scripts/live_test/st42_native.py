@@ -268,9 +268,14 @@ class ReleasedClient(HMCClient):
         return row
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        if method == "GET" or (
-            path == "/rest/api/web/Logon" and method in {"PUT", "DELETE"}
-        ):
+        if method == "DELETE" and path == "/rest/api/web/Logon":
+            if self.authenticated_origin is None:
+                raise HMCError(
+                    "ST42 cannot retire a session without its authenticated origin"
+                )
+            destination = self.authenticated_origin.copy_with(path=path)
+            return await super()._request(method, str(destination), **kwargs)
+        if method == "GET" or (method == "PUT" and path == "/rest/api/web/Logon"):
             return await super()._request(method, path, **kwargs)
         permit, self._permit = self._permit, None
         route = _canonical_route(path)

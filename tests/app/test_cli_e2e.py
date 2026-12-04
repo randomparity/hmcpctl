@@ -13,17 +13,14 @@ the mock spoke plain HTTP, so every invocation failed with an SSL error.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import logging
 import secrets
 import shlex
 import ssl
-import struct
 import subprocess
 import sys
 import threading
-from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -31,6 +28,7 @@ from xml.etree import ElementTree as ET
 import pytest
 from click import unstyle
 from conftest import live_fixture
+from tls_fixture import self_signed_cert, ssl_cert_dir_hash
 from typer.testing import CliRunner
 
 from hmcpctl import cli
@@ -173,49 +171,10 @@ class _MockHMC(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-def _self_signed_cert(tmp_path: Path) -> tuple[str, str]:
-    """Generate a throwaway self-signed cert for 127.0.0.1 (mock HMC TLS)."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
-
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.now(UTC)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1))
-        .not_valid_after(now + timedelta(days=1))
-        .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-            ),
-            critical=False,
-        )
-        .sign(key, hashes.SHA256())
-    )
-    certfile = tmp_path / "mock_hmc_cert.pem"
-    keyfile = tmp_path / "mock_hmc_key.pem"
-    certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    keyfile.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.TraditionalOpenSSL,
-            serialization.NoEncryption(),
-        )
-    )
-    return str(certfile), str(keyfile)
-
-
 @pytest.fixture
 def mock_hmc(tmp_path, request):
     """A threaded HTTPS mock HMC and its trusted certificate path."""
-    certfile, keyfile = _self_signed_cert(tmp_path)
+    certfile, keyfile = self_signed_cert(tmp_path)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), getattr(request, "param", _MockHMC))
@@ -449,34 +408,12 @@ def test_unterminated_pem_bundle_fails_to_load_e2e(mock_hmc, tmp_path):
 # interpreted as a little-endian uint32 and formatted as 8 lowercase hex digits.
 
 
-def _ssl_cert_dir_hash(cert_path: str) -> str:
-    """Return the OpenSSL subject-hash filename stem for a PEM certificate.
-
-    Algorithm: SHA-1 of the *inner* content of the DER-encoded subject Name
-    (i.e. the SEQUENCE content bytes, with the outer tag and length stripped);
-    first four bytes reinterpreted as a little-endian uint32; formatted as 8
-    lowercase hex digits.  This matches ``openssl x509 -subject_hash -noout``
-    and what ``ssl.create_default_context(capath=…)`` expects.
-    """
-    from cryptography.x509 import load_pem_x509_certificate
-
-    cert = load_pem_x509_certificate(Path(cert_path).read_bytes())
-    full_der = cert.subject.public_bytes()
-    # Strip the outer SEQUENCE tag (0x30) and its length to get the inner bytes.
-    # The length field is one byte when < 0x80 (short form), otherwise the first
-    # byte encodes how many subsequent bytes hold the actual length.
-    length_byte = full_der[1]
-    inner = full_der[2:] if length_byte < 0x80 else full_der[2 + (length_byte & 0x7F) :]
-    digest = hashlib.sha1(inner).digest()
-    return f"{struct.unpack_from('<I', digest[:4])[0]:08x}"
-
-
 def test_ssl_cert_dir_hashed_trusts_hmc_e2e(mock_hmc, tmp_path):
     """A hash-named cert in SSL_CERT_DIR lets the client verify the mock HMC."""
     server, certificate_path = mock_hmc
     ssl_dir = tmp_path / "ssl_dir"
     ssl_dir.mkdir()
-    hash_name = _ssl_cert_dir_hash(certificate_path)
+    hash_name = ssl_cert_dir_hash(certificate_path)
     (ssl_dir / f"{hash_name}.0").write_bytes(Path(certificate_path).read_bytes())
 
     # Pass None to remove SSL_CERT_FILE so httpx falls through to SSL_CERT_DIR.
