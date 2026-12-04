@@ -1,13 +1,249 @@
-"""ST42 disk, result and observation custody through the live-run entry points."""
+"""Restart, history and independent recovery through the named one-disk runner."""
 
+from __future__ import annotations
+
+import asyncio
 import json
+import os
+import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from test_live_st42_storage import GROUP, PV, PVID, Inventory
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-from live_test import evidence, st42_output
+import live_test_recovery as recovery
+import live_vg_lifecycle
+from live_test import config as live_config
+from live_test import evidence, runner, st42_history, st42_lifecycle, st42_output
+from live_test import st42_reservation as custody
+
+from hmcpctl.client.core import HMCClient
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Window:
+    def __init__(self, monkeypatch, tmp_path, fault=None, fallback=False):
+        self.fs = tmp_path.resolve()
+        self.account = self.fs / "account"
+        self.account.mkdir(mode=0o700)
+        self.result = self.fs / "test-results-vg-lifecycle.json"
+        self.model = Inventory(fault)
+        self.logons = []
+        monkeypatch.setattr(
+            custody,
+            "pwd",
+            SimpleNamespace(
+                getpwuid=lambda uid: SimpleNamespace(pw_dir=str(self.account))
+            ),
+        )
+        for key in os.environ.copy():
+            if key.lower().startswith(("hmc_", "live_test_")):
+                monkeypatch.delenv(key)
+        monkeypatch.setenv("HOME", str(self.account))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(self.account / ".config"))
+        content = (ROOT / ".env.example").read_text()
+        authored = {
+            "LIVE_TEST_SYSTEM_NAME": "sys-A",
+            "LIVE_TEST_SCRATCH_VIOS_NAME": self.model.name,
+            "LIVE_TEST_SCRATCH_PVID": PVID,
+            "LIVE_TEST_SCRATCH_PV_NAME": PV,
+            "LIVE_TEST_SCRATCH_VG_NAME": GROUP,
+            "HMC_HOST": "hmc.test",
+            "HMC_USER": "tester",
+            "HMC_PASSWORD": "dummy",  # pragma: allowlist secret - offline mock HMC
+            "HMC_VERIFY_SSL": "true",
+            "HMC_SSH_VERIFY_HOST_KEY": "false",
+        }
+        content = "\n".join(
+            line
+            for line in content.splitlines()
+            if line.partition("=")[0] not in authored
+            and not line.startswith("HMC_PORT=")
+        )
+        env = self.fs / ".env"
+        env.write_text(
+            content + "\n" + "\n".join(f"{k}={v}" for k, v in authored.items())
+        )
+        env.chmod(0o600)
+        monkeypatch.setattr(live_config, "ENV_FILE", env)
+        monkeypatch.setattr(evidence, "read_environment", lambda: None)
+        monkeypatch.setattr(st42_history, "protect_history", lambda: None)
+
+        @asynccontextmanager
+        async def served():
+            yield self.model
+
+        self.visits = []
+
+        async def no_schemas(_client):
+            return {}
+
+        async def baseline(_client, _state):
+            self.visits.append(0)
+
+        monkeypatch.setattr(runner, "served_client", served)
+        monkeypatch.setattr(runner, "served_schemas", no_schemas)
+        monkeypatch.setitem(runner.SUBTASKS, 0, baseline)
+
+        original_entry = st42_lifecycle.ReleasedClient._at_transport
+
+        def entry(client, request):
+            if request.method == "PUT" and request.url.path.endswith("/VolumeGroup"):
+                if fault == "refused-at-create":
+                    raise ValueError("local create guard refused")
+                if fault == "interrupted-at-create":
+                    raise asyncio.CancelledError
+            if request.method == "DELETE" and "VolumeGroup/" in request.url.path:
+                if fault == "terminal-refusal":
+                    raise ValueError("terminal native guard refused")
+                if fault == "interrupted-before":
+                    raise asyncio.CancelledError
+            return original_entry(client, request)
+
+        monkeypatch.setattr(st42_lifecycle.ReleasedClient, "_at_transport", entry)
+
+        def transport(request):
+            if request.url.path == "/rest/api/web/Logon" and request.method == "PUT":
+                self.logons.append((request.url.host, request.url.port or 443))
+            if fallback and (request.url.port or 443) == 443:
+                raise httpx.ConnectError("primary port unavailable", request=request)
+            if fault == "interrupted-initial" and request.method == "GET":
+                row = self.row()
+                assert row["phase"] == "reserved" and row["counts"] is None
+                raise asyncio.CancelledError
+            answer = self.model.transport(request)
+            if (
+                fault == "interrupted-after"
+                and request.method == "DELETE"
+                and "VolumeGroup/" in request.url.path
+            ):
+                raise asyncio.CancelledError
+            if not fallback:
+                return answer
+            return httpx.Response(
+                answer.status_code,
+                content=answer.content.replace(
+                    b"https://hmc.test:443", b"https://hmc.test:12443"
+                ),
+                headers={
+                    k: v for k, v in answer.headers.items() if k != "content-length"
+                },
+            )
+
+        def new_http(client, port):
+            url = httpx.URL(client.config.base_url).copy_with(port=port)
+            return httpx.AsyncClient(
+                base_url=url, transport=httpx.MockTransport(transport)
+            )
+
+        monkeypatch.setattr(HMCClient, "_new_http_client", new_http)
+
+    def run(self, path=None):
+        return live_vg_lifecycle.main(["--results-file", str(path or self.result)])
+
+    def recover(self):
+        before = self.writes()
+        status = recovery.main(["--results", str(self.result)])
+        assert self.writes() == before
+        return status
+
+    def writes(self):
+        return [method for method, _ in self.model.requests if method != "GET"]
+
+    def row(self):
+        document = json.loads(self.result.read_text())
+        release = custody.release_from(
+            live_config.decode_saved_config(document["config"])
+        )
+        return custody.lookup(release, document["artifacts"]["st42_attempt"])[1]
+
+
+@pytest.mark.parametrize("fault", [None, "lost-delete"])
+def test_complete_attempt_recovered_after_readback(
+    monkeypatch, tmp_path, fault, capsys
+):
+    window = Window(monkeypatch, tmp_path, fault, fallback=True)
+    assert window.run() == int(fault is not None)
+    assert window.visits == [0]
+    assert window.writes() == ["PUT", "DELETE"]
+    assert window.row()["connection"]["negotiated_port"] == 12443
+    assert window.row()["disposition"] == "outstanding"
+    assert window.logons == [("hmc.test", 443), ("hmc.test", 12443)]
+    capsys.readouterr()
+    assert window.recover() == 0
+    report = capsys.readouterr().out
+    assert "ST42 restored" in report
+    assert ("Saved ST42 checks reported FAIL" in report) is (fault is not None)
+    assert ("ST42 consented deletion" in report) is (fault is not None)
+    assert window.logons[-1] == ("hmc.test", 12443) and len(window.logons) == 3
+    assert window.row()["disposition"] == "restored"
+    assert window.recover() == 0
+    st42_history.protect(window.result)
+
+
+@pytest.mark.parametrize("fault", ["lost-create", "terminal-refusal"])
+def test_fresh_destination_after_zero_delete_never_recreates(
+    monkeypatch, tmp_path, fault
+):
+    window = Window(monkeypatch, tmp_path, fault)
+    assert window.run() == 1
+    assert window.writes() == ["PUT"]
+    old = window.result.read_bytes()
+    window.model.inside = False
+    window.model.fault = None
+    monkeypatch.setenv("HOME", str(tmp_path / "alternate-home"))
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding"
+    assert window.run(tmp_path.resolve() / "next.json") == 1
+    assert window.writes() == ["PUT"]
+    assert window.result.read_bytes() == old
+
+
+@pytest.mark.parametrize("damage", ["disk", "group", "counts", "selection", "binding"])
+def test_missing_or_disagreeing_evidence_cannot_clear_reservation(
+    monkeypatch, tmp_path, damage
+):
+    window = Window(monkeypatch, tmp_path)
+    assert window.run() == 0
+    doc = json.loads(window.result.read_text())
+    if damage == "disk":
+        window.model.fault = "reused-disk"
+    elif damage == "group":
+        window.model.fault = "occupied-name"
+    elif damage == "counts":
+        row = next(r for r in doc["results"] if "native_storage_dispatches" in r)
+        row["native_storage_dispatches"]["DELETE"] = None
+    elif damage == "binding":
+        doc["artifacts"]["st42_connection"]["negotiated_port"] = 12443
+    else:
+        doc["run"]["subtasks"] = [0]
+    window.result.write_text(json.dumps(doc))
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding"
+
+
+@pytest.mark.parametrize(
+    "when,count,disposition",
+    [("before", None, "outstanding"), ("after", 1, "restored")],
+)
+def test_partial_run_keeps_method_specific_dispatch(
+    monkeypatch, tmp_path, when, count, disposition
+):
+    window = Window(monkeypatch, tmp_path, f"interrupted-{when}")
+    with pytest.raises(asyncio.CancelledError):
+        window.run()
+    row = window.row()
+    assert row["phase"] == "delete-intent"
+    assert row["counts"]["DELETE"] == count
+    window.model.inside = False
+    assert window.recover() == 2
+    assert window.row()["disposition"] == disposition
 
 
 def test_claim_survives_replacement_and_missing_observations(tmp_path):
@@ -51,3 +287,382 @@ def test_conflicting_second_destination_preserves_both_owners(tmp_path):
     assert (
         json.loads(result.read_bytes()) == {} and json.loads(sidecar.read_bytes()) == []
     )
+
+
+@pytest.mark.parametrize(
+    "fault,phase", [("reused-disk", "reserved"), ("refused-at-create", "create-intent")]
+)
+def test_prewrite_terminal_zero_needs_original_complete_result(
+    monkeypatch, tmp_path, fault, phase
+):
+    window = Window(monkeypatch, tmp_path, fault)
+    assert window.run() == 1
+    assert window.row()["phase"] == phase
+    assert window.row()["counts"] == {"PUT": 0, "POST": 0, "DELETE": 0}
+    original = window.result.read_bytes()
+    changed = json.loads(original)
+    changed["run"]["partial"] = True
+    window.result.write_text(json.dumps(changed))
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding"
+    window.result.write_bytes(original)
+    before = window.logons.copy()
+    assert window.recover() == 0
+    assert window.row()["disposition"] == "pre-write"
+    assert window.logons == before
+
+
+def test_missing_assertions_cannot_certify_zero_attempt(monkeypatch, tmp_path):
+    window = Window(monkeypatch, tmp_path, "reused-disk")
+    assert window.run() == 1
+    doc = json.loads(window.result.read_bytes())
+    doc["results"] = [
+        r for r in doc["results"] if r["tool"] != "ST42 native lifecycle assertions"
+    ]
+    window.result.write_text(json.dumps(doc))
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding"
+
+
+def test_interrupted_create_intent_remains_outstanding(monkeypatch, tmp_path):
+    window = Window(monkeypatch, tmp_path, "interrupted-at-create")
+    with pytest.raises(asyncio.CancelledError):
+        window.run()
+    assert window.row()["counts"]["PUT"] is None
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding" and not window.writes()
+
+
+def _recover_fixture_in_new_process(result):
+    # Only the two hardware transports and the account database are test boundaries.
+    with pytest.MonkeyPatch.context() as patch:
+        model = Inventory(None)
+
+        def new_http(client, port):
+            return httpx.AsyncClient(
+                base_url=httpx.URL(client.config.base_url).copy_with(port=port),
+                transport=httpx.MockTransport(model.transport),
+            )
+
+        patch.setattr(HMCClient, "_new_http_client", new_http)
+        patch.setattr(
+            custody,
+            "pwd",
+            SimpleNamespace(
+                getpwuid=lambda uid: SimpleNamespace(
+                    pw_dir=str(result.parent / "account")
+                )
+            ),
+        )
+        patch.setattr(live_config, "ENV_FILE", result.parent / ".env")
+
+        @asynccontextmanager
+        async def served():
+            yield model
+
+        patch.setattr(runner, "served_client", served)
+        status = recovery.main(["--results", str(result)])
+        assert all(method == "GET" for method, _ in model.requests)
+        return status
+
+
+def test_fresh_standalone_program_reloads_trust_and_checks_both_inventories(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path)
+    with live_config.ENV_FILE.open("a") as config:
+        config.write("\nHMC_CERT_FINGERPRINT=" + ":".join(["AB"] * 32) + "\n")
+    assert window.run() == 0
+    invocation = "from pathlib import Path; from test_live_st42_reservation import _recover_fixture_in_new_process as recover; import sys; raise SystemExit(recover(Path(sys.argv[1])))"
+    env = {
+        "HOME": str(window.account),
+        "XDG_CONFIG_HOME": str(window.account / ".config"),
+        "PYTHONPATH": os.pathsep.join((str(ROOT / "tests"), str(ROOT / "scripts"))),
+    }
+    reply = subprocess.run(
+        [sys.executable, "-c", invocation, str(window.result)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert reply.returncode == 0, reply.stderr
+    assert "ST42 restored" in reply.stdout
+    assert window.row()["disposition"] == "restored"
+
+
+@pytest.mark.asyncio
+async def test_actual_default_producers_include_nested_stages_and_disabled_st42(
+    monkeypatch, tmp_path
+):
+    from live_connection import offline_hmc_config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("HMC_AUTHORIZE_POWER_OPERATIONS", raising=False)
+    tasks = runner._selected_tasks(None, None)
+
+    async def unrelated(_client, _state):
+        pass
+
+    async def unavailable(_state, _client, _tool, **_kwargs):
+        return "FAIL", "offline inventory unavailable"
+
+    for subtask in tasks:
+        if subtask not in (24, 25, 42):
+            monkeypatch.setitem(runner.SUBTASKS, subtask, unrelated)
+    monkeypatch.setattr(runner.RunState, "call", unavailable)
+    path = tmp_path / "test-results-round2.json"
+    await runner.main(
+        results_path=str(path),
+        config=live_config.LiveTestConfig(),
+        hmc_config=offline_hmc_config(),
+    )
+    doc = st42_history.read_result(path)
+    assert doc["run"]["subtasks"] == tasks
+    assert {29, 35, 42} <= {row["subtask"] for row in doc["results"]}
+    assert st42_history.kind(path, doc) == "legacy-skip"
+
+
+def test_registered_worktree_with_inaccessible_history_identifies_result(
+    monkeypatch, tmp_path
+):
+    if os.geteuid() == 0:
+        pytest.skip("interception of actual EACCES requires a non-root account")
+    worktree = tmp_path / "registered"
+    worktree.mkdir(mode=0o700)
+    monkeypatch.setattr(
+        evidence,
+        "_git",
+        lambda *_: SimpleNamespace(returncode=0, stdout=f"worktree {worktree}\0"),
+    )
+    monkeypatch.chdir(tmp_path)
+    worktree.chmod(0)
+    try:
+        with pytest.raises(ValueError, match=str(worktree)):
+            st42_history.protect_history()
+    finally:
+        worktree.chmod(0o700)
+
+
+def test_independent_native_neighbor_must_match_even_when_cli_is_unchanged(
+    monkeypatch, tmp_path
+):
+    from test_live_st42_storage import group_xml
+
+    window = Window(monkeypatch, tmp_path)
+    assert window.run() == 0
+    group = window.model.group
+
+    def changed(*args, root=False, **kwargs):
+        if root:
+            return group_xml("rootvg", "hdisk0", window.model.root, "e" * 46, "c" * 42)
+        return group(*args, root=root, **kwargs)
+
+    monkeypatch.setattr(window.model, "group", changed)
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding"
+
+
+def test_competing_process_claims_preserve_the_winners_pair(tmp_path):
+    result = tmp_path / "run.json"
+    script = """
+import sys
+from pathlib import Path
+from live_test import evidence, st42_output
+path = Path(sys.argv[1])
+print("ready", flush=True)
+sys.stdin.readline()
+try:
+    print(st42_output.claim([(path, {}), (evidence.observations_path(path), [])]))
+except (FileExistsError, ValueError):
+    print("refused")
+"""
+    env = os.environ | {"PYTHONPATH": str(ROOT / "scripts")}
+
+    def start():
+        return subprocess.Popen(
+            [sys.executable, "-c", script, str(result)],
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+    with start() as left, start() as right:
+        assert (
+            left.stdout.readline().strip() == right.stdout.readline().strip() == "ready"
+        )
+        for child in (left, right):
+            child.stdin.write("claim\n")
+            child.stdin.flush()
+        outcomes = [child.communicate(timeout=15)[0].strip() for child in (left, right)]
+        assert left.returncode == right.returncode == 0
+    owner = st42_output._receipt(result)
+    assert sorted(outcomes) == sorted([owner["owner"], "refused"])
+    assert owner == st42_output._receipt(evidence.observations_path(result))
+    assert json.loads(result.read_bytes()) == {}
+
+
+def test_checked_recovery_source_reaches_pre_logon_boundary(monkeypatch, tmp_path):
+    from live_test import st42_connection
+
+    window = Window(monkeypatch, tmp_path)
+    assert window.run() == 0
+    pin = st42_connection.pin_for_recovery
+
+    def drift(config, witness):
+        admitted = pin(config, witness)
+        config.ssh_verify_host_key = not config.ssh_verify_host_key
+        return admitted
+
+    monkeypatch.setattr(st42_connection, "pin_for_recovery", drift)
+    before = window.logons.copy()
+    assert window.recover() == 2
+    assert before == window.logons
+    assert window.row()["disposition"] == "outstanding"
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_absent_and_incomplete_release_through_preflight_and_runner(
+    monkeypatch, tmp_path, partial
+):
+    import live_test_preflight as preflight
+
+    window = Window(monkeypatch, tmp_path)
+    env = live_config.ENV_FILE
+    lines = env.read_text().splitlines()
+    env.write_text(
+        "\n".join(
+            line.split("=")[0] + "="
+            if line.partition("=")[0]
+            in {
+                "LIVE_TEST_SCRATCH_VG_NAME",
+                "LIVE_TEST_SCRATCH_VIOS_NAME",
+                "LIVE_TEST_SCRATCH_PV_NAME",
+                "LIVE_TEST_SCRATCH_PVID",
+            }
+            and not (partial and line.startswith("LIVE_TEST_SCRATCH_PVID="))
+            else line
+            for line in lines
+        )
+    )
+    config, error = preflight._check_configuration("vg-lifecycle")
+    assert bool(error) is partial
+    if not partial:
+        assert preflight._vg_lifecycle_verdict(config).reason == custody.NO_RELEASE
+    assert window.run() == int(partial)
+    if not partial:
+        assert window.recover() == 0
+    assert not window.logons and not window.writes()
+
+
+def test_named_skip_requires_independent_disabled_output_receipt(monkeypatch, tmp_path):
+    window = Window(monkeypatch, tmp_path, "reused-disk")
+    assert window.run() == 1
+    document = json.loads(window.result.read_text())
+    for key in (
+        "scratch_pvid",
+        "scratch_vg_name",
+        "scratch_vios_name",
+        "scratch_pv_name",
+    ):
+        document["config"][key] = ""
+    document["artifacts"].update(st42_connection={}, st42_attempt=None)
+    producer = runner.RunState()
+    producer.skip(42, "ST42 release disabled", custody.NO_RELEASE)
+    document["results"] = producer.results
+    window.result.write_text(json.dumps(document))
+    assert window.recover() == 2
+
+
+def test_preflight_identifies_each_requested_mutation_and_refusal(
+    monkeypatch, tmp_path
+):
+    import live_test_preflight as preflight
+
+    Window(monkeypatch, tmp_path)
+    config, error = preflight._check_configuration("vg-lifecycle")
+    assert not error
+    summary = " ".join(preflight._vg_lifecycle_verdict(config).mutates)
+    for action in (
+        "last-disk reduce",
+        "already-member extend",
+        "unconsented delete",
+        "one consented delete",
+    ):
+        assert action in summary
+
+
+def test_named_preflight_and_runner_check_ssh_trust_before_baseline(
+    monkeypatch, tmp_path
+):
+    import live_test_preflight as preflight
+
+    window = Window(monkeypatch, tmp_path)
+    ssh = window.account / ".ssh"
+    ssh.mkdir(mode=0o700)
+    (ssh / "config").write_text("Host *\n    ProxyCommand rejected\n")
+    assert preflight.main(["--group", "vg-lifecycle", "--skip-hardware"]) == 1
+    assert window.run() == 1
+    assert not window.visits and not window.logons and not window.result.exists()
+
+
+def test_delayed_named_create_blocks_fresh_legacy_runner(monkeypatch, tmp_path):
+    from live_connection import offline_hmc_config
+    from test_live_volume_group import FakeVIOS, mutations
+
+    window = Window(monkeypatch, tmp_path, "lost-create")
+    assert window.run() == 1
+    assert window.writes() == ["PUT"]
+    original = window.result.read_bytes()
+    legacy = FakeVIOS()
+
+    async def seed_target(_client, state):
+        state.artifacts.vios_uuid = "vios-A"
+        state.artifacts.vios_partition_id = 1
+
+    monkeypatch.setitem(runner.SUBTASKS, 0, seed_target)
+    monkeypatch.setattr(runner.RunState, "call", legacy.call)
+    output = window.fs / "fresh-legacy.json"
+    result = asyncio.run(
+        runner.main(
+            group="vg-if-match",
+            results_path=str(output),
+            config=live_config.LiveTestConfig(
+                system_name="sys-A", scratch_pv_name=PV, scratch_vg_name=GROUP
+            ),
+            hmc_config=offline_hmc_config(),
+        )
+    )
+    assert result == 1
+    assert any(
+        "outstanding" in str(row["data"])
+        for row in json.loads(output.read_bytes())["results"]
+    )
+    assert not mutations(legacy)
+    assert window.writes() == ["PUT"] and window.result.read_bytes() == original
+
+
+def test_fresh_conventional_alias_checked_on_actual_volume(tmp_path):
+    probe = tmp_path / "case"
+    probe.touch()
+    same_case = (tmp_path / "CASE").exists()
+    result = tmp_path / "TEST-RESULTS-STORAGE.JSON"
+    side = evidence.observations_path(str(result))
+    if same_case:
+        with pytest.raises(ValueError, match="different arm"):
+            st42_output.claim([(result, {}), (side, [])])
+        assert not result.exists() and not side.exists()
+    else:
+        assert st42_output.claim([(result, {}), (side, [])])
+
+
+def test_unowned_atomic_publication_preserves_symlink_target(tmp_path):
+    target = tmp_path / "unrelated"
+    target.write_text("original")
+    destination = tmp_path / "receipt"
+    destination.symlink_to(target)
+    evidence.write_results(destination, "replacement")
+    assert not destination.is_symlink()
+    assert destination.read_text() == "replacement"
+    assert target.read_text() == "original"

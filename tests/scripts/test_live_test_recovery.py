@@ -138,6 +138,12 @@ def test_finished_unarmed_creation_recovery_is_skipped(
     assert "SKIPPED" in output.out
     assert "no fixture work" in output.out
     assert "not baseline, configured-value or runtime proof" in output.out
+    conflicting = destination.with_name("test-results-storage.json")
+    conflicting.write_bytes(original)
+    assert recovery.main(["--results", str(conflicting)]) == 2
+    assert str(conflicting) in capsys.readouterr().err
+    bootstrap.assert_not_called()
+
     assert "CLEAN" not in output.out + output.err
     assert destination.read_bytes() == original
     assert json.loads(original) == document
@@ -3688,6 +3694,11 @@ def test_c07_real_unarmed_writer_recovery_route_and_forgery(
     )
     assert recovery.main(["--results", str(path)]) == 0
     assert "SKIPPED  ST65" in capsys.readouterr().out
+    conflict = path.with_name("test-results-vg-if-match.json")
+    conflict.write_bytes(path.read_bytes())
+    assert recovery.main(["--results", str(conflict)]) == 2
+    assert str(conflict) in capsys.readouterr().err
+
     for fault in ("partial", "note", "missing-journal", "extra-row", "armed"):
         forged = deepcopy(document)
         if fault == "partial":

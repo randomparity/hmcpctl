@@ -240,6 +240,8 @@ class LiveTestConfig:
     lp3_name: str = "example-lt-609-lpar"
     scratch_name: str = "example-lt-609-scratch"
     vdisk_name: str = "lt609-disk"
+    scratch_vios_name: str = ""
+    scratch_pvid: str = ""
     scratch_pv_name: str = ""
     scratch_vg_name: str = ""
     profile_artifact_suffix_hex_length: int = 16
@@ -419,6 +421,8 @@ class LiveTestConfig:
         "LIVE_TEST_NATIVE_UBUNTU_MEDIA_RESULT": "native_ubuntu_media_result",
         "LIVE_TEST_NATIVE_ROCKY_ISO_PATH": "native_rocky_iso_path",
         "LIVE_TEST_NATIVE_ROCKY_MEDIA_RESULT": "native_rocky_media_result",
+        "LIVE_TEST_SCRATCH_VIOS_NAME": "scratch_vios_name",
+        "LIVE_TEST_SCRATCH_PVID": "scratch_pvid",
         "LIVE_TEST_SCRATCH_PV_NAME": "scratch_pv_name",
         "LIVE_TEST_SCRATCH_VG_NAME": "scratch_vg_name",
         "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME": "dedicated_pcie_system_name",
@@ -542,6 +546,8 @@ def decode_saved_config(value: Any) -> LiveTestConfig:
     parsed.pop("test_user", None)
     parsed.pop("nettest_name", None)
     # ST42 settings are optional and disabled in older results documents.
+    parsed.setdefault("scratch_vios_name", "")
+    parsed.setdefault("scratch_pvid", "")
     parsed.setdefault("scratch_pv_name", "")
     parsed.setdefault("scratch_vg_name", "")
     parsed.setdefault("profile_artifact_suffix_hex_length", 16)

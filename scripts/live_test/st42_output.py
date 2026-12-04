@@ -66,9 +66,21 @@ def _receipt(path):
     if _marker_directory(path.parent) is None:
         return None
     try:
-        return private_files.read(_owner(path))
+        row = private_files.read(_owner(path))
     except FileNotFoundError:
         return None
+    if (
+        not isinstance(row, dict)
+        or set(row) != {"owner", "result", "observations", "disabled"}
+        or not isinstance(row["owner"], str)
+        or not isinstance(row["result"], str)
+        or not isinstance(row["observations"], str)
+        or type(row["disabled"]) is not bool
+    ):
+        raise ValueError(f"Malformed ST42 ownership marker for {path}")
+    if str(uuid.UUID(row["owner"])) != row["owner"]:
+        raise ValueError(f"Invalid ST42 ownership token for {path}")
+    return row
 
 
 @contextmanager
@@ -79,7 +91,7 @@ def publish(path, token=None):
     leaf = parent / path.name
     with _directory_lock(parent):
         _outside_marker_directory(leaf)
-        if leaf.is_symlink():
+        if token is not None and leaf.is_symlink():
             raise ValueError("ST42 output safety requires a non-symlink destination")
         owner = _receipt(leaf)
         if owner is not None:
@@ -95,11 +107,14 @@ def publish(path, token=None):
 
 
 def disabled_claim(path):
+    sidecar = evidence.observations_path(str(path))
     row = _receipt(path)
-    return (
-        isinstance(row, dict)
-        and row.get("disabled") is True
-        and row.get("result") == str(path)
+    return bool(
+        row
+        and row["disabled"]
+        and row["result"] == str(path)
+        and row["observations"] == str(sidecar)
+        and _receipt(sidecar) == row
     )
 
 
@@ -134,6 +149,14 @@ def claim(paths, *, disabled=False):
                     stream.write(json.dumps(value).encode())
                     stream.flush()
                     os.fsync(stream.fileno())
+            # Once the fresh file exists, samefile can identify conventional
+            # names on the actual volume, even for an alternate case spelling.
+            from . import st42_history
+
+            if st42_history.conventional(result) in st42_history.LEGACY:
+                raise ValueError(
+                    "ST42 results cannot use a different arm's conventional name"
+                )
             with _directory_lock(marker_dir) as marker_fd:
                 os.fsync(marker_fd)
             os.fsync(parent_fd)

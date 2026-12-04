@@ -373,7 +373,10 @@ def emit_observations(
     if not document:
         print("no resolvable observations — nothing written")
         return False
-    write_results(path, json.dumps(document, indent=2))
+    owner = getattr(state, "st42_output_owner", None)
+    write_results(
+        path, json.dumps(document, indent=2), **({"st42_owner": owner} if owner else {})
+    )
     print(f"Observations written to {path}")
     return True
 

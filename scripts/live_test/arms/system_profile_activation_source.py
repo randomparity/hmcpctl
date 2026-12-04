@@ -1480,13 +1480,18 @@ def _main(argv=None):
         from .. import st42_output
 
         with st42_output.publish(output / "diagnostics.log") as path:
-            diagnostic = path.open("w")
+            diagnostic = os.fdopen(
+                os.open(
+                    path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+                ),
+                "w",
+            )
         with (
             diagnostic as private,
             contextlib.redirect_stdout(private),
             contextlib.redirect_stderr(private),
         ):
-            os.chmod(output / "diagnostics.log", 0o600)
+            os.fchmod(private.fileno(), 0o600)
             asyncio.run(run())
     except BaseException as error:
         if not (output / "results.json").exists():

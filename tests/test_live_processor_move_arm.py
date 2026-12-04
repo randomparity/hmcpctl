@@ -237,6 +237,25 @@ def test_successful_sequence_and_read_only_recovery(live_boundary):
     assert json.loads(json.dumps(doc)) == doc
 
 
+def test_actual_processor_receipt_cannot_hide_conventional_storage_conflict(
+    live_boundary, monkeypatch, tmp_path, capsys
+):
+    import live_test_recovery as recovery
+
+    saved = json.dumps(completed(live_boundary))
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(procedures, "HMCConfig", lambda: CONFIG)
+    ordinary = tmp_path / "result.json"
+    ordinary.write_text(saved)
+    assert recovery.main(["--results", str(ordinary)]) == 0
+    reads = live_boundary.command.await_count
+    conflict = tmp_path / "test-results-storage.json"
+    conflict.write_text(saved)
+    assert recovery.main(["--results", str(conflict)]) == 2
+    assert str(conflict) in capsys.readouterr().err
+    assert live_boundary.command.await_count == reads
+
+
 def test_canonical_baseline_retains_all_snapshot_fields(live_boundary):
     doc = completed(live_boundary)
     peer = doc["results"][0]["data"]["peers"][0]

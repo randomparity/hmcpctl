@@ -320,6 +320,11 @@ class _Scenario:
 
 async def exercise_volume_group(client: Client, state: RunState) -> None:
     """Create exactly one guarded scratch group; disabled configuration only SKIPs."""
+    if state.group == "vg-lifecycle":
+        from .. import st42_lifecycle
+
+        await st42_lifecycle.run(client, state)
+        return
     config = state.config
     pv, group = config.scratch_pv_name, config.scratch_vg_name
     vios, vios_id = state.artifacts.vios_uuid, state.artifacts.vios_partition_id
@@ -364,4 +369,16 @@ async def exercise_volume_group(client: Client, state: RunState) -> None:
             "named PV must be free, identified, in no VG; scratch VG must be absent in REST and VIOS",
         )
         return
-    await scenario.run(baseline)
+    from .. import st42_reservation as custody
+
+    pvid = baseline.inventory[pv][0]
+    try:
+        with custody.locked(pvid):
+            custody.prior_terminal(custody.directory() / (custody._key(pvid) + ".json"))
+            if await scenario.snapshot("before locked create") != baseline:
+                raise ValueError(
+                    "scratch disk or neighboring inventory changed before create"
+                )
+            await scenario.run(baseline)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        state.record(SUBTASK, "scratch disk reservation", "FAIL", str(exc))
