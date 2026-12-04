@@ -824,8 +824,14 @@ async def test_st18_runner_exit_and_results(
         return await hmc.call(client, tool, **kwargs)
 
     monkeypatch.setattr(runner.RunState, "call", call)
-    assert await runner.main(16, str(results), config=config) == 0
-    assert await runner.main(18, str(results), config=config) == expected_exit
+    hmc_config = runner.HMCConfig.from_mapping({})
+    assert (
+        await runner.main(16, str(results), config=config, hmc_config=hmc_config) == 0
+    )
+    assert (
+        await runner.main(18, str(results), config=config, hmc_config=hmc_config)
+        == expected_exit
+    )
 
     rows = json.loads(results.read_text())["results"]
     (collision,) = [
