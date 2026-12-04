@@ -199,6 +199,7 @@ def connection_overrides(config: HMCConfig) -> dict:
         "public_key_auth": pair is not None,
         "gss_kex": False,
         "gss_auth": False,
+        "gss_host": None,
     }
     return overrides
 
@@ -206,25 +207,45 @@ def connection_overrides(config: HMCConfig) -> dict:
 def _key_file(path: Path):
     # Follow a conventional final key symlink only beneath a checked parent.
     path = path.absolute()
+    followed_link = False
     for _ in range(40):
-        if not path.is_symlink():
-            data, private = read_operator_bytes(path, limit=1024 * 1024)
-            return str(path.resolve()), data, private
-        with ExitStack() as stack:
-            check = access_checks()
-            parent = _parents(stack, path, check)
-            if os.fstat(parent).st_mode & 0o022:
-                raise ValueError(
-                    "SSH key link requires an operator-controlled directory"
-                )
-            path = path.parent / _link_target(parent, path.name, check)
-        if not path.exists():
-            raise ValueError("Unresolved SSH key link")
+        try:
+            if not path.is_symlink():
+                data, private = read_operator_bytes(path, limit=1024 * 1024)
+                return str(path.resolve(strict=True)), data, private
+            followed_link = True
+            with ExitStack() as stack:
+                check = access_checks()
+                parent = _parents(stack, path, check)
+                if os.fstat(parent).st_mode & 0o022:
+                    raise ValueError(
+                        "SSH key link requires an operator-controlled directory"
+                    )
+                path = path.parent / _link_target(parent, path.name, check)
+        except FileNotFoundError:
+            if followed_link:
+                raise ValueError("Unresolved SSH key link") from None
+            raise
     raise ValueError("Too many SSH key links")
 
 
-def _public_envelope(data: bytes, algorithm: bytes) -> bool:
+def _companion_record(data: bytes) -> bytes:
+    """Remove surrounding OpenSSH comments and blank lines from one text record."""
     lines = data.strip().splitlines()
+    start, end = 0, len(lines)
+    while start < end and (
+        not lines[start].strip() or lines[start].lstrip().startswith(b"#")
+    ):
+        start += 1
+    while end > start and (
+        not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(b"#")
+    ):
+        end -= 1
+    return b"\n".join(lines[start:end])
+
+
+def _public_envelope(data: bytes, algorithm: bytes) -> bool:
+    lines = data.splitlines()
     if not lines:
         return False
     if len(lines) == 1:
@@ -249,11 +270,13 @@ def _public_companion(data: bytes, key: asyncssh.SSHKey) -> None:
                 continue
             if data == expected:
                 return
-    elif (
-        _public_envelope(data, key.algorithm)
-        and asyncssh.import_public_key(data).public_data == key.public_data
-    ):
-        return
+    else:
+        record = _companion_record(data)
+        if (
+            _public_envelope(record, key.algorithm)
+            and asyncssh.import_public_key(record).public_data == key.public_data
+        ):
+            return
     raise ValueError("Expected a matching public key encoding")
 
 
@@ -271,8 +294,11 @@ def _load_key(path: Path):
             except MissingOperatorFile:
                 continue
             if suffix == "-cert.pub":
-                cert = asyncssh.import_certificate(public)
-                if not isinstance(cert, SSHOpenSSHCertificate):
+                record = _companion_record(public)
+                cert = asyncssh.import_certificate(record)
+                if not isinstance(cert, SSHOpenSSHCertificate) or not _public_envelope(
+                    record, cert.algorithm
+                ):
                     raise ValueError("Expected an OpenSSH user certificate")
                 # A server may map certificate principals to local accounts.
                 cert.validate(CERT_TYPE_USER, None)

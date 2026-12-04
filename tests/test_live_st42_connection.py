@@ -104,6 +104,7 @@ async def test_authorized_command_binds_actual_ssh_kwargs(
         ) == ("hmc.test", 22, "tester", "accepted.test" if case == "alias" else None)
         opts = asyncssh.SSHClientConnectionOptions(**kwargs)
         assert opts.disable_trivial_auth and opts.username == operator.user
+        assert opts.gss_host is None
         assert not opts.x509_trusted_certs and not opts.x509_trusted_cert_paths
         assert kwargs["password"] == operator.password
         assert kwargs["config"] is None and kwargs["known_hosts"] == str(
@@ -682,7 +683,9 @@ async def _offline_process(home, action):
                 st42_connection.pin_for_recovery(config, witness)
 
 
-def test_offline_zero_dispatch_consumes_prior_producer_witness(tmp_path):
+def test_offline_zero_dispatch_consumes_prior_producer_witness(monkeypatch, tmp_path):
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.setenv(name, str(tmp_path / "unused-host-default"))
     key = asyncssh.generate_private_key("ssh-ed25519")
     path = tmp_path / "approved"
     path.touch(mode=0o600)
@@ -697,6 +700,7 @@ def test_offline_zero_dispatch_consumes_prior_producer_witness(tmp_path):
         k: v
         for k, v in os.environ.items()
         if not k.lower().startswith(("hmc_", "live_test_"))
+        and k not in ("SSL_CERT_FILE", "SSL_CERT_DIR")
     }
     env.update(
         HOME=str(tmp_path),
@@ -761,7 +765,7 @@ async def test_served_command_uses_only_approved_identity(
     opts = asyncssh.SSHClientConnectionOptions(**connect.call_args.kwargs)
     assert [pair.public_data for pair in opts.client_keys] == [expected]
     assert opts.preferred_auth == ["publickey"] and not opts.agent_path
-    assert not opts.pkcs11_provider and not opts.gss_auth
+    assert not opts.pkcs11_provider and not opts.gss_auth and opts.gss_host is None
     assert opts.disable_trivial_auth
 
 
@@ -863,7 +867,10 @@ def test_only_public_companion_material_is_admitted(operator, tmp_path, encoding
     selected.touch(mode=0o600)
     selected.write_bytes(key.export_private_key())
     public = tmp_path / "selected.pub"
-    public.write_bytes(key.export_public_key(encoding))
+    data = key.export_public_key(encoding)
+    if encoding != "pkcs8-der":
+        data = b"# fixture owner\n\n" + data + b"\n# fixture end\n"
+    public.write_bytes(data)
     config = operator.model_copy(update={"ssh_key_file": str(selected)})
     witness = st42_connection.source(config) | {"negotiated_port": 443}
     public.write_bytes(key.export_private_key())
@@ -875,9 +882,27 @@ def test_only_public_companion_material_is_admitted(operator, tmp_path, encoding
 async def test_failed_repeat_logon_clears_local_session_before_body_construction(
     operator, monkeypatch
 ):
+    import httpx
+
     from hmcpctl.client import core
 
-    state, _, native = setup_case(monkeypatch)
+    state, model, native = setup_case(monkeypatch)
+    delivered = []
+
+    def route(request):
+        delivered.append(
+            (
+                request.method,
+                request.url.host,
+                "X-API-Session" in request.headers,
+                "Cookie" in request.headers,
+            )
+        )
+        response = model.transport(request)
+        response.headers["Set-Cookie"] = "session=fixture; Path=/; Secure"
+        return response
+
+    native._http._transport = httpx.MockTransport(route)
     async with native:
         assert st42_connection.negotiated_witness(native, state.hmc_config)
         with (
@@ -894,6 +919,11 @@ async def test_failed_repeat_logon_clears_local_session_before_body_construction
         )
         with pytest.raises(ValueError, match="negotiated endpoint"):
             st42_connection.negotiated_witness(native, state.hmc_config)
+        assert not native._http.cookies
+    assert delivered == [
+        ("PUT", "hmc.test", False, False),
+        ("DELETE", "hmc.test", True, True),
+    ]
 
 
 @pytest.mark.asyncio
@@ -938,3 +968,200 @@ async def test_recovery_returns_the_ssh_source_it_checked(operator, monkeypatch)
             {k: v for k, v in recovered.items() if k != "negotiated_port"}
         ]
         assert recovered == witness
+
+
+def test_observed_companion_link_is_required_through_the_checked_read(
+    operator, monkeypatch, tmp_path
+):
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    selected = tmp_path / "selected"
+    selected.touch(mode=0o600)
+    selected.write_bytes(key.export_private_key())
+    config = operator.model_copy(update={"ssh_key_file": str(selected)})
+    bare = st42_connection.source(config) | {"negotiated_port": 443}
+    actual = tmp_path / "operator-public"
+    actual.write_bytes(key.export_public_key())
+    (tmp_path / "selected.pub").symlink_to(actual)
+    read = _direct.read_operator_bytes
+
+    def unavailable(path, **kw):
+        if path == actual:
+            raise _direct.MissingOperatorFile
+        return read(path, **kw)
+
+    with _direct.bound(config):
+        assert len(transport._connect_kwargs(config)["client_keys"]) == 1
+        monkeypatch.setattr(_direct, "read_operator_bytes", unavailable)
+        with pytest.raises(ValueError, match="valid companion"):
+            transport._connect_kwargs(config)
+        with pytest.raises(ValueError, match="valid companion"):
+            st42_connection.pin_for_recovery(config, bare)
+
+
+def test_ssh_certificate_agrees_with_the_textual_algorithm(operator, tmp_path):
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    selected = tmp_path / "selected"
+    selected.touch(mode=0o600)
+    selected.write_bytes(key.export_private_key())
+    config = operator.model_copy(update={"ssh_key_file": str(selected)})
+    cert = key.generate_user_certificate(key, "fixture")
+    public = tmp_path / "selected-cert.pub"
+    public.write_bytes(
+        b"# fixture owner\n" + cert.export_certificate() + b"# fixture end\n"
+    )
+    witness = st42_connection.source(config) | {"negotiated_port": 443}
+    assert st42_connection.pin_for_recovery(config, witness)
+    _, blob = cert.export_certificate().split(b" ", 1)
+    public.write_bytes(b"ssh-rsa-cert-v01@openssh.com " + blob)
+    with pytest.raises(ValueError, match="valid companion"):
+        st42_connection.pin_for_recovery(config, witness)
+
+
+@pytest.mark.asyncio
+async def test_native_acceptance_without_provenance_discards_every_session_credential(
+    operator, monkeypatch
+):
+    import httpx
+
+    from hmcpctl.errors import HMCError
+
+    _, model, native = setup_case(monkeypatch)
+    deliveries = []
+
+    def route(request):
+        deliveries.append(request.method)
+        response = model.transport(request)
+        response.headers["Set-Cookie"] = "session=fixture; Path=/; Secure"
+        return response
+
+    synthetic_response = httpx.MockTransport(route)
+    monkeypatch.setattr(
+        native._http, "_transport_for_url", lambda url: synthetic_response
+    )
+    try:
+        with pytest.raises(HMCError, match="lacks evidence"):
+            await native.logon()
+        assert not native.is_logged_on and "X-API-Session" not in native._http.headers
+        assert native.authenticated_user is None and native.authenticated_origin is None
+        assert not native._http.cookies
+        await native.logoff()
+        assert deliveries == ["PUT"]
+    finally:
+        await native._http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_private_linux_system_tls_keeps_approved_roots_at_wrap_bio(
+    operator, tmp_path, monkeypatch
+):
+    import re
+    import ssl
+    from types import SimpleNamespace
+
+    import certifi
+    from live_test.st42_identity import Release
+    from live_test.st42_native import ReleasedClient
+
+    roots = re.findall(
+        r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+        Path(certifi.where()).read_text(),
+        re.DOTALL,
+    )
+    first, other = (tmp_path / name for name in ("selected.pem", "other.pem"))
+    first.write_text(roots[0])
+    other.write_text(roots[1])
+    directory = tmp_path / "roots.d"
+    directory.mkdir()
+    defaults = ssl.get_default_verify_paths()._replace(
+        cafile=str(
+            other
+        ),  # an earlier environment-derived lookup is not a system input
+        capath=str(directory),
+        openssl_cafile=str(first),
+        openssl_capath=str(directory),
+    )
+    monkeypatch.setattr(st42_connection, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: defaults)
+    witness = st42_connection.source(operator) | {"negotiated_port": 443}
+    pinned = st42_connection.pin_for_recovery(operator, witness)
+    native = ReleasedClient(pinned, Release("fixture", "vios", PV, PVID, GROUP))
+    try:
+        assert native.tls == st42_connection.LinuxSystemTrust(
+            str(first.resolve()), str(directory.resolve())
+        )
+        context = native._http._transport._pool._ssl_context
+        monkeypatch.setenv("SSL_CERT_FILE", str(other))
+        monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+        with patch.object(
+            ssl,
+            "get_default_verify_paths",
+            side_effect=AssertionError("late trust selection"),
+        ):
+            tls = context.wrap_bio(
+                ssl.MemoryBIO(), ssl.MemoryBIO(), server_hostname="hmc.test"
+            )
+        assert (
+            tls.context.verify_mode == ssl.CERT_REQUIRED and tls.context.check_hostname
+        )
+        assert tls.context.get_ca_certs(binary_form=True) == [
+            ssl.PEM_cert_to_DER_cert(roots[0])
+        ]
+    finally:
+        await native._http.aclose()
+
+
+def test_unprovable_linux_system_tls_requires_the_existing_explicit_bundle(
+    operator, monkeypatch, tmp_path
+):
+    import ssl
+    from types import SimpleNamespace
+
+    import certifi
+
+    empty = tmp_path / "roots.d"
+    empty.mkdir()
+    defaults = ssl.get_default_verify_paths()._replace(
+        cafile=None,
+        capath=str(empty),
+        openssl_cafile=str(tmp_path / "absent"),
+        openssl_capath=str(empty),
+    )
+    monkeypatch.setattr(st42_connection, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: defaults)
+    with pytest.raises(ValueError, match="HMC_CA_BUNDLE"):
+        st42_connection.native_source(operator)
+    bundle = operator.model_copy(update={"ca_bundle": certifi.where()})
+    assert st42_connection.resolved_tls(bundle) == (
+        "bundle",
+        str(Path(certifi.where()).resolve()),
+    )
+
+
+def test_private_linux_system_tls_admits_a_hashed_directory_without_default_file(
+    operator, monkeypatch, tmp_path
+):
+    import ssl
+    from types import SimpleNamespace
+
+    import certifi
+
+    directory = tmp_path / "ca-directory"
+    directory.mkdir()
+    (directory / "1234abcd.0").symlink_to(certifi.where())
+    alias = tmp_path / "compiled-directory"
+    alias.symlink_to(directory)
+    defaults = ssl.get_default_verify_paths()._replace(
+        cafile=None,
+        capath=str(alias),
+        openssl_cafile=str(tmp_path / "absent"),
+        openssl_capath=str(alias),
+    )
+    monkeypatch.setattr(st42_connection, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: defaults)
+    assert st42_connection.resolved_tls(operator) == st42_connection.LinuxSystemTrust(
+        None, str(directory.resolve())
+    )
+    (directory / "1234abcd.0").unlink()
+    (directory / "1234abcd.0").mkdir()
+    with pytest.raises(ValueError, match="HMC_CA_BUNDLE"):
+        st42_connection.resolved_tls(operator)

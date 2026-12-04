@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import ssl
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -24,8 +27,64 @@ def _digest(value) -> str:
     ).hexdigest()
 
 
-def resolved_tls(config: HMCConfig) -> tuple[str, str]:
+@dataclass(frozen=True)
+class LinuxSystemTrust:
+    cafile: str | None
+    capath: str | None
+
+    def context(self) -> ssl.SSLContext:
+        # OpenSSL's default path loader consults the environment. Supply both
+        # observed inputs explicitly, including the directory used for lazy lookups.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cafile=self.cafile, capath=self.capath)
+        return ctx
+
+
+def _linux_system_trust() -> LinuxSystemTrust:
+    paths = ssl.get_default_verify_paths()
+    remedy = "ST42 cannot bind Linux system CA inputs. Configure HMC_CA_BUNDLE."
+    # truststore uses OpenSSL's default file or hashed directory before OS fallback
+    # bundles. Only the former layout has public, inspectable source locations.
+    if any(
+        name in os.environ
+        for name in (paths.openssl_cafile_env, paths.openssl_capath_env)
+    ):
+        raise ValueError(remedy)
+    file = Path(paths.openssl_cafile) if paths.openssl_cafile else None
+    directory = Path(paths.openssl_capath) if paths.openssl_capath else None
+    if any(path is not None and not path.is_absolute() for path in (file, directory)):
+        raise ValueError(remedy)
+    if directory is not None and os.pathsep in str(directory):
+        raise ValueError(remedy)
+    try:
+        cafile = _direct._trust_target(file) if file and file.is_file() else None
+        capath = (
+            _direct._trust_target(directory, directory=True)
+            if directory and directory.is_dir()
+            else None
+        )
+        if capath and os.pathsep in capath:
+            raise ValueError(remedy)
+        if cafile:
+            return LinuxSystemTrust(cafile, capath)
+        if capath:
+            with os.scandir(capath) as entries:
+                if any(
+                    re.fullmatch(r"[a-fA-F0-9]{8}\.[0-9]", entry.name)
+                    and entry.is_file()
+                    and os.access(entry.path, os.R_OK)
+                    for entry in entries
+                ):
+                    return LinuxSystemTrust(None, capath)
+    except (OSError, ValueError):
+        pass
+    raise ValueError(remedy)
+
+
+def resolved_tls(config: HMCConfig) -> tuple[str, str] | LinuxSystemTrust:
     kind, value = _tls_source(config)
+    if kind == "system" and sys.platform == "linux":
+        return _linux_system_trust()
     if kind in ("bundle", "file"):
         value = _direct._trust_target(Path(value))
     elif kind == "directories":
@@ -39,11 +98,17 @@ def resolved_tls(config: HMCConfig) -> tuple[str, str]:
     return kind, value
 
 
-def native_source(config: HMCConfig, *, tls: tuple[str, str] | None = None) -> dict:
+def native_source(
+    config: HMCConfig, *, tls: tuple[str, str] | LinuxSystemTrust | None = None
+) -> dict:
     config.validate_credentials()
+    if tls is None:
+        tls = resolved_tls(config)
     return hmc_identity(config) | {
         "explicit_port": "port" in config.model_fields_set,
-        "tls_source": _digest(tls if tls is not None else resolved_tls(config)),
+        "tls_source": _digest(
+            asdict(tls) if isinstance(tls, LinuxSystemTrust) else tls
+        ),
     }
 
 

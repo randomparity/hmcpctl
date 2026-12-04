@@ -76,30 +76,37 @@ class ReleasedClient(HMCClient):
         self.receipt: dict | None = None
         super().__init__(config)
 
-    def _clear_session_evidence(self):
+    def _forget_session(self):
         self.authenticated_user = None
         self.authenticated_origin = None
         self._logon_request = None
-
-    async def logon(self):
-        self._clear_session_evidence()
         self._session_token = None
         self._http.headers.pop("X-API-Session", None)
+        self._http.cookies.clear()
+
+    async def logon(self):
+        # Retire an existing session at its own origin before replacing its token.
+        await self.logoff()
         return await super().logon()
 
     async def _logon_once(self, body):
         self._logon_request = None
-        token = await super()._logon_once(body)
-        if self._logon_request is None:
-            raise HMCError("ST42 lacks evidence of the successful native Logon")
-        self.authenticated_user, self.authenticated_origin = self._logon_request
-        return token
+        try:
+            token = await super()._logon_once(body)
+            if self._logon_request is None:
+                raise HMCError("ST42 lacks evidence of the successful native Logon")
+            self.authenticated_user, self.authenticated_origin = self._logon_request
+            return token
+        finally:
+            if self.authenticated_user is None:
+                self._forget_session()
 
     async def logoff(self):
+        self.authenticated_user = None
         try:
             await super().logoff()
         finally:
-            self._clear_session_evidence()
+            self._forget_session()
 
     def _new_http_client(self, port):
         self._logon_origin = httpx.URL(self.config.base_url).copy_with(
@@ -118,6 +125,8 @@ class ReleasedClient(HMCClient):
         return client
 
     def _http_verification(self):
+        if isinstance(self.tls, st42_connection.LinuxSystemTrust):
+            return self.tls.context()
         return _tls_verification(self.config.host, self.tls, bind_environment=True)
 
     def _select_transport(self, select, url):
@@ -125,7 +134,7 @@ class ReleasedClient(HMCClient):
 
     def _at_transport(self, request):
         method, path = request.method, request.url.path
-        if "X-API-Session" in request.headers and (
+        if ("X-API-Session" in request.headers or "Cookie" in request.headers) and (
             self.authenticated_origin is None
             or request.url.copy_with(path="/", query=None) != self.authenticated_origin
         ):

@@ -73,7 +73,13 @@ The private SSH connection requires a credential challenge, an account spelling
 preserved by SSH and a currently valid user certificate when one is selected.
 Enabled host verification requires a readable known-hosts file and binds the
 active conventional X.509 sources. The native client binds session cleanup to
-the origin that issued the token.
+the origin that issued the token and retires that session before replacing it.
+
+On Linux, the private ST42 native client resolves OpenSSL's system CA file
+and directory before opening the connection and supplies those paths to TLS.
+If it cannot identify a usable default file or hashed CA directory, set
+`HMC_CA_BUNDLE` to the operator-approved PEM bundle.
+
 A selected certificate supplies the certified identity. The bound connection
 disables agent lookup and uses the admitted authentication method.
 
