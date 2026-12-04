@@ -32,6 +32,9 @@ CONFIG = HMCConfig.from_mapping(
 REQUEST = {"qos": 3, "wait_minutes": 0, "detail_level": 4, "force": False}
 
 
+pytestmark = pytest.mark.usefixtures("isolated_live_profile_dir")
+
+
 def config():
     return LiveTestConfig(
         system_name="sys-R1",

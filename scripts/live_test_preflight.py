@@ -1320,8 +1320,11 @@ def _check_configuration(
     """Run the runner's own `.env` validator and report its verdict."""
     try:
         config = live_config.LiveTestConfig.from_env_file()
+        runner.evidence.read_environment()
         runner.validate_iso_bind_selection(config, None, group)
         return config, ""
+    except live_config.LiveInputError:
+        raise
     except ValueError as exc:
         return None, str(exc)
 
@@ -1336,11 +1339,9 @@ def _check_credentials() -> tuple[bool, dict[str, bool]]:
     """
     with contextlib.redirect_stdout(io.StringIO()):
         resolved = runner._bootstrap_config()
-        # The same two calls in the same order as the runner's own startup
-        # gate, and for the reason recorded there. Dropping one would make
-        # preflight name a request environment the run will not use.
-        runner._load_dotenv()
-    return resolved, {key: env_var_value(key) is not None for key in _CREDENTIAL_KEYS}
+    return bool(resolved), {
+        key: env_var_value(key) is not None for key in _CREDENTIAL_KEYS
+    }
 
 
 def _print_arms(
@@ -1487,10 +1488,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.detach_probe and args.group != "lpar-power":
         parser.error("--detach-probe requires --group lpar-power")
 
-    config, config_error = _check_configuration(args.group)
-    credentials_ok, present = _check_credentials()
-    verdicts = arm_verdicts(config, args.group) if config is not None else ()
-    if args.detach_probe and config is not None:
+    with live_config.startup_inputs():
+        try:
+            config, config_error = _check_configuration(args.group)
+        except live_config.LiveInputError as error:
+            print(error)
+            return 1
+        credentials_ok, present = _check_credentials()
+    verdicts = (
+        arm_verdicts(config, args.group)
+        if config is not None and credentials_ok
+        else ()
+    )
+    if args.detach_probe and config is not None and credentials_ok:
         verdicts = (
             ArmVerdict(
                 "lpar-power",
@@ -1506,8 +1516,14 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
 
-    if config is not None and (
-        refusals := _template_refusals(config, verdicts, detach_probe=args.detach_probe)
+    if (
+        config is not None
+        and credentials_ok
+        and (
+            refusals := _template_refusals(
+                config, verdicts, detach_probe=args.detach_probe
+            )
+        )
     ):
         print("preflight refused: replace fictional template values in .env")
         for refusal in refusals:

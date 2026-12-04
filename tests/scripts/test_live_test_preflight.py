@@ -21,6 +21,8 @@ from live_test import config as live_config  # noqa: E402
 from live_test import runner  # noqa: E402
 from live_test.arms import provision_boot  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("isolated_live_profile_dir")
+
 
 def _env_text(**overrides: str) -> str:
     """A complete, valid `.env`, derived from `LiveTestConfig`'s own defaults.
@@ -64,7 +66,7 @@ def workspace(tmp_path, monkeypatch):
     """An isolated working directory with no ambient HMC credentials.
 
     The environ is swapped for a copy rather than only cleared: the credential
-    check reaches `runner._load_dotenv`, which assigns into `os.environ`
+    check reaches `runner._bootstrap_config`, which assigns into `os.environ`
     directly, and `monkeypatch` cannot take back a key it never recorded.
     """
     monkeypatch.setattr(os, "environ", dict(os.environ))
@@ -175,16 +177,10 @@ def test_an_absent_schema_version_is_reported_without_stopping_the_run(
 def test_a_dotenv_only_schema_version_is_reported_as_set(
     workspace, monkeypatch, capsys
 ):
-    """#875. The mirror of the runner's own `.env` load, and for the same reason.
-
-    `_bootstrap_config` reads `.env` only when the TOML profile fails, so a
-    resolved profile that does not pin the variable would leave preflight
-    naming a request environment the run will not use.
-    """
+    """#875: the shared credential loader also supplies an unexported schema version."""
     (workspace / ".env").write_text(
         _env_text(**_DEDICATED) + "HMC_SCHEMA_VERSION=V1_0\n", encoding="utf-8"
     )
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
     monkeypatch.setattr(live_config, "ENV_FILE", workspace / ".env")
     for key in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
         monkeypatch.setenv(key, f"value-for-{key}")

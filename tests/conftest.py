@@ -873,3 +873,10 @@ def ibmi_console(monkeypatch):
         return LparPhysicalIO()
 
     return console
+
+
+@pytest.fixture
+def isolated_live_profile_dir(tmp_path, monkeypatch):
+    """Point both native live profile locations at this test's disposable home."""
+    monkeypatch.setenv("HOME", str(tmp_path / "live-home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "live-xdg"))

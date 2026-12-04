@@ -99,7 +99,7 @@ LIVE_WORKFLOW_MODULES = (
 
 from live_test import runner  # noqa: E402
 
-pytestmark = pytest.mark.usefixtures("isolated_git")
+pytestmark = pytest.mark.usefixtures("isolated_git", "isolated_live_profile_dir")
 
 
 class _FakeClient:
@@ -1595,6 +1595,7 @@ async def test_main_records_the_dispatched_group(monkeypatch, tmp_path) -> None:
         results_path=str(tmp_path / "results.json"),
         group="profiles",
         config=live_config.LiveTestConfig(),
+        hmc_config=HMCConfig(),
     )
 
     assert seen == ["profiles"]
@@ -3016,14 +3017,14 @@ def _startup_gate(monkeypatch, tmp_path) -> list[dict[str, object]]:
         classmethod(lambda _cls: live_config.LiveTestConfig()),
     )
     monkeypatch.setattr(evidence, "read_environment", lambda *_a: ("V10R3", "POWER10"))
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
     started: list[dict[str, object]] = []
 
     async def _record(**kwargs: object) -> int:
         started.append(kwargs)
         return 0
 
-    monkeypatch.setattr(runner, "main", _record)
+    monkeypatch.setattr(runner, "_execute_run", _record)
     return started
 
 
@@ -3032,7 +3033,6 @@ def test_the_startup_gate_runs_with_the_schema_version_absent(monkeypatch, tmp_p
     _clear(monkeypatch, "HMC_SCHEMA_VERSION")
     _isolated_environ(monkeypatch)
     started = _startup_gate(monkeypatch, tmp_path)
-    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
 
     assert runner._run_from_arguments([]) == 0
     assert started, "the gate refused to start a run with HMC_SCHEMA_VERSION absent"
@@ -3056,7 +3056,8 @@ def test_the_startup_gate_resolves_a_dotenv_only_schema_version(monkeypatch, tmp
     assert runner._run_from_arguments([]) == 0
 
     assert started
-    assert runner.env_var_value("HMC_SCHEMA_VERSION") == "V1_0"
+    assert started[0]["hmc_config"].schema_version == "V1_0"
+    assert runner.env_var_value("HMC_SCHEMA_VERSION") is None
 
 
 @pytest.mark.asyncio
@@ -3088,7 +3089,10 @@ async def test_the_run_header_records_which_way_the_run_went(
         assert HMCConfig(host="h", user="u", password="p").schema_version == "V1_0"
 
     await runner.main(
-        999, str(tmp_path / "results.json"), config=live_config.LiveTestConfig()
+        999,
+        str(tmp_path / "results.json"),
+        config=live_config.LiveTestConfig(),
+        hmc_config=HMCConfig(),
     )
 
     assert reported in capsys.readouterr().out
@@ -3435,7 +3439,8 @@ def test_a_dotenv_entry_never_outranks_a_case_variant_export(monkeypatch, tmp_pa
     env_file.write_text("HMC_HOST=prod-hmc.example.com\nHMC_SCHEMA_VERSION=V1_0\n")
     monkeypatch.setattr(live_config, "ENV_FILE", env_file)
 
-    runner._load_dotenv()
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
+    assert runner._bootstrap_config()
 
     # `host` is left to the environment deliberately: a constructor argument
     # outranks every environment source, which is the one precedence this test
@@ -3452,22 +3457,19 @@ def test_bootstrap_propagates_unexpected_profile_loader_failure(monkeypatch):
     def fail_to_load_profile():
         raise RuntimeError("profile loader defect")
 
-    fallback = pytest.fail
-    monkeypatch.setattr("hmcpctl.config.load_profile", fail_to_load_profile)
-    monkeypatch.setattr(runner, "_load_dotenv", fallback)
+    monkeypatch.setattr(live_config, "_profile_document", fail_to_load_profile)
 
     with pytest.raises(RuntimeError, match="profile loader defect"):
         runner._bootstrap_config()
 
 
-def test_bootstrap_redacts_config_error_before_dotenv_fallback(monkeypatch, capsys):
+def test_bootstrap_reports_remedy_without_echoing_config_error(monkeypatch, capsys):
     secret_path = "/home/operator/private/config.toml"
 
     def fail_to_load_profile():
         raise ConfigError(f"{secret_path}: password=runner-secret")
 
-    monkeypatch.setattr("hmcpctl.config.load_profile", fail_to_load_profile)
-    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.setattr(live_config, "_profile_document", fail_to_load_profile)
     monkeypatch.delenv("HMC_PASSWORD", raising=False)
 
     assert not runner._bootstrap_config()
@@ -3475,8 +3477,7 @@ def test_bootstrap_redacts_config_error_before_dotenv_fallback(monkeypatch, caps
     output = capsys.readouterr().out
     assert secret_path not in output
     assert "runner-secret" not in output
-    assert "<REDACTED-PATH>" in output
-    assert "<REDACTED-SECRET>" in output
+    assert "Check the selected profile" in output
 
 
 @pytest.mark.parametrize(
@@ -3524,18 +3525,17 @@ def test_failure_redaction_still_hides_a_hostname(hostname):
 
 
 def test_the_no_credentials_message_names_this_platforms_config_directory(
-    monkeypatch, capsys
+    monkeypatch, capsys, tmp_path
 ):
     """It printed a Linux literal, which on macOS names a directory the
     resolver never reads — so the operator it is instructing cannot follow it.
     """
-    from hmcpctl.config import ConfigError, config_dir
+    from hmcpctl.config import ConfigDocument, config_dir
 
-    def fail_to_load_profile():
-        raise ConfigError("no profile")
-
-    monkeypatch.setattr("hmcpctl.config.load_profile", fail_to_load_profile)
-    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.setattr(live_config, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(
+        live_config, "_profile_document", lambda: ConfigDocument(None, {})
+    )
     monkeypatch.delenv("HMC_PASSWORD", raising=False)
 
     assert not runner._bootstrap_config()
@@ -3563,7 +3563,15 @@ def test_a_case_variant_of_an_exact_case_reader_does_not_suppress_its_dotenv_lin
     env_file.write_text("HMC_PROFILE=lab\nHMC_HOST=prod-hmc.example.com\n")
     monkeypatch.setattr(live_config, "ENV_FILE", env_file)
 
-    runner._load_dotenv()
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
+    from hmcpctl.config import ConfigDocument
+
+    monkeypatch.setattr(
+        live_config,
+        "_profile_document",
+        lambda: ConfigDocument(None, {"profiles": {"lab": {"user": "tester"}}}),
+    )
+    assert runner._bootstrap_config()
 
     assert os.environ["HMC_PROFILE"] == "lab"
     assert HMCConfig(user="u", password="p").host == "lab-hmc.example.com"
@@ -3595,7 +3603,8 @@ def test_the_already_set_gate_folds_down_like_the_loader(monkeypatch, tmp_path):
     env_file.write_text(f"{kelvin}=/home/op/from-dotenv\n")
     monkeypatch.setattr(live_config, "ENV_FILE", env_file)
 
-    runner._load_dotenv()
+    monkeypatch.setenv("HMC_PASSWORD", "fixture")
+    assert runner._bootstrap_config()
 
     config = HMCConfig(host="h", user="u", password="p")
     assert config.ssh_key_file == "/home/op/exported"
@@ -5770,6 +5779,7 @@ async def test_netboot_overlapping_runners_preserve_owner_receipts(
             config=live_config.LiveTestConfig(
                 netboot_fixture=str(path.parent / "fixture.json")
             ),
+            hmc_config=HMCConfig(),
         )
 
     async def record_jobs(_client, state):
@@ -5829,7 +5839,10 @@ async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
         for path in (results, observations):
             assert (
                 await runner.main(
-                    subtask_filter=0, config=config, results_path=str(path)
+                    subtask_filter=0,
+                    config=config,
+                    hmc_config=HMCConfig(),
+                    results_path=str(path),
                 )
                 == 1
             )
@@ -5849,6 +5862,7 @@ async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
         await runner.main(
             group="lpar-netboot",
             config=config,
+            hmc_config=HMCConfig(),
             results_path=str(results),
             environment=("V10R3M1060", "POWER10"),
         )
@@ -5961,6 +5975,7 @@ async def test_ordinary_run_requires_directory_before_dispatch(tmp_path, monkeyp
         await runner.main(
             subtask_filter=0,
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
             results_path=str(parent / "results.json"),
         )
         == 1
@@ -5983,7 +5998,10 @@ async def test_ordinary_run_resumes_own_report_outside_netboot_namespace(
     for _ in range(2):
         assert (
             await runner.main(
-                subtask_filter=0, results_path=path, config=live_config.LiveTestConfig()
+                subtask_filter=0,
+                results_path=path,
+                config=live_config.LiveTestConfig(),
+                hmc_config=HMCConfig(),
             )
             == 0
         )
@@ -6019,14 +6037,18 @@ async def test_main_uses_fresh_state_for_repeated_runs(monkeypatch, tmp_path):
 
     assert (
         await runner.main(
-            results_path=str(first_path), config=live_config.LiveTestConfig()
+            results_path=str(first_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 0
     )
     seen_states[0].artifacts.system_uuid = "mutated-after-run"
     assert (
         await runner.main(
-            results_path=str(second_path), config=live_config.LiveTestConfig()
+            results_path=str(second_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 0
     )
@@ -6075,6 +6097,7 @@ async def test_main_stamps_run_provenance_into_the_results_document(
         await runner.main(
             results_path=str(results_path),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
             environment=("V10R3", "POWER10"),
         )
         == 0
@@ -6119,7 +6142,9 @@ async def test_main_redacts_direct_failure_before_persisting(
 
     assert (
         await runner.main(
-            results_path=str(results_path), config=live_config.LiveTestConfig()
+            results_path=str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6206,7 +6231,9 @@ async def test_main_scrubs_session_failure_data(monkeypatch, tmp_path, capsys, b
     results_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(results_path), config=live_config.LiveTestConfig()
+            results_path=str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6324,7 +6351,9 @@ async def test_header_entity_decoding_preserves_unrelated_diagnostics(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6460,7 +6489,9 @@ async def test_session_header_echoes_are_redacted_at_both_sinks(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6517,7 +6548,9 @@ async def test_xml_cookie_echoes_before_complete_or_truncated_source(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6624,7 +6657,9 @@ async def test_raw_cookie_and_truncated_attribute_echoes(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6675,7 +6710,9 @@ async def test_named_container_credentials_reach_both_failure_sinks(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6747,7 +6784,9 @@ async def test_failure_redaction_resource_exhaustion_fails_closed(
     result_path = tmp_path / "results.json"
     assert (
         await runner.main(
-            results_path=str(result_path), config=live_config.LiveTestConfig()
+            results_path=str(result_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 1
     )
@@ -6823,7 +6862,12 @@ async def test_main_rejects_unknown_numeric_workflow(monkeypatch, tmp_path):
     results_path = tmp_path / "unknown.json"
 
     assert (
-        await runner.main(999, str(results_path), config=live_config.LiveTestConfig())
+        await runner.main(
+            999,
+            str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
+        )
         == 1
     )
 
@@ -9085,6 +9129,7 @@ async def test_an_unrecordable_schema_version_is_warned_before_the_run(
         await runner.main(
             results_path=str(tmp_path / "results.json"),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
             environment=("V10R3", "POWER10"),
         )
         == 0
@@ -9402,7 +9447,9 @@ async def test_main_writes_partial_results_when_a_subtask_raises(
 
     with pytest.raises(type(error)) as raised:
         await runner.main(
-            results_path=str(results_path), config=live_config.LiveTestConfig()
+            results_path=str(results_path),
+            config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
 
     assert raised.value is error
@@ -9436,6 +9483,7 @@ async def test_partial_results_write_failure_does_not_mask_the_run_failure(
         await runner.main(
             results_path=str(tmp_path / "results.json"),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
 
     assert raised.value is error
@@ -9506,6 +9554,7 @@ async def test_detach_probe_dispatches_only_the_probe_and_stamps_private_results
             detach_probe=True,
             results_path=str(path),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
         == 0
     )
@@ -9869,6 +9918,7 @@ async def test_system_profiles_checkpoint_precedes_effect(monkeypatch, tmp_path)
             group="system-profiles",
             results_path=str(destination),
             config=live_config.LiveTestConfig(),
+            hmc_config=HMCConfig(),
         )
     assert effects == ["effect-boundary"]
     assert json.loads(destination.read_text())["run"]["partial"] is True
@@ -10072,6 +10122,7 @@ def test_runner_writes_publishable_source_provenance_outside_checkout(
                 subtask_filter=52,
                 results_path=str(path),
                 config=live_config.LiveTestConfig(),
+                hmc_config=HMCConfig(),
             )
         )
         == 0
