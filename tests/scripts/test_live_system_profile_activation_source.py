@@ -88,10 +88,10 @@ def test_context_is_checked_before_client_and_port_explicit(packet, monkeypatch)
             "authorize_power_operations": True,
         }
     )
-    monkeypatch.setattr(arm, "load_profile", lambda _: config)
+    monkeypatch.setattr(arm, "load_profile", lambda _, *, document: config)
     monkeypatch.setattr(
         arm,
-        "load_config_document",
+        "load_profile_document",
         lambda: SimpleNamespace(
             data={"profiles": {"selected": {"host": "hmc.test", "user": "operator"}}}
         ),
@@ -113,10 +113,10 @@ def test_ambient_port_mismatch_is_not_overwritten(packet, monkeypatch):
             "agent_id": "test-owner",
         }
     )
-    monkeypatch.setattr(arm, "load_profile", lambda _: config)
+    monkeypatch.setattr(arm, "load_profile", lambda _, *, document: config)
     monkeypatch.setattr(
         arm,
-        "load_config_document",
+        "load_profile_document",
         lambda: SimpleNamespace(
             data={"profiles": {"selected": {"host": "hmc.test", "user": "operator"}}}
         ),
@@ -850,7 +850,7 @@ def test_cli_rejects_context_before_auth_and_sanitizes_error(
     monkeypatch.setattr(
         arm,
         "load_profile",
-        lambda _: HMCConfig.from_mapping(
+        lambda _, *, document: HMCConfig.from_mapping(
             {
                 "host": "private-canary.test",
                 "user": "operator",
@@ -860,7 +860,7 @@ def test_cli_rejects_context_before_auth_and_sanitizes_error(
     )
     monkeypatch.setattr(
         arm,
-        "load_config_document",
+        "load_profile_document",
         lambda: SimpleNamespace(
             data={"profiles": {"selected": {"host": "hmc.test", "user": "operator"}}}
         ),
@@ -925,14 +925,11 @@ async def test_real_logon_failure_never_falls_back_to_another_port(
     packet, monkeypatch, tmp_path, port
 ):
     import os
-    import tomllib
-    from functools import partial
 
     import httpx
     import respx
 
     from hmcpctl.client.core import HMCClient
-    from hmcpctl.config import load_profile
     from hmcpctl.errors import HMCTransportError
 
     for key in list(os.environ):
@@ -951,14 +948,8 @@ async def test_real_logon_failure_never_falls_back_to_another_port(
         '[profiles.selected]\nhost="hmc.test"\nuser="operator"\npassword="p"\nagent_id="test-owner"\nverify_ssl=true\n'
         + (f"port={port}\n" if port != 443 else "")
     )
-    monkeypatch.setattr(
-        arm, "load_profile", partial(load_profile, config_path=configuration)
-    )
-    monkeypatch.setattr(
-        arm,
-        "load_config_document",
-        lambda: SimpleNamespace(data=tomllib.loads(configuration.read_text())),
-    )
+    configuration.chmod(0o600)
+    monkeypatch.setattr("hmcpctl.config.config_dir", lambda: tmp_path.resolve())
     config = arm.configured(packet)
     selected_url = (
         "https://hmc.test/rest/api/web/Logon"
@@ -1004,10 +995,10 @@ def test_recovery_observes_even_when_journal_is_unreadable(
     else:
         ipl["PowerOffWhenLastLogicalPartitionIsShutdown"] = policy
     monkeypatch.setattr(arm, "HMCClient", lambda _: h)
-    monkeypatch.setattr(arm, "load_profile", lambda _: h.config)
+    monkeypatch.setattr(arm, "load_profile", lambda _, *, document: h.config)
     monkeypatch.setattr(
         arm,
-        "load_config_document",
+        "load_profile_document",
         lambda: SimpleNamespace(
             data={"profiles": {"selected": {"host": "hmc.test", "user": "operator"}}}
         ),
@@ -2299,3 +2290,56 @@ def test_activation_tree_check_uses_physical_checkout(
         )
     assert not output.exists()
     constructor.assert_not_called()
+
+
+def test_activation_uses_one_checked_profile_snapshot(packet, tmp_path, monkeypatch):
+    import os
+
+    from live_test import config as live_config
+
+    from hmcpctl import config as product_config
+
+    for key in list(os.environ):
+        if key.upper().startswith("HMC_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path.resolve()))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path.resolve() / "xdg"))
+    directory = product_config.config_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "config.toml"
+    path.write_text(
+        '[profiles.selected]\nhost="hmc.test"\nuser="operator"\nagent_id="test-owner"\n'
+    )
+    path.chmod(0o600)
+    reads = []
+    original = live_config.read_operator_bytes
+
+    def read_and_replace(source, **kwargs):
+        reads.append(source)
+        result = original(source, **kwargs)
+        source.write_text(
+            '[profiles.selected]\nhost="different.test"\nuser="changed"\n'
+        )
+        return result
+
+    monkeypatch.setattr(live_config, "read_operator_bytes", read_and_replace)
+    configured = arm.configured(packet)
+    assert (configured.host, configured.user) == ("hmc.test", "operator")
+    assert reads == [path]
+
+
+def test_malformed_raw_port_with_export_is_redacted(packet, tmp_path, monkeypatch):
+    from hmcpctl import config as product_config
+
+    monkeypatch.delenv("HMC_HOST", raising=False)
+    monkeypatch.setenv("HMC_PORT", "443")
+    monkeypatch.setattr(product_config, "config_dir", lambda: tmp_path.resolve())
+    configuration = tmp_path / "config.toml"
+    configuration.write_text(
+        '[profiles.selected]\nhost="hmc.test"\nuser="operator"\n'
+        'agent_id="test-owner"\nport="private-canary"\n'
+    )
+    configuration.chmod(0o600)
+    with pytest.raises(ValueError, match="effective calibration context") as caught:
+        arm.configured(packet)
+    assert "private-canary" not in str(caught.value)

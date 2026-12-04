@@ -21,7 +21,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.config import load_config_document, load_profile
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.jobs import TERMINAL_JOB_STATUSES, build_job_request
@@ -35,6 +34,8 @@ from hmcpctl.ssh.commands import parse_hmc_delimited_rows
 from hmcpctl.ssh.lpar import create_lpar_via_cli, stamp_lpar_ownership
 from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import render_mtms
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile, load_profile_document
 
 from . import system_profile_source as source
 
@@ -146,12 +147,17 @@ def configured(packet: dict):
     b = binding(packet)
     if any(k.upper() == "HMC_HOST" for k in os.environ):
         raise ValueError("ambient host override is prohibited before authentication")
-    raw = load_config_document().data.get("profiles", {}).get(b["profile"], {})
-    config = load_profile(b["profile"])
+    document = load_profile_document()
+    raw = document.data.get("profiles", {}).get(b["profile"], {})
+    config = load_profile(b["profile"], document=document)
+    try:
+        raw_port = int(raw.get("port", 443))
+    except (TypeError, ValueError, OverflowError):
+        raw_port = None
     if (
         (config.host, config.port) != (b["host"], b["port"])
         or (config.host, config.port, config.user)
-        != (raw.get("host"), int(raw.get("port", 443)), raw.get("user"))
+        != (raw.get("host"), raw_port, raw.get("user"))
         or (config.agent_id or "hmcpctl") != packet["owner"]
     ):
         raise ValueError(
@@ -1498,6 +1504,9 @@ def _main(argv=None):
 def main(argv=None):
     try:
         return _main(argv)
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:  # noqa: BLE001 — CLI privacy boundary
         print(
             f"CALIBRATION STOPPED ({type(error).__name__}): inspect private packet/journal and reconcile; no automatic retry.",

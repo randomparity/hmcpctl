@@ -1057,3 +1057,46 @@ def test_supervisor_preserves_normal_child_exit(monkeypatch):
 
     monkeypatch.setattr(arm.subprocess, "Popen", spawn)
     assert arm.supervise([], 3) == 7
+
+
+@pytest.mark.parametrize("stage", ["preflight", "recover"])
+@pytest.mark.parametrize("trusted", [False, True])
+def test_delegated_toml_before_logon(
+    stage, trusted, live_boundary, monkeypatch, capsys
+):
+    import asyncio
+
+    from live_test import packet_profile
+    from packet_profile_support import arguments, private_json, target_profile
+
+    root = live_boundary.root.resolve()
+    original = root / "original.json"
+    if stage == "recover":
+        digest, preflight_path, _ = asyncio.run(run_preflight(live_boundary))
+        assert asyncio.run(
+            arm.execute(
+                live_boundary.packet, digest, preflight_path, original, digest, True
+            )
+        )["complete"]
+    path = root / "packet.json"
+    digest = private_json(path, live_boundary.packet)
+    target_profile(root, monkeypatch, trusted=trusted)
+    monkeypatch.setattr(arm, "load_profile", packet_profile.load_profile)
+    # Keep the real worker and offline HMC, replacing only its subprocess boundary.
+    monkeypatch.setattr(arm, "supervise", lambda argv, _limit: arm.worker(argv))
+    before = len(live_boundary.reads)
+    entry, argv = arguments(
+        arm.GROUP, stage, path, digest, original, root / "next.json"
+    )
+    status = entry(argv)
+    text = capsys.readouterr().err
+    if trusted:
+        assert len(live_boundary.reads) > before
+        if stage == "recover":
+            assert (
+                status == 2
+            )  # New connection differs from the saved operator binding.
+    else:
+        assert status == 2 and len(live_boundary.reads) == before
+        assert "TOML profile" in text and "chmod 600" in text
+    assert "from-the-process" not in text

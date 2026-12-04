@@ -23,7 +23,7 @@ import hmcpctl
 from hmcpctl.client import core as client_core
 from hmcpctl.client.client_profiles import PartitionKind, read_native_profile
 from hmcpctl.client.core import HMCClient
-from hmcpctl.config import HMCConfig, load_profile
+from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.documents.native_records import build_attribute_record
 from hmcpctl.documents.partition_profile import _records
@@ -59,6 +59,8 @@ from hmcpctl.ssh.vnic import (
     list_vnic_rows,
 )
 from hmcpctl.xmlutil import leaf_text
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile
 
 from ..packets import _json, _private, _read_private
 from .system_profile_source import _revision, digest, save
@@ -2740,6 +2742,9 @@ def main(argv: list[str] | None = None) -> int:
         result = asyncio.run(
             run(HMCClient(config), packet, args.stage, args.output, journal)
         )
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except Exception as error:  # noqa: BLE001 - operator output never includes private packet or HMC data
         print(f"vNIC procedure held: {type(error).__name__}", file=sys.stderr)
         return 2

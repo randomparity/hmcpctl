@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from hmcpctl.config import load_profile, validate_agent_id
+from hmcpctl.config import validate_agent_id
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.documents.partition_profile import one, parse_profile
@@ -26,6 +26,8 @@ from hmcpctl.ssh.description_validation import validate_lpar_description
 from hmcpctl.ssh.lpar import _lpar_resource_pairs, validate_caller_token
 from hmcpctl.ssh.transport import HMCCLIError, run_hmc_command
 from hmcpctl.xmlutil import leaf_text
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile
 
 from .. import vios_source_support as support
 from ..packets import (
@@ -90,6 +92,11 @@ SOURCE_PATHS = (
     "scripts/live_test_recovery.py",
     "scripts/live_test_evidence.py",
     "src/hmcpctl/config.py",
+    "scripts/live_test/packet_profile.py",
+    "scripts/live_test/config.py",
+    "scripts/live_test/config_values.py",
+    "src/hmcpctl/_operator_file.py",
+    "src/hmcpctl/_operator_acl.py",
     "src/hmcpctl/client/core.py",
     "src/hmcpctl/client/client_systems.py",
     "src/hmcpctl/client/client_profiles.py",
@@ -1455,6 +1462,9 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     try:
         return _main(argv, started)
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt, asyncio.CancelledError):  # noqa: BLE001 — private input/provider output must not reach console
         print("SOURCE ONLY: stopped; private recovery required", file=sys.stderr)
         return 2
