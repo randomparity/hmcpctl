@@ -825,7 +825,7 @@ async def test_st18_runner_exit_and_results(
         return await hmc.call(client, tool, **kwargs)
 
     monkeypatch.setattr(runner.RunState, "call", call)
-    hmc_config = runner.HMCConfig.from_mapping({})
+    hmc_config = offline_hmc_config()
     assert (
         await runner.main(16, str(results), config=config, hmc_config=hmc_config) == 0
     )
