@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.config import load_profile
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
@@ -35,6 +34,8 @@ from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.lpar import create_lpar_via_cli, stamp_lpar_ownership
 from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import leaf_text, render_mtms
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile
 
 from .. import private_files as files
 
@@ -589,6 +590,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return _dispatch(args)
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:  # noqa: BLE001 — private CLI boundary
         print(
             f"ST63 STOPPED ({type(error).__name__}); inspect retained private intent and run read-only recovery.",

@@ -22,7 +22,15 @@ That directory is `~/.config/hmcpctl` on Linux (or `$XDG_CONFIG_HOME/hmcpctl`)
 and `~/Library/Application Support/hmcpctl` on macOS. The runner resolves it
 per platform; when it finds nothing it prints the path it looked in.
 
-The shared preflight, runner startup and standalone recovery credential paths use the same settings loader. Packet-backed procedures resolve their independently selected profiles.
+The shared preflight, runner startup and standalone recovery credential paths use the same settings loader. The packet-backed serial-adapter, boot-start, Ethernet-update, system-profile
+source and activation-source, VIOS AME and boot-source, and vNIC creation-policy
+procedures apply the TOML file and directory policy below before authentication.
+Each uses its existing explicit or default profile, process exports and exported
+named password. These procedures do not load a supplementary `.env`. The
+system-profile activation check reads its raw and effective fields from one
+admitted document. VIOS AME and boot-source packets attest the trusted loader
+and file-permission code in their exact per-revision source lists; recovery uses
+the packet's original tested commit and tree.
 An explicitly selected profile must resolve. A profile’s `password_env` uses
 the exact variable name, first from the environment and then from `.env`.
 Use a dedicated name; scenario and observation settings cannot carry a password.
