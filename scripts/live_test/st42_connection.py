@@ -27,12 +27,12 @@ def _digest(value) -> str:
 def resolved_tls(config: HMCConfig) -> tuple[str, str]:
     kind, value = _tls_source(config)
     if kind in ("bundle", "file"):
-        value = str(Path(value).resolve())
+        value = _direct._trust_target(Path(value))
     elif kind == "directories":
         paths = value.split(os.pathsep)
         if any(not path for path in paths):
             raise ValueError("ST42 TLS trust requires explicit CA directory paths")
-        resolved = [str(Path(path).resolve()) for path in paths]
+        resolved = [_direct._trust_target(Path(path), directory=True) for path in paths]
         if any(os.pathsep in path for path in resolved):
             raise ValueError("ST42 cannot represent the resolved CA directory list")
         value = os.pathsep.join(resolved)
@@ -123,8 +123,15 @@ def negotiated_witness(
     native, config: HMCConfig, *, retained: dict | None = None
 ) -> dict:
     """Verify the actual native session, including its construction-time TLS source."""
-    current = source(config)
-    expected = config if retained is None else pin_for_recovery(config, retained).config
+    if retained is None:
+        current = source(config)
+        expected = config
+        admitted_native = {k: v for k, v in current.items() if k != "ssh_source"}
+    else:
+        recovery = pin_for_recovery(config, retained)
+        current = recovery.original_source
+        expected = recovery.config
+        admitted_native = recovery.approved_native_source
     endpoint = native._http.base_url
     port = endpoint.port if endpoint.port is not None else 443
     configured = httpx.URL(config.base_url)
@@ -132,13 +139,14 @@ def negotiated_witness(
     if (
         not native.is_logged_on
         or native.authenticated_user != expected.user
+        or native.authenticated_origin != allowed
         or configured.scheme != "https"
         or configured.userinfo
         or configured.query
         or configured.fragment
         or configured.path not in ("", "/")
         or configured.port not in (None, config.port)
-        or native.connection_source != native_source(expected)
+        or native.connection_source != admitted_native
         or native_source(native.config) != native.connection_source
         or not _permits_port(expected, port)
         or endpoint.copy_with(path="/") != allowed

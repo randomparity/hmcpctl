@@ -432,6 +432,8 @@ class Inventory:
 
 @pytest.fixture(autouse=True)
 def private_home_for_direct_ssh(monkeypatch, tmp_path):
+    (tmp_path / ".ssh").mkdir(mode=0o700)
+    (tmp_path / ".ssh/known_hosts").touch(mode=0o600)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
 

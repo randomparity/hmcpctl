@@ -57,6 +57,8 @@ def _logon_user(body: str | bytes) -> str:
 class ReleasedClient(HMCClient):
     def __init__(self, config, release: Release):
         self.authenticated_user: str | None = None
+        self._logon_request: tuple[str, httpx.URL] | None = None
+        self.authenticated_origin: httpx.URL | None = None
         self.recovery = None
         if isinstance(config, st42_connection.RecoveryConnection):
             self.recovery = config
@@ -74,20 +76,35 @@ class ReleasedClient(HMCClient):
         self.receipt: dict | None = None
         super().__init__(config)
 
-    async def _logon_once(self, body):
+    def _clear_session_evidence(self):
         self.authenticated_user = None
-        user = _logon_user(body)
+        self.authenticated_origin = None
+        self._logon_request = None
+
+    async def logon(self):
+        self._clear_session_evidence()
+        self._session_token = None
+        self._http.headers.pop("X-API-Session", None)
+        return await super().logon()
+
+    async def _logon_once(self, body):
+        self._logon_request = None
         token = await super()._logon_once(body)
-        self.authenticated_user = user
+        if self._logon_request is None:
+            raise HMCError("ST42 lacks evidence of the successful native Logon")
+        self.authenticated_user, self.authenticated_origin = self._logon_request
         return token
 
     async def logoff(self):
         try:
             await super().logoff()
         finally:
-            self.authenticated_user = None
+            self._clear_session_evidence()
 
     def _new_http_client(self, port):
+        self._logon_origin = httpx.URL(self.config.base_url).copy_with(
+            port=port, path="/"
+        )
         self.tls = st42_connection.resolved_tls(self.config)
         self.connection_source = st42_connection.native_source(
             self.config, tls=self.tls
@@ -108,19 +125,24 @@ class ReleasedClient(HMCClient):
 
     def _at_transport(self, request):
         method, path = request.method, request.url.path
-        if (
-            method == "PUT"
-            and path == "/rest/api/web/Logon"
-            and self.recovery is not None
-            and (
-                _logon_user(request.content)
-                != self.recovery.approved_native_source["user"]
+        if "X-API-Session" in request.headers and (
+            self.authenticated_origin is None
+            or request.url.copy_with(path="/", query=None) != self.authenticated_origin
+        ):
+            raise HMCError(
+                "ST42 session request disagrees with the authenticated origin"
+            )
+        if method == "PUT" and path == "/rest/api/web/Logon":
+            if request.url != self._logon_origin.copy_with(path=path):
+                raise HMCError("ST42 native Logon origin changed before authentication")
+            user = _logon_user(request.content)
+            if self.recovery is not None and (
+                user != self.recovery.approved_native_source["user"]
                 or not self.recovery.agrees(self.connection_source)
                 or st42_connection.native_source(self.config) != self.connection_source
-                or request.url != httpx.URL(self.config.base_url).copy_with(path=path)
-            )
-        ):
-            raise HMCError("ST42 recovery connection changed before authentication")
+            ):
+                raise HMCError("ST42 recovery connection changed before authentication")
+            self._logon_request = user, self._logon_origin
         if method == "GET" or (
             path == "/rest/api/web/Logon" and method in {"PUT", "DELETE"}
         ):

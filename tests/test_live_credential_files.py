@@ -42,7 +42,7 @@ def _run_entry(entry, home):
     with (
         patch.object(socket, "getaddrinfo", side_effect=offline),
         patch.object(socket.socket, "connect", side_effect=offline),
-        patch.object(subprocess, "run", side_effect=offline),
+        patch.object(subprocess, "Popen", side_effect=offline),
         patch("asyncssh.connect", side_effect=offline),
     ):
         return _check_entry(entry, home)
@@ -271,11 +271,11 @@ def test_fresh_entry_uses_one_profile_and_private_supplement(tmp_path, entry, mo
         assert FIXTURE_VALUE not in refusal.stdout + refusal.stderr
     assert FIXTURE_VALUE not in result.stdout + result.stderr
     actual = json.loads(result.stdout.splitlines()[-1])
-    if mode in ("empty-host", "partial-account", "empty-password"):
+    if mode in ("empty-host", "partial-account", "empty-password", "missing"):
         assert actual == [False]
         if entry == "preflight":
             field = "user" if mode == "partial-account" else mode.removeprefix("empty-")
-            missing = f"HMC_{field.upper()}"
+            missing = "HMC_PASSWORD" if mode == "missing" else f"HMC_{field.upper()}"
             for name in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
                 expected = "MISSING" if name == missing else "set"
                 assert f"{name}={expected}" in result.stdout

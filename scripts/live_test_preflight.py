@@ -86,7 +86,6 @@ from hmcpctl.resource_identity import resolve_system_uuid
 #: The credential names the runner needs resolved before it dispatches. Reported
 #: as present or absent and never by value: this output is meant to be pasted
 #: into an issue when a run will not start.
-_CREDENTIAL_KEYS = ("HMC_HOST", "HMC_USER", "HMC_PASSWORD")
 
 
 @dataclass(frozen=True)
@@ -1337,7 +1336,7 @@ def _check_credentials() -> tuple[bool, dict[str, bool]]:
     rather than relayed: the caller gets a per-key present/absent map, which
     says what to fix without disclosing what resolved.
     """
-    presence = dict.fromkeys(_CREDENTIAL_KEYS, False)
+    presence: dict[str, bool] = {}
     with contextlib.redirect_stdout(io.StringIO()):
         resolved = runner._bootstrap_config(presence=presence)
     return bool(resolved), presence
@@ -1571,7 +1570,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("configuration  OK    .env validated by LiveTestConfig.from_env_file")
     detail = " ".join(f"{k}={'set' if v else 'MISSING'}" for k, v in present.items())
-    print(f"credentials    {'OK  ' if credentials_ok else 'FAIL'}  {detail}")
+    print(
+        f"credentials    {'OK  ' if credentials_ok else 'FAIL'}  {detail or 'connection settings unresolved'}"
+    )
     # Reported, never gated: the variable is opt-in and a run starts either way
     # (#875). It is on its own row because `MISSING` on the credentials row read
     # as a defect to fix, which is what made the runner demand it.

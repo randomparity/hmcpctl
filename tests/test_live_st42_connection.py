@@ -35,6 +35,7 @@ def operator(monkeypatch, tmp_path):
     monkeypatch.setenv("HMC_USER", "tester")
     monkeypatch.setenv("HMC_PASSWORD", "fixture")
     (tmp_path / ".ssh").mkdir(mode=0o700)
+    (tmp_path / ".ssh/known_hosts").touch(mode=0o600)
     previous = os.umask(0o077)
     try:
         yield HMCConfig()
@@ -47,6 +48,7 @@ def operator(monkeypatch, tmp_path):
     [
         "",
         "# an inert comment\n\n",
+        "Port 022",
         "Host *\n Port 22\nHost hmc.test\n HostName hmc.test\n HostKeyAlias witness.test\n",
         "Host other.test\n HostKeyAlias ignored.test\nHost hmc.test\n HostKeyAlias NoNe\n",
         "Host *\n HostKeyAlias first.test\nHost hmc.test\n HostKeyAlias second.test",
@@ -100,6 +102,9 @@ async def test_authorized_command_binds_actual_ssh_kwargs(
             kwargs["username"],
             kwargs["host_key_alias"],
         ) == ("hmc.test", 22, "tester", "accepted.test" if case == "alias" else None)
+        opts = asyncssh.SSHClientConnectionOptions(**kwargs)
+        assert opts.disable_trivial_auth and opts.username == operator.user
+        assert not opts.x509_trusted_certs and not opts.x509_trusted_cert_paths
         assert kwargs["password"] == operator.password
         assert kwargs["config"] is None and kwargs["known_hosts"] == str(
             (tmp_path / ".ssh/known_hosts").resolve()
@@ -213,7 +218,11 @@ async def test_record_then_pin_actual_native_http_endpoint(
     def route(request):
         port = request.url.port or 443
         if request.method == "PUT" and request.url.path == "/rest/api/web/Logon":
-            logons.append(port)
+            from defusedxml import ElementTree as safe_xml
+
+            logons.append(
+                (port, safe_xml.fromstring(request.content).findtext("{*}UserID"))
+            )
         if port == 443 and fallback:
             raise httpx.ConnectError("fixture primary unavailable", request=request)
         return model.transport(request)
@@ -237,7 +246,8 @@ async def test_record_then_pin_actual_native_http_endpoint(
             )
             == witness
         )
-    assert logons == ([443, 12443, 12443] if fallback else [443, 443])
+    ports = [443, 12443, 12443] if fallback else [443, 443]
+    assert logons == [(port, operator.user) for port in ports]
 
 
 def test_changed_account_or_trust_refuses_before_authentication(operator, monkeypatch):
@@ -292,20 +302,44 @@ async def test_producer_owns_bound_served_read(
 async def test_negotiated_origin_disagreement_refuses_before_inventory(
     operator, monkeypatch, which
 ):
+    from contextlib import nullcontext
+
     import httpx
     from live_test.arms.released_volume_group import run_released_volume_group
 
+    from hmcpctl.errors import HMCError
+
     state, model, native = setup_case(monkeypatch)
-    async with native:
-        if which == "http":
-            native._http.base_url = httpx.URL("https://other.test")
-        else:
-            native._rest_base_url = "https://other.test"
-        facts = await run_released_volume_group(
-            state, native, lambda _: pytest.fail("checkpoint")
+    observed = []
+    route = model.transport
+
+    def deliver(request):
+        observed.append(
+            (request.method, request.url.host, "X-API-Session" in request.headers)
         )
+        return route(request)
+
+    native._http._transport = httpx.MockTransport(deliver)
+    cleanup = (
+        pytest.raises(HMCError, match="authenticated origin")
+        if which == "http"
+        else nullcontext()
+    )
+    with cleanup:
+        async with native:
+            if which == "http":
+                native._http.base_url = httpx.URL("https://other.test")
+            else:
+                native._rest_base_url = "https://other.test"
+            facts = await run_released_volume_group(
+                state, native, lambda _: pytest.fail("checkpoint")
+            )
     assert facts == {"PUT": 0, "POST": 0, "DELETE": 0}
     assert model.requests == [] and model.calls == []
+    expected = [("PUT", "hmc.test", False)]
+    if which == "rest":
+        expected.append(("DELETE", "hmc.test", True))
+    assert observed == expected and not native.is_logged_on
 
 
 def test_bound_key_keeps_companion_name_and_refuses_target_change(
@@ -651,11 +685,14 @@ async def _offline_process(home, action):
 def test_offline_zero_dispatch_consumes_prior_producer_witness(tmp_path):
     key = asyncssh.generate_private_key("ssh-ed25519")
     path = tmp_path / "approved"
+    path.touch(mode=0o600)
     path.write_bytes(key.export_private_key())
-    path.chmod(0o600)
     pub = tmp_path / "approved.pub"
+    pub.touch(mode=0o600)
     pub.write_bytes(key.export_public_key())
     (tmp_path / ".ssh").mkdir(mode=0o700)
+    (tmp_path / ".ssh/known_hosts").touch(mode=0o600)
+    (tmp_path / ".ssh/config").touch(mode=0o600)
     env = {
         k: v
         for k, v in os.environ.items()
@@ -725,3 +762,179 @@ async def test_served_command_uses_only_approved_identity(
     assert [pair.public_data for pair in opts.client_keys] == [expected]
     assert opts.preferred_auth == ["publickey"] and not opts.agent_path
     assert not opts.pkcs11_provider and not opts.gss_auth
+    assert opts.disable_trivial_auth
+
+
+@pytest.mark.parametrize("user", ["cafe\u0301", "test\x07"])
+def test_ssh_user_must_match_the_native_account_without_preparation(operator, user):
+    config = operator.model_copy(update={"user": user})
+    with pytest.raises(ValueError, match="same prepared SSH and native account"):
+        _direct.resolve(config)
+
+
+@pytest.mark.parametrize("kind", ["known-hosts", "ca-file", "ca-dir"])
+def test_removed_active_trust_source_refuses_offline_recovery(
+    operator, tmp_path, monkeypatch, kind
+):
+    if kind == "known-hosts":
+        target = tmp_path / ".ssh/known_hosts"
+    else:
+        target = tmp_path / "selected-trust"
+        if kind == "ca-file":
+            target.touch()
+            monkeypatch.setenv("SSL_CERT_FILE", str(target))
+        else:
+            target.mkdir()
+            monkeypatch.setenv("SSL_CERT_DIR", str(target))
+    witness = st42_connection.source(operator) | {"negotiated_port": 443}
+    assert st42_connection.pin_for_recovery(operator, witness).original_source
+    if target.is_dir():
+        target.rmdir()
+    else:
+        target.unlink()
+    with pytest.raises(ValueError, match="active trust source"):
+        st42_connection.pin_for_recovery(operator, witness)
+
+
+def test_active_ssh_supplemental_trust_is_bound_to_its_source(operator, tmp_path):
+    certs = tmp_path / ".ssh/crt"
+    certs.mkdir()
+    witness = st42_connection.source(operator) | {"negotiated_port": 443}
+    with _direct.bound(operator):
+        kwargs = transport._connect_kwargs(operator)
+        options = asyncssh.SSHClientConnectionOptions(**kwargs)
+        assert options.x509_trusted_cert_paths == [str(certs.resolve())]
+        assert not options.x509_trusted_certs
+        certs.rmdir()
+        with pytest.raises(ValueError, match="trust source changed"):
+            transport._connect_kwargs(operator)
+    with pytest.raises(ValueError, match="before authentication"):
+        st42_connection.pin_for_recovery(operator, witness)
+
+
+@pytest.mark.asyncio
+async def test_certified_witness_expires_before_recovery_logon(
+    operator, monkeypatch, tmp_path
+):
+    import time
+
+    import httpx
+    from live_test.st42_identity import Release
+    from live_test.st42_native import ReleasedClient
+
+    from hmcpctl.client.core import HMCClient
+
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    key_path = tmp_path / "selected"
+    key_path.touch(mode=0o600)
+    key_path.write_bytes(key.export_private_key())
+    config = operator.model_copy(update={"ssh_key_file": str(key_path)})
+    now = int(time.time())
+    cert = key.generate_user_certificate(
+        key, "fixture", valid_after=now - 30, valid_before=now + 30
+    )
+    (tmp_path / "selected-cert.pub").write_bytes(cert.export_certificate())
+    witness = st42_connection.source(config) | {"negotiated_port": 443}
+    pinned = st42_connection.pin_for_recovery(config, witness)
+    delivered = MagicMock()
+    monkeypatch.setattr(
+        HMCClient,
+        "_new_http_client",
+        lambda self, port: httpx.AsyncClient(
+            base_url=self.config.base_url, transport=httpx.MockTransport(delivered)
+        ),
+    )
+    native = ReleasedClient(pinned, Release("test", "vios", PV, PVID, GROUP))
+    try:
+        with patch("time.time", return_value=now + 31):
+            with pytest.raises(ValueError, match="valid companion"):
+                st42_connection.pin_for_recovery(config, witness)
+            with pytest.raises(ValueError, match="valid companion"):
+                await native.logon()
+    finally:
+        await native._http.aclose()
+    delivered.assert_not_called()
+
+
+@pytest.mark.parametrize("encoding", ["openssh", "rfc4716", "pkcs8-pem", "pkcs8-der"])
+def test_only_public_companion_material_is_admitted(operator, tmp_path, encoding):
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    selected = tmp_path / "selected"
+    selected.touch(mode=0o600)
+    selected.write_bytes(key.export_private_key())
+    public = tmp_path / "selected.pub"
+    public.write_bytes(key.export_public_key(encoding))
+    config = operator.model_copy(update={"ssh_key_file": str(selected)})
+    witness = st42_connection.source(config) | {"negotiated_port": 443}
+    public.write_bytes(key.export_private_key())
+    with pytest.raises(ValueError, match="valid companion"):
+        st42_connection.pin_for_recovery(config, witness)
+
+
+@pytest.mark.asyncio
+async def test_failed_repeat_logon_clears_local_session_before_body_construction(
+    operator, monkeypatch
+):
+    from hmcpctl.client import core
+
+    state, _, native = setup_case(monkeypatch)
+    async with native:
+        assert st42_connection.negotiated_witness(native, state.hmc_config)
+        with (
+            patch.object(
+                core, "build_logon_request_document", side_effect=ValueError("fixture")
+            ),
+            pytest.raises(ValueError, match="fixture"),
+        ):
+            await native.logon()
+        assert not native.is_logged_on and native.authenticated_user is None
+        assert (
+            native.authenticated_origin is None
+            and "X-API-Session" not in native._http.headers
+        )
+        with pytest.raises(ValueError, match="negotiated endpoint"):
+            st42_connection.negotiated_witness(native, state.hmc_config)
+
+
+@pytest.mark.asyncio
+async def test_producer_requires_the_same_captured_and_validated_tls_source(
+    operator, monkeypatch
+):
+    state, _, native = setup_case(monkeypatch)
+    source = st42_connection.source
+    async with native:
+        captured = source(state.hmc_config)
+        monkeypatch.setattr(
+            st42_connection,
+            "source",
+            lambda cfg: captured | {"tls_source": "different-fixture-source"},
+        )
+        with pytest.raises(ValueError, match="negotiated endpoint"):
+            st42_connection.negotiated_witness(native, state.hmc_config)
+
+
+@pytest.mark.asyncio
+async def test_recovery_returns_the_ssh_source_it_checked(operator, monkeypatch):
+    state, _, native = setup_case(monkeypatch)
+    async with native:
+        witness = st42_connection.negotiated_witness(native, state.hmc_config)
+    pinned = st42_connection.pin_for_recovery(state.hmc_config, witness)
+    from live_test.st42_native import ReleasedClient
+
+    async with ReleasedClient(pinned, native.release) as recovery:
+        original = st42_connection.source
+        samples = []
+
+        def measured(config):
+            sample = original(config)
+            samples.append(sample)
+            return sample
+
+        monkeypatch.setattr(st42_connection, "source", measured)
+        recovered = st42_connection.negotiated_witness(
+            recovery, state.hmc_config, retained=witness
+        )
+        assert samples == [
+            {k: v for k, v in recovered.items() if k != "negotiated_port"}
+        ]
+        assert recovered == witness

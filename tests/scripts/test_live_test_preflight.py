@@ -71,6 +71,7 @@ def workspace(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(os, "environ", dict(os.environ))
     monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").touch(mode=0o600)
     for key in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD", "HMC_SCHEMA_VERSION"):
         monkeypatch.delenv(key, raising=False)
     return tmp_path
@@ -89,7 +90,9 @@ def _credentials(monkeypatch, resolved: bool = True) -> None:
     """Stand in for the runner's bootstrap without reading a real profile."""
 
     def bootstrap(*, presence):
-        presence.update(dict.fromkeys(presence, resolved))
+        presence.update(
+            dict.fromkeys(("HMC_HOST", "HMC_USER", "HMC_PASSWORD"), resolved)
+        )
         return resolved
 
     monkeypatch.setattr(runner, "_bootstrap_config", bootstrap)

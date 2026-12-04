@@ -61,6 +61,11 @@ registered command on SSH port 22. The private selector supports literal
 includes, host or port redirection and other directives refuse admission. An
 explicit key must be operator-private. Its adjacent `-cert.pub` or `.pub`
 companion, when present, must be readable, nonempty, valid and match the key.
+The private SSH connection requires a credential challenge, an account spelling
+preserved by SSH and a currently valid user certificate when one is selected.
+Enabled host verification requires a readable known-hosts file and binds the
+active conventional X.509 sources. The native client binds session cleanup to
+the origin that issued the token.
 A selected certificate supplies the certified identity. The bound connection
 disables agent lookup and uses the admitted authentication method.
 

@@ -252,6 +252,7 @@ def _bootstrap_config(
     from hmcpctl.config import (
         ConfigError,
         NoProfileSelectedError,
+        _MissingProfilePassword,
         _resolved_profile_fields,
         config_dir,
     )
@@ -263,6 +264,7 @@ def _bootstrap_config(
         for _, key, value in shared.entries or ():
             supplement.setdefault(key, value)
         selected = os.environ.get("HMC_PROFILE", supplement.get("HMC_PROFILE"))
+        missing_password = False
         try:
             profile = _resolved_profile_fields(
                 document.data,
@@ -272,6 +274,9 @@ def _bootstrap_config(
             )
         except NoProfileSelectedError:
             profile = {}
+        except _MissingProfilePassword as error:
+            missing_password = True
+            profile = error.identity
         pending = {
             f"HMC_{name.upper()}": value
             for name, value in profile.items()
@@ -297,8 +302,13 @@ def _bootstrap_config(
             presence.update(
                 HMC_HOST=bool(effective.host),
                 HMC_USER=bool(effective.user),
-                HMC_PASSWORD=bool(effective.password),
+                HMC_PASSWORD=not missing_password and bool(effective.password),
             )
+        if missing_password:
+            print(
+                "Could not resolve the selected profile password. Check its named password setting."
+            )
+            return None
         try:
             effective.validate_credentials()
         except ValueError as error:
