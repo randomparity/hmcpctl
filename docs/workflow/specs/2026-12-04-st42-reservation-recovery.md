@@ -21,11 +21,11 @@ The #2070 transport owns method counts. Its checkpoints supply the exact release
 | Original evidence on the matching reserved attempt | Independent recovery |
 | --- | --- |
 | Completed pre-write producer result, known zero PUT/POST/DELETE, no created group, compatible checkpoint and intact source | Record a pre-write disposition. |
-| Create submitted or possible, with zero or unknown DELETE; missing, partial or conflicting terminal evidence | Keep the reservation outstanding, regardless of later empty inventories. |
+| Create submitted or possible, with zero or unknown DELETE; missing or conflicting evidence for a required dispatch | Keep the reservation outstanding, regardless of later empty inventories. |
 | Known one PUT, zero POST and one DELETE, pinned group receipt and compatible delete-intent journal, including a lost DELETE response | Read group **and** disk inventories independently through pinned native and served sources. Only matching target, baseline, backing identities and absence of the owned group qualify as restored. |
 | Ambiguous selection, source, path, token, archive or inventory; unrelated competing group | Preserve evidence, identify the affected result and return unresolved. |
 
-Verify the original result, output claim and current or archived journal together. A stored terminal disposition cannot independently certify another attempt. Repeated recovery remains read-only on storage and may update only the matching journal disposition. Preserve and report original failed checks and partial-run status separately from today's restoration verdict. A fresh output path cannot cause recovery to retry create, extend, reduce or delete.
+Verify the original result, output claim and current or archived journal together. A stored terminal disposition cannot independently certify another attempt. Repeated recovery remains read-only on storage and may update only the matching journal disposition. Print original failed checks even when independent restoration succeeds. For a caught interruption after a measured DELETE, independent inventories may establish restoration and retire the reservation, while the original partial report still makes the command exit unresolved. For an interruption before a measured DELETE, preserve the reservation. A complete failed run with independently restored storage can report restoration without labeling the original checks successful. A fresh output path cannot cause recovery to retry create, extend, reduce or delete.
 
 ## Historical and shared recovery
 
