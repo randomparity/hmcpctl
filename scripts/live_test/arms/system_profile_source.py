@@ -21,10 +21,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.config import load_profile
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, build_job_request, canonical_job_path
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.transport import run_hmc_command
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile
 
 GROUP = "system-profile-source"
 LIMIT = 5 * 1024 * 1024
@@ -596,6 +597,9 @@ def _main(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:  # noqa: BLE001 — CLI privacy boundary: native errors must not escape
         print(
             f"SOURCE STOPPED ({type(error).__name__}): check the exact private packet/configuration and retained journal; reconcile before retry.",

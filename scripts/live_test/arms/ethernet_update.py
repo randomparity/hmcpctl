@@ -23,7 +23,6 @@ from typing import Any, cast
 from unittest.mock import patch
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.config import load_profile
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
@@ -31,6 +30,8 @@ from hmcpctl.operations.virtualization import adapters
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh import ethernet, profiles
 from hmcpctl.xmlutil import console_version
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile
 
 from .. import private_files as files
 
@@ -1193,6 +1194,9 @@ def worker(argv):
             )
             else 2
         )
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except (ValueError, TypeError, KeyError, OSError, HMCError):
         print(
             "ST69 refused or unconfirmed; inspect private evidence and use read-only recovery",

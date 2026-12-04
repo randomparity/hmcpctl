@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.config import load_profile
 from hmcpctl.documents.boot import select_boot_string, validate_raw_boot_string
 from hmcpctl.documents.lpar_start import LparStartSettings
 from hmcpctl.operations.lpar import boot_order, linux_roles, ownership
@@ -29,6 +28,8 @@ from hmcpctl.ssh import lpar as native
 from hmcpctl.ssh import profiles
 from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import leaf_text
+from live_test.config import LiveInputError
+from live_test.packet_profile import load_profile
 
 from .. import private_files as files
 from ..packets import _json
@@ -1193,6 +1194,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return dispatch(args)
+    except LiveInputError as error:
+        print(error, file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:  # noqa: BLE001 — private boundary
         print(
             f"ST68 HELD ({type(error).__name__}); retain private intent and run read-only recovery.",
