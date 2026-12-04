@@ -40,3 +40,44 @@ Combine independent recovery findings. If storage history is ambiguous, still ex
 Use the existing native HTTP inventory and authorized served CLI fixtures through the ordinary runner, named wrapper, preflight and standalone recovery entry. Capture actual writes, inventory reads and final exit. Exercise completed all-zero and interrupted pre-write attempts separately, true terminal zero DELETE, unknown dispatch, delayed create visibility, submitted DELETE with lost response, changed native or served identity, unchanged neighbors, archive replay and independently established restoration. Check zero storage writes during recovery. Real producer documents must cover full default, legacy failed cleanup, ST58/ST65 pre-effect exits, malformed PASS inventory and a genuine failed read beside a truncated value.
 
 Use separate processes and real files for an alternate HOME, changed output, inaccessible registered report, concurrent pair claims, waiting ordinary and profile writers, case-equivalent destinations and interruption between publications. Assert original bytes, owner token and association with the disk journal survive. Corrupt or incomplete evidence can require operator intervention; there is no automated force-release path. Hardware acceptance belongs to #2042 and positive two-disk membership to #2046.
+
+## Failure model
+
+**Actors and deployments**
+
+- An operator runs the named wrapper, ordinary runner, preflight or standalone recovery from a checkout under one OS account. Concurrent sessions and registered worktrees may select different HOME or output paths.
+- Programmatic calls, subprocesses and waiting profile publishers can enter the same writers. The storage test fixture supplies an OS account lookup in offline tests. Production resolves the real effective account.
+
+**Invariants and assets at stake**
+
+- A released PVID has at most one outstanding attempt. An uncertain PUT or DELETE cannot cause a second write.
+- Every terminal disposition belongs to exactly one attempt, release, binding and original report. Preserve the current or archived journal, both owned files and neighboring storage.
+- A success report requires every applicable check. Independent observations cannot turn an original partial or failed test into a passing test.
+
+**Accepted failure classes**
+
+- A crash between journal and result writes can require operator intervention. Retaining the outstanding reservation bounds the consequence to an unavailable test disk.
+- A read or lock failure can prevent starting or retiring an attempt. Report the affected file or disk without changing evidence; availability yields to ownership.
+- Local storage must support durable same-directory publication, OS file locking and account identity resolution. Refuse when the required primitive or trust cannot be established.
+
+**Covered elsewhere**
+
+- #2070 owns the exact native mutation boundary and measured counts. The merged #2077 session and credential work owns REST/SSH source pinning and credential loading.
+- #2042 owns live one-disk acceptance and #2046 owns live two-disk membership evidence. Existing recovery arms own their own observations and verdicts.
+
+## Threat model
+
+The operator controls the released target; the local OS, effective account, trusted filesystem and authenticated HMC define the trust roots. Stale or damaged historical documents, conflicting HMC responses, other ordinary same-account publishers and path aliases can all contradict the current selection. A worker's earlier preflight supplies no authority to write later.
+
+| Boundary | Input and actor | Control and failure disclosure |
+| --- | --- | --- |
+| Added release admission | Operator settings and named result destination | Validate explicit release, freshness and private location at entry. Return field or path diagnostics without echoing credentials. |
+| Added account journal | Untrusted existing records, stale locations and a concurrent invocation | Resolve the effective account, use the checked private location and per-PVID lock, validate the attempt/release/path/output owner on every terminal transition, and synchronize durable records. Report uncertainty with the affected location. |
+| Added producer receipt | Producer checkpoint, measured method counts, group receipt and bound source | Bind intents to one reservation; require exact source, stages, types and counts. Preserve unknowns. Never serialize a credential, session token or raw command response into the journal. |
+| Widened publication | Operator-selected paths, waiting ordinary writers and profile diagnostics | Under the parent lock, resolve actual entry identity, validate claim token, prohibit journal destinations and refuse before truncating or replacing any other owner's file. |
+| Widened historical admission | Reports and worktree registrations across the account | Bound reads; validate producer selection and serialized shapes; reject ambiguous linked records and unreadable locations. Name the affected report without rendering its contents. |
+| Widened independent recovery | Saved target/connection and current native/served observations | Use the current credential loader and pinned witness before disposition; expose only the existing read-only inventory operations, compare both views with the reserved baseline, and preserve original failure and partial indicators. |
+
+Privileged filesystem tampering, a malicious actor acting with the same OS identity and deliberately bypassing repository writers, and failures of the OS locking/durability guarantees are outside this cooperating-publisher protocol. The supported recovery path detects inconsistent evidence and does not issue compensating storage writes. Public CLI/MCP authorization and preexisting session trust remain under their existing owners.
+
+[ADR 0398](../../adr/0398-st42-disk-reservation-and-custom-output-ownership.md) records the custom-output and per-disk ownership decision. [ADR 0341](../../adr/0341-terminal-decommission-ledger-reclamation.md) establishes provenance-preserving retirement for decommission ledger rows. The [netboot custody specification](2026-12-02-netboot-evidence-custody.md) establishes exclusive admission for a fixed netboot directory. ST42 additionally needs durable protection of custom sibling destinations and the per-PVID reservation across separate sessions.
