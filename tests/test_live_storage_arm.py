@@ -12,8 +12,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
-
-from hmcpctl.config import HMCConfig
+from live_connection import offline_hmc_config
 
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
@@ -713,7 +712,7 @@ async def test_st3_exit_and_report_with_expected_absence(
     code = await runner.main(
         subtask_filter=3,
         config=state.config,
-        hmc_config=HMCConfig.from_mapping({}),
+        hmc_config=offline_hmc_config(),
         results_path=str(report),
     )
 

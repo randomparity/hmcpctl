@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from live_connection import offline_hmc_config
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import live_test_preflight as preflight
@@ -26,9 +27,7 @@ from hmcpctl.errors import HMCError
 
 SYSTEM = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 TARGET = "abcdefab-cdef-abcd-efab-cdefabcdefab"
-CONFIG = HMCConfig.from_mapping(
-    {"host": "hmc.test", "user": "operator", "agent_id": "arm64"}
-)
+CONFIG = offline_hmc_config(agent_id="arm64")
 REQUEST = {"qos": 3, "wait_minutes": 0, "detail_level": 4, "force": False}
 
 

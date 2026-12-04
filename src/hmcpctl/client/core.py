@@ -464,6 +464,40 @@ def _verify_ssl_source(config: HMCConfig) -> VerifySSLSource:
     return "environment:HMC_VERIFY_SSL"
 
 
+def _tls_source(config: HMCConfig) -> tuple[str, str]:
+    """Select the source actually controlling this client's TLS verification."""
+    if not config.verify_ssl:
+        return "disabled", ""
+    if config.ca_bundle:
+        return "bundle", config.ca_bundle
+    if config.cert_fingerprint:
+        return "pin", config.cert_fingerprint
+    if value := os.environ.get("SSL_CERT_FILE"):
+        return "file", value
+    if value := os.environ.get("SSL_CERT_DIR"):
+        return "directories", value
+    return ("system" if config.trust_system_store else "default"), ""
+
+
+def _tls_verification(
+    host: str, source: tuple[str, str], *, bind_environment: bool = False
+) -> bool | ssl.SSLContext:
+    kind, value = source
+    if kind == "bundle":
+        return _ca_bundle_ssl_context(value)
+    if kind == "pin":
+        return _fingerprint_ssl_context(value, host)
+    if kind == "system":
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if not bind_environment or kind == "disabled":
+        return kind != "disabled"
+    if kind == "file":
+        return ssl.create_default_context(cafile=value)
+    if kind == "directories":
+        return ssl.create_default_context(capath=value)
+    return httpx.create_ssl_context(trust_env=False)
+
+
 class HMCClient(
     UpdatesMixin,
     UsersMixin,
@@ -555,34 +589,14 @@ class HMCClient(
             ) from exc
         self._rest_base_url = str(self._http.base_url).rstrip("/")
 
+    def _http_verification(self) -> bool | ssl.SSLContext:
+        return _tls_verification(self.config.host, _tls_source(self.config))
+
     def _new_http_client(self, port: int) -> httpx.AsyncClient:
         base_url = httpx.URL(self.config.base_url).copy_with(port=port)
-        verify: bool | ssl.SSLContext | str = self.config.verify_ssl
-        if self.config.verify_ssl and self.config.ca_bundle:
-            # ADR 0223: HMC_CA_BUNDLE takes the highest precedence. httpx 0.28
-            # deprecates verify=<str>, so load the PEM into a context here.
-            # SSL_CERT_FILE/SSL_CERT_DIR and trust_system_store are ignored.
-            verify = _ca_bundle_ssl_context(self.config.ca_bundle)
-        elif self.config.verify_ssl and self.config.cert_fingerprint:
-            # ADR 0224: pin the leaf certificate by SHA-256; yields only to ca_bundle.
-            verify = _fingerprint_ssl_context(
-                self.config.cert_fingerprint, self.config.host
-            )
-        elif (
-            self.config.verify_ssl
-            and self.config.trust_system_store
-            and not os.environ.get("SSL_CERT_FILE")
-            and not os.environ.get("SSL_CERT_DIR")
-        ):
-            # ADR 0222: use the OS trust store via truststore when both
-            # verify_ssl and trust_system_store are on and no explicit bundle
-            # is set. SSL_CERT_FILE or SSL_CERT_DIR takes precedence, so the
-            # operator can always pin a bundle without toggling this flag.
-            ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            verify = ctx
         return httpx.AsyncClient(
             base_url=base_url,
-            verify=verify,
+            verify=self._http_verification(),
             timeout=self.config.timeout,
             limits=_HTTP_LIMITS,
             headers={

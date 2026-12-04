@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from hmcpctl.operations.storage import resources, volume_groups
 
 from .. import baseline as live_baseline
-from ..config import hmc_identity
+from .. import st42_connection
 from ..st42_identity import Group, Release, Snapshot, cli_read, observe
 from ..st42_native import ReleasedClient, pin_receipt
 from .storage import vios_command
@@ -193,8 +193,8 @@ class _Scenario:
         return removed and restored
 
 
-async def run_released_volume_group(state, client, native: ReleasedClient, checkpoint):
-    """Run once with the caller's authenticated sources and required checkpoint consumer.
+async def run_released_volume_group(state, native: ReleasedClient, checkpoint):
+    """Run with the supplied native client and a separately bound served inventory.
 
     A completed invocation returns observed transport submissions. An interruption
     propagates; the last delivered checkpoint remains available to the caller.
@@ -211,18 +211,19 @@ async def run_released_volume_group(state, client, native: ReleasedClient, check
                 raise ValueError(
                     "ST42 needs a logged-on native client, bound CLI source and checkpoint consumer"
                 )
-            source = hmc_identity(state.hmc_config)
-            if source != hmc_identity(native.config):
-                raise ValueError("ST42 CLI and native source bindings disagree")
+            source = st42_connection.negotiated_witness(native, state.hmc_config)
             if native.target is not None or any(native.counts.values()):
                 raise ValueError(
                     "ST42 requires a fresh native client for each release attempt"
                 )
-            call = partial(state.call, client)
-            before = await observe(call, native.release, native)
-            passed = await _Scenario(
-                native, state, call, checkpoint, before, source
-            ).run()
+            async with st42_connection.served_inventory(
+                state.hmc_config, source
+            ) as client:
+                call = partial(state.call, client)
+                before = await observe(call, native.release, native)
+                passed = await _Scenario(
+                    native, state, call, checkpoint, before, source
+                ).run()
         except Exception as exc:  # noqa: BLE001 - ordinary failures return measured dispatches
             state.record(SUBTASK, "ST42 native release unconfirmed", "FAIL", str(exc))
         completed = True

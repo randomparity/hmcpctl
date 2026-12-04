@@ -87,7 +87,12 @@ def test_the_generated_fixture_env_is_one_the_runner_accepts(workspace):
 
 def _credentials(monkeypatch, resolved: bool = True) -> None:
     """Stand in for the runner's bootstrap without reading a real profile."""
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: resolved)
+
+    def bootstrap(*, presence):
+        presence.update(dict.fromkeys(presence, resolved))
+        return resolved
+
+    monkeypatch.setattr(runner, "_bootstrap_config", bootstrap)
     if resolved:
         for key in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
             monkeypatch.setenv(key, f"value-for-{key}")
@@ -162,7 +167,7 @@ def test_an_absent_schema_version_is_reported_without_stopping_the_run(
 ):
     """#875. The variable is opt-in, so its absence is a report, not a FAIL row."""
     (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    _credentials(monkeypatch)
     for key in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
         monkeypatch.setenv(key, f"value-for-{key}")
 
@@ -210,7 +215,7 @@ def test_no_credential_value_reaches_either_output_stream(
 ):
     """The output is meant to be pasted into an issue when a run will not start."""
     (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    _credentials(monkeypatch)
     monkeypatch.setenv("HMC_HOST", "SENTINEL-host-d4f2.internal")
     monkeypatch.setenv("HMC_USER", "SENTINEL-user-d4f2")
     monkeypatch.setenv("HMC_PASSWORD", "SENTINEL-pw-d4f2")
@@ -231,7 +236,7 @@ def test_the_bootstrap_s_own_chatter_is_not_relayed(workspace, monkeypatch, caps
     """`_bootstrap_config` announces the profile it loaded; that must not escape."""
     (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
 
-    def chatty_bootstrap() -> bool:
+    def chatty_bootstrap(*, presence) -> bool:
         print("  Credentials loaded from profile SENTINEL-profile-d4f2")
         return True
 

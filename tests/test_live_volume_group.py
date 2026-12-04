@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client
+from live_connection import offline_hmc_config
 
 from hmcpctl.config import HMCConfig
 
@@ -430,7 +431,7 @@ async def test_registered_runner_native_wire_contract(monkeypatch, tmp_path, fau
         scratch_pv_name=PV,
         scratch_vg_name=GROUP,
     )
-    hmc = HMCConfig.from_mapping({"host": "hmc.test", "user": "test"})
+    hmc = offline_hmc_config(user="test")
     destination = tmp_path / "test-results-storage.json"
     destination.write_text(
         json.dumps(

@@ -1337,11 +1337,10 @@ def _check_credentials() -> tuple[bool, dict[str, bool]]:
     rather than relayed: the caller gets a per-key present/absent map, which
     says what to fix without disclosing what resolved.
     """
+    presence = dict.fromkeys(_CREDENTIAL_KEYS, False)
     with contextlib.redirect_stdout(io.StringIO()):
-        resolved = runner._bootstrap_config()
-    return bool(resolved), {
-        key: env_var_value(key) is not None for key in _CREDENTIAL_KEYS
-    }
+        resolved = runner._bootstrap_config(presence=presence)
+    return bool(resolved), presence
 
 
 def _print_arms(

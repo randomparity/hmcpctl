@@ -15,6 +15,7 @@ import asyncssh
 
 from ..config import HMCConfig
 from ..errors import REDACTED, HMCCLIError
+from . import _direct
 
 
 def _connect_kwargs(config: HMCConfig) -> dict[str, Any]:
@@ -47,6 +48,7 @@ def _connect_kwargs(config: HMCConfig) -> dict[str, Any]:
         connect_kwargs["password"] = config.password
         connect_kwargs["client_keys"] = []
         connect_kwargs["preferred_auth"] = "password"
+    connect_kwargs.update(_direct.connection_overrides(config))
     return connect_kwargs
 
 

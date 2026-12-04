@@ -7,6 +7,7 @@ import json
 import shlex
 import sys
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -429,11 +430,25 @@ class Inventory:
         )
 
 
+@pytest.fixture(autouse=True)
+def private_home_for_direct_ssh(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+
+
 def setup_case(monkeypatch, fault=None):
     model = Inventory(fault)
+    monkeypatch.setattr(runner, "served_client", lambda: nullcontext(model))
     config = HMCConfig(
         host="hmc.test", port=443, user="tester", password="p", verify_ssl=True
     )
+    for key, value in {
+        "HMC_HOST": config.host,
+        "HMC_USER": config.user,
+        "HMC_PORT": str(config.port),
+        "HMC_VERIFY_SSL": "true",
+    }.items():
+        monkeypatch.setenv(key, value)
     state = runner.RunState(
         config=live_config.LiveTestConfig(
             system_name="sys-A", vdisk_volume_group_name="rootvg"
@@ -515,7 +530,7 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
         model.phase = event.event
 
     async with native:
-        facts = await run_released_volume_group(state, model, native, checkpoint)
+        facts = await run_released_volume_group(state, native, checkpoint)
     trace = Counter(method for method, _ in model.requests)
     assert facts == {key: trace[key] for key in ("PUT", "POST", "DELETE")}
     assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}, state.results
@@ -616,14 +631,14 @@ async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, delete
             monkeypatch.setattr(native._http, "_transport_for_url", select)
         if kind in {"interrupted-after-receipt", "interrupt-create-intent"}:
             with pytest.raises(asyncio.CancelledError):
-                await run_released_volume_group(state, model, native, checkpoint)
+                await run_released_volume_group(state, native, checkpoint)
             observed = state.results[-2]["native_storage_dispatches"]
             assert observed == {"PUT": puts if puts else None, "POST": 0, "DELETE": 0}
             if puts:
                 assert events[-1].group.uuid == model.gid
                 assert events[-1].dispatches["PUT"] == 1
         else:
-            facts = await run_released_volume_group(state, model, native, checkpoint)
+            facts = await run_released_volume_group(state, native, checkpoint)
             assert facts == {"PUT": puts, "POST": 0, "DELETE": deletes}
     assert (model.created, model.consent) == (puts, deletes)
     assert not any(method == "POST" for method, _ in model.requests)
@@ -637,7 +652,7 @@ async def test_mismatched_reader_source_refuses_without_storage_reads(monkeypatc
     state.hmc_config = HMCConfig(host="another.test", user="tester")
     async with native:
         facts = await run_released_volume_group(
-            state, model, native, lambda event: pytest.fail("unexpected checkpoint")
+            state, native, lambda event: pytest.fail("unexpected checkpoint")
         )
     assert facts == {"PUT": 0, "POST": 0, "DELETE": 0}
     assert model.requests == []
@@ -681,9 +696,11 @@ async def test_native_and_served_evidence_reach_their_actual_consumers(
 
     state, model, native = setup_case(monkeypatch)
     async with native:
-        assert await run_released_volume_group(
-            state, model, native, lambda _: None
-        ) == {"PUT": 1, "POST": 0, "DELETE": 1}
+        assert await run_released_volume_group(state, native, lambda _: None) == {
+            "PUT": 1,
+            "POST": 0,
+            "DELETE": 1,
+        }
     assert not state.observations and not any(
         "cli_observation" in row for row in state.results
     )
@@ -778,7 +795,7 @@ async def test_terminal_recheck_uses_both_current_views(
 
     monkeypatch.setattr(native, method, late_change)
     async with native:
-        counts = await run_released_volume_group(state, model, native, lambda _: None)
+        counts = await run_released_volume_group(state, native, lambda _: None)
     assert counts == {"PUT": puts, "POST": 0, "DELETE": 0}
     assert (model.created, model.consent) == (puts, 0)
     assert model.inside == bool(puts)
@@ -812,7 +829,7 @@ async def test_product_read_must_agree(monkeypatch, fault, op):
 
     monkeypatch.setattr(operations, f"{op}_volume_group", mark_product_read)
     async with native:
-        counts = await run_released_volume_group(state, model, native, lambda _: None)
+        counts = await run_released_volume_group(state, native, lambda _: None)
     assert counts == {"PUT": int(op != "create"), "POST": 0, "DELETE": 0}, state.results
     assert state.results[-1]["status"] == "FAIL"
     if op == "reduce":
@@ -847,7 +864,7 @@ async def test_selected_disk_agrees_in_product_create_read(monkeypatch, fault):
         raise OSError("test stopped at an unexpected intent")
 
     async with native:
-        counts = await run_released_volume_group(state, model, native, checkpoint)
+        counts = await run_released_volume_group(state, native, checkpoint)
     assert model.phase == "contradictory-selected-read"
     assert not intents
     assert counts == {"PUT": 0, "POST": 0, "DELETE": 0}
@@ -887,7 +904,7 @@ async def test_cancellation_at_consented_delete(monkeypatch, entered):
 
         native._http.event_hooks["request"].append(stop_before)
         with pytest.raises(asyncio.CancelledError):
-            await run_released_volume_group(state, model, native, events.append)
+            await run_released_volume_group(state, native, events.append)
     trace = Counter(method for method, _ in model.requests)
     assert (trace["PUT"], trace["POST"], trace["DELETE"]) == (1, 0, int(entered))
     assert [event.event for event in events] == [

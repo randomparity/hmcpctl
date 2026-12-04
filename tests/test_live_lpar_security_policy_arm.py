@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from live_connection import offline_hmc_config
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test.arms import lpar_config
@@ -427,8 +428,6 @@ async def test_real_guarded_cleanup_exact_token_and_inactive_only(
 async def test_default_runner_does_not_dispatch_new_arm(monkeypatch, tmp_path):
     from live_test import config, runner
 
-    from hmcpctl.config import HMCConfig
-
     @asynccontextmanager
     async def session():
         yield object()
@@ -444,7 +443,7 @@ async def test_default_runner_does_not_dispatch_new_arm(monkeypatch, tmp_path):
         None,
         str(tmp_path / "results.json"),
         config=config.LiveTestConfig(system_name="system"),
-        hmc_config=HMCConfig.from_mapping({}),
+        hmc_config=offline_hmc_config(),
     )
     assert result == 0
     ordinary.assert_awaited_once()

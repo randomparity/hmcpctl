@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from live_connection import offline_hmc_config
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -542,7 +543,7 @@ async def test_sharing_default_dispatch_excludes_opt_in_arms(
     assert (
         await runner.main(
             config=config.LiveTestConfig(),
-            hmc_config=HMCConfig.from_mapping({}),
+            hmc_config=offline_hmc_config(),
             results_path=str(tmp_path / "results.json"),
             group=group,
         )

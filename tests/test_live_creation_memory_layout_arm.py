@@ -14,9 +14,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from live_connection import offline_hmc_config
 from pydantic import TypeAdapter
 
-from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 from hmcpctl.operations import partition_creation
@@ -68,7 +68,7 @@ def target(monkeypatch):
     state = runner.RunState(
         config=config,
         group=arm.GROUP,
-        hmc_config=HMCConfig.from_mapping({"host": "hmc.test", "user": "test"}),
+        hmc_config=offline_hmc_config(user="test"),
     )
     env.state = state
     state.schemas = {

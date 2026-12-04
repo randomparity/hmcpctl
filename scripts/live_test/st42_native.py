@@ -10,7 +10,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client.core import HMCClient
+from hmcpctl.client.core import HMCClient, _tls_verification
 from hmcpctl.client.volume_group_inventory import parsed_inventory
 from hmcpctl.client.volume_group_lifecycle import vios_identity
 from hmcpctl.documents.storage import (
@@ -24,6 +24,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text
 
+from . import st42_connection
 from .st42_identity import Group, Release, Target, partition_id
 
 
@@ -43,8 +44,23 @@ def _canonical_route(path):
     return "/".join(part.lower() if is_uuid(part) else part for part in path.split("/"))
 
 
+def _logon_user(body: str | bytes) -> str:
+    try:
+        users = DET.fromstring(body).findall("{*}UserID")
+    except (ValueError, DET.ParseError, DefusedXmlException):
+        raise HMCError("ST42 requires a valid native Logon account") from None
+    if len(users) != 1 or len(users[0]) or not users[0].text:
+        raise HMCError("ST42 requires a single native Logon account")
+    return users[0].text
+
+
 class ReleasedClient(HMCClient):
     def __init__(self, config, release: Release):
+        self.authenticated_user: str | None = None
+        self.recovery = None
+        if isinstance(config, st42_connection.RecoveryConnection):
+            self.recovery = config
+            config = config.config
         self.release = release
         self.target: Target | None = None
         self.group: Group | None = None
@@ -58,7 +74,24 @@ class ReleasedClient(HMCClient):
         self.receipt: dict | None = None
         super().__init__(config)
 
+    async def _logon_once(self, body):
+        self.authenticated_user = None
+        user = _logon_user(body)
+        token = await super()._logon_once(body)
+        self.authenticated_user = user
+        return token
+
+    async def logoff(self):
+        try:
+            await super().logoff()
+        finally:
+            self.authenticated_user = None
+
     def _new_http_client(self, port):
+        self.tls = st42_connection.resolved_tls(self.config)
+        self.connection_source = st42_connection.native_source(
+            self.config, tls=self.tls
+        )
         client = super()._new_http_client(port)
         # Observe entry after HTTPX selects a direct or proxy transport. The
         # original client retains its TLS settings, pool and close semantics.
@@ -67,11 +100,27 @@ class ReleasedClient(HMCClient):
         )
         return client
 
+    def _http_verification(self):
+        return _tls_verification(self.config.host, self.tls, bind_environment=True)
+
     def _select_transport(self, select, url):
         return _ObservedTransport(select(url), self._at_transport)
 
     def _at_transport(self, request):
         method, path = request.method, request.url.path
+        if (
+            method == "PUT"
+            and path == "/rest/api/web/Logon"
+            and self.recovery is not None
+            and (
+                _logon_user(request.content)
+                != self.recovery.approved_native_source["user"]
+                or not self.recovery.agrees(self.connection_source)
+                or st42_connection.native_source(self.config) != self.connection_source
+                or request.url != httpx.URL(self.config.base_url).copy_with(path=path)
+            )
+        ):
+            raise HMCError("ST42 recovery connection changed before authentication")
         if method == "GET" or (
             path == "/rest/api/web/Logon" and method in {"PUT", "DELETE"}
         ):

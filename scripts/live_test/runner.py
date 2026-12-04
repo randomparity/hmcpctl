@@ -245,7 +245,9 @@ def _run_environment(*, publish: bool):
                 _environment_writer = False
 
 
-def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
+def _bootstrap_config(
+    added: dict[str, str] | None = None, *, presence: dict[str, bool] | None = None
+) -> HMCConfig | None:
     """Resolve the selected profile and compose one environment for every live caller."""
     from hmcpctl.config import (
         ConfigError,
@@ -291,9 +293,17 @@ def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
             if key.lower() in _FOLDED_ENV_NAMES
         }
         effective = HMCConfig(**fields)
-        if not effective.password:
+        if presence is not None:
+            presence.update(
+                HMC_HOST=bool(effective.host),
+                HMC_USER=bool(effective.user),
+                HMC_PASSWORD=bool(effective.password),
+            )
+        try:
+            effective.validate_credentials()
+        except ValueError as error:
             print(
-                f"No HMC password found. Configure {config_dir() / 'config.toml'} or the private live environment."
+                f"{error}. Configure {config_dir() / 'config.toml'} or the private live environment."
             )
             return None
         for key in updates:
@@ -1216,6 +1226,8 @@ async def main(
                     hmc_config = _bootstrap_config(added)
                     if hmc_config is None:
                         return 1
+                else:
+                    hmc_config.validate_credentials()
             except ValueError as exc:
                 print(f"❌ {redact_failure_text(str(exc))}")
                 return 1
