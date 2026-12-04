@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 #: The environment a live observation was made in. Both or neither: a lone key
 #: is a configuration error, caught at startup rather than after a hardware run.
-ENVIRONMENT_KEYS = ("LIVE_TEST_ENV_HMC_RELEASE", "LIVE_TEST_ENV_HARDWARE_FAMILY")
+ENVIRONMENT_KEYS = live_config.ENVIRONMENT_KEYS
 
 #: A run records its release with the maintenance level, so one HMC is never
 #: catalogued under two tokens (#1335). Stricter than the catalog's own
@@ -64,15 +64,12 @@ def read_environment(path: Path | None = None) -> tuple[str, str] | None:
     """Read the observation environment from `.env`: both keys, or neither."""
     path = path or live_config.ENV_FILE
     values: dict[str, str] = {}
-    if path.is_file():
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key, value = key.strip(), value.strip().strip('"').strip("'")
-            if key in ENVIRONMENT_KEYS and value:
-                values[key] = value
+    entries = live_config.inputs(path).entries
+    if entries is None:
+        return None
+    for _, key, value in entries:
+        if key in ENVIRONMENT_KEYS and value:
+            values[key] = value
     if not values:
         return None
     if len(values) != len(ENVIRONMENT_KEYS):

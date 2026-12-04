@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import socket
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from hmcpctl._operator_file import MissingOperatorFile, read_operator_bytes
+from hmcpctl.config import ConfigDocument
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 
 from .config_values import convert_values, validate_values
@@ -19,6 +25,201 @@ ENV_FILE = Path(".env")
 
 
 ENVIRONMENT_PREFIX = "LIVE_TEST_ENV_"
+ENVIRONMENT_KEYS = ("LIVE_TEST_ENV_HMC_RELEASE", "LIVE_TEST_ENV_HARDWARE_FAMILY")
+
+
+class LiveInputError(ValueError):
+    """Safe startup diagnostic for a shared input that cannot be consumed."""
+
+
+class LiveFileError(LiveInputError):
+    """Only value-free file policy remediation may be emitted by outer commands."""
+
+    def __init__(self, source: str):
+        super().__init__(
+            f"Check the {source} and its directories. Use an operator-owned regular UTF-8 "
+            "file in an operator-controlled directory on a supported local mount with "
+            "unmapped ownership through the root directory. On Linux, use a host or VM "
+            "without OverlayFS in the chain. Use chmod 600 for credentials. Remove unsafe ACL grants, "
+            "including redundant owner allow entries on macOS."
+        )
+
+
+def _checked_text(path: Path, source: str) -> tuple[str | None, bool]:
+    try:
+        data, private = read_operator_bytes(path, limit=1024 * 1024)
+        return data.decode("utf-8"), private
+    except MissingOperatorFile:
+        return None, True
+    except (AttributeError, OSError, ValueError):
+        raise LiveFileError(source) from None
+
+
+def _contains_literal_password(document: dict) -> bool:
+    # Profile and nickname table keys identify records; descend into their contents.
+    pending = []
+    for key, value in document.items():
+        if key.lower() == "password":
+            return True
+        if key in ("profiles", "nicknames") and isinstance(value, dict):
+            pending.extend(value.values())
+        else:
+            pending.append(value)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if any(name.lower() == "password" for name in item):
+                return True
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
+def _profile_document() -> ConfigDocument:
+    from hmcpctl.config import _coerce_profiles, _parse_config_text, config_dir
+
+    try:
+        path = config_dir() / "config.toml"
+    except (RuntimeError, OSError, ValueError):
+        raise LiveInputError(
+            "Set HOME to a resolvable operator-controlled home directory for the live TOML profile"
+        ) from None
+    text, private = _checked_text(path, "live TOML profile")
+    if text is None:
+        return ConfigDocument(None, {})
+    try:
+        data = _parse_config_text(text, path)
+        _coerce_profiles(data.get("profiles"), path)
+    except ValueError:
+        raise LiveInputError(
+            "Check the selected profile and its TOML configuration"
+        ) from None
+    if not private and _contains_literal_password(data):
+        raise LiveFileError("credential-bearing live TOML profile")
+    return ConfigDocument(path, data)
+
+
+@dataclass(frozen=True, repr=False)
+class LiveInputs:
+    document: ConfigDocument
+    entries: tuple[tuple[int, str, str], ...] | None
+    named_password: str | None
+
+
+def _parse_lines(text: str):
+    entries = []
+    for number, raw in enumerate(StringIO(text, newline=None), 1):
+        key, separator, value = raw.strip().partition("=")
+        key = key.strip()
+        if not separator or not key or key.startswith("#"):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+            value = value[1:-1]
+        entries.append((number, key, value))
+    return tuple(entries)
+
+
+def _read_inputs(path: Path) -> LiveInputs:
+    document = _profile_document()
+    text, private = _checked_text(path, "supplementary live settings file")
+    entries = _parse_lines(text) if text is not None else None
+    named = _selected_secret(entries or (), document)
+    profiles = document.data.get("profiles") or {}
+    names = {
+        profile["password_env"]
+        for profile in profiles.values()
+        if isinstance(profile, dict) and isinstance(profile.get("password_env"), str)
+    }
+    keys = {key for _, key, _ in entries or ()}
+    if not private and (
+        names & keys or any(key.lower() == "hmc_password" for key in keys)
+    ):
+        raise LiveFileError("credential-bearing supplementary live settings file")
+    if any(
+        _public_setting(name) for name in names if name in keys or name in os.environ
+    ):
+        raise LiveInputError(
+            "Use a dedicated profile password variable, separate from connection, scenario and observation settings"
+        )
+    return LiveInputs(document, entries, named)
+
+
+_current_inputs: ContextVar[dict[Path, LiveInputs] | None] = ContextVar(
+    "live_startup_inputs", default=None
+)
+
+
+@contextmanager
+def startup_inputs():
+    """Share checked sources only for the duration of this command's startup."""
+    token = _current_inputs.set({})
+    try:
+        yield
+    finally:
+        _current_inputs.reset(token)
+
+
+def inputs(path: Path) -> LiveInputs:
+    current = _current_inputs.get()
+    if current is None:
+        return _read_inputs(path)
+    if path not in current:
+        current[path] = _read_inputs(path)
+    return current[path]
+
+
+def _selected_secret(
+    entries: tuple[tuple[int, str, str], ...], document: ConfigDocument
+) -> str | None:
+    from hmcpctl.config import (
+        ConfigError,
+        NoProfileSelectedError,
+        _selected_profile_entry,
+    )
+
+    selected = os.environ.get("HMC_PROFILE")
+    if selected is None:
+        selected = next(
+            (value for _, key, value in entries if key == "HMC_PROFILE"), None
+        )
+    try:
+        _, entry = _selected_profile_entry(document.data, document.path, selected)
+    except NoProfileSelectedError:
+        return None
+    except (ConfigError, OSError, ValueError):
+        raise LiveInputError(
+            "Check the selected profile and its named password setting"
+        ) from None
+    name = entry.get("password_env")
+    if name is not None and (not isinstance(name, str) or not name):
+        raise LiveInputError(
+            "Check the password variable named by the selected profile"
+        )
+    if name and _public_setting(name):
+        raise LiveInputError(
+            "Use a dedicated profile password variable, separate from connection, scenario and observation settings"
+        )
+    return name
+
+
+def _public_setting(name: str) -> bool:
+    from hmcpctl.config import HMCConfig
+
+    connection = name.lower().removeprefix("hmc_")
+    return (
+        (
+            name.lower().startswith("hmc_")
+            and connection in HMCConfig.model_fields
+            and connection != "password"
+        )
+        or name in {"HMC_PROFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+        or name in LiveTestConfig._CONFIG_FIELDS
+        or name in LiveTestConfig._OPTIONAL_CONFIG_FIELDS
+        or name in LiveTestConfig._RETIRED_CONFIG_KEYS
+        or name in ENVIRONMENT_KEYS
+    )
 
 
 @dataclass(frozen=True)
@@ -258,18 +459,16 @@ class LiveTestConfig:
     def from_env_file(cls, path: Path | None = None) -> LiveTestConfig:
         """Load required live-test identifiers from one authoritative local file."""
         path = path or ENV_FILE
-        if not path.is_file():
-            raise ValueError(f"live-test configuration file not found: {path}")
+        shared = inputs(path)
+        entries, named = shared.entries, shared.named_password
+        if entries is None:
+            raise ValueError(
+                f"live-test configuration file not found: {path}"
+            ) from None
         values: dict[str, str] = {}
         duplicates: list[str] = []
-        for line_number, raw in enumerate(
-            path.read_text(encoding="utf-8").splitlines(), 1
-        ):
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key, value = key.strip(), value.strip().strip('"').strip("'")
+        unknown: list[tuple[int, str]] = []
+        for line_number, key, value in entries:
             if not key.startswith("LIVE_TEST_"):
                 continue
             if key.startswith(ENVIRONMENT_PREFIX):
@@ -279,11 +478,17 @@ class LiveTestConfig:
                 print(f"{key} (line {line_number}) is retired and ignored")
                 continue
             if key not in cls._CONFIG_FIELDS and key not in cls._OPTIONAL_CONFIG_FIELDS:
-                duplicates.append(f"unknown setting {key} (line {line_number})")
+                unknown.append((line_number, key))
                 continue
             if key in values:
                 duplicates.append(f"{key} (line {line_number})")
             values[key] = value
+        if unknown:
+            duplicates.extend(
+                f"unknown setting {key} (line {number})"
+                for number, key in unknown
+                if key != named
+            )
         errors = [key for key in cls._CONFIG_FIELDS if not values.get(key)] + duplicates
         if errors:
             raise ValueError("invalid live-test configuration: " + ", ".join(errors))

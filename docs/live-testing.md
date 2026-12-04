@@ -22,6 +22,43 @@ That directory is `~/.config/hmcpctl` on Linux (or `$XDG_CONFIG_HOME/hmcpctl`)
 and `~/Library/Application Support/hmcpctl` on macOS. The runner resolves it
 per platform; when it finds nothing it prints the path it looked in.
 
+The shared preflight, runner startup and standalone recovery credential paths use the same settings loader. Packet-backed procedures resolve their independently selected profiles.
+An explicitly selected profile must resolve. A profile’s `password_env` uses
+the exact variable name, first from the environment and then from `.env`.
+Use a dedicated name; scenario and observation settings cannot carry a password.
+A matching pair of surrounding quotes in `.env` delimits the value. Quotes
+inside the pair remain part of the password. The loader recognizes CR, LF and CRLF record endings
+and preserves other Unicode whitespace within quotes.
+
+Keep both files and their directory chains under the control of your account
+or root. Use regular files of at most 1 MiB, with no final symlink or group or
+other write access. The file’s immediate directory must belong to the operator or
+root and exclude other writers. An earlier directory such as `/tmp` may be sticky.
+Store files in your own subdirectory when using a shared temporary directory.
+
+Profiles containing a literal password and supplementary files containing
+`HMC_PASSWORD` or any profile’s named password must restrict access on the file
+itself. Set credential-bearing files to mode `0600`, including files inside
+a mode-`0700` directory. A nonsecret profile can use mode `0644`.
+
+On macOS, use a local volume with ownership enabled. Inspect the file and its
+directories with `ls -le`. Remove applicable ACL allow entries that permit other
+accounts to read credentials or permit changes to inputs. The loader treats
+allow entries conservatively, so remove redundant owner-only allow entries
+with these rights as well. On Linux, the effective POSIX ACL mask contributes
+to the mode bits. Use local ext2/3/4, XFS, Btrfs, F2FS or tmpfs with unmapped ownership
+and readable procfs mount and identity records. The check covers `/` and each
+ancestor of both files. An OverlayFS mount can hide the ownership of its backing
+layers, so live configuration refuses an overlay-root container even when the
+files are on a mounted volume. Run directly on a supported Linux host or VM
+with a supported root filesystem, or on local macOS storage as described above.
+
+A runner invocation that publishes settings from files or serves an ISO requires
+exclusive use of the process environment. It removes file-derived settings on exit
+and restores the original ISO allowlist, including the case of caller exports,
+after success, failure or cancellation. Direct async calls with explicit connections
+can run concurrently with each other when their selections do not serve an ISO.
+
 Scenario settings — every `LIVE_TEST_*` key — come **only** from `.env`. That
 file is git-ignored and must stay that way; it names the managed system a run
 will create and delete partitions on.

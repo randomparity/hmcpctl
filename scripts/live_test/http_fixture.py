@@ -6,6 +6,7 @@ import functools
 import http.server
 import os
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
@@ -33,6 +34,7 @@ class IsoHttpServer:
 
     def __init__(self) -> None:
         self._server: http.server.HTTPServer | None = None
+        self._allowlist_cleanup = ExitStack()
 
     def start(self, config: LiveTestConfig) -> None:
         """Start serving the configured ISO, and nothing beside it, once per invocation."""
@@ -54,11 +56,13 @@ class IsoHttpServer:
 
         try:
             threading.Thread(target=serve, daemon=True).start()
+            self._allowlist_cleanup.callback(_restore_iso_exports, _iso_exports())
             _allow_iso_host(config)
         except BaseException:
             # A native worker may start after Thread.start is interrupted.
-            startup_decided.set()
-            server.server_close()
+            with self._allowlist_cleanup:
+                startup_decided.set()
+                server.server_close()
             raise
         self._server = server
         serve_allowed = True
@@ -66,11 +70,30 @@ class IsoHttpServer:
 
     def close(self) -> None:
         """Stop serving and release the listening socket."""
-        if self._server is None:
-            return
-        self._server.shutdown()
-        self._server.server_close()
-        self._server = None
+        with self._allowlist_cleanup:
+            if self._server is not None:
+                try:
+                    self._server.shutdown()
+                finally:
+                    self._server.server_close()
+                    self._server = None
+
+
+_ISO_ALLOWLIST = "HMC_ISO_URL_ALLOWLIST"
+
+
+def _iso_exports() -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (k, v) for k, v in os.environ.items() if k.lower() == _ISO_ALLOWLIST.lower()
+    )
+
+
+def _restore_iso_exports(original: tuple[tuple[str, str], ...]) -> None:
+    current = _iso_exports()
+    if current != original:
+        for key, _ in current:
+            del os.environ[key]
+        os.environ.update(original)
 
 
 def _allow_iso_host(config: LiveTestConfig) -> None:
@@ -86,7 +109,7 @@ def _allow_iso_host(config: LiveTestConfig) -> None:
     # env_var_value reads whatever casing the operator exported, because that is
     # the one `HMCConfig` will resolve — an exact-case read dropped a case
     # variant's entries from the merged allowlist (#543).
-    name = "HMC_ISO_URL_ALLOWLIST"
+    name = _ISO_ALLOWLIST
     configured = env_var_value(name) or ""
     entries = [entry.strip() for entry in configured.split(",") if entry.strip()]
     if config.iso_host in entries:
@@ -100,7 +123,8 @@ def _allow_iso_host(config: LiveTestConfig) -> None:
     # carrying its own host while ADR 0050 refused every one of its uploads.
     # Removing the variants makes the canonical spelling the only spelling, which
     # is also what lets the guard above short-circuit a second call.
-    for variant in [k for k in os.environ if k.lower() == name.lower() and k != name]:
-        del os.environ[variant]
+    for variant, _ in _iso_exports():
+        if variant != name:
+            del os.environ[variant]
     os.environ[name] = ",".join(entries)
     print(f"  ℹ  {name}={os.environ[name]}")

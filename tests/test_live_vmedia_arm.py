@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import http.client
 import json
 import os
 import shlex
 import socket
 import sys
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import click
 import pytest
@@ -1436,3 +1439,109 @@ def test_iso_bind_arm_reports_an_unsafe_address(monkeypatch):
     assert vmedia._start_iso_server(state, 18)
     assert state.results[-1]["status"] == "FAIL"
     assert "LIVE_TEST_ISO_BIND_HOST" in str(state.results[-1])
+
+
+async def _upload_and_remove_once(client, state):
+    assert vmedia._start_iso_server(state, 18) is None
+    status, _ = await vmedia._upload_iso(client, state, 18, "http", "once.iso")
+    assert status == "PASS"
+    assert await vmedia._delete_run_media(client, state, 18, "once.iso")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["roundtrip", "return", "error", "cancel"])
+@pytest.mark.parametrize("source", ["absent", "export", "file"])
+async def test_st18_upload_restores_original_iso_policy(
+    with_iso, tmp_path, monkeypatch, outcome, source
+):
+    from hmcpctl import config as policy
+    from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
+
+    seed, backend = with_iso
+    config = replace(
+        seed.config, iso_bind_host="127.0.0.1", iso_advertised_host="upload.test"
+    )
+    for key in list(os.environ):
+        if key.lower().startswith("hmc_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setattr(policy, "config_dir", lambda: tmp_path)
+    supplement = tmp_path / ".env"
+    monkeypatch.setattr(live_config, "ENV_FILE", supplement)
+    name = "HMC_ISO_URL_ALLOWLIST"
+    explicit = policy.HMCConfig.from_mapping({})
+    if source == "export":
+        monkeypatch.setenv(name, "first.test")
+        monkeypatch.setenv(name.lower(), "last.test")
+    if source == "file":
+        monkeypatch.setenv("HMC_PASSWORD", "fixture")
+        supplement.touch(mode=0o600)
+        supplement.write_text(f"{name}=from-file.test\n")
+    original = [(k, v) for k, v in os.environ.items() if k.lower() == name.lower()]
+    original_policy = policy.HMCConfig().iso_url_allowlist_entries
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    @asynccontextmanager
+    async def served():
+        yield None
+
+    def prepare(subtask, group, path, *, state):
+        state.artifacts.vios_uuid = VIOS
+        state.artifacts.vmedia_vg_uuid = backend.configured_vg
+        return [subtask], []
+
+    async def call(_state, client, tool, **kwargs):
+        if tool == "hmc_upload_iso":
+            allowed = policy.HMCConfig().iso_url_allowlist_entries
+            assert (
+                require_allowlisted_iso_url(kwargs["iso_source"], allowed)
+                == config.iso_url
+            )
+            if not entered.is_set():
+                entered.set()
+                await finish.wait()
+                if outcome == "error":
+                    raise RuntimeError("offline upload error")
+        return await backend.call(client, tool, **kwargs)
+
+    if outcome == "return":
+        monkeypatch.setitem(runner.SUBTASKS, 18, _upload_and_remove_once)
+    monkeypatch.setattr(runner, "_prepare_selection", prepare)
+    monkeypatch.setattr(runner.RunState, "call", call)
+    monkeypatch.setattr(runner, "served_client", served)
+    monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    monkeypatch.setattr(runner.evidence, "repository_root", lambda: None)
+    monkeypatch.setattr(http_fixture.http.server, "HTTPServer", Mock())
+    task = asyncio.create_task(
+        runner.main(
+            subtask_filter=18,
+            config=config,
+            hmc_config=None if source == "file" else explicit,
+            results_path=str(tmp_path / "results.json"),
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert (
+            await runner.main(subtask_filter=1, config=config, hmc_config=explicit) == 1
+        )
+    finally:
+        finish.set()
+        if outcome == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif outcome == "error":
+            with pytest.raises(RuntimeError, match="offline upload error"):
+                await task
+        elif outcome == "roundtrip":
+            await task
+            rows = json.loads((tmp_path / "results.json").read_text())["results"]
+            assert rows[-1]["tool"] == "hmc_upload_iso (round trip)"
+            assert rows[-1]["status"] == "PASS"
+        else:
+            assert await task == 0
+    assert [
+        (k, v) for k, v in os.environ.items() if k.lower() == name.lower()
+    ] == original
+    assert policy.HMCConfig().iso_url_allowlist_entries == original_policy

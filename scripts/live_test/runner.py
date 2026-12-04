@@ -58,8 +58,9 @@ import asyncio
 import inspect
 import json
 import os
+import threading
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -196,69 +197,126 @@ def _already_set(name: str) -> bool:
     return name in os.environ
 
 
-def _load_dotenv() -> None:
-    """Load key=value pairs from .env into os.environ (simple, no deps)."""
-    if not live_config.ENV_FILE.exists():
-        return
-    for line in live_config.ENV_FILE.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, val = line.partition("=")
-        key = key.strip()
-        val = val.strip().strip('"').strip("'")
-        if key and not _already_set(key):
-            os.environ[key] = val
-
-
-def _bootstrap_config() -> bool:
-    """Populate HMC_* env vars from config.toml profile, then .env fallback.
-
-    Priority (highest first):
-      1. Already-set HMC_* environment variables
-      2. The default profile in the platform config directory's config.toml
-      3. Local .env file (legacy key=value pairs)
-
-    Exits with a clear message when no usable credentials are found.
-    """
-    from hmcpctl.config import ConfigError, config_dir, load_profile
-
-    # Try the TOML config first.
-    try:
-        cfg = load_profile()
-        # Inject values that are not already set by the environment.
-        mapping = {
-            "HMC_HOST": cfg.host,
-            "HMC_PORT": str(cfg.port),
-            "HMC_USER": cfg.user,
-            "HMC_PASSWORD": cfg.password,
-            "HMC_VERIFY_SSL": str(cfg.verify_ssl).lower(),
-            "HMC_SCHEMA_VERSION": cfg.schema_version,
+def _admitted_setting(key: str) -> bool:
+    return (
+        key.lower() in _FOLDED_ENV_NAMES
+        or key
+        in {
+            "HMC_PROFILE",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "LIVE_TEST_ENV_HMC_RELEASE",
+            "LIVE_TEST_ENV_HARDWARE_FAMILY",
         }
-        for key, val in mapping.items():
-            if val and not _already_set(key):
-                os.environ[key] = val
-        print("  Credentials loaded from configured profile")
-        return True
-    except ConfigError as exc:
+        or key in LiveTestConfig._CONFIG_FIELDS
+        or key in LiveTestConfig._OPTIONAL_CONFIG_FIELDS
+    )
+
+
+_run_lock = threading.Lock()
+_active_runs = 0
+_environment_writer = False
+
+
+@contextmanager
+def _run_environment(*, publish: bool):
+    """Explicit runs may share the ambient environment; file-derived settings need exclusive use."""
+    global _active_runs, _environment_writer
+    with _run_lock:
+        admitted = not _environment_writer and (not publish or _active_runs == 0)
+        if admitted:
+            _active_runs += 1
+            _environment_writer = publish
+    if not admitted:
+        print("Another live runner invocation is active. Wait for it to finish.")
+        yield None
+        return
+    added: dict[str, str] = {}
+    try:
+        yield added
+    finally:
+        try:
+            for key, value in added.items():
+                if os.environ.get(key) == value:
+                    del os.environ[key]
+        finally:
+            with _run_lock:
+                _active_runs -= 1
+                _environment_writer = False
+
+
+def _bootstrap_config(added: dict[str, str] | None = None) -> HMCConfig | None:
+    """Resolve the selected profile and compose one environment for every live caller."""
+    from hmcpctl.config import (
+        ConfigError,
+        NoProfileSelectedError,
+        _resolved_profile_fields,
+        config_dir,
+    )
+
+    try:
+        shared = live_config.inputs(live_config.ENV_FILE)
+        document = shared.document
+        supplement = {}
+        for _, key, value in shared.entries or ():
+            supplement.setdefault(key, value)
+        selected = os.environ.get("HMC_PROFILE", supplement.get("HMC_PROFILE"))
+        try:
+            profile = _resolved_profile_fields(
+                document.data,
+                document.path,
+                selected,
+                supplementary_passwords=supplement,
+            )
+        except NoProfileSelectedError:
+            profile = {}
+        pending = {
+            f"HMC_{name.upper()}": value
+            for name, value in profile.items()
+            if name in HMCConfig.model_fields and value is not None
+        }
+        folded = {key.lower() for key in pending}
+        for key, value in supplement.items():
+            if _admitted_setting(key) and not (
+                key.lower() in _FOLDED_ENV_NAMES and key.lower() in folded
+            ):
+                pending[key] = value
+                folded.add(key.lower())
+        updates = {
+            key: value for key, value in pending.items() if not _already_set(key)
+        }
+        fields: dict[str, Any] = {
+            key[4:].lower(): value
+            for key, value in updates.items()
+            if key.lower() in _FOLDED_ENV_NAMES
+        }
+        effective = HMCConfig(**fields)
+        if not effective.password:
+            print(
+                f"No HMC password found. Configure {config_dir() / 'config.toml'} or the private live environment."
+            )
+            return None
+        for key in updates:
+            if key.lower() in _FOLDED_ENV_NAMES:
+                value = getattr(effective, key[4:].lower())
+                if isinstance(value, bool):
+                    updates[key] = str(value).lower()
+                else:
+                    updates[key] = "" if value is None else str(value)
+        if any("\0" in val for val in updates.values()):
+            raise ValueError("Invalid control character in the live environment")
+        if added is not None:
+            added.update(updates)
+        os.environ.update(updates)
+    except live_config.LiveInputError as error:
+        print(error)
+        return None
+    except (ConfigError, OSError, ValueError):
         print(
-            f"  ⚠️  config.toml: {redact_failure_text(str(exc))} — falling back to .env"
+            "Could not load the live connection. Check the selected profile, its named password and the private live settings."
         )
-
-    # Fallback: local .env
-    _load_dotenv()
-
-    # env_var_value, not os.environ.get: this predicts whether `HMCConfig` will
-    # resolve a password, and `HMCConfig` reads the name case-blind. An exact-case
-    # test refused to start on a lower- or mixed-case `hmc_password` export that
-    # would have connected (#543).
-    if not env_var_value("HMC_PASSWORD"):
-        print("❌  No HMC credentials found.")
-        # The resolved path, not a Linux literal: this same message sent a
-        # macOS operator to a directory their platform never reads.
-        print(f"   Configure {config_dir() / 'config.toml'} or a local .env file.")
-        return False
-    return True
+        return None
+    return effective
 
 
 #: Stand-in for an argument whose value is not knowable without running the
@@ -802,11 +860,15 @@ def _selected_tasks(subtask: int | None, group: str | None) -> list[int]:
     return list(tasks)
 
 
+def _serves_iso(subtask: int | None, group: str | None) -> bool:
+    return not {18, 20, 72}.isdisjoint(_selected_tasks(subtask, group))
+
+
 def validate_iso_bind_selection(
     config: LiveTestConfig, subtask: int | None, group: str | None
 ) -> None:
     """Require a specific bind before dispatching a task that serves an ISO."""
-    if {18, 20, 72}.intersection(_selected_tasks(subtask, group)):
+    if _serves_iso(subtask, group):
         config.iso_bind_address()
 
 
@@ -965,53 +1027,56 @@ def _run_from_arguments(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, RuntimeError) as exc:
         print(str(exc))
         return 1
-    try:
-        config = LiveTestConfig.from_env_file()
-        validate_iso_bind_selection(config, arguments.subtask, arguments.group)
-        # Validated here, beside the rest of the configuration: `evidence.emit_observations`
-        # runs after a completed hardware run, and an uncaught ValueError there
-        # would replace the run summary and failed-test listing with a traceback.
-        environment = evidence.read_environment()
-    except ValueError as exc:
-        print(f"❌ {exc}")
-        return 1
-    # Both destinations are checked before the run, not after it. The results
-    # document holds every tool response verbatim on the success path — the raw
-    # HMC data `.gitignore` line 1 describes as internal hostnames, addresses and
-    # serials — so a `--results-file` stem no pattern covers must cost a startup
-    # exit, never a completed run against real hardware whose output then has
-    # nowhere safe to land.
-    unsafe = [
-        str(path)
-        for path in (
-            Path(arguments.results_path),
-            evidence.observations_path(arguments.results_path),
+    with _run_environment(publish=True) as added:
+        if added is None:
+            return 1
+        with live_config.startup_inputs():
+            try:
+                config = LiveTestConfig.from_env_file()
+                validate_iso_bind_selection(config, arguments.subtask, arguments.group)
+                # Validated here, beside the rest of the configuration: `evidence.emit_observations`
+                # runs after a completed hardware run, and an uncaught ValueError there
+                # would replace the run summary and failed-test listing with a traceback.
+                environment = evidence.read_environment()
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                return 1
+            # Both destinations are checked before the run, not after it. The results
+            # document holds every tool response verbatim on the success path — the raw
+            # HMC data `.gitignore` line 1 describes as internal hostnames, addresses and
+            # serials — so a `--results-file` stem no pattern covers must cost a startup
+            # exit, never a completed run against real hardware whose output then has
+            # nowhere safe to land.
+            unsafe = [
+                str(path)
+                for path in (
+                    Path(arguments.results_path),
+                    evidence.observations_path(arguments.results_path),
+                )
+                if not evidence.destination_is_ignored(path)
+            ]
+            if unsafe:
+                print(
+                    "❌ git does not ignore "
+                    + ", ".join(unsafe)
+                    + " — choose a results "
+                    "path matching an ignored pattern (see .gitignore)"
+                )
+                return 1
+            hmc_config = _bootstrap_config(added)
+            if hmc_config is None:
+                return 1
+        return asyncio.run(
+            _execute_run(
+                subtask_filter=arguments.subtask,
+                results_path=arguments.results_path,
+                group=arguments.group,
+                detach_probe=arguments.detach_probe,
+                hmc_config=hmc_config,
+                config=config,
+                environment=environment,
+            )
         )
-        if not evidence.destination_is_ignored(path)
-    ]
-    if unsafe:
-        print(
-            "❌ git does not ignore " + ", ".join(unsafe) + " — choose a results "
-            "path matching an ignored pattern (see .gitignore)"
-        )
-        return 1
-    if not _bootstrap_config():
-        return 1
-    # `_bootstrap_config` reads `.env` only when the TOML profile fails, so a
-    # resolved profile would otherwise leave every `.env`-only `HMC_*` value
-    # unread — including the HMC_SCHEMA_VERSION the run header reports below.
-    # Loading it here and not earlier keeps the profile's priority over `.env`.
-    _load_dotenv()
-    return asyncio.run(
-        main(
-            subtask_filter=arguments.subtask,
-            results_path=arguments.results_path,
-            group=arguments.group,
-            detach_probe=arguments.detach_probe,
-            config=config,
-            environment=environment,
-        )
-    )
 
 
 def _restore_artifacts_from_results(
@@ -1133,12 +1198,48 @@ async def main(
     if detach_probe and (group != "lpar-power" or subtask_filter is not None):
         print("--detach-probe requires --group lpar-power without a subtask")
         return 1
-    if config is None:
-        try:
-            config = LiveTestConfig.from_env_file()
-        except ValueError as exc:
-            print(f"❌ {redact_failure_text(str(exc))}")
+    try:
+        publishes = hmc_config is None or _serves_iso(subtask_filter, group)
+    except ValueError as exc:
+        print(f"❌ {redact_failure_text(str(exc))}")
+        return 1
+    with _run_environment(publish=publishes) as added:
+        if added is None:
             return 1
+        with live_config.startup_inputs():
+            try:
+                if config is None:
+                    config = LiveTestConfig.from_env_file()
+                    if environment is None:
+                        environment = evidence.read_environment()
+                if hmc_config is None:
+                    hmc_config = _bootstrap_config(added)
+                    if hmc_config is None:
+                        return 1
+            except ValueError as exc:
+                print(f"❌ {redact_failure_text(str(exc))}")
+                return 1
+        return await _execute_run(
+            subtask_filter=subtask_filter,
+            results_path=results_path,
+            group=group,
+            config=config,
+            hmc_config=hmc_config,
+            environment=environment,
+            detach_probe=detach_probe,
+        )
+
+
+async def _execute_run(
+    *,
+    subtask_filter: int | None,
+    results_path: str,
+    group: str | None,
+    config: LiveTestConfig,
+    hmc_config: HMCConfig,
+    environment: tuple[str, str] | None,
+    detach_probe: bool,
+) -> int:
     try:
         validate_iso_bind_selection(config, subtask_filter, group)
         scenario_validation.validate_declared_outcomes(_SCENARIO_MODULES)
@@ -1150,7 +1251,6 @@ async def main(
         print(f"❌ {redact_failure_text(str(exc))}")
         return 1
     state = RunState(config=config, known_gaps=known_gaps, group=group)
-    hmc_config = hmc_config or HMCConfig()
     state.hmc_config = hmc_config
     print(f"Starting live integration tests at {datetime.now(UTC).isoformat()}")
     schema_version = env_var_value("HMC_SCHEMA_VERSION") or "(not set)"

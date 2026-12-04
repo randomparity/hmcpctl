@@ -694,6 +694,11 @@ def _read_config_document(path: Path, *, missing_ok: bool = True) -> dict[str, A
         # ValueError covers an unusable path string, such as an embedded null
         # byte, which read_text raises before it reaches the filesystem.
         raise ConfigError(f"{path}: cannot be read: {exc}") from exc
+    return _parse_config_text(text, path)
+
+
+def _parse_config_text(text: str, path: Path) -> dict[str, Any]:
+    """Parse a TOML document whose content the caller already acquired."""
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -934,17 +939,10 @@ def _select_profile(
     )
 
 
-def _load_profile_from_document(
-    doc: dict[str, Any],
-    path: Path | None,
-    profile: str | None = None,
-) -> HMCConfig:
-    """Build an HMCConfig for *profile* from an already-parsed *doc*.
-
-    Shared by :func:`load_profile` and callers that already hold the parsed
-    document for this invocation. *path* is used only for
-    error messages; it is not re-read here.
-    """
+def _selected_profile_entry(
+    doc: dict[str, Any], path: Path | None, profile: str | None
+) -> tuple[str, dict[str, Any]]:
+    """Resolve a profile or nickname without retrieving its credentials."""
     profiles = _coerce_profiles(doc.get("profiles"), path)
 
     # Validate the nicknames table structure whenever the key is
@@ -965,7 +963,18 @@ def _load_profile_from_document(
             f"{path}: profile {name!r} must be a table of settings, "
             f"got {type(selected).__name__}"
         )
-    entry = dict(selected)
+    return name, dict(selected)
+
+
+def _resolved_profile_fields(
+    doc: dict[str, Any],
+    path: Path | None,
+    profile: str | None = None,
+    *,
+    supplementary_passwords: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Resolve credentials without validating an incomplete live configuration."""
+    name, entry = _selected_profile_entry(doc, path, profile)
 
     # Validate and resolve secret fields
     if "password" in entry and "password_env" in entry:
@@ -974,11 +983,34 @@ def _load_profile_from_document(
         )
     if "password_env" in entry:
         var = entry.pop("password_env")
-        if var not in os.environ:
+        if not isinstance(var, str) or not var:
+            raise ConfigError(
+                f"{path}: profile {name!r}: password_env must name a variable"
+            )
+        secret = os.environ.get(var)
+        if secret is None and supplementary_passwords is not None:
+            secret = supplementary_passwords.get(var)
+        if secret is None:
             raise ConfigError(
                 f"{path}: profile {name!r}: password_env={var!r} is not set"
             )
-        entry["password"] = os.environ[var]
+        entry["password"] = secret
+
+    return entry
+
+
+def _load_profile_from_document(
+    doc: dict[str, Any],
+    path: Path | None,
+    profile: str | None = None,
+) -> HMCConfig:
+    """Build an HMCConfig for *profile* from an already-parsed *doc*.
+
+    Shared by :func:`load_profile` and callers that already hold the parsed
+    document for this invocation. *path* is used only for
+    error messages; it is not re-read here.
+    """
+    entry = _resolved_profile_fields(doc, path, profile)
 
     # Build HMCConfig with correct precedence:
     #   explicit constructor args > HMC_* env vars > TOML profile values
