@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -495,3 +496,35 @@ async def detach_storage_mapping(
     location = await read_change_location(hmc, lpar_uuid)
     await hmc.delete_storage_mapping(vios_uuid, mapping_id, lpar_uuid)
     return StorageMutationResult(None, change_location=location)
+
+
+#: A logical-volume name the VIOS ``lslv`` command can take; it enters the VIOS
+#: shell unquoted, so nothing beyond the AIX name characters is admitted.
+LV_NAME = re.compile(r"[A-Za-z0-9_.-]{1,15}")
+_PARTITION_SIZE = re.compile(r"PP SIZE:\s+([0-9]{1,7}) megabyte\(s\)")
+
+
+def lslv_command(system_name: str, vios_id: int, lv_name: str) -> str:
+    """Return the read-only ``viosvrcmd`` that lists one logical volume."""
+    if type(vios_id) is not int or vios_id <= 0:
+        raise ValueError(f"VIOS partition id {vios_id!r} must be a positive integer")
+    if not isinstance(lv_name, str) or not LV_NAME.fullmatch(lv_name):
+        raise ValueError(
+            f"logical volume name {lv_name!r} must be 1-15 letters, digits, '_', '.' "
+            "or '-'; the VIOS partition-size read cannot address it"
+        )
+    return (
+        f"viosvrcmd -m {shlex.quote(system_name)} --id {vios_id} "
+        f"-c {shlex.quote('lslv ' + lv_name)}"
+    )
+
+
+def partition_size_mib(listing: str) -> int:
+    """The volume group's physical-partition size, in MiB, from ``lslv`` output."""
+    sizes = _PARTITION_SIZE.findall(listing)
+    if len(sizes) != 1:
+        raise HMCError(
+            f"lslv output carries {len(sizes)} 'PP SIZE: <n> megabyte(s)' fields; the "
+            "partition size cannot be read, so nothing was written"
+        )
+    return int(sizes[0])
