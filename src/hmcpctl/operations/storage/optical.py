@@ -121,7 +121,7 @@ async def resize_media_repository(
     """Grow the volume group's media repository to ``size_gib`` whole GiB (ADR 0399).
 
     ``vg`` accepts a volume-group name or UUID on the selected VIOS. The
-    partition-size read runs ``lslv`` on the VIOS over the HMC CLI.
+    partition-size read runs ``lsvg`` on the VIOS over the HMC CLI.
 
     Raises:
         ResourceNotFoundError: If the VIOS or optional managed-system selector

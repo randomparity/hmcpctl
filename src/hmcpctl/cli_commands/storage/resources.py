@@ -605,7 +605,7 @@ def storage_extend_disk(
 
     Refuses rootvg, a target not larger than the disk, beyond the group's free
     space, or not a whole number of physical partitions. Reads the partition size
-    with lslv over the HMC CLI. A mapped disk's client partitions must pass the
+    with lsvg over the HMC CLI. A mapped disk's client partitions must pass the
     ownership check and must rescan to see the new size. Serialize writers to the
     same Volume Group.
     """
@@ -926,7 +926,7 @@ def storage_resize_media_repo(
 
     Refuses rootvg, a target not larger than the repository, beyond the group's
     free space, or not a whole number of physical partitions. Reads the partition
-    size with lslv over the HMC CLI. Serialize writers to the same Volume Group.
+    size with lsvg over the HMC CLI. Serialize writers to the same Volume Group.
     """
     _validate_vg_input(vios, vg, system)
     selected = resolve_inventory_format(as_json, format)

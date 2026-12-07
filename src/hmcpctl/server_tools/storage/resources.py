@@ -442,7 +442,7 @@ def hmc_extend_virtual_disk(
     hmc_create_virtual_disk, and not an increment). Refuses, before any write,
     a target not larger than the disk, larger than the group's free space, or not a
     whole number of the group's physical partitions; rootvg is refused. The
-    partition size is read with a read-only ``lslv`` on the VIOS, so the HMC CLI
+    partition size is read with a read-only ``lsvg`` on the VIOS, so the HMC CLI
     (SSH) must be configured. Each client partition a mapping of the disk serves
     must pass the ownership check; ``rescan_required`` then says its OS must rescan
     to see the new size. A failure after the write was sent reports that the growth
@@ -600,7 +600,7 @@ def hmc_resize_media_repository(
     hmc_create_media_repository, and not an increment). Refuses, before any write,
     a target not larger than the repository, larger than the group's free space, or
     not a whole number of the group's physical partitions; rootvg is refused. The
-    partition size is read with a read-only ``lslv`` on the VIOS, so the HMC CLI (SSH) must be
+    partition size is read with a read-only ``lsvg`` on the VIOS, so the HMC CLI (SSH) must be
     configured. The repository's media must read back unchanged. A failure after the
     write was sent reports that the growth may have been applied: read the size
     before acting. Nothing is retried.

@@ -530,36 +530,45 @@ async def detach_storage_mapping(
     return StorageMutationResult(None, change_location=location)
 
 
-#: A logical-volume name the VIOS ``lslv`` command can take; it enters the VIOS
-#: shell unquoted, so nothing beyond the AIX name characters is admitted.
-LV_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
-_PARTITION_SIZE = re.compile(r"PP SIZE:\s+([0-9]{1,7}) megabyte\(s\)")
+#: A volume-group name the VIOS ``lsvg`` command can take. It travels inside a
+#: quoted ``viosvrcmd -c`` string, so only the AIX name characters are admitted,
+#: and never a leading ``-`` that ``lsvg`` would read as a flag.
+VG_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
+_PARTITION_SIZE_FIELD = re.compile(r"PP SIZE:[^\n]*")
+_PARTITION_SIZE = re.compile(r"PP SIZE:\s+([0-9]{1,7}) megabyte\(s\)(?:\s|$)")
 
 
-def lslv_command(system_name: str, vios_id: int, lv_name: str) -> str:
-    """Return the read-only ``viosvrcmd`` that lists one logical volume."""
+def lsvg_command(system_name: str, vios_id: int, vg_name: str) -> str:
+    """Return the read-only ``viosvrcmd`` that describes one volume group."""
     if type(vios_id) is not int or vios_id <= 0:
         raise ValueError(f"VIOS partition id {vios_id!r} must be a positive integer")
-    if not isinstance(lv_name, str) or not LV_NAME.fullmatch(lv_name):
+    if not isinstance(vg_name, str) or not VG_NAME.fullmatch(vg_name):
         raise ValueError(
-            f"logical volume name {lv_name!r} must be 1-15 letters, digits, '_', '.' "
-            "or '-'; the VIOS partition-size read cannot address it"
+            f"volume group name {vg_name!r} must be 1-15 letters, digits, '_', '.' "
+            "or '-', not starting with '-'; the VIOS partition-size read cannot "
+            "address it"
         )
     return (
         f"viosvrcmd -m {shlex.quote(system_name)} --id {vios_id} "
-        f"-c {shlex.quote('lslv ' + lv_name)}"
+        f"-c {shlex.quote('lsvg ' + vg_name)}"
     )
 
 
 def partition_size_mib(listing: str) -> int:
-    """The volume group's physical-partition size, in MiB, from ``lslv`` output."""
-    sizes = _PARTITION_SIZE.findall(listing)
-    if len(sizes) != 1:
+    """The physical-partition size, in MiB, from ``lsvg <vg>`` or ``lslv`` output.
+
+    Exactly one ``PP SIZE:`` field must appear, in ``megabyte(s)``; another unit
+    is refused rather than converted.
+    """
+    fields = _PARTITION_SIZE_FIELD.findall(listing)
+    size = _PARTITION_SIZE.match(fields[0]) if len(fields) == 1 else None
+    if size is None:
         raise HMCError(
-            f"lslv output carries {len(sizes)} 'PP SIZE: <n> megabyte(s)' fields; the "
-            "partition size cannot be read, so nothing was written"
+            f"the VIOS listing carries {len(fields)} 'PP SIZE:' fields, not one in "
+            "'<n> megabyte(s)'; the partition size cannot be read, so nothing was "
+            "written"
         )
-    return int(sizes[0])
+    return int(size.group(1))
 
 
 async def _vios_native_identity(hmc: HMCClient, vios_uuid: str) -> tuple[str, int]:
@@ -588,19 +597,19 @@ async def _vios_native_identity(hmc: HMCClient, vios_uuid: str) -> tuple[str, in
     return await resolve_system_name(hmc, system_uuid), int(native)
 
 
-#: ``lslv`` prints a few hundred bytes; anything far larger is not its answer.
-_LSLV_OUTPUT_BYTES = 16_384
+#: ``lsvg`` prints about a kilobyte; anything far larger is not its answer.
+_LSVG_OUTPUT_BYTES = 16_384
 
 
 def _partition_size_reader(hmc: HMCClient, vios_uuid: str) -> PartitionSize:
-    """Read a logical volume's partition size with one read-only VIOS ``lslv``."""
+    """Read a volume group's partition size with one read-only VIOS ``lsvg``."""
 
-    async def read(lv_name: str) -> int:
+    async def read(vg_name: str) -> int:
         system_name, vios_id = await _vios_native_identity(hmc, vios_uuid)
         listing = await run_hmc_command(
             hmc.config,
-            lslv_command(system_name, vios_id, lv_name),
-            max_output_bytes=_LSLV_OUTPUT_BYTES,
+            lsvg_command(system_name, vios_id, vg_name),
+            max_output_bytes=_LSVG_OUTPUT_BYTES,
         )
         return partition_size_mib(listing)
 
@@ -663,7 +672,7 @@ async def extend_virtual_disk(
 
     ``vg`` accepts a volume-group name or UUID on the selected VIOS. Each client
     partition a mapping of the disk serves must pass the ownership check first.
-    The partition-size read runs ``lslv`` on the VIOS over the HMC CLI.
+    The partition-size read runs ``lsvg`` on the VIOS over the HMC CLI.
 
     Raises:
         ResourceNotFoundError: If the VIOS or optional managed-system selector

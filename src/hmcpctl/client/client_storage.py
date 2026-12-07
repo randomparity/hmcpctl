@@ -335,7 +335,7 @@ def _disks_named(disks: ET.Element, disk_name: str) -> list[ET.Element]:
     ]
 
 
-#: Reads the partition size, in MiB, of the named logical volume's volume group.
+#: Reads the physical-partition size, in MiB, of the named volume group.
 PartitionSize = Callable[[str], Awaitable[int]]
 #: Finds the size node one growth changes and the logical-volume name it belongs to.
 _SizeLocator = Callable[[ET.Element], tuple[ET.Element, str]]
@@ -544,7 +544,7 @@ async def _grow_group_size(
         node, name = locate(vg_elem)
         current = _growth_size(node, operation)
         _refuse_growth(name, current, size_gib, state.free)
-        _refuse_unaligned(name, size_gib, await partition_size(name))
+        _refuse_unaligned(name, size_gib, await partition_size(state.name))
     before = _growth_comparable(vg_elem, locate)
     node.text = str(size_gib)
     try:
@@ -1020,8 +1020,8 @@ class StorageMixin:
 
         Changes only the disk's ``DiskCapacity`` in a whole-group read-modify-write
         and verifies it by reading the group back. ``partition_size`` reads the
-        group's physical-partition size in MiB for the disk's logical-volume name.
-        Growth is permanent; a client partition must rescan to see it.
+        group's physical-partition size in MiB by the group's name. Growth is
+        permanent; a client partition must rescan to see it.
         """
         return await _grow_group_size(
             self,
@@ -1046,7 +1046,7 @@ class StorageMixin:
         Changes only ``RepositorySize`` in a whole-group read-modify-write and
         verifies it by reading the group back; the repository's media must read back
         unchanged. ``partition_size`` reads the group's physical-partition size in MiB
-        for the repository's logical-volume name. Growth is permanent.
+        by the group's name. Growth is permanent.
         """
         return await _grow_group_size(
             self,

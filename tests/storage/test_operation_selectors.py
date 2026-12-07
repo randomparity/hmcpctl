@@ -316,7 +316,7 @@ async def test_unreadable_mappings_block_the_growth(authorizer):
 
 
 @pytest.mark.asyncio
-async def test_partition_size_is_read_with_lslv(monkeypatch, authorizer):
+async def test_partition_size_is_read_with_lsvg(monkeypatch, authorizer):
     from hmcpctl.operations.storage import resources
 
     commands = []
@@ -327,7 +327,7 @@ async def test_partition_size_is_read_with_lslv(monkeypatch, authorizer):
 
     async def run(config, command, *, max_output_bytes):
         commands.append(command)
-        return "MAX LPs:   32512     PP SIZE:   1024 megabyte(s)\n"
+        return "VG STATE:     active     PP SIZE:   1024 megabyte(s)\n"
 
     monkeypatch.setattr(resources, "_vios_native_identity", identity)
     monkeypatch.setattr(resources, "run_hmc_command", run)
@@ -335,8 +335,8 @@ async def test_partition_size_is_read_with_lslv(monkeypatch, authorizer):
     await _extend_disk(client)
     read = client.extend_virtual_disk.await_args.kwargs["partition_size"]
 
-    assert await read("vd-A") == 1024
-    assert commands == ["viosvrcmd -m sys-R1 --id 3 -c 'lslv vd-A'"]
+    assert await read("vg-R1") == 1024
+    assert commands == ["viosvrcmd -m sys-R1 --id 3 -c 'lsvg vg-R1'"]
 
 
 @pytest.mark.asyncio

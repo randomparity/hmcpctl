@@ -25,7 +25,9 @@ exposes no physical-partition size, the unit the VIOS allocates in.
   one text node, followed by a fresh-GET readback that requires the target size and every
   other child unchanged except `FreeSpace` and `AvailableSize`.
 - The target must be a whole number of the group's physical partitions, read before the
-  write with a read-only VIOS `lslv`, so the VIOS cannot round it.
+  write with a read-only VIOS `lsvg <group>`, so the VIOS cannot round it. The volume
+  group, not the logical volume, is read: the VIOS refuses `lslv` on the media
+  repository's reserved name.
 - REST is the only write transport. After any failure once the POST is sent the operation
   reports that the growth may have been applied and stops; it never retries and never
   falls back to a native write.

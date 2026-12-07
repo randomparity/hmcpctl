@@ -20,7 +20,7 @@ from storage.volume_group_fixtures import GROUP, GROUP_PATH, VIOS, capture, seri
 from hmcpctl.client.client_storage import SizeGrowth
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
-from hmcpctl.operations.storage.resources import lslv_command, partition_size_mib
+from hmcpctl.operations.storage.resources import lsvg_command, partition_size_mib
 
 UOM = "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/"
 ETAG = "-1864286751"
@@ -177,7 +177,7 @@ async def test_extend_disk_posts_only_its_capacity(mock_hmc):
     result = await _extend(partition_size=sizes)
 
     assert result == SizeGrowth("vd-A", Decimal(1), 2)
-    assert sizes.names == ["vd-A"]
+    assert sizes.names == ["vg-R1"]
     request = route.calls.last.request
     assert request.headers["If-Match"] == ETAG
     expected = _group(before)
@@ -198,7 +198,7 @@ async def test_resize_repository_posts_only_its_size(mock_hmc):
     result = await _resize(partition_size=sizes)
 
     assert result == SizeGrowth("VMLibrary", Decimal(10), 11)
-    assert sizes.names == ["VMLibrary"]
+    assert sizes.names == ["vg-R1"]
     expected = _group(before)
     expected.find(".//{*}RepositorySize").text = "11"
     posted = _group(route.calls.last.request.content)
@@ -297,8 +297,8 @@ async def test_unaligned_target_is_refused(mock_hmc):
 async def test_unreadable_partition_size_writes_nothing(mock_hmc):
     route = _routes(mock_hmc, _document())
 
-    with pytest.raises(HMCError, match="lslv failed"):
-        await _extend(partition_size=_PartitionSize(error=HMCError("lslv failed")))
+    with pytest.raises(HMCError, match="lsvg failed"):
+        await _extend(partition_size=_PartitionSize(error=HMCError("lsvg failed")))
 
     assert not route.calls
 
@@ -402,34 +402,54 @@ async def test_refused_post_was_not_applied(mock_hmc, status):
     assert route.call_count == 1
 
 
-LSLV = """\
-LOGICAL VOLUME:     vd-A                   VOLUME GROUP:   vg-R1
-LV IDENTIFIER:      00000000000000000000000000000000.1 PERMISSION:     read/write
-VG STATE:           active/complete        LV STATE:       closed/syncd
-TYPE:               jfs                    WRITE VERIFY:   off
-MAX LPs:            32512                  PP SIZE:        512 megabyte(s)
-COPIES:             1                      SCHED POLICY:   parallel
-LPs:                2                      PPs:            2
+#: ``lsvg <vg>`` as a VIOS printed it on a live run; the name and identifier are
+#: synthetic, padded to keep the original columns.
+LSVG = """\
+VOLUME GROUP:       vg-R1                    VG IDENTIFIER:  0000000000000000000000000000000a
+VG STATE:           active                   PP SIZE:        512 megabyte(s)
+VG PERMISSION:      read/write               TOTAL PPs:      1117 (571904 megabytes)
+MAX LVs:            1024                     FREE PPs:       897 (459264 megabytes)
+LVs:                2                        USED PPs:       220 (112640 megabytes)
+OPEN LVs:           2                        QUORUM:         2 (Enabled)
+TOTAL PVs:          1                        VG DESCRIPTORS: 2
+STALE PVs:          0                        STALE PPs:      0
+ACTIVE PVs:         1                        AUTO ON:        yes
+MAX PPs per VG:     1048576                  MAX PVs:        1024
+LTG size (Dynamic): 1024 kilobyte(s)         AUTO SYNC:      no
+HOT SPARE:          no                       BB POLICY:      relocatable
+MIRROR POOL STRICT: off
+PV RESTRICTION:     none                     INFINITE RETRY: no
+DISK BLOCK SIZE:    512                      CRITICAL VG:    no
+FS SYNC OPTION:     no                       CRITICAL PVs:   no
+ENCRYPTION:         yes
 """
+_PP_SIZE = "PP SIZE:        512 megabyte(s)"
 
 
-def test_partition_size_parses_lslv():
-    assert partition_size_mib(LSLV) == 512
+def test_partition_size_parses_lsvg():
+    assert partition_size_mib(LSVG) == 512
 
 
 @pytest.mark.parametrize(
     "listing",
-    ["", LSLV.replace("PP SIZE", "PP SIZ"), LSLV + "PP SIZE:  1024 megabyte(s)\n"],
-    ids=["empty", "absent", "ambiguous"],
+    [
+        "",
+        LSVG.replace(_PP_SIZE, ""),
+        LSVG.replace(_PP_SIZE, "PP SIZE:        1 gigabyte(s)"),
+        LSVG.replace(_PP_SIZE, "PP SIZE:        512 megabyte(s)x"),
+        LSVG + "PP SIZE:        1024 megabyte(s)\n",
+        LSVG + "PP SIZE:        1 gigabyte(s)\n",
+    ],
+    ids=["empty", "absent", "gigabytes", "suffixed", "ambiguous", "second-unit"],
 )
 def test_partition_size_refuses_unreadable_listing(listing):
     with pytest.raises(HMCError, match="partition size"):
         partition_size_mib(listing)
 
 
-def test_lslv_command_quotes_the_system_and_names_the_volume():
-    assert lslv_command("sys R1", 3, "vd-A") == (
-        "viosvrcmd -m 'sys R1' --id 3 -c 'lslv vd-A'"
+def test_lsvg_command_quotes_the_system_and_names_the_group():
+    assert lsvg_command("sys R1", 3, "vg-R1") == (
+        "viosvrcmd -m 'sys R1' --id 3 -c 'lsvg vg-R1'"
     )
 
 
@@ -445,6 +465,6 @@ def test_lslv_command_quotes_the_system_and_names_the_volume():
         (True, "vd-A"),
     ],
 )
-def test_lslv_command_refuses_unsafe_input(vios_id, name):
+def test_lsvg_command_refuses_unsafe_input(vios_id, name):
     with pytest.raises(ValueError):
-        lslv_command("sys-R1", vios_id, name)
+        lsvg_command("sys-R1", vios_id, name)

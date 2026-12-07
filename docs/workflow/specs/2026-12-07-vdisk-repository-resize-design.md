@@ -37,11 +37,15 @@ Each raises before the POST, naming the observed values:
 7. Increase (`size_gib - current`) larger than the group's `FreeSpace` (409).
 8. The target is not a whole number of the group's physical partitions (409), or the
    partition size cannot be read. REST exposes no partition size, so the operation
-   reads it after the GET, before the POST, with one read-only `viosvrcmd ... -c 'lslv <lv>'`
-   (`PP SIZE: <n> megabyte(s)`, the captured shape) over the existing VIOS command path
-   (`_vios_native_identity`, `run_hmc_command`). The logical-volume name (the disk name,
-   or the repository's `RepositoryName`) must match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}`;
-   a leading `-` would reach `lslv` as a flag. An aligned target cannot round, so the readback can require equality.
+   reads it after the GET, before the POST, with one read-only
+   `viosvrcmd ... -c 'lsvg <group>'` over the existing VIOS command path
+   (`_vios_native_identity`, `run_hmc_command`). The captured `lsvg` shape carries exactly
+   one `PP SIZE: <n> megabyte(s)` field, in the right-hand column of the `VG STATE:` line;
+   any other count or unit refuses. The group's `GroupName` must match
+   `[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}`; a leading `-` would reach `lsvg` as a flag. The
+   first live run read `lslv <lv>` instead, and the VIOS refused `lslv` on the media
+   repository's reserved name (HSCL2970), before any write. An aligned target cannot
+   round, so the readback can require equality.
 
 ### The write and its verification
 
@@ -145,7 +149,7 @@ Both operations stay `unevidenced` until a run on the matching commit (ADR 0212)
 | Refusals 1-8 raise before any POST | `tests/storage/test_storage_growth.py` |
 | One text node changes; another disk, a PV and `MountType` survive | same |
 | Readback mismatch, 5xx, timeout and failed readback raise "may have been applied" with one POST | same |
-| `lslv` partition-size parse and name rule | same |
+| `lsvg` partition-size parse and name rule | same |
 | Mapped disk authorizes its partition, reports `rescan_required`; unidentified partition or missing mapping collection refuses | `tests/storage/test_operation_selectors.py` |
 | Tool schema, result shape, CLI mirror | `tests/storage/test_storage_tools.py`, `tests/app/test_cli_commands.py` |
 | ST78 refusals, recording, repository gate | `tests/test_live_vdisk_resize_arm.py`, `tests/scripts/test_live_vdisk_resize.py` |
