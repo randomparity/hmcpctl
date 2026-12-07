@@ -371,8 +371,10 @@ The guest witness has two passing grades:
   This grade does not verify the guest `ip=`, boot image or stage2 URL; the HMC
   job's verified parameters and the first-use disk are the remaining evidence.
 
-Partial kernel lines, firmware lines without the kernel lines, contradictory
-sources or release failure leave the arm incomplete. When a `missing` result
+A capture holding only one of the two kernel lines, even with the banner, is
+`missing`: the kernel prints them together, so the console saw one and should
+have seen the other. Firmware lines without the kernel lines, contradictory
+sources or release failure also leave the arm incomplete. When a `missing` result
 follows a late acknowledgement, `terminal_to_ack_seconds` shows how late. No
 installer input is part of the procedure.
 
