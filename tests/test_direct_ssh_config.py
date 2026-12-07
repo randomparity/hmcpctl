@@ -1,0 +1,141 @@
+"""Applicability of ~/.ssh/config blocks to the private ST42 direct SSH selector."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+
+import asyncssh
+import pytest
+
+from hmcpctl.ssh import _direct
+
+HOST = "hmc-R1.example"
+
+ADMITTED = [
+    ("", None),
+    ("Host other-host\n IdentityFile ~/.ssh/other_key\n User someone\n", None),
+    (
+        (
+            "Host other-host\n ProxyJump jump.example\n ProxyCommand nc %h %p\n"
+            " ServerAliveInterval 30\n AddKeysToAgent yes\n IgnoreUnknown UseKeychain\n"
+            ' UseKeychain yes\n IdentityFile "/path with space"\n Port 2222\n'
+            " HostName elsewhere.example\nHost hmc-R1.example\n HostKeyAlias witness\n"
+        ),
+        "witness",
+    ),
+    ("Host *.other\n ProxyJump jump\nHost hmc-R1.*\n HostKeyAlias wild\n", "wild"),
+    ("Host other-host *.example !hmc-R1.example\n ProxyJump jump\n", None),
+    ("Host !other-host\n ProxyJump jump\n", None),
+    ("Host !hmc-R1.example *\n ProxyJump jump\n", None),
+    ("Host hmc-R?.example\n HostKeyAlias single\n", "single"),
+    ("Host hmc-R??.example\n ProxyJump jump\n", None),
+    ("Host other-host,another-host\n User x\n", None),
+    ("Host=other-host\n User=x\nHost = hmc-R1.example\n HostKeyAlias=eq\n", "eq"),
+    ("Host other-host\r\n User x\r\nHost *\r\n HostKeyAlias crlf\r\n", "crlf"),
+    (
+        (
+            "Host hmc-R1.example\n HostKeyAlias first\n Port 22\n HostName hmc-R1.example\n"
+            "Host *\n HostKeyAlias second\n Port 2222\n HostName other-host\n"
+        ),
+        "first",
+    ),
+    ("Port 022\nHost *\n Port 2222\n", None),
+    ("# comment\n\n  \t\nHost other-host\n# Match exec x\n User x\n", None),
+]
+
+
+@pytest.mark.parametrize("text,alias", ADMITTED)
+def test_inapplicable_blocks_admit_and_match_asyncssh(tmp_path, text, alias):
+    path = tmp_path / "config"
+    path.write_text(text, newline="")
+    assert _direct._settings(path, HOST) == alias
+    options = asyncssh.SSHClientConnectionOptions(
+        config=[path], host=HOST, username="tester", client_keys=None
+    )
+    assert (options.host, options.port, options.host_key_alias) == (HOST, 22, alias)
+    assert options.tunnel is None and options.proxy_command is None
+    assert options.username == "tester"
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="no OpenSSH client")
+@pytest.mark.parametrize("text,alias", ADMITTED)
+def test_admitted_settings_match_openssh(tmp_path, text, alias):
+    path = tmp_path / "config"
+    # ssh -G fails on unknown keywords in any block; keep the matching semantics only.
+    text = text.replace("UseKeychain yes", "")
+    path.write_text(text, newline="")
+    result = subprocess.run(
+        ["ssh", "-G", "-F", str(path), HOST],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    settings = dict(
+        line.split(" ", 1) for line in result.stdout.splitlines() if " " in line
+    )
+    assert settings["port"] == "22"
+    assert settings["hostname"] == HOST.lower()
+    assert settings.get("hostkeyalias") == alias
+    assert "proxyjump" not in settings and "proxycommand" not in settings
+    assert settings["user"] not in ("someone", "x")
+
+
+@pytest.mark.parametrize(
+    "text,line,keyword",
+    [
+        ("Host *\n User x\n", 2, "User"),
+        ("Host hmc-R1.example\n ProxyJump jump\n", 2, "ProxyJump"),
+        ("Host other-host hmc-R1.example\n ProxyCommand nc\n", 2, "ProxyCommand"),
+        ("Host *.example\n IdentityFile x\n", 2, "IdentityFile"),
+        ("IdentityFile x\nHost other-host\n", 1, "IdentityFile"),
+        ("Host other-host\n User x\nHost *\n ServerAliveInterval 5\n", 4, "Server"),
+        ("Host hmc-R1.example\n HostName elsewhere.example\n", 2, "HostName"),
+        ("Host *\n Port 2222\n", 2, "Port"),
+        ("Host *\n Port 22\n Port invalid\n", 3, "Port"),
+        ("Host *\n HostKeyAlias two words\n", 2, "HostKeyAlias"),
+        ("Host *\n HostKeyAlias %h\n", 2, "HostKeyAlias"),
+        ("Host other-host\n Match exec x\n", 2, "Match"),
+        ("Host other-host\n Include other\n", 2, "Include"),
+        ("match all\n", 1, "match"),
+        ("Host other-host,hmc-R1.example\n", 1, "Host"),
+        ("Host hmc-R1.example a,b\n User x\n", 2, "User"),
+        ("Host *\n Hunter2SecretToken\n", 2, "line"),
+        ("Host hmc-r1.example\n", 1, "Host"),
+        ("Host HMC-R1.*\n", 1, "Host"),
+        ("Host other-host # hmc-R1.example\n", 1, "Host"),
+        ('Host "hmc-R1.example"\n', 1, "Host"),
+        ("Host [h]mc-R1.example\n", 1, "Host"),
+        ("Host\n", 1, "Host"),
+        ("Host other-host\rUser x\n", 1, "line"),
+        ('"Host" other-host\n', 1, "line"),
+        ("Host other-host\n\tUser\x0cx\n", 2, "line"),
+    ],
+)
+def test_applicable_or_undecidable_lines_refuse_by_line(tmp_path, text, line, keyword):
+    path = tmp_path / "config"
+    path.write_text(text, newline="")
+    with pytest.raises(ValueError) as caught:
+        _direct._settings(path, HOST)
+    assert str(caught.value).startswith(f"Direct SSH config line {line}: {keyword}")
+    for value in ("elsewhere", "jump", "Hunter2"):
+        assert value not in str(caught.value)
+
+
+def test_missing_config_admits_without_alias(tmp_path):
+    assert _direct._settings(tmp_path / "absent", HOST) is None
+
+
+def test_many_wildcards_decide_quickly(tmp_path):
+    path = tmp_path / "config"
+    path.write_text("Host " + "*" * 4000 + ":\n User x\n")
+    program = (
+        "import sys; from pathlib import Path; from hmcpctl.ssh import _direct; "
+        "assert _direct._settings(Path(sys.argv[1]), sys.argv[2]) is None"
+    )
+    # A backtracking matcher would hang; the child bounds it and names this test.
+    subprocess.run(
+        [sys.executable, "-c", program, str(path), HOST], check=True, timeout=10
+    )
