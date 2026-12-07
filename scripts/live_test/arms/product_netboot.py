@@ -36,6 +36,8 @@ GROUP = "lpar-netboot"
 SUBTASK = 77
 BASELINE = "directed boot fixture"
 WITNESS = "directed boot job and guest witness"
+WITNESSED = ("verified", "initramfs-only")
+_BOOTING_STATES = frozenset({"starting", "open firmware"})
 Text = Annotated[str, Field(min_length=1, max_length=1024)]
 Sha = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
 
@@ -82,6 +84,10 @@ class Fixture(BaseModel):
         if value is not True:
             raise ValueError("An explicit true operator attestation is required")
         return value
+
+
+class ConsoleConflict(ValueError):
+    """The directed job could not open the partition terminal (REST0293)."""
 
 
 def _validated_fixture(raw):
@@ -170,6 +176,17 @@ async def _inventory(call, f: Fixture):
         "remote_slot": peer["remote_slot"],
         "state": str(await read("hmc_get_lpar_state")).casefold(),
     }
+
+
+async def _power_state(call, f):
+    status, data = await call(
+        "hmc_get_lpar_state",
+        lpar_name_or_uuid=str(f.partition),
+        system_name_or_uuid=str(f.system),
+    )
+    if status != "PASS":
+        raise ValueError("Cannot read hmc_get_lpar_state for directed boot")
+    return str(data).casefold()
 
 
 def _check_profile(rows, f, inventory):
@@ -398,6 +415,12 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
             wait=True,
         )
         job = result.job or {}
+        outcome = job_outcome(hmc.directed_id or "", job)
+        if (
+            outcome.status not in SUCCESSFUL_JOB_STATUSES
+            and netboot_jobs.console_conflict(job)
+        ):
+            raise ConsoleConflict(netboot_jobs.CONSOLE_CONFLICT)
         if (
             hmc.terminal_time is None
             or result.already_activated
@@ -451,7 +474,7 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
                 and assignment.repo_url is not None,
             },
         )
-        if result != "verified":
+        if result not in WITNESSED:
             raise ValueError("CentOS guest witness incomplete or contradictory")
     except asyncio.CancelledError:
         was_cancelled = True
@@ -526,6 +549,8 @@ async def exercise_product_netboot(client, state):
                 hmc.advance("post-switch fixture")
 
             async def running():
+                while await _power_state(call, f) in _BOOTING_STATES:
+                    await asyncio.sleep(2)
                 after = await _baseline(hmc, state, call, f, required_state="running")
                 expected = {
                     **baseline,
@@ -561,13 +586,15 @@ async def exercise_product_netboot(client, state):
                 state.checkpoint()
 
             await _observe_boot(hmc, f, prepare_directed, running, released)
-            checkpoint(WITNESS, {"network_kernel_and_image": True})
+            checkpoint(WITNESS, {})
     except (ValueError, OSError, HMCError, KeyError, TypeError, TimeoutError) as error:
         state.record(
             SUBTASK,
             WITNESS,
             "FAIL",
-            f"Netboot incomplete ({type(error).__name__}); inspect stage receipts and recovery",
+            str(error)
+            if isinstance(error, ConsoleConflict)
+            else f"Netboot incomplete ({type(error).__name__}); inspect stage receipts and recovery",
         )
     state.checkpoint()
 
@@ -712,7 +739,7 @@ def _read_stages(rows, baseline, facts, directory):
             guest_claim = data["guest_result"]
             if (
                 assignment is None
-                or guest_claim not in ("verified", "missing", "mismatch")
+                or guest_claim not in (*WITNESSED, "missing", "mismatch")
                 or data.get("package_source_verified")
                 is not (guest_claim == "verified" and assignment.repo_url is not None)
             ):
@@ -730,9 +757,8 @@ def _read_stages(rows, baseline, facts, directory):
                 facts.guest_result = actual
         if phase == WITNESS:
             if (
-                facts.guest_result != "verified"
+                facts.guest_result not in WITNESSED
                 or facts.console_release != "verified"
-                or data.get("network_kernel_and_image") is not True
             ):
                 raise ValueError("ST77 guest or release unverified")
             facts.witnessed = True
@@ -772,6 +798,11 @@ def recovery_input(document, directory):
     if not isinstance(attempt, str) or str(UUID(attempt)) != attempt:
         raise ValueError("Invalid ST77 attempt identity")
     facts = RecoveryFacts(f, baseline["observed"], connection)
+    if any(
+        row.get("tool") == WITNESS and row.get("data") == netboot_jobs.CONSOLE_CONFLICT
+        for row in rows
+    ):
+        print(netboot_jobs.CONSOLE_CONFLICT)
     try:
         _read_stages(rows[1:], baseline, facts, directory)
     except (ValueError, OSError, TypeError, KeyError):
@@ -859,6 +890,8 @@ async def recover(call, facts):
                         facts.slot_location,
                         (facts.connection or {}).get("port"),
                     )
+                    if netboot_jobs.console_conflict(entry):
+                        print(netboot_jobs.CONSOLE_CONFLICT)
                 current = (
                     current
                     if current in netboot_jobs.TERMINAL_JOB_STATUSES

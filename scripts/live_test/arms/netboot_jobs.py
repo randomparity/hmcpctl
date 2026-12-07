@@ -36,6 +36,32 @@ PHASES = (
     "passive console ready",
 )
 _JOB = re.compile(r"[a-zA-Z0-9_-]{1,256}")
+CONSOLE_CONFLICT = (
+    "ST77 directed PowerOn failed with REST0293: a virtual terminal was open on "
+    "the partition during the job. The operator must close it (rmvterm) before "
+    "any later attempt. This attempt is spent; a retry needs fresh authorization."
+)
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _strings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _strings(child)
+
+
+def console_conflict(entry):
+    """Report whether a job's text says its netboot utility found the console held.
+
+    No REST0293 job entry was ever captured, so the match spans all string leaves
+    rather than assuming the code and the sentence share one ErrorData value.
+    """
+    text = "\n".join(_strings(entry))
+    return "REST0293" in text and "cannot connect to" in text
 
 
 def binding(baseline):
