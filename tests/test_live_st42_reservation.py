@@ -257,6 +257,94 @@ def test_partial_run_keeps_method_specific_dispatch(
     assert window.row()["disposition"] == disposition
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_failed_terminal_checkpoint_keeps_interruption_and_partial_report(
+    monkeypatch, tmp_path, when
+):
+    window = Window(monkeypatch, tmp_path, f"interrupted-{when}")
+    real = st42_lifecycle.private_files.write
+
+    def full_volume(path, row, *args, **kwargs):
+        if isinstance(row, dict) and row.get("counts") is not None:
+            raise OSError("journal volume full")
+        return real(path, row, *args, **kwargs)
+
+    monkeypatch.setattr(st42_lifecycle.private_files, "write", full_volume)
+    with pytest.raises(asyncio.CancelledError) as raised:
+        window.run()
+    assert "ST42 terminal checkpoint was not recorded" in str(raised.value.__notes__)
+    assert json.loads(window.result.read_text())["run"]["partial"] is True
+    row = window.row()
+    assert row["phase"] == "delete-intent" and row["counts"] is None
+    assert row["disposition"] == "outstanding"
+
+
+def test_failed_terminal_checkpoint_after_completion_reports_partial(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path)
+    real = st42_lifecycle.private_files.write
+
+    def full_volume(path, row, *args, **kwargs):
+        if isinstance(row, dict) and row.get("counts") is not None:
+            raise OSError("journal volume full")
+        return real(path, row, *args, **kwargs)
+
+    monkeypatch.setattr(st42_lifecycle.private_files, "write", full_volume)
+    with pytest.raises(OSError, match="journal volume full"):
+        window.run()
+    document = json.loads(window.result.read_text())
+    assert document["run"]["partial"] is True
+    assert document["results"][-1]["tool"] == "ST42 reservation or release refused"
+    assert window.row()["disposition"] == "outstanding"
+    assert window.recover() == 2
+
+
+@pytest.mark.parametrize("fault", [None, "reused-disk"])
+def test_later_attempt_archives_receipt_and_original_still_recovers(
+    monkeypatch, tmp_path, fault
+):
+    window = Window(monkeypatch, tmp_path, fault)
+    window.run()
+    assert window.recover() == 0
+    first = window.row()
+    assert first["disposition"] == ("pre-write" if fault else "restored")
+    window.model.fault = None
+    window.model.inside = False
+    before = window.writes()
+    second = tmp_path.resolve() / "second.json"
+    assert window.run(second) == 0
+    assert window.writes()[len(before) :] == ["PUT", "DELETE"]
+    attempt = json.loads(second.read_text())["artifacts"]["st42_attempt"]
+    assert attempt != first["attempt"]
+    journal = window.account / ".hmcpctl-st42"
+    assert any(first["attempt"] in entry.name for entry in journal.iterdir())
+    assert window.recover() == 0
+    assert window.row() == first
+
+
+@pytest.mark.parametrize("damage", ["missing-result", "edited-disposition"])
+def test_terminal_receipt_without_matching_result_refuses_next_attempt(
+    monkeypatch, tmp_path, damage
+):
+    window = Window(monkeypatch, tmp_path)
+    assert window.run() == 0
+    assert window.recover() == 0
+    if damage == "missing-result":
+        window.result.unlink()
+    else:
+        slot = next(
+            entry
+            for entry in (window.account / ".hmcpctl-st42").iterdir()
+            if entry.suffix == ".json"
+        )
+        row = json.loads(slot.read_text())
+        slot.write_text(json.dumps(row | {"disposition": "pre-write"}))
+    before = window.writes()
+    assert window.run(tmp_path.resolve() / "second.json") == 1
+    assert window.writes() == before
+
+
 def test_journal_checks_effective_access_on_the_open_root(monkeypatch, tmp_path):
     root = tmp_path / "account-journal"
     root.mkdir(mode=0o700)

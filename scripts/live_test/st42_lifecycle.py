@@ -35,6 +35,10 @@ async def run(client, state):
         await _run_reserved(client, state)
     except (KeyError, TypeError, ValueError, OSError) as error:
         state.record(42, "ST42 reservation or release refused", "FAIL", str(error))
+        if state.artifacts.st42_attempt is not None:
+            # A durable reservation exists: only a partial report and recovery
+            # may describe it, never a final report with an ordinary failure row.
+            raise
 
 
 async def _run_reserved(client, state):
@@ -84,13 +88,23 @@ async def _run_reserved(client, state):
                 row["phase"] = event.event
                 persist()
 
-            try:
-                await run_released_volume_group(state, native, checkpoint)
-            finally:
+            def finish():
                 row["counts"], row["completed"] = custody.terminal_dispatch(
                     state.results
                 )
                 persist()
+
+            try:
+                await run_released_volume_group(state, native, checkpoint)
+            except BaseException as interrupted:
+                try:
+                    finish()
+                except (KeyError, TypeError, ValueError, OSError) as bookkeeping:
+                    interrupted.add_note(
+                        f"ST42 terminal checkpoint was not recorded: {bookkeeping}"
+                    )
+                raise
+            finish()
 
 
 async def recover(path, document, config):
