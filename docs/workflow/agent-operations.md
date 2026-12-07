@@ -308,7 +308,10 @@ just verify-timings # canonical verify with per-recipe wall time and pytest timi
 when at least two effective CPUs and 3 GiB remaining memory are visible. Affinity,
 visible cgroup ancestor quotas, host available memory and ancestor memory charges
 bound eligibility; unavailable resource or child-ownership facilities select serial.
-The success summary includes `workers=2` when parallel execution ran. Force serial
+On macOS they use four workers when at least four CPUs and 16 GiB physical memory
+are present, owning the pytest process group rather than adopting orphans
+([ADR 0396](../adr/0396-macos-parallel-pytest-by-process-group.md)). The success
+summary includes `workers=N` when parallel execution ran. Force serial
 with `uv run --no-sync python scripts/run_tests.py --serial`; `--timings` also works.
 Direct pytest and `just test-verbose` remain serial. Both modes keep the exact
 coverage gate. See [the evaluation](bounded-pytest-evaluation.md).
