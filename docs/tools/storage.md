@@ -2,7 +2,7 @@
 
 # `storage` tools
 
-11 tools in the `storage` operation domain. This reference covers every tool the server registers, including the ones a default deployment does not expose. See the [tool reference index](index.md) for every domain.
+12 tools in the `storage` operation domain. This reference covers every tool the server registers, including the ones a default deployment does not expose. See the [tool reference index](index.md) for every domain.
 
 The Summary column on each domain page is the first line of the tool's MCP description. The complete text, including the conditions under which a tool refuses, is the tool handler's docstring under `src/hmcpctl/server_tools/`. An MCP client receives that docstring's prose as the tool's description and its argument detail in the input schema; `Returns:` and `Raises:` sections are not sent.
 
@@ -14,6 +14,7 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 | `hmc_delete_virtual_disk` | `destructive` | `storage.delete_disk` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Delete a virtual disk (logical volume); concurrent VolumeGroup changes can be lost. |
 | `hmc_delete_volume_group` | `destructive` | `storage.delete_volume_group` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Delete an empty, unmapped Volume Group; requires acknowledge_data_loss=True. |
 | `hmc_detach_storage_mapping` | `destructive` | `storage.detach_mapping` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Detach a VirtualSCSIMapping by its inventory ID. |
+| `hmc_extend_virtual_disk` | `mutate` | `storage.extend_disk` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Grow a virtual disk to a target size in GiB; growth is permanent. |
 | `hmc_extend_volume_group` | `mutate` | `storage.extend_volume_group` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Add free physical volumes to a Volume Group; concurrent changes can be lost. |
 | `hmc_list_storage_mappings` | `read` | `storage.list_mappings` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List VirtualSCSIMappings on a VIOS, optionally filtered by LPAR. |
 | `hmc_list_volume_groups` | `read` | `storage.list_volume_groups` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List Volume Groups on a VIOS. |

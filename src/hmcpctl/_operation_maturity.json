@@ -682,6 +682,13 @@
       "observed_at": "2026-10-07T22:09:08Z"
     },
     {
+      "operation": "media.resize_repository",
+      "implementation": "implemented",
+      "verification": "unevidenced",
+      "reason": null,
+      "observed_at": null
+    },
+    {
       "operation": "media.unload",
       "implementation": "implemented",
       "verification": "unevidenced",
@@ -1058,6 +1065,13 @@
       "verification": "stale",
       "reason": "closure-changed",
       "observed_at": "2026-10-07T00:37:38Z"
+    },
+    {
+      "operation": "storage.extend_disk",
+      "implementation": "implemented",
+      "verification": "unevidenced",
+      "reason": null,
+      "observed_at": null
     },
     {
       "operation": "storage.extend_volume_group",
