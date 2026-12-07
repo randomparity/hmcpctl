@@ -87,6 +87,7 @@ from live_test.arms import (
     product_netboot,
     provision_boot,
     storage_lifecycle,
+    storage_resize,
     storage_volume_group,
     vios_backup,
 )
@@ -171,10 +172,16 @@ _READ_ONLY_COMMAND_PREFIXES = ("lssyscfg ", "lshwres ")
 #: A command built from a results document must not be able to chain a second
 #: one behind an admitted prefix.
 _SHELL_METACHARACTERS = frozenset(";|&$`<>()\n")
-#: The storage arm (#1348): ST40's volume and mapping are read back by name prefix;
-#: ST0 and ST3 only read.
+#: The storage arm (#1348) and ST78 (#1979): their volumes and mappings are read
+#: back by name prefix; ST0 and ST3 only read.
 _STORAGE_SUBTASKS = frozenset(
-    {0, 3, storage_lifecycle.SUBTASK, storage_volume_group.SUBTASK}
+    {
+        0,
+        3,
+        storage_lifecycle.SUBTASK,
+        storage_resize.SUBTASK,
+        storage_volume_group.SUBTASK,
+    }
 )
 _WITNESSED_SUBTASKS = (
     MEDIA_SUBTASKS
