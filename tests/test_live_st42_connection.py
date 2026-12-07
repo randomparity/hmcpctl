@@ -121,7 +121,8 @@ async def test_authorized_command_binds_actual_ssh_kwargs(
     [
         "Match exec fixture-predicate",
         "Include other",
-        "Host *.test",
+        "Host *.test\n User other",
+        "Host other.test\n IdentityFile x\nInclude other",
         "ProxyJump other.test",
         "HostName changed.test",
         "Port 2222",
