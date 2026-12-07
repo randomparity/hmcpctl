@@ -8,6 +8,7 @@ import re
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import asyncssh
@@ -24,50 +25,125 @@ from .._operator_file import (
 from ..config import HMCConfig
 
 _LITERAL = re.compile(r"[A-Za-z0-9_.:-]+")
+_DIRECTIVE = re.compile(r"([A-Za-z][A-Za-z0-9]*)(?:[ \t]*=[ \t]*|[ \t]+|$)(.*)")
+_HOST_ARGUMENT = re.compile(r"[A-Za-z0-9_.:*?!,-]+")
 _BOUND: ContextVar[tuple[HMCConfig, DirectSSH] | None] = ContextVar(
     "direct_ssh_connection", default=None
 )
 
 
-def _settings(path: Path, host: str) -> dict[str, str]:
+def _pattern_matches(pattern: str, host: str) -> bool:
+    # Host arguments exclude brackets, so fnmatch applies only ``*`` and ``?``.
+    return fnmatchcase(host, pattern)
+
+
+def _list_matches(patterns: list[str], host: str) -> bool:
+    matched = False
+    for pattern in patterns:
+        if pattern.startswith("!"):
+            if _pattern_matches(pattern[1:], host):
+                return False
+        elif _pattern_matches(pattern, host):
+            matched = True
+    return matched
+
+
+def _host_applies(arguments: list[str], host: str) -> bool | None:
+    """Return whether a Host line applies under every relevant parser, else None."""
+    results = set()
+    for target, patterns in (
+        (host, arguments),
+        (host.lower(), [argument.lower() for argument in arguments]),
+    ):
+        results.add(_list_matches(patterns, target))  # OpenSSH: one per argument
+        results.add(_list_matches(",".join(patterns).split(","), target))  # AsyncSSH
+    return results.pop() if len(results) == 1 else None
+
+
+def _refuse(number: int, keyword: str, reason: str) -> ValueError:
+    return ValueError(f"Direct SSH config line {number}: {keyword} {reason}")
+
+
+def _settings(path: Path, host: str) -> str | None:
+    """Admit the configured host and port 22 and return the applicable HostKeyAlias."""
     try:
         data, _ = read_operator_bytes(path, limit=128 * 1024)
         text = data.decode("utf-8")
     except MissingOperatorFile:
-        return {}
+        return None
     except (OSError, ValueError):
         raise ValueError(
             "Check the integrity and encoding of the direct SSH configuration"
         ) from None
-    result = {}
+    seen: dict[str, str] = {}
     active = True
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = line.strip(" \t")
-        if not line or line.startswith("#"):
+    for number, line in enumerate(text.split("\n"), 1):
+        declaration = _declaration(number, line)
+        if declaration is None:
             continue
-        fields = re.split(r"[ \t]+", line)
-        if len(fields) != 2:
-            raise ValueError(
-                "Direct SSH requires a literal two-field SSH config declaration"
-            )
-        name, value = fields
-        name = name.lower()
-        if name == "host" and value == "*":
-            active = True
-        elif not _LITERAL.fullmatch(value):
-            raise ValueError("Direct SSH requires a literal SSH config value")
-        elif name == "host":
-            active = value == host
-        elif name in ("hostname", "port", "hostkeyalias"):
-            if active:
-                if name == "port" and not value.isdecimal():
-                    raise ValueError("Direct SSH requires a decimal Port")
-                result.setdefault(name, value)
-        else:
-            raise ValueError(
-                "Direct SSH config supports only Host, HostName, Port and HostKeyAlias"
-            )
-    return result
+        keyword, value = declaration
+        if keyword.lower() == "host":
+            active = _host_line(number, keyword, value, host)
+        elif active:
+            _admit(number, keyword, value, host, seen)
+    return seen.get("hostkeyalias")
+
+
+def _declaration(number: int, line: str) -> tuple[str, str] | None:
+    """Split one physical line into its keyword and value, or None for a comment."""
+    line = line.removesuffix("\r")
+    if "\r" in line:
+        raise _refuse(number, "line", "contains a carriage return inside the line")
+    line = line.strip(" \t")
+    if not line or line.startswith("#"):
+        return None
+    parsed = _DIRECTIVE.fullmatch(line)
+    if parsed is None:
+        raise _refuse(number, "line", "is not a keyword and value declaration")
+    keyword, value = parsed.groups()
+    if keyword.lower() in ("match", "include"):
+        raise _refuse(number, keyword, "is not supported by direct SSH")
+    return keyword, value
+
+
+def _host_line(number: int, keyword: str, value: str, host: str) -> bool:
+    arguments = re.split(r"[ \t]+", value) if value else []
+    if not arguments or not all(map(_HOST_ARGUMENT.fullmatch, arguments)):
+        raise _refuse(number, keyword, "requires literal or wildcard patterns")
+    applies = _host_applies(arguments, host)
+    if applies is None:
+        raise _refuse(
+            number, keyword, "patterns cannot be decided for the configured host"
+        )
+    return applies
+
+
+def _admit(
+    number: int, keyword: str, value: str, host: str, seen: dict[str, str]
+) -> None:
+    if not value:
+        raise _refuse(number, "line", "declares a directive without a value")
+    name = keyword.lower()
+    if name not in ("hostname", "port", "hostkeyalias"):
+        raise _refuse(
+            number,
+            keyword,
+            "applies to the configured host; direct SSH supports only "
+            "HostName, Port and HostKeyAlias there",
+        )
+    if not _LITERAL.fullmatch(value):
+        raise _refuse(number, keyword, "requires one literal value")
+    if name == "port" and not value.isdecimal():
+        raise _refuse(number, keyword, "requires a decimal value")
+    if name in seen:
+        return
+    seen[name] = value
+    if (name == "hostname" and value != host) or (
+        name == "port" and value.lstrip("0") != "22"
+    ):
+        raise _refuse(
+            number, keyword, "must select the configured HMC host and port 22"
+        )
 
 
 @dataclass(frozen=True)
@@ -110,13 +186,7 @@ def _selection(config: HMCConfig):
     if prepared_user != config.user:
         raise ValueError("ST42 requires the same prepared SSH and native account")
     directory = Path.home() / ".ssh"
-    settings = _settings(directory / "config", config.host)
-    if (
-        settings.get("hostname", config.host) != config.host
-        or settings.get("port", "22").lstrip("0") != "22"
-    ):
-        raise ValueError("Direct SSH requires the configured HMC host and port 22")
-    alias = settings.get("hostkeyalias")
+    alias = _settings(directory / "config", config.host)
     if alias and (alias.lower() == "none" or alias == config.host):
         alias = None
     key = companion = identity = pair = None

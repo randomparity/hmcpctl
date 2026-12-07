@@ -50,7 +50,13 @@ def creation_memory_skip_reason(document: dict, subtasks: list[int]) -> str | No
         or not isinstance(run.get("schema_version"), str)
         or document["artifacts"].get("creation_memory") != {}
         or artifacts != live_artifacts.LiveTestArtifacts()
-        or document["artifacts"] != asdict(artifacts)
+        or {
+            "st42_attempt": None,
+            "st42_connection": {},
+            "st42_checkpoint": {},
+            **document["artifacts"],
+        }
+        != asdict(artifacts)
     ):
         return None
     hmc = document.get("hmc")
@@ -150,7 +156,13 @@ def creation_memory_layout_skip_reason(document, subtasks) -> str | None:
         or not isinstance(run.get("schema_version"), str)
         or document["artifacts"].get("creation_memory_layout") != {}
         or artifacts != live_artifacts.LiveTestArtifacts()
-        or document["artifacts"] != asdict(artifacts)
+        or {
+            "st42_attempt": None,
+            "st42_connection": {},
+            "st42_checkpoint": {},
+            **document["artifacts"],
+        }
+        != asdict(artifacts)
     ):
         return None
     hmc = document.get("hmc")

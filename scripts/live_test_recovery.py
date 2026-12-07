@@ -55,7 +55,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -339,7 +338,134 @@ def _recovery_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _recover_generic_document(document: dict[str, Any], results_path: Path) -> int:
+_ORIGINAL_CHECK_LABELS = {
+    0: {
+        "hmc_get_lpar (baseline)",
+        "hmc_lpar_summary (baseline)",
+        "hmc_get_lpar_description (baseline)",
+        "hmc_get_lpar_msp (baseline)",
+        "hmc_get_lpar_proc_compat (baseline)",
+        "hmc_list_adapters CNA (baseline)",
+        "hmc_list_adapters vSCSI (baseline)",
+        "hmc_list_vios (baseline)",
+        "hmc_run_command lssyscfg (baseline)",
+    },
+    42: {
+        "ST42 refusal reduce",
+        "ST42 refusal extend",
+        "ST42 refusal delete",
+        "ST42 consented deletion",
+        "ST42 native release unconfirmed",
+        "ST42 independent inventory observation",
+        "ST42 native storage dispatches",
+        "ST42 native lifecycle assertions",
+    },
+}
+
+
+def _report_original_storage_failures(document):
+    for subtask, labels in _ORIGINAL_CHECK_LABELS.items():
+        failed = {
+            row["tool"]
+            for row in document["results"]
+            if row["subtask"] == subtask and row["status"] == "FAIL"
+        }
+        if failed:
+            names = sorted(failed & labels)
+            if failed - labels:
+                names.append(f"other ST{subtask} checks")
+            print(f"Saved ST{subtask} checks reported FAIL on", ", ".join(names))
+
+
+def _recover_pending_group(document, storage_error):
+    config, artifacts = document.get("config"), document.get("artifacts")
+    checks = ()
+    if isinstance(config, dict) and isinstance(artifacts, dict):
+        system = config.get("system_name")
+        vios = artifacts.get("vios_uuid")
+        pending = artifacts.get("storage_volume_group_name")
+        if (
+            isinstance(system, str)
+            and storage_volume_group._NAME.fullmatch(system)
+            and isinstance(vios, str)
+            and storage_volume_group._NAME.fullmatch(vios)
+            and storage_volume_group.is_run_group(pending)
+        ):
+            retained = {
+                "config": {"system_name": system},
+                "artifacts": {
+                    "vios_uuid": vios,
+                    "storage_volume_group_name": pending,
+                },
+            }
+            if inputs := lpar_inputs_from_document(retained, []):
+                checks = ((check_test_partition, inputs),)
+    partial = {"run": {"partial": reporting.is_partial(document)}}
+    return _finish_generic_recovery(partial, checks, [], [storage_error], users=False)
+
+
+def _st42_verdict(document, results_path, custody_error=None):
+    from live_test import st42_history, st42_lifecycle
+
+    try:
+        if custody_error is not None:
+            raise ValueError(custody_error)
+        kind = st42_history.kind(results_path, document)
+        if kind == "other":
+            return None
+        if kind == "named-skip":
+            _report_original_storage_failures(document)
+            print(f"ST42 skipped before storage dispatch for {results_path}")
+            return 0
+        if kind == "legacy-skip":
+            return _recover_generic_document(document, results_path, skip_st42=True)
+        with (
+            runner._run_environment(publish=True) as added,
+            live_config.startup_inputs(),
+        ):
+            if added is None or (config := runner._bootstrap_config(added)) is None:
+                raise ValueError("ST42 cannot load its connection")
+            disposition = asyncio.run(
+                st42_lifecycle.recover(results_path, document, config)
+            )
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+        message = str(exc) or type(exc).__name__
+        print(
+            f"ST42 recovery unresolved for {results_path}: {message}", file=sys.stderr
+        )
+        artifacts = document.get("artifacts")
+        pending = isinstance(artifacts, dict) and artifacts.get(
+            "storage_volume_group_name"
+        )
+        implied = st42_history.conventional(results_path)
+        run = document.get("run")
+        group = run.get("group") if isinstance(run, dict) else None
+        if implied is not None and implied != group:
+            procedure = procedures.recover_document_group(
+                document, storage_unresolved=True
+            )
+            if procedure is not None:
+                return _recover_pending_group(document, message) if pending else 2
+        named = st42_history.named(results_path, document)
+        if pending or not named and (implied is None or implied != group):
+            return _recover_generic_document(
+                document, results_path, storage_error=message
+            )
+        return 2
+    except Exception as exc:  # noqa: BLE001 - unknown remote errors cannot establish restoration
+        print(
+            f"ST42 recovery unresolved for {results_path}: {type(exc).__name__}",
+            file=sys.stderr,
+        )
+        return 2
+    _report_original_storage_failures(document)
+    print(f"ST42 {disposition} for {results_path}")
+    return 2 if reporting.is_partial(document) else 0
+
+
+def _recover_generic_document(
+    document: dict[str, Any], results_path: Path, *, skip_st42=False, storage_error=None
+) -> int:
     subtasks = dispatched_subtasks(document)
     if subtasks is None:
         print(
@@ -347,8 +473,10 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
             "changed is unknown; check the system by hand",
             file=sys.stderr,
         )
+        if storage_error:
+            return _recover_pending_group(document, storage_error)
         return 2
-    unread: list[str] = []
+    unread: list[str] = [storage_error] if storage_error else []
     netboot_input = None
     if product_netboot.SUBTASK in subtasks:
         try:
@@ -377,7 +505,7 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
             print(
                 "Saved unarmed result only; not baseline, configured-value or runtime proof."
             )
-            return 0
+            return 2 if storage_error else 0
         memory_inputs = creation_memory_inputs_from_document(document, subtasks)
     except (ValueError, TypeError, KeyError) as error:
         if message := str(error):
@@ -390,7 +518,7 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
             print(
                 "Saved unarmed result only; not baseline, configured-value or runtime proof."
             )
-            return 0
+            return 2 if storage_error else 0
         creation_inputs = creation_memory_layout_inputs_from_document(
             document, subtasks
         )
@@ -403,6 +531,14 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
     unwitnessed = sorted(set(subtasks) - witnessed)
     pcie = inputs_from_document(document)
     partition = lpar_inputs_from_document(document, subtasks)
+    if skip_st42 and partition is not None:
+        from dataclasses import replace
+
+        partition = replace(
+            partition, scratch_vg_ran=bool(partition.scratch_vg_pending)
+        )
+        if not partition.applies:
+            partition = None
     vios = vios_backup_inputs_from_document(document, subtasks)
     network_inputs = network_inputs_from_document(document, subtasks)
     try:
@@ -441,12 +577,16 @@ def _recover_generic_document(document: dict[str, Any], results_path: Path) -> i
         if inputs is not None
     )
 
-    findings: list[Finding] = []
     try:
         users = users_witnessed(document, subtasks)
     except ValueError as error:
         users = False
         unread.append(str(error))
+    return _finish_generic_recovery(document, checks, unwitnessed, unread, users=users)
+
+
+def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
+    findings: list[Finding] = []
     if users or checks:
         if not runner._bootstrap_config():
             print("ERROR: no HMC credentials; cannot check the system", file=sys.stderr)
@@ -480,11 +620,24 @@ def main(argv: list[str] | None = None) -> int:
         result = delegate(args, parser)
         if result is not None:
             return result
+    from live_test import st42_history
+
+    custody_error = None
     try:
-        document = json.loads(args.results.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        document = st42_history.read_result(args.results)
+    except st42_history.CustodyError as error:
+        # Untrusted custody forbids resolving the reservation, not the
+        # independent read-only checks the parsed report still names.
+        document, custody_error = error.document, str(error)
+    except (OSError, ValueError) as error:
         print(f"ERROR: cannot read {args.results}: {error}", file=sys.stderr)
         return 2
+    if not isinstance(document, dict):
+        print(f"ERROR: not a result document: {args.results}", file=sys.stderr)
+        return 2
+    st42 = _st42_verdict(document, args.results, custody_error)
+    if st42 is not None:
+        return st42
     if document.get("group") == "client-ethernet-update":
         parser.error(
             "ST69 requires --ethernet-update-procedure and --output; generic recovery cannot handle it"

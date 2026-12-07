@@ -52,6 +52,10 @@ def operator(monkeypatch, tmp_path):
         "Host *\n Port 22\nHost hmc.test\n HostName hmc.test\n HostKeyAlias witness.test\n",
         "Host other.test\n HostKeyAlias ignored.test\nHost hmc.test\n HostKeyAlias NoNe\n",
         "Host *\n HostKeyAlias first.test\nHost hmc.test\n HostKeyAlias second.test",
+        (
+            "Host other.test\n ProxyJump jump.test\n IdentityFile ~/.ssh/other\n"
+            "Host hmc.test\n HostKeyAlias witness.test\n"
+        ),
     ],
 )
 def test_supported_literals_match_installed_ssh_policy(operator, tmp_path, text):
@@ -121,7 +125,8 @@ async def test_authorized_command_binds_actual_ssh_kwargs(
     [
         "Match exec fixture-predicate",
         "Include other",
-        "Host *.test",
+        "Host *.test\n User other",
+        "Host other.test\n IdentityFile x\nInclude other",
         "ProxyJump other.test",
         "HostName changed.test",
         "Port 2222",

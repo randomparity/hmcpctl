@@ -493,6 +493,8 @@ class RunState:
     group: str | None = None
     hmc_config: HMCConfig | None = None
     checkpoint: Callable[[], None] | None = None
+    st42_result: str | None = None
+    st42_output_owner: str | None = None
     creation_memory_invocation: str | None = None
     creation_memory_layout_invocation: str | None = None
 
@@ -851,6 +853,7 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     # Not in "all": ST42's scratch group on one released PV, plus the If-Match probe
     # between its create and cleanup (#1850, ADR 0328).
     "vg-if-match": [0, 42],
+    "vg-lifecycle": [0, 42],
     "all": list(range(26)),
 }
 
@@ -941,7 +944,23 @@ def _prepare_selection(
     state: RunState | None = None,
 ) -> tuple[list[int], list[str]]:
     """One selection gate for CLI startup and direct programmatic dispatch."""
+    from . import st42_history, st42_lifecycle
+
     evidence.validate_netboot_destination(subtask, group, results_path)
+    st42_lifecycle.validate_destination(results_path)
+    for output in (Path(results_path), evidence.observations_path(results_path)):
+        st42_history.protect_existing_output(output)
+    conventional = st42_history.conventional(Path(results_path))
+    if conventional and conventional != group:
+        raise ValueError("ST42 results cannot use a different arm's conventional name")
+    if group == "vg-lifecycle":
+        if subtask is not None:
+            raise ValueError(
+                "vg-lifecycle requires exact ST0 and ST42 selection with no subtask override"
+            )
+        private_destination(results_path)
+        st42_history.protect_history()
+        return [0, 42], []
     tasks = _selected_tasks(subtask, group)
     _validate_private_results(tasks, group, results_path)
     if _fresh_results_required(tasks, results_path, state):
@@ -1109,7 +1128,9 @@ def _restore_artifacts_from_results(
     try:
         if not path.exists():
             return False
-        saved = json.loads(path.read_text())
+        from . import st42_history
+
+        saved = st42_history.read_result(path)
         if not isinstance(saved, dict):
             raise TypeError("results document must be a JSON object")
         saved_run, saved_artifacts = saved.get("run", {}), saved.get("artifacts")
@@ -1296,6 +1317,21 @@ async def _execute_run(
         print(str(exc))
         return 1
 
+    if group == "vg-lifecycle":
+        from . import st42_connection, st42_lifecycle, st42_reservation
+
+        try:
+            disabled = st42_reservation.release_absent(state.config)
+            if not disabled:
+                st42_reservation.release_from(state.config)
+                st42_connection.source(hmc_config)
+            state.st42_output_owner = st42_lifecycle.claim_outputs(
+                results_path, disabled=disabled
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"Could not reserve ST42 outputs: {exc}")
+            return 1
+        state.st42_result = results_path
     if group == "lpar-netboot":
         try:
             if Path(results_path).parent != Path(state.config.netboot_fixture).parent:
@@ -1342,7 +1378,12 @@ async def _execute_run(
                 indent=2,
                 default=str,
             ),
-            durable=group == "lpar-netboot",
+            durable=group in {"lpar-netboot", "vg-lifecycle"},
+            **(
+                {"st42_owner": state.st42_output_owner}
+                if state.st42_output_owner
+                else {}
+            ),
         )
 
     state.checkpoint = lambda: write_results(partial=True)
