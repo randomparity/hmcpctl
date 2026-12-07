@@ -395,6 +395,7 @@ def matching(path, document, *, journal=None):
         or row["result"] != str(path)
         or document["artifacts"].get("st42_connection") != binding
         or row["release"] != asdict(release)
+        or row.get("second") != _saved_second(document["config"], release)
         or row["completed"] is not completed
         or (not completed and not document["run"]["partial"])
         or (document["run"]["partial"] and counts == {"PUT": 0, "POST": 0, "DELETE": 0})
@@ -404,6 +405,11 @@ def matching(path, document, *, journal=None):
     ):
         raise ValueError("ST42 result and private reservation disagree")
     return slot, row, release
+
+
+def _saved_second(config, release):
+    second = reservation.second_from(decode_saved_config(config), release)
+    return None if second is None else asdict(second)
 
 
 def protect(path):

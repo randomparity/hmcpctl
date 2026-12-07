@@ -526,28 +526,39 @@ def _native_boot_verdict(group: str, config: live_config.LiveTestConfig) -> ArmV
 
 
 def _vg_lifecycle_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
-    from live_test.st42_reservation import NO_RELEASE, release_absent, release_from
+    from live_test.st42_reservation import NO_RELEASE, release_absent, release_pair
 
     if release_absent(config):
         return ArmVerdict("vg-lifecycle", False, NO_RELEASE, ())
     try:
-        release = release_from(config)
+        release, second = release_pair(config)
     except (TypeError, ValueError):
         return ArmVerdict(
             "vg-lifecycle",
             False,
-            "complete released system, VIOS, disk, PVID and run group required",
+            "complete released system, VIOS, disk, PVID and run group required; "
+            "a second disk needs both its name and a distinct PVID",
             (),
+        )
+    if second is None:
+        disks = f"released disk {release.disk}"
+        membership = "two-disk positive membership is skipped"
+    else:
+        disks = f"released disks {release.disk} and {second.disk}"
+        membership = (
+            f"extend {release.group} with {second.disk}, then reduce {second.disk}; "
+            "both disks are reserved"
         )
     return ArmVerdict(
         "vg-lifecycle",
         True,
         "operator must hold an exclusive storage window through independent recovery",
         (
-            f"managed system {release.system}, VIOS {release.vios}, released disk {release.disk}",
-            f"create {release.group}; verify last-disk reduce, already-member extend and unconsented delete refusals; submit one consented delete",
+            f"managed system {release.system}, VIOS {release.vios}, {disks}",
+            f"create {release.group} on {release.disk}; verify last-disk reduce, already-member extend and unconsented delete refusals; submit one consented delete",
+            membership,
             "reserve fresh private result and sibling observations before entry; run live_test_recovery.py --results on the original result",
-            "verify disk and group restoration independently; two-disk positive membership is skipped",
+            "verify disk and group restoration independently",
         ),
         release.system,
     )
@@ -1382,10 +1393,10 @@ def _check_configuration(
         runner.evidence.read_environment()
         runner.validate_iso_bind_selection(config, None, group)
         if group == "vg-lifecycle":
-            from live_test.st42_reservation import release_absent, release_from
+            from live_test.st42_reservation import release_absent, release_pair
 
             if not release_absent(config):
-                release_from(config)
+                release_pair(config)
         return config, ""
     except live_config.LiveInputError:
         raise

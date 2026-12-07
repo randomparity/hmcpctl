@@ -1,4 +1,4 @@
-"""Reserve, dispatch and independently verify the named one-disk ST42 arm."""
+"""Reserve, dispatch and independently verify the named ST42 arm on one or two disks."""
 
 from __future__ import annotations
 
@@ -42,16 +42,21 @@ async def run(client, state):
 
 
 async def _run_reserved(client, state):
-    release = custody.release_from(state.config)
+    release, second = custody.release_pair(state.config)
     if state.hmc_config is None or state.checkpoint is None or not state.st42_result:
         raise ValueError("ST42 requires authenticated sources and a private checkpoint")
-    with custody.locked(release.pvid) as journal:
-        async with ReleasedClient(state.hmc_config, release) as native:
+    with custody.locked(*custody.pvids(release, second)) as journal:
+        async with ReleasedClient(state.hmc_config, release, second) as native:
             binding = st42_connection.negotiated_witness(native, state.hmc_config)
-            slot = custody.current(release, journal)
             row = custody.reserve(
-                release, state.st42_result, binding, state.st42_output_owner, journal
+                release,
+                state.st42_result,
+                binding,
+                state.st42_output_owner,
+                journal,
+                second,
             )
+            held = custody.slots(row, journal)
             state.artifacts.st42_attempt = row["attempt"]
             state.artifacts.st42_connection = binding
 
@@ -69,7 +74,8 @@ async def _run_reserved(client, state):
                         "owner",
                     )
                 }
-                private_files.write(journal.checked(slot), row)
+                for slot in held:
+                    private_files.write(journal.checked(slot), row)
                 state.checkpoint()
 
             persist()
@@ -111,19 +117,19 @@ async def recover(path, document, config):
     from .runner import RunState
 
     saved_config = decode_saved_config(document["config"])
-    release = custody.release_from(saved_config)
-    with custody.locked(release.pvid) as journal:
+    release, second = custody.release_pair(saved_config)
+    with custody.locked(*custody.pvids(release, second)) as journal:
         slot, row, _ = st42_history.matching(path, document, journal=journal)
         retained = row["connection"]
         pinned = st42_connection.pin_for_recovery(config, retained)
         if custody.storage_submitted(row):
-            async with ReleasedClient(pinned, release) as native:
+            async with ReleasedClient(pinned, release, second) as native:
                 st42_connection.negotiated_witness(native, config, retained=retained)
                 async with st42_connection.served_inventory(config, retained) as client:
                     from functools import partial
 
                     call = partial(RunState(config=saved_config).call, client)
-                    snapshot = await observe(call, release, native)
+                    snapshot = await observe(call, release, native, second=second)
                 st42_connection.negotiated_witness(native, config, retained=retained)
                 if (
                     asdict(snapshot.target) != row["target"]
@@ -139,12 +145,14 @@ async def recover(path, document, config):
         else:
             disposition = "pre-write"
         st42_connection.pin_for_recovery(config, retained)
+        outstanding = row["disposition"] == "outstanding"
+        primary = slot == custody.current(release, journal)
+        mirror = custody.lagging_mirror(row, outstanding, journal) if primary else None
         if row["disposition"] != disposition:
-            if row["disposition"] != "outstanding" or slot != custody.current(
-                release, journal
-            ):
+            if not outstanding or not primary:
                 raise ValueError("ST42 completed receipt and recovery facts conflict")
-            private_files.write(
-                journal.checked(slot), row | {"disposition": disposition}
-            )
+            row = row | {"disposition": disposition}
+            private_files.write(journal.checked(slot), row)
+        if mirror is not None:
+            private_files.write(journal.checked(mirror), row)
         return disposition
