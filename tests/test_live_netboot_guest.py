@@ -99,8 +99,9 @@ def test_package_source_bound_only_when_independently_identified():
     [
         b"",
         b"login: ",
-        capture(BANNER),
         capture(COMMAND, BANNER),
+        capture(b"Welcome to Open Firmware", BANNER),
+        capture(b"Preparing to boot Linux version 5.14.0", BANNER),
         capture(KERNEL, BANNER),
         capture(KERNEL, COMMAND),
         capture(KERNEL, COMMAND, BANNER).rstrip(),
@@ -189,6 +190,31 @@ def test_reject_ambiguous_or_noninteractive_arguments(extra):
     ],
 )
 def test_conflicting_release_or_boot_sequence(lines):
+    assert guest_result(capture(*lines), EXPECTED) == "mismatch"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (BANNER,),
+        (b"partial kernel output fragment", BANNER),
+        (b"\x1b[0m", BANNER, b"login: "),
+    ],
+)
+def test_initramfs_only_when_kernel_lines_precede_attach(lines):
+    assert guest_result(capture(*lines), EXPECTED) == "initramfs-only"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (BANNER, BANNER),
+        (BANNER.replace(b"CentOS Stream 9", b"Fedora Linux 42"),),
+        (BANNER, b"Welcome to Open Firmware"),
+        (b"Booting initrd of Fedora Linux 42", BANNER),
+    ],
+)
+def test_late_attach_still_rejects_contradiction(lines):
     assert guest_result(capture(*lines), EXPECTED) == "mismatch"
 
 
