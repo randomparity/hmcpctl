@@ -63,10 +63,18 @@ with a supported root filesystem, or on local macOS storage as described above.
 
 The private ST42 volume-group producer requires a host, account and REST
 password. Its served inventory uses that admitted configuration with the
-registered command on SSH port 22. The private selector supports literal
-`Host`, `HostName`, `Port` and `HostKeyAlias` directives, including a
-`Host *` section. Use the configured host and port 22; executable predicates,
-includes, host or port redirection and other directives refuse admission. An
+registered command on SSH port 22. The private selector reads `~/.ssh/config`
+and ignores `Host` blocks that cannot apply to the configured host, whatever
+directives they hold. It evaluates `Host` patterns, wildcards and negation as
+OpenSSH and AsyncSSH do, and refuses when they disagree, when matching depends
+on letter case, or when a pattern holds quotes, comments or other characters
+it cannot decide. Settings before the first `Host` line, in `Host *` and in
+blocks that match the host may use only literal `HostName`, `Port` and
+`HostKeyAlias`. The first applicable `HostName` must be the configured host
+and the first applicable `Port` must be 22. `Match` and `Include` refuse in
+every block, as does a carriage return that does not end a line. A refusal
+names the line number and directive
+([ADR 0400](adr/0400-scope-direct-ssh-config-admission-to-applicable-blocks.md)). An
 explicit key must be operator-private. Its adjacent `-cert.pub` or `.pub`
 companion, when present, must be readable, nonempty, valid and match the key.
 The private SSH connection requires a credential challenge, an account spelling
