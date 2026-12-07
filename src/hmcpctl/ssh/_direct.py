@@ -80,36 +80,49 @@ def _settings(path: Path, host: str) -> str | None:
     seen: dict[str, str] = {}
     active = True
     for number, line in enumerate(text.split("\n"), 1):
-        line = line.removesuffix("\r")
-        if "\r" in line:
-            raise _refuse(number, "line", "contains a carriage return inside the line")
-        line = line.strip(" \t")
-        if not line or line.startswith("#"):
+        declaration = _declaration(number, line)
+        if declaration is None:
             continue
-        parsed = _DIRECTIVE.fullmatch(line)
-        if parsed is None:
-            raise _refuse(number, "line", "is not a keyword and value declaration")
-        keyword, value = parsed.groups()
-        name = keyword.lower()
-        if name in ("match", "include"):
-            raise _refuse(number, keyword, "is not supported by direct SSH")
-        if name == "host":
-            arguments = re.split(r"[ \t]+", value) if value else []
-            if not arguments or not all(map(_HOST_ARGUMENT.fullmatch, arguments)):
-                raise _refuse(number, keyword, "requires literal or wildcard patterns")
-            active = _host_applies(arguments, host)
-            if active is None:
-                raise _refuse(
-                    number,
-                    keyword,
-                    "patterns cannot be decided for the configured host",
-                )
+        keyword, value = declaration
+        if keyword.lower() == "host":
+            active = _host_line(number, keyword, value, host)
         elif active:
             _admit(number, keyword, value, host, seen)
     return seen.get("hostkeyalias")
 
 
-def _admit(number: int, keyword: str, value: str, host: str, seen: dict) -> None:
+def _declaration(number: int, line: str) -> tuple[str, str] | None:
+    """Split one physical line into its keyword and value, or None for a comment."""
+    line = line.removesuffix("\r")
+    if "\r" in line:
+        raise _refuse(number, "line", "contains a carriage return inside the line")
+    line = line.strip(" \t")
+    if not line or line.startswith("#"):
+        return None
+    parsed = _DIRECTIVE.fullmatch(line)
+    if parsed is None:
+        raise _refuse(number, "line", "is not a keyword and value declaration")
+    keyword, value = parsed.groups()
+    if keyword.lower() in ("match", "include"):
+        raise _refuse(number, keyword, "is not supported by direct SSH")
+    return keyword, value
+
+
+def _host_line(number: int, keyword: str, value: str, host: str) -> bool:
+    arguments = re.split(r"[ \t]+", value) if value else []
+    if not arguments or not all(map(_HOST_ARGUMENT.fullmatch, arguments)):
+        raise _refuse(number, keyword, "requires literal or wildcard patterns")
+    applies = _host_applies(arguments, host)
+    if applies is None:
+        raise _refuse(
+            number, keyword, "patterns cannot be decided for the configured host"
+        )
+    return applies
+
+
+def _admit(
+    number: int, keyword: str, value: str, host: str, seen: dict[str, str]
+) -> None:
     name = keyword.lower()
     if name not in ("hostname", "port", "hostkeyalias"):
         raise _refuse(

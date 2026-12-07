@@ -54,13 +54,14 @@ def test_inapplicable_blocks_admit_and_match_asyncssh(tmp_path, text, alias):
         config=[path], host=HOST, username="tester", client_keys=None
     )
     assert (options.host, options.port, options.host_key_alias) == (HOST, 22, alias)
+    assert options.tunnel is None and options.proxy_command is None
+    assert options.username == "tester"
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="no OpenSSH client")
 @pytest.mark.parametrize("text,alias", ADMITTED)
 def test_admitted_settings_match_openssh(tmp_path, text, alias):
     path = tmp_path / "config"
-    path.write_text(text, newline="")
     # ssh -G fails on unknown keywords in any block; keep the matching semantics only.
     text = text.replace("UseKeychain yes", "")
     path.write_text(text, newline="")
@@ -77,6 +78,8 @@ def test_admitted_settings_match_openssh(tmp_path, text, alias):
     assert settings["port"] == "22"
     assert settings["hostname"] == HOST.lower()
     assert settings.get("hostkeyalias") == alias
+    assert "proxyjump" not in settings and "proxycommand" not in settings
+    assert settings["user"] not in ("someone", "x")
 
 
 @pytest.mark.parametrize(
