@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from live_test.runner import RunState
 
 SUBTASK = 42
+RESERVATION_REFUSED = "scratch disk reservation"
+LOCKED_SNAPSHOT = "before locked create"
 SCENARIO = "st42-scratch-volume-group"
 GROUPS = frozenset({"storage", "vg-if-match"})
 IF_MATCH_GROUP = "vg-if-match"
@@ -377,10 +379,10 @@ async def exercise_volume_group(client: Client, state: RunState) -> None:
             custody.prior_terminal(
                 journal.path / (custody._key(pvid) + ".json"), journal
             )
-            if await scenario.snapshot("before locked create") != baseline:
+            if await scenario.snapshot(LOCKED_SNAPSHOT) != baseline:
                 raise ValueError(
                     "scratch disk or neighboring inventory changed before create"
                 )
             await scenario.run(baseline)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        state.record(SUBTASK, "scratch disk reservation", "FAIL", str(exc))
+        state.record(SUBTASK, RESERVATION_REFUSED, "FAIL", str(exc))

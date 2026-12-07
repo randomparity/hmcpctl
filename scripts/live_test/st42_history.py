@@ -122,9 +122,6 @@ def _legacy_skip(group, config, artifacts, selected):
     ):
         return False
     final = selected[-1]
-    if final.get("status") != "SKIP" or final.get("tool") != "scratch volume group":
-        return False
-    note = final.get("note")
     settings = legacy.configured_scratch(
         config.get("scratch_pv_name"), config.get("scratch_vg_name")
     )
@@ -136,6 +133,21 @@ def _legacy_skip(group, config, artifacts, selected):
         and isinstance(config.get("system_name"), str)
         and legacy._NAME.fullmatch(config["system_name"])
     )
+    if (
+        final.get("status") == "FAIL"
+        and final.get("tool") == legacy.RESERVATION_REFUSED
+    ):
+        return bool(
+            group in LEGACY
+            and settings
+            and valid_target
+            and _reservation_refusal(
+                selected[:-1], config["scratch_pv_name"], config["scratch_vg_name"]
+            )
+        )
+    if final.get("status") != "SKIP" or final.get("tool") != "scratch volume group":
+        return False
+    note = final.get("note")
     if note == DISABLED:
         return len(selected) == 1 and (group not in LEGACY or not settings)
     if note == NO_TARGET:
@@ -151,11 +163,43 @@ def _legacy_skip(group, config, artifacts, selected):
     )
 
 
-def _refused_snapshot(rows, pv, group):
-    expected = [
-        "hmc_list_volume_groups (before create)",
-        *(["hmc_run_command (before create)"] * 3),
+def _snapshot_tools(label):
+    return [
+        f"hmc_list_volume_groups ({label})",
+        *([f"hmc_run_command ({label})"] * 3),
     ]
+
+
+def _reservation_refusal(rows, pv, group):
+    """A disk-reservation refusal after an admissible baseline, before any create."""
+    baseline, locked = rows[:4], rows[4:]
+    if [row.get("tool") for row in baseline] != _snapshot_tools("before create") or any(
+        row.get("status") != "PASS" or not isinstance(row.get("data"), str)
+        for row in baseline[1:]
+    ):
+        return False
+    raw = [row.get("data") for row in baseline]
+    if baseline[0].get("status") != "PASS" or any(
+        len(value) >= 2000 for value in raw[1:]
+    ):
+        return False
+    rest = legacy.rest_group_names(raw[0])
+    inventory = legacy.physical_volumes(raw[1])
+    free = legacy.physical_volumes(raw[2], free=True)
+    groups = legacy.volume_group_names(raw[3])
+    locked_label = legacy.LOCKED_SNAPSHOT
+    allowed = {*_snapshot_tools(locked_label), f"scratch snapshot ({locked_label})"}
+    return (
+        all(value is not None for value in (rest, inventory, free, groups))
+        and rest == groups
+        and legacy.create_guard(pv, group, inventory, free, groups)
+        and len(locked) <= 5
+        and all(row.get("tool") in allowed for row in locked)
+    )
+
+
+def _refused_snapshot(rows, pv, group):
+    expected = _snapshot_tools("before create")
     if [row["tool"] for row in rows[:4]] != expected or any(
         "data" not in row or row["status"] not in ("FAIL", "PASS") for row in rows[:4]
     ):

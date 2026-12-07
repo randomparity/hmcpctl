@@ -717,6 +717,45 @@ except (FileExistsError, ValueError):
     assert json.loads(result.read_bytes()) == {}
 
 
+@pytest.mark.parametrize("leaf", ["run.json", "unclaimed.json"])
+def test_separate_process_publishers_preserve_a_claimed_output(tmp_path, leaf):
+    directory = tmp_path.resolve()
+    result = directory / "run.json"
+    owner = st42_output.claim([(result, {}), (evidence.observations_path(result), [])])
+    original = result.read_bytes()
+    script = """
+import sys
+from pathlib import Path
+from live_test import evidence
+from live_test.arms import partition_profile_contract
+path = Path(sys.argv[2])
+try:
+    if sys.argv[1] == "results":
+        evidence.write_results(path, "{}")
+    else:
+        partition_profile_contract.save(path, {"profile": 1})
+    print("published")
+except ValueError as error:
+    print("refused" if "owned output" in str(error) else repr(error))
+"""
+    env = os.environ | {"PYTHONPATH": str(ROOT / "scripts")}
+    outcomes = [
+        subprocess.run(
+            [sys.executable, "-c", script, writer, str(directory / leaf)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout.strip()
+        for writer in ("results", "profile")
+    ]
+    claimed = leaf == "run.json"
+    assert outcomes == ["refused" if claimed else "published"] * 2
+    assert result.read_bytes() == original
+    assert st42_output._receipt(result)["owner"] == owner
+
+
 def test_checked_recovery_source_reaches_pre_logon_boundary(monkeypatch, tmp_path):
     from live_test import st42_connection
 
@@ -865,6 +904,14 @@ def test_delayed_named_create_blocks_fresh_legacy_runner(monkeypatch, tmp_path):
     )
     assert not mutations(legacy)
     assert window.writes() == ["PUT"] and window.result.read_bytes() == original
+    document = st42_history.read_result(output)
+    assert st42_history.kind(output, document) == "legacy-skip"
+    st42_history.protect(output)
+    refusal = document["results"][-1]
+    created = dict(refusal, tool="hmc_create_volume_group", status="PASS")
+    document["results"][-1:] = [created, refusal]
+    with pytest.raises(ValueError, match="pre-write"):
+        st42_history.kind(output, document)
 
 
 def test_fresh_conventional_alias_checked_on_actual_volume(tmp_path):
