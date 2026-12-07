@@ -14,6 +14,7 @@ import math
 import os
 import re
 import subprocess  # nosec B404 # Call sites document execution authority.
+import tempfile
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -261,19 +262,20 @@ def save(path, value):
     payload = json.dumps(value, sort_keys=True).encode()
     if len(payload) > 32 * 1024 * 1024:
         raise ValueError("private journal exceeds 32MiB")
-    temporary = path.with_suffix(".pending")
-    with temporary.open("xb") as stream:
-        os.chmod(temporary, 0o600)
-        stream.write(payload)
-        stream.flush()
-        os.fsync(stream.fileno())
     from .. import st42_output
 
+    # An unpredictable name: cleanup after the lock is released can never
+    # remove a file another writer claimed in the meantime.
+    descriptor, temporary = tempfile.mkstemp(prefix=".profile-", dir=path.parent)
     try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
         with st42_output.publish(path) as destination:
             os.replace(temporary, destination)
     finally:
-        temporary.unlink(missing_ok=True)
+        Path(temporary).unlink(missing_ok=True)
 
 
 class Journal:

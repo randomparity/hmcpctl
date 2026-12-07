@@ -1122,3 +1122,34 @@ def test_st42_claim_blocks_profile_save_after_directory_admission(tmp_path):
     unclaimed = tmp_path / "other.json"
     arm.save(unclaimed, {"diagnostic": "permitted"})
     assert json.loads(unclaimed.read_bytes()) == {"diagnostic": "permitted"}
+
+
+def test_profile_save_cleanup_never_removes_a_later_claim(tmp_path, monkeypatch):
+    import json
+    from contextlib import contextmanager
+
+    from live_test import evidence, st42_output
+
+    directory = tmp_path.resolve()
+    packet = directory / "packet.json"
+    contested = packet.with_suffix(".pending")
+    publish = st42_output.publish
+
+    @contextmanager
+    def then_competing_claim(path, token=None):
+        with publish(path, token) as destination:
+            yield destination
+        st42_output.claim(
+            [
+                (contested, {"st42": "winner"}),
+                (evidence.observations_path(str(contested)), []),
+            ]
+        )
+
+    monkeypatch.setattr(st42_output, "publish", then_competing_claim)
+    arm.save(packet, {"profile": 1})
+    assert json.loads(packet.read_bytes()) == {"profile": 1}
+    assert json.loads(contested.read_bytes()) == {"st42": "winner"}
+    assert not [
+        entry for entry in directory.iterdir() if entry.name.startswith(".profile-")
+    ]
