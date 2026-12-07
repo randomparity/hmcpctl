@@ -24,6 +24,15 @@ DISABLED = "storage or vg-if-match arm and both valid scratch PV/VG settings req
 NO_TARGET = "resolved VIOS and plain managed-system name required"
 NOT_FREE = "named PV must be free, identified, in no VG; scratch VG must be absent in REST and VIOS"
 MAX_RESULT = 64 * 1024 * 1024
+# Rows a dispatcher records under another subtask number than its own.
+CHILD_ROWS = {
+    23: range(24, 29),
+    24: (*range(29, 35), 36),
+    25: (35,),
+    39: (47, 48),
+    59: (5901,),
+    65: (6501, 6502),
+}
 
 
 def read_result(path):
@@ -180,10 +189,8 @@ def _refused_snapshot(rows, pv, group):
 
 def _identified_rows(rows, tasks):
     reported = set(tasks)
-    if 24 in tasks:
-        reported.update(range(29, 35))
-    if 25 in tasks:
-        reported.add(35)
+    for task in tasks:
+        reported.update(CHILD_ROWS.get(task, ()))
     return all(
         isinstance(row, dict)
         and type(row.get("subtask")) is int

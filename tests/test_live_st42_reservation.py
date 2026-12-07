@@ -566,6 +566,77 @@ async def test_actual_default_producers_include_nested_stages_and_disabled_st42(
     assert st42_history.kind(path, doc) == "legacy-skip"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parent,child", [(23, 26), (23, 27), (23, 28), (24, 36), (39, 47)]
+)
+async def test_default_run_child_rows_keep_history_classifiable(
+    monkeypatch, tmp_path, parent, child
+):
+    from live_connection import offline_hmc_config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("HMC_AUTHORIZE_POWER_OPERATIONS", raising=False)
+    tasks = runner._selected_tasks(None, None)
+
+    async def unrelated(_client, _state):
+        pass
+
+    async def child_row(_client, state):
+        state.record(child, "child producer row", "PASS", "fixture")
+
+    async def unavailable(_state, _client, _tool, **_kwargs):
+        return "FAIL", "offline inventory unavailable"
+
+    for subtask in tasks:
+        if subtask != 42:
+            monkeypatch.setitem(runner.SUBTASKS, subtask, unrelated)
+    monkeypatch.setitem(runner.SUBTASKS, parent, child_row)
+    monkeypatch.setattr(runner.RunState, "call", unavailable)
+    path = tmp_path / "test-results-round2.json"
+    await runner.main(
+        results_path=str(path),
+        config=live_config.LiveTestConfig(),
+        hmc_config=offline_hmc_config(),
+    )
+    doc = st42_history.read_result(path)
+    assert st42_history.kind(path, doc) == "legacy-skip"
+    st42_history.protect(path)
+
+
+def _recorded_subtasks(module):
+    import ast
+    import inspect
+
+    numbers = set()
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("record", "record_verified", "skip")
+            and node.args
+        ):
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and type(first.value) is int:
+            numbers.add(first.value)
+        elif isinstance(first, ast.Name) and type(vars(module).get(first.id)) is int:
+            numbers.add(vars(module)[first.id])
+    return numbers
+
+
+def test_every_dispatcher_child_row_is_admitted_by_history():
+    import inspect
+
+    owners = {}
+    for number, dispatcher in runner.SUBTASKS.items():
+        owners.setdefault(inspect.getmodule(dispatcher), set()).update(
+            {number, *st42_history.CHILD_ROWS.get(number, ())}
+        )
+    for module, admitted in owners.items():
+        assert _recorded_subtasks(module) <= admitted, module.__name__
+
+
 def test_registered_worktree_with_inaccessible_history_identifies_result(
     monkeypatch, tmp_path
 ):
