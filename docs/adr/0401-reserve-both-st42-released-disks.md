@@ -27,8 +27,12 @@ unchanged.
 
 ## Consequences
 
-A crash at any point leaves both disks reserved, so neither disk can be released while the
-other is still held. The mirror can lag the primary by one write but is never ahead. Re-running
+After reservation completes, a crash leaves both disks reserved, so neither disk can be released
+while the other is still held. The mirror can lag the primary by one write but is never ahead.
+A failure between the two reservation writes, before any storage write and before the result
+names the attempt, leaves only the primary outstanding with no attempt in the result. Recovery
+cannot retire that row. The operator confirms that the attempt row is still at `reserved` with
+no counts and archives it by hand, as for the equivalent one-disk interruption. Re-running
 recovery completes a lagging mirror. A later attempt on either disk, one-disk or two-disk,
 archives a terminal mirror under that disk's key. A mirror holding a different attempt from its
 primary preserves both reservations until the operator reconciles them.

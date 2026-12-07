@@ -254,6 +254,7 @@ class Inventory:
                         "healthy-peer",
                         "peer-mapping",
                         "product-peer-number",
+                        "second-peer-owned",
                     }
                 )
                 else "true",
@@ -263,6 +264,10 @@ class Inventory:
             volumes.append(member)
         if volumes is not None and self.second and not peer:
             self.second_path(volumes)
+        if volumes is not None and peer and self.fault == "second-peer-owned":
+            held = add_member(self.group(), PV2, DEVICE2, VOLUME2)
+            set_field(held, "AvailableForUsage", "false")
+            volumes.append(held)
         if peer:
             set_field(resource, "PartitionName", "peer-vios")
             set_field(
@@ -280,7 +285,8 @@ class Inventory:
     def second_path(self, volumes):
         if self.fault == "second-missing":
             return
-        member = add_member(self.group(), PV2, DEVICE2, VOLUME2)
+        device = self.device if self.fault == "second-shares-device" else DEVICE2
+        member = add_member(self.group(), PV2, device, VOLUME2)
         set_field(
             member,
             "AvailableForUsage",
@@ -328,6 +334,7 @@ class Inventory:
                 entries = [] if self.fault == "wrong-vios" else [self.vios_entry()]
                 if self.fault in {
                     "peer-owned",
+                    "second-peer-owned",
                     "peer-secondary-disagrees",
                     "healthy-peer",
                     "product-peer-number",
@@ -368,6 +375,15 @@ class Inventory:
                         )
                     )
                     rows = [group]
+                if self.peer in path and self.fault == "second-peer-owned":
+                    held = group_xml("peer-held", PV2, self.gid, DEVICE2, VOLUME2)
+                    rows = [
+                        DET.fromstring(
+                            ET.tostring(held).replace(
+                                self.uuid.upper().encode(), self.peer.encode()
+                            )
+                        )
+                    ]
                 data = atom_feed(rows, path)
             elif path.lower().endswith(("/" + self.uuid, "/" + self.peer)):
                 entry = self.vios_entry(
@@ -479,6 +495,7 @@ class Inventory:
             selected = f"{self.name},{number},vioserver,{self.root if self.fault == 'wrong-cli-uuid' else self.uuid}"
             if self.fault in {
                 "cli-only-peer",
+                "second-peer-owned",
                 "peer-secondary-disagrees",
                 "healthy-peer",
                 "product-peer-number",
@@ -1084,6 +1101,8 @@ async def test_one_disk_run_keeps_positive_membership_skipped(monkeypatch):
         ("second-duplicate-pvid", "CLI disk identity"),
         ("second-alias-conflict", "alias and primary identity"),
         ("second-device-grouped", "unexpected native group owner"),
+        ("second-shares-device", "share a native device identity"),
+        ("second-peer-owned", "selected disk path is occupied"),
     ],
 )
 @pytest.mark.asyncio
@@ -1176,3 +1195,27 @@ async def test_membership_write_boundary(monkeypatch):
             native.release,
             st42.Second("hdisk7", PVID.upper()),
         )
+
+
+def test_pinned_members_and_transition_target_verify_each_disk(monkeypatch):
+    _, model, native = setup_case(monkeypatch, second=True)
+    one = st42.Group(GROUP, model.gid, PV, (model.device, model.volume), (None, None))
+    two = one.extended(native.second, (DEVICE2, VOLUME2))
+    entry = parse_feed(
+        ET.tostring(group_xml(GROUP, PV, model.gid, model.device, model.volume))
+    )[0]
+    drifted = group_xml(GROUP, PV, model.gid, model.device, model.volume)
+    add_member(drifted, PV2, DEVICE2, "e" * 42)
+    drifted = parse_feed(ET.tostring(drifted))[0]
+    one.verify(entry)
+    with pytest.raises(ValueError, match="differs from its verified receipt"):
+        two.verify(drifted)
+
+    async def served(self, vios_uuid, vg_uuid):
+        return drifted
+
+    monkeypatch.setattr(HMCClient, "_guarded_group", served)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    native.group, native.transition = one, two
+    with pytest.raises(ValueError, match="differs from its verified receipt"):
+        asyncio.run(native._guarded_group(model.uuid, model.gid))

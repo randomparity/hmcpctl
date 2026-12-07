@@ -1172,3 +1172,43 @@ def test_result_must_name_the_reserved_second_disk(monkeypatch, tmp_path, capsys
     assert window.recover() == 2
     assert "result and private reservation disagree" in capsys.readouterr().err
     assert json.loads(window.slots()[0].read_text())["disposition"] == "outstanding"
+
+
+@pytest.mark.parametrize("held", [PVID, PVID2])
+def test_two_disk_attempt_refuses_while_either_disk_is_locked(
+    monkeypatch, tmp_path, held
+):
+    window = Window(monkeypatch, tmp_path, second=True)
+    with custody.locked(held):
+        assert window.run() == 1
+    assert not window.writes()
+    rows = json.loads(window.result.read_text())["results"]
+    assert any("held by another operation" in str(row.get("data")) for row in rows)
+
+
+def test_one_disk_run_on_the_second_disk_refuses_while_the_pair_is_held(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path, "lost-extend", second=True)
+    assert window.run() == 1
+    before = window.writes()
+    env = live_config.ENV_FILE
+    lines = [
+        line
+        for line in env.read_text().splitlines()
+        if not line.startswith(("LIVE_TEST_SCRATCH_PV", "LIVE_TEST_SCRATCH_SECOND"))
+    ]
+    env.write_text(
+        "\n".join(
+            [
+                *lines,
+                f"LIVE_TEST_SCRATCH_PV_NAME={PV2}",
+                f"LIVE_TEST_SCRATCH_PVID={PVID2}",
+            ]
+        )
+    )
+    later = tmp_path.resolve() / "one-disk-on-b.json"
+    assert window.run(later) == 1
+    assert window.writes() == before
+    rows = json.loads(later.read_text())["results"]
+    assert any("requires recovery" in str(row.get("data")) for row in rows)

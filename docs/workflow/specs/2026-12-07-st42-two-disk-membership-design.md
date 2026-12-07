@@ -137,6 +137,10 @@ mirror is never ahead.
      preserves the reservation, and the last one-disk run finished restored.
    - Processes that do not cooperate with the journal lock remain outside the protocol (ADR
      0398).
+   - A failure between the primary and mirror reservation writes, before any storage write,
+     leaves an outstanding `reserved` primary that the result does not name. This is accepted
+     because nothing was written to storage: the operator archives the row by hand, as for a
+     one-disk interruption between its reservation write and the result checkpoint.
 4. **Covered elsewhere**
    - Free-disk discovery as a product read → #2102.
    - Refusal-row reporting → #2092; preflight refusal text → #2094.
