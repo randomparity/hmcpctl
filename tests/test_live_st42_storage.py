@@ -1219,3 +1219,41 @@ def test_pinned_members_and_transition_target_verify_each_disk(monkeypatch):
     native.group, native.transition = one, two
     with pytest.raises(ValueError, match="differs from its verified receipt"):
         asyncio.run(native._guarded_group(model.uuid, model.gid))
+
+
+def test_membership_permits_and_wire_checks_bind_counts_and_pins(monkeypatch):
+    from hmcpctl.errors import HMCError
+
+    _, model, native = setup_case(monkeypatch, second=True)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    one = st42.Group(GROUP, model.gid, PV, (model.device, model.volume), (None, None))
+    two = one.extended(native.second, (DEVICE2, VOLUME2))
+    native.group = one
+    native.counts.update(PUT=1, POST=1)
+    with pytest.raises(ValueError, match="pinned one-disk group"):
+        native.arm_extend(lambda: None)
+    with pytest.raises(ValueError, match="pinned extended group"):
+        native.arm_reduce(lambda: None)
+    native.group, native.counts["POST"] = two, 0
+    with pytest.raises(ValueError, match="pinned extended group"):
+        native.arm_reduce(lambda: None)
+    native.group = one
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+
+    route = native._group_route()
+    body = group_xml(GROUP, PV, model.gid, model.device, model.volume)
+    add_member(body, PV2, DEVICE2, VOLUME2)
+    content = ET.tostring(body.find("{*}content")[0])
+    request = httpx.Request("POST", "https://hmc.test" + route, content=content)
+    native._dispatch = ("POST", route, 0, sorted([PV, PV2]))
+    native.counts["POST"] = 1
+    with pytest.raises(HMCError, match="outside the released route"):
+        native._at_transport(request)
+    native.counts["POST"] = 0
+    native._dispatch = ("POST", route, 0, [PV])
+    with pytest.raises(HMCError, match="permitted members"):
+        native._at_transport(request)
+    native._dispatch = ("POST", route, 0, sorted([PV, PV2]))
+    native._at_transport(request)
+    assert native.counts["POST"] == 1

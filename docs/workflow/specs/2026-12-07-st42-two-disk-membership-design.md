@@ -154,8 +154,8 @@ mirror is never ahead.
 | Two-disk success trace: PUT 1, POST 2, DELETE 1, extend/reduce PASS rows, checkpoint order | `tests/test_live_st42_storage.py` |
 | Pre-write refusal: B owned, B PVID mismatched or duplicated, B missing natively, B owned by a peer, B alias or volume identity conflicting — zero writes | `tests/test_live_st42_storage.py` |
 | Failure between steps: extend or reduce reply lost or rejected, readback divergence — FAIL row, no DELETE, POST count measured or `None` when in flight | `tests/test_live_st42_storage.py` |
-| Write boundary: wrong POST membership, second POST without a permit, delete with POST=1 | `tests/test_live_st42_storage.py` |
+| Write boundary: wrong POST membership on request and wire, a repeated wire send, extend/reduce/delete permits refused at the wrong counts or pin | `tests/test_live_st42_storage.py` |
 | Custody: both slots written primary-first, sorted locks, either slot outstanding refuses, a terminal mirror archives for a repeat run, a one-disk run on B and the legacy guard | `tests/test_live_st42_reservation.py` |
 | Recovery: two-disk restored, unresolved phases preserved, both slots updated, a lagging mirror completed, a foreign mirror refused | `tests/test_live_st42_reservation.py` |
-| Preflight verdict names both disks and four writes | `tests/scripts/test_live_test_preflight.py` |
+| Preflight verdict names both disks and the extend and reduce | `tests/test_live_st42_reservation.py` |
 | Operator docs: exact two-disk prerequisites | task-test-not-applicable: documentation, checked by `just doc-links` |
