@@ -350,3 +350,42 @@ async def test_repository_growth_resolves_its_group():
     args = client.resize_media_repository.await_args
     assert args.args == (VIOS_UUID, VG_UUID, 11)
     assert callable(args.kwargs["partition_size"])
+
+
+_VG = "0b5e1a2c-0000-4000-8000-00000000a001"
+_LINK = "https://hmc-R1:12443/rest/api/uom/VirtualIOServer/V/VolumeGroup/{vg}/VirtualDisk/{name}"
+
+
+def _linked(name: str, vg: str = _VG) -> dict[str, object]:
+    return {"Storage": {"VirtualDisk": {"href": _LINK.format(vg=vg, name=name)}}}
+
+
+@pytest.mark.parametrize(
+    ("mapping", "matches"),
+    [
+        (_linked("lv1"), True),
+        (_linked("lv1/"), True),
+        (_linked("lv1", _VG.upper()), True),
+        (_linked("lv10"), False),
+        (_linked("xlv1"), False),
+        (_linked("lv1", "0b5e1a2c-0000-4000-8000-00000000b002"), False),
+        (
+            {
+                "Storage": {
+                    "VirtualDisk": {
+                        "href": "https://hmc-R1/rest/api/uom/VirtualDisk/lv1"
+                    }
+                }
+            },
+            True,
+        ),
+        ({"Storage": ""}, False),
+        ({}, False),
+    ],
+)
+def test_disk_mappings_match_the_whole_disk_name_in_its_group(
+    mapping: dict[str, object], matches: bool
+) -> None:
+    from hmcpctl.operations.storage.resources import disk_mappings
+
+    assert disk_mappings([mapping], _VG, "lv1") == ([mapping] if matches else [])

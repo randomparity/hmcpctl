@@ -147,4 +147,4 @@ Both operations stay `unevidenced` until a run on the matching commit (ADR 0212)
 | `lslv` partition-size parse and name rule | same |
 | Mapped disk authorizes its partition, reports `rescan_required`; unidentified partition or missing mapping collection refuses | `tests/storage/test_operation_selectors.py` |
 | Tool schema, result shape, CLI mirror | `tests/storage/test_storage_tools.py`, `tests/app/test_cli_commands.py` |
-| ST78 refusals, recording, repository gate | `tests/test_live_vdisk_resize.py`, `tests/scripts/test_live_vdisk_resize.py` |
+| ST78 refusals, recording, repository gate | `tests/test_live_vdisk_resize_arm.py`, `tests/scripts/test_live_vdisk_resize.py` |

@@ -327,22 +327,36 @@ def _names_disk_inline(backing: dict[str, Any], vg_uuid: str, disk_name: str) ->
 
 
 def disk_mappings(
-    mappings: list[dict[str, Any]], vios_uuid: str, vg_uuid: str, disk_name: str
+    mappings: list[dict[str, Any]], vg_uuid: str, disk_name: str
 ) -> list[dict[str, Any]]:
-    """The VIOS mappings whose backing storage is the named virtual disk."""
-    disk_link = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}/VirtualDisk/{disk_name}"
+    """The VIOS mappings whose backing storage is the named virtual disk.
+
+    The mappings are already scoped to one VIOS. A link must end in exactly
+    *disk_name* (``lv1`` never matches ``lv10``) and any VolumeGroup it names
+    must be *vg_uuid*.
+    """
     found = []
     for mapping in mappings:
-        backing_storage = mapping.get("Storage", {}).get("VirtualDisk", {})
-        if isinstance(backing_storage, dict):
-            storage_link = backing_storage.get("href", "")
-            if (
-                disk_link in storage_link
-                or storage_link.endswith(f"VirtualDisk/{disk_name}")
-                or _names_disk_inline(backing_storage, vg_uuid, disk_name)
-            ):
-                found.append(mapping)
+        storage = mapping.get("Storage")
+        backing_storage = (
+            storage.get("VirtualDisk") if isinstance(storage, dict) else None
+        )
+        if isinstance(backing_storage, dict) and (
+            _links_disk(backing_storage.get("href", ""), vg_uuid, disk_name)
+            or _names_disk_inline(backing_storage, vg_uuid, disk_name)
+        ):
+            found.append(mapping)
     return found
+
+
+def _links_disk(storage_link: str, vg_uuid: str, disk_name: str) -> bool:
+    head, separator, name = (
+        urlparse(storage_link).path.rstrip("/").rpartition("/VirtualDisk/")
+    )
+    if not separator or name != disk_name:
+        return False
+    _, group_separator, group = head.rpartition("/VolumeGroup/")
+    return not group_separator or group.lower() == vg_uuid.lower()
 
 
 async def delete_virtual_disk(
@@ -383,7 +397,7 @@ async def delete_virtual_disk(
     )
     vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg_uuid)
     mappings = await hmc.list_storage_mappings(vios_uuid)
-    for mapping in disk_mappings(mappings, vios_uuid, vg_uuid, disk_name):
+    for mapping in disk_mappings(mappings, vg_uuid, disk_name):
         lpar = mapping.get("AssociatedLogicalPartition", {})
         lpar_name = lpar.get("PartitionName", lpar.get("href", "unknown"))
         raise HMCError(
@@ -619,7 +633,7 @@ async def _authorize_disk_clients(
         entry["Resource"].get("VirtualSCSIMappings"), "VirtualSCSIMapping"
     )
     authorized: list[str] = []
-    for mapping in disk_mappings(rows, vios_uuid, vg_uuid, disk_name):
+    for mapping in disk_mappings(rows, vg_uuid, disk_name):
         lpar_uuid = mapping_lpar_uuid(mapping)
         if lpar_uuid is None:
             raise ValueError(
