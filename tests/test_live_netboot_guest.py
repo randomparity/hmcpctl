@@ -1,6 +1,7 @@
 """Classify synthetic passive guest observations independently of HMC state."""
 
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -300,3 +301,10 @@ def test_installer_only_needs_both_lines_and_no_earlier_markers(lines):
 )
 def test_installer_lines_still_reject_contradiction(lines):
     assert guest_result(capture(*lines), EXPECTED) == "mismatch"
+
+
+def test_long_unterminated_welcome_line_is_classified_in_linear_time():
+    line = b"Welcome to " + b" 1" * 131_000
+    started = time.monotonic()
+    assert guest_result(capture(line), EXPECTED) == "missing"
+    assert time.monotonic() - started < 2

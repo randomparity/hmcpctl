@@ -13,7 +13,8 @@ _BANNER = re.compile(
     rb"Welcome to CentOS Stream 9 dracut-[0-9][0-9A-Za-z._+~-]* \(Initramfs\)!"
 )
 _WELCOME = re.compile(rb"Welcome to CentOS Stream 9!")
-_OTHER_WELCOME = re.compile(rb"Welcome to [^!]* [0-9][^!]*!")
+_OTHER_WELCOME = re.compile(rb"Welcome to [^!]*!")
+_RELEASE_NUMBER = re.compile(rb" [0-9]")
 _CONTROL = rb"(?:\x1b\[[0-9;?]{0,32}[A-Za-z])*"
 _ANACONDA = re.compile(
     _CONTROL + rb"anaconda [0-9][0-9A-Za-z._+~-]* for CentOS Stream 9 started\."
@@ -91,7 +92,9 @@ def _boot_event(line: bytes, expected: Expected) -> str | None:
         return "welcome"
     if _ANACONDA.fullmatch(line):
         return "anaconda"
-    if _OTHER_WELCOME.fullmatch(line) or _OTHER_ANACONDA.fullmatch(line):
+    if _OTHER_WELCOME.fullmatch(line) and _RELEASE_NUMBER.search(line):
+        return "mismatch"
+    if _OTHER_ANACONDA.fullmatch(line):
         return "mismatch"
     if line.startswith(b"Welcome to ") and b"(Initramfs)" in line:
         return "mismatch"
