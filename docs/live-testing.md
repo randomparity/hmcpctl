@@ -77,7 +77,8 @@ names the line number and directive
 ([ADR 0400](adr/0400-scope-direct-ssh-config-admission-to-applicable-blocks.md)).
 The `vg-lifecycle` preflight prints that reason and names the refusing source,
 REST/native or direct SSH, before it exits 1. An explicit key must be
-operator-private. Its adjacent `-cert.pub` or `.pub` companion, when present, must be readable, nonempty, valid and match the key.
+operator-private. Its adjacent `-cert.pub` or `.pub` companion, when present,
+must be readable, nonempty, valid and match the key.
 The private SSH connection requires a credential challenge, an account spelling
 preserved by SSH and a currently valid user certificate when one is selected.
 Enabled host verification requires a readable known-hosts file and binds the

@@ -1414,7 +1414,7 @@ class _ST42SourceRefusal(Exception):
 
 
 def _establish_st42_sources(config: HMCConfig) -> None:
-    """Resolve each source `st42_connection.source` binds, naming the one that refuses.
+    """Resolve the REST/native source, then the direct SSH selector; name a refusal.
 
     A `ValueError` from either selector carries a fixed message. An `OSError`'s
     arguments may carry paths or other operator text, so only its kind and
