@@ -164,8 +164,8 @@ out-of-order event, or firmware after any event, is `mismatch` before any grade.
 
 ### Validation
 
-- Grades: `focused-test`, `tests/test_live_netboot_guest.py`; the new cases grade
-  `missing` before the change.
+- Grades: `focused-test`, `tests/test_live_netboot_guest.py`; the new cases fail
+  before the change.
 - Arm and recovery acceptance: `focused-test`, a `late-installer` fault in
   `tests/lpar/test_netboot.py`; the arm fails before `WITNESSED` lists the grade.
 - Runbook text: `task-test-not-applicable`; prose with no executable consumer.
