@@ -37,7 +37,7 @@ Each raises before the POST, naming the observed values:
 7. Increase (`size_gib - current`) larger than the group's `FreeSpace` (409).
 8. The target is not a whole number of the group's physical partitions (409), or the
    partition size cannot be read. REST exposes no partition size, so the operation
-   reads it before the GET with one read-only `viosvrcmd ... -c 'lslv <lv>'`
+   reads it after the GET, before the POST, with one read-only `viosvrcmd ... -c 'lslv <lv>'`
    (`PP SIZE: <n> megabyte(s)`, the captured shape) over the existing VIOS command path
    (`_vios_native_identity`, `run_hmc_command`). The logical-volume name (the disk name,
    or the repository's `RepositoryName`) must match `[A-Za-z0-9_.-]{1,15}`. An aligned
@@ -130,8 +130,8 @@ Both operations stay `unevidenced` until a run on the matching commit (ADR 0212)
      removes data and the same serialization rule applies.
    - The VIOS can still refuse an aligned request that passed the free-space check
      (for example a placement policy); the refusal reaches the caller, nothing retries.
-   - The partition size is read just before the GET; a group whose partition size
-     changes between the two reads is outside the model (AIX fixes it at creation).
+   - The partition size is read between the GET and the POST; a group whose partition
+     size changes between the two reads is outside the model (AIX fixes it at creation).
 4. **Covered elsewhere**
    - Guest-side rescan: none (report only). Shrinking: none (refused).
    - Volume group membership and delete: #1978 / #2042. VIOS mappings: #680.
