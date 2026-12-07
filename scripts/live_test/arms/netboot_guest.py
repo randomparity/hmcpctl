@@ -91,14 +91,21 @@ def _boot_event(line: bytes, expected: Expected) -> str | None:
     return None
 
 
-def guest_result(
-    stream: bytes, expected: Expected
-) -> Literal["verified", "missing", "mismatch"]:
-    """Classify complete LF-terminated guest lines from one passive observation."""
+GuestResult = Literal["verified", "initramfs-only", "missing", "mismatch"]
+
+
+def guest_result(stream: bytes, expected: Expected) -> GuestResult:
+    """Classify complete LF-terminated guest lines from one passive observation.
+
+    ``initramfs-only`` means the console attached after the kernel printed its
+    version and command line: only the banner is present, and no firmware output
+    shows that the console was attached early enough to see those kernel lines.
+    """
     if len(stream) > 262_144:
         return "mismatch"
     order = ("kernel", "command", "banner")
     seen: list[str] = []
+    firmware = False
     for raw in stream.split(b"\n")[:-1]:
         line = _COLOR.sub(b"", raw.removesuffix(b"\r"))
         event = _boot_event(line, expected)
@@ -106,8 +113,11 @@ def guest_result(
             seen.append(event)
         elif event == "mismatch" or (event == "firmware" and seen):
             return "mismatch"
+        firmware = firmware or event == "firmware"
     if tuple(seen) == order:
         return "verified"
+    if seen == ["banner"] and not firmware:
+        return "initramfs-only"
     if seen != [stage for stage in order if stage in seen]:
         return "mismatch"
     return "missing"

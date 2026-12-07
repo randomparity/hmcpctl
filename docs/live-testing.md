@@ -357,15 +357,35 @@ A timeout, cancellation or mismatch withholds the submission. A directed intent
 without a matching receipt leaves the submission uncertain. Keep the reservation
 and all private files on either outcome. Never retry the activation.
 
-The console remains free throughout both HMC jobs. After successful directed
-terminal, product return and verified Running/attachment readback, ST77 opens
-one passive console and retains the bounded bytes and acknowledgement offset.
-The guest must show one ordered ppc64le Linux version, guest kernel command
-line with the MAC-selected boot image and complete static interface settings
-(the optional hostname in the single dracut `ip=` argument may be empty or a valid DNS hostname),
-and the CentOS Stream 9 dracut initramfs banner. Its stage2 URL must match the
-operator's confirmation. Missing early lines, contradictory sources or release
-failure leaves the arm incomplete. No installer input is part of the procedure.
+The console remains free throughout both HMC jobs: the HMC's netboot utility
+opens the partition's virtual terminal itself, and a directed job that finds it
+held fails with `REST0293` "cannot connect to". ST77 then records a fixed remedy
+in its failed row and recovery output: the operator closes the terminal
+(`rmvterm`) before any later, separately authorized attempt. Keep every other
+terminal on the partition closed for the whole attempt.
+
+After the directed terminal and product return, ST77 waits while the partition
+reads Starting or Open Firmware, within the 60-second readiness budget, then
+verifies Running and the attachment. It opens one passive console and retains
+the bounded bytes, acknowledgement offset and `terminal_to_ack_seconds`.
+The guest witness has two passing grades:
+
+- `verified`: one ordered ppc64le Linux version, guest kernel command line with
+  the MAC-selected boot image and complete static interface settings (the
+  optional hostname in the single dracut `ip=` argument may be empty or a valid
+  DNS hostname), and the CentOS Stream 9 dracut initramfs banner. Its stage2 URL
+  must match the operator's confirmation.
+- `initramfs-only`: the console attached after the kernel printed its lines, so
+  the capture holds the CentOS Stream 9 banner and no firmware or kernel lines.
+  This grade does not verify the guest `ip=`, boot image or stage2 URL; the HMC
+  job's verified parameters and the first-use disk are the remaining evidence.
+
+A capture holding only one of the two kernel lines, even with the banner, is
+`missing`: the kernel prints them together, so the console saw one and should
+have seen the other. Firmware lines without the kernel lines, contradictory
+sources or release failure also leave the arm incomplete. When a `missing` result
+follows a late acknowledgement, `terminal_to_ack_seconds` shows how late. No
+installer input is part of the procedure.
 
 #### Recovery and restoring the operator assignment
 
@@ -381,7 +401,14 @@ outstanding until the operator confirms that Fedora is effective again. This not
 
 Always run the named recovery, including after failure. It compares attached
 storage, NIC and power state, rechecks known HMC job receipts and reports guest,
-console and restoration outcomes. A possible directed submission spends the
+console and restoration outcomes.
+
+Immediately after recovery, capture the HMC console events for the attempt
+before the HMC's event log rolls over, which can take only days. Over the
+runner's HMC CLI account, run `lssvcevents -t console -i <minutes>` with the
+minutes elapsed since the attempt began. Write the output to a mode-0600 file in
+the attempt directory. It names terminal sessions and partitions, so never
+publish or transcribe it. A possible directed submission spends the
 first-use opportunity. A later trial requires a separately qualified signal
 and fresh authorization. Keep raw receipts and console data private. Publish
 only the commit-stamped, filtered evidence from the evidence script.

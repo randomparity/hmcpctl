@@ -458,3 +458,52 @@ async def test_late_acknowledgement_is_preserved_as_raw_bytes_only():
     observer.collect(b" Open Completed. \r\nboot output\r\n")
     assert observer.offset is None and not observer.opened.is_set()
     assert observer.stream.endswith(b"boot output\r\n")
+
+
+@pytest.mark.parametrize(
+    ("entry", "held"),
+    [
+        (
+            {"Resource": {"Results": {"ErrorData": "REST0293: cannot connect to x"}}},
+            True,
+        ),
+        (
+            {
+                "Resource": {
+                    "Results": {
+                        "JobParameter": [
+                            {"ParameterValue": "REST0293 adapter retrieval failed"},
+                            {"ParameterValue": "lpar_netboot: cannot connect to x"},
+                        ]
+                    }
+                }
+            },
+            True,
+        ),
+        ({"Resource": {"Results": {"ErrorData": "REST0293 other failure"}}}, False),
+        ({"Resource": {"Results": {"ErrorData": "cannot connect to x"}}}, False),
+        ({}, False),
+    ],
+)
+def test_console_conflict_needs_both_markers(entry, held):
+    assert arm.netboot_jobs.console_conflict(entry) is held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "value"), [("PASS", "Open Firmware"), ("FAIL", None)]
+)
+async def test_power_state_reads_one_target(fixture, status, value):
+    from unittest.mock import AsyncMock
+
+    call = AsyncMock(return_value=(status, value))
+    if status == "FAIL":
+        with pytest.raises(ValueError, match="hmc_get_lpar_state"):
+            await arm._power_state(call, fixture)
+    else:
+        assert await arm._power_state(call, fixture) == "open firmware"
+    call.assert_awaited_once_with(
+        "hmc_get_lpar_state",
+        lpar_name_or_uuid=str(fixture.partition),
+        system_name_or_uuid=str(fixture.system),
+    )
