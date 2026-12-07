@@ -525,6 +525,34 @@ def _native_boot_verdict(group: str, config: live_config.LiveTestConfig) -> ArmV
     )
 
 
+def _vg_lifecycle_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    from live_test.st42_reservation import NO_RELEASE, release_absent, release_from
+
+    if release_absent(config):
+        return ArmVerdict("vg-lifecycle", False, NO_RELEASE, ())
+    try:
+        release = release_from(config)
+    except (TypeError, ValueError):
+        return ArmVerdict(
+            "vg-lifecycle",
+            False,
+            "complete released system, VIOS, disk, PVID and run group required",
+            (),
+        )
+    return ArmVerdict(
+        "vg-lifecycle",
+        True,
+        "operator must hold an exclusive storage window through independent recovery",
+        (
+            f"managed system {release.system}, VIOS {release.vios}, released disk {release.disk}",
+            f"create {release.group}; verify last-disk reduce, already-member extend and unconsented delete refusals; submit one consented delete",
+            "reserve fresh private result and sibling observations before entry; run live_test_recovery.py --results on the original result",
+            "verify disk and group restoration independently; two-disk positive membership is skipped",
+        ),
+        release.system,
+    )
+
+
 def _vg_if_match_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     """Name the scratch group the vg-if-match arm (#1850) creates, probes and removes."""
     pv, group = config.scratch_pv_name, config.scratch_vg_name
@@ -1190,6 +1218,7 @@ _ARM_VERDICTS = {
     "creation-memory-layout": _creation_memory_layout_verdict,
     logical_workflow.GROUP: _logical_workflow_verdict,
     "vg-if-match": _vg_if_match_verdict,
+    "vg-lifecycle": _vg_lifecycle_verdict,
     storage_resize.GROUP: _vdisk_resize_verdict,
     **{
         group: functools.partial(_native_boot_verdict, group)
@@ -1250,6 +1279,7 @@ _ARM_TEMPLATE_FIELDS = {
     "storage": _STORAGE_FIELDS,
     "vmedia": (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),
     "vmedia-media-change": (*_STORAGE_FIELDS, "iso_media_name"),
+    "vg-lifecycle": ("lp3_name",),
     "vg-if-match": ("lp3_name",),  # ST0 captures this partition's baseline.
     storage_resize.GROUP: ("lp3_name", "vdisk_volume_group_name"),
     "vios-backup": ("lp3_name",),
@@ -1351,6 +1381,11 @@ def _check_configuration(
         config = live_config.LiveTestConfig.from_env_file()
         runner.evidence.read_environment()
         runner.validate_iso_bind_selection(config, None, group)
+        if group == "vg-lifecycle":
+            from live_test.st42_reservation import release_absent, release_from
+
+            if not release_absent(config):
+                release_from(config)
         return config, ""
     except live_config.LiveInputError:
         raise
@@ -1358,7 +1393,7 @@ def _check_configuration(
         return None, str(exc)
 
 
-def _check_credentials() -> tuple[bool, dict[str, bool]]:
+def _check_credentials(*, vg_lifecycle=False) -> tuple[bool, dict[str, bool]]:
     """Resolve credentials the way the runner does, reporting presence only.
 
     `_bootstrap_config` prints its own diagnostics and, on the TOML path,
@@ -1369,6 +1404,10 @@ def _check_credentials() -> tuple[bool, dict[str, bool]]:
     presence: dict[str, bool] = {}
     with contextlib.redirect_stdout(io.StringIO()):
         resolved = runner._bootstrap_config(presence=presence)
+    if vg_lifecycle and resolved is not None:
+        from live_test import st42_connection
+
+        st42_connection.source(resolved)
     return bool(resolved), presence
 
 
@@ -1522,7 +1561,20 @@ def main(argv: list[str] | None = None) -> int:
         except live_config.LiveInputError as error:
             print(error)
             return 1
-        credentials_ok, present = _check_credentials()
+        if args.group == "vg-lifecycle" and config is not None:
+            from live_test import st42_reservation
+
+            try:
+                credentials_ok, present = _check_credentials(
+                    vg_lifecycle=not st42_reservation.release_absent(config)
+                )
+            except (OSError, ValueError):
+                print(
+                    "ST42 preflight could not establish the configured REST or SSH source."
+                )
+                return 1
+        else:
+            credentials_ok, present = _check_credentials()
     verdicts = (
         arm_verdicts(config, args.group)
         if config is not None and credentials_ok

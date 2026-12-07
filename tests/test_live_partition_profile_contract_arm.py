@@ -1105,3 +1105,51 @@ async def test_clone_low_budget_admission_spends_no_prereads_before_cleanup(
     assert not world.puts and len(world.posts) == 1
     assert "copy-a" not in result["attempted"]
     assert (await flow.recover(hmc, config))["status"] == "CLEAN"
+
+
+def test_st42_claim_blocks_profile_save_after_directory_admission(tmp_path):
+    import json
+
+    from live_test import st42_output
+
+    result = tmp_path / "diagnostics.json"
+    observations = tmp_path / "diagnostics-observations.json"
+    st42_output.claim([(result, {}), (observations, [])])
+    before = result.read_bytes()
+    with pytest.raises(ValueError, match="owned output"):
+        arm.save(result, {"diagnostic": "new"})
+    assert result.read_bytes() == before
+    unclaimed = tmp_path / "other.json"
+    arm.save(unclaimed, {"diagnostic": "permitted"})
+    assert json.loads(unclaimed.read_bytes()) == {"diagnostic": "permitted"}
+
+
+def test_profile_save_cleanup_never_removes_a_later_claim(tmp_path, monkeypatch):
+    import json
+    from contextlib import contextmanager
+
+    from live_test import evidence, st42_output
+
+    directory = tmp_path.resolve()
+    packet = directory / "packet.json"
+    contested = packet.with_suffix(".pending")
+    publish = st42_output.publish
+
+    @contextmanager
+    def then_competing_claim(path, token=None):
+        with publish(path, token) as destination:
+            yield destination
+        st42_output.claim(
+            [
+                (contested, {"st42": "winner"}),
+                (evidence.observations_path(str(contested)), []),
+            ]
+        )
+
+    monkeypatch.setattr(st42_output, "publish", then_competing_claim)
+    arm.save(packet, {"profile": 1})
+    assert json.loads(packet.read_bytes()) == {"profile": 1}
+    assert json.loads(contested.read_bytes()) == {"st42": "winner"}
+    assert not [
+        entry for entry in directory.iterdir() if entry.name.startswith(".profile-")
+    ]

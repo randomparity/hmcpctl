@@ -262,6 +262,7 @@ below. The table does not grant hardware or VIOS access.
 | native-ubuntu-boot-started | `uv run --no-sync python scripts/live_native_boot_started.py ubuntu` | subtask 72; boots the Ubuntu launcher and records refcodes for up to 15 minutes |
 | native-rocky-boot-started | `uv run --no-sync python scripts/live_native_boot_started.py rocky` | subtask 72; boots the Rocky launcher and records refcodes for up to 15 minutes |
 | logical-workflow | `uv run --no-sync python scripts/live_logical_workflow.py` | subtask 73; plans, provisions, lists, reconfigures, hands off (holds and releases), powers and decommissions one partition through the workflow tools |
+| vg-lifecycle | `uv run --no-sync python scripts/live_vg_lifecycle.py --results-file <private-absolute-path>` | subtasks 0 and 42; one independently released disk, with durable reservation and read-only recovery |
 | vg-if-match | `uv run --no-sync python scripts/live_vg_if_match.py` | subtasks 0 and 42; a scratch volume group and one stale-`If-Match` write to it |
 | vdisk-resize | `uv run --no-sync python scripts/live_vdisk_resize.py` | subtasks 0 and 78; a scratch disk grown and deleted, and only when authorized a permanent one-GiB media repository growth |
 
@@ -1224,6 +1225,14 @@ Every observation passed with cleanup passed:
 
 Recovery reported CLEAN, and the before and after reads were identical. Both native
 boot-started arms passed at the same commit.
+
+### Released one-disk volume-group lifecycle
+
+The private `vg-lifecycle` arm runs ST0 and ST42. Provide the managed system, `LIVE_TEST_SCRATCH_VIOS_NAME`, `LIVE_TEST_SCRATCH_PV_NAME`, independently released 16-hex `LIVE_TEST_SCRATCH_PVID`, and `LIVE_TEST_SCRATCH_VG_NAME`. The group must use the existing run-only scratch naming convention. Leaving all four scratch inputs empty disables the storage operation. Incomplete inputs fail. The arm verifies the guarded creation and removal of one group on one released disk. Positive two-disk membership requires a separate acceptance run.
+
+Run `uv run --no-sync python scripts/live_test_preflight.py --group vg-lifecycle` before the named wrapper. Choose a fresh absolute results path and its derived `-observations.json` sibling under a private directory outside the checkout. For example, with a fresh operator-owned directory selected in `attempt_dir`, run `uv run --no-sync python scripts/live_vg_lifecycle.py --results-file "$attempt_dir/test-results-vg-lifecycle.json"`. Both files acquire private ownership markers. Keep the files in their original directory. Run `uv run --no-sync python scripts/live_test_recovery.py --results "$attempt_dir/test-results-vg-lifecycle.json"` after every attempt, including failures and interruptions.
+
+The effective OS account's private disk reservation survives a changed process HOME or results path. An unresolved reservation blocks another named create and a conflicting legacy storage or vg-if-match create. Recovery classifies that refused legacy run as a pre-write outcome. Recovery checks the original result and endpoint, and, following a measured DELETE, independently compares the current target, disk and group inventories with the saved baseline. The recovery program sends no storage writes. A completed all-zero pre-write attempt can retire without querying storage. A missing or uncertain DELETE after a create requires preserving the reservation even when the group is absent. An independently restored partial run still reports an unresolved command exit. If the arm cannot record its terminal checkpoint, the report stays partial and the reservation stays outstanding. Preserve the original evidence for the operator if recovery cannot establish the disposition.
 
 ### The vg-if-match arm
 

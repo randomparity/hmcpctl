@@ -2343,3 +2343,51 @@ def test_malformed_raw_port_with_export_is_redacted(packet, tmp_path, monkeypatc
     with pytest.raises(ValueError, match="effective calibration context") as caught:
         arm.configured(packet)
     assert "private-canary" not in str(caught.value)
+
+
+def test_late_diagnostics_claim_survives_activation_entry(
+    packet, tmp_path, monkeypatch
+):
+    import subprocess
+
+    from live_test import evidence, st42_output
+
+    packet["tested_tree"] = subprocess.check_output(
+        ["git", "rev-parse", "HEAD^{tree}"],
+        cwd=Path(arm.__file__).parents[3],
+        text=True,
+    ).strip()
+    monkeypatch.setattr(
+        arm.source, "_revision", lambda: (packet["tested_commit"], True)
+    )
+    packet_file = tmp_path / "packet.json"
+    packet_file.write_text(json.dumps(packet))
+    packet_file.chmod(0o600)
+    digest = hashlib.sha256(packet_file.read_bytes()).hexdigest()
+    output = tmp_path.resolve() / "output"
+    diagnostics = output / "diagnostics.log"
+    mkdir = Path.mkdir
+
+    def claim_after_admission(directory, *args, **kwargs):
+        mkdir(directory, *args, **kwargs)
+        if directory == output:
+            sidecar = evidence.observations_path(str(diagnostics))
+            st42_output.claim([(diagnostics, {"original": True}), (sidecar, [])])
+
+    monkeypatch.setattr(Path, "mkdir", claim_after_admission)
+    constructor = AsyncMock()
+    monkeypatch.setattr(arm, "HMCClient", constructor)
+    with pytest.raises(ValueError, match="Preserve ST42-owned output"):
+        arm._main(
+            [
+                "preflight",
+                "--packet",
+                str(packet_file),
+                "--packet-sha256",
+                digest,
+                "--output",
+                str(output),
+            ]
+        )
+    constructor.assert_not_called()
+    assert json.loads(diagnostics.read_bytes()) == {"original": True}

@@ -138,6 +138,12 @@ def test_finished_unarmed_creation_recovery_is_skipped(
     assert "SKIPPED" in output.out
     assert "no fixture work" in output.out
     assert "not baseline, configured-value or runtime proof" in output.out
+    conflicting = destination.with_name("test-results-storage.json")
+    conflicting.write_bytes(original)
+    assert recovery.main(["--results", str(conflicting)]) == 2
+    assert str(conflicting) in capsys.readouterr().err
+    bootstrap.assert_not_called()
+
     assert "CLEAN" not in output.out + output.err
     assert destination.read_bytes() == original
     assert json.loads(original) == document
@@ -3698,6 +3704,11 @@ def test_c07_real_unarmed_writer_recovery_route_and_forgery(
     )
     assert recovery.main(["--results", str(path)]) == 0
     assert "SKIPPED  ST65" in capsys.readouterr().out
+    conflict = path.with_name("test-results-vg-if-match.json")
+    conflict.write_bytes(path.read_bytes())
+    assert recovery.main(["--results", str(conflict)]) == 2
+    assert str(conflict) in capsys.readouterr().err
+
     for fault in ("partial", "note", "missing-journal", "extra-row", "armed"):
         forged = deepcopy(document)
         if fault == "partial":
@@ -3847,3 +3858,80 @@ def test_vnic_creation_policy_recovery_requires_binding(monkeypatch, missing):
         recovery.main(args)
     assert caught.value.code == 2
     route.assert_not_called()
+
+
+def _pending_group_report(group):
+    return {
+        "run": {
+            "group": group,
+            "subtasks": [0, 42],
+            "partial": False,
+            "tested_commit": "a" * 40,
+        },
+        "config": {
+            "system_name": "sys-A",
+            "scratch_pv_name": "hdisk9",
+            "scratch_vg_name": "hmcpctl_lt_vg_0123456789ab",
+        },
+        "hmc": {"host": "hmc.test", "user": "tester", "port": 443, "verify_ssl": True},
+        "artifacts": {
+            "vios_uuid": "vios-A",
+            "vios_partition_id": 1,
+            "storage_volume_group_name": "hmcpctl_lt_vg_0123456789ab",
+        },
+        "results": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "name", ["ordinary.json", "test-results-vg-lifecycle.json", "relative"]
+)
+def test_untrusted_named_custody_still_reads_pending_group(
+    tmp_path, monkeypatch, capsys, name
+):
+    directory = tmp_path.resolve() / "checkout"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    path = directory / (
+        "test-results-vg-lifecycle.json" if name == "relative" else name
+    )
+    path.write_text(json.dumps(_pending_group_report("vg-if-match")))
+    path.chmod(0o600)
+    selected = []
+
+    async def checks(chosen, **_kwargs):
+        selected.append([type(inputs).__name__ for _, inputs in chosen])
+        return []
+
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda *_: True)
+    if name == "relative":
+        monkeypatch.chdir(directory)
+        path = Path(path.name)
+    assert recovery.main(["--results", str(path)]) == 2
+    assert selected == [["LparResidueInputs"]]
+    if name != "ordinary.json":
+        assert "lacks private custody" in capsys.readouterr().err
+
+
+def test_conflicting_conventional_name_keeps_the_reports_own_checks(
+    tmp_path, monkeypatch, capsys
+):
+    report = _pending_group_report("vmedia")
+    report["run"]["subtasks"] = [16]
+    report["artifacts"] = {"vios_uuid": "vios-A", "vios_partition_id": 1}
+    directory = tmp_path.resolve()
+    selected = []
+
+    async def checks(chosen, **_kwargs):
+        selected.append(sorted(type(inputs).__name__ for _, inputs in chosen))
+        return []
+
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda *_: True)
+    for name in ("ordinary.json", "test-results-storage.json"):
+        path = directory / name
+        path.write_text(json.dumps(report))
+        recovery.main(["--results", str(path)])
+    assert len(selected) == 2 and selected[0] and selected[0] == selected[1]
+    assert "ST42 recovery unresolved" in capsys.readouterr().err

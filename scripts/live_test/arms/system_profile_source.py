@@ -217,7 +217,10 @@ def save(directory: Path, document: dict) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, directory / "results.json")
+        from .. import st42_output
+
+        with st42_output.publish(directory / "results.json") as destination:
+            os.replace(name, destination)
     finally:
         if os.path.exists(name):
             os.unlink(name)

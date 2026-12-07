@@ -52,6 +52,9 @@ class LiveTestArtifacts:
     # the create so a lost response is still tracked (#1348).
     storage_disk_name: str | None = None
     storage_volume_group_name: str | None = None
+    st42_attempt: str | None = None
+    st42_connection: dict = field(default_factory=dict)
+    st42_checkpoint: dict = field(default_factory=dict)
     # What the dedicated PCIe arm created, so `live_test_recovery.py` can check
     # teardown from outside the run that attempted it. The marker is per-run
     # random, so nothing outside the document can reconstruct these.
@@ -101,6 +104,7 @@ _ARTIFACT_NULLABLE_STRINGS = frozenset(
         "vmedia_mapping_uuid",
         "storage_disk_name",
         "storage_volume_group_name",
+        "st42_attempt",
         *_VIOS_BACKUP_ARTIFACTS,
         *_VMEDIA_REPOSITORY_ARTIFACTS,
     }
@@ -134,6 +138,13 @@ def decode_artifacts(value: Any) -> LiveTestArtifacts:
     # And one written before #1377 dropped the unused network-test partition.
     parsed.pop("nettest_uuid", None)
     parsed.setdefault("storage_volume_group_name", None)
+    parsed.setdefault("st42_attempt", None)
+    parsed.setdefault("st42_connection", {})
+    parsed.setdefault("st42_checkpoint", {})
+    if not isinstance(parsed["st42_checkpoint"], dict):
+        raise TypeError("ST42 checkpoint must be an object")
+    if not isinstance(parsed["st42_connection"], dict):
+        raise TypeError("ST42 connection must be an object")
     # Likewise a document written before the vios-backup arm (#1349) existed, or
     # before the vmedia arm tracked its repository and medium (#1347).
     for name in (*_VIOS_BACKUP_ARTIFACTS, *_VMEDIA_REPOSITORY_ARTIFACTS):
