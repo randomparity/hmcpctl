@@ -1,6 +1,7 @@
 """Static IPv4 network boot contracts, using synthetic partition and network data."""
 
 import asyncio
+import re
 from html import escape
 from unittest.mock import AsyncMock
 
@@ -648,7 +649,25 @@ def _st77_power_response():
     )
     instance = entry.find(".//{*}JobRequestInstance")
     instance[:] = list(request)
+    # A live netboot PowerOn echoes OperationName "PowerOn2", not the submitted name.
+    operation = instance.find(".//{*}OperationName")
+    assert operation.text == "PowerOn"
+    operation.text = "PowerOn2"
     return ET.tostring(entry, encoding="unicode")
+
+
+def _st77_failed_terminal(entry):
+    failed = entry.replace("NOT_STARTED", "FAILED_BEFORE_COMPLETION")
+    tag = re.search(r"</([\w-]+:)?Results>", failed)
+    assert tag, "fixture lacks a Results element"
+    ns = tag[1] or ""
+    error = (
+        f"<{ns}JobParameter><{ns}ParameterName>ErrorData</{ns}ParameterName>"
+        f"<{ns}ParameterValue>REST0293 Error while trying to retrieve Network "
+        "Adapters: \nlpar_netboot: cannot connect to lpar-R1"
+        f"</{ns}ParameterValue></{ns}JobParameter>"
+    )
+    return failed[: tag.start()] + error + failed[tag.start() :]
 
 
 def _st77_http(arm, mock_hmc, directory, events, fault):
@@ -684,6 +703,8 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
 
     put = mock_hmc.put(target + "/do/PowerOn").mock(side_effect=power)
     final = matching.replace("NOT_STARTED", "COMPLETED_OK")
+    if fault == "console-conflict":
+        final = _st77_failed_terminal(matching)
     if fault == "sibling-poll":
         final = final.replace(f">{directed_id}<", ">different<")
     if fault == "url-poll":
@@ -691,7 +712,9 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
             f"LogicalPartition/{LPAR.upper()}/do", f"LogicalPartition/{PROFILE}/do"
         )
     if fault == "operation-poll":
-        final = final.replace(">PowerOn<", ">PowerOff<")
+        final = final.replace(">PowerOn2<", ">PowerOff<")
+    if fault == "submitted-operation-poll":
+        final = final.replace(">PowerOn2<", ">PowerOn<")
     if fault == "type-poll":
         final = final.replace(">netboot<", ">activate<")
     if fault == "sms-poll":
@@ -746,6 +769,18 @@ def _st77_inventory_and_operator(
         arm.private_files, "validate_deployed_candidate", lambda _: None
     )
     count = 0
+    clients = []
+    booting = {"starting-readiness": ["starting", "open firmware"]}.get(fault, [])
+
+    async def power_state(call, f):
+        if fault == "stuck-firmware":
+            clients[-1].readiness.reschedule(asyncio.get_running_loop().time())
+            await asyncio.sleep(0)
+            return "open firmware"
+        return booting.pop(0) if booting else "running"
+
+    monkeypatch.setattr(arm, "_power_state", power_state)
+    monkeypatch.setattr(arm, "_READINESS_POLL_SECONDS", 0)
     if fault == "slow-post-switch":
         real_timeout = asyncio.timeout
         calls = 0
@@ -763,6 +798,9 @@ def _st77_inventory_and_operator(
     async def baseline(*args, required_state="not activated"):
         nonlocal count
         count += 1
+        clients.append(args[0])
+        if required_state == "running":
+            assert not booting
         if fault == "slow-readiness" and count == 4:
             client = args[0]
             assert client.readiness.when() == client.terminal_time + 60
@@ -960,6 +998,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
         "captured-receipt",
         "url-poll",
         "operation-poll",
+        "submitted-operation-poll",
         "type-poll",
         "sms-poll",
         "sibling-poll",
@@ -968,6 +1007,8 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
         "missing-id",
         "running-drift",
         "slow-readiness",
+        "stuck-firmware",
+        "console-conflict",
         "checkpoint:directed receipt",
         "checkpoint:directed terminal",
         "checkpoint:running fixture",
@@ -979,6 +1020,8 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
 def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault):
     passed = fault in {
         "",
+        "late-console",
+        "starting-readiness",
         "restoration-outstanding",
         "unchanged-after-acceptance",
         "tampered-handoff",
@@ -1042,7 +1085,13 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         assert facts.restoration == "outstanding"
     if fault == "captured-receipt":
         assert "directed" not in facts.receipts
-    if fault in {"url-poll", "operation-poll", "type-poll", "sms-poll"}:
+    if fault in {
+        "url-poll",
+        "operation-poll",
+        "submitted-operation-poll",
+        "type-poll",
+        "sms-poll",
+    }:
         assert facts.receipts["directed"] == (directed_id, None)
     if fault == "checkpoint:switch accepted":
         assert facts.restoration == "outstanding"
@@ -1058,9 +1107,15 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         )
     if fault in {"wrong-image", "late-console"}:
         assert facts.guest_result == (
-            "mismatch" if fault == "wrong-image" else "missing"
+            "mismatch" if fault == "wrong-image" else "initramfs-only"
         )
         assert facts.console_release == "verified"
+    if fault == "late-console":
+        guest = next(r for r in rows if r["tool"] == "guest network kernel and image")
+        assert guest["data"]["package_source_verified"] is False
+    if fault == "console-conflict":
+        assert rows[-1]["data"] == arm.netboot_jobs.CONSOLE_CONFLICT
+        assert "lpar-R1" not in str(rows)
     if passed:
         assert facts.restoration == (
             "outstanding"
@@ -1090,6 +1145,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "captured-receipt",
         "url-poll",
         "operation-poll",
+        "submitted-operation-poll",
         "type-poll",
         "sms-poll",
         "sibling-poll",
@@ -1098,6 +1154,9 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "release-unproven",
         "wrong-image",
         "late-console",
+        "starting-readiness",
+        "stuck-firmware",
+        "console-conflict",
         "uncertain",
         "cancel-before",
         "cancel-after",
@@ -1176,6 +1235,8 @@ async def test_st77_real_product_sequence(
     facts = _assert_st77_recovery(
         arm, cfg, fixture, directory, state.results, routes[-1], fault
     )
+    if fault == "console-conflict":
+        assert arm.netboot_jobs.CONSOLE_CONFLICT in capsys.readouterr().out.splitlines()
     if fault == "tampered-handoff":
         output = capsys.readouterr().out
         assert "directed submission uncertain" in output
@@ -1199,6 +1260,8 @@ async def test_st77_real_product_sequence(
             assert job_id == "discovery-1"
         if job_id == routes[-1]:
             response = _st77_power_response().replace("NOT_STARTED", "COMPLETED_OK")
+            if fault == "console-conflict":
+                response = _st77_failed_terminal(_st77_power_response())
             if fault == "recovery-target":
                 response = response.replace(f">{LPAR.upper()}<", f">{PROFILE}<")
             return "PASS", {
@@ -1210,7 +1273,7 @@ async def test_st77_real_product_sequence(
             "job": {"Resource": {"JobID": job_id, "Status": "COMPLETED_OK"}},
         }
 
-    if fault:
+    if fault and fault not in {"late-console", "starting-readiness"}:
         message = (
             "current job unreadable or contradictory"
             if fault == "recovery-target"
@@ -1220,3 +1283,7 @@ async def test_st77_real_product_sequence(
             await arm.recover(read_job, facts)
     else:
         assert await arm.recover(read_job, facts) == []
+    if fault == "console-conflict":
+        output = capsys.readouterr().out
+        assert arm.netboot_jobs.CONSOLE_CONFLICT in output.splitlines()
+        assert "lpar-R1" not in output
