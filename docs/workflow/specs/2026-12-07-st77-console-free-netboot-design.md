@@ -133,8 +133,8 @@ Every line loses all trailing carriage returns before matching, not just one.
 Event order is `kernel`, `command`, `banner`, `welcome`, `anaconda`. A repeated or
 out-of-order event, or firmware after any event, is `mismatch` before any grade.
 
-- `verified` and `initramfs-only` keep their rules; later `welcome` and
-  `anaconda` events do not change them.
+- `verified` and `initramfs-only` keep their rules; later in-order, unrepeated
+  `welcome` and `anaconda` events do not change them.
 - `installer-only`: no firmware, kernel, command or banner event, and `welcome`
   then `anaconda`. Otherwise `missing`: `welcome` alone is an installed boot.
 
@@ -164,8 +164,8 @@ out-of-order event, or firmware after any event, is `mismatch` before any grade.
 
 ### Validation
 
-- Grades: `focused-test`, `tests/test_live_netboot_guest.py`; the new cases fail
-  before the change.
+- Grades: `focused-test`, `tests/test_live_netboot_guest.py`; the installer-only,
+  doubled-carriage-return and contradiction cases fail before the change.
 - Arm and recovery acceptance: `focused-test`, a `late-installer` fault in
   `tests/lpar/test_netboot.py`; the arm fails before `WITNESSED` lists the grade.
 - Runbook text: `task-test-not-applicable`; prose with no executable consumer.
