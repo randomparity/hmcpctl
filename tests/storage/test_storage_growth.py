@@ -435,7 +435,15 @@ def test_lslv_command_quotes_the_system_and_names_the_volume():
 
 @pytest.mark.parametrize(
     ("vios_id", "name"),
-    [(3, "vd A"), (3, "vd;A"), (3, "a" * 16), (3, ""), (0, "vd-A"), (True, "vd-A")],
+    [
+        (3, "vd A"),
+        (3, "vd;A"),
+        (3, "a" * 16),
+        (3, ""),
+        (3, "-p"),
+        (0, "vd-A"),
+        (True, "vd-A"),
+    ],
 )
 def test_lslv_command_refuses_unsafe_input(vios_id, name):
     with pytest.raises(ValueError):

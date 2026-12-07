@@ -532,7 +532,7 @@ async def detach_storage_mapping(
 
 #: A logical-volume name the VIOS ``lslv`` command can take; it enters the VIOS
 #: shell unquoted, so nothing beyond the AIX name characters is admitted.
-LV_NAME = re.compile(r"[A-Za-z0-9_.-]{1,15}")
+LV_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
 _PARTITION_SIZE = re.compile(r"PP SIZE:\s+([0-9]{1,7}) megabyte\(s\)")
 
 
