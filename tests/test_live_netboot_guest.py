@@ -256,6 +256,7 @@ def test_initramfs_banner_with_doubled_carriage_return():
         ((KERNEL, COMMAND, BANNER, WELCOME), "verified"),
         ((BANNER, WELCOME, ANACONDA), "initramfs-only"),
         ((WELCOME, b"login: ", ANACONDA, b"refresh]: "), "installer-only"),
+        ((KERNEL, COMMAND, BANNER, b"Welcome to emergency mode!"), "verified"),
     ],
 )
 def test_installer_lines_after_earlier_grades(lines, result):

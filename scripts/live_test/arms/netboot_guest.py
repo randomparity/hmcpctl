@@ -13,7 +13,7 @@ _BANNER = re.compile(
     rb"Welcome to CentOS Stream 9 dracut-[0-9][0-9A-Za-z._+~-]* \(Initramfs\)!"
 )
 _WELCOME = re.compile(rb"Welcome to CentOS Stream 9!")
-_OTHER_WELCOME = re.compile(rb"Welcome to .+!")
+_OTHER_WELCOME = re.compile(rb"Welcome to [^!]* [0-9][^!]*!")
 _CONTROL = rb"(?:\x1b\[[0-9;?]{0,32}[A-Za-z])*"
 _ANACONDA = re.compile(
     _CONTROL + rb"anaconda [0-9][0-9A-Za-z._+~-]* for CentOS Stream 9 started\."
@@ -113,7 +113,7 @@ def guest_result(stream: bytes, expected: Expected) -> GuestResult:
     """Classify complete LF-terminated guest lines from one passive observation.
 
     ``initramfs-only`` means the console attached after the kernel printed its
-    version and command line: only the banner is present, and no firmware output
+    version and command line: the banner is the first marker, and no firmware output
     shows that the console was attached early enough to see those kernel lines.
     ``installer-only`` means it attached after the banner too: the only markers are
     the post-switch-root welcome banner followed by the installer's start line.
