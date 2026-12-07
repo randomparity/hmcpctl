@@ -1600,6 +1600,22 @@ def test_vg_if_match_names_its_pv_and_group_or_refuses(pv, group, runnable):
         assert "hdisk9" in text and "hpvg1234abcd" in text and "If-Match" in text
 
 
+@pytest.mark.parametrize("target", [0, 11])
+def test_vdisk_resize_names_the_disk_and_any_permanent_repository_growth(target):
+    config = live_config.LiveTestConfig(
+        system_name="sys-A", repository_resize_gib=target
+    )
+
+    verdict = preflight._ARM_VERDICTS["vdisk-resize"](config)
+
+    text = " ".join(verdict.mutates)
+    assert verdict.runnable and "hpctl<8 hex>" in text
+    if target:
+        assert "PERMANENTLY to 11 GiB" in text
+    else:
+        assert "repository is not touched" in text
+
+
 def test_output_refusal_names_eligible_packet_routes(capsys):
     with pytest.raises(SystemExit) as exit_info:
         preflight.main(["--group", "lpar-settings", "--output", "report.json"])

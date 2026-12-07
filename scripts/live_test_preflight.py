@@ -67,6 +67,7 @@ from live_test.arms import (
     profiles,
     provision_boot,
     storage_lifecycle,
+    storage_resize,
     storage_volume_group,
     system_profiles,
     users,
@@ -551,6 +552,33 @@ def _vg_if_match_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
                 "ever had; status and error message/codes recorded"
             ),
             "no other volume group, physical volume or partition",
+        ),
+        config.system_name,
+    )
+
+
+def _vdisk_resize_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    """Name what the vdisk-resize arm (#1979) grows, and which growth is permanent."""
+    volume = f"{storage_lifecycle.DISK_PREFIX}<8 hex>"
+    target = config.repository_resize_gib
+    return ArmVerdict(
+        storage_resize.GROUP,
+        True,
+        "configuration validated",
+        (
+            f"managed system {config.system_name}",
+            (
+                f"in volume group {config.vdisk_volume_group_name}, one unmapped 1 GiB "
+                f"logical volume {volume} created, grown to 2 GiB and deleted"
+            ),
+            (
+                f"the media repository in {config.vdisk_volume_group_name} grown "
+                f"PERMANENTLY to {target} GiB, only when that is one GiB above its "
+                "observed size; a repository cannot shrink"
+                if target
+                else "the media repository is not touched "
+                "(LIVE_TEST_REPOSITORY_RESIZE_GIB unset)"
+            ),
         ),
         config.system_name,
     )
@@ -1162,6 +1190,7 @@ _ARM_VERDICTS = {
     "creation-memory-layout": _creation_memory_layout_verdict,
     logical_workflow.GROUP: _logical_workflow_verdict,
     "vg-if-match": _vg_if_match_verdict,
+    storage_resize.GROUP: _vdisk_resize_verdict,
     **{
         group: functools.partial(_native_boot_verdict, group)
         for group in provision_boot.NATIVE_GROUPS
@@ -1222,6 +1251,7 @@ _ARM_TEMPLATE_FIELDS = {
     "vmedia": (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),
     "vmedia-media-change": (*_STORAGE_FIELDS, "iso_media_name"),
     "vg-if-match": ("lp3_name",),  # ST0 captures this partition's baseline.
+    storage_resize.GROUP: ("lp3_name", "vdisk_volume_group_name"),
     "vios-backup": ("lp3_name",),
     "partition-profiles": ("protected_lpar_names",),
     "lpar-memory-move": _MOVE_FIELDS,

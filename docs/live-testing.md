@@ -263,6 +263,7 @@ below. The table does not grant hardware or VIOS access.
 | native-rocky-boot-started | `uv run --no-sync python scripts/live_native_boot_started.py rocky` | subtask 72; boots the Rocky launcher and records refcodes for up to 15 minutes |
 | logical-workflow | `uv run --no-sync python scripts/live_logical_workflow.py` | subtask 73; plans, provisions, lists, reconfigures, hands off (holds and releases), powers and decommissions one partition through the workflow tools |
 | vg-if-match | `uv run --no-sync python scripts/live_vg_if_match.py` | subtasks 0 and 42; a scratch volume group and one stale-`If-Match` write to it |
+| vdisk-resize | `uv run --no-sync python scripts/live_vdisk_resize.py` | subtasks 0 and 78; a scratch disk grown and deleted, and only when authorized a permanent one-GiB media repository growth |
 
 Each writes `test-results-<arm>.json`. Run one arm at a time: they share a
 managed system, and a concurrent run makes the recovery check in step 4
@@ -620,8 +621,9 @@ whoever created it, removing only what this run created:
 
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
-  subtasks 17 and 22 delete it again. An existing repository is never resized
-  or deleted; its create and delete are then gaps that need a VIOS with none.
+  subtasks 17 and 22 delete it again. This arm never resizes or deletes an existing
+  repository; its create and delete are then gaps that need a VIOS with none. Only the
+  vdisk-resize arm grows a repository, and only when its operator setting authorizes it.
 - **Protected test partition.** When `LIVE_TEST_PROTECTED_LPAR_NAMES` lists the
   test partition, subtasks 19 and 20 SKIP before any HMC call, naming the gap; the
   reads and teardown still run.
@@ -1247,6 +1249,31 @@ Live on V10R3 (2026-11-04, VIOS 4.1.2.00, commit `40f40259`, grant #28):
 - **Finding:** the stale-`If-Match` POST was accepted, so the HMC does not enforce `If-Match` on
   VolumeGroup writes (ADR 0328).
 
+### The vdisk-resize arm
+
+The vdisk-resize arm (subtasks 0 and 78, #1979, ADR 0399) grows a virtual disk and, when the
+operator authorizes it, the media repository, through `hmc_extend_virtual_disk` and
+`hmc_resize_media_repository`. ST40 is not reused because it maps its disk, and this arm
+changes no mapping.
+
+- **Inputs.** `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` with at least 2 GiB free. Optional
+  `LIVE_TEST_REPOSITORY_RESIZE_GIB`: the repository's target size in whole GiB.
+- **Disk (`st78-disk-extend`).** ST78 creates one unmapped 1 GiB `hpctl<8 hex>` volume. The name
+  is stored in the run's artifacts before the create, as ST40 does. It grows the volume to 2 GiB,
+  reads the VIOS `lslv` (partitions × partition size must be 2048 MiB), deletes the volume, and
+  compares `lsvg -lv` with the baseline. The assertions are `extend-accepted`,
+  `vios-size-confirmed` and `free-space-reduced`. Cleanup passes only when the final listing
+  equals the baseline.
+- **Repository (`st78-repository-resize`).** This runs only when
+  `LIVE_TEST_REPOSITORY_RESIZE_GIB` is set, and only when it is exactly one GiB above the
+  repository's observed `RepositorySize`. Otherwise it SKIPs, so a rerun never grows the
+  repository again. The growth is **permanent**: a repository cannot shrink, and the row records
+  `cleanup: not-required`. The assertions are `resize-accepted`, `size-read-back`
+  (`RepositorySize` from a fresh read), `vios-size-confirmed` (`lsrep` `Size(mb)`) and
+  `media-kept` (the `lsrep` media rows are unchanged). Each run needs its own operator
+  authorization naming the target.
+- **After.** Recovery witnesses ST78 as it does ST40, for the scratch volume.
+
 ### The bare-cec arm
 
 The bare-cec arm is the release path end to end. It creates a partition, assigns
@@ -1348,7 +1375,7 @@ After the other arms pass `test-results-<arm>.json` the same way: `vmedia`,
 `bare-cec`, `round2`, `sriov`, `profiles`, `users`, `vios-backup`, `pcm`,
 `network`, `lpar-config`, `storage`, `lpar-power`, `provision-boot`,
 `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow`,
-`vg-if-match` or `vmedia-media-change`.
+`vg-if-match`, `vdisk-resize` or `vmedia-media-change`.
 
 The check reads the subtasks the run dispatched from the document, and witnesses
 these sets of them:
@@ -1362,6 +1389,7 @@ these sets of them:
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
 | 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
+| 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
 | 41 (lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command) |
 | 72 (provision-boot and the native boot-started groups) | everything 41 reads, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
 | 73 (logical-workflow) | everything 41 reads |

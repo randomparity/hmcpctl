@@ -34,6 +34,10 @@ def convert_values(
                 if key in values
             }
         )
+        if "repository_resize_gib" in parsed:
+            if not re.fullmatch(r"[1-9][0-9]{0,6}", parsed["repository_resize_gib"]):
+                raise ValueError("repository_resize_gib requires a positive whole GiB")
+            parsed["repository_resize_gib"] = int(parsed["repository_resize_gib"])
         if "partition_profile_memory_mib" in parsed:
             parsed["partition_profile_memory_mib"] = int(
                 parsed["partition_profile_memory_mib"]

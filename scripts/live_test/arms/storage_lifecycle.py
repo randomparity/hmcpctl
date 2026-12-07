@@ -125,7 +125,10 @@ def _map_assertions(accepted: bool, listed: bool, kept: bool) -> list[Assertion]
 
 
 class _Scenario:
-    """Reads and recording shared by both ST40 scenarios."""
+    """Reads and recording shared by both ST40 scenarios and ST78."""
+
+    subtask = SUBTASK
+    label = "storage lifecycle"
 
     def __init__(self, client: Client, state: RunState, vios_id: int) -> None:
         self.client = client
@@ -140,16 +143,16 @@ class _Scenario:
 
     def note(self, tool: str, label: str, result: tuple[str, Any]) -> tuple[str, Any]:
         """Record one call's plain row and hand its result back."""
-        self.state.record(SUBTASK, f"{tool} ({label})", *result)
+        self.state.record(self.subtask, f"{tool} ({label})", *result)
         return result
 
     def skip(self, reason: str) -> None:
-        self.state.skip(SUBTASK, "storage lifecycle", reason)
+        self.state.skip(self.subtask, self.label, reason)
 
     def manual(self, what: str, command: str) -> None:
         self.state.record(
-            SUBTASK,
-            "storage lifecycle",
+            self.subtask,
+            self.label,
             "FAIL",
             None,
             f"MANUAL RECOVERY REQUIRED: {what} ({command})",
@@ -165,7 +168,7 @@ class _Scenario:
         )
         if st != "PASS":
             return None
-        group = resolve_configured_volume_group(self.state, SUBTASK, data, ())
+        group = resolve_configured_volume_group(self.state, self.subtask, data, ())
         if group is None:
             return None
         self.vg = group.uuid
