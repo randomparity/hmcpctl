@@ -361,6 +361,8 @@ _ORIGINAL_CHECK_LABELS = {
         "ST42 refusal reduce",
         "ST42 refusal extend",
         "ST42 refusal delete",
+        "ST42 positive extend",
+        "ST42 positive reduce",
         "ST42 consented deletion",
         "ST42 native release unconfirmed",
         "ST42 independent inventory observation",

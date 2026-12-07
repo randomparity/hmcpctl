@@ -22,10 +22,10 @@ from hmcpctl.documents.storage import (
 )
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
-from hmcpctl.xmlutil import leaf_text
+from hmcpctl.xmlutil import leaf_text, localname
 
 from . import st42_connection
-from .st42_identity import Group, Release, Target, partition_id
+from .st42_identity import Group, Release, Second, Target, partition_id
 
 
 class _ObservedTransport(httpx.AsyncBaseTransport):
@@ -54,8 +54,27 @@ def _logon_user(body: str | bytes) -> str:
     return users[0].text
 
 
+def _posted_members(content, group):
+    """Return the sorted member names of a membership POST body for *group*."""
+    try:
+        root = DET.fromstring(content)
+    except (TypeError, ValueError, DET.ParseError, DefusedXmlException):
+        raise HMCError("ST42 membership body is unreadable") from None
+    collections = root.findall("{*}PhysicalVolumes")
+    if (
+        localname(root.tag) != "VolumeGroup"
+        or root.findtext("{*}GroupName") != group
+        or len(collections) != 1
+    ):
+        raise HMCError("ST42 membership body names another group or shape")
+    return sorted(
+        member.findtext("{*}VolumeName") or ""
+        for member in collections[0].findall("{*}PhysicalVolume")
+    )
+
+
 class ReleasedClient(HMCClient):
-    def __init__(self, config, release: Release):
+    def __init__(self, config, release: Release, second: Second | None = None):
         self.authenticated_user: str | None = None
         self._logon_request: tuple[str, httpx.URL] | None = None
         self.authenticated_origin: httpx.URL | None = None
@@ -64,14 +83,21 @@ class ReleasedClient(HMCClient):
             self.recovery = config
             config = config.config
         self.release = release
+        self.second = None if second is None else second.check_distinct(release)
         self.target: Target | None = None
         self.group: Group | None = None
+        # The membership target a POST in flight may already have produced.
+        self.transition: Group | None = None
         self.peers: dict[str, tuple[str, int]] = {}
         self.disk_ids: tuple[str, str] | None = None
-        self.pending_method: str | None = None
+        self.second_ids: tuple[str, str] | None = None
+        # (method, count before dispatch) while an intended write may be in flight.
+        self.pending: tuple[str, int] | None = None
         self.counts = dict.fromkeys(("PUT", "POST", "DELETE"), 0)
-        self._permit: tuple[str, str, Callable[[], Awaitable[None]]] | None = None
-        self._dispatch: tuple[str, str] | None = None
+        self._permit: (
+            tuple[str, str, Callable[[], Awaitable[None]], str, list[str] | None] | None
+        ) = None
+        self._dispatch: tuple[str, str, int, list[str] | None] | None = None
         self._consumed: set[str] = set()
         self.receipt: dict | None = None
         super().__init__(config)
@@ -157,22 +183,38 @@ class ReleasedClient(HMCClient):
         ):
             return
         if (
-            self._dispatch != (method, _canonical_route(path))
+            self._dispatch is None
+            or self._dispatch[:2] != (method, _canonical_route(path))
             or request.url.query
-            or self.counts.get(method) != 0
+            or self.counts.get(method) != self._dispatch[2]
         ):
             raise HMCError("ST42 refused a storage request outside the released route")
-        if (
-            method == "PUT"
-            and request.content
-            != build_volume_group_document(
-                self.release.group, [self.release.disk]
-            ).encode()
-        ):
-            raise HMCError(
-                "ST42 final create body differs from the released group and disk"
-            )
+        self._check_body(method, request.content, self._dispatch[3])
         self.counts[method] += 1
+
+    def _check_body(self, method, content, members):
+        if method == "PUT":
+            if content not in (
+                expected := build_volume_group_document(
+                    self.release.group, [self.release.disk]
+                ),
+                expected.encode(),
+            ):
+                raise HMCError(
+                    "ST42 create body differs from the released group and disk"
+                )
+        elif method == "POST":
+            if _posted_members(content, self.release.group) != members:
+                raise HMCError(
+                    "ST42 membership body differs from the permitted members"
+                )
+        elif content:
+            raise HMCError("ST42 delete carries an unexpected body")
+
+    def _group_route(self):
+        if self.target is None or self.group is None:
+            raise ValueError("ST42 group writes require a pinned target and group")
+        return f"/rest/api/uom/VirtualIOServer/{self.target.vios_uuid}/VolumeGroup/{self.group.uuid}"
 
     def arm_create(self, target, check):
         self.target = target
@@ -180,18 +222,60 @@ class ReleasedClient(HMCClient):
             "PUT",
             f"/rest/api/uom/VirtualIOServer/{target.vios_uuid}/VolumeGroup",
             check,
+            "create",
+            None,
+        )
+
+    def arm_extend(self, check):
+        if (
+            self.second is None
+            or self.group is None
+            or self.group.second is not None
+            or self.counts != {"PUT": 1, "POST": 0, "DELETE": 0}
+        ):
+            raise ValueError(
+                "ST42 extend requires a pinned one-disk group and a released second disk"
+            )
+        members = sorted((self.release.disk, self.second.disk))
+        self._permit = ("POST", self._group_route(), check, "extend", members)
+
+    def arm_reduce(self, check):
+        if (
+            self.group is None
+            or self.group.second is None
+            or self.counts
+            != {
+                "PUT": 1,
+                "POST": 1,
+                "DELETE": 0,
+            }
+        ):
+            raise ValueError("ST42 reduce requires the pinned extended group")
+        self._permit = (
+            "POST",
+            self._group_route(),
+            check,
+            "reduce",
+            [self.release.disk],
         )
 
     def arm_delete(self, check):
-        if self.group is None or self.target is None or self.counts["PUT"] != 1:
+        if (
+            self.group is None
+            or self.group.second is not None
+            or self.target is None
+            or self.counts["PUT"] != 1
+            or self.counts["POST"] != (0 if self.second is None else 2)
+        ):
             raise ValueError(
                 "ST42 requires a pinned create receipt before consented deletion"
             )
-        self._permit = (
-            "DELETE",
-            f"/rest/api/uom/VirtualIOServer/{self.target.vios_uuid}/VolumeGroup/{self.group.uuid}",
-            check,
-        )
+        self._permit = ("DELETE", self._group_route(), check, "delete", None)
+
+    def _pinned_disks(self):
+        yield self.release.disk, self.disk_ids
+        if self.second is not None:
+            yield self.second.disk, self.second_ids
 
     def check_vios(self, row):
         uid, name, _ = vios_identity(row)
@@ -211,17 +295,21 @@ class ReleasedClient(HMCClient):
                 )
             ):
                 raise HMCError("ST42 native VIOS identity contradicts CLI inventory")
-        if self.disk_ids and "PhysicalVolumes" in resource:
-            primary, secondary = self.disk_ids
-            paths = named_storage_children(
-                resource["PhysicalVolumes"], "PhysicalVolume", "VolumeName"
-            )
+        if "PhysicalVolumes" not in resource:
+            return uid
+        paths = named_storage_children(
+            resource["PhysicalVolumes"], "PhysicalVolume", "VolumeName"
+        )
+        for disk, ids in self._pinned_disks():
+            if ids is None:
+                continue
+            primary, secondary = ids
             matching = {
                 alias: path
                 for alias, path in paths.items()
                 if device_identity(path) == primary
             }
-            if name == self.release.vios and matching.keys() != {self.release.disk}:
+            if name == self.release.vios and matching.keys() != {disk}:
                 raise HMCError(
                     "ST42 released local disk alias and primary identity disagree"
                 )
@@ -264,7 +352,12 @@ class ReleasedClient(HMCClient):
                 or vg_uuid.lower() != self.group.uuid
             ):
                 raise HMCError("ST42 group detail is outside the released scope")
-            self.group.verify(row)
+            try:
+                self.group.verify(row)
+            except ValueError:
+                if self.transition is None:
+                    raise
+                self.transition.verify(row)
         return row
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
@@ -279,20 +372,21 @@ class ReleasedClient(HMCClient):
             return await super()._request(method, path, **kwargs)
         permit, self._permit = self._permit, None
         route = _canonical_route(path)
-        if permit is None or permit[:2] != (method, route) or method in self._consumed:
-            raise HMCError("ST42 native write was stopped at the released boundary")
-        self._consumed.add(method)
-        if method == "PUT" and kwargs.get("content") != build_volume_group_document(
-            self.release.group, [self.release.disk]
+        if (
+            permit is None
+            or permit[:2] != (method, route)
+            or permit[3] in self._consumed
         ):
-            raise HMCError("ST42 create body differs from the released group and disk")
+            raise HMCError("ST42 native write was stopped at the released boundary")
+        self._consumed.add(permit[3])
+        self._check_body(method, kwargs.get("content"), permit[4])
         await permit[2]()
-        self._dispatch = (method, route)
+        self._dispatch = (method, route, self.counts[method], permit[4])
         try:
             response = await super()._request(method, path, **kwargs)
         finally:
             self._dispatch = None
-        self.pending_method = None
+        self.pending = None
         if method == "PUT" and response.is_success:
             self.receipt = _receipt(response)
         return response
