@@ -48,8 +48,8 @@ refusal recovery hides it (2); untested refusal gate (3); post-create errors rea
 - S1 — focused-test: `tests/test_live_st42_reservation.py -k reservation_write` injects a
   write that persists then raises (red on main); an outstanding prior row asserts a final
   report with the FAIL row and no attempt.
-- S2 — focused-test: `tests/scripts/test_live_test_recovery.py` asserts the printed label
-  and unchanged status; red on main.
+- S2 — focused-test: `tests/test_live_volume_group.py` recovers a real refusal report and
+  asserts the printed label and unchanged status; red on main.
 - S3 — focused-test: parametrized table in `tests/test_live_volume_group.py`: FAIL baseline
   row, null baseline data, inventory violating `create_guard`, missing VIOS target, a
   non-snapshot locked row, six locked rows, plus positive control; each asserts
