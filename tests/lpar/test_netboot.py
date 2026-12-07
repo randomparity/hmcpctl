@@ -780,6 +780,7 @@ def _st77_inventory_and_operator(
         return booting.pop(0) if booting else "running"
 
     monkeypatch.setattr(arm, "_power_state", power_state)
+    monkeypatch.setattr(arm, "_READINESS_POLL_SECONDS", 0)
     if fault == "slow-post-switch":
         real_timeout = asyncio.timeout
         calls = 0

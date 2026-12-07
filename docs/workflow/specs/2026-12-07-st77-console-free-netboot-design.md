@@ -66,6 +66,10 @@ Three gaps remain:
      output to a mode-0600 file in the attempt directory. That file is never
      published or transcribed.
    - It notes `terminal_to_ack_seconds` for diagnosing a `missing` result.
+5. **Directed echo name.** A captured live directed job entry shows that the HMC echoes a
+   netboot PowerOn, submitted to `/do/PowerOn`, as `OperationName` `PowerOn2`.
+   `check_directed_echo` accepts exactly `PowerOn2` on the receipt, on polls and
+   on the recovery readback. An echo of `PowerOn` or any other name fails closed.
 
 ## Failure model
 

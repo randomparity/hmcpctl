@@ -38,6 +38,7 @@ BASELINE = "directed boot fixture"
 WITNESS = "directed boot job and guest witness"
 WITNESSED = ("verified", "initramfs-only")
 _BOOTING_STATES = frozenset({"starting", "open firmware"})
+_READINESS_POLL_SECONDS = 2
 Text = Annotated[str, Field(min_length=1, max_length=1024)]
 Sha = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
 
@@ -550,7 +551,7 @@ async def exercise_product_netboot(client, state):
 
             async def running():
                 while await _power_state(call, f) in _BOOTING_STATES:
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(_READINESS_POLL_SECONDS)
                 after = await _baseline(hmc, state, call, f, required_state="running")
                 expected = {
                     **baseline,
