@@ -35,6 +35,14 @@ CHILD_ROWS = {
 }
 
 
+class CustodyError(ValueError):
+    """A bounded, parsed report whose named custody cannot be trusted."""
+
+    def __init__(self, message, document):
+        super().__init__(message)
+        self.document = document
+
+
 def read_result(path):
     with os.fdopen(
         os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
@@ -57,7 +65,9 @@ def read_result(path):
             or parent.st_uid != os.geteuid()
             or stat.S_IMODE(parent.st_mode) != 0o700
         ):
-            raise ValueError(f"ST42 saved result lacks private custody: {path}")
+            raise CustodyError(
+                f"ST42 saved result lacks private custody: {path}", document
+            )
     return document
 
 

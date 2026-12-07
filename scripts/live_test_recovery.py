@@ -404,10 +404,12 @@ def _recover_pending_group(document, storage_error):
     return _finish_generic_recovery(partial, checks, [], [storage_error], users=False)
 
 
-def _st42_verdict(document, results_path):
+def _st42_verdict(document, results_path, custody_error=None):
     from live_test import st42_history, st42_lifecycle
 
     try:
+        if custody_error is not None:
+            raise ValueError(custody_error)
         kind = st42_history.kind(results_path, document)
         if kind == "other":
             return None
@@ -444,7 +446,8 @@ def _st42_verdict(document, results_path):
             )
             if procedure is not None:
                 return _recover_pending_group(document, message) if pending else 2
-        if pending or (not implied and not st42_history.named(results_path, document)):
+        named = st42_history.named(results_path, document)
+        if pending or not named and (implied is None or implied != group):
             return _recover_generic_document(
                 document, results_path, storage_error=message
             )
@@ -617,17 +620,22 @@ def main(argv: list[str] | None = None) -> int:
         result = delegate(args, parser)
         if result is not None:
             return result
-    try:
-        from live_test import st42_history
+    from live_test import st42_history
 
+    custody_error = None
+    try:
         document = st42_history.read_result(args.results)
+    except st42_history.CustodyError as error:
+        # Untrusted custody forbids resolving the reservation, not the
+        # independent read-only checks the parsed report still names.
+        document, custody_error = error.document, str(error)
     except (OSError, ValueError) as error:
         print(f"ERROR: cannot read {args.results}: {error}", file=sys.stderr)
         return 2
     if not isinstance(document, dict):
         print(f"ERROR: not a result document: {args.results}", file=sys.stderr)
         return 2
-    st42 = _st42_verdict(document, args.results)
+    st42 = _st42_verdict(document, args.results, custody_error)
     if st42 is not None:
         return st42
     if document.get("group") == "client-ethernet-update":
