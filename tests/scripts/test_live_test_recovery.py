@@ -2517,6 +2517,28 @@ def _storage_caller(
 _STORAGE_MAPPINGS = [{"id": "vhost0/vtscsi0", "backing_name": "op-disk"}]
 
 
+def test_a_vdisk_resize_document_reads_the_run_disk_witness():
+    document = _lpar_document([0, 78])
+    document["run"]["group"] = "vdisk-resize"
+    document["config"]["vdisk_volume_group_name"] = _GROUP
+
+    inputs = _inputs(document)
+
+    assert inputs.storage_ran and inputs.volume_group == _GROUP
+
+
+def test_a_clean_vdisk_resize_run_is_witnessed_and_exits_zero(
+    tmp_path, monkeypatch, capsys
+):
+    document = _lpar_document([0, 78])
+    document["run"]["group"] = "vdisk-resize"
+    document["config"]["vdisk_volume_group_name"] = _GROUP
+
+    assert _main(tmp_path, monkeypatch, document) == (0, True)
+    output = capsys.readouterr().out
+    assert "NOT WITNESSED" not in output and "CLEAN" in output
+
+
 def test_a_storage_document_applies_only_its_classes():
     inputs = _inputs(_storage_document())
 

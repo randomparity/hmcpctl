@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from decimal import Decimal
 from typing import Annotated, Any
 
 from pydantic import BeforeValidator, Field, StrictBool
@@ -32,6 +33,7 @@ from hmcpctl.operations.storage.optical import (
     list_optical_media,
     load_optical_media,
     mount_optical_media,
+    resize_media_repository,
     unload_optical_media,
     unmount_optical_media,
 )
@@ -40,6 +42,7 @@ from hmcpctl.operations.storage.resources import (
     create_volume_group,
     delete_virtual_disk,
     detach_storage_mapping,
+    extend_virtual_disk,
     list_storage_mappings,
     list_volume_groups,
     map_storage,
@@ -414,6 +417,74 @@ def hmc_delete_virtual_disk(
     )
 
 
+#: A target size in whole GiB, the unit of DiskCapacity and RepositorySize.
+GrowthGib = Annotated[int, Field(ge=1, le=1_048_576)]
+
+
+def _gib(value: Decimal) -> int | float:
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+@tool(effect="mutate", operation="storage.extend_disk", target_kind="vios")
+def hmc_extend_virtual_disk(
+    vios_name_or_uuid: str,
+    vg: str,
+    disk_name: str,
+    size_gib: GrowthGib,
+    ownership_override: bool = False,
+    *,
+    profile: str | None = None,
+    system_name_or_uuid: str | None = None,
+) -> dict[str, Any]:
+    """Grow a virtual disk to a target size in GiB; growth is permanent.
+
+    ``size_gib`` is the new total size in whole GiB (not MiB as in
+    hmc_create_virtual_disk, and not an increment). Refuses, before any write,
+    a target not larger than the disk, larger than the group's free space, or not a
+    whole number of the group's physical partitions; rootvg is refused. The
+    partition size is read with a read-only ``lsvg`` on the VIOS, so the HMC CLI
+    (SSH) must be configured. Each client partition a mapping of the disk serves
+    must pass the ownership check; ``rescan_required`` then says its OS must rescan
+    to see the new size. A failure after the write was sent reports that the growth
+    may have been applied: read the size before acting. Nothing is retried.
+
+    This writes the whole VolumeGroup. The HMC may ignore If-Match (observed
+    on V10R3 M1060), so callers must serialize writers to the same VolumeGroup.
+
+    Args:
+        vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
+        vg: Volume-group name or UUID from ``hmc_list_volume_groups``.
+        disk_name: Name of the virtual disk to grow.
+        size_gib: New total size in whole GiB, larger than the current size.
+        ownership_override: Bypass LPAR ownership rejection after operator approval.
+        profile: TOML profile name, or the environment-default HMC when omitted.
+        system_name_or_uuid: Optional managed system that scopes a VIOS name.
+    """
+
+    check_volume_group_target(vios_name_or_uuid, vg, system_name_or_uuid)
+    checked_storage_selector(disk_name, "disk name")
+
+    async def operation(hmc: HMCClient) -> dict[str, Any]:
+        result = await extend_virtual_disk(
+            hmc,
+            vios_name_or_uuid,
+            vg,
+            disk_name,
+            size_gib,
+            system_name_or_uuid=system_name_or_uuid,
+            ownership_override=ownership_override,
+        )
+        return {
+            "disk_name": result.growth.name,
+            "previous_size_gib": _gib(result.growth.previous_gib),
+            "size_gib": result.growth.size_gib,
+            "rescan_required": result.rescan_required,
+            "mapped_lpar_uuids": list(result.mapped_lpar_uuids),
+        }
+
+    return with_client(operation, profile=profile)
+
+
 @tool(effect="mutate", operation="storage.map", target_kind="vios")
 def hmc_map_storage_to_lpar(
     lpar_name_or_uuid: str,
@@ -513,6 +584,55 @@ def hmc_create_media_repository(
         operation,
         profile=profile,
     )
+
+
+@tool(effect="mutate", operation="media.resize_repository", target_kind="vios")
+def hmc_resize_media_repository(
+    vios_name_or_uuid: str,
+    vg: str,
+    size_gib: GrowthGib,
+    profile: str | None = None,
+    system_name_or_uuid: str | None = None,
+) -> dict[str, Any]:
+    """Grow the media repository to a target size in GiB; growth is permanent.
+
+    ``size_gib`` is the new total size in whole GiB (not MiB as in
+    hmc_create_media_repository, and not an increment). Refuses, before any write,
+    a target not larger than the repository, larger than the group's free space, or
+    not a whole number of the group's physical partitions; rootvg is refused. The
+    partition size is read with a read-only ``lsvg`` on the VIOS, so the HMC CLI (SSH) must be
+    configured. The repository's media must read back unchanged. A failure after the
+    write was sent reports that the growth may have been applied: read the size
+    before acting. Nothing is retried.
+
+    This writes the whole VolumeGroup. The HMC may ignore If-Match (observed
+    on V10R3 M1060), so callers must serialize writers to the same VolumeGroup.
+
+    Args:
+        vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
+        vg: Volume-group name or UUID holding the repository.
+        size_gib: New total size in whole GiB, larger than the current size.
+        profile: TOML profile name, or the environment-default HMC when omitted.
+        system_name_or_uuid: Optional managed system that scopes a VIOS name.
+    """
+
+    check_volume_group_target(vios_name_or_uuid, vg, system_name_or_uuid)
+
+    async def operation(hmc: HMCClient) -> dict[str, Any]:
+        growth = await resize_media_repository(
+            hmc,
+            vios_name_or_uuid,
+            vg,
+            size_gib,
+            system_name_or_uuid=system_name_or_uuid,
+        )
+        return {
+            "repository_name": growth.name,
+            "previous_size_gib": _gib(growth.previous_gib),
+            "size_gib": growth.size_gib,
+        }
+
+    return with_client(operation, profile=profile)
 
 
 @tool(effect="mutate", operation="media.create", target_kind="vios")

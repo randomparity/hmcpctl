@@ -3,23 +3,33 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
-from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
+from hmcpctl.client.client_storage import (
+    PartitionSize,
+    SizeGrowth,
+    mapping_lpar_uuid,
+    storage_mapping_id,
+)
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
 
-from ...documents.storage import StorageKind
+from ...documents.storage import StorageKind, storage_items
 from ...errors import HMCError
 from ...jobs import JobOutcome, job_identifier, job_outcome
 from ...resource_identity import (
     is_uuid,
     resolve_lpar_uuid,
+    resolve_system_name,
     resolve_vios_uuid,
 )
+from ...ssh.transport import run_hmc_command
+from ...xmlutil import leaf_text
 
 
 @dataclass(frozen=True)
@@ -316,6 +326,39 @@ def _names_disk_inline(backing: dict[str, Any], vg_uuid: str, disk_name: str) ->
     return not group_link or group_link.rstrip("/").lower().endswith(suffix)
 
 
+def disk_mappings(
+    mappings: list[dict[str, Any]], vg_uuid: str, disk_name: str
+) -> list[dict[str, Any]]:
+    """The VIOS mappings whose backing storage is the named virtual disk.
+
+    The mappings are already scoped to one VIOS. A link must end in exactly
+    *disk_name* (``lv1`` never matches ``lv10``) and any VolumeGroup it names
+    must be *vg_uuid*.
+    """
+    found = []
+    for mapping in mappings:
+        storage = mapping.get("Storage")
+        backing_storage = (
+            storage.get("VirtualDisk") if isinstance(storage, dict) else None
+        )
+        if isinstance(backing_storage, dict) and (
+            _links_disk(backing_storage.get("href", ""), vg_uuid, disk_name)
+            or _names_disk_inline(backing_storage, vg_uuid, disk_name)
+        ):
+            found.append(mapping)
+    return found
+
+
+def _links_disk(storage_link: str, vg_uuid: str, disk_name: str) -> bool:
+    head, separator, name = (
+        urlparse(storage_link).path.rstrip("/").rpartition("/VirtualDisk/")
+    )
+    if not separator or name != disk_name:
+        return False
+    _, group_separator, group = head.rpartition("/VolumeGroup/")
+    return not group_separator or group.lower() == vg_uuid.lower()
+
+
 async def delete_virtual_disk(
     hmc: HMCClient,
     vios_name_or_uuid: str,
@@ -354,24 +397,14 @@ async def delete_virtual_disk(
     )
     vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg_uuid)
     mappings = await hmc.list_storage_mappings(vios_uuid)
-    disk_link = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}/VirtualDisk/{disk_name}"
-
-    for mapping in mappings:
-        backing_storage = mapping.get("Storage", {}).get("VirtualDisk", {})
-        if isinstance(backing_storage, dict):
-            storage_link = backing_storage.get("href", "")
-            if (
-                disk_link in storage_link
-                or storage_link.endswith(f"VirtualDisk/{disk_name}")
-                or _names_disk_inline(backing_storage, vg_uuid, disk_name)
-            ):
-                lpar = mapping.get("AssociatedLogicalPartition", {})
-                lpar_name = lpar.get("PartitionName", lpar.get("href", "unknown"))
-                raise HMCError(
-                    f"Cannot delete virtual disk {disk_name!r}: it is mapped to "
-                    f"LPAR {lpar_name!r}. Use detach_storage_mapping first to "
-                    "remove the mapping."
-                )
+    for mapping in disk_mappings(mappings, vg_uuid, disk_name):
+        lpar = mapping.get("AssociatedLogicalPartition", {})
+        lpar_name = lpar.get("PartitionName", lpar.get("href", "unknown"))
+        raise HMCError(
+            f"Cannot delete virtual disk {disk_name!r}: it is mapped to "
+            f"LPAR {lpar_name!r}. Use detach_storage_mapping first to "
+            "remove the mapping."
+        )
 
     return StorageMutationResult.from_raw(
         await hmc.delete_virtual_disk(vios_uuid, vg_uuid, disk_name)
@@ -495,3 +528,173 @@ async def detach_storage_mapping(
     location = await read_change_location(hmc, lpar_uuid)
     await hmc.delete_storage_mapping(vios_uuid, mapping_id, lpar_uuid)
     return StorageMutationResult(None, change_location=location)
+
+
+#: A volume-group name the VIOS ``lsvg`` command can take. It travels inside a
+#: quoted ``viosvrcmd -c`` string, so only the AIX name characters are admitted,
+#: and never a leading ``-`` that ``lsvg`` would read as a flag.
+VG_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
+_PARTITION_SIZE_FIELD = re.compile(r"PP SIZE:[^\n]*")
+_PARTITION_SIZE = re.compile(r"PP SIZE:\s+([0-9]{1,7}) megabyte\(s\)(?:\s|$)")
+
+
+def lsvg_command(system_name: str, vios_id: int, vg_name: str) -> str:
+    """Return the read-only ``viosvrcmd`` that describes one volume group."""
+    if type(vios_id) is not int or vios_id <= 0:
+        raise ValueError(f"VIOS partition id {vios_id!r} must be a positive integer")
+    if not isinstance(vg_name, str) or not VG_NAME.fullmatch(vg_name):
+        raise ValueError(
+            f"volume group name {vg_name!r} must be 1-15 letters, digits, '_', '.' "
+            "or '-', not starting with '-'; the VIOS partition-size read cannot "
+            "address it"
+        )
+    return (
+        f"viosvrcmd -m {shlex.quote(system_name)} --id {vios_id} "
+        f"-c {shlex.quote('lsvg ' + vg_name)}"
+    )
+
+
+def partition_size_mib(listing: str) -> int:
+    """The physical-partition size, in MiB, from ``lsvg <vg>`` or ``lslv`` output.
+
+    Exactly one ``PP SIZE:`` field must appear, in ``megabyte(s)``; another unit
+    is refused rather than converted.
+    """
+    fields = _PARTITION_SIZE_FIELD.findall(listing)
+    size = _PARTITION_SIZE.match(fields[0]) if len(fields) == 1 else None
+    if size is None:
+        raise HMCError(
+            f"the VIOS listing carries {len(fields)} 'PP SIZE:' fields, not one in "
+            "'<n> megabyte(s)'; the partition size cannot be read, so nothing was "
+            "written"
+        )
+    return int(size.group(1))
+
+
+async def _vios_native_identity(hmc: HMCClient, vios_uuid: str) -> tuple[str, int]:
+    """The managed-system name and partition id ``viosvrcmd`` addresses the VIOS by."""
+    entry = await hmc.get_vios(vios_uuid)
+    resource = entry.get("Resource") if isinstance(entry, dict) else None
+    resource = resource if isinstance(resource, dict) else {}
+    native = leaf_text(resource.get("PartitionID"))
+    link = resource.get("AssociatedManagedSystem")
+    href = link.get("href") if isinstance(link, Mapping) else None
+    _, marker, system_uuid = (
+        urlparse(href).path.rpartition("/ManagedSystem/")
+        if isinstance(href, str)
+        else ("", "", "")
+    )
+    if (
+        not isinstance(native, str)
+        or not re.fullmatch(r"[1-9][0-9]*", native)
+        or not marker
+        or not is_uuid(system_uuid)
+    ):
+        raise HMCError(
+            f"VIOS {vios_uuid} has no usable PartitionID or AssociatedManagedSystem "
+            "link; nothing was submitted"
+        )
+    return await resolve_system_name(hmc, system_uuid), int(native)
+
+
+#: ``lsvg`` prints about a kilobyte; anything far larger is not its answer.
+_LSVG_OUTPUT_BYTES = 16_384
+
+
+def _partition_size_reader(hmc: HMCClient, vios_uuid: str) -> PartitionSize:
+    """Read a volume group's partition size with one read-only VIOS ``lsvg``."""
+
+    async def read(vg_name: str) -> int:
+        system_name, vios_id = await _vios_native_identity(hmc, vios_uuid)
+        listing = await run_hmc_command(
+            hmc.config,
+            lsvg_command(system_name, vios_id, vg_name),
+            max_output_bytes=_LSVG_OUTPUT_BYTES,
+        )
+        return partition_size_mib(listing)
+
+    return read
+
+
+@dataclass(frozen=True)
+class DiskGrowthResult:
+    """A grown virtual disk and the client partitions that must rescan to see it."""
+
+    growth: SizeGrowth
+    mapped_lpar_uuids: tuple[str, ...]
+
+    @property
+    def rescan_required(self) -> bool:
+        return bool(self.mapped_lpar_uuids)
+
+
+async def _authorize_disk_clients(
+    hmc: HMCClient,
+    vios_uuid: str,
+    vg_uuid: str,
+    disk_name: str,
+    *,
+    ownership_override: bool,
+) -> tuple[str, ...]:
+    """Authorize every client partition a mapping of the disk serves, fail-closed."""
+    entry = await hmc._guarded_mapping_view(vios_uuid)
+    rows = storage_items(
+        entry["Resource"].get("VirtualSCSIMappings"), "VirtualSCSIMapping"
+    )
+    authorized: list[str] = []
+    for mapping in disk_mappings(rows, vg_uuid, disk_name):
+        lpar_uuid = mapping_lpar_uuid(mapping)
+        if lpar_uuid is None:
+            raise ValueError(
+                f"Refusing to extend virtual disk {disk_name!r}: a mapping of it names "
+                "no client partition, so its owner cannot be authorized. Nothing was "
+                "written."
+            )
+        authorized.append(
+            await resolve_and_authorize_lpar_mutation(
+                hmc, lpar_uuid, ownership_override=ownership_override
+            )
+        )
+    return tuple(dict.fromkeys(authorized))
+
+
+async def extend_virtual_disk(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    vg: str,
+    disk_name: str,
+    size_gib: int,
+    *,
+    system_name_or_uuid: str | None = None,
+    ownership_override: bool = False,
+) -> DiskGrowthResult:
+    """Grow a virtual disk to ``size_gib`` whole GiB (ADR 0399).
+
+    ``vg`` accepts a volume-group name or UUID on the selected VIOS. Each client
+    partition a mapping of the disk serves must pass the ownership check first.
+    The partition-size read runs ``lsvg`` on the VIOS over the HMC CLI.
+
+    Raises:
+        ResourceNotFoundError: If the VIOS or optional managed-system selector
+            cannot be resolved.
+        ValueError: If a selector or ``size_gib`` is invalid, or a mapping of the
+            disk names no client partition.
+        PermissionError: If a mapped client partition is not authorized.
+        HMCError: If a refusal check fails, or the write fails or may have been
+            applied.
+    """
+    vios_uuid = await resolve_vios_uuid(
+        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
+    )
+    vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg)
+    clients = await _authorize_disk_clients(
+        hmc, vios_uuid, vg_uuid, disk_name, ownership_override=ownership_override
+    )
+    growth = await hmc.extend_virtual_disk(
+        vios_uuid,
+        vg_uuid,
+        disk_name,
+        size_gib,
+        partition_size=_partition_size_reader(hmc, vios_uuid),
+    )
+    return DiskGrowthResult(growth, clients)

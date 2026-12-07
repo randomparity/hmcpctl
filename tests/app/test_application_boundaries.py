@@ -130,8 +130,9 @@ def test_create_mcp_returns_independent_complete_applications():
     # #643 adds five persistent-memory volume tools (ADR 0373); #663 adds hmc_get_adapter.
     # #1976 adds the shared processor pool update.
     # #1978 adds volume-group extend, reduce and delete (ADR 0379).
-    assert len(asyncio.run(first.list_tools(run_middleware=False))) == 218
-    assert len(asyncio.run(second.list_tools(run_middleware=False))) == 218
+    # #1979 adds virtual-disk and media-repository growth (ADR 0399).
+    assert len(asyncio.run(first.list_tools(run_middleware=False))) == 220
+    assert len(asyncio.run(second.list_tools(run_middleware=False))) == 220
 
 
 def test_operations_do_not_import_application_modules():

@@ -3920,6 +3920,20 @@
       ]
     },
     {
+      "operation": "media.resize_repository",
+      "implementation": {
+        "state": "implemented",
+        "implemented_scope": [
+          {
+            "variant": "whole-gib-growth-of-repository",
+            "parameters": []
+          }
+        ],
+        "missing_scope": []
+      },
+      "evidence": []
+    },
+    {
       "operation": "storage.list_mappings",
       "implementation": {
         "state": "implemented",
@@ -4684,6 +4698,20 @@
         "implemented_scope": [
           {
             "variant": "free-physical-volumes",
+            "parameters": []
+          }
+        ],
+        "missing_scope": []
+      },
+      "evidence": []
+    },
+    {
+      "operation": "storage.extend_disk",
+      "implementation": {
+        "state": "implemented",
+        "implemented_scope": [
+          {
+            "variant": "whole-gib-growth-of-named-disk",
             "parameters": []
           }
         ],

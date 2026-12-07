@@ -17,8 +17,8 @@ Usage:
 `--no-sync` is required: a bare `uv run` prunes the `app` extra and the runner
 stops importing (AGENTS.md).
 
-Registered subtasks span 0 through 77; 26 to 36 are other arms' row ids.
-ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76 and ST77 require named groups and are excluded from default and all selections.
+Registered subtasks span 0 through 78; 26 to 36 are other arms' row ids.
+ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76, ST77 and ST78 require named groups and are excluded from default and all selections.
 Subtasks 9, 11, 37, 38, 39, 40, 41, 42, 45, 46, 71, 72, 73 and 74 SKIP outside their
 own `network`, `users`, `vios-backup`, `pcm`, `lpar-config`, `storage` and
 `lpar-power`, `partition-profile-contract`, `partition-profiles`,
@@ -136,6 +136,7 @@ from live_test.arms.provisioning import (
 from live_test.arms.sriov import exercise_sriov_assignment
 from live_test.arms.storage import inventory_storage
 from live_test.arms.storage_lifecycle import exercise_disk_lifecycle
+from live_test.arms.storage_resize import exercise_vdisk_resize
 from live_test.arms.storage_volume_group import exercise_volume_group
 from live_test.arms.system_profiles import exercise_system_profiles
 from live_test.arms.users import exercise_users, inventory_users
@@ -762,6 +763,7 @@ SUBTASKS = {
     75: exercise_processor_pool,
     76: exercise_partition_processor_pool,
     77: exercise_product_netboot,
+    78: exercise_vdisk_resize,
 }
 _SCENARIO_MODULES = frozenset(inspect.getmodule(task) for task in SUBTASKS.values())
 
@@ -854,6 +856,9 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     # between its create and cleanup (#1850, ADR 0328).
     "vg-if-match": [0, 42],
     "vg-lifecycle": [0, 42],
+    # Not in "all": grows a scratch disk and, only with LIVE_TEST_REPOSITORY_RESIZE_GIB,
+    # permanently grows the media repository by one GiB (#1979, ADR 0399).
+    "vdisk-resize": [0, 78],
     "all": list(range(26)),
 }
 

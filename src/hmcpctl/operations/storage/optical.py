@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
-from urllib.parse import urlparse
 
-from hmcpctl.client.client_storage import storage_mapping_id
+from hmcpctl.client.client_storage import SizeGrowth, storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import read_change_location
@@ -17,9 +15,7 @@ from hmcpctl.operations.lpar.profiles.sync import read_change_location
 from ...audit import records as audit
 from ...errors import HMCError
 from ...resource_identity import (
-    is_uuid,
     resolve_lpar_uuid,
-    resolve_system_name,
     resolve_vios_uuid,
 )
 from ...ssh.transport import HMCCLIError, run_hmc_command
@@ -34,8 +30,10 @@ from ...xmlutil import leaf_text
 from .resources import (
     StorageMutationResult,
     _optional_number,
+    _partition_size_reader,
     _required_text,
     _resource,
+    _vios_native_identity,
     resolve_volume_group_uuid,
 )
 
@@ -109,6 +107,38 @@ async def create_media_repository(
             vg_uuid,
             size_mib,
         )
+    )
+
+
+async def resize_media_repository(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    vg: str,
+    size_gib: int,
+    *,
+    system_name_or_uuid: str | None = None,
+) -> SizeGrowth:
+    """Grow the volume group's media repository to ``size_gib`` whole GiB (ADR 0399).
+
+    ``vg`` accepts a volume-group name or UUID on the selected VIOS. The
+    partition-size read runs ``lsvg`` on the VIOS over the HMC CLI.
+
+    Raises:
+        ResourceNotFoundError: If the VIOS or optional managed-system selector
+            cannot be resolved.
+        ValueError: If a selector or ``size_gib`` is invalid.
+        HMCError: If a refusal check fails, or the write fails or may have been
+            applied.
+    """
+    vios_uuid = await resolve_vios_uuid(
+        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
+    )
+    vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg)
+    return await hmc.resize_media_repository(
+        vios_uuid,
+        vg_uuid,
+        size_gib,
+        partition_size=_partition_size_reader(hmc, vios_uuid),
     )
 
 
@@ -495,32 +525,6 @@ async def _optical_device(
             "rule [A-Za-z0-9_]{1,15}; these tools cannot address it"
         )
     return names[0]
-
-
-async def _vios_native_identity(hmc: HMCClient, vios_uuid: str) -> tuple[str, int]:
-    """The managed-system name and partition id ``viosvrcmd`` addresses the VIOS by."""
-    entry = await hmc.get_vios(vios_uuid)
-    resource = entry.get("Resource") if isinstance(entry, dict) else None
-    resource = resource if isinstance(resource, dict) else {}
-    native = leaf_text(resource.get("PartitionID"))
-    link = resource.get("AssociatedManagedSystem")
-    href = link.get("href") if isinstance(link, Mapping) else None
-    _, marker, system_uuid = (
-        urlparse(href).path.rpartition("/ManagedSystem/")
-        if isinstance(href, str)
-        else ("", "", "")
-    )
-    if (
-        not isinstance(native, str)
-        or not re.fullmatch(r"[1-9][0-9]*", native)
-        or not marker
-        or not is_uuid(system_uuid)
-    ):
-        raise HMCError(
-            f"VIOS {vios_uuid} has no usable PartitionID or AssociatedManagedSystem "
-            "link; nothing was submitted"
-        )
-    return await resolve_system_name(hmc, system_uuid), int(native)
 
 
 async def _change_optical_media(

@@ -33,6 +33,7 @@ from hmcpctl.server_tools.storage.resources import (
     hmc_delete_media_repository,
     hmc_delete_volume_group,
     hmc_detach_storage_mapping,
+    hmc_extend_virtual_disk,
     hmc_get_shared_storage_pool,
     hmc_list_clusters,
     hmc_list_shared_storage_pools,
@@ -40,6 +41,7 @@ from hmcpctl.server_tools.storage.resources import (
     hmc_load_optical_media,
     hmc_map_storage_to_lpar,
     hmc_mount_optical_media,
+    hmc_resize_media_repository,
     hmc_unload_optical_media,
 )
 from hmcpctl.server_tools.virtualization.adapters import (
@@ -545,6 +547,80 @@ def test_delete_volume_group_tool_passes_consent_through(
         "acknowledge_data_loss": consent,
         "system_name_or_uuid": None,
     }
+
+
+def test_extend_virtual_disk_tool_projects_the_growth(monkeypatch, mock_hmc):
+    from decimal import Decimal
+
+    from hmcpctl.client.client_storage import SizeGrowth
+    from hmcpctl.operations.storage.resources import DiskGrowthResult
+
+    _hmc_env(monkeypatch)
+    seen = []
+
+    async def fake(_hmc, *args, **kwargs):
+        seen.append((args, kwargs))
+        return DiskGrowthResult(SizeGrowth("vd-A", Decimal("1.5"), 2), ())
+
+    monkeypatch.setattr(storage_tools, "extend_virtual_disk", fake)
+
+    result = hmc_extend_virtual_disk(
+        VIOS_UUID, "vg-R1", "vd-A", 2, ownership_override=True
+    )
+
+    assert result == {
+        "disk_name": "vd-A",
+        "previous_size_gib": 1.5,
+        "size_gib": 2,
+        "rescan_required": False,
+        "mapped_lpar_uuids": [],
+    }
+    assert seen == [
+        (
+            (VIOS_UUID, "vg-R1", "vd-A", 2),
+            {"system_name_or_uuid": None, "ownership_override": True},
+        )
+    ]
+
+
+def test_resize_media_repository_tool_projects_the_growth(monkeypatch, mock_hmc):
+    from decimal import Decimal
+
+    from hmcpctl.client.client_storage import SizeGrowth
+
+    _hmc_env(monkeypatch)
+
+    async def fake(_hmc, vios, vg, size_gib, **kwargs):
+        assert (vios, vg, size_gib, kwargs) == (
+            VIOS_UUID,
+            "vg-R1",
+            11,
+            {"system_name_or_uuid": None},
+        )
+        return SizeGrowth("VMLibrary", Decimal(10), 11)
+
+    monkeypatch.setattr(storage_tools, "resize_media_repository", fake)
+
+    assert hmc_resize_media_repository(VIOS_UUID, "vg-R1", 11) == {
+        "repository_name": "VMLibrary",
+        "previous_size_gib": 10,
+        "size_gib": 11,
+    }
+
+
+@pytest.mark.parametrize("size_gib", [0, 1_048_577])
+def test_growth_size_schema_is_bounded(size_gib):
+    from pydantic import TypeAdapter, ValidationError
+
+    with pytest.raises(ValidationError):
+        TypeAdapter(storage_tools.GrowthGib).validate_python(size_gib)
+
+
+def test_extend_virtual_disk_tool_refuses_a_blank_disk_name(monkeypatch):
+    _hmc_env(monkeypatch)
+
+    with pytest.raises(ValueError, match="disk name"):
+        hmc_extend_virtual_disk(VIOS_UUID, "vg-R1", " ", 2)
 
 
 def test_create_volume_group_declares_hmc_resource_result() -> None:

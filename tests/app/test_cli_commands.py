@@ -3222,6 +3222,71 @@ def test_storage_volume_group_changes_forward_arguments(
     assert "readback confirmed" in result.stdout
 
 
+def test_storage_extend_disk_prints_the_growth(fake_hmc, monkeypatch):
+    from decimal import Decimal
+
+    from hmcpctl.client.client_storage import SizeGrowth
+    from hmcpctl.operations.storage.resources import DiskGrowthResult
+
+    seen = []
+
+    async def fake(_hmc, *args, **kwargs):
+        seen.append((args, kwargs))
+        return DiskGrowthResult(SizeGrowth("vd-A", Decimal(1), 2), ("lpar-uuid",))
+
+    monkeypatch.setattr(cli_storage_resources, "extend_virtual_disk", fake)
+    argv = ["extend-disk", VIOS_UUID, "--vg", "vg-R1", "--name", "vd-A"]
+
+    result = RUNNER.invoke(
+        cli.app, ["storage", *argv, "--size-gib", "2", "--yes", "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert seen == [
+        (
+            (VIOS_UUID, "vg-R1", "vd-A", 2),
+            {"system_name_or_uuid": None, "ownership_override": False},
+        )
+    ]
+    payload = json.loads(result.stdout)
+    assert payload["previous_size_gib"] == 1 and payload["size_gib"] == 2
+    assert payload["rescan_required"] is True
+    assert payload["mapped_lpar_uuids"] == ["lpar-uuid"]
+
+
+def test_storage_resize_media_repo_prints_the_growth(fake_hmc, monkeypatch):
+    from decimal import Decimal
+
+    from hmcpctl.client.client_storage import SizeGrowth
+
+    seen = []
+
+    async def fake(_hmc, *args, **kwargs):
+        seen.append((args, kwargs))
+        return SizeGrowth("VMLibrary", Decimal("10.5"), 11)
+
+    monkeypatch.setattr(cli_storage_resources, "resize_media_repository", fake)
+    argv = ["resize-media-repo", VIOS_UUID, "--vg", "vg-R1", "--size-gib", "11"]
+
+    result = RUNNER.invoke(cli.app, ["storage", *argv, "--yes", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [((VIOS_UUID, "vg-R1", 11), {"system_name_or_uuid": None})]
+    payload = json.loads(result.stdout)
+    assert payload["target"] == "VMLibrary"
+    assert payload["previous_size_gib"] == 10.5 and payload["size_gib"] == 11
+
+
+@pytest.mark.parametrize("size", ["0", "1048577", "1.5"])
+def test_storage_growth_refuses_an_invalid_size(fake_hmc, size):
+    argv = ["resize-media-repo", VIOS_UUID, "--vg", "vg-R1", "--size-gib", size]
+
+    result = RUNNER.invoke(cli.app, ["storage", *argv, "--yes"])
+
+    assert result.exit_code == 2
+    assert fake_hmc.calls == []
+
+
 def test_storage_create_vg_requires_pvs(fake_hmc):
     result = RUNNER.invoke(
         cli.app,

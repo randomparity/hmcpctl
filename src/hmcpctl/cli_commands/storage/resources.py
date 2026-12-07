@@ -7,6 +7,7 @@ import shlex
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from decimal import Decimal
 from enum import Enum
 from typing import Any
 
@@ -36,6 +37,7 @@ from hmcpctl.operations.storage.optical import (
     list_optical_media,
     load_optical_media,
     mount_optical_media,
+    resize_media_repository,
     unload_optical_media,
     unmount_optical_media,
 )
@@ -45,6 +47,7 @@ from hmcpctl.operations.storage.resources import (
     create_volume_group,
     delete_virtual_disk,
     detach_storage_mapping,
+    extend_virtual_disk,
     list_storage_mappings,
     list_volume_groups,
     map_storage,
@@ -562,6 +565,91 @@ def storage_delete_disk(
     )
 
 
+def _growth_gib(value: Decimal) -> int | float:
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def storage_extend_disk(
+    vios: str = typer.Argument(..., help="VIOS name or UUID"),
+    vg: str = typer.Option(..., "--vg", help="Volume Group name or UUID"),
+    name: str = typer.Option(..., "--name", "-n", help="Virtual disk name"),
+    size_gib: int = typer.Option(
+        ...,
+        "--size-gib",
+        min=1,
+        max=1_048_576,
+        help="New total size in whole GiB (not MiB, not an increment)",
+    ),
+    ownership_override: bool = typer.Option(
+        False,
+        "--ownership-override",
+        help="Bypass LPAR ownership protection after operator approval",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Confirm this mutation; required without terminal stdin",
+    ),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Managed system name or UUID"
+    ),
+    as_json: bool = typer.Option(False, "--json", "-j", help="Output JSON"),
+    format: InventoryFormat | None = typer.Option(
+        None,
+        "--format",
+        help="Output format (default: table on TTY, tsv when redirected)",
+    ),
+) -> None:
+    """Grow a virtual disk to a total size in GiB (permanent; never shrinks).
+
+    Refuses rootvg, a target not larger than the disk, beyond the group's free
+    space, or not a whole number of physical partitions. Reads the partition size
+    with lsvg over the HMC CLI. A mapped disk's client partitions must pass the
+    ownership check and must rescan to see the new size. Serialize writers to the
+    same Volume Group.
+    """
+    _validate_vg_input(vios, vg, system)
+    try:
+        checked_storage_selector(name, "disk name")
+    except ValueError as exc:
+        usage_error(f"Invalid value: {exc}")
+    selected = resolve_inventory_format(as_json, format)
+    _confirm_storage(
+        yes,
+        f"Grow virtual disk '{terminal_field(name, err=True)}' in VG "
+        f"{terminal_field(vg, err=True)} to {size_gib} GiB? Growth is permanent.",
+    )
+    result = with_client(
+        lambda hmc: extend_virtual_disk(
+            hmc,
+            vios,
+            vg,
+            name,
+            size_gib,
+            system_name_or_uuid=system,
+            ownership_override=ownership_override,
+        )
+    )
+    _print_mutation(
+        {
+            "operation": "extend-disk",
+            "verification": "readback confirmed",
+            "target": result.growth.name,
+            "vios": vios,
+            "system": system,
+            "vg": vg,
+            "previous_size_gib": _growth_gib(result.growth.previous_gib),
+            "size_gib": result.growth.size_gib,
+            "rescan_required": result.rescan_required,
+            "mapped_lpar_uuids": list(result.mapped_lpar_uuids),
+        },
+        selected,
+        False,
+        details_payload=None,
+    )
+
+
 def storage_attach_disk(
     lpar: str = typer.Argument(..., help="Target LPAR name or UUID"),
     vios: str = typer.Option(..., "--vios", help="VIOS name or UUID"),
@@ -805,6 +893,67 @@ def storage_create_media_repo(
         details_payload=result.raw,
         job=result.job,
         location=result.change_location,
+    )
+
+
+def storage_resize_media_repo(
+    vios: str = typer.Argument(..., help="VIOS name or UUID"),
+    vg: str = typer.Option(..., "--vg", help="Volume Group name or UUID"),
+    size_gib: int = typer.Option(
+        ...,
+        "--size-gib",
+        min=1,
+        max=1_048_576,
+        help="New total size in whole GiB (not MiB, not an increment)",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Confirm this mutation; required without terminal stdin",
+    ),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Managed system name or UUID"
+    ),
+    as_json: bool = typer.Option(False, "--json", "-j", help="Output JSON"),
+    format: InventoryFormat | None = typer.Option(
+        None,
+        "--format",
+        help="Output format (default: table on TTY, tsv when redirected)",
+    ),
+) -> None:
+    """Grow the media repository to a total size in GiB (permanent; never shrinks).
+
+    Refuses rootvg, a target not larger than the repository, beyond the group's
+    free space, or not a whole number of physical partitions. Reads the partition
+    size with lsvg over the HMC CLI. Serialize writers to the same Volume Group.
+    """
+    _validate_vg_input(vios, vg, system)
+    selected = resolve_inventory_format(as_json, format)
+    _confirm_storage(
+        yes,
+        f"Grow the media repository in VG {terminal_field(vg, err=True)} to "
+        f"{size_gib} GiB? Growth is permanent.",
+    )
+    growth = with_client(
+        lambda hmc: resize_media_repository(
+            hmc, vios, vg, size_gib, system_name_or_uuid=system
+        )
+    )
+    _print_mutation(
+        {
+            "operation": "resize-media-repo",
+            "verification": "readback confirmed",
+            "target": growth.name,
+            "vios": vios,
+            "system": system,
+            "vg": vg,
+            "previous_size_gib": _growth_gib(growth.previous_gib),
+            "size_gib": growth.size_gib,
+        },
+        selected,
+        False,
+        details_payload=None,
     )
 
 
@@ -1537,9 +1686,11 @@ def register_commands(group: typer.Typer) -> None:
     group.command("delete-vg")(storage_delete_vg)
     group.command("create-disk")(storage_create_disk)
     group.command("delete-disk")(storage_delete_disk)
+    group.command("extend-disk")(storage_extend_disk)
     group.command("attach-disk")(storage_attach_disk)
     group.command("map")(storage_map)
     group.command("create-media-repo")(storage_create_media_repo)
+    group.command("resize-media-repo")(storage_resize_media_repo)
     group.command("create-media")(storage_create_media)
     group.command("delete-media-repo")(storage_delete_media_repo)
     group.command("delete-media")(storage_delete_media)

@@ -6,15 +6,15 @@ This reference covers every tool the server registers, including the ones a defa
 
 The Summary column on each domain page is the first line of the tool's MCP description. The complete text, including the conditions under which a tool refuses, is the tool handler's docstring under `src/hmcpctl/server_tools/`. An MCP client receives that docstring's prose as the tool's description and its argument detail in the input schema; `Returns:` and `Raises:` sections are not sent.
 
-- **219** tools are registered.
-- **218** are callable in a default deployment.
+- **221** tools are registered.
+- **220** are callable in a default deployment.
 - **11** are listed by `tools/list` in a default deployment (ADR 0330); `hmc_search_tools` finds the rest, which are called by name or through `hmc_invoke_tool`.
 
 | Effect class | Tools |
 | --- | --- |
 | `arbitrary-command` | 1 |
 | `destructive` | 52 |
-| `mutate` | 70 |
+| `mutate` | 72 |
 | `read` | 96 |
 
 ## Maturity vocabulary
@@ -42,7 +42,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `job` | 2 | [job.md](job.md) |
 | `lpar` | 52 | [lpar.md](lpar.md) |
 | `lpar_profile` | 11 | [lpar_profile.md](lpar_profile.md) |
-| `media` | 12 | [media.md](media.md) |
+| `media` | 13 | [media.md](media.md) |
 | `memory_pool` | 2 | [memory_pool.md](memory_pool.md) |
 | `metrics` | 4 | [metrics.md](metrics.md) |
 | `network` | 7 | [network.md](network.md) |
@@ -59,7 +59,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `resource_role` | 1 | [resource_role.md](resource_role.md) |
 | `snapshot` | 4 | [snapshot.md](snapshot.md) |
 | `sriov` | 3 | [sriov.md](sriov.md) |
-| `storage` | 11 | [storage.md](storage.md) |
+| `storage` | 12 | [storage.md](storage.md) |
 | `system` | 9 | [system.md](system.md) |
 | `system_profile` | 5 | [system_profile.md](system_profile.md) |
 | `task_role` | 1 | [task_role.md](task_role.md) |
@@ -141,6 +141,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `hmc_dlpar_proc` | `mutate` | [lpar.md](lpar.md) |
 | `hmc_dump_restart_lpar` | `destructive` | [lpar.md](lpar.md) |
 | `hmc_effective_permissions` | `read` | [permissions.md](permissions.md) |
+| `hmc_extend_virtual_disk` | `mutate` | [storage.md](storage.md) |
 | `hmc_extend_volume_group` | `mutate` | [storage.md](storage.md) |
 | `hmc_find_placement` | `read` | [placement.md](placement.md) |
 | `hmc_fleet_health` | `read` | [health.md](health.md) |
@@ -261,6 +262,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `hmc_rename_lpar` | `mutate` | [lpar.md](lpar.md) |
 | `hmc_rename_persistent_memory_volume` | `mutate` | [pmem.md](pmem.md) |
 | `hmc_reset_lpar_memory_statistics` | `destructive` | [lpar.md](lpar.md) |
+| `hmc_resize_media_repository` | `mutate` | [media.md](media.md) |
 | `hmc_restore_lpar_profiles` | `destructive` | [lpar_profile.md](lpar_profile.md) |
 | `hmc_restore_vios` | `destructive` | [vios.md](vios.md) |
 | `hmc_run_command` | `arbitrary-command` | [command.md](command.md) |

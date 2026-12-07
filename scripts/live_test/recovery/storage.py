@@ -10,6 +10,7 @@ from hmcpctl.ssh.commands import HMC_NO_RESULTS
 from live_test.arms import (
     provision_boot,
     storage_lifecycle,
+    storage_resize,
     storage_volume_group,
     vmedia_media_change,
 )
@@ -234,7 +235,9 @@ def lpar_inputs_from_document(
         boot_written=bool(saved_boot)
         or bool(recorded_calls(document, {20, 22}, {"hmc_set_lpar_boot_order"})),
         boot_baseline=_boot_baseline(document, saved_boot),
-        storage_ran=storage_lifecycle.SUBTASK in subtasks,
+        storage_ran=bool(
+            {storage_lifecycle.SUBTASK, storage_resize.SUBTASK} & set(subtasks)
+        ),
         media_change_vtds=_media_change_vtds(document),
         scratch_vg_ran=storage_volume_group.SUBTASK in subtasks
         or artifacts.get("storage_volume_group_name") is not None,

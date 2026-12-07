@@ -244,6 +244,8 @@ class LiveTestConfig:
     scratch_pvid: str = ""
     scratch_pv_name: str = ""
     scratch_vg_name: str = ""
+    #: ST78's one authorized repository target, in GiB; 0 leaves the repository alone.
+    repository_resize_gib: int = 0
     profile_artifact_suffix_hex_length: int = 16
     partition_profile_target: str = ""
     partition_profile_kind: str = "LogicalPartition"
@@ -425,6 +427,7 @@ class LiveTestConfig:
         "LIVE_TEST_SCRATCH_PVID": "scratch_pvid",
         "LIVE_TEST_SCRATCH_PV_NAME": "scratch_pv_name",
         "LIVE_TEST_SCRATCH_VG_NAME": "scratch_vg_name",
+        "LIVE_TEST_REPOSITORY_RESIZE_GIB": "repository_resize_gib",
         "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME": "dedicated_pcie_system_name",
         "LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX": "dedicated_pcie_lpar_prefix",
         "LIVE_TEST_DEDICATED_PCIE_PROFILE_NAME": "dedicated_pcie_profile_name",
@@ -550,6 +553,7 @@ def decode_saved_config(value: Any) -> LiveTestConfig:
     parsed.setdefault("scratch_pvid", "")
     parsed.setdefault("scratch_pv_name", "")
     parsed.setdefault("scratch_vg_name", "")
+    parsed.setdefault("repository_resize_gib", 0)
     parsed.setdefault("profile_artifact_suffix_hex_length", 16)
     for name in (
         "paging_expected_current_vios",

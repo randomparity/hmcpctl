@@ -18,6 +18,14 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 
 ### Added
 
+- `hmc_extend_virtual_disk` and `hmc_resize_media_repository`, with CLI `storage extend-disk`
+  and `storage resize-media-repo`, grow a virtual disk or the media repository to a target
+  size in whole GiB (#1979, ADR 0399). Growth is permanent and shrinking is refused. Each
+  refuses rootvg, a target beyond the group's free space, and a target that is not a whole
+  number of the group's physical partitions, which it reads with `lsvg` over the HMC CLI.
+  The result is verified by readback. A failure after the write is sent is reported as
+  possibly applied and is never retried. A mapped disk's client partitions must pass the
+  ownership check and must rescan to see the new size. Neither operation is verified live yet.
 - `hmc_extend_volume_group`, `hmc_reduce_volume_group` and `hmc_delete_volume_group`, with CLI
   `storage extend-vg`, `storage reduce-vg` and `storage delete-vg`, change VIOS volume groups
   (#2052, ADR 0379). Extend requires eligible free disks. Reduce and delete require an

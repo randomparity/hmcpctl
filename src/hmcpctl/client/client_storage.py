@@ -14,7 +14,8 @@ import re as _re
 import xml.etree.ElementTree as ET  # nosec B405
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
-from copy import copy
+from copy import copy, deepcopy
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urlparse
@@ -35,6 +36,7 @@ from ..documents.storage import (
     refuse_system_group,
     require_empty_group,
     storage_items,
+    storage_quantity,
     volume_group_state,
 )
 from ..errors import HMCError, HMCTLSFingerprintError, HMCTransportError
@@ -331,6 +333,240 @@ def _disks_named(disks: ET.Element, disk_name: str) -> list[ET.Element]:
         for disk in _children_named(disks, "VirtualDisk")
         if any(name.text == disk_name for name in _children_named(disk, "DiskName"))
     ]
+
+
+#: Reads the physical-partition size, in MiB, of the named volume group.
+PartitionSize = Callable[[str], Awaitable[int]]
+#: Finds the size node one growth changes and the logical-volume name it belongs to.
+_SizeLocator = Callable[[ET.Element], tuple[ET.Element, str]]
+_MAX_GROWTH_GIB = 1_048_576
+#: Group fields a growth changes besides its target (observed on V10R3, ADR 0399).
+_GROWTH_FREE_FIELDS = frozenset({"FreeSpace", "AvailableSize"})
+
+
+@dataclass(frozen=True)
+class SizeGrowth:
+    """One grown volume: its name, the size read before the write, and the target."""
+
+    name: str
+    previous_gib: Decimal
+    size_gib: int
+
+
+def _require_growth_target(size_gib: object) -> int:
+    if type(size_gib) is not int or not 1 <= size_gib <= _MAX_GROWTH_GIB:
+        raise ValueError(
+            f"size_gib must be a whole number of GiB from 1 to {_MAX_GROWTH_GIB}; "
+            f"got {size_gib!r}"
+        )
+    return size_gib
+
+
+def _single_child(parent: ET.Element, name: str, owner: str) -> ET.Element:
+    found = _children_named(parent, name)
+    if len(found) != 1:
+        raise HMCError(
+            f"{owner} has {len(found)} {name} values; expected one. Nothing was written.",
+            409,
+        )
+    return found[0]
+
+
+def _disk_size_node(disk_name: str) -> _SizeLocator:
+    def locate(vg_elem: ET.Element) -> tuple[ET.Element, str]:
+        matches = [
+            disk
+            for disks in _children_named(vg_elem, "VirtualDisks")
+            for disk in _disks_named(disks, disk_name)
+        ]
+        if len(matches) != 1:
+            raise HMCError(
+                f"Refusing to extend virtual disk {disk_name!r}: the volume group holds "
+                f"{len(matches)} virtual disks with that name; expected exactly one. "
+                "Nothing was written.",
+                409 if matches else 404,
+            )
+        owner = f"Virtual disk {disk_name!r}"
+        return _single_child(matches[0], "DiskCapacity", owner), disk_name
+
+    return locate
+
+
+def _repository_size_node(vg_elem: ET.Element) -> tuple[ET.Element, str]:
+    repositories = [
+        repository
+        for collection in _children_named(vg_elem, "MediaRepositories")
+        for repository in _children_named(collection, "VirtualMediaRepository")
+    ]
+    if len(repositories) != 1:
+        raise HMCError(
+            f"Refusing to resize the media repository: the volume group holds "
+            f"{len(repositories)} repositories; expected exactly one. Nothing was written.",
+            409 if repositories else 404,
+        )
+    owner = "The media repository"
+    name = (_single_child(repositories[0], "RepositoryName", owner).text or "").strip()
+    return _single_child(repositories[0], "RepositorySize", owner), name
+
+
+def _growth_size(node: ET.Element, operation: str) -> Decimal:
+    text = (node.text or "").strip()
+    try:
+        size = storage_quantity({"size": text}, "size", operation)
+    except HMCError:
+        size = None
+    if size is None:
+        raise HMCError(
+            f"{operation}: the current size {text!r} is not a plain decimal number of "
+            "GiB; refusing to guess. Nothing was written.",
+            409,
+        )
+    return size
+
+
+def _refuse_growth(name: str, current: Decimal, size_gib: int, free: Decimal) -> None:
+    if size_gib <= current:
+        raise HMCError(
+            f"Refusing to resize {name!r} to {size_gib} GiB: it is {current} GiB and this "
+            "operation is growth only. Nothing was written.",
+            409,
+        )
+    if size_gib - current > free:
+        raise HMCError(
+            f"Refusing to grow {name!r} by {size_gib - current} GiB: the volume group has "
+            f"{free} GiB free. Nothing was written.",
+            409,
+        )
+
+
+def _refuse_unaligned(name: str, size_gib: int, partition_mib: int) -> None:
+    if type(partition_mib) is not int or partition_mib <= 0:
+        raise HMCError(
+            f"Refusing to grow {name!r}: the partition size read is {partition_mib!r}, "
+            "not a positive number of MiB. Nothing was written.",
+            409,
+        )
+    if size_gib * 1024 % partition_mib:
+        raise HMCError(
+            f"Refusing to grow {name!r} to {size_gib} GiB: the target is not a whole "
+            f"number of the volume group's {partition_mib} MiB physical partitions, so the "
+            "VIOS would round it. Nothing was written.",
+            409,
+        )
+
+
+def _growth_comparable(
+    vg_elem: ET.Element, locate: _SizeLocator
+) -> set[tuple[str, str]]:
+    """Each group child, canonicalized, with the target size and free space masked."""
+    document = deepcopy(vg_elem)
+    locate(document)[0].text = None
+    return {
+        (localname(child.tag), ET.canonicalize(ET.tostring(child), strip_text=True))
+        for child in document
+        if localname(child.tag) not in _GROWTH_FREE_FIELDS
+    }
+
+
+def _maybe_applied(
+    operation: str, detail: str, cause: HMCError | None = None
+) -> HMCError:
+    return HMCError(
+        f"{operation} may have been applied: {detail}. Nothing was retried. The write "
+        "may still be in progress: do not re-run until a size read taken after the "
+        "VIOS finishes shows the result; a re-run with the same target refuses once "
+        "it has taken effect.",
+        cause.status_code if cause else None,
+        cause.body if cause else None,
+    )
+
+
+async def _verify_growth(
+    client: StorageClient,
+    vios_uuid: str,
+    vg_uuid: str,
+    size_gib: int,
+    *,
+    operation: str,
+    locate: _SizeLocator,
+    before: set[tuple[str, str]],
+) -> None:
+    """Read the group back: the target took, and nothing else but free space moved."""
+    try:
+        _, after, _ = await client._get_vg_raw_xml(
+            vios_uuid, vg_uuid, require_complete=True
+        )
+        size = _growth_size(locate(after)[0], operation)
+    except HMCError as exc:
+        raise _maybe_applied(
+            operation, f"the POST was accepted but the readback failed: {exc}", exc
+        ) from exc
+    if size != size_gib:
+        raise _maybe_applied(
+            operation,
+            f"the POST was accepted but the readback reads {size} GiB, not {size_gib}",
+        )
+    changed = sorted({name for name, _ in before ^ _growth_comparable(after, locate)})
+    if changed:
+        raise _maybe_applied(
+            operation,
+            "the POST was accepted but the readback also changed " + ", ".join(changed),
+        )
+
+
+async def _grow_group_size(
+    client: StorageClient,
+    vios_uuid: str,
+    vg_uuid: str,
+    size_gib: int,
+    *,
+    operation: str,
+    locate: _SizeLocator,
+    partition_size: PartitionSize,
+) -> SizeGrowth:
+    """Grow one size node by a whole-group read-modify-write (ADR 0399).
+
+    Refuses, before any write, a target that is not larger, does not fit the free
+    space, or is not a whole number of physical partitions. A refused POST (4xx)
+    applied nothing; any other failure after sending it may have grown the volume,
+    so it is reported as such and never retried (#779).
+    """
+    _require_growth_target(size_gib)
+    with _before_volume_group_post():
+        etag, vg_elem, _ = await client._get_vg_raw_xml(
+            vios_uuid, vg_uuid, require_complete=True
+        )
+        etag = _required_etag(etag)
+        state = volume_group_state(
+            {"Resource": element_to_dict(vg_elem)}, vg_uuid, operation
+        )
+        refuse_system_group(state)
+        node, name = locate(vg_elem)
+        current = _growth_size(node, operation)
+        _refuse_growth(name, current, size_gib, state.free)
+        _refuse_unaligned(name, size_gib, await partition_size(state.name))
+    before = _growth_comparable(vg_elem, locate)
+    node.text = str(size_gib)
+    try:
+        await client._post_vg_xml(
+            vios_uuid, vg_uuid, vg_elem, operation=operation, etag=etag, reconcile=False
+        )
+    except HMCTLSFingerprintError:
+        raise
+    except HMCError as exc:
+        if exc.status_code is not None and 400 <= exc.status_code <= 499:
+            raise
+        raise _maybe_applied(operation, f"the POST failed: {exc}", exc) from exc
+    await _verify_growth(
+        client,
+        vios_uuid,
+        vg_uuid,
+        size_gib,
+        operation=operation,
+        locate=locate,
+        before=before,
+    )
+    return SizeGrowth(name, current, size_gib)
 
 
 def _append_mapping(
@@ -769,6 +1005,57 @@ class StorageMixin:
         collections[0].remove(matches[0])
         return await self._post_vg_xml(
             vios_uuid, vg_uuid, vg_elem, operation="delete_virtual_disk", etag=etag
+        )
+
+    async def extend_virtual_disk(
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        disk_name: str,
+        size_gib: int,
+        *,
+        partition_size: PartitionSize,
+    ) -> SizeGrowth:
+        """Grow a virtual disk to ``size_gib`` whole GiB (ADR 0399).
+
+        Changes only the disk's ``DiskCapacity`` in a whole-group read-modify-write
+        and verifies it by reading the group back. ``partition_size`` reads the
+        group's physical-partition size in MiB by the group's name. Growth is
+        permanent; a client partition must rescan to see it.
+        """
+        return await _grow_group_size(
+            self,
+            vios_uuid,
+            vg_uuid,
+            size_gib,
+            operation="extend_virtual_disk",
+            locate=_disk_size_node(disk_name),
+            partition_size=partition_size,
+        )
+
+    async def resize_media_repository(
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        size_gib: int,
+        *,
+        partition_size: PartitionSize,
+    ) -> SizeGrowth:
+        """Grow the group's media repository to ``size_gib`` whole GiB (ADR 0399).
+
+        Changes only ``RepositorySize`` in a whole-group read-modify-write and
+        verifies it by reading the group back; the repository's media must read back
+        unchanged. ``partition_size`` reads the group's physical-partition size in MiB
+        by the group's name. Growth is permanent.
+        """
+        return await _grow_group_size(
+            self,
+            vios_uuid,
+            vg_uuid,
+            size_gib,
+            operation="resize_media_repository",
+            locate=_repository_size_node,
+            partition_size=partition_size,
         )
 
     async def _guarded_groups(self: HMCClient, vios_uuid: str) -> list[dict[str, Any]]:
