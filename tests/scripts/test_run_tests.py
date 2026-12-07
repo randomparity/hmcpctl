@@ -1131,6 +1131,7 @@ while True: time.sleep(.01)
 def test_parallel_ownership_admission(
     monkeypatch: pytest.MonkeyPatch, condition: str
 ) -> None:
+    monkeypatch.setattr(run_tests.sys, "platform", "linux")
     monkeypatch.setattr(run_tests, "SERIAL", condition == "serial")
     monkeypatch.setattr(
         run_tests, "_resources_allow_parallel", lambda: condition != "resources"
@@ -1156,8 +1157,8 @@ def test_parallel_ownership_admission(
         raise OSError("subreaper unavailable")
 
     monkeypatch.setattr(run_tests, "_subreaper", unavailable)
-    with run_tests._parallel_mode() as parallel:
-        assert not parallel
+    with run_tests._parallel_mode() as workers:
+        assert workers == 0
 
 
 @pytest.mark.parametrize("returncode", [None, 0])
@@ -1238,6 +1239,7 @@ def test_case(tmp_path, monkeypatch, worker_id):
 def test_parallel_errors_restore_state_without_success(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
+    monkeypatch.setattr(run_tests.sys, "platform", "linux")
     monkeypatch.setattr(run_tests, "SERIAL", False)
     monkeypatch.setattr(run_tests, "_resources_allow_parallel", lambda: True)
     monkeypatch.setattr(run_tests.threading, "active_count", lambda: 1)
@@ -1283,6 +1285,7 @@ def test_further_interrupts_cannot_escape_kill_cleanup(
             return self.returncode
 
     process = Process()
+    monkeypatch.setattr(run_tests.sys, "platform", "linux")
     monkeypatch.setattr(
         run_tests, "_signal_group", lambda _process, sig: phases.append(sig)
     )
@@ -1393,6 +1396,345 @@ def test_slow():
     assert b"KeyboardInterrupt" in result["stderr"]
     assert b"INTERNALERROR" not in result["stderr"]
     assert result["state"] == 1 and result["handler_restored"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "cpus", "memory", "eligible"),
+    [
+        ("darwin", 4, 16 * 1024**3, True),
+        ("darwin", 3, 64 * 1024**3, False),
+        ("darwin", None, 64 * 1024**3, False),
+        ("darwin", 18, 16 * 1024**3 - 1, False),
+        ("darwin", 18, None, False),
+        ("linux", 18, 64 * 1024**3, False),
+    ],
+)
+def test_darwin_resource_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    cpus: int | None,
+    memory: int | None,
+    eligible: bool,
+) -> None:
+    def sysconf(name: str) -> int:
+        if memory is None:
+            raise ValueError(f"unknown sysconf name {name}")
+        return {"SC_PHYS_PAGES": memory // 4096, "SC_PAGE_SIZE": 4096}[name]
+
+    monkeypatch.setattr(run_tests.sys, "platform", platform)
+    monkeypatch.setattr(run_tests.os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(run_tests.os, "sysconf", sysconf)
+    assert run_tests._darwin_resources_allow_parallel() is eligible
+
+
+@pytest.mark.parametrize(
+    ("platform", "serial", "linux", "darwin", "workers"),
+    [
+        ("linux", False, True, True, 2),
+        ("linux", False, False, True, 0),
+        ("darwin", False, True, True, 4),
+        ("darwin", False, True, False, 0),
+        ("darwin", True, True, True, 0),
+        ("freebsd", False, True, True, 0),
+    ],
+)
+def test_admitted_workers_follow_platform_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    serial: bool,
+    linux: bool,
+    darwin: bool,
+    workers: int,
+) -> None:
+    monkeypatch.setattr(run_tests.sys, "platform", platform)
+    monkeypatch.setattr(run_tests, "SERIAL", serial)
+    monkeypatch.setattr(run_tests, "_resources_allow_parallel", lambda: linux)
+    monkeypatch.setattr(
+        run_tests,
+        "_darwin_resources_allow_parallel",
+        lambda: darwin and platform == "darwin",
+    )
+    assert run_tests._admitted_workers() == workers
+
+
+@pytest.mark.parametrize("condition", ["admitted", "resources", "thread", "reaper"])
+def test_darwin_parallel_admission_needs_no_subreaper(
+    monkeypatch: pytest.MonkeyPatch, condition: str
+) -> None:
+    monkeypatch.setattr(run_tests.sys, "platform", "darwin")
+    monkeypatch.setattr(run_tests, "SERIAL", False)
+    monkeypatch.setattr(
+        run_tests, "_darwin_resources_allow_parallel", lambda: condition != "resources"
+    )
+    monkeypatch.setattr(
+        run_tests.threading, "active_count", lambda: 2 if condition == "thread" else 1
+    )
+    monkeypatch.setattr(
+        run_tests.signal,
+        "getsignal",
+        lambda _sig: signal.SIG_IGN if condition == "reaper" else signal.SIG_DFL,
+    )
+    monkeypatch.setattr(
+        run_tests, "_direct_children", lambda: pytest.fail("read Linux inventory")
+    )
+    monkeypatch.setattr(
+        run_tests, "_subreaper", lambda *_args: pytest.fail("set a Linux subreaper")
+    )
+    with run_tests._parallel_mode() as workers:
+        assert workers == (4 if condition == "admitted" else 0)
+
+
+@pytest.mark.parametrize(
+    ("members", "refusal", "signalled", "empty"),
+    [
+        ([123, 456], None, True, False),
+        ([123], PermissionError, True, False),
+        ([456], ProcessLookupError, True, False),
+        ([], None, False, True),
+    ],
+)
+def test_darwin_sweep_signals_only_a_populated_group(
+    monkeypatch: pytest.MonkeyPatch,
+    members: list[int],
+    refusal: type[OSError] | None,
+    signalled: bool,
+    empty: bool,
+) -> None:
+    calls = []
+
+    def killpg(group: int, sig: int) -> None:
+        calls.append((group, sig))
+        if refusal is not None:
+            raise refusal
+
+    polled = []
+    process = cast(
+        subprocess.Popen[bytes],
+        SimpleNamespace(pid=123, poll=lambda: polled.append(True)),
+    )
+    monkeypatch.setattr(run_tests, "_group_members", lambda group: members)
+    monkeypatch.setattr(run_tests.os, "killpg", killpg)
+    assert run_tests._sweep_darwin(process, signal.SIGKILL) is empty
+    assert calls == ([(123, signal.SIGKILL)] if signalled else [])
+    assert polled == [True]
+    assert run_tests._sweep_darwin(None, signal.SIGKILL)
+
+
+_ORPHANING_LEADER = """import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+print(child.pid, flush=True)
+"""
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_group_signal_tolerates_macos_zombie_only_refusal(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    def refuse(_group: int, _sig: int) -> None:
+        raise PermissionError("only a zombie leader remains")
+
+    process = cast(subprocess.Popen[bytes], SimpleNamespace(pid=123, returncode=None))
+    monkeypatch.setattr(run_tests.sys, "platform", platform)
+    monkeypatch.setattr(run_tests.os, "killpg", refuse)
+    if platform == "darwin":
+        run_tests._signal_group(process, signal.SIGINT)
+    else:
+        with pytest.raises(PermissionError):
+            run_tests._signal_group(process, signal.SIGINT)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process-group inventory")
+def test_group_members_lists_leader_and_orphaned_member() -> None:
+    process = subprocess.Popen(
+        [sys.executable, "-c", _ORPHANING_LEADER],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        assert process.stdout is not None
+        orphan = int(process.stdout.readline())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if sorted(run_tests._group_members(process.pid)) == sorted(
+                [process.pid, orphan]
+            ):
+                break
+            time.sleep(0.01)
+        assert sorted(run_tests._group_members(process.pid)) == sorted(
+            [process.pid, orphan]
+        )
+    finally:
+        _kill_process_group(process)
+        process.wait(timeout=5)
+
+
+def _darwin_parallel_probe(
+    tmp_path: Path, controller: str | None, *, interrupt: bool = False, ready: int = 0
+) -> dict:
+    """Run the real runner on macOS; report recorded `pid-*` processes left alive."""
+    if controller is not None:
+        tmp_path.joinpath("pytest.py").write_text(controller)
+    probe = f"""
+import importlib.util, json, os, signal, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("runner", {str(MODULE_PATH)!r})
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+before = signal.getsignal(signal.SIGINT)
+r._darwin_resources_allow_parallel = lambda: True
+r.TEST_TIMEOUT_SECONDS = 30 if {interrupt!r} else 2
+r.TERMINATE_GRACE_SECONDS = .3
+r.INTERRUPT_GRACE_SECONDS = 5
+original_wait = r._wait_parallel
+def ready_timeout(process, timeout):
+    deadline = time.monotonic() + 60
+    while len(list(Path('.').glob('ready-*'))) < {ready}:
+        if process.poll() is not None or time.monotonic() >= deadline:
+            raise OSError('workers did not reach the timeout fixture')
+        time.sleep(.01)
+    return original_wait(process, .3)
+if {ready}:
+    r._wait_parallel = ready_timeout
+try:
+    status = r.main()
+except BaseException as error:
+    status = type(error).__name__
+def alive():
+    found = []
+    for marker in Path('.').glob('pid-*'):
+        try:
+            os.kill(int(marker.name[4:]), 0)
+        except ProcessLookupError:
+            continue
+        found.append(int(marker.name[4:]))
+    return found
+# launchd reaps orphans asynchronously; a killed process may linger as a zombie.
+deadline = time.monotonic() + 2
+while alive() and time.monotonic() < deadline:
+    time.sleep(.01)
+result = dict(status=status, survivors=alive(), recorded=len(list(Path('.').glob('pid-*'))),
+              handler_restored=signal.getsignal(signal.SIGINT) == before)
+# Fixture containment follows, and cannot turn the captured survivor list green.
+for pid in result['survivors']:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+print(json.dumps(result))
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        if interrupt:
+            _wait_for_process_marker(tmp_path / "ready", process)
+            os.kill(process.pid, signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=75)
+    finally:
+        if process.poll() is None:
+            _kill_process_group(process)
+            process.wait(timeout=5)
+    assert process.returncode == 0, stderr.decode(errors="replace")
+    result = json.loads(stdout.splitlines()[-1])
+    result["stdout"], result["stderr"] = stdout, stderr
+    return result
+
+
+_DARWIN_STUBBORN_CHILD = (
+    "import os, signal, time; from pathlib import Path; "
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "Path('pid-' + str(os.getpid())).touch(); "
+    "Path('child-ready-' + str(os.getpid())).touch(); time.sleep(60)"
+)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process-group ownership")
+@pytest.mark.parametrize("status", [0, 7, -signal.SIGTERM])
+def test_darwin_parallel_preserves_status(tmp_path: Path, status: int) -> None:
+    result = _darwin_parallel_probe(
+        tmp_path,
+        "import os, signal, sys\nprint(sys.argv[1:], flush=True)\n"
+        + (
+            f"os.kill(os.getpid(), {-status})\n"
+            if status < 0
+            else f"sys.exit({status})\n"
+        ),
+    )
+    assert result["status"] == run_tests._exit_status(status)
+    assert result["handler_restored"]
+    if status == 0:
+        assert b"workers=4" in result["stdout"]
+    else:
+        assert (
+            b"'-n', '4', '--dist=loadfile', '--max-worker-restart=0'"
+            in result["stderr"]
+        )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process-group ownership")
+@pytest.mark.parametrize("early", [False, True])
+def test_darwin_parallel_cleans_group_descendants(tmp_path: Path, early: bool) -> None:
+    controller = f"""import os, subprocess, sys, time
+from pathlib import Path
+Path('pid-' + str(os.getpid())).touch()
+subprocess.Popen([sys.executable, '-c', {_DARWIN_STUBBORN_CHILD!r}])
+while not list(Path('.').glob('child-ready-*')): time.sleep(.01)
+print('original diagnostic', flush=True)
+{"sys.exit(7)" if early else "time.sleep(60)"}
+"""
+    result = _darwin_parallel_probe(tmp_path, controller)
+    assert result["status"] == (7 if early else 124)
+    assert result["recorded"] == 2
+    assert result["survivors"] == []
+    assert result["handler_restored"]
+    assert b"original diagnostic" in result["stderr"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process-group ownership")
+def test_darwin_parallel_interrupt_keeps_diagnostic(tmp_path: Path) -> None:
+    controller = """import os, pathlib, signal, time
+def interrupt(sig, frame):
+    pathlib.Path('interrupted').write_text('1')
+    print('diagnostic sentinel', flush=True)
+    raise SystemExit(2)
+signal.signal(signal.SIGINT, interrupt)
+pathlib.Path('pid-' + str(os.getpid())).touch()
+pathlib.Path('ready').touch()
+while True: time.sleep(.01)
+"""
+    result = _darwin_parallel_probe(tmp_path, controller, interrupt=True)
+    assert (result["status"], result["survivors"]) == (130, [])
+    assert result["handler_restored"]
+    assert (tmp_path / "interrupted").read_text() == "1"
+    assert b"diagnostic sentinel" in result["stderr"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS real worker timeout")
+def test_darwin_real_worker_timeout_cleans_workers_and_descendants(
+    tmp_path: Path,
+) -> None:
+    for number in range(4):
+        tmp_path.joinpath(
+            f"test_{number}.py"
+        ).write_text(f"""import os, subprocess, sys, time
+from pathlib import Path
+
+def test_hang():
+    Path('pid-' + str(os.getpid())).touch()
+    child = subprocess.Popen([sys.executable, '-c', {_DARWIN_STUBBORN_CHILD!r}])
+    while not Path('child-ready-' + str(child.pid)).exists(): time.sleep(.01)
+    Path('ready-' + str(os.getpid())).touch()
+    time.sleep(60)
+""")
+    result = _darwin_parallel_probe(tmp_path, None, ready=4)
+    assert result["recorded"] == 8
+    assert (result["status"], result["survivors"]) == (124, [])
+    assert b"timed out" in result["stderr"]
+    assert result["handler_restored"]
 
 
 _GROUPS = ("domain-and-unit", "application", "procedure-arms", "tooling")
