@@ -181,8 +181,10 @@ def check_directed_echo(entry, fixture, location, port):
             raise ValueError("ST77 directed job RequestURL differs")
     request = _echo_object(resource, "JobRequestInstance")
     operation = _echo_object(request, "RequestedOperation")
+    # The HMC records a netboot PowerOn, submitted to /do/PowerOn, as the job
+    # "PowerOn2", as the captured directed netboot job entry shows.
     for key, expected in (
-        ("OperationName", "PowerOn"),
+        ("OperationName", "PowerOn2"),
         ("GroupName", "LogicalPartition"),
     ):
         if key in operation and leaf_text(operation[key]) != expected:

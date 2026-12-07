@@ -649,6 +649,10 @@ def _st77_power_response():
     )
     instance = entry.find(".//{*}JobRequestInstance")
     instance[:] = list(request)
+    # A live netboot PowerOn echoes OperationName "PowerOn2", not the submitted name.
+    operation = instance.find(".//{*}OperationName")
+    assert operation.text == "PowerOn"
+    operation.text = "PowerOn2"
     return ET.tostring(entry, encoding="unicode")
 
 
@@ -708,7 +712,9 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
             f"LogicalPartition/{LPAR.upper()}/do", f"LogicalPartition/{PROFILE}/do"
         )
     if fault == "operation-poll":
-        final = final.replace(">PowerOn<", ">PowerOff<")
+        final = final.replace(">PowerOn2<", ">PowerOff<")
+    if fault == "submitted-operation-poll":
+        final = final.replace(">PowerOn2<", ">PowerOn<")
     if fault == "type-poll":
         final = final.replace(">netboot<", ">activate<")
     if fault == "sms-poll":
@@ -991,6 +997,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
         "captured-receipt",
         "url-poll",
         "operation-poll",
+        "submitted-operation-poll",
         "type-poll",
         "sms-poll",
         "sibling-poll",
@@ -1077,7 +1084,13 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         assert facts.restoration == "outstanding"
     if fault == "captured-receipt":
         assert "directed" not in facts.receipts
-    if fault in {"url-poll", "operation-poll", "type-poll", "sms-poll"}:
+    if fault in {
+        "url-poll",
+        "operation-poll",
+        "submitted-operation-poll",
+        "type-poll",
+        "sms-poll",
+    }:
         assert facts.receipts["directed"] == (directed_id, None)
     if fault == "checkpoint:switch accepted":
         assert facts.restoration == "outstanding"
@@ -1131,6 +1144,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "captured-receipt",
         "url-poll",
         "operation-poll",
+        "submitted-operation-poll",
         "type-poll",
         "sms-poll",
         "sibling-poll",
