@@ -33,6 +33,10 @@ CHUNK_SIZE = 64 * 1024
 INTERRUPT_GRACE_SECONDS = 300
 TERMINATE_GRACE_SECONDS = 3
 TEST_TIMEOUT_SECONDS = 25 * 60
+LINUX_WORKERS = 2
+DARWIN_WORKERS = 4
+PROC_PGRP_ONLY = 2
+GROUP_INVENTORY_CAPACITY = 4096
 _PYTEST_ENVIRONMENT_OVERRIDES = {
     "PYTEST_ADDOPTS",
     "COVERAGE_RCFILE",
@@ -95,6 +99,40 @@ def _resources_allow_parallel(
         return False
 
 
+def _darwin_resources_allow_parallel() -> bool:
+    """Require four logical CPUs and 16 GiB of physical memory (ADR 0396)."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError):
+        return False
+    return (os.cpu_count() or 0) >= 4 and memory >= 16 * 1024**3
+
+
+def _admitted_workers() -> int:
+    """Return the worker count this host admits, or zero for a serial run."""
+    if SERIAL:
+        return 0
+    if sys.platform == "linux":
+        return LINUX_WORKERS if _resources_allow_parallel() else 0
+    return DARWIN_WORKERS if _darwin_resources_allow_parallel() else 0
+
+
+def _group_members(group: int) -> list[int]:
+    """List every process in a macOS process group, unreaped zombies included."""
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    inventory = (ctypes.c_int * GROUP_INVENTORY_CAPACITY)()
+    size = libproc.proc_listpids(
+        PROC_PGRP_ONLY, group, inventory, ctypes.sizeof(inventory)
+    )
+    if size < 0:
+        raise OSError(ctypes.get_errno(), "cannot list the pytest process group")
+    if size >= ctypes.sizeof(inventory):
+        raise OSError("pytest process group exceeds the inventory capacity")
+    return [pid for pid in inventory[: size // ctypes.sizeof(ctypes.c_int)] if pid]
+
+
 def _direct_children() -> list[int]:
     return [
         int(pid)
@@ -116,23 +154,31 @@ def _subreaper(value: int | None = None) -> int:
 
 
 @contextlib.contextmanager
-def _parallel_mode() -> Generator[bool]:
+def _parallel_mode() -> Generator[int]:
+    """Yield the admitted worker count, zero for serial, while owning descendants.
+
+    Linux adopts orphans as a child subreaper; macOS owns the pytest process group.
+    """
     previous = None
+    workers = 0
     try:
         try:
             if (
-                not SERIAL
-                and _resources_allow_parallel()
-                and threading.current_thread() is threading.main_thread()
+                threading.current_thread() is threading.main_thread()
                 and threading.active_count() == 1
                 and signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL
-                and not _direct_children()
             ):
-                previous = _subreaper()
-                _subreaper(1)
+                workers = _admitted_workers()
+            if workers and sys.platform == "linux":
+                if _direct_children():
+                    workers = 0
+                else:
+                    previous = _subreaper()
+                    _subreaper(1)
         except (OSError, AttributeError, ValueError):
             previous = None
-        yield previous is not None
+            workers = 0
+        yield workers
     finally:
         if previous is not None:
             handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -161,14 +207,45 @@ def _adopted_children(
 def _signal_group(process: subprocess.Popen[bytes] | None, sig: int) -> None:
     if process is not None and process.returncode is None:
         # The unreaped session leader pins this group ID even after its exit.
-        with contextlib.suppress(ProcessLookupError):
+        # macOS refuses (EPERM) a group whose only member is that zombie leader.
+        refusals = (
+            (ProcessLookupError, PermissionError)
+            if sys.platform == "darwin"
+            else (ProcessLookupError,)
+        )
+        with contextlib.suppress(*refusals):
             os.killpg(process.pid, sig)
+
+
+def _sweep_linux(process: subprocess.Popen[bytes] | None, sig: int) -> bool:
+    _signal_group(process, sig)
+    if process is not None:
+        process.poll()
+    _adopted_children(process, sig)
+    return not _direct_children()
+
+
+def _sweep_darwin(process: subprocess.Popen[bytes] | None, sig: int) -> bool:
+    """Signal the pytest process group; report whether it had no members left.
+
+    Members, or else the unreaped leader, keep the group ID from being reused.
+    macOS refuses (EPERM) to signal a group whose only member is a zombie.
+    """
+    if process is None:
+        return True
+    members = _group_members(process.pid)
+    if members:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, sig)
+    process.poll()
+    return not members
 
 
 def _wait_parallel(process: subprocess.Popen[bytes], timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while process.poll() is None:
-        _adopted_children(process)
+        if sys.platform == "linux":
+            _adopted_children(process)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(process.args, timeout)
@@ -179,8 +256,9 @@ def _wait_parallel(process: subprocess.Popen[bytes], timeout: float) -> None:
 
 
 def _stop_parallel(process: subprocess.Popen[bytes] | None) -> bool:
-    """Bound cleanup of owned children, including descendants in nested sessions."""
+    """Bound cleanup of owned children; Linux also owns nested-session descendants."""
     interrupted = False
+    sweep = _sweep_linux if sys.platform == "linux" else _sweep_darwin
 
     def interrupt(_signum: int, _frame: object) -> None:
         nonlocal interrupted
@@ -195,11 +273,7 @@ def _stop_parallel(process: subprocess.Popen[bytes] | None) -> bool:
                 if interrupted and sig == signal.SIGTERM:
                     break
                 try:
-                    _signal_group(process, sig)
-                    if process is not None:
-                        process.poll()
-                    _adopted_children(process, sig)
-                    empty = not _direct_children()
+                    empty = sweep(process, sig)
                 except (OSError, ValueError) as error:
                     failure = OSError(
                         f"cannot inspect or signal owned pytest children: {error}"
@@ -376,15 +450,18 @@ def _combine_coverage(version: str, directory: Path) -> int:
     return 0
 
 
-def _run_suite(parallel: bool) -> int:
+def _run_suite(workers: int) -> int:
     """Run the configured pytest suite and report its result compactly."""
     timings = os.environ.get("HMCPCTL_TEST_TIMINGS") == "1"
     command = [sys.executable, "-m", "pytest"]
     if GROUP is not None:
         command.extend(_group_arguments(GROUP))
         command.extend(["--cov-fail-under=0", "--junitxml=dist/test-results.xml"])
+    parallel = workers > 0
     if parallel:
-        command.extend(["-n", "2", "--dist=loadfile", "--max-worker-restart=0"])
+        command.extend(
+            ["-n", str(workers), "--dist=loadfile", "--max-worker-restart=0"]
+        )
     if timings:
         command.extend(["--durations=30", "--durations-min=0"])
     environment = {
@@ -474,8 +551,8 @@ def main() -> int:
                     "coverage combination and test-group execution are separate modes"
                 )
             return _combine_coverage(COMBINE[0], Path(COMBINE[1]))
-        with _parallel_mode() as parallel:
-            status = _run_suite(parallel)
+        with _parallel_mode() as workers:
+            status = _run_suite(workers)
         if status == 0:
             print(
                 (
@@ -483,7 +560,7 @@ def main() -> int:
                     if GROUP is not None
                     else "test: passed; configured coverage gate passed"
                 )
-                + ("; workers=2" if parallel else "")
+                + (f"; workers={workers}" if workers else "")
             )
         return status
     except KeyboardInterrupt:
