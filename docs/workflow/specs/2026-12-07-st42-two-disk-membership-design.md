@@ -97,14 +97,15 @@ ADR 0401 decides custody. Both PVIDs are flocked in sorted order. The attempt ro
 holding the same attempt. Every write goes to the primary first and the mirror second, so the
 mirror is never ahead.
 
-- `prior_terminal(pvid, journal)` checks a slot by its own PVID. It accepts a terminal row
+- `prior_terminal(active, journal)` checks each disk's own slot. It accepts a terminal row
   whose original result matches through the primary lookup and whose release or `second` names
   that PVID. A terminal mirror therefore archives under B's key like a primary row, for a repeat
   two-disk run, swapped disks, a one-disk run on B, or the legacy storage guard.
 - `matching` additionally requires `row["second"]` to equal the second disk from the saved
   configuration. Rows written before this change have no `second` key and read as `None`.
-- Recovery takes both locks and qualifies the attempt from the primary row. It requires the
-  mirror to hold the same attempt and rewrites the mirror to equal the primary's final row.
+- Recovery takes both locks and qualifies the attempt from the primary row. Before writing the
+  primary, it requires the mirror to be missing or to hold the same attempt, and afterwards it
+  rewrites the mirror to equal the primary's final row.
   Re-running recovery after a crash between the two writes therefore completes the mirror. A
   mirror holding a different attempt is a conflict that preserves both reservations.
 - Recovery stays read-only on the HMC. It qualifies only a two-disk attempt at `delete-intent`
