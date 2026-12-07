@@ -22,8 +22,8 @@ also refuses a non-directory marker. So every later ST42 claim in a stage
 directory fails closed and writes nothing.
 
 `packets.py`, `st42_output.py`, `SOURCE_PATHS` and the attested closure do not
-change; nothing imports `st42_output`. No ownership transition; no ADR (the
-choice is local to one function).
+change; no VIOS closure module imports `st42_output`. No ownership transition;
+no ADR (the choice is local to one function).
 
 ### Failure model
 
@@ -54,7 +54,7 @@ All entries: Mode: focused-test, in `tests/test_live_vios_boot_source_arm.py`;
 green: `uv run --no-sync pytest tests/test_live_vios_boot_source_arm.py -k st42`.
 
 - (1) sentinel shape and literal pin. Red before the change: no file exists.
-- (2) claim refusal and (3) unclaimed saves. Red before the change: the claim
-  succeeds. A mutation check removes the sentinel write and must turn it red.
+- (2) claim refusal (red before: the claim succeeds) and (3) unclaimed saves.
+  A mutation check removes the sentinel write and must turn (2) red.
 - (4) control. Green before and after; it shows the refusal comes from the
   sentinel, not from the test setup.
