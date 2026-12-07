@@ -41,7 +41,8 @@ REPOSITORY_SCENARIO = "st78-repository-resize"
 LABEL = "vdisk resize"
 DISK_SIZE_MIB = 1024
 DISK_TARGET_GIB = 2
-_PARTITIONS = re.compile(r"\bPPs:\s+([0-9]{1,9})\b")
+#: The ``LPs: <n>  PPs: <n>`` line; ``STALE PPs:`` sits on the next line.
+_PARTITIONS = re.compile(r"^LPs:\s+[0-9]{1,9}\s+PPs:\s+([0-9]{1,9})\b", re.MULTILINE)
 
 
 def lslv_size_mib(listing: object) -> int | None:

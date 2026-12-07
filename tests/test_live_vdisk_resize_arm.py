@@ -71,6 +71,7 @@ class FakeHMC:
             f"LOGICAL VOLUME: {name}  VOLUME GROUP: {self.group}\n"
             "MAX LPs:  32512   PP SIZE:   512 megabyte(s)\n"
             f"LPs:  {partitions}   PPs:  {partitions}\n"
+            "STALE PPs:  0   BB POLICY:  non-relocatable\n"
         )
 
     def _extend(self, name: str, size_gib: int) -> tuple[str, Any]:
@@ -339,11 +340,24 @@ async def test_changed_media_fails_the_repository_scenario(monkeypatch):
     assert "media-kept" not in observed["assertions"]
 
 
-def test_lslv_size_is_partitions_times_partition_size():
-    listing = "MAX LPs: 32512  PP SIZE: 512 megabyte(s)\nLPs: 4  PPs: 4\n"
+#: The VIOS 4.1 ``lslv`` layout observed on a live run, with synthetic names.
+LSLV = """\
+LOGICAL VOLUME:     lv-A                   VOLUME GROUP:   vg-R1
+VG STATE:           active/complete        LV STATE:       closed/syncd
+TYPE:               jfs2                   WRITE VERIFY:   off
+MAX LPs:            32512                  PP SIZE:        512 megabyte(s)
+COPIES:             1                      SCHED POLICY:   parallel
+LPs:                4                      PPs:            4
+STALE PPs:          0                      BB POLICY:      non-relocatable
+INTER-POLICY:       minimum                RELOCATABLE:    yes
+"""
 
-    assert storage_resize.lslv_size_mib(listing) == 2048
-    assert storage_resize.lslv_size_mib(listing.replace("PPs: 4", "")) is None
+
+def test_lslv_size_is_partitions_times_partition_size():
+    assert storage_resize.lslv_size_mib(LSLV) == 2048
+    stale_only = LSLV.replace("PPs:            4\n", "\n")
+    assert storage_resize.lslv_size_mib(stale_only) is None
+    assert storage_resize.lslv_size_mib(LSLV + LSLV) is None
     assert storage_resize.lslv_size_mib(None) is None
 
 
