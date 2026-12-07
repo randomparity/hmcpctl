@@ -191,7 +191,9 @@ def delegate_packet_recovery(
     return None
 
 
-def recover_document_group(document: dict[str, Any]) -> int | None:
+def recover_document_group(
+    document: dict[str, Any], *, storage_unresolved: bool = False
+) -> int | None:
     run = document.get("run")
     group = run.get("group") if isinstance(run, dict) else None
     if group == "lpar-memory-statistics":
@@ -251,6 +253,9 @@ def recover_document_group(document: dict[str, Any]) -> int | None:
         asyncio.run(module.recover_document(HMCConfig(), document))
     except Exception as error:  # noqa: BLE001 — incomplete evidence never attests CLEAN
         print(f"{error_label} unconfirmed: {type(error).__name__}", file=sys.stderr)
+        return 2
+    if storage_unresolved:
+        print(f"OBSERVED: {success.removeprefix('CLEAN: ')}")
         return 2
     print(success)
     return 0

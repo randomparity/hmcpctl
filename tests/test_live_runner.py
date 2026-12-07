@@ -4518,12 +4518,13 @@ async def test_subset_preserves_destination_pending_scratch_recovery(
         state.record(3, "hmc_list_volume_groups", "PASS", [])
 
     monkeypatch.setitem(runner.SUBTASKS, 3, read_only)
+    original = destination.read_bytes()
     assert (
         await runner.main(3, str(destination), config=config, hmc_config=hmc_config)
-        == 0
+        == 1
     )
-    saved = json.loads(destination.read_text())
-    assert saved["run"]["subtasks"] == [3]
+    assert destination.read_bytes() == original
+    saved = json.loads(original)
     assert saved["artifacts"]["storage_volume_group_name"] == "hpvg1234abcd"
     inputs = recovery.lpar_inputs_from_document(saved, [3])
     assert inputs is not None and inputs.scratch_vg_ran
@@ -4615,7 +4616,7 @@ def test_default_interruption_then_real_subset_preserves_recovery(
         ),
     )
     document["run"] = {"subtasks": [42], "group": "storage", "partial": False}
-    destination = tmp_path / "test-results-storage.json"
+    destination = tmp_path / "previous-window.json"
     if existing:
         destination.write_text(json.dumps(document))
     (tmp_path / "test-results-vmedia.json").write_text(json.dumps(document))
@@ -4653,39 +4654,39 @@ def test_default_interruption_then_real_subset_preserves_recovery(
 
     monkeypatch.setattr(runner, "Client", BoundaryClient)
     monkeypatch.setattr(recovery.runner, "Client", BoundaryClient)
-    with pytest.raises(RuntimeError, match="schema transport interrupted"):
-        asyncio.run(
-            runner.main(
-                results_path=str(destination), config=config, hmc_config=hmc_config
-            )
-        )
-    partial = json.loads(destination.read_text())
-    assert partial["run"]["partial"] is True and calls == []
-    marker = "hpvg1234abcd" if existing else None
-    assert partial["artifacts"]["storage_volume_group_name"] == marker
-    assert partial["artifacts"]["vios_uuid"] == ("vios-A" if existing else None)
-    interrupted = False
-    assert (
-        asyncio.run(
-            runner.main(3, str(destination), config=config, hmc_config=hmc_config)
-        )
-        == 0
-    )
-    saved = json.loads(destination.read_text())
-    assert saved["run"]["subtasks"] == [3] and saved["run"]["partial"] is False
-    assert saved["artifacts"]["storage_volume_group_name"] == marker
-    capsys.readouterr()
-    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
-    recovering = True
-    assert recovery.main(["--results", str(destination)]) == (1 if existing else 0)
-    output = capsys.readouterr().out
     if existing:
+        original = destination.read_bytes()
         assert (
-            "scratch group restoration unconfirmed" in output and "CLEAN" not in output
+            asyncio.run(
+                runner.main(
+                    results_path=str(destination), config=config, hmc_config=hmc_config
+                )
+            )
+            == 1
         )
-        assert calls[-1] == "hmc_list_volume_groups"
+        assert destination.read_bytes() == original
     else:
-        assert "CLEAN" in output
+        with pytest.raises(RuntimeError, match="schema transport interrupted"):
+            asyncio.run(
+                runner.main(
+                    results_path=str(destination), config=config, hmc_config=hmc_config
+                )
+            )
+        partial = json.loads(destination.read_text())
+        assert partial["run"]["partial"] is True
+        original = destination.read_bytes()
+        interrupted = False
+        assert (
+            asyncio.run(
+                runner.main(3, str(destination), config=config, hmc_config=hmc_config)
+            )
+            == 1
+        )
+        assert destination.read_bytes() == original
+    recovering = True
+    assert recovery.main(["--results", str(destination)]) == 2
+    assert str(destination) in capsys.readouterr().err
+    assert calls == []
 
 
 @pytest.mark.parametrize("mismatch", ["settings", "hmc", "json", "artifact"])

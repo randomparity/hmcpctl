@@ -188,6 +188,7 @@ class Snapshot:
     free: dict
     groups: dict
     native_ids: tuple[str, str]
+    neighbors: tuple = ()
 
     def with_group(self, release, uid):
         return Snapshot(
@@ -196,11 +197,13 @@ class Snapshot:
             {name: row for name, row in self.free.items() if name != release.disk},
             self.groups | {release.group: uid},
             self.native_ids,
+            self.neighbors,
         )
 
 
 def _group_inventory(entries, release, native_ids, group):
     groups, assignments, owners, selected = {}, {}, [], None
+    neighbors = []
     for entry in entries:
         uid = entry_identity(entry, "VolumeGroup")
         state = volume_group_state(entry, uid, "ST42 group inventory")
@@ -215,6 +218,8 @@ def _group_inventory(entries, release, native_ids, group):
                     "ST42 native disk has conflicting local group assignments"
                 )
             assignments[alias] = state.name
+            if alias != release.disk:
+                neighbors.append((uid, alias, *identities[:2]))
             if alias == release.disk or identities[0] == native_ids[0]:
                 if alias != release.disk or identities[:2] != native_ids:
                     raise ValueError("ST42 group advertises conflicting disk identity")
@@ -230,7 +235,7 @@ def _group_inventory(entries, release, native_ids, group):
         volume_group_lifecycle._check_other_backings(
             entries, group.uuid, selected, "ST42 pinned group"
         )
-    return groups, assignments, selected
+    return groups, assignments, selected, tuple(sorted(neighbors))
 
 
 async def observe(call, release, native, *, group=None):
@@ -248,7 +253,7 @@ async def observe(call, release, native, *, group=None):
     if not isinstance(volume, str) or not volume.strip():
         raise ValueError("ST42 released disk lacks its native volume identity")
     entries = await native._guarded_groups(target.vios_uuid)
-    groups, assignments, selected = _group_inventory(
+    groups, assignments, selected, neighbors = _group_inventory(
         entries, release, (device, volume), group
     )
     if (
@@ -296,4 +301,4 @@ async def observe(call, release, native, *, group=None):
         raise ValueError(
             "ST42 released CLI disk identity, owner or group inventories disagree"
         )
-    return Snapshot(target, inventory, free, groups, (device, volume))
+    return Snapshot(target, inventory, free, groups, (device, volume), neighbors)

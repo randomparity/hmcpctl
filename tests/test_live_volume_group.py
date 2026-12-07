@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shlex
 import sys
@@ -158,6 +159,15 @@ class FakeVIOS:
             self.free[PV] = (PVID, "99999" if self.size_drift else "100000")
             return "PASS", "Volume group removed"
         return "FAIL", "cleanup refused"
+
+
+@pytest.fixture(autouse=True)
+def private_account_journal(monkeypatch, tmp_path):
+    from live_test import st42_reservation
+
+    monkeypatch.setattr(
+        st42_reservation, "directory", lambda: tmp_path / "account-journal"
+    )
 
 
 @pytest.fixture
@@ -436,6 +446,12 @@ async def test_registered_runner_native_wire_contract(monkeypatch, tmp_path, fau
     destination.write_text(
         json.dumps(
             {
+                "run": {
+                    "group": "storage",
+                    "subtasks": [0, 3, 40, 42],
+                    "partial": False,
+                    "tested_commit": "a" * 40,
+                },
                 "config": asdict(config),
                 "hmc": hmc_identity(hmc),
                 "artifacts": asdict(
@@ -443,7 +459,29 @@ async def test_registered_runner_native_wire_contract(monkeypatch, tmp_path, fau
                         vios_uuid="vios-A", vios_partition_id=1
                     )
                 ),
-                "results": [],
+                "results": [
+                    *(
+                        {"subtask": 42, "status": "PASS", "tool": tool, "data": data}
+                        for tool, data in [
+                            (
+                                "hmc_list_volume_groups (before create)",
+                                [{"name": "rootvg"}],
+                            ),
+                            (
+                                "hmc_run_command (before create)",
+                                "hdisk2:0123456789abcdef:rootvg",
+                            ),
+                            ("hmc_run_command (before create)", ":"),
+                            ("hmc_run_command (before create)", "rootvg"),
+                        ]
+                    ),
+                    {
+                        "subtask": 42,
+                        "status": "SKIP",
+                        "tool": "scratch volume group",
+                        "note": "named PV must be free, identified, in no VG; scratch VG must be absent in REST and VIOS",
+                    },
+                ],
             }
         )
     )
@@ -687,3 +725,114 @@ async def test_an_indecisive_answer_fails_the_probe_assertion(
 
     assert "if-match-probe-decisive" not in observation(state)["assertions"]
     assert fake.groups == set(GROUPS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", ["storage", "vg-if-match"])
+async def test_legacy_create_respects_a_pending_named_disk(
+    scratch, tmp_path, monkeypatch, group
+):
+    from live_test import private_files, st42_reservation
+
+    state, fake = scratch
+    state.group = group
+    directory = tmp_path / "journal"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setattr(st42_reservation, "directory", lambda: directory)
+    pending = directory / (st42_reservation._key(PVID) + ".json")
+    private_files.write(pending, {"disposition": "outstanding"}, fresh=True)
+    await runner.SUBTASKS[42](None, state)
+    assert not mutations(fake)
+    assert any(
+        row["status"] == "FAIL" and "outstanding" in str(row["data"])
+        for row in state.results
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["pending", "pending-no-tasks", "failed-read", "missing-pass"]
+)
+def test_actual_legacy_receipt_through_standalone_recovery(
+    scratch, monkeypatch, tmp_path, case, capsys
+):
+    from functools import partial
+
+    import live_test_recovery as recovery
+    from live_test import st42_history
+    from live_test.recovery import storage as storage_checks
+
+    seed, fake = scratch
+    fake.cleanup_effect = False
+
+    async def seed_target(_client, state):
+        state.artifacts.vios_uuid = seed.artifacts.vios_uuid
+        state.artifacts.vios_partition_id = seed.artifacts.vios_partition_id
+
+    async def call(_state, client, tool, **kwargs):
+        if case in ("failed-read", "missing-pass"):
+            if tool == "hmc_list_volume_groups":
+                if case == "missing-pass":
+                    return "PASS", None
+                return "FAIL", "REST listing failed before create"
+            if tool == "hmc_run_command" and "lspv" in kwargs["cmd"]:
+                return "PASS", "bad" * 1000
+        return await fake.call(client, tool, **kwargs)
+
+    async def probe(*_args):
+        return {"if_match": "never-matched", "status": "2xx"}
+
+    monkeypatch.setattr(vg, "if_match_probe", probe)
+    monkeypatch.setitem(runner.SUBTASKS, 0, seed_target)
+    monkeypatch.setattr(runner.RunState, "call", call)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "test-results-vg-if-match.json"
+    asyncio.run(
+        runner.main(
+            group="vg-if-match",
+            results_path=str(path),
+            config=seed.config,
+            hmc_config=offline_hmc_config(),
+        )
+    )
+    doc = st42_history.read_result(path)
+    if case == "failed-read":
+        assert any(
+            isinstance(row["data"], str) and len(row["data"]) == 2000
+            for row in doc["results"]
+        )
+        assert st42_history.kind(path, doc) == "legacy-skip"
+        return
+    if case == "missing-pass":
+        next(
+            row
+            for row in doc["results"]
+            if row["tool"] == "hmc_list_volume_groups (before create)"
+        )["data"] = None
+        with pytest.raises(ValueError):
+            st42_history.kind(path, doc)
+        return
+
+    assert doc["artifacts"]["storage_volume_group_name"] == GROUP
+    if case == "pending-no-tasks":
+        del doc["run"]["subtasks"]
+        path.write_text(json.dumps(doc))
+    observed = []
+
+    async def checks(selected, **_kwargs):
+        (partition,) = [
+            inputs
+            for _, inputs in selected
+            if getattr(inputs, "scratch_vg_pending", None)
+        ]
+        observed.append(
+            await storage_checks._run_volume_group_left(
+                partial(fake.call, None), partition
+            )
+        )
+        return observed
+
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    assert recovery.main(["--results", str(path)]) == 2
+    assert len(observed) == 1 and observed[0] is not None
+    assert str(path) in capsys.readouterr().err
