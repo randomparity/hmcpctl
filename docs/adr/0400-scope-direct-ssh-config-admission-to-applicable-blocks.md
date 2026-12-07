@@ -33,8 +33,8 @@ holds characters outside a literal-and-wildcard set, refuse.
 Keep refusing `Match` and `Include` in every block, and every directive other
 than `HostName`, `Port` and `HostKeyAlias` in an applicable block, including
 `Host *`. The first applicable `HostName` must equal the configured host. The
-first applicable `Port` must be 22. A CR that does not end a line refuses.
-Refusals name the line number and keyword, not the value. The specification
+first applicable `Port` must be 22. A CR other than one ending a line refuses.
+Refusals name the line number and directive keyword, not the value. The specification
 [2026-12-07-direct-ssh-config-scope](../workflow/specs/2026-12-07-direct-ssh-config-scope.md)
 defines the grammar.
 
@@ -43,7 +43,8 @@ defines the grammar.
 Operators keep their SSH configuration in place during live windows when unrelated
 blocks use other directives. A block that could apply to the HMC, or whose
 applicability depends on parser or case differences, still refuses, so the bound
-transport cannot diverge from what the account's SSH clients would select. The
+transport cannot diverge from what the account's `~/.ssh/config` selects in either
+client. The system-wide `/etc/ssh/ssh_config` remains outside the check, as before. The
 selector now carries its own pattern matcher, which must follow any OpenSSH change
 to `Host` semantics; the optional `ssh -G` comparison test detects drift on hosts
 with an OpenSSH client. A lone CR that was accepted before now refuses.

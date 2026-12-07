@@ -100,6 +100,8 @@ def test_admitted_settings_match_openssh(tmp_path, text, alias):
         ("Host other-host\n Include other\n", 2, "Include"),
         ("match all\n", 1, "match"),
         ("Host other-host,hmc-R1.example\n", 1, "Host"),
+        ("Host hmc-R1.example a,b\n User x\n", 2, "User"),
+        ("Host *\n Hunter2SecretToken\n", 2, "line"),
         ("Host hmc-r1.example\n", 1, "Host"),
         ("Host HMC-R1.*\n", 1, "Host"),
         ("Host other-host # hmc-R1.example\n", 1, "Host"),
@@ -117,8 +119,15 @@ def test_applicable_or_undecidable_lines_refuse_by_line(tmp_path, text, line, ke
     with pytest.raises(ValueError) as caught:
         _direct._settings(path, HOST)
     assert str(caught.value).startswith(f"Direct SSH config line {line}: {keyword}")
-    assert "elsewhere" not in str(caught.value) and "jump" not in str(caught.value)
+    for value in ("elsewhere", "jump", "Hunter2"):
+        assert value not in str(caught.value)
 
 
 def test_missing_config_admits_without_alias(tmp_path):
     assert _direct._settings(tmp_path / "absent", HOST) is None
+
+
+def test_many_wildcards_decide_quickly(tmp_path):
+    path = tmp_path / "config"
+    path.write_text("Host " + "*" * 4000 + ":\n User x\n")
+    assert _direct._settings(path, HOST) is None

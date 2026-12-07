@@ -16,8 +16,8 @@ recovery.
 The selector reads the file once, line by line, and keeps OpenSSH's
 first-obtained-value rule. Line numbers count physical lines from 1.
 
-1. **Line form.** A line is split on LF. A CR immediately before the LF is a
-   line ending; any other CR refuses, because OpenSSH keeps it inside the
+1. **Line form.** A line is split on LF. One CR at the end of a line is part of
+   the line ending; any other CR refuses, because OpenSSH keeps it inside the
    line while the effective Python parser starts a new line there. Leading and
    trailing spaces and tabs are stripped. Blank lines and lines starting with
    `#` are skipped. Every other line must begin with a keyword
@@ -43,7 +43,8 @@ first-obtained-value rule. Line numbers count physical lines from 1.
 5. **Inapplicable blocks.** All other directives are skipped without reading
    their values.
 6. **Applicable blocks.** `HostName`, `Port` and `HostKeyAlias` take exactly
-   one literal value (`[A-Za-z0-9_.:-]+`). Every applicable `Port` must be
+   one literal value (`[A-Za-z0-9_.:-]+`); a line with no value refuses
+   without naming its first word. Every applicable `Port` must be
    decimal. The first applicable `HostName` must equal the configured host and
    the first applicable `Port` must equal 22 after removing leading zeros.
    Later applicable values are ignored, as in OpenSSH. The first applicable
@@ -51,7 +52,8 @@ first-obtained-value rule. Line numbers count physical lines from 1.
    `ProxyJump`, `ProxyCommand` and other settings in `Host *` and matching
    blocks.
 7. **Refusal text** is `Direct SSH config line <n>: <Keyword> <reason>`. It
-   names the line number and the keyword as written, never the value.
+   names the line number and the first word of a keyword-and-value line as
+   written, never the value or the `Host` patterns.
 
 Preflight, run and recovery keep calling the same `resolve` and `_selection`
 path. The bound connection still passes `config=None` to AsyncSSH.
@@ -68,6 +70,7 @@ file admits with no settings.
 Offline, in `tests/test_direct_ssh_config.py`, with the end-to-end admission
 cases in `tests/test_live_st42_connection.py`:
 
+- a `Host` line with thousands of `*` decides without backtracking blowup;
 - inapplicable blocks with `IdentityFile`, `User`, `ProxyJump`,
   `ServerAliveInterval`, quoted and `=` values admit and match AsyncSSH;
 - `Host *`, matching literal, wildcard and comma-list blocks with an

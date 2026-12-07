@@ -8,6 +8,7 @@ import re
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import asyncssh
@@ -32,11 +33,8 @@ _BOUND: ContextVar[tuple[HMCConfig, DirectSSH] | None] = ContextVar(
 
 
 def _pattern_matches(pattern: str, host: str) -> bool:
-    expression = "".join(
-        ".*" if char == "*" else "." if char == "?" else re.escape(char)
-        for char in pattern
-    )
-    return re.fullmatch(expression, host) is not None
+    # Host arguments exclude brackets, so fnmatch applies only ``*`` and ``?``.
+    return fnmatchcase(host, pattern)
 
 
 def _list_matches(patterns: list[str], host: str) -> bool:
@@ -123,6 +121,8 @@ def _host_line(number: int, keyword: str, value: str, host: str) -> bool:
 def _admit(
     number: int, keyword: str, value: str, host: str, seen: dict[str, str]
 ) -> None:
+    if not value:
+        raise _refuse(number, "line", "declares a directive without a value")
     name = keyword.lower()
     if name not in ("hostname", "port", "hostkeyalias"):
         raise _refuse(
