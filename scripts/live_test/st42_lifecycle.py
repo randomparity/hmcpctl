@@ -49,11 +49,20 @@ async def _run_reserved(client, state):
         async with ReleasedClient(state.hmc_config, release) as native:
             binding = st42_connection.negotiated_witness(native, state.hmc_config)
             slot = custody.current(release, journal)
+
+            def started(reserved):
+                # From here a journal row may exist, so the report must stay partial.
+                state.artifacts.st42_attempt = reserved["attempt"]
+                state.artifacts.st42_connection = binding
+
             row = custody.reserve(
-                release, state.st42_result, binding, state.st42_output_owner, journal
+                release,
+                state.st42_result,
+                binding,
+                state.st42_output_owner,
+                journal,
+                started=started,
             )
-            state.artifacts.st42_attempt = row["attempt"]
-            state.artifacts.st42_connection = binding
 
             def persist():
                 state.artifacts.st42_checkpoint = {
