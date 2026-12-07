@@ -40,8 +40,8 @@ Each raises before the POST, naming the observed values:
    reads it after the GET, before the POST, with one read-only `viosvrcmd ... -c 'lslv <lv>'`
    (`PP SIZE: <n> megabyte(s)`, the captured shape) over the existing VIOS command path
    (`_vios_native_identity`, `run_hmc_command`). The logical-volume name (the disk name,
-   or the repository's `RepositoryName`) must match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}` (no leading `-`, which `lslv` would read as a flag). An aligned
-   target cannot round, so the readback can require equality.
+   or the repository's `RepositoryName`) must match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}`;
+   a leading `-` would reach `lslv` as a flag. An aligned target cannot round, so the readback can require equality.
 
 ### The write and its verification
 
