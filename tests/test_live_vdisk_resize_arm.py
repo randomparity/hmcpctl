@@ -45,6 +45,8 @@ class FakeHMC:
     extend_reports_mapped: bool = False
     delete_fails: bool = False
     resize_media_changes: bool = False
+    lsrep_short_mib: int = 0
+    lsrep_frozen: bool = False
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def _listing(self) -> str:
@@ -58,7 +60,7 @@ class FakeHMC:
         if "lsvg -lv" in cmd:
             return "PASS", self._listing()
         if "lsrep" in cmd:
-            size = self.repository_gib * 1024
+            size = self.repository_gib * 1024 - self.lsrep_short_mib
             return (
                 "PASS",
                 f"{LSREP_HEADER}\n{size} {size - 104} {self.group} 457216 0\n\n{self.media}",
@@ -90,6 +92,8 @@ class FakeHMC:
 
     def _resize(self, size_gib: int) -> tuple[str, Any]:
         previous = self.repository_gib
+        if self.lsrep_frozen:
+            self.lsrep_short_mib += (size_gib - previous) * 1024
         self.repository_gib = size_gib
         if self.resize_media_changes:
             self.media = self.media.replace(" rw", " ro")
@@ -277,8 +281,12 @@ async def test_st78_runs_only_in_its_own_arm(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_repository_grows_once_to_the_authorized_target(monkeypatch):
+@pytest.mark.parametrize("short_mib", [0, 42])
+async def test_the_repository_grows_once_to_the_authorized_target(
+    monkeypatch, short_mib
+):
     state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    hmc.lsrep_short_mib = short_mib
 
     await _run(state)
 
@@ -288,7 +296,7 @@ async def test_the_repository_grows_once_to_the_authorized_target(monkeypatch):
     assert observed["assertions"] == [
         "resize-accepted",
         "size-read-back",
-        "vios-size-confirmed",
+        "vios-size-grew",
         "media-kept",
     ]
     assert hmc.repository_gib == 11
@@ -305,6 +313,18 @@ async def test_a_target_other_than_one_gib_more_is_skipped(monkeypatch, target):
     assert "hmc_resize_media_repository" not in _mutations(hmc)
     assert hmc.repository_gib == 10
     assert any("grown at most once" in note for note in _skips(state))
+
+
+@pytest.mark.asyncio
+async def test_a_repository_lsrep_never_shows_grown_fails_the_scenario(monkeypatch):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    hmc.lsrep_frozen = True
+
+    await _run(state)
+
+    observed = _observation(state, "media.resize_repository")
+    assert observed["result"] == "failed"
+    assert "vios-size-grew" not in observed["assertions"]
 
 
 @pytest.mark.asyncio

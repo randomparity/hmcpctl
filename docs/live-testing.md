@@ -1278,7 +1278,8 @@ changes no mapping.
   repository's observed `RepositorySize`. Otherwise it SKIPs, so a rerun never grows the
   repository again. The growth is **permanent**: a repository cannot shrink, and the row records
   `cleanup: not-required`. The assertions are `resize-accepted`, `size-read-back`
-  (`RepositorySize` from a fresh read), `vios-size-confirmed` (`lsrep` `Size(mb)`) and
+  (`RepositorySize` from a fresh read), `vios-size-grew` (`lsrep` `Size(mb)` grew but not past
+  the target; it reports the file system, which can read below `RepositorySize`) and
   `media-kept` (the `lsrep` media rows are unchanged). Each run needs its own operator
   authorization naming the target.
 - **After.** Recovery witnesses ST78 as it does ST40, for the scratch volume.

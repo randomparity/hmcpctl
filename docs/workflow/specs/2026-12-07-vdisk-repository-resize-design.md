@@ -102,7 +102,8 @@ Acceptance: an opt-in `vdisk-resize` group, subtasks 0 and 78 (ST78 reserved):
   artifacts first, so ST40's recovery witness covers it), extend it to 2 GiB, verify by
   REST and `lslv` partition count, delete it, confirm the baseline volume list.
 - `st78-repository-resize`: only with `LIVE_TEST_REPOSITORY_RESIZE_GIB` set, grow the
-  existing repository to that target and verify by REST and `lsrep`. The target must be
+  existing repository to that target and verify the size by REST; `lsrep` must show it grew
+  but not past the target (it reports the file system, not the logical volume). The target must be
   exactly one GiB above the observed size, else SKIP; a rerun therefore never grows it
   again. The row records `cleanup: not-required`, states the growth is permanent, and
   on a readback mismatch records which children differed, as the repository capture.

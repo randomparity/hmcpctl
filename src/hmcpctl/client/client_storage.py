@@ -472,8 +472,10 @@ def _maybe_applied(
     operation: str, detail: str, cause: HMCError | None = None
 ) -> HMCError:
     return HMCError(
-        f"{operation} may have been applied: {detail}. Read the size before acting; "
-        "re-running with the same target refuses if it took effect. Nothing was retried.",
+        f"{operation} may have been applied: {detail}. Nothing was retried. The write "
+        "may still be in progress: do not re-run until a size read taken after the "
+        "VIOS finishes shows the result; a re-run with the same target refuses once "
+        "it has taken effect.",
         cause.status_code if cause else None,
         cause.body if cause else None,
     )

@@ -367,10 +367,11 @@ async def test_repository_media_change_may_have_been_applied(mock_hmc):
 async def test_failed_post_may_have_been_applied(mock_hmc, failure):
     route = _routes(mock_hmc, _document(), post=[failure])
 
-    with pytest.raises(HMCError, match=MAYBE):
+    with pytest.raises(HMCError, match=MAYBE) as raised:
         await _extend()
 
     assert route.call_count == 1
+    assert "do not re-run until" in str(raised.value)
 
 
 @pytest.mark.asyncio

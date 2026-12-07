@@ -212,9 +212,14 @@ class _Resize(_Scenario):
         if before is None:
             self.skip("cannot read the repository with lsrep")
             return
-        await self.resize(target, before[1])
+        await self.resize(target, before)
 
-    async def resize(self, target: int, media: tuple[str, ...]) -> None:
+    async def resize(self, target: int, before: tuple[int, tuple[str, ...]]) -> None:
+        """Grow the repository once; ``lsrep`` must show it grew, never past *target*.
+
+        ``lsrep`` reports the repository's file system, which can read below the
+        logical volume, so the exact size is ``RepositorySize`` from a fresh read.
+        """
         st, data = self.note(
             "hmc_resize_media_repository",
             "repository",
@@ -246,13 +251,17 @@ class _Resize(_Scenario):
                 ),
                 Assertion("size-read-back", repository_size_gib(read) == target),
                 Assertion(
-                    "vios-size-confirmed",
-                    after is not None and after[0] == target * 1024,
+                    "vios-size-grew",
+                    after is not None and before[0] < after[0] <= target * 1024,
                 ),
-                Assertion("media-kept", after is not None and after[1] == media),
+                Assertion("media-kept", after is not None and after[1] == before[1]),
             ],
             cleanup="not-required",
-            data={"growth": "permanent", "result": data},
+            data={
+                "growth": "permanent",
+                "result": data,
+                "lsrep_size_mib": [before[0], after[0] if after else None],
+            },
         )
 
 
