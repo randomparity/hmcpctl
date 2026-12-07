@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 
 import asyncssh
 import pytest
@@ -130,4 +131,11 @@ def test_missing_config_admits_without_alias(tmp_path):
 def test_many_wildcards_decide_quickly(tmp_path):
     path = tmp_path / "config"
     path.write_text("Host " + "*" * 4000 + ":\n User x\n")
-    assert _direct._settings(path, HOST) is None
+    program = (
+        "import sys; from pathlib import Path; from hmcpctl.ssh import _direct; "
+        "assert _direct._settings(Path(sys.argv[1]), sys.argv[2]) is None"
+    )
+    # A backtracking matcher would hang; the child bounds it and names this test.
+    subprocess.run(
+        [sys.executable, "-c", program, str(path), HOST], check=True, timeout=10
+    )

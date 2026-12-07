@@ -70,7 +70,8 @@ file admits with no settings.
 Offline, in `tests/test_direct_ssh_config.py`, with the end-to-end admission
 cases in `tests/test_live_st42_connection.py`:
 
-- a `Host` line with thousands of `*` decides without backtracking blowup;
+- a `Host` line with thousands of `*` decides within a bounded child process;
+- a valueless applicable line refuses without echoing its first word;
 - inapplicable blocks with `IdentityFile`, `User`, `ProxyJump`,
   `ServerAliveInterval`, quoted and `=` values admit and match AsyncSSH;
 - `Host *`, matching literal, wildcard and comma-list blocks with an
