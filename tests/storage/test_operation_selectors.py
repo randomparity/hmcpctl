@@ -196,3 +196,157 @@ async def test_volume_group_diagnostics_show_safe_candidates():
     assert "'other\\nvg'" in message
     assert VG_UUID in message and VIOS_UUID in message
     assert "\n" not in message
+
+
+LPAR_UUID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+LPAR_HREF = (
+    f"https://hmc.test/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+    f"/LogicalPartition/{LPAR_UUID.upper()}"
+)
+
+
+def _mapping(disk_name="vd-A", partition=True):
+    mapping = {"Storage": {"VirtualDisk": {"DiskName": disk_name}}}
+    if partition:
+        mapping["AssociatedLogicalPartition"] = {"href": LPAR_HREF}
+    return mapping
+
+
+def _growth_client(*mappings):
+    from unittest.mock import AsyncMock
+
+    from hmcpctl.client.client_storage import SizeGrowth
+
+    client = AsyncMock()
+    client.list_volume_groups.return_value = [
+        {"UUID": VG_UUID, "Resource": {"GroupName": "vg-R1"}}
+    ]
+    client._guarded_mapping_view.return_value = {
+        "Resource": {"VirtualSCSIMappings": {"VirtualSCSIMapping": list(mappings)}}
+    }
+    client.extend_virtual_disk.return_value = SizeGrowth("vd-A", 1, 2)
+    return client
+
+
+@pytest.fixture
+def authorizer(monkeypatch):
+    from hmcpctl.operations.storage import resources
+
+    calls = []
+
+    async def authorize(hmc, lpar, *, ownership_override, system_name_or_uuid=None):
+        calls.append((lpar, ownership_override))
+        if lpar == "denied":
+            raise PermissionError("not owned")
+        return lpar.lower()
+
+    monkeypatch.setattr(resources, "resolve_and_authorize_lpar_mutation", authorize)
+    return calls
+
+
+async def _extend_disk(client, **kwargs):
+    from hmcpctl.operations.storage.resources import extend_virtual_disk
+
+    return await extend_virtual_disk(client, VIOS_UUID, "vg-R1", "vd-A", 2, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_unmapped_disk_growth_needs_no_partition_owner(authorizer):
+    client = _growth_client(_mapping(disk_name="vd-B"))
+
+    result = await _extend_disk(client)
+
+    assert authorizer == []
+    assert result.mapped_lpar_uuids == () and not result.rescan_required
+    client._guarded_mapping_view.assert_awaited_once_with(VIOS_UUID)
+    args = client.extend_virtual_disk.await_args
+    assert args.args == (VIOS_UUID, VG_UUID, "vd-A", 2)
+    assert callable(args.kwargs["partition_size"])
+
+
+@pytest.mark.asyncio
+async def test_mapped_disk_growth_authorizes_its_partition(authorizer):
+    client = _growth_client(_mapping(), _mapping())
+
+    result = await _extend_disk(client, ownership_override=True)
+
+    assert authorizer == [(LPAR_UUID.upper(), True)] * 2
+    assert result.mapped_lpar_uuids == (LPAR_UUID,)
+    assert result.rescan_required
+    assert result.growth.size_gib == 2
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_partition_blocks_the_growth(monkeypatch, authorizer):
+    from hmcpctl.operations.storage import resources
+
+    monkeypatch.setattr(resources, "mapping_lpar_uuid", lambda mapping: "denied")
+    client = _growth_client(_mapping())
+
+    with pytest.raises(PermissionError):
+        await _extend_disk(client)
+
+    client.extend_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mapping_without_partition_blocks_the_growth(authorizer):
+    client = _growth_client(_mapping(partition=False))
+
+    with pytest.raises(ValueError, match="names no client partition"):
+        await _extend_disk(client)
+
+    assert authorizer == []
+    client.extend_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_mappings_block_the_growth(authorizer):
+    from hmcpctl.errors import HMCError
+
+    client = _growth_client()
+    client._guarded_mapping_view.side_effect = HMCError(
+        "VIOS mapping collection missing or malformed"
+    )
+
+    with pytest.raises(HMCError, match="missing or malformed"):
+        await _extend_disk(client)
+
+    client.extend_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_partition_size_is_read_with_lslv(monkeypatch, authorizer):
+    from hmcpctl.operations.storage import resources
+
+    commands = []
+
+    async def identity(hmc, vios_uuid):
+        assert vios_uuid == VIOS_UUID
+        return "sys-R1", 3
+
+    async def run(config, command, *, max_output_bytes):
+        commands.append(command)
+        return "MAX LPs:   32512     PP SIZE:   1024 megabyte(s)\n"
+
+    monkeypatch.setattr(resources, "_vios_native_identity", identity)
+    monkeypatch.setattr(resources, "run_hmc_command", run)
+    client = _growth_client()
+    await _extend_disk(client)
+    read = client.extend_virtual_disk.await_args.kwargs["partition_size"]
+
+    assert await read("vd-A") == 1024
+    assert commands == ["viosvrcmd -m sys-R1 --id 3 -c 'lslv vd-A'"]
+
+
+@pytest.mark.asyncio
+async def test_repository_growth_resolves_its_group():
+    from hmcpctl.operations.storage.optical import resize_media_repository
+
+    client = _growth_client()
+    client.resize_media_repository.return_value = "grown"
+
+    assert await resize_media_repository(client, VIOS_UUID, "vg-R1", 11) == "grown"
+    args = client.resize_media_repository.await_args
+    assert args.args == (VIOS_UUID, VG_UUID, 11)
+    assert callable(args.kwargs["partition_size"])

@@ -161,7 +161,10 @@ class _Fake:
 
         target = "hmcpctl.operations.storage.optical"
         monkeypatch.setattr(f"{target}.resolve_and_authorize_lpar_mutation", authorize)
-        monkeypatch.setattr(f"{target}.resolve_system_name", system_name)
+        # The VIOS native identity is read by the shared storage helper.
+        monkeypatch.setattr(
+            "hmcpctl.operations.storage.resources.resolve_system_name", system_name
+        )
         if not transport:
             monkeypatch.setattr(f"{target}.run_hmc_command", run)
         monkeypatch.setattr(f"{target}.audit.record_optical_release", released)
