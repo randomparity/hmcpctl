@@ -432,6 +432,39 @@ def test_registry_evidence_checks_signature_and_paths(tmp_path: Path) -> None:
     assert any("tests/missing.py" in error for error in report.errors)
 
 
+UNBACKED_ALPHA = "row cli:alpha: supported row has no operation listing it in row_ids"
+
+
+@pytest.mark.parametrize(
+    ("disposition", "row_ids", "unbacked"),
+    [
+        ({"kind": "supported"}, [], True),
+        ({"kind": "supported"}, ["cli:alpha"], False),
+        ({"kind": "coverage-child", "issue": 637}, [], False),
+    ],
+)
+def test_supported_rows_require_a_backing_operation(
+    tmp_path: Path,
+    registered_inventory: tuple[capability_registry.RegistryTool, ...],
+    disposition: dict[str, object],
+    row_ids: list[str],
+    unbacked: bool,
+) -> None:
+    rows = json.loads((tmp_path / "rows.json").read_text())
+    rows["rows"][0]["disposition"] = disposition
+    _write_json(tmp_path / "rows.json", rows)
+    operations = json.loads((tmp_path / "operations.json").read_text())
+    operations["operations"][0]["row_ids"] = row_ids
+    _write_json(tmp_path / "operations.json", operations)
+
+    report = inventory.validate_inventory(
+        tmp_path, registered_inventory, repo_root=tmp_path
+    )
+
+    assert (UNBACKED_ALPHA in report.errors) is unbacked
+    assert not [error for error in report.errors if error != UNBACKED_ALPHA]
+
+
 def test_verify_corpora_detects_changed_and_extra_files(tmp_path: Path) -> None:
     data = tmp_path / "data"
     source = tmp_path / "source"
