@@ -36,7 +36,7 @@ The row is not marked `supported`, because no operation implements the job. It s
 `coverage-child` and is re-pointed from closed #2102 to #2118, which stays open. The
 inventory schema has no approved-exclusion disposition (`supported`, `coverage-child`,
 `proposed-exclusion`, `unknown`), and a `proposed-exclusion` would claim an approval nobody
-made. Adding that disposition is owned by #622. When it lands, #2118 moves this row to it
+made. The operator assigned adding that disposition to #622. When it lands, #2118 moves this row to it
 with this record as the rationale.
 
 ## Consequences
@@ -52,13 +52,13 @@ guarded reads lack, supersedes this record.
   group or mapping data (ADR 0402 cites
   `docs/refs/hmc-rest-api-p11/jobs/virtualioserver-jobs/148-getfreephysicalvolumes_virtualioserver-job.md:26,51`),
   so it adds nothing the classifier can use. No live evidence for the opposite exists.
-- **Mark the row `supported`.** verified: no code calls the job, and
-  `docs/capabilities/README.md` states that equivalent routes "do not establish the
-  unresolved REST inventory".
+- **Mark the row `supported`.** verified: no code calls the job. judgment: the
+  README precedent applies by analogy: `docs/capabilities/README.md` states that
+  equivalent routes "do not establish the unresolved REST inventory".
 - **Dispose of the row as `proposed-exclusion`.** verified: `docs/capabilities/README.md`
   says a proposed exclusion "is not an approved exclusion" and blocks a complete-coverage
   claim, which nobody has made.
 - **Add an approved-exclusion disposition in this change.** judgment: it changes the
-  inventory schema, which #622 owns.
+  inventory schema, which the operator assigned to #622.
 - **Close #2118 after re-pointing the row.** judgment: the terminal disposition is still
   owed, so the issue stays open and the PR binds with `Refs`.
