@@ -1240,6 +1240,25 @@ def test_membership_permits_and_wire_checks_bind_counts_and_pins(monkeypatch):
     native.group = one
     with pytest.raises(ValueError, match="pinned create receipt"):
         native.arm_delete(lambda: None)
+    native.group = two
+    with pytest.raises(ValueError, match="pinned one-disk group"):
+        native.arm_extend(lambda: None)
+    native.counts.update(PUT=1, POST=2)
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.group, native.counts["PUT"] = one, 0
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.counts.update(PUT=1, POST=0)
+    native.second = None
+    with pytest.raises(ValueError, match="released second disk"):
+        native.arm_extend(lambda: None)
+    native.second = st42.Second(PV2, PVID2)
+    native.counts["POST"] = 2
+    target, native.target = native.target, None
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.target, native.counts["POST"] = target, 0
 
     route = native._group_route()
     body = group_xml(GROUP, PV, model.gid, model.device, model.volume)
