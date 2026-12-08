@@ -18,6 +18,8 @@ from unittest.mock import ANY, AsyncMock, patch
 import httpx
 import pytest
 from conftest import COMPLETED_JOB_ENTRY, JOB_ENTRY, JOB_ID, mock_change_location
+from defusedxml import ElementTree as DET
+from storage import volume_group_fixtures as vg_fixtures
 
 import hmcpctl.server_tools.storage.resources as storage_tools
 from hmcpctl.client.client_contracts import ADAPTER_TYPES
@@ -551,16 +553,32 @@ def test_list_physical_volumes_serializes_rows(monkeypatch, mock_hmc):
 
 
 def test_create_volume_group_builds_xml(monkeypatch, mock_hmc):
-    """hmc_create_volume_group PUTs a VolumeGroup doc with the PV list."""
+    """hmc_create_volume_group checks the disks, then PUTs the PV list (ADR 0405)."""
     _hmc_env(monkeypatch)
-    route = mock_hmc.put(f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup").mock(
-        return_value=httpx.Response(201, text=_feed(VG_UUID, "VolumeGroup"))
+    vios = vg_fixtures.eligible_vios()
+    vg_fixtures.change(
+        vg_fixtures.pv_element(vios, "dev-310"), "AvailableForUsage", "true"
     )
-    hmc_create_volume_group(VIOS_UUID, "vg_data", ["hdisk10", "hdisk11"])
+    mapping = DET.fromstring(vg_fixtures.capture("rest-vios-scsi-mapping"))
+    vg_fixtures.release_virtual_disk_mapping(mapping)
+    listing = vg_fixtures.feed(
+        vg_fixtures.GROUPS, vg_fixtures.capture("rest-volume-group")
+    )
+    vg_fixtures.respond(mock_hmc, vg_fixtures.VIOS_PATH, vg_fixtures.serialized(vios))
+    vg_fixtures.respond(
+        mock_hmc,
+        vg_fixtures.VIOS_PATH + "?group=ViosSCSIMapping",
+        vg_fixtures.serialized(mapping),
+    )
+    vg_fixtures.respond(mock_hmc, vg_fixtures.GROUPS, listing)
+    route = mock_hmc.put(vg_fixtures.GROUPS).mock(
+        return_value=httpx.Response(201, text=listing)
+    )
+    hmc_create_volume_group(vg_fixtures.VIOS, "vg_data", ["dev-368", "dev-310"])
     body = route.calls.last.request.content.decode()
     assert '<GroupName kb="CUR" kxe="false">vg_data</GroupName>' in body
     assert body.count("<PhysicalVolume ") == 2
-    assert "hdisk10" in body and "hdisk11" in body
+    assert "dev-368" in body and "dev-310" in body
 
 
 @pytest.mark.parametrize("consent", [True, False])

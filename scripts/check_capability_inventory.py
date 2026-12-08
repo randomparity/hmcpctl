@@ -355,6 +355,26 @@ def _validate_operations(
         errors.append(f"registry operation {tool}: missing operation evidence")
 
 
+def _unbacked_supported_row_errors(
+    rows: Mapping[str, dict[str, object]],
+    records: Sequence[dict[str, object]],
+) -> list[str]:
+    """Report each supported row that no operation evidence record lists."""
+    backed = {
+        row_id
+        for record in records
+        if isinstance(row_ids := record.get("row_ids"), list)
+        for row_id in row_ids
+    }
+    return [
+        f"row {identity}: supported row has no operation listing it in row_ids"
+        for identity, row in rows.items()
+        if isinstance(disposition := row.get("disposition"), dict)
+        and disposition.get("kind") == "supported"
+        and identity not in backed
+    ]
+
+
 def _check_runtime_projection(path: Path, expected: str) -> list[str]:
     """Report a missing or byte-stale generated package projection."""
     try:
@@ -579,6 +599,7 @@ def validate_inventory(
             errors.append(f"source unit {identity}: invalid sha256")
     unknown, proposed, pending = _validate_rows(rows, units, errors)
     _validate_operations(operation_records, rows, registry, repo_root, errors)
+    errors.extend(_unbacked_supported_row_errors(rows, operation_records))
     operation_ids = {
         operation
         for record in operation_records
