@@ -1416,10 +1416,44 @@ def _check_credentials(*, vg_lifecycle=False) -> tuple[bool, dict[str, bool]]:
     with contextlib.redirect_stdout(io.StringIO()):
         resolved = runner._bootstrap_config(presence=presence)
     if vg_lifecycle and resolved is not None:
-        from live_test import st42_connection
-
-        st42_connection.source(resolved)
+        _establish_st42_sources(resolved)
     return bool(resolved), presence
+
+
+class _ST42SourceRefusal(Exception):
+    """An ST42 connection source refused; the message is safe to print."""
+
+
+def _establish_st42_sources(config: HMCConfig) -> None:
+    """Resolve the REST/native source, then the direct SSH selector; name a refusal.
+
+    A `ValueError` from either selector carries a fixed message. An `OSError`'s
+    arguments may carry paths or other operator text, so only its kind and
+    `strerror` are relayed.
+    """
+    from live_test import st42_connection
+
+    from hmcpctl.ssh import _direct
+
+    for label, establish in (
+        ("REST/native", st42_connection.native_source),
+        ("direct SSH", _direct.resolve),
+    ):
+        try:
+            establish(config)
+        except OSError as error:
+            reason = (
+                f"{type(error).__name__} while reading its configured files "
+                f"({error.strerror or 'no system error text'}). Check that the "
+                "configured key, trust and SSH configuration files exist and are readable."
+            )
+        except ValueError as error:
+            reason = str(error)
+        else:
+            continue
+        raise _ST42SourceRefusal(
+            f"ST42 preflight could not establish the {label} source: {reason}"
+        ) from None
 
 
 def _print_arms(
@@ -1579,10 +1613,8 @@ def main(argv: list[str] | None = None) -> int:
                 credentials_ok, present = _check_credentials(
                     vg_lifecycle=not st42_reservation.release_absent(config)
                 )
-            except (OSError, ValueError):
-                print(
-                    "ST42 preflight could not establish the configured REST or SSH source."
-                )
+            except _ST42SourceRefusal as refusal:
+                print(refusal)
                 return 1
         else:
             credentials_ok, present = _check_credentials()
