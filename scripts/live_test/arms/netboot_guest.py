@@ -12,6 +12,14 @@ _COMMAND = re.compile(_CLOCK + rb"Kernel command line: (.*)")
 _BANNER = re.compile(
     rb"Welcome to CentOS Stream 9 dracut-[0-9][0-9A-Za-z._+~-]* \(Initramfs\)!"
 )
+_WELCOME = re.compile(rb"Welcome to CentOS Stream 9!")
+_OTHER_WELCOME = re.compile(rb"Welcome to [^!]*!")
+_RELEASE_NUMBER = re.compile(rb" [0-9]")
+_CONTROL = rb"(?:\x1b\[[0-9;?]{0,32}[A-Za-z])*"
+_ANACONDA = re.compile(
+    _CONTROL + rb"anaconda [0-9][0-9A-Za-z._+~-]* for CentOS Stream 9 started\."
+)
+_OTHER_ANACONDA = re.compile(_CONTROL + rb"anaconda \S+ for .+ started\.")
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _COLOR = re.compile(rb"\x1b\[[0-9;]{0,32}m")
 
@@ -80,6 +88,14 @@ def _boot_event(line: bytes, expected: Expected) -> str | None:
         return "command" if _command_matches(command[1], expected) else "mismatch"
     if _BANNER.fullmatch(line):
         return "banner"
+    if _WELCOME.fullmatch(line):
+        return "welcome"
+    if _ANACONDA.fullmatch(line):
+        return "anaconda"
+    if _OTHER_WELCOME.fullmatch(line) and _RELEASE_NUMBER.search(line):
+        return "mismatch"
+    if _OTHER_ANACONDA.fullmatch(line):
+        return "mismatch"
     if line.startswith(b"Welcome to ") and b"(Initramfs)" in line:
         return "mismatch"
     if b"Booting initrd of " in line:
@@ -91,33 +107,42 @@ def _boot_event(line: bytes, expected: Expected) -> str | None:
     return None
 
 
-GuestResult = Literal["verified", "initramfs-only", "missing", "mismatch"]
+GuestResult = Literal[
+    "verified", "initramfs-only", "installer-only", "missing", "mismatch"
+]
 
 
 def guest_result(stream: bytes, expected: Expected) -> GuestResult:
     """Classify complete LF-terminated guest lines from one passive observation.
 
     ``initramfs-only`` means the console attached after the kernel printed its
-    version and command line: only the banner is present, and no firmware output
+    version and command line: the banner is the first marker, and no firmware output
     shows that the console was attached early enough to see those kernel lines.
+    ``installer-only`` means it attached after the banner too: the only markers are
+    the post-switch-root welcome banner followed by the installer's start line.
     """
     if len(stream) > 262_144:
         return "mismatch"
-    order = ("kernel", "command", "banner")
+    order = ("kernel", "command", "banner", "welcome", "anaconda")
     seen: list[str] = []
     firmware = False
     for raw in stream.split(b"\n")[:-1]:
-        line = _COLOR.sub(b"", raw.removesuffix(b"\r"))
+        line = _COLOR.sub(b"", raw.rstrip(b"\r"))
         event = _boot_event(line, expected)
         if event in order:
             seen.append(event)
         elif event == "mismatch" or (event == "firmware" and seen):
             return "mismatch"
         firmware = firmware or event == "firmware"
-    if tuple(seen) == order:
-        return "verified"
-    if seen == ["banner"] and not firmware:
-        return "initramfs-only"
     if seen != [stage for stage in order if stage in seen]:
         return "mismatch"
+    early = [stage for stage in seen if stage in order[:3]]
+    if early == list(order[:3]):
+        return "verified"
+    if firmware:
+        return "missing"
+    if early == ["banner"]:
+        return "initramfs-only"
+    if seen == ["welcome", "anaconda"]:
+        return "installer-only"
     return "missing"
