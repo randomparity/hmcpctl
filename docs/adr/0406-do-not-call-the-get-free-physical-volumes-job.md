@@ -36,12 +36,12 @@ The row is not marked `supported`, because no operation implements the job. It s
 `coverage-child` and is re-pointed from closed #2102 to #2118, which stays open. The
 inventory schema has no approved-exclusion disposition (`supported`, `coverage-child`,
 `proposed-exclusion`, `unknown`), and a `proposed-exclusion` would claim an approval nobody
-made. The operator assigned adding that disposition to #622. When it lands, #2118 moves this row to it
+made. The operator assigned adding that disposition to #2131. When it lands, #2118 moves this row to it
 with this record as the rationale.
 
 ## Consequences
 
-The row remains pending in the inventory gate until #622 provides a terminal disposition.
+The row remains pending in the inventory gate until #2131 provides a terminal disposition.
 The row now has an open owner, so the gate's accounting no longer points at a closed issue.
 A later reason to call the job, such as a live capture showing it adds information the
 guarded reads lack, supersedes this record.
@@ -59,6 +59,6 @@ guarded reads lack, supersedes this record.
   says a proposed exclusion "is not an approved exclusion" and blocks a complete-coverage
   claim, which nobody has made.
 - **Add an approved-exclusion disposition in this change.** judgment: it changes the
-  inventory schema, which the operator assigned to #622.
+  inventory schema, which the operator assigned to #2131.
 - **Close #2118 after re-pointing the row.** judgment: the terminal disposition is still
   owed, so the issue stays open and the PR binds with `Refs`.
