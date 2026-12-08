@@ -162,9 +162,20 @@ def invoke(window, *extra):
     except subprocess.TimeoutExpired:
         pytest.fail(
             f"release window exceeded {WINDOW_TIMEOUT_SECONDS} s (about 17 s measured "
-            "on an idle host): host load, not a gate failure; child output is "
+            "on an idle host): most likely host load, since a gate failure exits rather "
+            "than hangs; a hung phase also lands here. Child output is "
             "withheld because it carries private markers"
         )
+
+
+def test_timeout_is_reported_apart_from_a_gate_failure(window, monkeypatch):
+    def hang(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+
+    with pytest.raises(pytest.fail.Exception, match="most likely host load"):
+        invoke(window, "--dry-run")
 
 
 def test_dry_run_derives_arms_without_hardware_or_writes(window):

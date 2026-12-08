@@ -1861,7 +1861,8 @@ def verification_route(tmp_path: Path):
             pytest.fail(
                 f"{route} verification route exceeded "
                 f"{VERIFICATION_ROUTE_TIMEOUT_SECONDS} s (about 0.6 s measured on an "
-                "idle host): host load or a lock, not a gate failure. "
+                "idle host): most likely host load or a lock, since a gate failure exits "
+                "rather than hangs; a hung gate also lands here. "
                 f"Partial output: {expired.stdout!r} {expired.stderr!r}"
             )
         return result, (tmp_path / "trace").read_text().splitlines()
@@ -1883,6 +1884,18 @@ def test_verification_routes_execute_gates_once(verification_route, route: str) 
     assert trace.index("build") < trace.index("verify-artifacts")
     assert trace.index("test") < trace.index("smoke")
     assert trace.index("test") < trace.index("build")
+
+
+def test_verification_route_timeout_is_reported_apart_from_a_gate_failure(
+    verification_route, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def hang(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+
+    with pytest.raises(pytest.fail.Exception, match="host load or a lock"):
+        verification_route("hosted")
 
 
 @pytest.mark.parametrize("route", ["local", "hosted"])
