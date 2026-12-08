@@ -1908,3 +1908,100 @@ def test_unreadable_native_iso_skips_arm_and_preserves_aggregate_template_keys(
         assert set(re.findall(r"LIVE_TEST_[A-Z_]+", output)) == {
             "LIVE_TEST_VDISK_VOLUME_GROUP_NAME"
         }
+
+
+_ST42_PASSWORD = "pw-Sentinel-2094"  # pragma: allowlist secret
+_ST42_PREFIX = "ST42 preflight could not establish the"
+
+
+def _st42_refusal(monkeypatch, tmp_path, capsys, **settings) -> str:
+    """Run the vg-lifecycle preflight up to its ST42 source check; return its output.
+
+    The release is configured, so preflight checks both sources the run binds.
+    `HOME` points at `tmp_path`, so the direct SSH selector reads only the
+    `~/.ssh/config` a case writes there.
+    """
+    from types import SimpleNamespace
+
+    from hmcpctl.config import HMCConfig
+
+    release = SimpleNamespace(
+        scratch_vios_name="vios-R1",
+        scratch_pv_name="hdisk-A",
+        scratch_pvid="pvid-R1",
+        scratch_vg_name="vg-R1",
+    )
+    config = HMCConfig.from_mapping(
+        {
+            "host": "hmc-R1.example",
+            "user": "operator-R1",
+            "password": _ST42_PASSWORD,
+            "verify_ssl": False,
+        }
+        | settings
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(preflight, "_check_configuration", lambda _: (release, None))
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda **_: config)
+
+    assert preflight.main(["--group", "vg-lifecycle", "--skip-hardware"]) == 1
+    captured = capsys.readouterr()
+    assert _ST42_PASSWORD not in captured.out + captured.err
+    return captured.out
+
+
+def test_st42_preflight_names_the_ssh_selector_refusal(monkeypatch, tmp_path, capsys):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir(mode=0o700)
+    (ssh / "config").write_text("Host *\n    User operator-R1\n")
+
+    output = _st42_refusal(monkeypatch, tmp_path, capsys)
+
+    assert output == (
+        f"{_ST42_PREFIX} direct SSH source: Direct SSH config line 2: User applies "
+        "to the configured host; direct SSH supports only HostName, Port and "
+        "HostKeyAlias there\n"
+    )
+
+
+def test_st42_preflight_names_the_native_source_refusal(monkeypatch, tmp_path, capsys):
+    absent = tmp_path / "absent-ca.pem"
+
+    output = _st42_refusal(
+        monkeypatch, tmp_path, capsys, verify_ssl=True, ca_bundle=str(absent)
+    )
+
+    assert output == (
+        f"{_ST42_PREFIX} REST/native source: ST42 requires an accessible active "
+        "trust source of the configured type\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "text"),
+    [
+        (
+            PermissionError(13, "Permission denied", f"/keys/{_ST42_PASSWORD}"),
+            "PermissionError",
+            "Permission denied",
+        ),
+        (OSError(f"opened with {_ST42_PASSWORD}"), "OSError", "no system error text"),
+    ],
+)
+def test_st42_preflight_relays_os_error_without_its_arguments(
+    monkeypatch, tmp_path, capsys, error, kind, text
+):
+    from hmcpctl.ssh import _direct
+
+    def unreadable(_config):
+        raise error
+
+    monkeypatch.setattr(_direct, "resolve", unreadable)
+
+    output = _st42_refusal(monkeypatch, tmp_path, capsys)
+
+    assert output == (
+        f"{_ST42_PREFIX} direct SSH source: {kind} while reading its configured "
+        f"files ({text}). Check that the configured key, trust and SSH "
+        "configuration files exist and are readable.\n"
+    )
