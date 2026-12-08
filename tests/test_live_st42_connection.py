@@ -153,6 +153,32 @@ def test_offline_admission_refuses_unsupported_policy_without_effects(
         st42_connection.pin_for_recovery(operator, witness)
 
 
+def test_global_keepalive_settings_admit_preflight_and_recovery(
+    operator, tmp_path, monkeypatch
+):
+    path = tmp_path / ".ssh/config"
+    unconfigured = st42_connection.source(operator)
+    path.write_text(
+        "ServerAliveInterval 30\nServerAliveCountMax 3\n"
+        "Host *\n TCPKeepAlive yes\n ConnectTimeout 10\n"
+    )
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: pytest.fail("executed a predicate")
+    )
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **kw: pytest.fail("resolved a host")
+    )
+    monkeypatch.setattr(
+        socket.socket, "connect", lambda *a, **kw: pytest.fail("opened a connection")
+    )
+    witness = st42_connection.source(operator)
+    assert witness == unconfigured
+    pinned = st42_connection.pin_for_recovery(
+        operator, witness | {"negotiated_port": 443}
+    )
+    assert pinned.config.port == 443
+
+
 @pytest.mark.parametrize(
     "port,explicit,allowed",
     [
