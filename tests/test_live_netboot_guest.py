@@ -338,6 +338,7 @@ def test_mac_hex_letters_match_in_either_case(expected_mac, args):
     ("before", "after"),
     [
         (b"0ABCDEF00102/", b"0ABCDEF00103/"),
+        (b"0ABCDEF00102/", b"0ABCDEF0010200/"),
         (b"eth3:0A:BC:DE:F0:01:02", b"eth3:0A:BC:DE:F0:01:03"),
         (b"eth3:0A:", b"ETH3:0A:"),
         (b"/ppc/ppc64/", b"/PPC/ppc64/"),
