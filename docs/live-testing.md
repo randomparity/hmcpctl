@@ -376,8 +376,9 @@ The guest witness has three passing grades:
 - `verified`: one ordered ppc64le Linux version, guest kernel command line with
   the MAC-selected boot image and complete static interface settings (the
   optional hostname in the single dracut `ip=` argument may be empty or a valid
-  DNS hostname), and the CentOS Stream 9 dracut initramfs banner. Its stage2 URL
-  must match the operator's confirmation.
+  DNS hostname), and the CentOS Stream 9 dracut initramfs banner. The MAC in the
+  boot image and `ifname=` may use either letter case; the interface name and image
+  path may not. Its stage2 URL must match the operator's confirmation.
 - `initramfs-only`: the console attached after the kernel printed its lines, so
   the capture holds the CentOS Stream 9 banner and no firmware or kernel lines.
   This grade does not verify the guest `ip=`, boot image or stage2 URL; the HMC

@@ -308,3 +308,49 @@ def test_long_unterminated_welcome_line_is_classified_in_linear_time():
     started = time.monotonic()
     assert guest_result(capture(line), EXPECTED) == "missing"
     assert time.monotonic() - started < 2
+
+
+# A synthetic MAC with hex letters, so its spelling case can differ.
+LETTERED = replace(EXPECTED, mac="0a:bc:de:f0:01:02")
+LETTERED_ARGS = ARGS.replace(b"020000000102/", b"0ABCDEF00102/").replace(
+    b"eth3:02:00:00:00:01:02", b"eth3:0A:BC:DE:F0:01:02"
+)
+
+
+@pytest.mark.parametrize("expected_mac", ["0a:bc:de:f0:01:02", "0A:BC:DE:F0:01:02"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        LETTERED_ARGS,
+        LETTERED_ARGS.replace(b"0ABCDEF00102/", b"0abcdef00102/").replace(
+            b":0A:BC:DE:F0:", b":0a:bc:de:f0:"
+        ),
+        LETTERED_ARGS.replace(b"0ABCDEF00102/", b"0aBcDeF00102/"),
+    ],
+)
+def test_mac_hex_letters_match_in_either_case(expected_mac, args):
+    command = b"[    0.000000] Kernel command line: " + args
+    expected = replace(LETTERED, mac=expected_mac)
+    assert guest_result(capture(KERNEL, command, BANNER), expected) == "verified"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"0ABCDEF00102/", b"0ABCDEF00103/"),
+        (b"0ABCDEF00102/", b"0ABCDEF0010200/"),
+        (b"eth3:0A:BC:DE:F0:01:02", b"eth3:0A:BC:DE:F0:01:03"),
+        (b"eth3:0A:", b"ETH3:0A:"),
+        (b"/ppc/ppc64/", b"/PPC/ppc64/"),
+        (b"eth3:0A:BC:DE:F0:01:02", b"eth3:0A:BC:DE:F0:01:02:00"),
+        (b" ifname=", b" ifname=eth3:0A:BC:DE:F0:01:02 ifname="),
+        (b" ifname=", b" ifname=eth3:0A:BC:DE:F0:01:03 ifname="),
+        (b" ifname=", b" BOOT_IMAGE=0ABCDEF00102/ppc/ppc64/vmlinuz ifname="),
+        (b" ifname=", b" BOOT_IMAGE=0ABCDEF00103/ppc/ppc64/vmlinuz ifname="),
+    ],
+)
+def test_other_mac_interface_or_path_still_mismatches(before, after):
+    command = b"[    0.000000] Kernel command line: " + LETTERED_ARGS.replace(
+        before, after
+    )
+    assert guest_result(capture(KERNEL, command, BANNER), LETTERED) == "mismatch"

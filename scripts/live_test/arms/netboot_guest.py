@@ -54,6 +54,22 @@ def _static_ip_matches(values: list[str], expected: Expected) -> bool:
     )
 
 
+def _mac_arguments_match(args: dict[str, list[str]], expected: Expected) -> bool:
+    """Compare the MAC-bearing arguments; a MAC's hex letters may be in either case."""
+    images, ifnames = args.get("BOOT_IMAGE", []), args.get("ifname", [])
+    if len(images) != 1 or len(ifnames) != 1:
+        return False
+    image_mac, _, image_path = images[0].partition("/")
+    interface, _, ifname_mac = ifnames[0].partition(":")
+    mac = expected.mac.casefold()
+    return (
+        image_mac.casefold() == mac.replace(":", "")
+        and image_path == "ppc/ppc64/vmlinuz"
+        and interface == expected.interface
+        and ifname_mac.casefold() == mac
+    )
+
+
 def _command_matches(raw: bytes, expected: Expected) -> bool:
     if not raw.isascii():
         return False
@@ -66,11 +82,9 @@ def _command_matches(raw: bytes, expected: Expected) -> bool:
         args.setdefault(key, []).append(value)
     if args.keys() & {"--", "ks", "inst.ks", "inst.noninteractive", "inst.cmdline"}:
         return False
-    required = {
-        "BOOT_IMAGE": expected.mac.replace(":", "").upper() + "/ppc/ppc64/vmlinuz",
-        "ifname": f"{expected.interface}:{expected.mac}",
-        "inst.stage2": expected.stage2,
-    }
+    if not _mac_arguments_match(args, expected):
+        return False
+    required = {"inst.stage2": expected.stage2}
     if expected.repo is not None:
         required["inst.repo"] = expected.repo
     repos = args.get("inst.repo", [])

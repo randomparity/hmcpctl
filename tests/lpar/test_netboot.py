@@ -1298,3 +1298,26 @@ async def test_st77_real_product_sequence(
         output = capsys.readouterr().out
         assert arm.netboot_jobs.CONSOLE_CONFLICT in output.splitlines()
         assert "lpar-R1" not in output
+
+
+def test_st77_guest_expectations_accept_the_boot_servers_mac_case():
+    from types import SimpleNamespace
+
+    from live_test.arms import netboot_guest
+    from live_test.arms import product_netboot as arm
+
+    fixture = SimpleNamespace(
+        netboot=SimpleNamespace(**{**NETWORK, "adapter_mac": "0A:BC:DE:F0:00:10"}),
+        interface="net0",
+    )
+    assignment = SimpleNamespace(stage2_url="http://source.example/tree", repo_url=None)
+    console = (
+        b"[    0.000000] Linux version 5.14.el9.ppc64le (builder)\n"
+        b"[    0.001000] Kernel command line: BOOT_IMAGE=0ABCDEF00010/ppc/ppc64/vmlinuz"
+        b" ifname=net0:0A:BC:DE:F0:00:10"
+        b" ip=192.0.2.20::192.0.2.1:255.255.255.0:node.example:net0:none"
+        b" inst.stage2=http://source.example/tree\n"
+        b"Welcome to CentOS Stream 9 dracut-099.el9 (Initramfs)!\n"
+    )
+    expected = arm._guest_expectations(fixture, assignment)
+    assert netboot_guest.guest_result(console, expected) == "verified"
