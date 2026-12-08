@@ -646,10 +646,12 @@ async def _verify_devices(
 
 
 def _free_devices(
-    state: VolumeGroupState,
     requested: list[str],
     listing: list[dict[str, Any]],
     vios: Mapping[str, Any],
+    *,
+    verb: str,
+    state: VolumeGroupState | None = None,
 ) -> dict[str, str]:
     resource = vios["Resource"]
     pvs = named_storage_children(
@@ -658,7 +660,7 @@ def _free_devices(
     grouped = _group_members(listing)
     selected: dict[str, str] = {}
     for name in requested:
-        if name in state.pvs:
+        if state is not None and name in state.pvs:
             raise ValueError(
                 f"Refusing to extend: {name!r} is already a member of {state.name!r}."
             )
@@ -667,13 +669,13 @@ def _free_devices(
             raise ValueError(f"VIOS inventory does not list {name!r}")
         if leaf_text(pv.get("AvailableForUsage")) != "true":
             raise ValueError(
-                f"Refusing to extend: VIOS does not report {name!r} available"
+                f"Refusing to {verb}: VIOS does not report {name!r} available"
             )
         identity = device_identity(pv)
         if name in grouped or any(
             device_identity(member) == identity for member in grouped.values()
         ):
-            raise ValueError(f"Refusing to extend: another volume group holds {name!r}")
+            raise ValueError(f"Refusing to {verb}: another volume group holds {name!r}")
         if identity in selected.values():
             raise HMCError("requested disks have a duplicate device identity")
         if any(
@@ -685,6 +687,54 @@ def _free_devices(
             )
         selected[name] = identity
     return selected
+
+
+def _refuse_mapped(
+    view: Mapping[str, Any], vios_uuid: str, selected: Mapping[str, str]
+) -> None:
+    observations: dict[str, dict[str, object]] = {}
+    rows = storage_items(
+        view["Resource"].get("VirtualSCSIMappings"), "VirtualSCSIMapping"
+    )
+    for row in rows:
+        for kind, name, backing, _ in _backings([row], observations, vios_uuid):
+            if kind != "PhysicalVolume":
+                continue
+            identity = device_identity(backing)
+            for requested, requested_id in selected.items():
+                if name == requested or identity == requested_id:
+                    adapter = leaf_text(row["ServerAdapter"]["AdapterName"])
+                    raise ValueError(
+                        f"Refusing to create: {requested!r} backs a virtual SCSI "
+                        f"mapping on adapter {adapter!r}"
+                    )
+
+
+async def check_create_disks(
+    hmc: HMCClient, vios_uuid: str, physical_volumes: list[str]
+) -> None:
+    """Refuse, before the create write, a disk the selected VIOS shows in use (ADR 0405).
+
+    Raises:
+        ValueError: If a disk is unlisted, not reported available, held by a volume
+            group, or backs a virtual SCSI mapping on the VIOS.
+        HMCError: If a guarded read fails, a shared flag is unreadable, two requested
+            disks share a device identity, or the VIOS inventories disagree.
+    """
+    vios = await hmc._guarded_vios(vios_uuid)
+    listing = await hmc._guarded_groups(vios_uuid)
+    selected = _free_devices(physical_volumes, listing, vios, verb="create")
+    mappings = await hmc._guarded_mapping_view(vios_uuid, vios_identity(vios))
+    _refuse_mapped(mappings, vios_uuid, selected)
+    _inspect_consumers(
+        vios_uuid,
+        [vios["Resource"], mappings["Resource"]],
+        listing,
+        selected,
+        "",
+        local=True,
+        extending=True,
+    )
 
 
 async def _write_then_read(
@@ -894,7 +944,7 @@ async def extend_volume_group(
     target = verified_vios or VerifiedVIOS(await hmc._guarded_vios(vios_uuid))
     vios = target.detail
     vg_uuid, before, listing = await _resolve(hmc, vios_uuid, vg, operation, vios)
-    added = _free_devices(before, requested, listing, vios)
+    added = _free_devices(requested, listing, vios, verb="extend", state=before)
     expected = {name: ids[0] for name, ids in before.pv_identities.items()} | added
     volume_ids = await _verify_devices(
         hmc, target, vg_uuid, listing, expected, extending=True

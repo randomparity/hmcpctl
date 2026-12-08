@@ -154,6 +154,11 @@ def hmc_create_volume_group(
     ``hmc_list_physical_volumes`` to find disks whose state is ``free``. This
     pools the disks so virtual disks can be carved out for LPARs.
 
+    Before any write, refuses a physical volume the VIOS does not list or report
+    available, that a volume group holds, or that backs a virtual SCSI mapping on
+    this VIOS. Other VIOSes are not read, so a Fibre Channel or iSCSI disk in use
+    only on a peer VIOS passes this check.
+
     Args:
         vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
         system_name_or_uuid: Optional managed system that scopes a VIOS name.
