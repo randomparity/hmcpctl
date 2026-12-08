@@ -30,7 +30,14 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*")
 TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-+:?\s*\|)+$")
 CAPTURE = re.compile(r"^(?:captured|Captured):\s*(\S.*)$", re.MULTILINE)
 METHODS = {"GET", "POST", "PUT", "DELETE"}
-DISPOSITIONS = {"supported", "coverage-child", "proposed-exclusion", "unknown"}
+DISPOSITIONS = {
+    "supported",
+    "coverage-child",
+    "proposed-exclusion",
+    "approved-exclusion",
+    "unknown",
+}
+ADR_STATUS = re.compile(r"^## Status[ \t]*\n(?:[ \t]*\n)*Accepted\b", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -221,9 +228,34 @@ def _validate_corpora(
                 )
 
 
+def _approved_exclusion_errors(
+    identity: str, disposition: Mapping[str, object], adr_dir: Path
+) -> list[str]:
+    errors: list[str] = []
+    reason = disposition.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        errors.append(f"row {identity}: approved exclusion requires reason")
+    adr = disposition.get("adr")
+    if type(adr) is not int or adr < 1:
+        errors.append(
+            f"row {identity}: approved exclusion requires a positive integer adr"
+        )
+        return errors
+    matches = sorted(adr_dir.glob(f"{adr:04d}-*.md"))
+    if len(matches) != 1:
+        errors.append(
+            f"row {identity}: ADR {adr:04d} must match exactly one "
+            f"docs/adr/{adr:04d}-*.md, found {len(matches)}"
+        )
+    elif not ADR_STATUS.search(matches[0].read_text(encoding="utf-8")):
+        errors.append(f"row {identity}: ADR {adr:04d} status is not Accepted")
+    return errors
+
+
 def _validate_rows(
     rows: Mapping[str, dict[str, object]],
     units: Mapping[str, dict[str, object]],
+    adr_dir: Path,
     errors: list[str],
 ) -> tuple[list[str], list[str], list[str]]:
     accounted: Counter[str] = Counter()
@@ -266,6 +298,8 @@ def _validate_rows(
                     f"row {identity}: proposed exclusion requires reason and owner"
                 )
             proposed.append(identity)
+        elif kind == "approved-exclusion":
+            errors.extend(_approved_exclusion_errors(identity, disposition, adr_dir))
     for identity, unit in units.items():
         accounting = unit.get("accounting")
         if not isinstance(accounting, dict):
@@ -597,7 +631,9 @@ def validate_inventory(
             )
         if not HEX_256.fullmatch(str(unit.get("sha256", ""))):
             errors.append(f"source unit {identity}: invalid sha256")
-    unknown, proposed, pending = _validate_rows(rows, units, errors)
+    unknown, proposed, pending = _validate_rows(
+        rows, units, repo_root / "docs" / "adr", errors
+    )
     _validate_operations(operation_records, rows, registry, repo_root, errors)
     errors.extend(_unbacked_supported_row_errors(rows, operation_records))
     operation_ids = {
