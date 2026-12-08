@@ -4,7 +4,7 @@
 
 Proposed for #2095. The campaign reserved this number for review.
 
-> **Amended by [ADR 0403](0403-admit-keepalive-directives-in-direct-ssh-config.md)** (2026-12-08)
+> **Amended by [ADR 0408](0408-admit-keepalive-directives-in-direct-ssh-config.md)** (2026-12-08)
 
 ## Context
 

@@ -72,7 +72,7 @@ it cannot decide. Settings before the first `Host` line, in `Host *` and in
 blocks that match the host may use only literal `HostName`, `Port` and
 `HostKeyAlias`, plus `ServerAliveInterval`, `ServerAliveCountMax`,
 `ConnectTimeout` and `TCPKeepAlive` in the forms
-[ADR 0403](adr/0403-admit-keepalive-directives-in-direct-ssh-config.md)
+[ADR 0408](adr/0408-admit-keepalive-directives-in-direct-ssh-config.md)
 lists; those four are ignored. The first applicable `HostName` must be the configured host
 and the first applicable `Port` must be 22. `Match` and `Include` refuse in
 every block, as does a carriage return that does not end a line. A refusal

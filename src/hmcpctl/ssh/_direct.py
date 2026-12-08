@@ -28,7 +28,7 @@ _LITERAL = re.compile(r"[A-Za-z0-9_.:-]+")
 _DIRECTIVE = re.compile(r"([A-Za-z][A-Za-z0-9]*)(?:[ \t]*=[ \t]*|[ \t]+|$)(.*)")
 _HOST_ARGUMENT = re.compile(r"[A-Za-z0-9_.:*?!,-]+")
 _SECONDS = (re.compile(r"[0-9]{1,9}"), "requires whole seconds of 1 to 9 digits")
-# ADR 0403: admitted and ignored; each value form reads alike in OpenSSH and AsyncSSH.
+# ADR 0408: admitted and ignored; each value form reads alike in OpenSSH and AsyncSSH.
 _IGNORED = {
     "serveraliveinterval": _SECONDS,
     "connecttimeout": _SECONDS,

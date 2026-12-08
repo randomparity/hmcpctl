@@ -1,7 +1,7 @@
 # Scope the ST42 direct SSH config check to applicable blocks
 
 Issues #2095 and #2120. Decisions: [ADR 0400](../../adr/0400-scope-direct-ssh-config-admission-to-applicable-blocks.md),
-[ADR 0403](../../adr/0403-admit-keepalive-directives-in-direct-ssh-config.md).
+[ADR 0408](../../adr/0408-admit-keepalive-directives-in-direct-ssh-config.md).
 
 ## Problem
 
@@ -86,7 +86,7 @@ file admits with no settings.
 The operator-written `~/.ssh/config` crosses into the admission decision;
 #2120 widens that boundary by four directive names and adds none. The controls
 are §6's closed name list and value grammar, discarded values, and
-`config=None` on the bound connection (ADR 0403).
+`config=None` on the bound connection (ADR 0408).
 
 ## Tests
 

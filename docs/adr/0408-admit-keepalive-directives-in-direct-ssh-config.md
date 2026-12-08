@@ -1,4 +1,4 @@
-# 0403 — Admit keepalive and connect-timeout directives in the direct SSH config
+# 0408 — Admit keepalive and connect-timeout directives in the direct SSH config
 
 ## Status
 
