@@ -49,8 +49,9 @@ first-obtained-value rule. Line numbers count physical lines from 1.
    decimal. The first applicable `HostName` must equal the configured host and
    the first applicable `Port` must equal 22 after removing leading zeros.
    Later applicable values are ignored, as in OpenSSH. The first applicable
-   `HostKeyAlias` is returned. `ServerAliveInterval`, `ServerAliveCountMax`
-   and `ConnectTimeout` take 1 to 9 ASCII digits, and `TCPKeepAlive` takes
+   `HostKeyAlias` is returned. `ServerAliveInterval` and `ConnectTimeout`
+   take 1 to 9 ASCII digits, `ServerAliveCountMax` takes 1 to 9 ASCII digits
+   without a leading zero, because AsyncSSH refuses a zero count, and `TCPKeepAlive` takes
    `yes`, `no`, `true` or `false` in any case; any other value refuses. These
    four are validated and then ignored. Every other directive refuses, which
    covers `ProxyJump`, `ProxyCommand`, `User`, `IdentityFile`,
@@ -82,15 +83,10 @@ file admits with no settings.
 
 ## Threat model
 
-- Boundary: the operator-written `~/.ssh/config` crossing into the admission
-  decision. #2120 widens it by four directive names; it adds no boundary.
-- Actor: the local operator or a tool that writes their config. The file is
-  trusted as the operator's intent, not as a way to make the bound transport
-  diverge from the parsers' selection.
-- Controls: a closed name allowlist; a per-name value grammar both parsers read
-  alike; values discarded; `config=None` on the bound connection; refusal text
-  limited to line and keyword.
-- Out of scope: every other directive (refused); applying admitted values.
+The operator-written `~/.ssh/config` crosses into the admission decision;
+#2120 widens that boundary by four directive names and adds none. The controls
+are §6's closed name list and value grammar, discarded values, and
+`config=None` on the bound connection (ADR 0403).
 
 ## Tests
 
