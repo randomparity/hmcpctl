@@ -36,8 +36,8 @@ The row is not marked `supported`, because no operation implements the job. It s
 `coverage-child` and is re-pointed from closed #2102 to #2118, which stays open. The
 inventory schema has no approved-exclusion disposition (`supported`, `coverage-child`,
 `proposed-exclusion`, `unknown`), and a `proposed-exclusion` would claim an approval nobody
-made. The operator assigned adding that disposition to #2131. When it lands, #2118 moves this row to it
-with this record as the rationale.
+made. The operator assigned adding that disposition to #2131. When it lands, #2118 moves
+this row to it with this record as the rationale.
 
 ## Consequences
 
@@ -54,7 +54,7 @@ guarded reads lack, supersedes this record.
   so it adds nothing the classifier can use. No live evidence for the opposite exists.
 - **Mark the row `supported`.** verified: no code calls the job. judgment: the
   README precedent applies by analogy: `docs/capabilities/README.md` states that
-  equivalent routes "do not establish the unresolved REST inventory".
+  approved equivalent CLI routes "do not establish the unresolved REST inventory".
 - **Dispose of the row as `proposed-exclusion`.** verified: `docs/capabilities/README.md`
   says a proposed exclusion "is not an approved exclusion" and blocks a complete-coverage
   claim, which nobody has made.
