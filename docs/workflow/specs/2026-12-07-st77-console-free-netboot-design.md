@@ -113,9 +113,8 @@ Three gaps remain:
 
 ### Problem
 
-A live run of `e6a57d641` attached its console 18 s after the directed terminal,
-after the kernel lines and initramfs banner had printed, so the witness graded
-`missing` although the capture showed the CentOS Stream 9 installer's prompt.
+A live run of `e6a57d641` attached its console 18 s after the directed terminal, after the
+kernel and initramfs lines: the witness graded `missing` despite the installer's prompt.
 
 ### Scope
 
@@ -127,7 +126,8 @@ stays `verified`-only. Two events, shaped from that run's private capture:
   color codes are removed. It ends with two carriage returns.
 - `anaconda`: `anaconda <version> for CentOS Stream 9 started.`, version in the
   dracut version alphabet, optionally preceded by terminal control sequences
-  (`ESC [ ... <letter>`). Either line naming another distribution is `mismatch`.
+  (`ESC [ ... <letter>`). An anaconda line for another distribution, or a welcome
+  line naming another one with a release number (` <digit>`), is `mismatch`.
 
 Every line loses all trailing carriage returns before matching, not just one.
 Event order is `kernel`, `command`, `banner`, `welcome`, `anaconda`. A repeated or
@@ -157,8 +157,8 @@ out-of-order event, or firmware after any event, is `mismatch` before any grade.
 - A capture of the observed shapes, with synthetic values, grades `installer-only`.
 - `welcome` alone and firmware before `welcome` stay `missing`. Firmware after it,
   `anaconda` before it (also after a banner), a repeated `welcome`, or either line
-  for another distribution is `mismatch`. Existing `tests/test_live_netboot_guest.py`
-  grades hold.
+  for another release (welcome only with a release number) is `mismatch`. Existing
+  `tests/test_live_netboot_guest.py` grades hold.
 - An end-to-end fault where the console attaches at the installer passes the arm
   and recovery, with `package_source_verified` false.
 
