@@ -300,6 +300,49 @@ def test_failed_terminal_checkpoint_after_completion_reports_partial(
     assert window.recover() == 2
 
 
+@pytest.mark.parametrize("persisted", [True, False])
+def test_reservation_write_failure_keeps_the_report_partial(
+    monkeypatch, tmp_path, persisted
+):
+    window = Window(monkeypatch, tmp_path)
+    real = custody.private_files.write
+
+    def failing_fsync(path, row, *args, **kwargs):
+        if isinstance(row, dict) and row.get("phase") == "reserved":
+            if persisted:
+                real(path, row, *args, **kwargs)
+            raise OSError("journal fsync failed")
+        return real(path, row, *args, **kwargs)
+
+    monkeypatch.setattr(custody.private_files, "write", failing_fsync)
+    with pytest.raises(OSError, match="journal fsync failed"):
+        window.run()
+    document = json.loads(window.result.read_text())
+    assert document["run"]["partial"] is True
+    assert document["artifacts"]["st42_attempt"]
+    assert document["results"][-1]["tool"] == "ST42 reservation or release refused"
+    assert window.writes() == []
+    if persisted:
+        assert window.row()["disposition"] == "outstanding"
+    assert window.recover() == 2
+
+
+def test_reservation_refused_before_its_write_keeps_a_final_report(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path, "lost-create")
+    assert window.run() == 1
+    before = window.writes()
+    second = tmp_path.resolve() / "second.json"
+    assert window.run(second) == 1
+    document = json.loads(second.read_text())
+    assert document["run"]["partial"] is False
+    assert document["artifacts"]["st42_attempt"] is None
+    assert document["results"][-1]["tool"] == "ST42 reservation or release refused"
+    assert "outstanding" in document["results"][-1]["data"]
+    assert window.writes() == before
+
+
 @pytest.mark.parametrize("fault", [None, "reused-disk"])
 def test_later_attempt_archives_receipt_and_original_still_recovers(
     monkeypatch, tmp_path, fault
