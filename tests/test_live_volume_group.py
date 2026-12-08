@@ -836,3 +836,191 @@ def test_actual_legacy_receipt_through_standalone_recovery(
     assert recovery.main(["--results", str(path)]) == 2
     assert len(observed) == 1 and observed[0] is not None
     assert str(path) in capsys.readouterr().err
+
+
+def _legacy_run(monkeypatch, tmp_path, seed, call):
+    """Run the vg-if-match group offline and return its saved report path."""
+
+    async def seed_target(_client, state):
+        state.artifacts.vios_uuid = seed.artifacts.vios_uuid
+        state.artifacts.vios_partition_id = seed.artifacts.vios_partition_id
+
+    monkeypatch.setitem(runner.SUBTASKS, 0, seed_target)
+    monkeypatch.setattr(runner.RunState, "call", call)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "test-results-vg-if-match.json"
+    asyncio.run(
+        runner.main(
+            group="vg-if-match",
+            results_path=str(path),
+            config=seed.config,
+            hmc_config=offline_hmc_config(),
+        )
+    )
+    return path
+
+
+@pytest.fixture
+def refusal(scratch, monkeypatch, tmp_path):
+    """A real saved report whose disk reservation refused an outstanding row."""
+    from live_test import private_files, st42_history, st42_reservation
+
+    seed, fake = scratch
+    directory = tmp_path / "account-journal"
+    directory.mkdir(mode=0o700)
+    pending = directory / (st42_reservation._key(PVID) + ".json")
+    private_files.write(pending, {"disposition": "outstanding"}, fresh=True)
+    path = _legacy_run(monkeypatch, tmp_path, seed, fake.call)
+    assert not mutations(fake)
+    document = st42_history.read_result(path)
+    assert document["results"][-1]["tool"] == vg.RESERVATION_REFUSED
+    return path, document
+
+
+def _locked_rows(count, tool=f"hmc_run_command ({vg.LOCKED_SNAPSHOT})"):
+    return [
+        {"subtask": 42, "tool": tool, "status": "PASS", "data": "", "note": None}
+    ] * count
+
+
+def _baseline_row(document, tool):
+    return next(
+        row
+        for row in document["results"]
+        if row["tool"] == tool and row["subtask"] == 42
+    )
+
+
+def _fail_inventory(document):
+    _baseline_row(document, "hmc_run_command (before create)")["status"] = "FAIL"
+
+
+def _fail_rest(document):
+    _baseline_row(document, "hmc_list_volume_groups (before create)")["status"] = "FAIL"
+
+
+def _null_inventory(document):
+    _baseline_row(document, "hmc_run_command (before create)")["data"] = None
+
+
+def _member_inventory(document):
+    _baseline_row(document, "hmc_run_command (before create)")["data"] = (
+        f"{PV}:{PVID}:datavg\n"
+    )
+
+
+def _rest_disagrees(document):
+    _baseline_row(document, "hmc_list_volume_groups (before create)")["data"].append(
+        {"name": "datavg", "uuid": "vg-uuid"}
+    )
+
+
+def _oversized_listing(document):
+    row = next(
+        row
+        for row in document["results"]
+        if row["tool"] == "hmc_run_command (before create)"
+        and row["data"].startswith("rootvg")
+    )
+    row["data"] += "\n" * 2000
+
+
+def _no_vios(document):
+    document["artifacts"]["vios_uuid"] = None
+
+
+def _insert_locked(rows):
+    def mutate(document):
+        document["results"][-1:-1] = rows
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _fail_inventory,
+        _fail_rest,
+        _null_inventory,
+        _member_inventory,
+        _rest_disagrees,
+        _oversized_listing,
+        _no_vios,
+        _insert_locked(_locked_rows(1, "hmc_run_command (after create)")),
+        _insert_locked(_locked_rows(6)),
+    ],
+    ids=[
+        "failed-baseline-read",
+        "failed-rest-listing",
+        "null-baseline-data",
+        "inventory-violates-create-guard",
+        "rest-and-vios-groups-disagree",
+        "oversized-baseline-listing",
+        "missing-vios-target",
+        "non-snapshot-locked-row",
+        "six-locked-rows",
+    ],
+)
+def test_reservation_refusal_admission_refuses_each_unsafe_variant(refusal, mutate):
+    from live_test import st42_history
+
+    path, document = refusal
+    assert st42_history.kind(path, document) == "legacy-skip"
+    mutate(document)
+    with pytest.raises(ValueError, match="pre-write"):
+        st42_history.kind(path, document)
+
+
+def test_reservation_refusal_admits_five_locked_snapshot_reads(refusal):
+    from live_test import st42_history
+
+    path, document = refusal
+    _insert_locked(_locked_rows(5))(document)
+    assert st42_history.kind(path, document) == "legacy-skip"
+
+
+def test_legacy_refusal_recovery_prints_the_saved_reservation_failure(
+    refusal, monkeypatch, capsys
+):
+    import live_test_recovery as recovery
+
+    path, _ = refusal
+
+    async def checks(_selected, **_kwargs):
+        return []
+
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    capsys.readouterr()
+    assert recovery.main(["--results", str(path)]) == 0
+    assert f"Saved ST42 checks reported FAIL on {vg.RESERVATION_REFUSED}" in (
+        capsys.readouterr().out
+    )
+
+
+def test_post_create_error_propagates_under_the_lock_to_a_partial_report(
+    scratch, monkeypatch, tmp_path
+):
+    from live_test import st42_history, st42_reservation
+
+    seed, fake = scratch
+
+    async def call(_state, client, tool, **kwargs):
+        if tool == "hmc_create_volume_group":
+            with (
+                pytest.raises(ValueError, match="held by another operation"),
+                st42_reservation.locked(PVID),
+            ):
+                pass
+            raise OSError("transport lost after create submission")
+        return await fake.call(client, tool, **kwargs)
+
+    with pytest.raises(OSError, match="after create submission"):
+        _legacy_run(monkeypatch, tmp_path, seed, call)
+    path = tmp_path / "test-results-vg-if-match.json"
+    document = st42_history.read_result(path)
+    assert document["run"]["partial"] is True
+    assert document["artifacts"]["storage_volume_group_name"] == GROUP
+    assert not any(row["tool"] == vg.RESERVATION_REFUSED for row in document["results"])
+    with pytest.raises(ValueError, match="pre-write"):
+        st42_history.kind(path, document)

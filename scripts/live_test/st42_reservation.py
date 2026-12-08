@@ -270,7 +270,8 @@ def prior_terminal(active, journal):
     return old
 
 
-def reserve(release, path, binding, owner, journal, second=None):
+def reserve(release, path, binding, owner, journal, second=None, *, started):
+    """Write a new outstanding row; `started` sees it before the durable writes."""
     fresh = {}
     for pvid in pvids(release, second):
         active = slot(pvid, journal)
@@ -298,6 +299,7 @@ def reserve(release, path, binding, owner, journal, second=None):
         "completed": None,
         "disposition": "outstanding",
     }
+    started(row)
     for active, is_fresh in fresh.items():
         private_files.write(journal.checked(active), row, fresh=is_fresh)
     return row

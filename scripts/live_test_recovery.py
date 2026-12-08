@@ -368,6 +368,7 @@ _ORIGINAL_CHECK_LABELS = {
         "ST42 independent inventory observation",
         "ST42 native storage dispatches",
         "ST42 native lifecycle assertions",
+        storage_volume_group.RESERVATION_REFUSED,
     },
 }
 
@@ -427,6 +428,7 @@ def _st42_verdict(document, results_path, custody_error=None):
             print(f"ST42 skipped before storage dispatch for {results_path}")
             return 0
         if kind == "legacy-skip":
+            _report_original_storage_failures(document)
             return _recover_generic_document(document, results_path, skip_st42=True)
         with (
             runner._run_environment(publish=True) as added,
