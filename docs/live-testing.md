@@ -399,8 +399,8 @@ line for another release, a welcome line naming another release with a release
 number (including another CentOS Stream release), a repeated line or one out of
 order is a contradiction. So is any `anaconda <token> for <text> started.` line
 whose version token does not start with a digit or leaves the dracut version
-alphabet, such as `anaconda v34 for CentOS Stream 9 started.`. Firmware lines without the kernel lines,
-contradictory sources or release failure also leave the arm incomplete.
+alphabet, such as `anaconda v34 for CentOS Stream 9 started.`. Firmware lines
+without the kernel lines, contradictory sources or release failure also leave the arm incomplete.
 When a `missing` result follows a late acknowledgement, `terminal_to_ack_seconds`
 shows how late. No installer input is part of the procedure.
 
