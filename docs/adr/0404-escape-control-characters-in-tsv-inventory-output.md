@@ -32,7 +32,7 @@ text, never a misread value, because literal backslashes stay doubled; a strict 
 rejects unknown escapes fails on such cells until it adds `\xHH`.
 Bidi and format characters still reach terminals from TSV; displaying them is the
 consumer's concern, as ADR 0229 already states for machine formats. Table output and
-JSON are unchanged.
+JSON are unchanged; redirected JSON still carries DEL and C1 raw, outside this decision.
 
 ## Considered & rejected
 
