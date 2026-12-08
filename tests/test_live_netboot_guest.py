@@ -31,6 +31,8 @@ REPO = b" inst.repo=http://packages.example/stream9"
 # Post-switch-root shapes observed on a live ST77 console; values are synthetic.
 WELCOME = b"Welcome to \x1b[0;31mCentOS Stream 9\x1b[0m!\r"
 ANACONDA = b"\x1b[?7727hanaconda 34.99.1-1.el9 for CentOS Stream 9 started."
+# A control sequence the color filter keeps, ahead of a welcome line for another release.
+FOREIGN_WELCOME_AFTER_CONTROL = b"\x1b[?7727hWelcome to Fedora Linux 42!"
 INSTALLER = (
     b" Open in progress  \r\n"
     b" [\x1b[0;32m  OK  \x1b[0m] Finished \x1b[0;1;39mdracut initqueue hook\x1b[0m.\r\r\n"
@@ -256,6 +258,13 @@ def test_initramfs_banner_with_doubled_carriage_return():
         ((KERNEL, COMMAND, BANNER, WELCOME, ANACONDA), "verified"),
         ((KERNEL, COMMAND, BANNER, WELCOME), "verified"),
         ((BANNER, WELCOME, ANACONDA), "initramfs-only"),
+        ((BANNER, ANACONDA), "initramfs-only"),
+        ((BANNER, WELCOME), "initramfs-only"),
+        ((KERNEL, COMMAND, BANNER, ANACONDA), "verified"),
+        (
+            (WELCOME, b"Welcome to dracut-099 emergency shell!", ANACONDA),
+            "installer-only",
+        ),
         ((WELCOME, b"login: ", ANACONDA, b"refresh]: "), "installer-only"),
         ((KERNEL, COMMAND, BANNER, b"Welcome to emergency mode!"), "verified"),
     ],
@@ -277,6 +286,9 @@ def test_installer_lines_after_earlier_grades(lines, result):
         (WELCOME.replace(b"!", b""), ANACONDA),
         (WELCOME, ANACONDA.replace(b"started.", b"starting")),
         (WELCOME, b"loader echo: " + ANACONDA),
+        (b"loader echo: " + WELCOME, ANACONDA),
+        (b"Welcome to CentOS Stream 9! (extra)", ANACONDA),
+        (FOREIGN_WELCOME_AFTER_CONTROL,),
     ],
 )
 def test_installer_only_needs_both_lines_and_no_earlier_markers(lines):
@@ -297,6 +309,13 @@ def test_installer_only_needs_both_lines_and_no_earlier_markers(lines):
         (WELCOME, ANACONDA.replace(b"CentOS Stream 9", b"Fedora Linux 42")),
         (WELCOME, ANACONDA.replace(b"Stream 9", b"Stream 10")),
         (KERNEL, COMMAND, BANNER, b"anaconda 41.1 for Fedora Linux 42 started."),
+        (b"Welcome to CentOS Stream 10!",),
+        (b"Welcome to CentOS Stream 10!", ANACONDA),
+        (WELCOME.replace(b"Stream 9", b"Stream 10"), ANACONDA),
+        (WELCOME, b"anaconda v34 for CentOS Stream 9 started."),
+        (WELCOME, b"anaconda 34!x for CentOS Stream 9 started."),
+        (b"anaconda v34 for CentOS Stream 9 started.",),
+        (BANNER, b"anaconda v34 for CentOS Stream 9 started."),
     ],
 )
 def test_installer_lines_still_reject_contradiction(lines):
