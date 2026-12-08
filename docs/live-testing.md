@@ -1350,8 +1350,8 @@ changes no mapping.
   `LIVE_TEST_REPOSITORY_RESIZE_GIB`: the repository's target size in whole GiB.
 - **Disk (`st78-disk-extend`).** ST78 creates one unmapped 1 GiB `hpctl<8 hex>` volume. The name
   is stored in the run's artifacts before the create, as ST40 does. It grows the volume to 2 GiB,
-  reads the VIOS `lslv` (partitions × partition size must be 2048 MiB), deletes the volume, and
-  compares `lsvg -lv` with the baseline. The assertions are `extend-accepted`,
+  reads the VIOS `lslv` (logical partitions (LPs) × PP SIZE must be 2048 MiB), deletes the volume,
+  and compares `lsvg -lv` with the baseline. The assertions are `extend-accepted`,
   `vios-size-confirmed` and `free-space-reduced`. Cleanup passes only when the final listing
   equals the baseline.
 - **Repository (`st78-repository-resize`).** This runs only when

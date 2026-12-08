@@ -1,4 +1,4 @@
-"""Named one-disk selection uses the private runner and dispatches only ST0+42."""
+"""Named vg-lifecycle selection uses the private runner and dispatches only ST0+42."""
 
 import sys
 from pathlib import Path
