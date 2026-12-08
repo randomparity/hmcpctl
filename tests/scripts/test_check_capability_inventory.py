@@ -526,6 +526,25 @@ def test_approved_exclusion_rejects_invalid_record(
     assert not report.complete
 
 
+@pytest.mark.parametrize("shape", ["symlink", "directory"])
+def test_approved_exclusion_rejects_non_regular_adr(tmp_path: Path, shape: str) -> None:
+    _minimal_inventory(tmp_path)
+    _write_adr(tmp_path, "0007-real-decision.md", "Accepted")
+    target = tmp_path / "docs" / "adr" / "0042-skip-fixture-job.md"
+    if shape == "symlink":
+        target.symlink_to(target.with_name("0007-real-decision.md"))
+    else:
+        target.mkdir()
+    _set_disposition(
+        tmp_path,
+        {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+    )
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert report.errors == ("row cli:alpha: ADR 0042 is not a regular file",)
+
+
 def test_approved_exclusion_rejects_adr_without_status_heading(
     tmp_path: Path,
 ) -> None:

@@ -257,6 +257,8 @@ def _approved_exclusion_errors(
             f"row {identity}: ADR {adr:04d} must match exactly one "
             f"docs/adr/{adr:04d}-*.md, found {len(matches)}"
         )
+    elif matches[0].is_symlink() or not matches[0].is_file():
+        errors.append(f"row {identity}: ADR {adr:04d} is not a regular file")
     elif not _adr_is_accepted(matches[0].read_text(encoding="utf-8")):
         errors.append(f"row {identity}: ADR {adr:04d} status is not Accepted")
     return errors
