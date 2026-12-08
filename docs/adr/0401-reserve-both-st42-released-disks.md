@@ -15,6 +15,12 @@ might still hold it.
 
 ## Decision
 
+This amends ADR 0398's rule of one durable current reservation per released PVID. Each PVID
+still has exactly one current slot, but one attempt may now occupy two slots. Before this
+change, an attempt was keyed to one disk. A two-disk attempt is keyed to both disks: the first
+disk's slot is the authority, and the second disk's slot mirrors it. ADR 0398's archive-before-reuse
+and original-attempt retirement rules apply to each slot unchanged.
+
 The two-disk attempt reserves both PVIDs. It takes both disk locks in sorted PVID order and
 holds them for the whole attempt. One attempt row, which names the second disk, is written at
 every checkpoint. It goes first to the first disk's current slot, the primary, and then to the
