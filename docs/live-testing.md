@@ -392,9 +392,10 @@ The guest witness has three passing grades:
 A capture holding only one of the two kernel lines, even with the banner, is
 `missing`: the kernel prints them together, so the console saw one and should
 have seen the other. The welcome line without the anaconda line is an installed
-system's boot and is `missing`; either line naming another release, a repeated
-line or one out of order is a contradiction. Firmware lines without the kernel
-lines, contradictory sources or release failure also leave the arm incomplete.
+system's boot and is `missing`. An anaconda line for another release, a welcome
+line naming another release with a release number, a repeated line or one out
+of order is a contradiction. Firmware lines without the kernel lines,
+contradictory sources or release failure also leave the arm incomplete.
 When a `missing` result follows a late acknowledgement, `terminal_to_ack_seconds`
 shows how late. No installer input is part of the procedure.
 

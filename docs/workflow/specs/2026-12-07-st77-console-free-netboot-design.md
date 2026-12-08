@@ -147,10 +147,10 @@ out-of-order event, or firmware after any event, is `mismatch` before any grade.
      Stream 9 installer reached stage 2 after the echo-verified directed job, on
      an attested first-use disk holding no CentOS install. It does not verify
      `ip=`, the boot image or the stage2 URL.
-   - **The start line can print before acknowledgement**, and other releases'
-     wording may differ from the one captured release. Both grade `missing`.
-4. Covered elsewhere: live acceptance is #2099. Console-attach latency and product
-   PowerOn changes have no owner.
+   - **The start line can print before acknowledgement**, or another release can
+     word it differently. Both grade `missing`; an `anaconda <token> for <text>
+     started.` line that is not the CentOS Stream 9 shape is `mismatch`.
+4. Covered elsewhere: live acceptance is #2099; attach latency and product PowerOn have no owner.
 
 ### Success
 
