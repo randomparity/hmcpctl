@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import shlex
+import stat
 import sys
 import time
 from copy import deepcopy
@@ -270,6 +271,53 @@ def test_private_paths_receipt_and_input(tmp_path):
     f.write_text(" " * 65537)
     with pytest.raises(ValueError):
         source._read_private(f, 65536)
+
+
+def _st42_outputs(directory):
+    return directory / "st42.json", directory / "st42-observations.json"
+
+
+def _stage_output(tmp_path):
+    p = packet(tmp_path.resolve())
+    output = Path(p["window"]["directory"]) / "preflight-initial"
+    support._receipt(p, "preflight-initial", "a" * 64, output)
+    return output
+
+
+def test_stage_output_holds_private_st42_claim_sentinel(tmp_path):
+    from live_test import st42_output
+
+    assert support.ST42_CLAIM_SENTINEL == st42_output._MARKERS
+    sentinel = _stage_output(tmp_path) / st42_output._MARKERS
+    info = sentinel.lstat()
+    assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+    assert info.st_size == 0
+
+
+def test_st42_claim_refused_in_stage_output_while_journals_save(tmp_path):
+    from live_test import st42_output
+
+    output = _stage_output(tmp_path)
+    result, observations = _st42_outputs(output)
+    with pytest.raises(FileExistsError):
+        st42_output.claim([(result, {}), (observations, [])])
+    assert not result.exists() and not observations.exists()
+    assert sorted(p.name for p in output.iterdir()) == [st42_output._MARKERS]
+    packets._save(output, {"phase": "results"})
+    packets._save(output, {"phase": "session"}, "session.json")
+    assert json.loads((output / "results.json").read_bytes()) == {"phase": "results"}
+    assert json.loads((output / "session.json").read_bytes()) == {"phase": "session"}
+
+
+def test_st42_claim_admitted_in_sibling_without_sentinel(tmp_path):
+    from live_test import st42_output
+
+    sibling = _stage_output(tmp_path).parent / "sibling"
+    sibling.mkdir(mode=0o700)
+    result, observations = _st42_outputs(sibling)
+    st42_output.claim([(result, {}), (observations, [])])
+    assert json.loads(result.read_bytes()) == {}
+    assert json.loads(observations.read_bytes()) == []
 
 
 def test_filesystem_session_bound_and_failed_checkpoint(tmp_path, monkeypatch):
