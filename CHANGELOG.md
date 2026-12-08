@@ -18,6 +18,12 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 
 ### Added
 
+- `hmc_list_physical_volumes`, with CLI `storage list-pvs`, lists a VIOS's physical volumes
+  and classifies each disk as `free`, `volume_group`, `mapped` or `unknown` (#2102, ADR 0402).
+  It reads only the guarded VIOS, volume-group and mapping GETs. A disk is `free` only when the
+  VIOS is running with RMC active, no group or mapping claims it, the VIOS reports it available,
+  and it is neither Fibre Channel nor iSCSI backed. Anything the data cannot prove is
+  `unknown` with a reason. It does not check other VIOSes, and it is not verified live yet.
 - `hmc_extend_virtual_disk` and `hmc_resize_media_repository`, with CLI `storage extend-disk`
   and `storage resize-media-repo`, grow a virtual disk or the media repository to a target
   size in whole GiB (#1979, ADR 0399). Growth is permanent and shrinking is refused. Each

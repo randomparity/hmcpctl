@@ -102,6 +102,7 @@ CLI_TOOL_MIRRORS: Mapping[str, str | None] = MappingProxyType(
         "adapters add-vfc": "hmc_add_vfc_adapter",
         "adapters delete": "hmc_delete_adapter",
         "storage list-vgs": "hmc_list_volume_groups",
+        "storage list-pvs": "hmc_list_physical_volumes",
         "storage create-vg": "hmc_create_volume_group",
         "storage extend-vg": "hmc_extend_volume_group",
         "storage reduce-vg": "hmc_reduce_volume_group",
