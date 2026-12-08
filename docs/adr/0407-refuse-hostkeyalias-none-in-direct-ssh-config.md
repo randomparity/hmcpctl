@@ -31,8 +31,8 @@ recovery where it was admitted before; the operator removes the line or names a 
 To recover a run recorded before this change, remove the line: that reproduces the recorded
 source, while naming a real alias changes it and recovery refuses until the line is removed.
 The selector keeps one rule for parser disagreements instead of choosing one parser's reading.
-Mixed-case aliases, which OpenSSH lowercases and AsyncSSH does not, are outside this record;
-that divergence fails closed, because AsyncSSH's known-hosts lookup then finds no entry.
+Mixed-case aliases, which OpenSSH lowercases and AsyncSSH does not, are outside this record and
+owned by #2134.
 
 ## Considered & rejected
 

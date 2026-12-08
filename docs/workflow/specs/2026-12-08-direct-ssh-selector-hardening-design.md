@@ -40,9 +40,9 @@ direct SSH checks that `st42_connection.source` composes.
 - Invariants: for a first applicable alias of `none` in any case, the selector refuses before
   any connection instead of choosing one parser's reading; refusals never echo a value or path.
 - Accepted: a configuration whose first applicable alias is `none` stops admitting (ADR 0407);
-  a relative `HOME` is used as given, as before; a mixed-case alias, which OpenSSH lowercases,
-  stays admitted as written because the divergence fails closed at AsyncSSH's known-hosts lookup.
-- Covered elsewhere: config grammar and applicability (ADR 0400, ADR 0408).
+  a relative `HOME` is used as given, as before.
+- Covered elsewhere: config grammar and applicability (ADR 0400, ADR 0408); a mixed-case alias,
+  which OpenSSH lowercases and AsyncSSH does not, is owned by #2134.
 
 ## Threat model
 
