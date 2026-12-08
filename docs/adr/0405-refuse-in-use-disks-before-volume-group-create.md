@@ -31,10 +31,13 @@ applies extend's local checks to the requested disks:
 - no `PhysicalVolume` mapping backing on that VIOS names the disk or its device ID;
 - `IsFibreChannelBacked` and `IsISCSIBacked` each read `true` or `false`.
 
-A failed check raises `ValueError` naming the disk and the claim, and nothing is written.
-Inconsistent evidence (a group and the VIOS disagreeing, a malformed mapping) raises
-`HMCError`, as it does for extend. Create and extend share one implementation of these
-checks; only the verb in the refusal differs.
+The checks run in that order and the first failure is reported. An unlisted, unavailable,
+grouped or mapped disk raises `ValueError` naming the disk; nothing is written. A disk in a
+group or behind a mapping normally reads unavailable, so that is the refusal an operator
+usually sees; the group and mapping refusals catch a VIOS that reports such a disk available.
+An unreadable shared flag, a duplicate device identity, or inventories that disagree raise
+`HMCError` and fail closed, as they do for extend. Create and extend share one
+implementation of these checks; only the verb in the refusal differs.
 
 A Fibre Channel or iSCSI disk that passes the local checks is admitted, as extend's local
 check admits it. Create does not read peer VIOSes, so a SAN disk in use only on another
@@ -46,8 +49,10 @@ Create makes three guarded GETs before its PUT and refuses a disk that the local
 shows in use. It accepts some disks the ADR 0402 listing calls `unknown`: SAN-backed disks,
 which that listing never calls `free`. The listing stays the stricter, advisory view; the
 create guard refuses only what the local reads prove. The guard and the write are not
-atomic: a disk claimed between them is not caught. Extend, reduce and delete are unchanged;
-the shared mapping refusal now names the disk in its message.
+atomic: a disk claimed between them is not caught. Create now also fails closed on
+VIOS-wide evidence the guard cannot reconcile, such as a mapping it cannot attribute to one
+group, where before only the HMC judged the request. Extend, reduce and delete are
+unchanged; the shared mapping refusal now names the disk in its message.
 
 ## Considered & rejected
 
