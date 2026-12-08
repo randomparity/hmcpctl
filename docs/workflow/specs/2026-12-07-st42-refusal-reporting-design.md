@@ -52,8 +52,8 @@ refusal recovery hides it (2); untested refusal gate (3); post-create errors rea
   asserts the printed label and unchanged status; red on main.
 - S3 — focused-test: parametrized table in `tests/test_live_volume_group.py`: FAIL baseline
   row, null baseline data, inventory violating `create_guard`, missing VIOS target, a
-  non-snapshot locked row, six locked rows, plus positive control; each asserts
-  `ValueError`. Each distinct guard has a case that fails when it is removed.
+  non-snapshot locked row, six locked rows, REST/VIOS disagreement, oversized listing, plus
+  control; each asserts `ValueError` and bites when its guard is removed.
 - S4 — focused-test: `tests/test_live_volume_group.py` raises inside `scenario.run`; red on
   main (refusal row recorded, final report).
 

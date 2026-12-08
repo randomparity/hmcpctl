@@ -909,6 +909,22 @@ def _member_inventory(document):
     )
 
 
+def _rest_disagrees(document):
+    _baseline_row(document, "hmc_list_volume_groups (before create)")["data"].append(
+        {"name": "datavg", "uuid": "vg-uuid"}
+    )
+
+
+def _oversized_listing(document):
+    row = next(
+        row
+        for row in document["results"]
+        if row["tool"] == "hmc_run_command (before create)"
+        and row["data"].startswith("rootvg")
+    )
+    row["data"] += "\n" * 2000
+
+
 def _no_vios(document):
     document["artifacts"]["vios_uuid"] = None
 
@@ -927,6 +943,8 @@ def _insert_locked(rows):
         _fail_rest,
         _null_inventory,
         _member_inventory,
+        _rest_disagrees,
+        _oversized_listing,
         _no_vios,
         _insert_locked(_locked_rows(1, "hmc_run_command (after create)")),
         _insert_locked(_locked_rows(6)),
@@ -936,6 +954,8 @@ def _insert_locked(rows):
         "failed-rest-listing",
         "null-baseline-data",
         "inventory-violates-create-guard",
+        "rest-and-vios-groups-disagree",
+        "oversized-baseline-listing",
         "missing-vios-target",
         "non-snapshot-locked-row",
         "six-locked-rows",
