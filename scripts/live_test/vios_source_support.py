@@ -63,6 +63,8 @@ IO_FIELDS = (
 
 MAPPINGS = ("VirtualSCSIMappings", "VirtualFibreChannelMappings")
 
+ST42_CLAIM_SENTINEL = ".hmcpctl-st42-owners"
+
 
 def _current(p: dict) -> None:
     if not p["window"]["not_before"] <= time.time() < p["window"]["expires_at"]:
@@ -87,7 +89,23 @@ def _receipt(p: dict, stage: str, packet_sha: str, output: Path) -> None:
         stream.flush()
         os.fsync(stream.fileno())
     output.mkdir(mode=0o700)
-    fd = os.open(window, os.O_RDONLY | os.O_DIRECTORY)
+    _block_st42_claims(output)
+    for directory in (output, window):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _block_st42_claims(output: Path) -> None:
+    # A regular file under the ST42 owner-marker name makes every later
+    # st42_output.claim here fail before it writes, so packet journal saves
+    # cannot replace a claimed file. The literal avoids importing st42_output
+    # into the attested source closure; a test pins it to that constant.
+    fd = os.open(
+        output / ST42_CLAIM_SENTINEL, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+    )
     try:
         os.fsync(fd)
     finally:
