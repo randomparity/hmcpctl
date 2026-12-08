@@ -36,7 +36,7 @@ GROUP = "lpar-netboot"
 SUBTASK = 77
 BASELINE = "directed boot fixture"
 WITNESS = "directed boot job and guest witness"
-WITNESSED = ("verified", "initramfs-only")
+WITNESSED = ("verified", "initramfs-only", "installer-only")
 _BOOTING_STATES = frozenset({"starting", "open firmware"})
 _READINESS_POLL_SECONDS = 2
 Text = Annotated[str, Field(min_length=1, max_length=1024)]
