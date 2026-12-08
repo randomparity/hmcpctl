@@ -342,6 +342,10 @@ def test_mac_hex_letters_match_in_either_case(expected_mac, args):
         (b"eth3:0A:", b"ETH3:0A:"),
         (b"/ppc/ppc64/", b"/PPC/ppc64/"),
         (b"eth3:0A:BC:DE:F0:01:02", b"eth3:0A:BC:DE:F0:01:02:00"),
+        (b" ifname=", b" ifname=eth3:0A:BC:DE:F0:01:02 ifname="),
+        (b" ifname=", b" ifname=eth3:0A:BC:DE:F0:01:03 ifname="),
+        (b" ifname=", b" BOOT_IMAGE=0ABCDEF00102/ppc/ppc64/vmlinuz ifname="),
+        (b" ifname=", b" BOOT_IMAGE=0ABCDEF00103/ppc/ppc64/vmlinuz ifname="),
     ],
 )
 def test_other_mac_interface_or_path_still_mismatches(before, after):
