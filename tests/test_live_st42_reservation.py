@@ -667,9 +667,10 @@ async def test_default_run_child_rows_keep_history_classifiable(
 def _recorded_subtasks(module):
     """Return the subtask numbers ``module`` passes to record/record_verified/skip.
 
-    Only a first argument that is an integer literal or the name of a module-level
-    integer is seen. A computed number (arithmetic, a local variable, an attribute,
-    a call) is skipped, so a row recorded that way escapes the admission guard.
+    Only a first positional argument that is an integer literal or the name of a
+    module-level integer is seen. A computed number (arithmetic, a local variable,
+    an attribute, a call) or a number passed by keyword (``subtask=...``) is
+    skipped, so a row recorded that way escapes the admission guard.
     """
     import ast
     import inspect
