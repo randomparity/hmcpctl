@@ -13,10 +13,11 @@ direct SSH checks that `st42_connection.source` composes.
 
 ## Behavior
 
-1. **Home resolution.** One helper `_home_path(path)` expands `~` in `path`. A `RuntimeError`
-   from expansion becomes `ValueError("Direct SSH cannot resolve the operator home directory;
-   set HOME or configure an absolute SSH key path")`. It resolves `~/.ssh` and the configured
-   `ssh_key_file`. The message carries no path.
+1. **Home resolution.** One helper `_home_path(path, remedy)` expands `~` in `path` and turns a
+   `RuntimeError` into `ValueError(remedy)`. For `~/.ssh` the remedy is `Direct SSH cannot
+   resolve the operator home directory; set HOME to the account's home directory`; for the
+   configured `ssh_key_file` it is `Direct SSH cannot expand the configured SSH key path;
+   configure an absolute SSH key path`. Neither message carries a path.
 2. **`HostKeyAlias none`.** Per ADR 0407, the first applicable `HostKeyAlias` whose value is
    `none` in any case refuses as `Direct SSH config line <n>: HostKeyAlias is none, which OpenSSH
    reads as an alias and AsyncSSH as no alias; remove it or name a real alias`. Later
@@ -36,12 +37,12 @@ direct SSH checks that `st42_connection.source` composes.
 
 - Actors and deployments: the local operator running ST42 preflight, run and recovery with
   their own `HOME` and `~/.ssh/config`.
-- Invariants: the bound host-key alias equals what both OpenSSH and AsyncSSH select from the
-  same file, or the selector refuses before any connection; refusals never echo a value or path.
+- Invariants: for a first applicable alias of `none` in any case, the selector refuses before
+  any connection instead of choosing one parser's reading; refusals never echo a value or path.
 - Accepted: a configuration whose first applicable alias is `none` stops admitting (ADR 0407);
-  a relative `HOME` is used as given, as before.
-- Covered elsewhere: config grammar and applicability (ADR 0400, ADR 0408); mixed-case alias
-  handling is a follow-up candidate, not this change.
+  a relative `HOME` is used as given, as before; a mixed-case alias, which OpenSSH lowercases,
+  stays admitted as written because the divergence fails closed at AsyncSSH's known-hosts lookup.
+- Covered elsewhere: config grammar and applicability (ADR 0400, ADR 0408).
 
 ## Threat model
 
@@ -55,7 +56,7 @@ fixed home-resolution message, and `config=None` on the bound connection (ADR 04
   applicable alias refuse by line; a later applicable `none` after a real alias admits and
   returns the first alias.
 - `tests/test_live_st42_connection.py`: the `HostKeyAlias NoNe` case leaves the admitted list
-  for the refusal list; `HOME` unset with an unresolvable account, and an `ssh_key_file` of
-  `~nosuchuser-R1/key`, each refuse with the home message.
+  for the refusal list; `HOME` unset with an unresolvable account refuses with the home message,
+  and an `ssh_key_file` of `~nosuchuser-R1/key` with the key-path message.
 - `tests/scripts/test_live_test_preflight.py`: an unresolvable home names the direct SSH source;
   a test that replaces `st42_connection.SOURCES` shows the preflight iterates the shared tuple.
