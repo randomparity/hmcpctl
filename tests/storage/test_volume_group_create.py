@@ -28,19 +28,26 @@ from storage.volume_group_fixtures import (
 )
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError
 
 GROUPED = "dev-299"
 UNAVAILABLE = "dev-310"
 
 
-def _physical_mapping(vios, disk):
-    """Project the captured virtual-disk mapping onto a physical-volume backing."""
+def _physical_mapping(vios, disk, *, alias=None):
+    """Project the captured virtual-disk mapping onto a physical-volume backing.
+
+    With *alias*, the backing names the same device ID under another disk name.
+    """
     mapping = DET.fromstring(capture("rest-vios-scsi-mapping"))
     row = mapping.find(".//{*}VirtualSCSIMapping")
     storage = row.find("{*}Storage")
     storage.remove(storage.find("{*}VirtualDisk"))
-    storage.append(copy.deepcopy(pv_element(vios, disk)))
-    change(row.find("{*}ServerAdapter"), "BackingDeviceName", disk)
+    physical = copy.deepcopy(pv_element(vios, disk))
+    if alias:
+        change(physical, "VolumeName", alias)
+    storage.append(physical)
+    change(row.find("{*}ServerAdapter"), "BackingDeviceName", alias or disk)
     target = row.find("{*}TargetDevice")[0]
     target.tag = target.tag.rpartition("}")[0] + "}PhysicalVolumeVirtualTargetDevice"
     return mapping
@@ -96,6 +103,11 @@ async def test_create_puts_free_disk(mock_hmc):
             DISK,
             f"Refusing to create: '{DISK}' backs a virtual SCSI mapping on adapter 'dev-369'",
         ),
+        (
+            "mapped by device ID",
+            DISK,
+            f"Refusing to create: '{DISK}' backs a virtual SCSI mapping on adapter 'dev-369'",
+        ),
         ("unlisted", "dev-absent", "VIOS inventory does not list 'dev-absent'"),
     ],
 )
@@ -106,9 +118,30 @@ async def test_create_refuses_in_use_disk(mock_hmc, case, disk, error):
         change(pv_element(vios, GROUPED), "AvailableForUsage", "true")
     if case == "mapped":
         mapping = _physical_mapping(vios, DISK)
+    if case == "mapped by device ID":
+        mapping = _physical_mapping(vios, DISK, alias="dev-alias")
     put = _serve(mock_hmc, vios, mapping)
 
     with pytest.raises(ValueError, match=error):
         await _create([disk])
+
+    assert not put.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["mapping view unreadable", "shared flag missing"])
+async def test_create_fails_closed_without_writing(mock_hmc, case):
+    vios = eligible_vios()
+    if case == "shared flag missing":
+        disk = pv_element(vios, DISK)
+        disk.remove(disk.find("{*}IsISCSIBacked"))
+    put = _serve(mock_hmc, vios)
+    if case == "mapping view unreadable":
+        mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping").mock(
+            return_value=httpx.Response(500, text="")
+        )
+
+    with pytest.raises(HMCError):
+        await _create([DISK])
 
     assert not put.called
