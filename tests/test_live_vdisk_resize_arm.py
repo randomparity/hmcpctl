@@ -47,11 +47,12 @@ class FakeHMC:
     resize_media_changes: bool = False
     lsrep_short_mib: int = 0
     lsrep_frozen: bool = False
+    copies: int = 1
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def _listing(self) -> str:
         rows = "".join(
-            f"{name}  jfs  {mib // 512}  {mib // 512}  1  closed/syncd  N/A\n"
+            f"{name}  jfs  {mib // 512}  {mib // 512 * self.copies}  1  closed/syncd  N/A\n"
             for name, mib in sorted(self.volumes.items())
         )
         return f"{self.group}:\nLV NAME  TYPE  LPs  PPs  PVs  LV STATE  MOUNT POINT\n{rows}"
@@ -70,7 +71,8 @@ class FakeHMC:
         return "PASS", (
             f"LOGICAL VOLUME: {name}  VOLUME GROUP: {self.group}\n"
             "MAX LPs:  32512   PP SIZE:   512 megabyte(s)\n"
-            f"LPs:  {partitions}   PPs:  {partitions}\n"
+            f"COPIES:  {self.copies}\n"
+            f"LPs:  {partitions}   PPs:  {partitions * self.copies}\n"
             "STALE PPs:  0   BB POLICY:  non-relocatable\n"
         )
 
@@ -179,6 +181,18 @@ def test_the_group_runs_the_baseline_then_st78_and_is_not_default():
     assert runner.SUBTASK_GROUPS["vdisk-resize"] == [0, 78]
     assert 78 not in runner.DEFAULT_SUBTASKS
     assert 78 not in runner.SUBTASK_GROUPS["all"]
+
+
+@pytest.mark.asyncio
+async def test_a_mirrored_volume_is_confirmed_by_its_logical_partitions(monkeypatch):
+    state, hmc = _state(monkeypatch)
+    hmc.copies = 2
+
+    await _run(state)
+
+    observed = _observation(state, "storage.extend_disk")
+    assert observed["result"] == "passed"
+    assert "vios-size-confirmed" in observed["assertions"]
 
 
 @pytest.mark.asyncio
@@ -361,13 +375,21 @@ def test_lslv_size_is_partitions_times_partition_size():
     assert storage_resize.lslv_size_mib(None) is None
 
 
-def test_lslv_size_counts_logical_partitions_on_a_mirrored_volume():
-    mirrored = LSLV.replace("COPIES:             1", "COPIES:             2").replace(
-        "PPs:            4\n", "PPs:            8\n"
-    )
-    assert "PPs:            8\n" in mirrored
+#: A mirrored volume's ``lslv`` listing: two copies, so twice as many PPs as LPs.
+MIRRORED_LSLV = """\
+LOGICAL VOLUME:     lv-A                   VOLUME GROUP:   vg-R1
+VG STATE:           active/complete        LV STATE:       closed/syncd
+TYPE:               jfs2                   WRITE VERIFY:   off
+MAX LPs:            32512                  PP SIZE:        512 megabyte(s)
+COPIES:             2                      SCHED POLICY:   parallel
+LPs:                4                      PPs:            8
+STALE PPs:          0                      BB POLICY:      non-relocatable
+INTER-POLICY:       minimum                RELOCATABLE:    yes
+"""
 
-    assert storage_resize.lslv_size_mib(mirrored) == 2048
+
+def test_lslv_size_counts_logical_partitions_on_a_mirrored_volume():
+    assert storage_resize.lslv_size_mib(MIRRORED_LSLV) == 2048
 
 
 def test_lsrep_parses_size_and_media_rows():
