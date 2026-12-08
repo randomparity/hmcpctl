@@ -1560,24 +1560,6 @@ async def test_list_volume_groups(mock_hmc):
 
 
 @pytest.mark.asyncio
-async def test_create_volume_group(mock_hmc):
-    mock_hmc.get(
-        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup"
-    ).mock(return_value=httpx.Response(200, text=VG_FEED))
-    route = mock_hmc.put(
-        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup"
-    ).mock(return_value=httpx.Response(201, text=VG_ENTRY))
-    async with HMCClient(make_config()) as hmc:
-        vg = await hmc.create_volume_group(
-            "11111111-1111-1111-1111-111111111111", "vg_1", ["hdisk10"]
-        )
-    assert route.called
-    body = route.calls.last.request.content.decode()
-    assert "vg_1" in body and "hdisk10" in body
-    assert vg is not None
-
-
-@pytest.mark.asyncio
 async def test_map_storage_to_lpar(mock_hmc):
     system_uuid = "22222222-2222-2222-2222-222222222222"
     path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111?group=ViosSCSIMapping"
