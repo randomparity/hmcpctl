@@ -108,3 +108,64 @@ Three gaps remain:
 - Exactly one live ST77 attempt runs on the final reviewed, pushed commit. The
   sequence is preflight, the arm, recovery, the console-event capture, then
   filtered evidence. Any outcome ends the attempt with no retry.
+
+## Amendment: installer-only witness (#2099)
+
+### Problem
+
+A live run of `e6a57d641` attached its console 18 s after the directed terminal, after the
+kernel and initramfs lines: the witness graded `missing` despite the installer's prompt.
+
+### Scope
+
+`guest_result` gains a third passing grade, `installer-only`; `WITNESSED` (design
+item 2) lists it, so the arm and recovery accept it. `package_source_verified`
+stays `verified`-only. Two events, shaped from that run's private capture:
+
+- `welcome`: the post-switch-root banner `Welcome to CentOS Stream 9!` once
+  color codes are removed. It ends with two carriage returns.
+- `anaconda`: `anaconda <version> for CentOS Stream 9 started.`, version in the
+  dracut version alphabet, optionally preceded by terminal control sequences
+  (`ESC [ ... <letter>`). An anaconda line for another distribution, or a welcome
+  line naming another one with a release number (` <digit>`), is `mismatch`.
+
+Every line loses all trailing carriage returns before matching, not just one.
+Event order is `kernel`, `command`, `banner`, `welcome`, `anaconda`. A repeated or
+out-of-order event, or firmware after any event, is `mismatch` before any grade.
+
+- `verified` and `initramfs-only` keep their rules; later in-order, unrepeated
+  `welcome` and `anaconda` events do not change them.
+- `installer-only`: no firmware, kernel, command or banner event, and `welcome`
+  then `anaconda`. Otherwise `missing`: `welcome` alone is an installed boot.
+
+#### Failure model
+
+1. Actors and deployments: unchanged.
+2. Invariants and assets: unchanged; a passing grade still excludes a disk boot.
+3. Accepted failure classes:
+   - **`installer-only` proves no more than `initramfs-only`.** It shows a CentOS
+     Stream 9 installer reached stage 2 after the echo-verified directed job, on
+     an attested first-use disk holding no CentOS install. It does not verify
+     `ip=`, the boot image or the stage2 URL.
+   - **The start line can print before acknowledgement**, or another release can
+     word it differently. Both grade `missing`; an `anaconda <token> for <text>
+     started.` line that is not the CentOS Stream 9 shape is `mismatch`.
+4. Covered elsewhere: live acceptance is #2099; attach latency and product PowerOn have no owner.
+
+### Success
+
+- A capture of the observed shapes, with synthetic values, grades `installer-only`.
+- `welcome` alone and firmware before `welcome` stay `missing`. Firmware after it,
+  `anaconda` before it (also after a banner), a repeated `welcome`, or either line
+  for another release (welcome only with a release number) is `mismatch`. Existing
+  `tests/test_live_netboot_guest.py` grades hold.
+- An end-to-end fault where the console attaches at the installer passes the arm
+  and recovery, with `package_source_verified` false.
+
+### Validation
+
+- Grades: `focused-test`, `tests/test_live_netboot_guest.py`; the installer-only,
+  doubled-carriage-return and contradiction cases fail before the change.
+- Arm and recovery acceptance: `focused-test`, a `late-installer` fault in
+  `tests/lpar/test_netboot.py`; the arm fails before `WITNESSED` lists the grade.
+- Runbook text: `task-test-not-applicable`; prose with no executable consumer.

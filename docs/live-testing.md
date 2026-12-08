@@ -371,7 +371,7 @@ After the directed terminal and product return, ST77 waits while the partition
 reads Starting or Open Firmware, within the 60-second readiness budget, then
 verifies Running and the attachment. It opens one passive console and retains
 the bounded bytes, acknowledgement offset and `terminal_to_ack_seconds`.
-The guest witness has two passing grades:
+The guest witness has three passing grades:
 
 - `verified`: one ordered ppc64le Linux version, guest kernel command line with
   the MAC-selected boot image and complete static interface settings (the
@@ -382,13 +382,22 @@ The guest witness has two passing grades:
   the capture holds the CentOS Stream 9 banner and no firmware or kernel lines.
   This grade does not verify the guest `ip=`, boot image or stage2 URL; the HMC
   job's verified parameters and the first-use disk are the remaining evidence.
+- `installer-only`: the console attached after the initramfs banner too, so the
+  capture holds no firmware, kernel or banner lines but holds the post-switch-root
+  `Welcome to CentOS Stream 9!` followed by the CentOS Stream 9 anaconda start
+  line. It shows the installer reached stage 2 on a partition whose first-use disk
+  holds no CentOS install. Like `initramfs-only`, it does not verify the guest `ip=`,
+  boot image or stage2 URL.
 
 A capture holding only one of the two kernel lines, even with the banner, is
 `missing`: the kernel prints them together, so the console saw one and should
-have seen the other. Firmware lines without the kernel lines, contradictory
-sources or release failure also leave the arm incomplete. When a `missing` result
-follows a late acknowledgement, `terminal_to_ack_seconds` shows how late. No
-installer input is part of the procedure.
+have seen the other. The welcome line without the anaconda line is an installed
+system's boot and is `missing`. An anaconda line for another release, a welcome
+line naming another release with a release number, a repeated line or one out
+of order is a contradiction. Firmware lines without the kernel lines,
+contradictory sources or release failure also leave the arm incomplete.
+When a `missing` result follows a late acknowledgement, `terminal_to_ack_seconds`
+shows how late. No installer input is part of the procedure.
 
 #### Recovery and restoring the operator assignment
 

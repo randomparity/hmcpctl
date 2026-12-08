@@ -1,6 +1,7 @@
 """Classify synthetic passive guest observations independently of HMC state."""
 
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +28,22 @@ ARGS = (
 COMMAND = b"[    0.000000] Kernel command line: " + ARGS
 BANNER = b"Welcome to CentOS Stream 9 dracut-099-3.test (Initramfs)!"
 REPO = b" inst.repo=http://packages.example/stream9"
+# Post-switch-root shapes observed on a live ST77 console; values are synthetic.
+WELCOME = b"Welcome to \x1b[0;31mCentOS Stream 9\x1b[0m!\r"
+ANACONDA = b"\x1b[?7727hanaconda 34.99.1-1.el9 for CentOS Stream 9 started."
+INSTALLER = (
+    b" Open in progress  \r\n"
+    b" [\x1b[0;32m  OK  \x1b[0m] Finished \x1b[0;1;39mdracut initqueue hook\x1b[0m.\r\r\n"
+    b"[   25.000001] systemd[1]: Detected architecture ppc64-le.\r\n"
+    b"\r\r\n" + WELCOME + b"\r\n\r\r\n"
+    b"         Starting \x1b[0;1;39mGenerate network units from Kernel command line"
+    b"\x1b[0m...\r\r\n"
+    b"[   26.000001] systemd[1]: Starting Generate network units from Kernel command "
+    b"line...\r\n" + ANACONDA + b"\r\n"
+    b" * installation log files are stored in /tmp during the installation\r\n"
+    b"Please make a selection from the above ['c' to continue, 'q' to quit, 'r' to\r\n"
+    b"refresh]: "
+)
 
 
 def capture(*lines):
@@ -223,3 +240,71 @@ def test_capture_bound():
     bounded = witness.ljust(262144, b"x")
     assert guest_result(bounded, EXPECTED) == "verified"
     assert guest_result(bounded + b"x", EXPECTED) == "mismatch"
+
+
+def test_installer_only_from_observed_post_switch_root_shapes():
+    assert guest_result(INSTALLER, EXPECTED) == "installer-only"
+
+
+def test_initramfs_banner_with_doubled_carriage_return():
+    assert guest_result(capture(BANNER + b"\r"), EXPECTED) == "initramfs-only"
+
+
+@pytest.mark.parametrize(
+    ("lines", "result"),
+    [
+        ((KERNEL, COMMAND, BANNER, WELCOME, ANACONDA), "verified"),
+        ((KERNEL, COMMAND, BANNER, WELCOME), "verified"),
+        ((BANNER, WELCOME, ANACONDA), "initramfs-only"),
+        ((WELCOME, b"login: ", ANACONDA, b"refresh]: "), "installer-only"),
+        ((KERNEL, COMMAND, BANNER, b"Welcome to emergency mode!"), "verified"),
+    ],
+)
+def test_installer_lines_after_earlier_grades(lines, result):
+    assert guest_result(capture(*lines), EXPECTED) == result
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (WELCOME,),
+        (WELCOME, b"localhost login: "),
+        (ANACONDA,),
+        (b"Welcome to Open Firmware", WELCOME, ANACONDA),
+        (b"Preparing to boot Linux version 5.14.0", WELCOME, ANACONDA),
+        (KERNEL, WELCOME, ANACONDA),
+        (COMMAND, WELCOME, ANACONDA),
+        (WELCOME.replace(b"!", b""), ANACONDA),
+        (WELCOME, ANACONDA.replace(b"started.", b"starting")),
+        (WELCOME, b"loader echo: " + ANACONDA),
+    ],
+)
+def test_installer_only_needs_both_lines_and_no_earlier_markers(lines):
+    assert guest_result(capture(*lines), EXPECTED) == "missing"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (ANACONDA, WELCOME),
+        (WELCOME, WELCOME, ANACONDA),
+        (WELCOME, ANACONDA, ANACONDA),
+        (BANNER, ANACONDA, WELCOME),
+        (KERNEL, COMMAND, BANNER, WELCOME, WELCOME),
+        (WELCOME, ANACONDA, b"Welcome to Open Firmware"),
+        (b"Welcome to Fedora Linux 42 (Server Edition)!",),
+        (WELCOME.replace(b"CentOS Stream 9", b"Fedora Linux 42"), ANACONDA),
+        (WELCOME, ANACONDA.replace(b"CentOS Stream 9", b"Fedora Linux 42")),
+        (WELCOME, ANACONDA.replace(b"Stream 9", b"Stream 10")),
+        (KERNEL, COMMAND, BANNER, b"anaconda 41.1 for Fedora Linux 42 started."),
+    ],
+)
+def test_installer_lines_still_reject_contradiction(lines):
+    assert guest_result(capture(*lines), EXPECTED) == "mismatch"
+
+
+def test_long_unterminated_welcome_line_is_classified_in_linear_time():
+    line = b"Welcome to " + b" 1" * 131_000
+    started = time.monotonic()
+    assert guest_result(capture(line), EXPECTED) == "missing"
+    assert time.monotonic() - started < 2
