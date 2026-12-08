@@ -235,7 +235,7 @@ def _adr_is_accepted(text: str) -> bool:
     if section is None:
         return False
     status = section.group(1)
-    return bool(re.match(r"\s*Accepted\b", status)) and (
+    return bool(re.match(r"\s*Accepted(?![\w-])", status)) and (
         "superseded" not in status.lower()
     )
 
@@ -261,8 +261,14 @@ def _approved_exclusion_errors(
         )
     elif matches[0].is_symlink() or not matches[0].is_file():
         errors.append(f"row {identity}: ADR {adr:04d} is not a regular file")
-    elif not _adr_is_accepted(matches[0].read_text(encoding="utf-8")):
-        errors.append(f"row {identity}: ADR {adr:04d} status is not Accepted")
+    else:
+        try:
+            text = matches[0].read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            errors.append(f"row {identity}: ADR {adr:04d} cannot be read: {error}")
+        else:
+            if not _adr_is_accepted(text):
+                errors.append(f"row {identity}: ADR {adr:04d} status is not Accepted")
     return errors
 
 

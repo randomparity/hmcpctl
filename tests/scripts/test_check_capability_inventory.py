@@ -507,6 +507,12 @@ def test_approved_exclusion_with_accepted_adr_is_complete(tmp_path: Path) -> Non
             "ADR 0042 status is not Accepted",
             id="partially-superseded-adr",
         ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-skip-fixture-job.md": "Accepted-pending-review"},
+            "ADR 0042 status is not Accepted",
+            id="hyphenated-accepted-adr",
+        ),
     ],
 )
 def test_approved_exclusion_rejects_invalid_record(
@@ -543,6 +549,22 @@ def test_approved_exclusion_rejects_non_regular_adr(tmp_path: Path, shape: str) 
     report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
 
     assert report.errors == ("row cli:alpha: ADR 0042 is not a regular file",)
+
+
+def test_approved_exclusion_reports_unreadable_adr(tmp_path: Path) -> None:
+    _minimal_inventory(tmp_path)
+    adr_dir = tmp_path / "docs" / "adr"
+    adr_dir.mkdir(parents=True)
+    (adr_dir / "0042-skip-fixture-job.md").write_bytes(b"## Status\n\n\xffAccepted\n")
+    _set_disposition(
+        tmp_path,
+        {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+    )
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert len(report.errors) == 1
+    assert report.errors[0].startswith("row cli:alpha: ADR 0042 cannot be read: ")
 
 
 def test_approved_exclusion_rejects_adr_without_status_heading(
