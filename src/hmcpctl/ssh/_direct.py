@@ -148,7 +148,8 @@ def _admit(
             number,
             keyword,
             "applies to the configured host; direct SSH supports only "
-            "HostName, Port, HostKeyAlias and keepalive settings there",
+            "HostName, Port, HostKeyAlias, ServerAliveInterval, "
+            "ServerAliveCountMax, ConnectTimeout and TCPKeepAlive there",
         )
     if not _LITERAL.fullmatch(value):
         raise _refuse(number, keyword, "requires one literal value")
