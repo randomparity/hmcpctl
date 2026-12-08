@@ -493,6 +493,20 @@ def test_approved_exclusion_with_accepted_adr_is_complete(tmp_path: Path) -> Non
             "ADR 0042 status is not Accepted",
             id="superseded-adr",
         ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-skip-fixture-job.md": "Accepted\n\n> **Superseded by [0043]**"},
+            "ADR 0042 status is not Accepted",
+            id="accepted-then-superseded-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {
+                "0042-skip-fixture-job.md": "Accepted\n\n> **Partially superseded by [0043]**"
+            },
+            "ADR 0042 status is not Accepted",
+            id="partially-superseded-adr",
+        ),
     ],
 )
 def test_approved_exclusion_rejects_invalid_record(

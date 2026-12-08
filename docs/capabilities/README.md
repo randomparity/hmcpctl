@@ -49,9 +49,9 @@ complete-coverage claim.
 
 An `approved-exclusion` row records a decision not to implement the operation. It
 requires a non-empty `reason` and an integer `adr` naming exactly one
-`docs/adr/NNNN-*.md` record whose `## Status` section opens with `Accepted`. A
-superseded, Proposed or missing record fails validation; cite the Accepted successor
-instead. A `proposed-exclusion` needs only a reason and an owner and still blocks
+`docs/adr/NNNN-*.md` record whose `## Status` section opens with `Accepted` and
+mentions no supersession. A wholly or partly superseded, Proposed or missing record
+fails validation; cite the Accepted successor instead. A `proposed-exclusion` needs only a reason and an owner and still blocks
 completeness. A valid approved exclusion does not, so "capability coverage: complete"
 can include approved exclusions, which the summary line does not count separately.
 

@@ -37,7 +37,7 @@ DISPOSITIONS = {
     "approved-exclusion",
     "unknown",
 }
-ADR_STATUS = re.compile(r"^## Status[ \t]*\n(?:[ \t]*\n)*Accepted\b", re.MULTILINE)
+ADR_STATUS = re.compile(r"^## Status[ \t]*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -228,6 +228,16 @@ def _validate_corpora(
                 )
 
 
+def _adr_is_accepted(text: str) -> bool:
+    section = ADR_STATUS.search(text)
+    if section is None:
+        return False
+    status = section.group(1)
+    return bool(re.match(r"\s*Accepted\b", status)) and (
+        "superseded" not in status.lower()
+    )
+
+
 def _approved_exclusion_errors(
     identity: str, disposition: Mapping[str, object], adr_dir: Path
 ) -> list[str]:
@@ -247,7 +257,7 @@ def _approved_exclusion_errors(
             f"row {identity}: ADR {adr:04d} must match exactly one "
             f"docs/adr/{adr:04d}-*.md, found {len(matches)}"
         )
-    elif not ADR_STATUS.search(matches[0].read_text(encoding="utf-8")):
+    elif not _adr_is_accepted(matches[0].read_text(encoding="utf-8")):
         errors.append(f"row {identity}: ADR {adr:04d} status is not Accepted")
     return errors
 

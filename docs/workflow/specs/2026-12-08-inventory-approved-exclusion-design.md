@@ -15,8 +15,8 @@ existing `repo_root`) and reports one error per failed rule:
 - `reason` is a string with non-whitespace content;
 - `adr` is an `int`, not `bool`, and at least 1;
 - exactly one file matches `docs/adr/<adr:04d>-*.md`;
-- that file's first non-blank line after the `## Status` heading starts with the word
-  `Accepted`.
+- that file's `## Status` section opens with the word `Accepted` and does not mention
+  supersession.
 
 A valid row joins no unknown, proposed or pending list, so `Report.complete` ignores it.
 `docs/capabilities/README.md` documents the kind and its difference from
@@ -29,8 +29,8 @@ A valid row joins no unknown, proposed or pending list, so `Report.complete` ign
   locally and in CI. No HMC, no runtime path.
 - Invariants and assets at stake: a complete-coverage claim must not be reachable through a
   row whose ADR is missing, ambiguous, or not Accepted.
-- Accepted failure classes: fail-closed rejection of an ADR whose Status opens with a
-  supersession banner or lacks `## Status` (cite the Accepted successor); the path uses a
+- Accepted failure classes: fail-closed rejection of an ADR whose Status mentions any
+  supersession or lacks `## Status` (cite the Accepted successor); the path uses a
   validated integer formatted as four digits, so it cannot leave `docs/adr/`.
 - Threat boundary: `rows.json` (contributor-controlled, PR-reviewed) selects an ADR path;
   control is the integer check and fixed directory; errors echo only row id and number.
