@@ -186,15 +186,28 @@ async def test_unprovable_free_disk_is_unknown(mock_hmc, disk, reason):
 
 
 @pytest.mark.asyncio
-async def test_member_reported_available_is_unknown(mock_hmc):
-    vios = _vios([_disk("hdisk0", "false"), _disk("hdisk-B")])
-    groups = _groups(ROOT_GROUP, _group_entry(VG, "vg-R1", [_member("hdisk-B")]))
-    _serve(mock_hmc, vios, groups)
+@pytest.mark.parametrize("claim", ["group", "mapping"])
+async def test_claimed_disk_reported_available_is_unknown(mock_hmc, claim):
+    mappings = (_mapping("hdisk-B"),) if claim == "mapping" else ()
+    member = (
+        [_group_entry(VG, "vg-R1", [_member("hdisk-B")])] if claim == "group" else []
+    )
+    vios = _vios([_disk("hdisk0", "false"), _disk("hdisk-B")], mappings)
+    _serve(mock_hmc, vios, _groups(ROOT_GROUP, *member))
 
     state, why = (await _states(mock_hmc))["hdisk-B"]
 
     assert state == "unknown"
     assert "available although it is in use" in (why or "")
+
+
+@pytest.mark.asyncio
+async def test_group_without_members_aborts_the_listing(mock_hmc):
+    groups = _groups(ROOT_GROUP, _group_entry(VG, "vg-R1", []))
+    _serve(mock_hmc, _vios([_disk("hdisk0", "false"), _disk("hdisk-A")]), groups)
+
+    with pytest.raises(HMCError, match="lists no physical volumes"):
+        await _states(mock_hmc)
 
 
 @pytest.mark.asyncio

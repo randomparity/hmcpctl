@@ -90,6 +90,8 @@ def _group_owners(
         members = named_storage_children(
             resource.get("PhysicalVolumes"), "PhysicalVolume", "VolumeName"
         )
+        if not members:
+            raise HMCError(f"volume group {group!r} lists no physical volumes")
         for member_name, member in members.items():
             disk = _disk_named(disks, member_name, device_identity(member))
             if disk is None:
