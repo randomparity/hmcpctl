@@ -922,6 +922,12 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
                 marker = marker.replace(b"CentOS Stream 9", b"Fedora 42")
             if fault == "late-console":
                 return b" Open Completed. \r\n" + marker
+            if fault == "late-installer":
+                return (
+                    b" Open Completed. \r\n"
+                    b"Welcome to \x1b[0;31mCentOS Stream 9\x1b[0m!\r\r\n"
+                    b"\x1b[?7727hanaconda 34.99.1-1.el9 for CentOS Stream 9 started.\r\n"
+                )
             return (
                 b"stale output\n Open Completed. \r\n[    0.000000] Linux version 5.14.el9.ppc64le (builder)\n"
                 + cmd
@@ -1021,6 +1027,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
     passed = fault in {
         "",
         "late-console",
+        "late-installer",
         "starting-readiness",
         "restoration-outstanding",
         "unchanged-after-acceptance",
@@ -1105,12 +1112,15 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         assert (
             facts.console_release == "verified" and facts.guest_result == "unobserved"
         )
-    if fault in {"wrong-image", "late-console"}:
-        assert facts.guest_result == (
-            "mismatch" if fault == "wrong-image" else "initramfs-only"
-        )
+    late_grades = {
+        "wrong-image": "mismatch",
+        "late-console": "initramfs-only",
+        "late-installer": "installer-only",
+    }
+    if fault in late_grades:
+        assert facts.guest_result == late_grades[fault]
         assert facts.console_release == "verified"
-    if fault == "late-console":
+    if fault in {"late-console", "late-installer"}:
         guest = next(r for r in rows if r["tool"] == "guest network kernel and image")
         assert guest["data"]["package_source_verified"] is False
     if fault == "console-conflict":
@@ -1154,6 +1164,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "release-unproven",
         "wrong-image",
         "late-console",
+        "late-installer",
         "starting-readiness",
         "stuck-firmware",
         "console-conflict",
@@ -1273,7 +1284,7 @@ async def test_st77_real_product_sequence(
             "job": {"Resource": {"JobID": job_id, "Status": "COMPLETED_OK"}},
         }
 
-    if fault and fault not in {"late-console", "starting-readiness"}:
+    if fault and fault not in {"late-console", "late-installer", "starting-readiness"}:
         message = (
             "current job unreadable or contradictory"
             if fault == "recovery-target"
