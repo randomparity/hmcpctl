@@ -922,7 +922,9 @@ def _st77_passive_console(monkeypatch, events, routes, fault):
                 marker = marker.replace(b"CentOS Stream 9", b"Fedora 42")
             if fault == "late-console":
                 return b" Open Completed. \r\n" + marker
-            if fault == "late-installer":
+            if fault == "installed-boot":
+                return b" Open Completed. \r\nWelcome to \x1b[0;31mCentOS Stream 9\x1b[0m!\r\r\n"
+            if fault in {"late-installer", "tampered-guest-grade"}:
                 return (
                     b" Open Completed. \r\n"
                     b"Welcome to \x1b[0;31mCentOS Stream 9\x1b[0m!\r\r\n"
@@ -1035,6 +1037,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "tampered-terminal",
         "tampered-witness",
         "tampered-capture",
+        "tampered-guest-grade",
         "recovery-target",
     }
     if not fault.startswith("cancel-"):
@@ -1076,6 +1079,10 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         ] = "f" * 64
     if fault == "tampered-capture":
         (directory / "passive-console.json").write_text("{}")
+    if fault == "tampered-guest-grade":
+        # A run recorded before the installer-only grade held this capture as `missing`.
+        guest = next(r for r in rows if r["tool"] == "guest network kernel and image")
+        guest["data"]["guest_result"] = "missing"
     if fault == "tampered-witness":
         rows[-3], rows[-2] = rows[-2], rows[-3]
     facts = arm.recovery_input(
@@ -1087,6 +1094,9 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         directory,
     )
     assert facts.witnessed == (passed and not fault.startswith("tampered"))
+    if fault == "tampered-guest-grade":
+        assert facts.guest_result == "unobserved" and "directed" in facts.receipts
+        assert "contradictory" in facts.error
     if fault == "tampered-handoff":
         assert facts.receipts == {"discovery": ("discovery-1", "COMPLETED_OK")}
         assert facts.restoration == "outstanding"
@@ -1116,6 +1126,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "wrong-image": "mismatch",
         "late-console": "initramfs-only",
         "late-installer": "installer-only",
+        "installed-boot": "missing",
     }
     if fault in late_grades:
         assert facts.guest_result == late_grades[fault]
@@ -1165,6 +1176,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "wrong-image",
         "late-console",
         "late-installer",
+        "installed-boot",
         "starting-readiness",
         "stuck-firmware",
         "console-conflict",
@@ -1187,6 +1199,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "tampered-terminal",
         "tampered-witness",
         "tampered-capture",
+        "tampered-guest-grade",
         "recovery-target",
         *(
             "checkpoint:" + stage
