@@ -22,6 +22,7 @@ from conftest import COMPLETED_JOB_ENTRY, JOB_ENTRY, JOB_ID, mock_change_locatio
 import hmcpctl.server_tools.storage.resources as storage_tools
 from hmcpctl.client.client_contracts import ADAPTER_TYPES
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
+from hmcpctl.operations.storage.physical_volumes import PhysicalVolume
 from hmcpctl.operations.storage.resources import StorageMutationResult
 from hmcpctl.server_tools.storage.resources import (
     hmc_create_logical_unit,
@@ -36,6 +37,7 @@ from hmcpctl.server_tools.storage.resources import (
     hmc_extend_virtual_disk,
     hmc_get_shared_storage_pool,
     hmc_list_clusters,
+    hmc_list_physical_volumes,
     hmc_list_shared_storage_pools,
     hmc_list_volume_groups,
     hmc_load_optical_media,
@@ -509,6 +511,43 @@ def test_list_volume_groups(monkeypatch, mock_hmc):
         "free_space_gib": None,
         "free_space_diagnostic": None,
     }
+
+
+def _free_disk() -> PhysicalVolume:
+    return PhysicalVolume(
+        name="hdisk-A",
+        state="free",
+        reason=None,
+        volume_group=None,
+        mapped_by=(),
+        unique_device_id="UDID-hdisk-A",
+        capacity_mib=286102,
+        volume_state="active",
+        available_for_usage="true",
+        reserve_policy="NoReserve",
+        reserve_policy_algorithm="Failover",
+        fibre_channel_backed="false",
+        iscsi_backed="false",
+        location_code=None,
+    )
+
+
+def test_list_physical_volumes_serializes_rows(monkeypatch, mock_hmc):
+    """hmc_list_physical_volumes forwards its selectors and returns plain rows."""
+    _hmc_env(monkeypatch)
+    seen = {}
+
+    async def fake_list(_hmc, vios, *, system_name_or_uuid=None):
+        seen.update(vios=vios, system=system_name_or_uuid)
+        return [_free_disk()]
+
+    monkeypatch.setattr(storage_tools, "list_physical_volumes", fake_list)
+
+    result = hmc_list_physical_volumes("vios-R1", system_name_or_uuid="sys-R1")
+
+    assert seen == {"vios": "vios-R1", "system": "sys-R1"}
+    assert result == [asdict(_free_disk())]
+    assert storage_tools.tool_security()["hmc_list_physical_volumes"].effect == "read"
 
 
 def test_create_volume_group_builds_xml(monkeypatch, mock_hmc):

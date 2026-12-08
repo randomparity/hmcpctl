@@ -1272,6 +1272,31 @@ Every observation passed with cleanup passed:
 Recovery reported CLEAN, and the before and after reads were identical. Both native
 boot-started arms passed at the same commit.
 
+### Free physical-volume listing (read-only)
+
+`storage list-pvs` (#2102, [ADR 0402](adr/0402-classify-free-physical-volumes-from-guarded-reads.md))
+has no arm. Its live check is the procedure below, which makes no HMC or VIOS write. It is not a
+merge gate (ADR 0212), and it still needs the operator's authorization. Keep the outputs
+private, because they contain PVIDs, location codes and lab names.
+
+1. Run `uv run --no-sync python scripts/live_test_preflight.py --group storage` and confirm
+   that the connection is ready. Do not start the arm it describes.
+2. Run `uv run --no-sync hmcpctl storage list-pvs <vios> --system <system> --json` and save the
+   output.
+3. In one HMC SSH session, run
+   `viosvrcmd -m <system> -p <vios> -c "lspv -field pvname pvid vgname -fmt :"`, then
+   `viosvrcmd -m <system> -p <vios> -c "lspv -free -field pvname pvid size -fmt :"`, then
+   `viosvrcmd -m <system> -p <vios> -c "lsmap -all -field vtd backing -fmt :"`.
+4. Compare the rows:
+   - every `free` row is in `lspv -free`, has no `vgname`, and backs no `lsmap` device;
+   - every `volume_group` row has the same `vgname`;
+   - every `mapped` row is a `lsmap` backing device;
+   - every disk in `lspv -free` is `free` or `unknown` with a reason. Unexpected `unknown` rows
+     are a finding to record, not a failure.
+
+The procedure dispatches no arm and writes no results file, so there is nothing for
+`scripts/live_test_recovery.py` to witness.
+
 ### Released volume-group lifecycle (one or two disks)
 
 The private `vg-lifecycle` arm runs ST0 and ST42. Provide the managed system, `LIVE_TEST_SCRATCH_VIOS_NAME`, `LIVE_TEST_SCRATCH_PV_NAME`, independently released 16-hex `LIVE_TEST_SCRATCH_PVID`, and `LIVE_TEST_SCRATCH_VG_NAME`. The group must use the existing run-only scratch naming convention. Leaving all four scratch inputs empty disables the storage operation. Incomplete inputs fail. The arm verifies the guarded creation and removal of one group on one released disk. Without a second disk, it reports `ST42 positive extend` and `ST42 positive reduce` as SKIP.

@@ -3608,6 +3608,49 @@ def test_storage_list_vgs_renders_a_table(fake_hmc, monkeypatch):
     assert "Free (GiB)" in result.stdout
 
 
+def test_storage_list_pvs_matches_the_tool_rows(fake_hmc, monkeypatch):
+    from hmcpctl.operations.storage.physical_volumes import PhysicalVolume
+
+    row = PhysicalVolume(
+        name="hdisk-B",
+        state="volume_group",
+        reason=None,
+        volume_group="vg-R1",
+        mapped_by=(),
+        unique_device_id="UDID-hdisk-B",
+        capacity_mib=1024,
+        volume_state="active",
+        available_for_usage="false",
+        reserve_policy=None,
+        reserve_policy_algorithm=None,
+        fibre_channel_backed="false",
+        iscsi_backed="false",
+        location_code=None,
+    )
+
+    async def fake_list(_hmc, vios, *, system_name_or_uuid=None):
+        assert (vios, system_name_or_uuid) == ("vios-R1", "sys-R1")
+        return [row]
+
+    monkeypatch.setattr(
+        "hmcpctl.cli_commands.storage.resources.list_physical_volumes", fake_list
+    )
+
+    table = RUNNER.invoke(
+        cli.app,
+        ["storage", "list-pvs", "vios-R1", "--system", "sys-R1", "--format", "table"],
+    )
+    as_json = RUNNER.invoke(
+        cli.app, ["storage", "list-pvs", "vios-R1", "--system", "sys-R1", "--json"]
+    )
+
+    assert table.exit_code == 0
+    assert "Physical volumes on vios-R1" in table.stdout
+    assert "volume_group" in table.stdout and "vg-R1" in table.stdout
+    assert as_json.exit_code == 0
+    assert json.loads(as_json.stdout) == [json.loads(json.dumps(asdict(row)))]
+
+
 def test_storage_delete_disk_deletes_when_confirmed(fake_hmc, monkeypatch):
     seen = {}
 
