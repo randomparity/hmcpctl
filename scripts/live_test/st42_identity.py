@@ -1,4 +1,4 @@
-"""Observe the one-disk ST42 release through scoped native inventories and the VIOS CLI."""
+"""Observe the released ST42 disk or disk pair through native inventories and the VIOS CLI."""
 
 from __future__ import annotations
 

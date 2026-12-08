@@ -1,4 +1,4 @@
-"""Native storage client restricted to the released one-disk ST42 scenario."""
+"""Native storage client restricted to the released ST42 scenario (one or two disks)."""
 
 from __future__ import annotations
 
