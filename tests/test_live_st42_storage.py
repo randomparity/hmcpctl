@@ -32,6 +32,24 @@ from hmcpctl.client.core import HMCClient
 PV = "hdisk9"
 PVID = "0000000000000009"
 GROUP = "hpvg1234abcd"
+PV2 = "hdisk6"
+PVID2 = "0000000000000006"
+DEVICE2 = "6" * 46
+VOLUME2 = "f" * 42
+
+
+def add_member(group, name, device, volume):
+    """Append a copy of *group*'s first member renamed to another disk."""
+    volumes = group.find(".//{*}PhysicalVolumes")
+    member = DET.fromstring(ET.tostring(volumes.find("{*}PhysicalVolume")))
+    for field, value in (
+        ("VolumeName", name),
+        ("UniqueDeviceID", device),
+        ("VolumeUniqueID", volume),
+    ):
+        set_field(member, field, value)
+    volumes.append(member)
+    return member
 
 
 def captured_entry(name):
@@ -88,6 +106,9 @@ class Inventory:
         self.requests = []
         self.detail_reads = 0
         self.phase = None
+        self.second = False
+        self.extended = False
+        self.posts = []
 
     def group(self, *, root=False, detail=False):
         if root:
@@ -105,7 +126,10 @@ class Inventory:
                 )
                 set_field(group.find("{*}content")[0], claim, value)
                 return group
-            return group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+            group = group_xml("rootvg", "hdisk0", self.root, "b" * 46, "c" * 42)
+            if self.fault == "second-device-grouped":
+                add_member(group, "hdisk5", DEVICE2, VOLUME2)
+            return group
         uid = self.uuid if self.fault == "reused-group" and not detail else self.gid
         volume = "changed" if detail and self.fault == "changed-detail" else self.volume
         group = group_xml(GROUP, PV, uid, self.device, volume)
@@ -130,6 +154,8 @@ class Inventory:
                 field.text = "replacement"
             else:
                 resource.remove(field)
+        if self.extended:
+            add_member(group, PV2, DEVICE2, VOLUME2)
         if self.fault == ("late-detail-occupancy" if detail else "late-list-occupancy"):
             set_field(resource, "FreeSpace", "1")
         if self.fault == "case-route" and self.phase == "created":
@@ -228,6 +254,7 @@ class Inventory:
                         "healthy-peer",
                         "peer-mapping",
                         "product-peer-number",
+                        "second-peer-owned",
                     }
                 )
                 else "true",
@@ -235,6 +262,12 @@ class Inventory:
             if self.fault in {"local-owned", "not-free"} and not root:
                 set_field(member, "AvailableForUsage", "false")
             volumes.append(member)
+        if volumes is not None and self.second and not peer:
+            self.second_path(volumes)
+        if volumes is not None and peer and self.fault == "second-peer-owned":
+            held = add_member(self.group(), PV2, DEVICE2, VOLUME2)
+            set_field(held, "AvailableForUsage", "false")
+            volumes.append(held)
         if peer:
             set_field(resource, "PartitionName", "peer-vios")
             set_field(
@@ -248,6 +281,41 @@ class Inventory:
                 .replace(self.uuid.encode(), self.peer.encode())
             )
         return entry
+
+    def second_path(self, volumes):
+        if self.fault == "second-missing":
+            return
+        device = self.device if self.fault == "second-shares-device" else DEVICE2
+        member = add_member(self.group(), PV2, device, VOLUME2)
+        set_field(
+            member,
+            "AvailableForUsage",
+            "false" if self.extended or self.fault == "second-owned" else "true",
+        )
+        if self.fault == "second-no-volume":
+            member.remove(member.find("{*}VolumeUniqueID"))
+        volumes.append(member)
+        if self.fault == "second-alias-conflict":
+            alias = add_member(self.group(), "hdisk5", DEVICE2, VOLUME2)
+            set_field(alias, "AvailableForUsage", "true")
+            volumes.append(alias)
+
+    def membership(self, request):
+        assert request.url.path.lower().endswith("/" + self.gid)
+        assert request.headers["If-Match"] == '"v1"'
+        doc = DET.fromstring(request.content)
+        members = sorted(
+            m.findtext("{*}VolumeName")
+            for m in doc.findall("{*}PhysicalVolumes/{*}PhysicalVolume")
+        )
+        self.posts.append(members)
+        operation = "extend" if len(self.posts) == 1 else "reduce"
+        if self.fault == f"rejected-{operation}":
+            return httpx.Response(500)
+        self.extended = PV2 in members and self.fault != "extend-diverges"
+        if self.fault == f"lost-{operation}":
+            raise httpx.ReadError("reply lost", request=request)
+        return httpx.Response(200)
 
     def transport(self, request):
         path, method = request.url.path, request.method
@@ -266,6 +334,7 @@ class Inventory:
                 entries = [] if self.fault == "wrong-vios" else [self.vios_entry()]
                 if self.fault in {
                     "peer-owned",
+                    "second-peer-owned",
                     "peer-secondary-disagrees",
                     "healthy-peer",
                     "product-peer-number",
@@ -306,6 +375,15 @@ class Inventory:
                         )
                     )
                     rows = [group]
+                if self.peer in path and self.fault == "second-peer-owned":
+                    held = group_xml("peer-held", PV2, self.gid, DEVICE2, VOLUME2)
+                    rows = [
+                        DET.fromstring(
+                            ET.tostring(held).replace(
+                                self.uuid.upper().encode(), self.peer.encode()
+                            )
+                        )
+                    ]
                 data = atom_feed(rows, path)
             elif path.lower().endswith(("/" + self.uuid, "/" + self.peer)):
                 entry = self.vios_entry(
@@ -329,7 +407,9 @@ class Inventory:
                 if self.fault == "divergent-native" and self.detail_reads == 3:
                     volumes = group.find(".//{*}PhysicalVolumes")
                     volumes.append(self.group(root=True).find(".//{*}PhysicalVolume"))
-                data = ET.tostring(group)
+                return httpx.Response(
+                    200, content=ET.tostring(group), headers={"ETag": '"v1"'}
+                )
             if self.fault == "partial-feed" and path.endswith("/VolumeGroup"):
                 return httpx.Response(
                     200, content=data, headers={"Content-Range": "items 0-0/2"}
@@ -376,6 +456,8 @@ class Inventory:
                 )
             )
             return httpx.Response(201, content=body)
+        if method == "POST":
+            return self.membership(request)
         assert method == "DELETE" and path.lower().endswith("/" + self.gid)
         assert request.content == b""
         self.consent += 1
@@ -383,6 +465,24 @@ class Inventory:
         if self.fault in {"lost-delete", "lost-and-unreadable"}:
             raise httpx.ReadError("reply lost", request=request)
         return httpx.Response(204)
+
+    def second_pvid(self):
+        return "000000000000beef" if self.fault == "second-pvid-mismatch" else PVID2
+
+    def second_rows(self):
+        if not self.second:
+            return ""
+        owner = (
+            GROUP
+            if self.extended
+            else "rootvg"
+            if self.fault == "second-owned"
+            else "None"
+        )
+        rows = f"\n{PV2}:{self.second_pvid()}:{owner}"
+        if self.fault == "second-duplicate-pvid":
+            rows += f"\nhdisk5:{PVID2}:None"
+        return rows
 
     async def call_tool(self, tool, args):
         self.calls.append((tool, args))
@@ -395,6 +495,7 @@ class Inventory:
             selected = f"{self.name},{number},vioserver,{self.root if self.fault == 'wrong-cli-uuid' else self.uuid}"
             if self.fault in {
                 "cli-only-peer",
+                "second-peer-owned",
                 "peer-secondary-disagrees",
                 "healthy-peer",
                 "product-peer-number",
@@ -413,16 +514,23 @@ class Inventory:
             if self.fault == "other-assignment":
                 extra = "\nhdisk7:0000000000000007:unlisted"
             owner = "None" if self.fault == "neighbor-unassigned" else "rootvg"
-            return f"{PV}:{pvid}:{GROUP if self.inside else 'None'}\nhdisk0:0000000000000001:{owner}{extra}"
+            return f"{PV}:{pvid}:{GROUP if self.inside else 'None'}\nhdisk0:0000000000000001:{owner}{extra}{self.second_rows()}"
         if inner == st42.COMMANDS[1]:
             if self.consent and self.fault in {"readback", "lost-and-unreadable"}:
                 raise RuntimeError("independent disk inventory failed")
             pvid = "000000000000beef" if self.fault == "reused-disk" else PVID
-            return ":" if self.inside else f"{PV}:{pvid}:1000"
+            rows = [] if self.inside else [f"{PV}:{pvid}:1000"]
+            if self.second and not self.extended and self.fault != "second-owned":
+                rows.append(f"{PV2}:{self.second_pvid()}:1000")
+            return "\n".join(rows) or ":"
         if inner == "lsvg":
             return f"rootvg\n{GROUP}" if self.inside else "rootvg"
         if inner == f"lsvg -pv {GROUP} -field pvname -fmt :":
-            return PV + ("\nhdisk8" if self.fault == "extra-member" else "")
+            lagging = self.fault == "cli-member-lag" and self.phase == "extended"
+            members = [PV, PV2] if self.extended and not lagging else [PV]
+            return "\n".join(members) + (
+                "\nhdisk8" if self.fault == "extra-member" else ""
+            )
         assert inner == f"lsvg -lv {GROUP}"
         header = "another-group" if self.fault == "wrong-lv-header" else GROUP
         return f"{header}:\nLV NAME TYPE LPs PPs PVs LV STATE MOUNT POINT\n" + (
@@ -438,8 +546,9 @@ def private_home_for_direct_ssh(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
 
 
-def setup_case(monkeypatch, fault=None):
+def setup_case(monkeypatch, fault=None, *, second=False):
     model = Inventory(fault)
+    model.second = second
     monkeypatch.setattr(runner, "served_client", lambda: nullcontext(model))
     config = HMCConfig(
         host="hmc.test", port=443, user="tester", password="p", verify_ssl=True
@@ -458,6 +567,7 @@ def setup_case(monkeypatch, fault=None):
         hmc_config=config,
     )
     release = st42.Release("sys-A", model.name, PV, PVID, GROUP)
+    pair = st42.Second(PV2, PVID2) if second else None
     monkeypatch.setattr(
         HMCClient,
         "_new_http_client",
@@ -466,7 +576,7 @@ def setup_case(monkeypatch, fault=None):
             transport=httpx.MockTransport(model.transport),
         ),
     )
-    return state, model, ReleasedClient(config, release)
+    return state, model, ReleasedClient(config, release, pair)
 
 
 @pytest.mark.parametrize(
@@ -626,7 +736,7 @@ async def test_callback_and_transport_boundaries(monkeypatch, kind, puts, delete
             original_select = native._http._transport_for_url
 
             def select(url):
-                if url.path.endswith("/VolumeGroup") and native.pending_method == "PUT":
+                if url.path.endswith("/VolumeGroup") and native.pending == ("PUT", 0):
                     raise ValueError("no transport selected")
                 return original_select(url)
 
@@ -920,3 +1030,249 @@ async def test_cancellation_at_consented_delete(monkeypatch, entered):
         "POST": 0,
         "DELETE": 1 if entered else None,
     }
+
+
+async def run_two_disk(monkeypatch, fault=None, checkpoint=None):
+    state, model, native = setup_case(monkeypatch, fault, second=True)
+    events = []
+
+    def record(event):
+        events.append(event)
+        model.phase = event.event
+        if checkpoint is not None:
+            checkpoint(event)
+
+    async with native:
+        facts = await run_released_volume_group(state, native, record)
+    return state, model, events, facts
+
+
+def outcomes(state):
+    return {row["tool"]: row["status"] for row in state.results}
+
+
+@pytest.mark.asyncio
+async def test_two_disk_extend_then_reduce_restores_both_disks(monkeypatch):
+    state, model, events, facts = await run_two_disk(monkeypatch)
+    assert facts == {"PUT": 1, "POST": 2, "DELETE": 1}, state.results
+    assert model.posts == [sorted([PV, PV2]), [PV]]
+    assert [event.event for event in events] == [
+        "create-intent",
+        "created",
+        "extend-intent",
+        "extended",
+        "reduce-intent",
+        "reduced",
+        "delete-intent",
+    ]
+    extended = events[3].group
+    assert extended.second == (PV2, (DEVICE2, VOLUME2))
+    assert events[3].dispatches == {"PUT": 1, "POST": 1, "DELETE": 0}
+    assert events[5].group.second is None
+    assert events[0].baseline.second_ids == (DEVICE2, VOLUME2)
+    result = outcomes(state)
+    assert result["ST42 positive extend"] == "PASS"
+    assert result["ST42 positive reduce"] == "PASS"
+    assert result["ST42 independent inventory observation"] == "PASS"
+    assert state.results[-1]["status"] == "PASS"
+    assert not model.inside and not model.extended
+
+
+@pytest.mark.asyncio
+async def test_one_disk_run_keeps_positive_membership_skipped(monkeypatch):
+    state, _, native = setup_case(monkeypatch)
+    async with native:
+        facts = await run_released_volume_group(state, native, lambda _: None)
+    assert facts == {"PUT": 1, "POST": 0, "DELETE": 1}
+    skipped = [row for row in state.results if row["tool"].startswith("ST42 positive")]
+    assert [(row["tool"], row["status"]) for row in skipped] == [
+        ("ST42 positive extend", "SKIP"),
+        ("ST42 positive reduce", "SKIP"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "fault,message",
+    [
+        ("second-owned", "availability contradicts"),
+        ("second-missing", "availability contradicts"),
+        ("second-no-volume", "lacks its native volume identity"),
+        ("second-pvid-mismatch", "CLI disk identity"),
+        ("second-duplicate-pvid", "CLI disk identity"),
+        ("second-alias-conflict", "alias and primary identity"),
+        ("second-device-grouped", "unexpected native group owner"),
+        ("second-shares-device", "share a native device identity"),
+        ("second-peer-owned", "selected disk path is occupied"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_second_disk_identity_refuses_before_any_write(
+    monkeypatch, fault, message
+):
+    state, model, events, facts = await run_two_disk(monkeypatch, fault)
+    assert facts == {"PUT": 0, "POST": 0, "DELETE": 0}
+    assert all(method == "GET" for method, _ in model.requests)
+    assert events == []
+    assert any(message in str(row["data"]) for row in state.results), state.results
+    assert state.results[-1]["status"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "fault,posts,failed,extended",
+    [
+        ("rejected-extend", 1, "extend", False),
+        ("lost-extend", 1, "extend", True),
+        ("extend-diverges", 1, "extend", False),
+        ("rejected-reduce", 2, "reduce", True),
+        ("lost-reduce", 2, "reduce", False),
+        ("cli-member-lag", 1, "extend", True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_failure_between_steps_keeps_the_group(
+    monkeypatch, fault, posts, failed, extended
+):
+    state, model, events, facts = await run_two_disk(monkeypatch, fault)
+    assert facts == {"PUT": 1, "POST": posts, "DELETE": 0}
+    assert model.consent == 0 and model.inside
+    assert model.extended is extended
+    assert outcomes(state)[f"ST42 positive {failed}"] == "FAIL"
+    assert "ST42 consented deletion" not in outcomes(state)
+    assert state.results[-1]["status"] == "FAIL"
+    assert events[-1].event in {f"{failed}-intent", "extended"}
+
+
+@pytest.mark.parametrize("intent", ["extend-intent", "reduce-intent"])
+@pytest.mark.asyncio
+async def test_interrupted_membership_intent_reports_uncertain_post(
+    monkeypatch, intent
+):
+    state, model, native = setup_case(monkeypatch, second=True)
+    events = []
+
+    def checkpoint(event):
+        events.append(event.event)
+        if event.event == intent:
+            raise asyncio.CancelledError()
+
+    async with native:
+        with pytest.raises(asyncio.CancelledError):
+            await run_released_volume_group(state, native, checkpoint)
+    posted = int(intent == "reduce-intent")
+    assert len(model.posts) == posted
+    assert state.results[-2]["native_storage_dispatches"] == {
+        "PUT": 1,
+        "POST": None,
+        "DELETE": 0,
+    }
+    assert events[-1] == intent
+
+
+@pytest.mark.asyncio
+async def test_membership_write_boundary(monkeypatch):
+    from hmcpctl.errors import HMCError
+
+    state, model, native = setup_case(monkeypatch, second=True)
+    with pytest.raises(ValueError, match="pinned one-disk group"):
+        native.arm_extend(lambda: None)
+    with pytest.raises(ValueError, match="pinned extended group"):
+        native.arm_reduce(lambda: None)
+    body = ET.tostring(group_xml(GROUP, PV, model.gid, model.device, model.volume))
+    resource = ET.tostring(DET.fromstring(body).find("{*}content")[0])
+    with pytest.raises(HMCError, match="permitted members"):
+        native._check_body("POST", resource, sorted([PV, PV2]))
+    assert native._check_body("POST", resource, [PV]) is None
+    with pytest.raises(HMCError, match="unexpected body"):
+        native._check_body("DELETE", b"x", None)
+    native.counts.update(PUT=1, POST=1)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    native.group = st42.Group(GROUP, model.gid, PV, ("d", "a"), (None, None))
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    with pytest.raises(ValueError, match="repeats the first released disk"):
+        ReleasedClient(
+            state.hmc_config,
+            native.release,
+            st42.Second("hdisk7", PVID.upper()),
+        )
+
+
+def test_pinned_members_and_transition_target_verify_each_disk(monkeypatch):
+    _, model, native = setup_case(monkeypatch, second=True)
+    one = st42.Group(GROUP, model.gid, PV, (model.device, model.volume), (None, None))
+    two = one.extended(native.second, (DEVICE2, VOLUME2))
+    entry = parse_feed(
+        ET.tostring(group_xml(GROUP, PV, model.gid, model.device, model.volume))
+    )[0]
+    drifted = group_xml(GROUP, PV, model.gid, model.device, model.volume)
+    add_member(drifted, PV2, DEVICE2, "e" * 42)
+    drifted = parse_feed(ET.tostring(drifted))[0]
+    one.verify(entry)
+    with pytest.raises(ValueError, match="differs from its verified receipt"):
+        two.verify(drifted)
+
+    async def served(self, vios_uuid, vg_uuid):
+        return drifted
+
+    monkeypatch.setattr(HMCClient, "_guarded_group", served)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    native.group, native.transition = one, two
+    with pytest.raises(ValueError, match="differs from its verified receipt"):
+        asyncio.run(native._guarded_group(model.uuid, model.gid))
+
+
+def test_membership_permits_and_wire_checks_bind_counts_and_pins(monkeypatch):
+    from hmcpctl.errors import HMCError
+
+    _, model, native = setup_case(monkeypatch, second=True)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    one = st42.Group(GROUP, model.gid, PV, (model.device, model.volume), (None, None))
+    two = one.extended(native.second, (DEVICE2, VOLUME2))
+    native.group = one
+    native.counts.update(PUT=1, POST=1)
+    with pytest.raises(ValueError, match="pinned one-disk group"):
+        native.arm_extend(lambda: None)
+    with pytest.raises(ValueError, match="pinned extended group"):
+        native.arm_reduce(lambda: None)
+    native.group, native.counts["POST"] = two, 0
+    with pytest.raises(ValueError, match="pinned extended group"):
+        native.arm_reduce(lambda: None)
+    native.group = one
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.group = two
+    with pytest.raises(ValueError, match="pinned one-disk group"):
+        native.arm_extend(lambda: None)
+    native.counts.update(PUT=1, POST=2)
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.group, native.counts["PUT"] = one, 0
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.counts.update(PUT=1, POST=0)
+    native.second = None
+    with pytest.raises(ValueError, match="released second disk"):
+        native.arm_extend(lambda: None)
+    native.second = st42.Second(PV2, PVID2)
+    native.counts["POST"] = 2
+    target, native.target = native.target, None
+    with pytest.raises(ValueError, match="pinned create receipt"):
+        native.arm_delete(lambda: None)
+    native.target, native.counts["POST"] = target, 0
+
+    route = native._group_route()
+    body = group_xml(GROUP, PV, model.gid, model.device, model.volume)
+    add_member(body, PV2, DEVICE2, VOLUME2)
+    content = ET.tostring(body.find("{*}content")[0])
+    request = httpx.Request("POST", "https://hmc.test" + route, content=content)
+    native._dispatch = ("POST", route, 0, sorted([PV, PV2]))
+    native.counts["POST"] = 1
+    with pytest.raises(HMCError, match="outside the released route"):
+        native._at_transport(request)
+    native.counts["POST"] = 0
+    native._dispatch = ("POST", route, 0, [PV])
+    with pytest.raises(HMCError, match="permitted members"):
+        native._at_transport(request)
+    native._dispatch = ("POST", route, 0, sorted([PV, PV2]))
+    native._at_transport(request)
+    assert native.counts["POST"] == 1

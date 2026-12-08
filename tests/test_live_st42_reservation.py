@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from test_live_st42_storage import GROUP, PV, PVID, Inventory
+from test_live_st42_storage import GROUP, PV, PV2, PVID, PVID2, Inventory
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import live_test_recovery as recovery
@@ -28,12 +28,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Window:
-    def __init__(self, monkeypatch, tmp_path, fault=None, fallback=False):
+    def __init__(
+        self, monkeypatch, tmp_path, fault=None, fallback=False, *, second=False
+    ):
         self.fs = tmp_path.resolve()
         self.account = self.fs / "account"
         self.account.mkdir(mode=0o700)
         self.result = self.fs / "test-results-vg-lifecycle.json"
         self.model = Inventory(fault)
+        self.model.second = second
         self.logons = []
         monkeypatch.setattr(
             custody,
@@ -54,6 +57,14 @@ class Window:
             "LIVE_TEST_SCRATCH_PVID": PVID,
             "LIVE_TEST_SCRATCH_PV_NAME": PV,
             "LIVE_TEST_SCRATCH_VG_NAME": GROUP,
+            **(
+                {
+                    "LIVE_TEST_SCRATCH_SECOND_PV_NAME": PV2,
+                    "LIVE_TEST_SCRATCH_SECOND_PVID": PVID2,
+                }
+                if second
+                else {}
+            ),
             "HMC_HOST": "hmc.test",
             "HMC_USER": "tester",
             "HMC_PASSWORD": "dummy",  # pragma: allowlist secret - offline mock HMC
@@ -155,6 +166,12 @@ class Window:
 
     def writes(self):
         return [method for method, _ in self.model.requests if method != "GET"]
+
+    def slots(self):
+        journal = self.account / ".hmcpctl-st42"
+        return [
+            journal / f"{custody._key(pvid)}.json" for pvid in (PVID, PVID2.lower())
+        ]
 
     def row(self):
         document = json.loads(self.result.read_text())
@@ -980,3 +997,261 @@ def test_unowned_atomic_publication_preserves_symlink_target(tmp_path):
     assert not destination.is_symlink()
     assert destination.read_text() == "replacement"
     assert target.read_text() == "original"
+
+
+def _config(**values):
+    base = {
+        "system_name": "sys-A",
+        "scratch_vios_name": "vios-A",
+        "scratch_pv_name": PV,
+        "scratch_pvid": PVID,
+        "scratch_vg_name": GROUP,
+    }
+    return live_config.LiveTestConfig(**(base | values))
+
+
+@pytest.mark.parametrize(
+    "values,error",
+    [
+        ({}, None),
+        ({"scratch_second_pv_name": PV2, "scratch_second_pvid": PVID2}, None),
+        ({"scratch_second_pv_name": PV2}, "released hdisk and PVID"),
+        ({"scratch_second_pvid": PVID2}, "released hdisk and PVID"),
+        (
+            {"scratch_second_pv_name": PV2, "scratch_second_pvid": "0" * 16},
+            "released hdisk and PVID",
+        ),
+        (
+            {"scratch_second_pv_name": "disk;x", "scratch_second_pvid": PVID2},
+            "released hdisk and PVID",
+        ),
+        (
+            {"scratch_second_pv_name": PV, "scratch_second_pvid": PVID2},
+            "repeats the first",
+        ),
+        (
+            {"scratch_second_pv_name": PV2, "scratch_second_pvid": PVID.upper()},
+            "repeats the first",
+        ),
+    ],
+)
+def test_second_disk_settings(values, error):
+    config = _config(**values)
+    if error is None:
+        release, second = custody.release_pair(config)
+        assert (second is None) is (not values)
+        assert custody.pvids(release, second) == [PVID] + ([PVID2] if values else [])
+    else:
+        with pytest.raises(ValueError, match=error):
+            custody.release_pair(config)
+
+
+def test_second_disk_without_primary_release_is_refused():
+    config = live_config.LiveTestConfig(
+        system_name="sys-A", scratch_second_pv_name=PV2, scratch_second_pvid=PVID2
+    )
+    assert not custody.release_absent(config)
+    with pytest.raises(ValueError):
+        custody.release_pair(config)
+
+
+def test_dispatch_evidence_admits_two_membership_posts_only():
+    def rows(posts):
+        return [
+            {
+                "subtask": 42,
+                "tool": "ST42 native storage dispatches",
+                "status": "PASS",
+                "native_storage_dispatches": {"PUT": 1, "POST": posts, "DELETE": 1},
+            },
+            {
+                "subtask": 42,
+                "tool": "ST42 native lifecycle assertions",
+                "status": "PASS",
+            },
+        ]
+
+    assert custody.terminal_dispatch(rows(2))[0]["POST"] == 2
+    with pytest.raises(ValueError, match="incomplete"):
+        custody.terminal_dispatch(rows(3))
+    row = {
+        "phase": "delete-intent",
+        "completed": True,
+        "counts": {"PUT": 1, "POST": 0, "DELETE": 1},
+        "group": {"uuid": "11111111-0000-4000-8000-000000000001", "disk": PV},
+        "release": {"disk": PV, "group": GROUP},
+        "second": {"disk": PV2, "pvid": PVID2},
+    }
+    row["group"]["name"] = GROUP
+    with pytest.raises(ValueError, match="unresolved"):
+        custody.storage_submitted(row)
+    assert custody.storage_submitted(row | {"counts": row["counts"] | {"POST": 2}})
+    extended = row["group"] | {"second": [PV2, ["d", "v"]]}
+    with pytest.raises(ValueError, match="unresolved"):
+        custody.storage_submitted(
+            row | {"counts": row["counts"] | {"POST": 2}, "group": extended}
+        )
+
+
+def test_two_disk_attempt_reserves_both_slots_and_recovers_both(
+    monkeypatch, tmp_path, capsys
+):
+    window = Window(monkeypatch, tmp_path, second=True)
+    assert window.run() == 0
+    assert window.writes() == ["PUT", "POST", "POST", "DELETE"]
+    primary, mirror = window.slots()
+    assert json.loads(primary.read_text()) == json.loads(mirror.read_text())
+    assert window.row()["second"] == {"disk": PV2, "pvid": PVID2}
+    assert window.row()["counts"] == {"PUT": 1, "POST": 2, "DELETE": 1}
+    capsys.readouterr()
+    assert window.recover() == 0
+    assert "ST42 restored" in capsys.readouterr().out
+    assert [
+        json.loads(slot.read_text())["disposition"] for slot in (primary, mirror)
+    ] == [
+        "restored",
+        "restored",
+    ]
+    before = window.writes()
+    later = tmp_path.resolve() / "later.json"
+    assert window.run(later) == 0
+    assert window.writes()[len(before) :] == ["PUT", "POST", "POST", "DELETE"]
+    journal = window.account / ".hmcpctl-st42"
+    attempt = json.loads(window.result.read_text())["artifacts"]["st42_attempt"]
+    archived = {entry.name for entry in journal.iterdir() if attempt in entry.name}
+    assert archived == {
+        f"{custody._key(pvid)}-{attempt}.json" for pvid in (PVID, PVID2.lower())
+    }
+    assert window.recover() == 0
+
+
+def test_terminal_mirror_satisfies_the_legacy_guard_on_the_second_disk(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path, second=True)
+    assert window.run() == 0
+    with (
+        custody.locked(PVID2) as journal,
+        pytest.raises(ValueError, match="requires recovery"),
+    ):
+        custody.prior_terminal(custody.slot(PVID2, journal), journal)
+    assert window.recover() == 0
+    with custody.locked(PVID2) as journal:
+        old = custody.prior_terminal(custody.slot(PVID2, journal), journal)
+    assert old == window.row()
+
+
+@pytest.mark.parametrize("fault", ["lost-extend", "rejected-reduce"])
+def test_failure_between_steps_preserves_both_reservations(
+    monkeypatch, tmp_path, fault
+):
+    window = Window(monkeypatch, tmp_path, fault, second=True)
+    assert window.run() == 1
+    assert "DELETE" not in window.writes()
+    assert window.recover() == 2
+    primary, mirror = window.slots()
+    for slot in (primary, mirror):
+        assert json.loads(slot.read_text())["disposition"] == "outstanding"
+    before = window.writes()
+    window.model.fault = None
+    assert window.run(tmp_path.resolve() / "next.json") == 1
+    assert window.writes() == before
+
+
+def test_recovery_completes_a_mirror_one_write_behind(monkeypatch, tmp_path):
+    window = Window(monkeypatch, tmp_path, second=True)
+    assert window.run() == 0
+    primary, mirror = window.slots()
+    real = custody.private_files.write
+
+    def lost_mirror(path, row, *args, **kwargs):
+        if Path(path) == mirror:
+            raise OSError("crash before the mirror write")
+        return real(path, row, *args, **kwargs)
+
+    monkeypatch.setattr(custody.private_files, "write", lost_mirror)
+    assert window.recover() == 2
+    assert json.loads(primary.read_text())["disposition"] == "restored"
+    assert json.loads(mirror.read_text())["disposition"] == "outstanding"
+    monkeypatch.setattr(custody.private_files, "write", real)
+    assert window.recover() == 0
+    assert json.loads(mirror.read_text()) == json.loads(primary.read_text())
+
+
+def test_mirror_holding_another_attempt_preserves_both(monkeypatch, tmp_path):
+    window = Window(monkeypatch, tmp_path, second=True)
+    assert window.run() == 0
+    primary, mirror = window.slots()
+    foreign = json.loads(mirror.read_text()) | {
+        "attempt": "00000000-0000-4000-8000-000000000000"
+    }
+    mirror.write_text(json.dumps(foreign))
+    assert window.recover() == 2
+    assert json.loads(primary.read_text())["disposition"] == "outstanding"
+    assert json.loads(mirror.read_text()) == foreign
+
+
+def test_preflight_names_both_disks_and_membership_writes(monkeypatch, tmp_path):
+    import live_test_preflight as preflight
+
+    Window(monkeypatch, tmp_path, second=True)
+    config, error = preflight._check_configuration("vg-lifecycle")
+    assert not error
+    verdict = preflight._vg_lifecycle_verdict(config)
+    summary = " ".join(verdict.mutates)
+    assert verdict.runnable
+    assert f"released disks {PV} and {PV2}" in summary
+    assert f"extend {GROUP} with {PV2}, then reduce {PV2}" in summary
+    assert "skipped" not in summary
+
+
+def test_result_must_name_the_reserved_second_disk(monkeypatch, tmp_path, capsys):
+    window = Window(monkeypatch, tmp_path, second=True)
+    assert window.run() == 0
+    document = json.loads(window.result.read_text())
+    document["config"].update(scratch_second_pv_name="", scratch_second_pvid="")
+    window.result.write_text(json.dumps(document))
+    capsys.readouterr()
+    assert window.recover() == 2
+    assert "result and private reservation disagree" in capsys.readouterr().err
+    assert json.loads(window.slots()[0].read_text())["disposition"] == "outstanding"
+
+
+@pytest.mark.parametrize("held", [PVID, PVID2])
+def test_two_disk_attempt_refuses_while_either_disk_is_locked(
+    monkeypatch, tmp_path, held
+):
+    window = Window(monkeypatch, tmp_path, second=True)
+    with custody.locked(held):
+        assert window.run() == 1
+    assert not window.writes()
+    rows = json.loads(window.result.read_text())["results"]
+    assert any("held by another operation" in str(row.get("data")) for row in rows)
+
+
+def test_one_disk_run_on_the_second_disk_refuses_while_the_pair_is_held(
+    monkeypatch, tmp_path
+):
+    window = Window(monkeypatch, tmp_path, "lost-extend", second=True)
+    assert window.run() == 1
+    before = window.writes()
+    env = live_config.ENV_FILE
+    lines = [
+        line
+        for line in env.read_text().splitlines()
+        if not line.startswith(("LIVE_TEST_SCRATCH_PV", "LIVE_TEST_SCRATCH_SECOND"))
+    ]
+    env.write_text(
+        "\n".join(
+            [
+                *lines,
+                f"LIVE_TEST_SCRATCH_PV_NAME={PV2}",
+                f"LIVE_TEST_SCRATCH_PVID={PVID2}",
+            ]
+        )
+    )
+    later = tmp_path.resolve() / "one-disk-on-b.json"
+    assert window.run(later) == 1
+    assert window.writes() == before
+    rows = json.loads(later.read_text())["results"]
+    assert any("requires recovery" in str(row.get("data")) for row in rows)

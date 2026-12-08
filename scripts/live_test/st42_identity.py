@@ -1,9 +1,9 @@
-"""Observe the one-disk ST42 release through scoped native inventories and the VIOS CLI."""
+"""Observe the released ST42 disk or disk pair through native inventories and the VIOS CLI."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from hmcpctl.client import volume_group_lifecycle
 from hmcpctl.client.volume_group_lifecycle import vios_identity
@@ -19,7 +19,7 @@ from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text
 
 from .arms.storage import vios_command
-from .arms.storage_volume_group import configured_scratch, physical_volumes
+from .arms.storage_volume_group import _PV, configured_scratch, physical_volumes
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 PVID = re.compile(r"[0-9a-fA-F]{16}")
@@ -60,6 +60,32 @@ class Release:
 
 
 @dataclass(frozen=True)
+class Second:
+    """The second released disk of the opt-in two-disk membership run."""
+
+    disk: str
+    pvid: str
+
+    def __post_init__(self):
+        if not isinstance(self.disk, str) or not isinstance(self.pvid, str):
+            raise TypeError("ST42 second-disk values must be strings")
+        if (
+            not _PV.fullmatch(self.disk)
+            or not PVID.fullmatch(self.pvid)
+            or int(self.pvid, 16) == 0
+        ):
+            raise ValueError("ST42 second disk requires a released hdisk and PVID")
+        object.__setattr__(self, "pvid", self.pvid.lower())
+
+    def check_distinct(self, release):
+        if self.disk == release.disk or self.pvid == release.pvid:
+            raise ValueError(
+                "ST42 second disk repeats the first released disk name or PVID"
+            )
+        return self
+
+
+@dataclass(frozen=True)
 class Target:
     system_uuid: str
     vios_uuid: str
@@ -73,14 +99,31 @@ class Group:
     disk: str
     native_ids: tuple[str, str]
     backing: tuple[object, object]
+    second: tuple[str, tuple[str, str]] | None = None
+
+    @property
+    def members(self):
+        pinned = {self.disk: tuple(self.native_ids)}
+        if self.second is not None:
+            pinned[self.second[0]] = tuple(self.second[1])
+        return pinned
+
+    def extended(self, second, ids):
+        return replace(self, second=(second.disk, ids))
+
+    def reduced(self):
+        return replace(self, second=None)
 
     def verify(self, entry):
         state = volume_group_state(entry, self.uuid, "ST42 pinned group")
+        members = self.members
         if (
             state.name != self.name
-            or state.pvs != {self.disk}
+            or state.pvs != members.keys()
             or not state.empty
-            or state.pv_identities[self.disk][:2] != self.native_ids
+            or any(
+                state.pv_identities[alias][:2] != ids for alias, ids in members.items()
+            )
             or any(
                 pin is not None and pin != observed
                 for pin, observed in zip(
@@ -189,15 +232,25 @@ class Snapshot:
     groups: dict
     native_ids: tuple[str, str]
     neighbors: tuple = ()
+    second_ids: tuple[str, str] | None = None
 
-    def with_group(self, release, uid):
-        return Snapshot(
-            self.target,
-            self.inventory | {release.disk: (release.pvid, release.group)},
-            {name: row for name, row in self.free.items() if name != release.disk},
-            self.groups | {release.group: uid},
-            self.native_ids,
-            self.neighbors,
+    def with_group(self, release, uid, second=None):
+        """Derive the expected snapshot while the run group holds A, or A and *second*."""
+        owned = {release.disk: (release.pvid, release.group)}
+        neighbors = self.neighbors
+        if second is not None:
+            if self.second_ids is None:
+                raise ValueError("ST42 baseline lacks the second disk's identity")
+            owned[second.disk] = (second.pvid, release.group)
+            neighbors = tuple(
+                sorted((*neighbors, (uid, second.disk, *self.second_ids)))
+            )
+        return replace(
+            self,
+            inventory=self.inventory | owned,
+            free={name: row for name, row in self.free.items() if name not in owned},
+            groups=self.groups | {release.group: uid},
+            neighbors=neighbors,
         )
 
 
@@ -238,20 +291,40 @@ def _group_inventory(entries, release, native_ids, group):
     return groups, assignments, selected, tuple(sorted(neighbors))
 
 
-async def observe(call, release, native, *, group=None):
-    """Observe a free/restored disk or the pinned group's sole member; never write."""
-    target, verified = await _resolve(call, release, native)
-    resource = verified.detail["Resource"]
-    pv = named_storage_children(
-        resource.get("PhysicalVolumes"), "PhysicalVolume", "VolumeName"
-    ).get(release.disk)
+def _native_disk(paths, disk, owned):
+    pv = paths.get(disk)
     if pv is None or leaf_text(pv.get("AvailableForUsage")) != (
-        "true" if group is None else "false"
+        "false" if owned else "true"
     ):
         raise ValueError("ST42 native disk availability contradicts required ownership")
     device, volume = device_identity(pv), leaf_text(pv.get("VolumeUniqueID"))
     if not isinstance(volume, str) or not volume.strip():
         raise ValueError("ST42 released disk lacks its native volume identity")
+    return device, volume
+
+
+def _second_holders(neighbors, second, ids):
+    return [row for row in neighbors if row[1] == second.disk or row[2] == ids[0]]
+
+
+async def observe(call, release, native, *, group=None, second=None):
+    """Observe the released disks free/restored or held by the pinned group; never write.
+
+    With *second*, disk B is bound too: free unless the pinned group lists it.
+    """
+    extended = group is not None and group.second is not None
+    if extended and (second is None or group.second[0] != second.disk):
+        raise ValueError("ST42 pinned group names an unconfigured second disk")
+    target, verified = await _resolve(call, release, native)
+    paths = named_storage_children(
+        verified.detail["Resource"].get("PhysicalVolumes"),
+        "PhysicalVolume",
+        "VolumeName",
+    )
+    device, volume = _native_disk(paths, release.disk, group is not None)
+    second_ids = None if second is None else _native_disk(paths, second.disk, extended)
+    if second_ids is not None and second_ids[0] == device:
+        raise ValueError("ST42 released disks share a native device identity")
     entries = await native._guarded_groups(target.vios_uuid)
     groups, assignments, selected, neighbors = _group_inventory(
         entries, release, (device, volume), group
@@ -262,21 +335,31 @@ async def observe(call, release, native, *, group=None):
         != selected
     ):
         raise ValueError("ST42 pinned group listing and detail disagree")
+    checks = [(release.disk, device, volume, group is None)]
+    if second is not None and second_ids is not None:
+        expected = (
+            [(group.uuid, second.disk, *second_ids)] if group and extended else []
+        )
+        if _second_holders(neighbors, second, second_ids) != expected:
+            raise ValueError("ST42 second disk has an unexpected native group owner")
+        checks.append((second.disk, *second_ids, not extended))
     native.disk_ids = (device, volume)
+    native.second_ids = second_ids
     for row in [*verified.peers, verified.detail]:
         native.check_vios(row)
-    member_ids = await volume_group_lifecycle._verify_devices(
-        native,
-        verified,
-        group.uuid if group else "",
-        entries,
-        {release.disk: device},
-        extending=group is None,
-    )
-    if member_ids.get(release.disk) != volume:
-        raise HMCError(
-            "ST42 native VIOS views disagree on the released volume identity"
+    for disk, disk_device, disk_volume, candidate in checks:
+        member_ids = await volume_group_lifecycle._verify_devices(
+            native,
+            verified,
+            group.uuid if group else "",
+            entries,
+            {disk: disk_device},
+            extending=candidate,
         )
+        if member_ids.get(disk) != disk_volume:
+            raise HMCError(
+                "ST42 native VIOS views disagree on the released volume identity"
+            )
     raw = [
         await cli_read(call, vios_command(release.system, target.partition_id, cmd))
         for cmd in COMMANDS
@@ -297,8 +380,21 @@ async def observe(call, release, native, *, group=None):
         or inventory.get(release.disk)
         != (release.pvid, release.group if group else "None")
         or (release.disk in free) != (group is None)
+        or (second is not None and not _cli_second(inventory, free, second, group))
     ):
         raise ValueError(
             "ST42 released CLI disk identity, owner or group inventories disagree"
         )
-    return Snapshot(target, inventory, free, groups, (device, volume), neighbors)
+    return Snapshot(
+        target, inventory, free, groups, (device, volume), neighbors, second_ids
+    )
+
+
+def _cli_second(inventory, free, second, group):
+    owner = group.name if group is not None and group.second else "None"
+    return (
+        [alias for alias, (pvid, _) in inventory.items() if pvid == second.pvid]
+        == [second.disk]
+        and inventory.get(second.disk) == (second.pvid, owner)
+        and (second.disk in free) == (owner == "None")
+    )

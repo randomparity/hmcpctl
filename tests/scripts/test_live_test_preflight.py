@@ -1930,6 +1930,8 @@ def _st42_refusal(monkeypatch, tmp_path, capsys, **settings) -> str:
         scratch_pv_name="hdisk-A",
         scratch_pvid="pvid-R1",
         scratch_vg_name="vg-R1",
+        scratch_second_pv_name="",
+        scratch_second_pvid="",
     )
     config = HMCConfig.from_mapping(
         {

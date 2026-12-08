@@ -1328,7 +1328,7 @@ async def _execute_run(
         try:
             disabled = st42_reservation.release_absent(state.config)
             if not disabled:
-                st42_reservation.release_from(state.config)
+                st42_reservation.release_pair(state.config)
                 st42_connection.source(hmc_config)
             state.st42_output_owner = st42_lifecycle.claim_outputs(
                 results_path, disabled=disabled

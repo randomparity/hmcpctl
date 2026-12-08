@@ -1,4 +1,4 @@
-"""Run ST0 and the released one-disk ST42 lifecycle on operator-managed hardware.
+"""Run ST0 and the released ST42 lifecycle (one disk, or two with extend/reduce) on hardware.
 
 This mutates a managed system. Run live_test_preflight.py --group vg-lifecycle
 first. Supply --results-file with a fresh absolute path in a private directory.

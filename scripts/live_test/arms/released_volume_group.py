@@ -1,4 +1,8 @@
-"""One-disk native ST42 producer for an independently checkpointed release window."""
+"""Native ST42 producer for an independently checkpointed release window.
+
+One released disk proves guarded create, refusals and consented delete. A configured
+second released disk adds a positive extend and reduce before the delete.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +24,12 @@ if TYPE_CHECKING:
     from ..runner import RunState
 
 SUBTASK = 42
+_INTENTS = {
+    "create-intent": "PUT",
+    "extend-intent": "POST",
+    "reduce-intent": "POST",
+    "delete-intent": "DELETE",
+}
 
 
 @dataclass(frozen=True)
@@ -50,8 +60,9 @@ class _Scenario:
             self.native.group,
             self.native.counts.copy(),
         )
-        if event in {"create-intent", "delete-intent"}:
-            self.native.pending_method = "PUT" if event == "create-intent" else "DELETE"
+        if event in _INTENTS:
+            method = _INTENTS[event]
+            self.native.pending = (method, self.native.counts[method])
         try:
             outcome = self.checkpoint(event_row)
         except Exception as exc:
@@ -62,15 +73,25 @@ class _Scenario:
                 outcome.close()
             raise ValueError("ST42 checkpoint callback must synchronously return None")
 
+    def observe(self, group=None):
+        return observe(
+            self.call,
+            self.native.release,
+            self.native,
+            group=group,
+            second=self.native.second,
+        )
+
     async def create_intent(self):
-        if await observe(self.call, self.native.release, self.native) != self.baseline:
+        if await self.observe() != self.baseline:
             raise ValueError("ST42 release changed before native create")
         self.save("create-intent")
 
     async def owns(self, group):
         release = self.native.release
-        current = await observe(self.call, release, self.native, group=group)
-        if current != self.baseline.with_group(release, group.uuid):
+        current = await self.observe(group)
+        second = self.native.second if group.second else None
+        if current != self.baseline.with_group(release, group.uuid, second):
             raise ValueError(
                 "ST42 group owner, immutable member or neighboring inventories changed"
             )
@@ -82,9 +103,9 @@ class _Scenario:
             self.call, command(f"lsvg -pv {group.name} -field pvname -fmt :")
         )
         lvs = await cli_read(self.call, command(f"lsvg -lv {group.name}"))
-        if members.splitlines() != [release.disk] or live_baseline.volume_rows(
-            lvs, group.name
-        ):
+        if sorted(members.splitlines()) != sorted(
+            group.members
+        ) or live_baseline.volume_rows(lvs, group.name):
             raise ValueError(
                 "ST42 CLI member or named empty logical-volume proof differs"
             )
@@ -137,6 +158,61 @@ class _Scenario:
                     f"ST42 did not observe the required {operation} refusal"
                 )
 
+    async def change_membership(self, operation, before, after, invoke):
+        """Prove *before*, submit one membership POST, then pin and prove *after*."""
+
+        async def intent():
+            await self.owns(before)
+            self.save(f"{operation}-intent")
+
+        native = self.native
+        getattr(native, f"arm_{operation}")(intent)
+        native.transition = after
+        try:
+            await invoke()
+            native.group = after
+            native.transition = None
+            self.save({"extend": "extended", "reduce": "reduced"}[operation])
+            await self.owns(after)
+        except Exception as exc:
+            self.state.record(SUBTASK, f"ST42 positive {operation}", "FAIL", str(exc))
+            raise
+        self.state.record(SUBTASK, f"ST42 positive {operation}", "PASS", None)
+
+    async def membership(self, group, second):
+        """Extend the one-disk group with B, then reduce B; return the reduced pin."""
+        native, target = self.native, self.baseline.target
+        scope = {"system_name_or_uuid": target.system_uuid}
+        extended = group.extended(second, self.baseline.second_ids)
+        await self.change_membership(
+            "extend",
+            group,
+            extended,
+            partial(
+                volume_groups.extend_volume_group,
+                native,
+                target.vios_uuid,
+                group.uuid,
+                [second.disk],
+                **scope,
+            ),
+        )
+        reduced = extended.reduced()
+        await self.change_membership(
+            "reduce",
+            extended,
+            reduced,
+            partial(
+                volume_groups.reduce_volume_group,
+                native,
+                target.vios_uuid,
+                group.uuid,
+                second.disk,
+                **scope,
+            ),
+        )
+        return reduced
+
     async def run(self):
         native, target = self.native, self.baseline.target
         release = native.release
@@ -151,10 +227,16 @@ class _Scenario:
         group = pin_receipt(native, self.baseline, result.raw)
         self.save("created")
         await self.refusals(group)
-        for operation in ("extend", "reduce"):
-            self.state.skip(
-                SUBTASK, f"ST42 positive {operation}", "one released physical volume"
-            )
+        second = native.second
+        if second is None:
+            for operation in ("extend", "reduce"):
+                self.state.skip(
+                    SUBTASK,
+                    f"ST42 positive {operation}",
+                    "one released physical volume",
+                )
+        else:
+            group = await self.membership(group, second)
         await self.owns(group)
         native.arm_delete(partial(self.delete_intent, group))
         try:
@@ -175,7 +257,7 @@ class _Scenario:
             removed = True
 
         try:
-            restored = await observe(self.call, release, native) == self.baseline
+            restored = await self.observe() == self.baseline
         except Exception as exc:  # noqa: BLE001 - every failed observation gets its own result
             self.state.record(
                 SUBTASK,
@@ -220,7 +302,9 @@ async def run_released_volume_group(state, native: ReleasedClient, checkpoint):
                 state.hmc_config, source
             ) as client:
                 call = partial(state.call, client)
-                before = await observe(call, native.release, native)
+                before = await observe(
+                    call, native.release, native, second=native.second
+                )
                 passed = await _Scenario(
                     native, state, call, checkpoint, before, source
                 ).run()
@@ -231,8 +315,9 @@ async def run_released_volume_group(state, native: ReleasedClient, checkpoint):
         counts = {
             method: (value - initial_counts[method])
             if completed
-            or method != native.pending_method
-            or value != initial_counts[method]
+            or native.pending is None
+            or method != native.pending[0]
+            or value != native.pending[1]
             else None
             for method, value in native.counts.items()
         }
