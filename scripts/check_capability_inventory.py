@@ -37,7 +37,9 @@ DISPOSITIONS = {
     "approved-exclusion",
     "unknown",
 }
-ADR_STATUS = re.compile(r"^## Status[ \t]*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+ADR_STATUS_SECTION = re.compile(
+    r"^## Status[ \t]*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL
+)
 
 
 @dataclass(frozen=True)
@@ -229,7 +231,7 @@ def _validate_corpora(
 
 
 def _adr_is_accepted(text: str) -> bool:
-    section = ADR_STATUS.search(text)
+    section = ADR_STATUS_SECTION.search(text)
     if section is None:
         return False
     status = section.group(1)
