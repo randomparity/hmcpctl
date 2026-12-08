@@ -41,6 +41,7 @@ from hmcpctl.operations.storage.optical import (
     unload_optical_media,
     unmount_optical_media,
 )
+from hmcpctl.operations.storage.physical_volumes import list_physical_volumes
 from hmcpctl.operations.storage.resources import (
     StorageMutationResult,
     create_virtual_disk,
@@ -194,6 +195,43 @@ def storage_list_vgs(
         ],
         title=f"Volume Groups on {vios}",
         empty_msg="No volume groups found",
+    )
+
+
+def storage_list_pvs(
+    vios: str = typer.Argument(..., help="VIOS name or UUID"),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Managed system name or UUID"
+    ),
+    as_json: bool = typer.Option(False, "--json", "-j", help="Output JSON"),
+    format: InventoryFormat | None = typer.Option(
+        None,
+        "--format",
+        help="Output format (default: table on TTY, tsv when redirected)",
+    ),
+) -> None:
+    """List a VIOS's physical volumes: free, volume_group, mapped or unknown."""
+    selected = resolve_inventory_format(as_json, format)
+    pvs = with_client(
+        lambda hmc: list_physical_volumes(hmc, vios, system_name_or_uuid=system)
+    )
+    print_inventory(
+        [asdict(pv) for pv in pvs],
+        selected,
+        ("Name", "State", "Volume group", "Mapped by", "Capacity (MiB)", "Reason"),
+        [
+            (
+                pv.name,
+                pv.state,
+                pv.volume_group,
+                ",".join(pv.mapped_by),
+                pv.capacity_mib,
+                pv.reason,
+            )
+            for pv in pvs
+        ],
+        title=f"Physical volumes on {vios}",
+        empty_msg="No physical volumes found",
     )
 
 
@@ -1680,6 +1718,7 @@ def storage_upload_iso(
 def register_commands(group: typer.Typer) -> None:
     """Register this module’s commands on *group*."""
     group.command("list-vgs")(storage_list_vgs)
+    group.command("list-pvs")(storage_list_pvs)
     group.command("create-vg")(storage_create_vg)
     group.command("extend-vg")(storage_extend_vg)
     group.command("reduce-vg")(storage_reduce_vg)

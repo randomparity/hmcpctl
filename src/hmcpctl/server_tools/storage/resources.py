@@ -37,6 +37,7 @@ from hmcpctl.operations.storage.optical import (
     unload_optical_media,
     unmount_optical_media,
 )
+from hmcpctl.operations.storage.physical_volumes import list_physical_volumes
 from hmcpctl.operations.storage.resources import (
     create_virtual_disk,
     create_volume_group,
@@ -106,6 +107,39 @@ def hmc_list_volume_groups(
     ]
 
 
+@tool(effect="read", operation="storage.list_physical_volumes", target_kind="vios")
+def hmc_list_physical_volumes(
+    vios_name_or_uuid: str,
+    profile: str | None = None,
+    system_name_or_uuid: str | None = None,
+) -> list[dict[str, Any]]:
+    """List a VIOS's physical volumes and say which are free (ADR 0402).
+
+    Each disk carries ``state``: ``free``, ``volume_group``, ``mapped`` or ``unknown``.
+    ``free`` means the VIOS is running with RMC active, no volume group lists the disk,
+    no virtual SCSI mapping is backed by it, the VIOS reports it available, and it is
+    neither Fibre Channel nor iSCSI backed. Anything the HMC data cannot prove is
+    ``unknown`` with a ``reason``. Disks are not checked on other VIOSes, and Shared
+    Storage Pool disks are out of scope. The listing is a snapshot: re-read it before
+    choosing a disk for ``hmc_create_volume_group`` or ``hmc_extend_volume_group``.
+
+    Args:
+        vios_name_or_uuid: VIOS partition name or UUID from ``hmc_list_vios``.
+        system_name_or_uuid: Optional managed system that scopes a VIOS name.
+        profile: TOML profile name, or the environment-default HMC when omitted.
+    """
+
+    async def operation(hmc):
+        return [
+            serialize_tool_result(row)
+            for row in await list_physical_volumes(
+                hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
+            )
+        ]
+
+    return with_client(operation, profile=profile)
+
+
 @tool(effect="mutate", operation="storage.create_volume_group", target_kind="vios")
 def hmc_create_volume_group(
     vios_name_or_uuid: str,
@@ -117,7 +151,7 @@ def hmc_create_volume_group(
     """Create a Volume Group on a VIOS from one or more physical volumes.
 
     ``physical_volumes`` is a list of free PV device names (e.g. ['hdisk10']). Use
-    the GetFreePhysicalVolumes job / VIOS 'lspv' to find unused disks. This
+    ``hmc_list_physical_volumes`` to find disks whose state is ``free``. This
     pools the disks so virtual disks can be carved out for LPARs.
 
     Args:

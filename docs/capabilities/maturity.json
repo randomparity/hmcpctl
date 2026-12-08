@@ -4665,6 +4665,20 @@
       "evidence": []
     },
     {
+      "operation": "storage.list_physical_volumes",
+      "implementation": {
+        "state": "implemented",
+        "implemented_scope": [
+          {
+            "variant": "by-vios",
+            "parameters": []
+          }
+        ],
+        "missing_scope": []
+      },
+      "evidence": []
+    },
+    {
       "operation": "storage.list_volume_groups",
       "implementation": {
         "state": "implemented",

@@ -6,8 +6,8 @@ This reference covers every tool the server registers, including the ones a defa
 
 The Summary column on each domain page is the first line of the tool's MCP description. The complete text, including the conditions under which a tool refuses, is the tool handler's docstring under `src/hmcpctl/server_tools/`. An MCP client receives that docstring's prose as the tool's description and its argument detail in the input schema; `Returns:` and `Raises:` sections are not sent.
 
-- **221** tools are registered.
-- **220** are callable in a default deployment.
+- **222** tools are registered.
+- **221** are callable in a default deployment.
 - **11** are listed by `tools/list` in a default deployment (ADR 0330); `hmc_search_tools` finds the rest, which are called by name or through `hmc_invoke_tool`.
 
 | Effect class | Tools |
@@ -15,7 +15,7 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 | `arbitrary-command` | 1 |
 | `destructive` | 52 |
 | `mutate` | 72 |
-| `read` | 96 |
+| `read` | 97 |
 
 ## Maturity vocabulary
 
@@ -59,7 +59,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `resource_role` | 1 | [resource_role.md](resource_role.md) |
 | `snapshot` | 4 | [snapshot.md](snapshot.md) |
 | `sriov` | 3 | [sriov.md](sriov.md) |
-| `storage` | 12 | [storage.md](storage.md) |
+| `storage` | 13 | [storage.md](storage.md) |
 | `system` | 9 | [system.md](system.md) |
 | `system_profile` | 5 | [system_profile.md](system_profile.md) |
 | `task_role` | 1 | [task_role.md](task_role.md) |
@@ -194,6 +194,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 | `hmc_list_partition_profiles` | `read` | [lpar_profile.md](lpar_profile.md) |
 | `hmc_list_partition_templates` | `read` | [template.md](template.md) |
 | `hmc_list_persistent_memory_volumes` | `read` | [pmem.md](pmem.md) |
+| `hmc_list_physical_volumes` | `read` | [storage.md](storage.md) |
 | `hmc_list_resource_group_memopt_scores` | `read` | [resource_group.md](resource_group.md) |
 | `hmc_list_resource_roles` | `read` | [resource_role.md](resource_role.md) |
 | `hmc_list_resources` | `read` | [console.md](console.md) |

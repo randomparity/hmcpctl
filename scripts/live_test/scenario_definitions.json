@@ -619,6 +619,17 @@
       "expected": "success"
     },
     {
+      "scenario": "st100-storage-list-physical-volumes",
+      "operation": "storage.list_physical_volumes",
+      "class": "read-only",
+      "arguments": {
+        "vios_name_or_uuid": {
+          "target": "vios"
+        }
+      },
+      "expected": "success"
+    },
+    {
       "scenario": "st100-storage-list-volume-groups",
       "operation": "storage.list_volume_groups",
       "class": "read-only",
