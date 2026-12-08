@@ -248,16 +248,18 @@ def _inventory_cell(value: Any) -> str:
     )
 
 
+# C0, DEL and C1 become reversible escapes on every destination (ADR 0404).
+_TSV_CONTROLS = (*range(0x20), *range(0x7F, 0xA0))
+_TSV_ESCAPES = str.maketrans(
+    {chr(code): f"\\x{code:02x}" for code in _TSV_CONTROLS}
+    | {"\\": "\\\\", "\t": r"\t", "\n": r"\n", "\r": r"\r"}
+)
+
+
 def _tsv_cell(value: Any) -> str:
     if value is None:
         return r"\N"
-    return (
-        _inventory_cell(value)
-        .replace("\\", "\\\\")
-        .replace("\t", r"\t")
-        .replace("\n", r"\n")
-        .replace("\r", r"\r")
-    )
+    return _inventory_cell(value).translate(_TSV_ESCAPES)
 
 
 def print_inventory(
