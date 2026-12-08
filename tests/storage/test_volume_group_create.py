@@ -14,6 +14,7 @@ from conftest import make_config
 from defusedxml import ElementTree as DET
 from storage.volume_group_fixtures import (
     DISK,
+    GROUP,
     GROUPS,
     VIOS,
     VIOS_PATH,
@@ -31,6 +32,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 
 GROUPED = "dev-299"
+OTHER_GROUP = "00000051-abcd-4ef0-8abc-000000000051"
 UNAVAILABLE = "dev-310"
 
 
@@ -129,12 +131,19 @@ async def test_create_refuses_in_use_disk(mock_hmc, case, disk, error):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["mapping view unreadable", "shared flag missing"])
+@pytest.mark.parametrize(
+    "case", ["mapping view unreadable", "shared flag missing", "unlisted group link"]
+)
 async def test_create_fails_closed_without_writing(mock_hmc, case):
     vios = eligible_vios()
     if case == "shared flag missing":
         disk = pv_element(vios, DISK)
         disk.remove(disk.find("{*}IsISCSIBacked"))
+    if case == "unlisted group link":
+        pools = vios.find(".//{*}StoragePools")
+        link = copy.deepcopy(pools.find("{*}link"))
+        link.set("href", link.get("href").replace(GROUP, OTHER_GROUP))
+        pools.append(link)
     put = _serve(mock_hmc, vios)
     if case == "mapping view unreadable":
         mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping").mock(
