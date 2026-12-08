@@ -43,6 +43,20 @@ ADMITTED = [
     ),
     ("Port 022\nHost *\n Port 2222\n", None),
     ("# comment\n\n  \t\nHost other-host\n# Match exec x\n User x\n", None),
+    ("ServerAliveInterval 30\nServerAliveCountMax 3\nHost other-host\n User x\n", None),
+    (
+        (
+            "serveraliveinterval=015\nTCPKeepAlive TRUE\nHost *\n ConnectTimeout 0\n"
+            " ServerAliveCountMax 999999999\nHost hmc-R1.example\n HostKeyAlias ka\n"
+        ),
+        "ka",
+    ),
+]
+
+KEEPALIVE = [
+    "ServerAliveInterval 30\nServerAliveCountMax 3\nConnectTimeout 10\nTCPKeepAlive no\n",
+    "ServerAliveInterval 0\nServerAliveCountMax 1\nConnectTimeout 000000030\n",
+    "ServerAliveInterval 999999999\nServerAliveCountMax 999999999\nTCPKeepAlive False\n",
 ]
 
 
@@ -91,7 +105,19 @@ def test_admitted_settings_match_openssh(tmp_path, text, alias):
         ("Host other-host hmc-R1.example\n ProxyCommand nc\n", 2, "ProxyCommand"),
         ("Host *.example\n IdentityFile x\n", 2, "IdentityFile"),
         ("IdentityFile x\nHost other-host\n", 1, "IdentityFile"),
-        ("Host other-host\n User x\nHost *\n ServerAliveInterval 5\n", 4, "Server"),
+        ("Host other-host\n User x\nHost *\n ForwardAgent yes\n", 4, "ForwardAgent"),
+        ("Host *\n StrictHostKeyChecking no\n", 2, "StrictHostKeyChecking"),
+        ("UserKnownHostsFile /dev/null\n", 1, "UserKnownHostsFile"),
+        ("Host *\n PreferredAuthentications password\n", 2, "PreferredAuthentications"),
+        ("ServerAliveInterval 1m\n", 1, "ServerAliveInterval"),
+        ("Host *\n ServerAliveCountMax 3_0\n", 2, "ServerAliveCountMax"),
+        ("ServerAliveCountMax 0\n", 1, "ServerAliveCountMax"),
+        ("ServerAliveCountMax 03\n", 1, "ServerAliveCountMax"),
+        ("ConnectTimeout 1234567890\n", 1, "ConnectTimeout"),
+        ("ConnectTimeout -1\n", 1, "ConnectTimeout"),
+        ("TCPKeepAlive maybe\n", 1, "TCPKeepAlive"),
+        ("ServerAliveInterval 30 # every 30 seconds\n", 1, "ServerAliveInterval"),
+        ("ServerAliveInterval\n", 1, "line"),
         ("Host hmc-R1.example\n HostName elsewhere.example\n", 2, "HostName"),
         ("Host *\n Port 2222\n", 2, "Port"),
         ("Host *\n Port 22\n Port invalid\n", 3, "Port"),
@@ -122,6 +148,35 @@ def test_applicable_or_undecidable_lines_refuse_by_line(tmp_path, text, line, ke
     assert str(caught.value).startswith(f"Direct SSH config line {line}: {keyword}")
     for value in ("elsewhere", "jump", "Hunter2"):
         assert value not in str(caught.value)
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="no OpenSSH client")
+@pytest.mark.parametrize("text", KEEPALIVE)
+def test_admitted_keepalive_values_agree(tmp_path, text):
+    path = tmp_path / "config"
+    path.write_text(text)
+    assert _direct._settings(path, HOST) is None
+    options = asyncssh.SSHClientConnectionOptions(
+        config=[path], host=HOST, username="tester", client_keys=None
+    )
+    result = subprocess.run(
+        ["ssh", "-G", "-F", str(path), HOST],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    settings = dict(
+        line.split(" ", 1) for line in result.stdout.splitlines() if " " in line
+    )
+    # AsyncSSH reports no connect timeout as None where OpenSSH prints none or 0.
+    timeout = settings["connecttimeout"]
+    assert options.connect_timeout == (
+        None if timeout in ("none", "0") else int(timeout)
+    )
+    assert options.keepalive_interval == int(settings["serveraliveinterval"])
+    assert options.keepalive_count_max == int(settings["serveralivecountmax"])
+    assert options.tcp_keepalive == (settings["tcpkeepalive"] == "yes")
 
 
 def test_missing_config_admits_without_alias(tmp_path):

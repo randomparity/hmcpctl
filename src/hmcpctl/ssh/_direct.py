@@ -27,6 +27,20 @@ from ..config import HMCConfig
 _LITERAL = re.compile(r"[A-Za-z0-9_.:-]+")
 _DIRECTIVE = re.compile(r"([A-Za-z][A-Za-z0-9]*)(?:[ \t]*=[ \t]*|[ \t]+|$)(.*)")
 _HOST_ARGUMENT = re.compile(r"[A-Za-z0-9_.:*?!,-]+")
+_SECONDS = (re.compile(r"[0-9]{1,9}"), "requires whole seconds of 1 to 9 digits")
+# ADR 0403: admitted and ignored; each value form reads alike in OpenSSH and AsyncSSH.
+_IGNORED = {
+    "serveraliveinterval": _SECONDS,
+    "connecttimeout": _SECONDS,
+    "serveralivecountmax": (
+        re.compile(r"[1-9][0-9]{0,8}"),
+        "requires a positive count of 1 to 9 digits",
+    ),
+    "tcpkeepalive": (
+        re.compile(r"yes|no|true|false", re.IGNORECASE),
+        "requires yes or no",
+    ),
+}
 _BOUND: ContextVar[tuple[HMCConfig, DirectSSH] | None] = ContextVar(
     "direct_ssh_connection", default=None
 )
@@ -124,12 +138,17 @@ def _admit(
     if not value:
         raise _refuse(number, "line", "declares a directive without a value")
     name = keyword.lower()
+    if name in _IGNORED:
+        pattern, reason = _IGNORED[name]
+        if not pattern.fullmatch(value):
+            raise _refuse(number, keyword, reason)
+        return
     if name not in ("hostname", "port", "hostkeyalias"):
         raise _refuse(
             number,
             keyword,
             "applies to the configured host; direct SSH supports only "
-            "HostName, Port and HostKeyAlias there",
+            "HostName, Port, HostKeyAlias and keepalive settings there",
         )
     if not _LITERAL.fullmatch(value):
         raise _refuse(number, keyword, "requires one literal value")
