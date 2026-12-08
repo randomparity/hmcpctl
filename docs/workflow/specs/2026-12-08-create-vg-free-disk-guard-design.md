@@ -63,5 +63,5 @@ GetFreePhysicalVolumes job (#2118), extend/reduce/delete guard changes, the live
   error text and that the PUT route was not called.
 - Contract 2: same file, free-disk case asserts the PUT body names the disk.
 - Contract 3: mutation — delete each check in turn and observe its case fail.
-- Existing create tests (`tests/unit/test_client.py`, `tests/storage/test_storage_tools.py`)
-  serve the guarded reads from the same fixtures.
+- The create test in `tests/unit/test_client.py` moves to the new module; the tool test in
+  `tests/storage/test_storage_tools.py` serves the guarded reads from the same fixtures.
