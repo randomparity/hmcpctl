@@ -1,6 +1,7 @@
 # Scope the ST42 direct SSH config check to applicable blocks
 
-Issue #2095. Decision: [ADR 0400](../../adr/0400-scope-direct-ssh-config-admission-to-applicable-blocks.md).
+Issues #2095 and #2120. Decisions: [ADR 0400](../../adr/0400-scope-direct-ssh-config-admission-to-applicable-blocks.md),
+[ADR 0403](../../adr/0403-admit-keepalive-directives-in-direct-ssh-config.md).
 
 ## Problem
 
@@ -48,9 +49,12 @@ first-obtained-value rule. Line numbers count physical lines from 1.
    decimal. The first applicable `HostName` must equal the configured host and
    the first applicable `Port` must equal 22 after removing leading zeros.
    Later applicable values are ignored, as in OpenSSH. The first applicable
-   `HostKeyAlias` is returned. Every other directive refuses, which covers
-   `ProxyJump`, `ProxyCommand` and other settings in `Host *` and matching
-   blocks.
+   `HostKeyAlias` is returned. `ServerAliveInterval`, `ServerAliveCountMax`
+   and `ConnectTimeout` take 1 to 9 ASCII digits, and `TCPKeepAlive` takes
+   `yes`, `no`, `true` or `false` in any case; any other value refuses. These
+   four are validated and then ignored. Every other directive refuses, which
+   covers `ProxyJump`, `ProxyCommand`, `User`, `IdentityFile`,
+   `StrictHostKeyChecking` and other settings in `Host *` and matching blocks.
 7. **Refusal text** is `Direct SSH config line <n>: <Keyword> <reason>`. It
    names the line number and the first word of a keyword-and-value line as
    written, never the value or the `Host` patterns.
@@ -64,6 +68,29 @@ Every parse ambiguity, unsupported form, or applicability disagreement raises
 `ValueError` before any connection, subprocess or name resolution. An
 unreadable or non-UTF-8 file keeps the existing integrity refusal. A missing
 file admits with no settings.
+
+- Actors and deployments: the local operator running ST42 preflight, run and
+  recovery with their own `~/.ssh/config`.
+- Invariants: the bound destination, account, credential and host-key trust
+  equal what OpenSSH and AsyncSSH select from the same file; refusals never
+  echo a value.
+- Accepted: admitted keepalive and timeout values do not apply to the bound
+  connection (excluded by the operator for #2120); OpenSSH-only value forms
+  such as `1m` refuse, and the operator writes seconds instead.
+- Covered elsewhere: `/etc/ssh/ssh_config` stays unread (ADR 0400); the
+  `HostKeyAlias none` handling belongs to #2112.
+
+## Threat model
+
+- Boundary: the operator-written `~/.ssh/config` crossing into the admission
+  decision. #2120 widens it by four directive names; it adds no boundary.
+- Actor: the local operator or a tool that writes their config. The file is
+  trusted as the operator's intent, not as a way to make the bound transport
+  diverge from the parsers' selection.
+- Controls: a closed name allowlist; a per-name value grammar both parsers read
+  alike; values discarded; `config=None` on the bound connection; refusal text
+  limited to line and keyword.
+- Out of scope: every other directive (refused); applying admitted values.
 
 ## Tests
 
@@ -81,5 +108,8 @@ cases in `tests/test_live_st42_connection.py`:
 - `Match` and `Include` inside inapplicable blocks refuse;
 - CRLF input admits and a lone CR refuses;
 - first-value-wins for `HostName`, `Port` and `HostKeyAlias` across blocks;
+- global and `Host *` keepalive and timeout settings admit, leave the selected
+  connection unchanged and match AsyncSSH and `ssh -G`; their out-of-grammar
+  values and other directives in applicable blocks refuse by line;
 - an installed OpenSSH client, when present, agrees with the admitted
   `Port` and `HostKeyAlias` through `ssh -G -F`.
