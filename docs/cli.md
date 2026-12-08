@@ -47,10 +47,12 @@ Explicit human tables use the same field encoding even when redirected.
 
 Raw REST responses use this protection on a terminal; redirected raw responses retain their
 original text and existing trailing newline. Captured console bytes remain unchanged. JSON
-escapes terminal controls through JSON encoding, so decoded values are unchanged. Explicit
-TSV retains its documented reversible delimiter encoding even on a terminal; choose a table
-for human display. Raw/capture files and explicit machine streams can contain controls, so
-consumers displaying those bytes later must apply their own display policy (ADR 0229).
+escapes terminal controls through JSON encoding, so decoded values are unchanged. TSV
+encodes C0, DEL and C1 characters with its reversible escapes on every destination
+([ADR 0404](adr/0404-escape-control-characters-in-tsv-inventory-output.md)) but retains bidi
+and other format characters; choose a table for human display. Raw/capture files and other
+machine streams, including redirected JSON, can contain controls, so consumers displaying
+those bytes later must apply their own display policy (ADR 0229).
 
 ## Storage consent migration
 
@@ -439,10 +441,13 @@ TSV always emits its header, including for zero results, and terminates each rec
 with LF. It emits no titles or presentation styling, and does not wrap with terminal
 width. Empty strings are empty cells; absent or null values are the exact token
 `\N`. Literal backslashes are doubled, then tab, LF and CR become `\t`, `\n`
-and `\r`. Thus a literal `\N` value is encoded as `\\N`, distinct from null.
+and `\r`; every other C0 character (U+0000–U+001F), DEL (U+007F) and C1 character
+(U+0080–U+009F) becomes `\x` and two lowercase hex digits naming its code point,
+so ESC is `\x1b`. Thus a literal `\N` value is encoded as `\\N`, distinct from null.
 Decode `\N` as null first, then scan other cells once left-to-right, replacing
-`\\`, `\t`, `\n`, `\r` with their single-character values. Do not repeatedly
-apply replacements: a literal backslash followed by `n` is not a newline.
+`\\`, `\t`, `\n`, `\r` with their single-character values and `\xHH` with code
+point U+00HH. Do not repeatedly apply replacements: a literal backslash followed by
+`n` is not a newline.
 Zero and false are values, not missing; Unicode and brackets are retained.
 
 Empty collections exit 0, with an informative notice on stderr for table/TSV;

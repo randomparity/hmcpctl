@@ -294,6 +294,41 @@ def test_machine_tsv_retains_existing_escape_grammar_on_terminal():
     assert stdout == "Name\na\\t\u202eb\n"
 
 
+# The payload's control characters, other than the LF that ends each record (ADR 0404).
+PAYLOAD_CONTROLS = ("\x00", "\x07", "\x08", "\t", "\r", "\x1b", "\x7f", "\x85", "\x9b")
+JSON_PIPE_CONTROLS = PAYLOAD_CONTROLS[:6]  # DEL and C1 in redirected JSON: ADR 0404
+TSV_CONTROLS = tuple(char for char in PAYLOAD_CONTROLS if char != "\t")  # the delimiter
+TSV_PAYLOAD = "雪[bold]:smile:\\\\\\x00\\x07\\x08\\t\\n\\r\\x1b]0;title\\x7f\\x85\\x9b\u202e\u2066"
+
+
+@pytest.mark.parametrize(
+    "format,stdout_tty,controls",
+    [
+        ("tsv", True, TSV_CONTROLS),
+        ("tsv", False, TSV_CONTROLS),
+        ("table", True, PAYLOAD_CONTROLS),
+        ("table", False, PAYLOAD_CONTROLS),
+        ("json", True, PAYLOAD_CONTROLS),
+        ("json", False, JSON_PIPE_CONTROLS),
+    ],
+)
+def test_inventory_formats_encode_payload_controls(format, stdout_tty, controls):
+    code, stdout, stderr = _child(
+        "from hmcpctl.cli_commands.output import *\n"
+        f"print_inventory({{'Name': {PAYLOAD!r}}}, InventoryFormat.{format})",
+        stdout_tty=stdout_tty,
+        environment={"TTY_COMPATIBLE": "0"},
+    )
+    assert code == 0, stderr
+    assert "title" in stdout
+    if format == "tsv":
+        assert stdout == f"Field\tValue\nName\t{TSV_PAYLOAD}\n"
+    if format != "json":
+        # Rich's own table styling is trusted layout; the payload's OSC must not survive.
+        stdout = stdout.replace("\x1b[", "")
+    assert [char for char in controls if char in stdout] == []
+
+
 @pytest.mark.parametrize(
     "source,destination",
     [
