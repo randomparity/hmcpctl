@@ -29,8 +29,8 @@ A valid row joins no unknown, proposed or pending list, so `Report.complete` ign
   locally and in CI. No HMC, no runtime path.
 - Invariants and assets at stake: a complete-coverage claim must not be reachable through a
   row whose ADR is missing, ambiguous, or not Accepted.
-- Accepted failure classes: an Accepted ADR later partly superseded still reads `Accepted…`
-  and passes (status wording is the ADR author's contract); the path is built from a
+- Accepted failure classes: fail-closed rejection of an ADR whose Status opens with a
+  supersession banner or lacks `## Status` (cite the Accepted successor); the path uses a
   validated integer formatted as four digits, so it cannot leave `docs/adr/`.
 - Threat boundary: `rows.json` (contributor-controlled, PR-reviewed) selects an ADR path;
   control is the integer check and fixed directory; errors echo only row id and number.
@@ -52,8 +52,8 @@ A valid row joins no unknown, proposed or pending list, so `Report.complete` ign
   in `tests/scripts/test_check_capability_inventory.py`; red: invalid disposition error;
   green: `uv run --no-sync pytest tests/scripts/test_check_capability_inventory.py -k approved`.
 - Success 3 — Mode: focused-test. Parametrized
-  `test_approved_exclusion_rejects_invalid_record` (blank reason, missing adr, bool adr,
-  absent file, Proposed status); red: no error; green: same command.
+  `test_approved_exclusion_rejects_invalid_record` (blank reason, missing, bool, string or
+  zero adr, absent or duplicate file, Proposed status); red: no error; green: same command.
 - Success 4 — Mode: focused-test. The Success 1-2 test asserts `report.complete` and empty
   pending, proposed and unknown tuples; red and green as above.
 - Success 5 — Mode: task-test-not-applicable. README prose has no executable consumer;
