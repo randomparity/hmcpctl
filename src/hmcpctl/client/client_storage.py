@@ -909,13 +909,21 @@ class StorageMixin:
         return entries[0] if entries else None
 
     async def create_volume_group(
-        self: StorageClient,
+        self: HMCClient,
         vios_uuid: str,
         name: str,
         physical_volumes: list[str],
     ) -> dict[str, Any] | None:
-        """Create a Volume Group on a VIOS from physical volumes (e.g. ['hdisk10'])."""
+        """Create a Volume Group on a VIOS from free physical volumes (e.g. ['hdisk10']).
 
+        Before the PUT, refuses a disk the VIOS does not list or report available,
+        that a volume group holds, or that backs a virtual SCSI mapping on this VIOS
+        (ADR 0405). Peer VIOSes are not read.
+        """
+
+        await volume_group_lifecycle.check_create_disks(
+            self, vios_uuid, physical_volumes
+        )
         xml = build_volume_group_document(name, physical_volumes)
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup"
         resp = await self._reconcile_storage_mutation(
