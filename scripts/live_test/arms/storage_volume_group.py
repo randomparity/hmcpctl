@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -374,8 +375,9 @@ async def exercise_volume_group(client: Client, state: RunState) -> None:
     from .. import st42_reservation as custody
 
     pvid = baseline.inventory[pv][0]
-    try:
-        with custody.locked(pvid) as journal:
+    with ExitStack() as held:
+        try:
+            journal = held.enter_context(custody.locked(pvid))
             custody.prior_terminal(
                 journal.path / (custody._key(pvid) + ".json"), journal
             )
@@ -383,6 +385,9 @@ async def exercise_volume_group(client: Client, state: RunState) -> None:
                 raise ValueError(
                     "scratch disk or neighboring inventory changed before create"
                 )
-            await scenario.run(baseline)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        state.record(SUBTASK, RESERVATION_REFUSED, "FAIL", str(exc))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            state.record(SUBTASK, RESERVATION_REFUSED, "FAIL", str(exc))
+            return
+        # A failure after create submission is not a refusal: it reaches the
+        # runner, whose partial report and the pending-group marker drive recovery.
+        await scenario.run(baseline)
