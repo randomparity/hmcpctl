@@ -4,6 +4,8 @@
 
 Proposed for #2095. The campaign reserved this number for review.
 
+> **Amended by [ADR 0403](0403-admit-keepalive-directives-in-direct-ssh-config.md)** (2026-12-08)
+
 ## Context
 
 The private ST42 selector binds the volume-group arm to the configured HMC host on
