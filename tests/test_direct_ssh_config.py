@@ -116,6 +116,7 @@ def test_admitted_settings_match_openssh(tmp_path, text, alias):
         ("ConnectTimeout 1234567890\n", 1, "ConnectTimeout"),
         ("ConnectTimeout -1\n", 1, "ConnectTimeout"),
         ("TCPKeepAlive maybe\n", 1, "TCPKeepAlive"),
+        ("TCPKeepAlive ye\u017f\n", 1, "TCPKeepAlive"),
         ("ServerAliveInterval 30 # every 30 seconds\n", 1, "ServerAliveInterval"),
         ("ServerAliveInterval\n", 1, "line"),
         ("Host hmc-R1.example\n HostName elsewhere.example\n", 2, "HostName"),

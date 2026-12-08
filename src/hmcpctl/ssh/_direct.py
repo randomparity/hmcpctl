@@ -37,7 +37,7 @@ _IGNORED = {
         "requires a positive count of 1 to 9 digits",
     ),
     "tcpkeepalive": (
-        re.compile(r"yes|no|true|false", re.IGNORECASE),
+        re.compile(r"yes|no|true|false", re.IGNORECASE | re.ASCII),
         "requires yes or no",
     ),
 }
