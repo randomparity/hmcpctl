@@ -396,10 +396,14 @@ The guest witness has three passing grades:
 A capture holding only one of the two kernel lines, even with the banner, is
 `missing`: the kernel prints them together, so the console saw one and should
 have seen the other. The welcome line without the anaconda line is an installed
-system's boot and is `missing`. An anaconda line for another release, a welcome
-line naming another release with a release number, a repeated line or one out
-of order is a contradiction. Firmware lines without the kernel lines,
-contradictory sources or release failure also leave the arm incomplete.
+system's boot and is `missing` only when no earlier marker grades the capture
+`verified` or `initramfs-only`; the banner then keeps its own grade. An anaconda
+line for another release, a welcome line naming another release with a release
+number (including another CentOS Stream release), a repeated line or one out of
+order is a contradiction. So is any `anaconda <token> for <text> started.` line
+whose version token does not start with a digit or leaves the dracut version
+alphabet, such as `anaconda v34 for CentOS Stream 9 started.`. Firmware lines
+without the kernel lines, contradictory sources or release failure also leave the arm incomplete.
 When a `missing` result follows a late acknowledgement, `terminal_to_ack_seconds`
 shows how late. No installer input is part of the procedure.
 
@@ -1353,8 +1357,8 @@ changes no mapping.
   `LIVE_TEST_REPOSITORY_RESIZE_GIB`: the repository's target size in whole GiB.
 - **Disk (`st78-disk-extend`).** ST78 creates one unmapped 1 GiB `hpctl<8 hex>` volume. The name
   is stored in the run's artifacts before the create, as ST40 does. It grows the volume to 2 GiB,
-  reads the VIOS `lslv` (partitions × partition size must be 2048 MiB), deletes the volume, and
-  compares `lsvg -lv` with the baseline. The assertions are `extend-accepted`,
+  reads the VIOS `lslv` (logical partitions (LPs) × PP SIZE must be 2048 MiB), deletes the volume,
+  and compares `lsvg -lv` with the baseline. The assertions are `extend-accepted`,
   `vios-size-confirmed` and `free-space-reduced`. Cleanup passes only when the final listing
   equals the baseline.
 - **Repository (`st78-repository-resize`).** This runs only when

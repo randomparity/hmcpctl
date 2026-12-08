@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 
 from hmcpctl import cli
 from hmcpctl.cli_commands.lpar import inventory as lpars
+from hmcpctl.cli_commands.output import _tsv_cell
 from hmcpctl.cli_commands.storage import resources as storage
 from hmcpctl.cli_commands.systems import core as systems
 from hmcpctl.cli_commands.vios import core as vios
@@ -103,22 +104,37 @@ def _decode(cell):
     output = []
     chars = iter(cell)
     for char in chars:
-        output.append(
-            {"\\": "\\", "t": "\t", "n": "\n", "r": "\r"}[next(chars)]
-            if char == "\\"
-            else char
-        )
+        if char != "\\":
+            output.append(char)
+        elif (escape := next(chars)) == "x":
+            output.append(chr(int(next(chars) + next(chars), 16)))
+        else:
+            output.append({"\\": "\\", "t": "\t", "n": "\n", "r": "\r"}[escape])
     return "".join(output)
 
 
+def test_tsv_round_trips_control_characters():
+    value = "".join(map(chr, range(0xA1))) + "\u202e\\N\\n\\x1b"
+    cell = _tsv_cell(value)
+    assert _decode(cell) == value
+    assert [c for c in cell if ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0] == []
+    assert _tsv_cell("\x1b\t\\") == "\\x1b\\t\\\\"
+
+
 def test_mapping_tsv_preserves_absent_empty_and_literal_null(monkeypatch):
-    data = [StorageMapping("\\N", None, "", NAME)]
+    data = [StorageMapping("\\N", None, "", NAME + "\x1b")]
     _stub(monkeypatch, storage, data)
     result = RUNNER.invoke(cli.app, ["storage", "list-mappings", "vios"])
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
     assert lines[0] == "Mapping ID\tClient LPAR\tBacking Storage\tType"
-    assert [_decode(cell) for cell in lines[1].split("\t")] == ["\\N", None, NAME, ""]
+    assert "\x1b" not in result.stdout
+    assert [_decode(cell) for cell in lines[1].split("\t")] == [
+        "\\N",
+        None,
+        NAME + "\x1b",
+        "",
+    ]
 
 
 @pytest.mark.parametrize("width", [40, 80, 200])

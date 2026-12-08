@@ -169,3 +169,19 @@ out-of-order event, or firmware after any event, is `mismatch` before any grade.
 - Arm and recovery acceptance: `focused-test`, a `late-installer` fault in
   `tests/lpar/test_netboot.py`; the arm fails before `WITNESSED` lists the grade.
 - Runbook text: `task-test-not-applicable`; prose with no executable consumer.
+
+### Recovery of run directories recorded before #2099 (#2113)
+
+Recovery recomputes the guest grade from the stored private capture with the
+current classifier and compares it with the recorded `guest_result`. A run
+recorded before #2099 can hold a capture that graded `missing` then and grades
+`installer-only` now. Recovery reports that as a contradiction: the witness is
+not accepted, the stage failure keeps the verified job prefix, and job recovery
+and operator-assignment restoration proceed unchanged.
+
+Decision: recovery compares against the current classifier and does not stamp or
+read a classifier version. The recorded grade of such a run was a failed
+attempt, and the fail-closed contradiction directs the operator to the private
+capture rather than silently re-grading a spent attempt. A version stamp would
+add a persisted field and a second reading path for a case that cannot produce a
+passing witness.

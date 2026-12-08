@@ -1,4 +1,4 @@
-"""Restart, history and independent recovery through the named one-disk runner."""
+"""Restart, history and independent recovery through the named vg-lifecycle runner."""
 
 from __future__ import annotations
 
@@ -1139,6 +1139,33 @@ def test_terminal_mirror_satisfies_the_legacy_guard_on_the_second_disk(
     with custody.locked(PVID2) as journal:
         old = custody.prior_terminal(custody.slot(PVID2, journal), journal)
     assert old == window.row()
+
+
+def test_started_runs_before_either_slot_is_written_in_two_disk_mode(
+    monkeypatch, tmp_path
+):
+    Window(monkeypatch, tmp_path, second=True)
+    release, second = custody.release_pair(
+        _config(scratch_second_pv_name=PV2, scratch_second_pvid=PVID2)
+    )
+    assert second is not None
+    seen = []
+    with custody.locked(*custody.pvids(release, second)) as journal:
+
+        def started(row):
+            seen.append([slot.exists() for slot in custody.slots(row, journal)])
+
+        row = custody.reserve(
+            release,
+            tmp_path / "result.json",
+            {"connection": "binding-A"},
+            "owner-A",
+            journal,
+            second,
+            started=started,
+        )
+        assert [slot.exists() for slot in custody.slots(row, journal)] == [True, True]
+    assert seen == [[False, False]]
 
 
 @pytest.mark.parametrize("fault", ["lost-extend", "rejected-reduce"])
