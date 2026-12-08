@@ -393,9 +393,13 @@ The guest witness has three passing grades:
 A capture holding only one of the two kernel lines, even with the banner, is
 `missing`: the kernel prints them together, so the console saw one and should
 have seen the other. The welcome line without the anaconda line is an installed
-system's boot and is `missing`. An anaconda line for another release, a welcome
-line naming another release with a release number, a repeated line or one out
-of order is a contradiction. Firmware lines without the kernel lines,
+system's boot and is `missing` only when no earlier marker grades the capture
+`verified` or `initramfs-only`; the banner then keeps its own grade. An anaconda
+line for another release, a welcome line naming another release with a release
+number (including another CentOS Stream release), a repeated line or one out of
+order is a contradiction. So is any `anaconda <token> for <text> started.` line
+whose version token does not start with a digit or leaves the dracut version
+alphabet, such as `anaconda v34 for CentOS Stream 9 started.`. Firmware lines without the kernel lines,
 contradictory sources or release failure also leave the arm incomplete.
 When a `missing` result follows a late acknowledgement, `terminal_to_ack_seconds`
 shows how late. No installer input is part of the procedure.
