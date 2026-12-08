@@ -261,9 +261,13 @@ async def create_volume_group(
     """Create a volume group from the selected physical volumes.
 
     Raises:
+        ValueError: If a physical volume is not listed or not reported available by
+            the VIOS, a volume group holds it, or it backs a virtual SCSI mapping on
+            the VIOS (ADR 0405). Nothing is written.
         ResourceNotFoundError: If the VIOS or optional managed-system selector cannot
             be resolved.
-        HMCError: If the HMC rejects the creation request or it cannot be completed.
+        HMCError: If a guarded read fails or disagrees, or the HMC rejects the
+            creation request or it cannot be completed.
     """
     return StorageMutationResult.from_raw(
         await hmc.create_volume_group(
