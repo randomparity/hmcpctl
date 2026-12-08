@@ -18,6 +18,13 @@ from live_test import runner
 
 ROOT = Path(__file__).parents[2]
 
+# One window run takes about 17 s on an idle host; the real promotion phase
+# (generated-document regeneration and the claimed-set gate) is about 11 s of it,
+# so it cannot be stubbed without ceasing to be the real CLI. A run was observed at
+# about 63 s under load average 70-94, so the bound is roughly 10x idle and 3x worst
+# observed. It separates a hang from load; it is not a performance assertion.
+WINDOW_TIMEOUT_SECONDS = 180
+
 pytestmark = pytest.mark.usefixtures("isolated_git")
 
 
@@ -132,25 +139,32 @@ def window(tmp_path):
 
 def invoke(window, *extra):
     root, claims, output, env = window
-    return subprocess.run(
-        [
-            sys.executable,
-            str(root / "scripts/run_release_window.py"),
-            "--claims",
-            str(claims),
-            "--branch",
-            "promotion/window",
-            "--output-dir",
-            str(output),
-            *extra,
-        ],
-        cwd=root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(root / "scripts/run_release_window.py"),
+                "--claims",
+                str(claims),
+                "--branch",
+                "promotion/window",
+                "--output-dir",
+                str(output),
+                *extra,
+            ],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=WINDOW_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"release window exceeded {WINDOW_TIMEOUT_SECONDS} s (about 17 s measured "
+            "on an idle host): host load, not a gate failure; child output is "
+            "withheld because it carries private markers"
+        )
 
 
 def test_dry_run_derives_arms_without_hardware_or_writes(window):

@@ -1736,6 +1736,10 @@ def test_ci_omits_verification_report_and_keeps_read_only_maintenance() -> None:
     assert "permissions:" not in job["body"]
 
 
+# Each route measures about 0.6 s on an idle host (probes plus one real prek run);
+# the bound only has to tell a hang from load, so it stays far above that.
+VERIFICATION_ROUTE_TIMEOUT_SECONDS = 30
+
 RUNTIME_GATES = {"test", "smoke", "build", "verify-artifacts", "cli-root", "cli-groups"}
 
 
@@ -1836,19 +1840,30 @@ def verification_route(tmp_path: Path):
             else:
                 hosted.append(command)
         command = "just verify" if route == "local" else "\n".join(hosted)
-        result = subprocess.run(
-            ["bash", "-e", "-c", command],
-            cwd=tmp_path,
-            env={
-                **os.environ,
-                "PATH": f"{tmp_path}:{os.environ['PATH']}",
-                "FAIL_GATE": failure,
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
+        try:
+            result = subprocess.run(
+                ["bash", "-e", "-c", command],
+                cwd=tmp_path,
+                env={
+                    **os.environ,
+                    "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                    "FAIL_GATE": failure,
+                    # A private prek store keeps a concurrent run in another
+                    # worktree from holding the shared store lock under this test.
+                    "PREK_HOME": str(tmp_path / "prek-home"),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=VERIFICATION_ROUTE_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as expired:
+            pytest.fail(
+                f"{route} verification route exceeded "
+                f"{VERIFICATION_ROUTE_TIMEOUT_SECONDS} s (about 0.6 s measured on an "
+                "idle host): host load or a lock, not a gate failure. "
+                f"Partial output: {expired.stdout!r} {expired.stderr!r}"
+            )
         return result, (tmp_path / "trace").read_text().splitlines()
 
     return run
