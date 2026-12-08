@@ -28,7 +28,8 @@ applies extend's local checks to the requested disks:
 - the VIOS physical inventory lists the disk;
 - the VIOS reports `AvailableForUsage` exactly `true`;
 - no volume group lists the disk by name or `UniqueDeviceID`;
-- no `PhysicalVolume` mapping backing on that VIOS names the disk or its device ID;
+- no `PhysicalVolume` mapping backing on that VIOS names the disk or its device ID (create
+  names the requested disk and the mapping's server adapter);
 - `IsFibreChannelBacked` and `IsISCSIBacked` each read `true` or `false`.
 
 The checks run in that order and the first failure is reported. An unlisted, unavailable,
@@ -51,8 +52,8 @@ which that listing never calls `free`. The listing stays the stricter, advisory 
 create guard refuses only what the local reads prove. The guard and the write are not
 atomic: a disk claimed between them is not caught. Create now also fails closed on
 VIOS-wide evidence the guard cannot reconcile, such as a mapping it cannot attribute to one
-group, where before only the HMC judged the request. Extend, reduce and delete are
-unchanged; the shared mapping refusal now names the disk in its message.
+group, where before only the HMC judged the request. Extend, reduce and delete, including
+their refusal messages, are unchanged.
 
 ## Considered & rejected
 

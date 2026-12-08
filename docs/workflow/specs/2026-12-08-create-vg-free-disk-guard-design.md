@@ -14,12 +14,12 @@ grouped or mapped disk before writing (`_free_devices` and `_inspect_consumers` 
 - New `volume_group_lifecycle.check_create_disks(hmc, vios_uuid, physical_volumes) -> None`.
   It reads `_guarded_vios(vios_uuid)`, `_guarded_groups(vios_uuid)` and
   `_guarded_mapping_view(vios_uuid, vios_identity(detail))`, runs the per-disk checks of
-  `_free_devices`, then `_inspect_consumers` over the local detail and mapping view only
-  (which also reconciles `StoragePools` with the group listing).
+  `_free_devices`, refuses a requested disk (matched by name or device ID) that backs a
+  `PhysicalVolume` mapping, naming the requested disk and the server adapter, then runs
+  `_inspect_consumers` over the local detail and mapping view only (which also reconciles
+  `StoragePools` with the group listing and fails closed on unattributable mappings).
 - `_free_devices` takes the verb (`extend` or `create`) and an optional current group state,
   so both callers share one implementation. Extend's behaviour is unchanged.
-- `_inspect_consumers`' local mapping refusal names the backing disk. Its existing message
-  prefix stays, so current matches still hold.
 - `StorageClient.create_volume_group` awaits the guard before `_reconcile_storage_mutation`,
   which still wraps only the PUT. Every caller (MCP tool, CLI, operations) gets the guard.
 - Docstrings: client method, `operations.storage.resources.create_volume_group` (Raises
@@ -42,8 +42,8 @@ GetFreePhysicalVolumes job (#2118), extend/reduce/delete guard changes, the live
    - a disk claimed between the guard and the PUT — charter exclusion (TOCTOU, owner none);
    - a SAN disk in use only on a peer VIOS — charter exclusion (peer reads, owner none); the
      HMC/VIOS remains the check, as before;
-   - an empty `physical_volumes` list — unchanged: the guard checks no disk and the PUT is
-     sent as before (not a criterion of #2117).
+   - an empty `physical_volumes` list — the guard still reads and may fail closed on
+     VIOS-wide evidence; otherwise the PUT is sent as before (not a criterion of #2117).
 4. Covered elsewhere: inconsistent or malformed HMC evidence fails closed through the shared
    guard helpers (ADR 0379); the HMC trust and path-argument checks in `_guarded_*` reads.
 
