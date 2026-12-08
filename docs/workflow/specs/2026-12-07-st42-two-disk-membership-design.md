@@ -92,10 +92,11 @@ for recovery.
 
 ### Custody and recovery
 
-ADR 0401 decides custody. It amends ADR 0398's one current reservation per PVID: each PVID
-keeps one current slot, and one two-disk attempt occupies both disks' slots. Both PVIDs are flocked in sorted order. The attempt row records
-`second`. Disk A's current slot is the primary record, and disk B's current slot is a mirror
-holding the same attempt. Every write goes to the primary first and the mirror second, so the
+ADR 0401 decides custody. It amends ADR 0398's binding of each attempt to one released disk:
+each PVID keeps one current slot, and one two-disk attempt holds both disks' slots.
+Both PVIDs are flocked in sorted order. The attempt row records `second`.
+Disk A's current slot is the primary record, and disk B's current slot is a mirror holding the
+same attempt. Every write goes to the primary first and the mirror second, so the
 mirror is never ahead.
 
 - `prior_terminal(active, journal)` checks each disk's own slot. It accepts a terminal row
