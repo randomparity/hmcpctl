@@ -361,6 +361,15 @@ def test_lslv_size_is_partitions_times_partition_size():
     assert storage_resize.lslv_size_mib(None) is None
 
 
+def test_lslv_size_counts_logical_partitions_on_a_mirrored_volume():
+    mirrored = LSLV.replace("COPIES:             1", "COPIES:             2").replace(
+        "PPs:            4\n", "PPs:            8\n"
+    )
+    assert "PPs:            8\n" in mirrored
+
+    assert storage_resize.lslv_size_mib(mirrored) == 2048
+
+
 def test_lsrep_parses_size_and_media_rows():
     listing = f"{LSREP_HEADER}\n11264 11160 vg-R1 457216 0\n\n{MEDIA}"
 

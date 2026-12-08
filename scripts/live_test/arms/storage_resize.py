@@ -41,12 +41,13 @@ REPOSITORY_SCENARIO = "st78-repository-resize"
 LABEL = "vdisk resize"
 DISK_SIZE_MIB = 1024
 DISK_TARGET_GIB = 2
-#: The ``LPs: <n>  PPs: <n>`` line; ``STALE PPs:`` sits on the next line.
-_PARTITIONS = re.compile(r"^LPs:\s+[0-9]{1,9}\s+PPs:\s+([0-9]{1,9})\b", re.MULTILINE)
+#: The ``LPs: <n>  PPs: <n>`` line; ``STALE PPs:`` sits on the next line. The size is
+#: the LP count: a mirrored (``COPIES: 2``) volume holds two PPs per LP.
+_PARTITIONS = re.compile(r"^LPs:\s+([0-9]{1,9})\s+PPs:\s+[0-9]{1,9}\b", re.MULTILINE)
 
 
 def lslv_size_mib(listing: object) -> int | None:
-    """A logical volume's size from ``lslv``: its partitions times the partition size."""
+    """A logical volume's size from ``lslv``: its logical partitions times the partition size."""
     if not isinstance(listing, str):
         return None
     counts = _PARTITIONS.findall(listing)
