@@ -79,7 +79,7 @@ file admits with no settings.
   connection (excluded by the operator for #2120); OpenSSH-only value forms
   such as `1m` refuse, and the operator writes seconds instead.
 - Covered elsewhere: `/etc/ssh/ssh_config` stays unread (ADR 0400); the
-  `HostKeyAlias none` handling belongs to #2112.
+  `HostKeyAlias none` handling belongs to #2129.
 
 ## Threat model
 
