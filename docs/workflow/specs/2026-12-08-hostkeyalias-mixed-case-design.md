@@ -5,9 +5,8 @@ Config grammar: [direct SSH config scope](2026-12-07-direct-ssh-config-scope.md)
 
 ## Problem
 
-`_literal` in `src/hmcpctl/ssh/_direct.py` returns the first applicable `HostKeyAlias` as
-written. OpenSSH lowercases it before the known-hosts lookup; AsyncSSH matches known-hosts
-patterns case-sensitively, so the two clients can select different host keys.
+`_literal` in `src/hmcpctl/ssh/_direct.py` returns a mixed-case alias that OpenSSH and
+AsyncSSH look up differently; see ADR 0410's Context.
 
 ## Scope
 
@@ -24,14 +23,13 @@ ignored, as in both parsers. No other directive or function changes. The config-
   own `~/.ssh/config`; the config is operator-written input the selector does not produce.
 - Boundary: config text to the bound AsyncSSH host-key lookup (existing, narrowed, not widened).
   Control: the literal check above; the refusal names line and keyword, never the value.
-- Invariant: the bound connection verifies the host key OpenSSH would verify for the same file.
-- Accepted: a config whose first applicable alias has uppercase letters now refuses where it
-  was admitted; the operator lowercases it, which OpenSSH reads identically.
-- Accepted: an alias equal to a configured host that has uppercase letters now refuses
-  instead of reading as no alias.
+- Invariant: the bound connection looks up the same alias OpenSSH does for the same file.
+- Accepted: newly refused configurations, as ADR 0410's Consequences state, including an
+  alias equal to a configured host that has uppercase letters.
 - Covered elsewhere: `none` (ADR 0409); `Host` pattern case (ADR 0400's four-way check);
-  a configured HMC host with uppercase letters, which OpenSSH also lowercases, is outside
-  this charter and reported as a follow-up candidate.
+  a configured HMC host with uppercase letters, and uppercase letters in known_hosts
+  patterns, both of which OpenSSH lowercases, are outside this charter and reported as
+  follow-up candidates.
 
 ## Success
 
