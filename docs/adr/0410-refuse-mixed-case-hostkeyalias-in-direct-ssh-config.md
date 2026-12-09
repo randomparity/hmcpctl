@@ -27,11 +27,12 @@ the first value.
 
 A configuration whose first applicable alias has uppercase letters now refuses ST42 preflight,
 run and recovery where it was admitted before. Lowercasing the alias restores admission and
-leaves OpenSSH's lookup unchanged. To recover a run recorded with that line, remove it, which
-reproduces the source only when no later applicable `HostKeyAlias` exists; any other edit
-changes the source and recovery refuses. When the configured HMC host has uppercase letters,
-ADR 0409's advice to set the alias to that host now refuses for the same reason. Uppercase
-letters in the configured host or in known-hosts patterns are outside this record.
+leaves OpenSSH's lookup unchanged. A run recorded before this change with such an alias
+recorded the value as written, which the selector now refuses, and removing or lowercasing the
+line changes the recorded source, so recovery of that run refuses; recover it with a build
+that predates this change. When the configured HMC host has uppercase letters, ADR 0409's
+advice to set the alias to that host now refuses too. Uppercase letters in the configured
+host or in known-hosts patterns are outside this record.
 
 ## Considered & rejected
 
