@@ -364,6 +364,68 @@ def test_unestablished_mount_ownership_refuses(public_dir, monkeypatch, case):
         acl.access_checks()(stream.fileno(), False)
 
 
+def _check_against_table(public_dir, monkeypatch, rows, mount_id=b"7"):
+    """Run the Linux checker for a local file whose descriptor is on mount_id."""
+    from hmcpctl import _operator_acl as acl
+
+    source = public_dir / "input"
+    source.touch(mode=0o600)
+    device = source.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    data = b"\n".join(row.replace(b"<dev>", number) for row in rows)
+    monkeypatch.setattr(acl.sys, "platform", "linux")
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
+    monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(data))
+    monkeypatch.setattr(acl, "_linux_mount", lambda _fd: mount_id)
+    with source.open("rb") as stream:
+        return acl.access_checks()(stream.fileno(), False)
+
+
+GOOD_ROW = b"7 1 <dev> / / rw - ext4 disk rw"
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        b"9 7 0:5 / /x rw - nsfs nsfs",
+        b"9 7 0:5 / /x garbled - nsfs nsfs rw",
+        b"9 7 0:5 / x rw - nsfs nsfs rw",
+        b"9 7 0:5 / /x rw shared:1",
+        b"9 7 0:5 / /x rw - nsfs nsfs rw\n9 7 0:5 / /y rw - nsfs nsfs rw",
+    ],
+)
+def test_unrelated_malformed_mount_line_does_not_block_a_good_mount(
+    public_dir, monkeypatch, unrelated
+):
+    rows = [GOOD_ROW, *unrelated.split(b"\n")]
+    assert _check_against_table(public_dir, monkeypatch, rows) is False
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [b"7 1 <dev> / / rw - ext4 disk"],
+        [b"7 1 <dev> / / garbled - ext4 disk rw"],
+        [GOOD_ROW, GOOD_ROW],
+        [GOOD_ROW, b"7 1 <dev> / / rw - ext4 disk rw extra"],
+    ],
+    ids=["malformed-line", "bad-options", "duplicate-id", "later-malformed-duplicate"],
+)
+def test_checked_mount_with_a_malformed_or_duplicated_record_refuses(
+    public_dir, monkeypatch, rows
+):
+    with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
+        _check_against_table(public_dir, monkeypatch, rows)
+
+
+@pytest.mark.parametrize("bad_id", [b"x7 1 <dev> / / rw - ext4 disk rw", b"-1 1 2"])
+def test_unreadable_mount_id_field_rejects_the_whole_table(
+    public_dir, monkeypatch, bad_id
+):
+    with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
+        _check_against_table(public_dir, monkeypatch, [GOOD_ROW, bad_id])
+
+
 @pytest.mark.parametrize(
     ("kind", "options", "accepted"),
     [
