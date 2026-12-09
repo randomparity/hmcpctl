@@ -37,10 +37,11 @@ echoing a host, pattern or key:
 
 ## Consequences
 
-`ssh` and `ssh-keygen` written files admit unchanged. A hand-edited line in a form both clients
-read alike but outside the grammar (a marker followed by a tab on an all-tab line, an unpadded
-blob, a key type neither loads) now refuses ST42 preflight, run and recovery; the refusal names
-the line and asks to rewrite it as `ssh-keygen` does. A CIDR pattern in a file whose lookup name
+Files OpenSSH 10 `ssh` and `ssh-keygen` write admit unchanged. A hand-edited line in a form
+both clients read alike but outside the grammar (a marker followed by a tab on an all-tab line,
+an unpadded blob, a key type neither loads), or a legacy `ssh-dss` line an older client wrote,
+now refuses ST42 preflight, run and recovery whichever host it names; the refusal names the
+line and asks to rewrite or remove it. A CIDR pattern in a file whose lookup name
 is a hostname still admits. The algorithm list follows OpenSSH 10.5p1 and AsyncSSH 2.24.1; a
 dependency or OpenSSH change revisits it.
 
