@@ -13,7 +13,8 @@ After ADR 0412, AsyncSSH 2.24.1 still trusted `known_hosts` keys OpenSSH 10.5p1 
 AsyncSSH decodes hashed fields and key blobs with non-strict `binascii.a2b_base64`, accepts
 any salt length and a hashed field followed by `,name`; reads `@ cert-authority` and
 `@cert-authority<TAB>` as markers where OpenSSH's marker ends at the line's first space; loads
-`ssh-dss`, `ssh-ed448` and RSA moduli under 1024 or over 16384 bits, which OpenSSH skips; and
+`ssh-dss`, `ssh-ed448` and RSA moduli under 1024 or over 16384 bits, which OpenSSH skips;
+skips a line whose key comment is not ASCII, so such a `@revoked` line does not revoke; and
 matches a pattern that parses as an IP network (`HostPatternList.build_pattern`) against an
 IP-literal lookup name, which OpenSSH reads as a wildcard. Fixing one split per issue left the
 class open four times (#2134, #2162, #2167, #2172).
@@ -29,8 +30,8 @@ echoing a host, pattern or key:
    no comma list.
 3. **Key:** one of `ssh-ed25519`, `ssh-rsa` (1024 to 16384 bits), `ecdsa-sha2-nistp256`,
    `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com` or
-   `sk-ecdsa-sha2-nistp256@openssh.com`, with a canonical base64 blob AsyncSSH imports as a
-   public key of that algorithm.
+   `sk-ecdsa-sha2-nistp256@openssh.com`, with a canonical base64 blob, whose key data,
+   comment included, AsyncSSH imports as a public key of that algorithm.
 4. **Address patterns (#2172): refuse on disagreement.** A plain field AsyncSSH matches
    through `HostPatternList` refuses when that reading and OpenSSH's wildcard reading
    disagree for the lookup name. They can disagree only for an IP-literal name.

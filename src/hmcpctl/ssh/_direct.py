@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import binascii
 import hashlib
 import hmac
@@ -15,6 +16,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 import asyncssh
+from asyncssh.misc import ip_address
+from asyncssh.packet import SSHPacket
+from asyncssh.pattern import HostPatternList
 from asyncssh.public_key import CERT_TYPE_USER, SSHOpenSSHCertificate
 from asyncssh.saslprep import saslprep
 
@@ -69,10 +73,34 @@ _SPACING = (
     "AsyncSSH read differently; remove it"
 )
 _NOT_UTF8 = "is not UTF-8 text; write the file in UTF-8"
-_UNLOADABLE = "is an entry AsyncSSH cannot read; correct or remove the line"
 _EMPTY_NAME = (
     "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
     "ignores the peer address; remove the pattern"
+)
+# ADR 0413: the one entry form OpenSSH and AsyncSSH read alike; any other line refuses.
+_ENTRY = re.compile(
+    r"(?:@(?:cert-authority|revoked) [ \t]*)?([^@ \t][^ \t]*)[ \t]+(([^ \t]+)[ \t]+([^ \t]+).*)"
+)
+_HASHED = re.compile(r"\|1\|([^|]*)\|([^|]*)")
+_ALGORITHMS = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    }
+)
+_RSA_BITS = range(1024, 16385)  # OpenSSH skips RSA keys outside these sizes
+_NOT_ADMITTED = (
+    "is not in the form ssh-keygen writes, which OpenSSH and AsyncSSH read alike; "
+    "rewrite or remove the line"
+)
+_ADDRESS_PATTERN = (
+    "has an address pattern AsyncSSH matches as a network and OpenSSH as text for "
+    "the lookup name; remove the pattern"
 )
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _TRUST_REMEDY = "ST42 requires an accessible active trust source of the configured type"
@@ -272,33 +300,59 @@ def _uppercase_applies(field: str, name: str) -> bool:
     )
 
 
-def _asyncssh_field(piece: str) -> list[str]:
-    """Return the host-pattern field of one entry as AsyncSSH reads it, if any."""
-    entry = piece.strip()
-    if entry.startswith("#"):
-        return []
-    # AsyncSSH reads the first word after "@" as the marker, so "@ revoked" is one.
-    return entry[1:].split()[1:2] if entry.startswith("@") else entry.split()[:1]
+def _canonical_base64(text: str) -> bytes | None:
+    """Return the bytes of padded base64 that re-encodes exactly, as OpenSSH requires."""
+    try:
+        data = base64.b64decode(text, validate=True)
+    except ValueError:  # binascii.Error, or non-ASCII text
+        return None
+    return data if base64.b64encode(data).decode("ascii") == text else None
 
 
-def _host_fields(piece: str):
-    """Yield the host-pattern field of one entry as OpenSSH and as AsyncSSH read it."""
-    openssh = piece.strip(" \t")
-    # Both clients skip a comment line before reading a marker, never after one.
-    if not openssh.startswith("#"):
-        fields = re.split(r"[ \t]+", openssh)
-        yield from fields[1:2] if fields[0].startswith("@") else fields[:1]
-    yield from _asyncssh_field(piece)
+def _field_admitted(field: str) -> bool:
+    """Return whether both clients read a host field alike as plain or hashed."""
+    if not field.startswith("|"):
+        return True
+    hashed = _HASHED.fullmatch(field)
+    return hashed is not None and all(
+        len(_canonical_base64(part) or b"") == 20 for part in hashed.groups()
+    )
+
+
+def _key_admitted(data: str, algorithm: str, blob: str) -> bool:
+    """Return whether both clients load the key data as the same public key."""
+    public = _canonical_base64(blob)
+    if algorithm not in _ALGORITHMS or public is None:
+        return False
+    # AsyncSSH reads the whole data, comment included, as ASCII; OpenSSH stops at the blob.
+    asyncssh.import_public_key(data)
+    if algorithm != "ssh-rsa":
+        return True
+    packet = SSHPacket(public)
+    packet.get_string()  # algorithm
+    packet.get_mpint()  # public exponent
+    return packet.get_mpint().bit_length() in _RSA_BITS
+
+
+def _address_split(field: str, name: str) -> bool:
+    """Return whether AsyncSSH matches a plain field as an address network differently."""
+    # AsyncSSH matches other fields exactly, as OpenSSH reads a pattern without wildcards.
+    if field.startswith("|") or not any(c in field for c in "*?|/!"):
+        return False
+    try:
+        address = ip_address(name)  # as AsyncSSH derives it from the lookup name
+    except ValueError:
+        address = None
+    asyncssh_reading = HostPatternList(field).matches(name, "", address)
+    return asyncssh_reading != _list_matches(field.split(","), name)
 
 
 def _matches_empty_name(field: str) -> bool:
-    """Return whether AsyncSSH matches a loaded host field for an empty address."""
-    if field.startswith("|"):
-        # AsyncSSH skips a line whose key it cannot import before checking the hash,
-        # so a malformed hash raises ValueError here, which the caller refuses.
-        _, salt, digest = field[1:].split("|")
-        empty = hmac.new(binascii.a2b_base64(salt), b"", hashlib.sha1).digest()
-        return empty == binascii.a2b_base64(digest)
+    """Return whether AsyncSSH matches an admitted host field for an empty address."""
+    hashed = _HASHED.fullmatch(field)
+    if hashed is not None:
+        salt, digest = map(binascii.a2b_base64, hashed.groups())
+        return hmac.new(salt, b"", hashlib.sha1).digest() == digest
     return "" in field.split(",")
 
 
@@ -326,21 +380,31 @@ def _line_refusal(trusted: _NameOnlyKnownHosts, line: str, name: str) -> str | N
     """Load one line into the known hosts, or return why it refuses."""
     if any(c == "\0" or (c.isspace() and c not in " \t") for c in line):
         return _SPACING
-    if any(_uppercase_applies(f, name) for f in _host_fields(line)):
+    stripped = line.strip(" \t")
+    if not stripped or stripped.startswith("#"):
+        return None
+    entry = _ENTRY.fullmatch(stripped)
+    if entry is None or not _field_admitted(entry[1]):
+        return _NOT_ADMITTED
+    field = entry[1]
+    if _uppercase_applies(field, name):
         return _MIXED_CASE_PATTERN
+    if _address_split(field, name):
+        return _ADDRESS_PATTERN
     # Loading parses wildcard and address patterns with numeric-only getaddrinfo
-    # (no DNS). The empty-name check reads fields directly: SSHKnownHosts.match
+    # (no DNS). The empty-name check reads the field directly: SSHKnownHosts.match
     # would call getaddrinfo for every line, exact entries included.
     try:
+        if not _key_admitted(*entry.group(2, 3, 4)):
+            return _NOT_ADMITTED
         trusted.load(line)
-        empty = any(map(_matches_empty_name, _asyncssh_field(line)))
     except (ValueError, OverflowError):  # OverflowError: e.g. a negative RSA exponent
-        return _UNLOADABLE
-    return _EMPTY_NAME if empty else None
+        return _NOT_ADMITTED
+    return _EMPTY_NAME if _matches_empty_name(field) else None
 
 
 def _known_hosts(target: str, name: str) -> _NameOnlyKnownHosts:
-    """Return the known hosts loaded from the checked text, refusing ADR 0411/0412 lines."""
+    """Return the known hosts loaded from the checked text, refusing ADR 0411-0413 lines."""
     try:
         data = Path(target).read_bytes()
     except OSError:
