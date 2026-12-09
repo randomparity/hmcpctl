@@ -9,7 +9,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from hmcpctl.config import HMCConfig
-from hmcpctl.documents.lpar import LparReportingSettings
+from hmcpctl.documents.lpar import LparReportingSettings, PartitionCreationSpec
 from hmcpctl.operations.lpar.configuration import configure_lpar_reporting_settings
 from hmcpctl.ssh.lpar import get_lpar_reporting_settings, set_lpar_reporting_settings
 from hmcpctl.ssh.transport import HMCCLIError
@@ -275,18 +275,20 @@ async def test_create_transport_passes_four_fields_and_preserves_c01_and_io(
     await create_lpar_via_cli(
         CONFIG,
         "s",
-        "l",
-        "OS400",
-        LparResources(desired_memory=4096),
-        32,
-        partition_id=7,
-        settings=LparSettings(time_ref=False),
-        physical_io=LparPhysicalIO(console_slot="hmc"),
-        reporting_settings=LparReportingSettings(
-            os400_restricted_io_mode=False,
-            work_group_id="none",
-            electronic_err_reporting=False,
-            redundant_err_path_reporting=True,
+        PartitionCreationSpec(
+            "l",
+            environment="OS400",
+            resources=LparResources(desired_memory=4096),
+            max_virtual_slots=32,
+            partition_id=7,
+            settings=LparSettings(time_ref=False),
+            physical_io=LparPhysicalIO(console_slot="hmc"),
+            reporting_settings=LparReportingSettings(
+                os400_restricted_io_mode=False,
+                work_group_id="none",
+                electronic_err_reporting=False,
+                redundant_err_path_reporting=True,
+            ),
         ),
     )
     record = shlex.split(run.await_args.args[1])[-1]

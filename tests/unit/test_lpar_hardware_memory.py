@@ -15,6 +15,7 @@ from pydantic import TypeAdapter, ValidationError
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.common import UOM_NS
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_hardware_memory import (
     HardwareMemoryFlag,
     hardware_memory_pairs,
@@ -145,9 +146,11 @@ async def test_fixed_native_record_preserves_omission_and_false(
         await create_lpar_via_cli(
             hmc.config,
             "sys R1",
-            "part-R1",
-            hardware_mem_encryption=encryption,
-            hardware_mem_expansion=expansion,
+            PartitionCreationSpec(
+                "part-R1",
+                hardware_mem_encryption=encryption,
+                hardware_mem_expansion=expansion,
+            ),
         )
         == "native-output"
     )
@@ -186,13 +189,17 @@ async def test_native_boundary_rejects_invalid_and_sanitizes_uncertainty(target)
     for field in ("hardware_mem_encryption", "hardware_mem_expansion"):
         with pytest.raises(TypeError):
             await create_lpar_via_cli(
-                hmc.config, "sys-R1", "part-R1", **{field: PRIVATE}
+                hmc.config,
+                "sys-R1",
+                PartitionCreationSpec("part-R1", **{field: PRIVATE}),
             )
     command.assert_not_awaited()
     command.side_effect = HMCCLIError(PRIVATE)
     with pytest.raises(HMCCLIError) as caught:
         await create_lpar_via_cli(
-            hmc.config, "sys-R1", PRIVATE, hardware_mem_encryption=False
+            hmc.config,
+            "sys-R1",
+            PartitionCreationSpec(PRIVATE, hardware_mem_encryption=False),
         )
     command.assert_awaited_once()
     assert PRIVATE not in str(caught.value)
