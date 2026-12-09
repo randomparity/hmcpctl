@@ -6199,6 +6199,42 @@ def test_cluster_create_lu_rejects_invalid_vocabulary(fake_hmc, option, value):
     assert fake_hmc.calls == []
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["create-lu", CLUSTER_UUID, "--name", "vol1", "--lu-size-gib", "50"],
+        ["delete-lu", CLUSTER_UUID, "--udid", "udid-1"],
+    ],
+)
+def test_cluster_lu_wait_validates_timing_before_confirm_or_connect(fake_hmc, command):
+    result = RUNNER.invoke(
+        cli.app, ["cluster", *command, "--wait", "--poll-interval", "0", "--yes"]
+    )
+
+    assert isinstance(result.exception, ValueError)
+    assert str(result.exception) == "poll_interval must be greater than 0"
+    assert fake_hmc.calls == []
+
+
+@pytest.mark.parametrize(
+    "command,call",
+    [
+        (
+            ["create-lu", CLUSTER_UUID, "--name", "vol1", "--lu-size-gib", "50"],
+            "create_logical_unit",
+        ),
+        (["delete-lu", CLUSTER_UUID, "--udid", "udid-1"], "delete_logical_unit"),
+    ],
+)
+def test_cluster_lu_submit_only_skips_timing_validation(fake_hmc, command, call):
+    result = RUNNER.invoke(
+        _cluster_app(), [*command, "--poll-interval", "0", "--timeout", "-1", "--yes"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_hmc.calls[0][0] == call
+
+
 def test_cluster_delete_lu(fake_hmc):
     result = RUNNER.invoke(
         _cluster_app(),
