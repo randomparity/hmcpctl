@@ -113,7 +113,6 @@ def _parse_mounts(data: bytes) -> dict[bytes, tuple[bytes, bytes, frozenset[byte
             or b"" in fields
             or b"" in kinds
             or not fields[1].isdigit()
-            or not fields[3].startswith(b"/")
             or not fields[4].startswith(b"/")
             or not fields[0].isdigit()
             or fields[0] in mounts

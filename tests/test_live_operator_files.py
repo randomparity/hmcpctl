@@ -349,6 +349,37 @@ def test_linux_mount_path_preserves_bytes_other_than_ascii_space(separator):
     assert acl._parse_mounts(row)[b"7"] == (b"xfs", b"1:2", frozenset({b"rw"}))
 
 
+def test_linux_mount_table_accepts_nsfs_namespace_root_beside_a_normal_row():
+    from hmcpctl import _operator_acl as acl
+
+    table = (
+        b"7 1 1:2 / / rw - xfs disk rw\n"
+        b"9 7 0:5 net:[<ns-id>] /run/docker/netns/x rw shared:1 - nsfs nsfs rw\n"
+    )
+    mounts = acl._parse_mounts(table)
+    assert mounts[b"7"] == (b"xfs", b"1:2", frozenset({b"rw"}))
+    assert mounts[b"9"] == (b"nsfs", b"0:5", frozenset({b"rw"}))
+
+
+def test_operator_file_on_an_nsfs_mount_record_refuses(public_dir, monkeypatch):
+    from hmcpctl import _operator_acl as acl
+
+    source = public_dir / "input"
+    source.touch(mode=0o600)
+    device = source.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    row = b"7 1 " + number + b" net:[<ns-id>] /run/x rw - nsfs nsfs rw"
+    monkeypatch.setattr(acl.sys, "platform", "linux")
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
+    monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(row))
+    monkeypatch.setattr(acl, "_linux_mount", lambda _fd: b"7")
+    with (
+        source.open("rb") as stream,
+        pytest.raises(ValueError, match="local POSIX access controls"),
+    ):
+        acl.access_checks()(stream.fileno(), False)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason="inspects the actual Linux root mount"
 )
