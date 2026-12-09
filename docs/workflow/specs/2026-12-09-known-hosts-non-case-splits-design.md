@@ -15,7 +15,7 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownersh
    decodes strict UTF-8 (refusing at the bad byte's line), and for each LF line, less one
    trailing CR, refuses in this order: NUL or a `str.isspace()` character other than space or
    tab; ADR 0411's uppercase check (now on the line alone); a line AsyncSSH's `load` or the
-   hash decode raises `ValueError` on; an AsyncSSH host field with an empty comma-separated
+   hash decode raises on; an AsyncSSH host field with an empty comma-separated
    pattern or hashing the empty string. Loading calls only numeric
    `getaddrinfo` (no DNS). It returns a `_NameOnlyKnownHosts` loaded from the checked lines.
 2. `_NameOnlyKnownHosts(asyncssh.SSHKnownHosts)` overrides `match` to pass an empty address.
