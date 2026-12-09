@@ -14,9 +14,12 @@ AsyncSSH decodes hashed fields and key blobs with non-strict `binascii.a2b_base6
 any salt length and a hashed field followed by `,name`; reads `@ cert-authority` and
 `@cert-authority<TAB>` as markers where OpenSSH's marker ends at the line's first space; loads
 `ssh-dss`, `ssh-ed448` and RSA moduli under 1024 or over 16384 bits, which OpenSSH skips;
-skips a line whose key comment is not ASCII, so such a `@revoked` line does not revoke; and
-matches a pattern that parses as an IP network (`HostPatternList.build_pattern`) against an
-IP-literal lookup name, which OpenSSH reads as a wildcard. Fixing one split per issue left the
+reads compressed ECDSA points, a curve other than the algorithm's, and zero-padded integers
+past OpenSSH's 2049-byte bound as the same key by value; skips a line whose key comment is not
+ASCII, so such a `@revoked` line does not revoke; matches a host list holding a subpattern of
+1023 or more characters, for which OpenSSH matches nothing; and matches a pattern that parses
+as an IP network (`HostPatternList.build_pattern`) against an IP-literal lookup name, which
+OpenSSH reads as a wildcard. Fixing one split per issue left the
 class open four times (#2134, #2162, #2167, #2172).
 
 ## Decision
@@ -26,12 +29,13 @@ writes and both clients read alike, and every other line refuses by line number 
 echoing a host, pattern or key:
 
 1. **Marker:** none, or `@cert-authority` or `@revoked` followed by a space.
-2. **Hashed field:** `|1|<salt>|<hash>`, each the canonical padded base64 of 20 bytes, with
-   no comma list.
+2. **Host field:** plain, with every comma subpattern (less one leading `!`) under 1023
+   characters, or hashed as `|1|<salt>|<hash>`, each the canonical padded base64 of 20 bytes,
+   with no comma list.
 3. **Key:** one of `ssh-ed25519`, `ssh-rsa` (1024 to 16384 bits), `ecdsa-sha2-nistp256`,
-   `-nistp384`, `-nistp521`, `sk-ssh-ed25519@openssh.com` or
-   `sk-ecdsa-sha2-nistp256@openssh.com`, with a canonical base64 blob, whose key data,
-   comment included, AsyncSSH imports as a public key of that algorithm.
+   `-nistp384` or `-nistp521`, with a canonical base64 blob holding the minimal encoding
+   (minimal integers, an uncompressed point on the named curve), whose key data, comment
+   included, AsyncSSH imports as a public key of that algorithm.
 4. **Address patterns (#2172): refuse on disagreement.** A plain field AsyncSSH matches
    through `HostPatternList` refuses when that reading and OpenSSH's wildcard reading
    disagree for the lookup name. They can disagree only for an IP-literal name.
@@ -40,7 +44,8 @@ echoing a host, pattern or key:
 
 Files OpenSSH 10 `ssh` and `ssh-keygen` write admit unchanged. A hand-edited line in a form
 both clients read alike but outside the grammar (a marker followed by a tab on an all-tab line,
-an unpadded blob, a key type neither loads), or a legacy `ssh-dss` line an older client wrote,
+an unpadded blob, a zero-padded integer, a key type neither loads, a security-key `sk-` key,
+which no server offers as a host key), or a legacy `ssh-dss` line an older client wrote,
 now refuses ST42 preflight, run and recovery whichever host it names; the refusal names the
 line and asks to rewrite or remove it. A CIDR pattern in a file whose lookup name
 is a hostname still admits. The algorithm list follows OpenSSH 10.5p1 and AsyncSSH 2.24.1; a

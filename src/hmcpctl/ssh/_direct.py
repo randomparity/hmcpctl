@@ -17,7 +17,7 @@ from pathlib import Path
 
 import asyncssh
 from asyncssh.misc import ip_address
-from asyncssh.packet import SSHPacket
+from asyncssh.packet import MPInt, SSHPacket, String
 from asyncssh.pattern import HostPatternList
 from asyncssh.public_key import CERT_TYPE_USER, SSHOpenSSHCertificate
 from asyncssh.saslprep import saslprep
@@ -89,11 +89,10 @@ _ALGORITHMS = frozenset(
         "ecdsa-sha2-nistp256",
         "ecdsa-sha2-nistp384",
         "ecdsa-sha2-nistp521",
-        "sk-ssh-ed25519@openssh.com",
-        "sk-ecdsa-sha2-nistp256@openssh.com",
     }
 )
 _RSA_BITS = range(1024, 16385)  # OpenSSH skips RSA keys outside these sizes
+_SUBPATTERN_LIMIT = 1023  # OpenSSH matches no name against a list with a longer one
 _NOT_ADMITTED = (
     "is not in the form ssh-keygen writes, which OpenSSH and AsyncSSH read alike; "
     "rewrite or remove the line"
@@ -312,7 +311,10 @@ def _canonical_base64(text: str) -> bytes | None:
 def _field_admitted(field: str) -> bool:
     """Return whether both clients read a host field alike as plain or hashed."""
     if not field.startswith("|"):
-        return True
+        return all(
+            len(pattern.removeprefix("!")) < _SUBPATTERN_LIMIT
+            for pattern in field.split(",")
+        )
     hashed = _HASHED.fullmatch(field)
     return hashed is not None and all(
         len(_canonical_base64(part) or b"") == 20 for part in hashed.groups()
@@ -326,12 +328,28 @@ def _key_admitted(data: str, algorithm: str, blob: str) -> bool:
         return False
     # AsyncSSH reads the whole data, comment included, as ASCII; OpenSSH stops at the blob.
     asyncssh.import_public_key(data)
-    if algorithm != "ssh-rsa":
-        return True
+    return _canonical_key(algorithm, public)
+
+
+def _canonical_key(algorithm: str, public: bytes) -> bool:
+    """Return whether a loaded key blob is the one encoding OpenSSH also reads."""
+    # AsyncSSH compares keys by value, so a padded integer, a compressed point or a
+    # foreign curve would trust a key OpenSSH skips; admit only the minimal encoding.
     packet = SSHPacket(public)
-    packet.get_string()  # algorithm
-    packet.get_mpint()  # public exponent
-    return packet.get_mpint().bit_length() in _RSA_BITS
+    packet.get_string()  # the algorithm, which AsyncSSH checked on import
+    if algorithm == "ssh-rsa":
+        exponent, modulus = packet.get_mpint(), packet.get_mpint()
+        if modulus.bit_length() not in _RSA_BITS:
+            return False
+        fields = MPInt(exponent) + MPInt(modulus)
+    elif algorithm == "ssh-ed25519":
+        fields = String(packet.get_string())
+    else:
+        curve, point = packet.get_string(), packet.get_string()
+        if curve != algorithm.rpartition("-")[2].encode() or point[:1] != b"\x04":
+            return False
+        fields = String(curve) + String(point)
+    return String(algorithm) + fields == public
 
 
 def _address_split(field: str, name: str) -> bool:

@@ -254,9 +254,10 @@ def _mpint(value: int) -> bytes:
     return value.to_bytes((value.bit_length() + 8) // 8, "big")
 
 
-def _rsa(bits: int, exponent: int = 65537) -> str:
+def _rsa(bits: int, exponent: int = 65537, pad: int = 0) -> str:
     """Return an ssh-rsa key line body with a modulus of exactly ``bits`` bits."""
-    return "ssh-rsa " + _blob(b"ssh-rsa", _mpint(exponent), _mpint(2 ** (bits - 1) + 1))
+    padded = bytes(pad) + _mpint(exponent)
+    return "ssh-rsa " + _blob(b"ssh-rsa", padded, _mpint(2 ** (bits - 1) + 1))
 
 
 # The P-256 base point: a valid public point, so both clients load the key.
@@ -265,6 +266,14 @@ P256 = bytes.fromhex(
     "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"  # pragma: allowlist secret -- public P-256 base point
 )
 ECDSA_KEY = "ecdsa-sha2-nistp256 " + _blob(b"ecdsa-sha2-nistp256", b"nistp256", P256)
+# The same point compressed (its y is odd), which only AsyncSSH decodes.
+COMPRESSED_KEY = "ecdsa-sha2-nistp256 " + _blob(
+    b"ecdsa-sha2-nistp256", b"nistp256", b"\x03" + P256[1:33]
+)
+_P384 = asyncssh.generate_private_key("ecdsa-sha2-nistp384").public_data[-97:]
+CURVE_MISMATCH_KEY = "ecdsa-sha2-nistp256 " + _blob(
+    b"ecdsa-sha2-nistp256", b"nistp384", _P384
+)
 DSS_KEY = "ssh-dss " + _blob(b"ssh-dss", *map(_mpint, (2**1023 + 1, 2**159 + 1, 2, 2)))
 ED448_KEY = "ssh-ed448 " + _blob(b"ssh-ed448", bytes(57))
 # AsyncSSH raises OverflowError, not ValueError, importing this negative exponent.
@@ -341,9 +350,11 @@ AGREED_ENTRIES = [
     f"\n \t\n\t{LOOKUP} {ECDSA_KEY}  \n",
     f"{LOOKUP} {_rsa(1024)}\n",
     f"{LOOKUP} {_rsa(16384)}\n",
+    f"{LOOKUP},{'a' * 1022} {KEY}\n",
+    f"!{'a' * 1022},{LOOKUP} {KEY}\n",
 ]
 AGREED_IDS = ["crlf", "non-ascii-wildcard", "hash-agreed", "ca", "revoked", "ecdsa"]
-AGREED_IDS += ["rsa-1024", "rsa-16384"]
+AGREED_IDS += ["rsa-1024", "rsa-16384", "subpattern-1022", "negated-1022"]
 # Canonical "...vo=" salt; "vp=" sets the two unused bits, which only AsyncSSH ignores.
 _SALT = base64.b64encode(b"\xfa" * 20).decode()
 # One entry each, outside the admitted grammar; the clients read each differently for LOOKUP.
@@ -361,10 +372,18 @@ GRAMMAR_ENTRIES = [
     f"{LOOKUP} {_rsa(1023)}\n",
     f"{LOOKUP} {_rsa(16385)}\n",
     f"@revoked {LOOKUP} {KEY} \u00e9\n",
+    f"{LOOKUP} {COMPRESSED_KEY}\n",
+    f"@cert-authority {LOOKUP} {COMPRESSED_KEY}\n",
+    f"{LOOKUP} {CURVE_MISMATCH_KEY}\n",
+    f"{LOOKUP} {_rsa(2048, pad=2100)}\n",
+    f"{LOOKUP},{'a' * 1023} {KEY}\n",
+    f"!{'a' * 1023},{LOOKUP} {KEY}\n",
 ]
 GRAMMAR_IDS = ["hash-list", "salt-bits", "salt-junk", "salt-short", "key-junk"]
 GRAMMAR_IDS += ["ca-spaced", "revoked-spaced", "ca-tab", "dss", "ed448"]
-GRAMMAR_IDS += ["rsa-1023", "rsa-16385", "comment-non-ascii"]
+GRAMMAR_IDS += ["rsa-1023", "rsa-16385", "comment-non-ascii", "ecdsa-compressed"]
+GRAMMAR_IDS += ["ca-compressed", "curve-mismatch", "rsa-padded"]
+GRAMMAR_IDS += ["subpattern-1023", "negated-subpattern-1023"]
 # (HostName or HostKeyAlias, entry): AsyncSSH reads an address pattern as a network.
 ADDRESS_ENTRIES = [
     ("192.0.2.10", f"192.0.2.0/24,x.* {KEY}\n"),
@@ -513,6 +532,7 @@ def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
         ],
         (f"{LOOKUP} ssh-rsa {KEY.split()[1]}\n".encode(), 1, GRAMMAR_REFUSAL),
         (f"@revoked\t{KEY}\n".encode(), 1, GRAMMAR_REFUSAL),
+        (f"{LOOKUP} {_rsa(2048, pad=1)}\n".encode(), 1, GRAMMAR_REFUSAL),
         *[(text.encode(), 1, GRAMMAR_REFUSAL) for text in GRAMMAR_ENTRIES],
         (f"other.test {KEY}\n\n{GRAMMAR_ENTRIES[0]}".encode(), 3, GRAMMAR_REFUSAL),
         (f",other.test {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
@@ -521,6 +541,7 @@ def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
     ids=[*SPACING_IDS, "comment-nbsp", "not-utf8", "marker", "no-key"]
     + ["hash-padding", "hash-fields", "hash-short", "rsa-exponent"]
     + ["rsa-exponent-1", "rsa-exponent-even", "type-mismatch", "marker-tab"]
+    + ["rsa-zero-byte"]
     + GRAMMAR_IDS
     + ["later", "empty", "hash"],
 )
