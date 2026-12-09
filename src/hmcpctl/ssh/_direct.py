@@ -332,9 +332,9 @@ def _known_hosts(target: str, name: str) -> _NameOnlyKnownHosts:
             raise _known_hosts_refusal(number, _SPACING)
         if any(_uppercase_applies(f, name) for f in _host_fields(line)):
             raise _known_hosts_refusal(number, _MIXED_CASE_PATTERN)
-        # Loading parses address patterns with numeric-only getaddrinfo (no DNS);
-        # the empty-name check avoids SSHKnownHosts.match, which resolves no names
-        # either but would parse the empty lookup name the same way.
+        # Loading parses wildcard and address patterns with numeric-only getaddrinfo
+        # (no DNS). The empty-name check reads fields directly: SSHKnownHosts.match
+        # would call getaddrinfo for every line, exact entries included.
         try:
             trusted.load(line)
             empty = any(map(_matches_empty_name, _asyncssh_field(line)))
