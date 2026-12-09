@@ -12,16 +12,16 @@ OpenSSH, so it can trust a `known_hosts` key OpenSSH would not.
 In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownership change):
 
 1. `_known_hosts(target, name)` replaces `_known_hosts_case`. It reads the resolved file once,
-   decodes strict UTF-8 (a decode error refuses at the line holding the bad byte), and for each
-   LF line, after removing one trailing CR, refuses in this order: a `str.isspace()` character
-   other than space or tab, or NUL; ADR 0411's uppercase check (now on the line alone); a line AsyncSSH's
-   `load` raises `ValueError` on; an AsyncSSH host field with an empty comma-separated pattern
-   or hashing the empty string (not via `match`, which calls `getaddrinfo`). It returns a `_NameOnlyKnownHosts` loaded from the checked lines.
+   decodes strict UTF-8 (refusing at the bad byte's line), and for each LF line, less one
+   trailing CR, refuses in this order: NUL or a `str.isspace()` character other than space or
+   tab; ADR 0411's uppercase check (now on the line alone); a line AsyncSSH's `load` or the
+   hash decode raises `ValueError` on; an AsyncSSH host field with an empty comma-separated
+   pattern or hashing the empty string. Loading calls only numeric
+   `getaddrinfo` (no DNS). It returns a `_NameOnlyKnownHosts` loaded from the checked lines.
 2. `_NameOnlyKnownHosts(asyncssh.SSHKnownHosts)` overrides `match` to pass an empty address.
 3. `_trust_sources` returns the three paths and that object; `_selection` returns it third;
    `connection_overrides` binds it as `known_hosts`. `DirectSSH` is unchanged.
-4. `tests/test_live_st42_connection.py`: its `known_hosts` override assertion moves from the
-   path to the name-only object (outside the #2167 file hint; named in the PR).
+4. `tests/test_live_st42_connection.py`: its `known_hosts` assertion expects the bound object.
 
 ### Failure model
 
@@ -34,7 +34,8 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownersh
 - Covered elsewhere: letter case (ADR 0411), alias forms (ADR 0409, 0410), X.509 trust
   sources (unchanged).
 
-Threat model: the bound file is the operator's own; AsyncSSH now matches as OpenSSH's name lookup does.
+Threat model: the bound file is the operator's own; AsyncSSH now matches as OpenSSH's name
+lookup does.
 
 ## Success
 
