@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import binascii
 import hashlib
+import hmac
 import os
 import re
 import string
@@ -60,6 +62,17 @@ _MIXED_CASE_HOST = (
 _MIXED_CASE_PATTERN = (
     "host pattern has uppercase letters, which OpenSSH lowercases and AsyncSSH "
     "matches as written; write the pattern in lowercase"
+)
+# ADR 0412: the line forms and entries OpenSSH and AsyncSSH read differently.
+_SPACING = (
+    "has a line break, NUL or space other than space and tab, which OpenSSH and "
+    "AsyncSSH read differently; remove it"
+)
+_NOT_UTF8 = "is not UTF-8 text; write the file in UTF-8"
+_UNLOADABLE = "is an entry AsyncSSH cannot read; correct or remove the line"
+_EMPTY_NAME = (
+    "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
+    "ignores the peer address; remove the pattern"
 )
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _TRUST_REMEDY = "ST42 requires an accessible active trust source of the configured type"
@@ -259,48 +272,106 @@ def _uppercase_applies(field: str, name: str) -> bool:
     )
 
 
+def _asyncssh_field(piece: str) -> list[str]:
+    """Return the host-pattern field of one entry as AsyncSSH reads it, if any."""
+    entry = piece.strip()
+    if entry.startswith("#"):
+        return []
+    # AsyncSSH reads the first word after "@" as the marker, so "@ revoked" is one.
+    return entry[1:].split()[1:2] if entry.startswith("@") else entry.split()[:1]
+
+
 def _host_fields(piece: str):
     """Yield the host-pattern field of one entry as OpenSSH and as AsyncSSH read it."""
-    openssh, asyncssh = piece.strip(" \t"), piece.strip()
+    openssh = piece.strip(" \t")
     # Both clients skip a comment line before reading a marker, never after one.
     if not openssh.startswith("#"):
         fields = re.split(r"[ \t]+", openssh)
         yield from fields[1:2] if fields[0].startswith("@") else fields[:1]
-    if not asyncssh.startswith("#"):
-        # AsyncSSH reads the first word after "@" as the marker, so "@ revoked" is one.
-        marked = asyncssh.startswith("@")
-        yield from asyncssh[1:].split()[1:2] if marked else asyncssh.split()[:1]
+    yield from _asyncssh_field(piece)
 
 
-def _known_hosts_case(target: str, name: str) -> None:
-    """Refuse an applicable known-hosts entry whose host patterns have uppercase."""
+def _matches_empty_name(field: str) -> bool:
+    """Return whether AsyncSSH matches a loaded host field for an empty address."""
+    if field.startswith("|"):
+        # AsyncSSH skips a line whose key it cannot import before checking the hash,
+        # so a malformed hash raises ValueError here, which the caller refuses.
+        _, salt, digest = field[1:].split("|")
+        empty = hmac.new(binascii.a2b_base64(salt), b"", hashlib.sha1).digest()
+        return empty == binascii.a2b_base64(digest)
+    return "" in field.split(",")
+
+
+class _NameOnlyKnownHosts(asyncssh.SSHKnownHosts):
+    """Known hosts matched on the lookup name only, as OpenSSH's default lookup does."""
+
+    def match(self, host: str, addr: str, port: int | None):
+        return super().match(host, "", port)
+
+
+def _known_hosts_refusal(number: int, reason: str) -> ValueError:
+    return ValueError(f"Direct SSH known_hosts line {number}: {reason}")
+
+
+def _undecodable_line(data: bytes) -> int | None:
+    """Return the number of the first line that is not UTF-8 text, if any."""
     try:
-        text = Path(target).read_bytes().decode("utf-8", "surrogateescape")
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return data.count(b"\n", 0, error.start) + 1
+    return None
+
+
+def _line_refusal(trusted: _NameOnlyKnownHosts, line: str, name: str) -> str | None:
+    """Load one line into the known hosts, or return why it refuses."""
+    if any(c == "\0" or (c.isspace() and c not in " \t") for c in line):
+        return _SPACING
+    if any(_uppercase_applies(f, name) for f in _host_fields(line)):
+        return _MIXED_CASE_PATTERN
+    # Loading parses wildcard and address patterns with numeric-only getaddrinfo
+    # (no DNS). The empty-name check reads fields directly: SSHKnownHosts.match
+    # would call getaddrinfo for every line, exact entries included.
+    try:
+        trusted.load(line)
+        empty = any(map(_matches_empty_name, _asyncssh_field(line)))
+    except (ValueError, OverflowError):  # OverflowError: e.g. a negative RSA exponent
+        return _UNLOADABLE
+    return _EMPTY_NAME if empty else None
+
+
+def _known_hosts(target: str, name: str) -> _NameOnlyKnownHosts:
+    """Return the known hosts loaded from the checked text, refusing ADR 0411/0412 lines."""
+    try:
+        data = Path(target).read_bytes()
     except OSError:
         raise ValueError(_TRUST_REMEDY) from None
-    # OpenSSH ends lines at LF only; AsyncSSH also ends them where splitlines does.
-    for number, line in enumerate(text.split("\n"), 1):
-        for piece in (line, *line.splitlines()):
-            if any(_uppercase_applies(f, name) for f in _host_fields(piece)):
-                raise ValueError(
-                    f"Direct SSH known_hosts line {number}: {_MIXED_CASE_PATTERN}"
-                )
+    # Refusals are raised outside any handler: AsyncSSH and codec errors quote the line.
+    number = _undecodable_line(data)
+    if number is not None:
+        raise _known_hosts_refusal(number, _NOT_UTF8)
+    trusted = _NameOnlyKnownHosts()
+    # OpenSSH ends lines at LF and NUL; AsyncSSH also wherever str.splitlines does.
+    for number, line in enumerate(data.decode("utf-8").split("\n"), 1):
+        reason = _line_refusal(trusted, line.removesuffix("\r"), name)
+        if reason is not None:
+            raise _known_hosts_refusal(number, reason)
+    return trusted
 
 
 def _trust_sources(
     config: HMCConfig, directory: Path, name: str
-) -> tuple[str | None, str | None, str | None]:
-    """Return the known-hosts file, X.509 bundle and X.509 directory in effect."""
+) -> tuple[tuple[str | None, str | None, str | None], _NameOnlyKnownHosts | None]:
+    """Return the known-hosts file, X.509 bundle and directory, and the checked hosts."""
     if not config.ssh_verify_host_key:
-        return None, None, None
+        return (None, None, None), None
     known_hosts = _trust_target(directory / "known_hosts")
-    _known_hosts_case(known_hosts, name)
+    trusted = _known_hosts(known_hosts, name)
     bundle, certs = directory / "ca-bundle.crt", directory / "crt"
     return (
         known_hosts,
         _trust_target(bundle) if os.access(bundle, os.R_OK) else None,
         _trust_target(certs, directory=True) if certs.is_dir() else None,
-    )
+    ), trusted
 
 
 def _selection(config: HMCConfig):
@@ -322,16 +393,14 @@ def _selection(config: HMCConfig):
         key_path = _home_path(Path(config.ssh_key_file), _KEY_PATH_REMEDY)
         key, companion, pair = _load_key(key_path)
         identity = hashlib.sha256(pair.public_data).hexdigest()
-    return DirectSSH(
-        config.host,
-        22,
-        config.user,
-        alias,
-        *_trust_sources(config, directory, alias or config.host),
-        key,
-        companion,
-        identity,
-    ), pair
+    sources, trusted = _trust_sources(config, directory, alias or config.host)
+    return (
+        DirectSSH(
+            config.host, 22, config.user, alias, *sources, key, companion, identity
+        ),
+        pair,
+        trusted,
+    )
 
 
 def resolve(config: HMCConfig) -> DirectSSH:
@@ -362,7 +431,7 @@ def connection_overrides(config: HMCConfig) -> dict:
     scoped = _BOUND.get()
     if scoped is None:
         return {}
-    current, pair = _selection(config)
+    current, pair, trusted = _selection(config)
     if current != scoped[1]:
         raise ValueError("The served SSH destination, account or trust source changed")
     overrides = {
@@ -370,7 +439,7 @@ def connection_overrides(config: HMCConfig) -> dict:
         "port": current.port,
         "config": None,
         "host_key_alias": current.alias,
-        "known_hosts": current.known_hosts,
+        "known_hosts": trusted,
         "x509_trusted_certs": current.x509_bundle or [],
         "x509_trusted_cert_paths": [current.x509_directory]
         if current.x509_directory
