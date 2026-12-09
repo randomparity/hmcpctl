@@ -6,26 +6,6 @@ import csv
 import re
 import shlex
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING
-
-from ..documents.lpar_affinity_group import AffinityGroupID, validate_affinity_group_id
-from ..documents.lpar_creation_memory import LparCreationMemory
-from ..documents.lpar_hardware_memory import hardware_memory_pairs
-from ..documents.lpar_io import LparPhysicalIO
-from ..documents.lpar_memory_layout import LparMemoryLayout
-from ..documents.lpar_security_policy import LparSecurityPolicy
-from ..documents.lpar_serial import VirtualSerialAdapter, validate_serial_input
-from ..documents.lpar_start import LparStartSettings
-from ..documents.lpar_vscsi import (
-    VirtualScsiClientAdapter,
-    validate_tagged_vscsi,
-    validate_vscsi_input,
-)
-from ..documents.lpar_vtpm import LparVtpmSettings
-from .lpar_io import creation_io_record
-
-if TYPE_CHECKING:
-    from hmcpctl.documents.lpar_io import SriovLogicalPortAssignment
 
 from pydantic import TypeAdapter
 
@@ -36,12 +16,27 @@ from ..documents.lpar import (
     LparReportingSettings,
     LparResources,
     LparSettings,
+    PartitionCreationSpec,
     reject_update_only_processor_fields,
     shared_units_over_vcpus,
     shared_vcpu_defaults,
 )
+from ..documents.lpar_affinity_group import validate_affinity_group_id
+from ..documents.lpar_creation_memory import LparCreationMemory
+from ..documents.lpar_hardware_memory import hardware_memory_pairs
+from ..documents.lpar_io import LparPhysicalIO
+from ..documents.lpar_memory_layout import LparMemoryLayout
+from ..documents.lpar_security_policy import LparSecurityPolicy
+from ..documents.lpar_serial import validate_serial_input
+from ..documents.lpar_start import LparStartSettings
+from ..documents.lpar_vscsi import (
+    validate_tagged_vscsi,
+    validate_vscsi_input,
+)
+from ..documents.lpar_vtpm import LparVtpmSettings
 from ..documents.native_records import build_attribute_record, build_filter
 from .description_validation import validate_lpar_description
+from .lpar_io import creation_io_record
 from .profiles import set_lpar_description
 from .transport import HMCCLIError, run_hmc_command
 
@@ -156,29 +151,7 @@ async def stamp_lpar_ownership(
 
 
 async def create_lpar_via_cli(
-    config: HMCConfig,
-    system_name: str,
-    name: str,
-    partition_type: str = "AIX/Linux",
-    resources: LparResources = LparResources(),
-    max_virtual_slots: int | None = None,
-    profile_name: str | None = DEFAULT_PROFILE_NAME,
-    *,
-    partition_id: int | None = None,
-    settings: LparSettings | None = None,
-    reporting_settings: LparReportingSettings | None = None,
-    vtpm_settings: LparVtpmSettings | None = None,
-    security_policy: LparSecurityPolicy | None = None,
-    physical_io: LparPhysicalIO | None = None,
-    creation_sriov: tuple[SriovLogicalPortAssignment, ...] = (),
-    hardware_mem_encryption: bool | None = None,
-    hardware_mem_expansion: bool | None = None,
-    memory_layout: LparMemoryLayout | None = None,
-    virtual_serial_adapters: tuple[VirtualSerialAdapter, ...] = (),
-    creation_memory: LparCreationMemory | None = None,
-    affinity_group_id: AffinityGroupID | None = None,
-    start_settings: LparStartSettings | None = None,
-    virtual_scsi_adapters: tuple[VirtualScsiClientAdapter, ...] = (),
+    config: HMCConfig, system_name: str, spec: PartitionCreationSpec
 ) -> str:
     """Create an LPAR via ``mksyscfg`` over SSH.
 
@@ -202,71 +175,65 @@ async def create_lpar_via_cli(
     processor mode's ``sharing_mode``. Omitted values take the defaults of
     :func:`complete_create_resources`, which the REST create uses too.
     """
-    if start_settings is not None:
-        if not isinstance(start_settings, LparStartSettings):
-            raise TypeError("start_settings must be LparStartSettings")
-        start_settings.validate_creation(partition_type)
-        if start_settings.power_ctrl_lpar_names is not None:
-            raise ValueError(
-                "Power controller names must be resolved before native create"
-            )
-    if creation_memory is not None and not isinstance(
-        creation_memory, LparCreationMemory
-    ):
+    name = spec.name
+    partition_type = spec.environment
+    max_virtual_slots = spec.max_virtual_slots
+    start_settings = spec.start_settings
+    creation_memory = spec.creation_memory
+    memory_layout = spec.memory_layout
+    if not isinstance(start_settings, LparStartSettings):
+        raise TypeError("start_settings must be LparStartSettings")
+    start_settings.validate_creation(partition_type)
+    if start_settings.power_ctrl_lpar_names is not None:
+        raise ValueError("Power controller names must be resolved before native create")
+    if not isinstance(creation_memory, LparCreationMemory):
         raise TypeError("creation_memory must be LparCreationMemory")
-    memory_pairs = creation_memory.pairs() if creation_memory is not None else []
-    serial_value = validate_serial_input(virtual_serial_adapters, max_virtual_slots)
-    scsi_value = validate_vscsi_input(
-        virtual_scsi_adapters, max_virtual_slots, virtual_serial_adapters
+    memory_pairs = creation_memory.pairs()
+    serial_value = validate_serial_input(
+        spec.virtual_serial_adapters, max_virtual_slots
     )
-    require_ibmi_console(partition_type, physical_io)
-    validate_tagged_vscsi(physical_io or LparPhysicalIO(), virtual_scsi_adapters)
-    if memory_layout is not None:
-        if not isinstance(memory_layout, LparMemoryLayout):
-            raise TypeError("memory_layout must be LparMemoryLayout")
-        memory_layout.validate_creation(partition_type)
-    layout_pairs = memory_layout.pairs() if memory_layout is not None else []
+    scsi_value = validate_vscsi_input(
+        spec.virtual_scsi_adapters, max_virtual_slots, spec.virtual_serial_adapters
+    )
+    require_ibmi_console(partition_type, spec.physical_io)
+    validate_tagged_vscsi(spec.physical_io, spec.virtual_scsi_adapters)
+    if not isinstance(memory_layout, LparMemoryLayout):
+        raise TypeError("memory_layout must be LparMemoryLayout")
+    memory_layout.validate_creation(partition_type)
+    layout_pairs = memory_layout.pairs()
+    affinity_group_id = spec.affinity_group_id
     validate_affinity_group_id(affinity_group_id)
     hardware_pairs = hardware_memory_pairs(
-        hardware_mem_encryption, hardware_mem_expansion
+        spec.hardware_mem_encryption, spec.hardware_mem_expansion
     )
-    if reporting_settings is not None:
-        reporting_settings.validate_context("create", partition_type)
-    if vtpm_settings is not None:
-        if not isinstance(vtpm_settings, LparVtpmSettings):
-            raise TypeError("vtpm_settings must be LparVtpmSettings")
-        vtpm_settings.validate_creation(partition_type)
-    if security_policy is not None:
-        if not isinstance(security_policy, LparSecurityPolicy):
-            raise TypeError("security_policy must be LparSecurityPolicy")
-        security_policy.validate_creation(partition_type)
+    spec.reporting_settings.validate_context("create", partition_type)
+    if not isinstance(spec.vtpm_settings, LparVtpmSettings):
+        raise TypeError("vtpm_settings must be LparVtpmSettings")
+    spec.vtpm_settings.validate_creation(partition_type)
+    if not isinstance(spec.security_policy, LparSecurityPolicy):
+        raise TypeError("security_policy must be LparSecurityPolicy")
+    spec.security_policy.validate_creation(partition_type)
     config_pairs: list[tuple[str, object]] = [
         ("name", name),
         ("lpar_env", _lpar_environment(partition_type)),
     ]
-    if profile_name is not None:
-        config_pairs.append(("profile_name", profile_name))
+    if spec.profile_name is not None:
+        config_pairs.append(("profile_name", spec.profile_name))
     if affinity_group_id is not None:
         config_pairs.append(("affinity_group_id", affinity_group_id))
     config_pairs.extend(hardware_pairs)
     config_pairs.extend(layout_pairs)
     config_pairs.extend(memory_pairs)
-    if start_settings is not None:
-        config_pairs.extend(start_settings.pairs())
-    config_pairs.extend(_lpar_resource_pairs(resources, max_virtual_slots))
-    if partition_id is not None:
-        config_pairs.append(("lpar_id", partition_id))
-    if settings is not None:
-        config_pairs.extend(settings.pairs())
-        if settings.kvm_capable is True:
-            config_pairs.append(("lpar_proc_compat_mode", "POWER10"))
-    if reporting_settings is not None:
-        config_pairs.extend(reporting_settings.pairs())
-    if vtpm_settings is not None:
-        config_pairs.extend(vtpm_settings.pairs())
-
-    if security_policy is not None:
-        config_pairs.extend(security_policy.pairs())
+    config_pairs.extend(start_settings.pairs())
+    config_pairs.extend(_lpar_resource_pairs(spec.resources, max_virtual_slots))
+    if spec.partition_id is not None:
+        config_pairs.append(("lpar_id", spec.partition_id))
+    config_pairs.extend(spec.settings.pairs())
+    if spec.settings.kvm_capable is True:
+        config_pairs.append(("lpar_proc_compat_mode", "POWER10"))
+    config_pairs.extend(spec.reporting_settings.pairs())
+    config_pairs.extend(spec.vtpm_settings.pairs())
+    config_pairs.extend(spec.security_policy.pairs())
 
     # Two guards at two layers, neither substituting for the other:
     # build_attribute_record keeps the record's own ',' and '=' delimiters
@@ -274,14 +241,14 @@ async def create_lpar_via_cli(
     # keeps the whole record one word for the remote shell, which runs first and
     # strips the quotes before the HMC ever sees the text.
     config_str = build_attribute_record(config_pairs)
-    extra = creation_io_record(physical_io or LparPhysicalIO(), creation_sriov)
+    extra = creation_io_record(spec.physical_io, spec.creation_sriov)
     if extra:
         config_str += "," + extra
     if serial_value:
         config_str += ',"virtual_serial_adapters=' + serial_value + '"'
     if scsi_value:
         config_str += ',"virtual_scsi_adapters=' + scsi_value + '"'
-    if start_settings is not None and start_settings.power_ctrl_lpar_ids is not None:
+    if start_settings.power_ctrl_lpar_ids is not None:
         config_str += "," + build_attribute_record(
             [
                 (

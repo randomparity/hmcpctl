@@ -1,7 +1,9 @@
 """PartitionCreationSpec: the shared native creation value and its LPAR converter."""
 
+import shlex
 from dataclasses import FrozenInstanceError, fields, replace
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -95,33 +97,12 @@ def test_controller_mode_profile_name_none_survives_replace():
 
 
 @pytest.mark.asyncio
-async def test_empty_feature_dataclasses_match_none_in_the_native_record(monkeypatch):
-    commands = []
-
-    async def command(_config, cmd):
-        commands.append(cmd)
-        return ""
-
+async def test_default_spec_is_the_all_resources_record(monkeypatch):
+    command = AsyncMock(return_value="")
     monkeypatch.setattr(native, "run_hmc_command", command)
-    spec = PartitionCreationSpec("part-R1")
-    config = HMCConfig.from_mapping({})
-    await native.create_lpar_via_cli(config, "sys-R1", "part-R1")
     await native.create_lpar_via_cli(
-        config,
-        "sys-R1",
-        spec.name,
-        spec.environment,
-        spec.resources,
-        spec.max_virtual_slots,
-        spec.profile_name,
-        settings=spec.settings,
-        reporting_settings=spec.reporting_settings,
-        vtpm_settings=spec.vtpm_settings,
-        security_policy=spec.security_policy,
-        physical_io=spec.physical_io,
-        memory_layout=spec.memory_layout,
-        creation_memory=spec.creation_memory,
-        start_settings=spec.start_settings,
+        HMCConfig.from_mapping({}), "sys-R1", PartitionCreationSpec("part-R1")
     )
-    assert len(commands) == 2
-    assert commands[0] == commands[1]
+    assert shlex.split(command.await_args.args[1])[-1] == (
+        "name=part-R1,lpar_env=aixlinux,profile_name=default_profile,all_resources=1"
+    )

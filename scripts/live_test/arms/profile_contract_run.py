@@ -11,6 +11,7 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
 
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.operations.lpar.core import delete_lpar
 from hmcpctl.operations.lpar.ownership import (
     authorize_lpar_ownership_description,
@@ -309,10 +310,12 @@ async def create(api, journal):
     await create_lpar_via_cli(
         api.config,
         packet["mtms"],
-        packet["fixture"],
-        resources=fixture_safety.resources(),
-        max_virtual_slots=2,
-        profile_name=packet["base"],
+        PartitionCreationSpec(
+            packet["fixture"],
+            resources=fixture_safety.resources(),
+            max_virtual_slots=2,
+            profile_name=packet["base"],
+        ),
     )
     names = {packet["base"]: 512}
     await observe(api, journal, names, owned=False)

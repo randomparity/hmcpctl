@@ -13,6 +13,7 @@ import pytest
 from defusedxml import ElementTree as DET
 
 from hmcpctl.documents.adapters import (
+    ClientNetworkAdapterSpec,
     build_client_network_adapter_document,
     build_vfc_adapter_document,
     build_vscsi_adapter_document,
@@ -71,7 +72,15 @@ def test_vscsi_adapter_matches_fixture() -> None:
 LINK = "https://hmc.example.invalid/rest/api/uom/LogicalPartition/lpar-1"
 RECORDED = [
     (
-        build_client_network_adapter_document(42, 3, 1, True, "020000000001"),
+        build_client_network_adapter_document(
+            ClientNetworkAdapterSpec(
+                port_vlan_id=42,
+                slot_number=3,
+                virtual_switch_id=1,
+                tagged=True,
+                mac_address="020000000001",
+            )
+        ),
         {
             "VirtualSlotNumber": "COD",
             "VirtualSwitchID": "ROR",
@@ -221,7 +230,13 @@ BUILT = {
     "vscsi-adapter": build_vscsi_adapter_document(1, 2, 3),
     "vfc-adapter": build_vfc_adapter_document(1, 2, 3),
     "network-adapter": build_client_network_adapter_document(
-        1, 2, 0, True, "020000000001"
+        ClientNetworkAdapterSpec(
+            port_vlan_id=1,
+            slot_number=2,
+            virtual_switch_id=0,
+            tagged=True,
+            mac_address="020000000001",
+        )
     ),
     "volume-group": build_volume_group_document("vg1", ["hdisk1"]),
     "virtual-disk": build_virtual_disk_element("lv1", 1024),

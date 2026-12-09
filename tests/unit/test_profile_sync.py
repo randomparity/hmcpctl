@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.profiles.sync import (
     ChangeLocation,
@@ -240,7 +241,10 @@ def _operations():
         (
             "add_network_adapter",
             lambda h: adapters.add_network_adapter(
-                h, LPAR_UUID, 1, system_name_or_uuid=None
+                h,
+                LPAR_UUID,
+                ClientNetworkAdapterSpec(port_vlan_id=1),
+                system_name_or_uuid=None,
             ),
         ),
         (

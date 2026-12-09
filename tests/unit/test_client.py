@@ -35,6 +35,7 @@ from hmcpctl.client.core import (
     TLSVerificationDisabledWarning,
 )
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.jobs import build_job_request
 from hmcpctl.xmlutil import localname
@@ -1439,7 +1440,8 @@ async def test_add_network_adapter(mock_hmc):
     ).mock(return_value=httpx.Response(201, text=ADAPTER_ENTRY))
     async with HMCClient(make_config()) as hmc:
         adapter = await hmc.add_network_adapter(
-            "33333333-3333-3333-3333-333333333333", port_vlan_id=100, slot_number=9
+            "33333333-3333-3333-3333-333333333333",
+            ClientNetworkAdapterSpec(port_vlan_id=100, slot_number=9),
         )
     assert route.called
     body = route.calls.last.request.content.decode()

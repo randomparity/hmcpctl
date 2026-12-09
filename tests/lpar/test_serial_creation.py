@@ -16,6 +16,7 @@ from hmcpctl.documents.lpar import (
     LparReportingSettings,
     LparResources,
     LparSettings,
+    PartitionCreationSpec,
     build_vios_document,
 )
 from hmcpctl.documents.lpar_io import LparPhysicalIO
@@ -429,14 +430,16 @@ async def test_native_writer_composes_c12_and_serial_once(monkeypatch):
     await native.create_lpar_via_cli(
         HMCConfig.from_mapping({}),
         "system",
-        "new",
-        "OS400",
-        LparResources(desired_memory=1024),
-        max_virtual_slots=8,
-        physical_io=LparPhysicalIO(lpar_io_pool_ids=("0", "2"), console_slot="hmc"),
-        virtual_serial_adapters=(
-            Adapter(2, "server", False, 0),
-            Adapter(3, "server", True),
+        PartitionCreationSpec(
+            "new",
+            environment="OS400",
+            resources=LparResources(desired_memory=1024),
+            max_virtual_slots=8,
+            physical_io=LparPhysicalIO(lpar_io_pool_ids=("0", "2"), console_slot="hmc"),
+            virtual_serial_adapters=(
+                Adapter(2, "server", False, 0),
+                Adapter(3, "server", True),
+            ),
         ),
     )
     command.assert_awaited_once()
@@ -454,8 +457,7 @@ async def test_native_serial_validation_precedes_transport(monkeypatch):
         await native.create_lpar_via_cli(
             HMCConfig.from_mapping({}),
             "system",
-            "new",
-            virtual_serial_adapters=(ADAPTER,),
+            PartitionCreationSpec("new", virtual_serial_adapters=(ADAPTER,)),
         )
     command.assert_not_awaited()
 

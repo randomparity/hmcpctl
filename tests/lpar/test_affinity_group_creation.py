@@ -704,6 +704,7 @@ def test_affinity_appends_after_landed_memory_layout_inputs():
     import inspect
     from dataclasses import fields
 
+    from hmcpctl.documents.lpar import PartitionCreationSpec
     from hmcpctl.ssh.lpar import create_lpar_via_cli
 
     assert [item.name for item in fields(core.LparCreation)][-6:] == [
@@ -729,7 +730,12 @@ def test_affinity_appends_after_landed_memory_layout_inputs():
         "affinity_group_id",
         "start_settings",
     ]
-    assert list(inspect.signature(create_lpar_via_cli).parameters)[-6:] == [
+    assert list(inspect.signature(create_lpar_via_cli).parameters) == [
+        "config",
+        "system_name",
+        "spec",
+    ]
+    assert [item.name for item in fields(PartitionCreationSpec)][-6:] == [
         "memory_layout",
         "virtual_serial_adapters",
         "creation_memory",

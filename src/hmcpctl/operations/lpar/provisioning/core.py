@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.documents.lpar import (
     LparResources,
     PartitionType,
@@ -309,14 +310,10 @@ async def _read_change_location(
 async def _add_network(
     hmc: HMCClient, lpar_uuid: str, port_vlan_id: int, mac: str | None = None
 ) -> dict[str, Any] | None:
-    return await hmc.add_network_adapter(
-        lpar_uuid,
-        port_vlan_id,
-        slot_number=None,
-        virtual_switch_id=None,
-        tagged=False,
-        mac_address=mac.replace(":", "") if mac else None,
+    spec = ClientNetworkAdapterSpec(
+        port_vlan_id=port_vlan_id, mac_address=mac.replace(":", "") if mac else None
     )
+    return await hmc.add_network_adapter(lpar_uuid, spec)
 
 
 async def _map_storage(

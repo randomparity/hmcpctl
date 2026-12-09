@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_io import (
     LparPhysicalIO,
     ProfileIoSlot,
@@ -112,10 +113,12 @@ def test_native_render_refuses_before_any_command(monkeypatch, io, match):
             create_lpar_via_cli(
                 config,
                 "sys-R1",
-                "example-lpar",
-                "OS400",
-                LparResources(desired_memory=1024),
-                physical_io=io,
+                PartitionCreationSpec(
+                    "example-lpar",
+                    environment="OS400",
+                    resources=LparResources(desired_memory=1024),
+                    physical_io=io,
+                ),
             )
         )
     command.assert_not_awaited()
