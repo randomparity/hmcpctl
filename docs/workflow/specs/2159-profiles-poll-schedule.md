@@ -36,11 +36,13 @@ call raised, so the construction point decides ordering.
   validation position (`None` uses `_DEFAULT_POLLING`); the boundary passes
   `lambda: PollSchedule(timeout_seconds, poll_interval)`. This follows #2203; the other
   option, building in the lambda (#2204), would move timing ahead of those errors.
-- `_job_version` loses its timing parameters; the factory call replaces its validation.
+- The factory is called once, before `_job_version` reads the console; the result is held in a
+  local and passed to `_profile_job`. `_job_version(hmc)` keeps only the version check.
 
 ### Failure model
 
-1. Actors: a local operator (CLI) and an MCP client, each against one HMC.
+1. Actors: a local operator (CLI), an MCP client, and in-process callers (`persist.py`,
+   `provisioning/operation.py`) that pass no timing and keep the default; each against one HMC.
 2. Invariants: invalid timing is refused before any HMC call with unchanged wording; an
    authorization or input error outranks invalid timing as today; no replay behavior
    changes.
@@ -51,9 +53,9 @@ call raised, so the construction point decides ordering.
 
 ## Success
 
-- Ordering: invalid timing never outranks `PermissionError`, the action/type checks, or
-  boundary argument errors above, and fires before any HMC call otherwise.
-- Wording of the timing `ValueError` is unchanged for all seven functions' boundaries.
+- Ordering: invalid timing never outranks the error classes named under Error ordering, and fires before any HMC call otherwise.
+- Wording of the timing `ValueError` is unchanged for the six public functions' boundaries
+  (four system, two LPAR; the VIOS tools share the LPAR functions).
 - Boundary parameters and defaults (300, 5) are unchanged; schemas and docs regenerate
   with no diff.
 - No in-scope function accepts `timeout_seconds` or `poll_interval`.
