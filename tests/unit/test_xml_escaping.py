@@ -213,13 +213,26 @@ def _sample(annotation: Any, *, tainted: bool) -> Any:
         key, value = get_args(annotation)
         return {_sample(key, tainted=tainted): _sample(value, tainted=tainted)}
     if _structured(annotation):
+        required = _required_members(annotation)
         members = {
             name: _sample(hint, tainted=tainted)
             for name, hint in _member_hints(annotation).items()
-            if _carries_string(hint) or _is_closed_vocabulary(hint)
+            if name in required or _carries_string(hint) or _is_closed_vocabulary(hint)
         }
         return annotation(**members)
     raise UnsupportedAnnotation(annotation)
+
+
+def _required_members(annotation: Any) -> set[str]:
+    """Dataclass fields with no default; a sample cannot construct one without them."""
+    if not dataclasses.is_dataclass(annotation):
+        return set()
+    return {
+        field.name
+        for field in dataclasses.fields(annotation)
+        if field.default is dataclasses.MISSING
+        and field.default_factory is dataclasses.MISSING
+    }
 
 
 def _call_kwargs(
