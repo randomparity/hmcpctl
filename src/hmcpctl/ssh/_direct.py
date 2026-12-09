@@ -262,9 +262,12 @@ def _uppercase_applies(field: str, name: str) -> bool:
 def _host_fields(piece: str):
     """Yield the host-pattern field of one entry as OpenSSH and as AsyncSSH split it."""
     for fields in (re.split(r"[ \t]+", piece.strip(" \t")), piece.split()):
-        if fields and fields[0].startswith("@"):
+        # Both clients skip a comment line before reading a marker, never after one.
+        if not fields or fields[0].startswith("#"):
+            continue
+        if fields[0].startswith("@"):
             fields = fields[1:]
-        if fields and not fields[0].startswith("#"):
+        if fields:
             yield fields[0]
 
 
