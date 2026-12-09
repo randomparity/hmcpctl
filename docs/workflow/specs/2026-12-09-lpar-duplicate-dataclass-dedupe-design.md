@@ -23,7 +23,9 @@ In scope (issue Proposed Change 2 to 4):
   `client/client_profiles.py` beside `PartitionKind`. `StartController` and
   `start.py`'s duplicate `PartitionKind` alias are removed; `start.py`,
   `paging_observation.py`, `paging.py`, the live arm `lpar_boot_start.py` and
-  tests import it from there. No compatibility re-export (ADR 0118).
+  tests import it from there. Field order differs from `StartController`, so
+  every construction in `start.py` and the live arm is by keyword. No
+  compatibility re-export (ADR 0118).
 
 Excluded: `PlanAdapters` dedupe (owner none), MCP parameter description or
 schema changes (owner none). Field metadata on moved classes is untouched, so
@@ -55,7 +57,7 @@ generated tool docs must not change.
   `tests/unit/test_affinity_assessment.py`; red `AttributeError`; green by
   running that file.
 - `PartitionIdentity` consolidation: task-test-not-applicable for a new test;
-  existing `tests/lpar/test_paging_observation.py` and
-  `tests/lpar/test_lpar_start*` / live-arm tests break at import when the
-  rename is incomplete and carry the contract.
+  existing `tests/lpar/test_paging_observation.py`, `tests/lpar/test_start_*.py`
+  and `tests/test_live_lpar_boot_start_arm.py` carry the contract; keyword
+  construction guards the field-order difference.
 - Generated tool docs: `just tool-docs` shows no diff.
