@@ -64,6 +64,12 @@ def environment(monkeypatch, request):
             args["lpar_name_or_uuid"] = args.pop("vios_name_or_uuid")
             args["partition_type"] = "VirtualIOServer"
         args.pop("profile", None)
+        if tool == "hmc_save_current_partition_profile":
+            args["overwrite"] = domain.profile_overwrite(
+                args.pop("overwrite", False),
+                args.pop("expected_etag", None),
+                args.pop("recovery_profile_selector", None),
+            )
         if "patch" in args:
             args["patch"] = ProfilePatch.model_validate(args["patch"])
         try:
