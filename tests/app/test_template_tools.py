@@ -175,6 +175,44 @@ def test_deploy_partition_template_resolves_target_system_name(monkeypatch, mock
     resolver.assert_awaited_once_with(ANY, "system-prod")
 
 
+def test_deploy_partition_template_invalid_timing_precedes_selector_lookup(
+    monkeypatch, mock_hmc
+):
+    """Invalid wait timing raises where the operation validated: before the system lookup."""
+    _hmc_env(monkeypatch)
+    resolver = AsyncMock(return_value=TARGET_SYSTEM_UUID)
+
+    with (
+        patch("hmcpctl.operations.templates.core.resolve_system_uuid", new=resolver),
+        pytest.raises(
+            ValueError, match="timeout_seconds must be greater than or equal to 0"
+        ),
+    ):
+        hmc_deploy_partition_template(
+            "draft-uuid", "system-prod", wait=True, timeout_seconds=-1
+        )
+
+    resolver.assert_not_awaited()
+
+
+def test_deploy_partition_template_wait_false_skips_timing_validation(
+    monkeypatch, mock_hmc
+):
+    _hmc_env(monkeypatch)
+    submit_route = mock_hmc.put(
+        "/rest/api/templates/PartitionTemplate/draft-uuid/do/deploy"
+    ).mock(return_value=httpx.Response(202, text=JOB_ENTRY))
+    resolver = AsyncMock(return_value=TARGET_SYSTEM_UUID)
+
+    with patch("hmcpctl.operations.templates.core.resolve_system_uuid", new=resolver):
+        result = hmc_deploy_partition_template(
+            "draft-uuid", "system-prod", wait=False, timeout_seconds=-1, poll_interval=0
+        )
+
+    assert submit_route.called
+    assert result["ownership_stamped"] is None
+
+
 # ---------------------------------------------------------------------- #
 # wait=True path: deploy blocks until job reaches terminal state
 # ---------------------------------------------------------------------- #
