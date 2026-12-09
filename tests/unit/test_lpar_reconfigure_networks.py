@@ -76,8 +76,9 @@ class NetHMC:
         assert system == SYS
         return [{"Resource": {"NetworkVLANID": str(v)}} for v in sorted(self.vlans)]
 
-    async def add_network_adapter(self, lpar, vlan, *, mac_address=None):
+    async def add_network_adapter(self, lpar, spec):
         assert lpar == LPAR
+        vlan, mac_address = spec.port_vlan_id, spec.mac_address
         self.calls.append(("add", vlan, mac_address))
         if self.add_error is not None:
             raise self.add_error
@@ -615,11 +616,9 @@ class BodyMixin(NetHMC):
         info = {"Version": "10", "Release": "3", "ServicePackName": self.level}
         return {"Resource": {"VersionInfo": info}}
 
-    async def add_network_adapter(self, lpar, vlan, *, mac_address=None):
-        entry = await NetHMC.add_network_adapter(
-            self, lpar, vlan, mac_address=mac_address
-        )
-        self.calls[-1] = f"add {vlan}"
+    async def add_network_adapter(self, lpar, spec):
+        entry = await NetHMC.add_network_adapter(self, lpar, spec)
+        self.calls[-1] = f"add {spec.port_vlan_id}"
         return entry
 
     async def delete_adapter(self, lpar, kind, uuid):
@@ -809,12 +808,12 @@ def test_a_crash_inside_the_add_is_classified_on_resume(body):
     calls = {"n": 0}
     real = body.add_network_adapter
 
-    async def dies(lpar, vlan, *, mac_address=None):
+    async def dies(lpar, spec):
         calls["n"] += 1
         if calls["n"] == 1:
-            await real(lpar, vlan, mac_address=mac_address)
+            await real(lpar, spec)
             raise HMCError("connection reset", None, "")
-        return await real(lpar, vlan, mac_address=mac_address)
+        return await real(lpar, spec)
 
     body.add_network_adapter = dies
     record = _submit({"networks": {"add": [{"port_vlan_id": 30}]}})

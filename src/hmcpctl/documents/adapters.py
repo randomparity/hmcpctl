@@ -250,89 +250,69 @@ class ClientNetworkAdapterPatch:
 
 
 @escapes_string_arguments
-def build_client_network_adapter_document(
-    port_vlan_id: int,
-    slot_number: int | None = None,
-    virtual_switch_id: int | None = None,
-    tagged: bool = False,
-    mac_address: str | None = None,
-    *,
-    addl_vlan_ids: list[int] | None = None,
-    allowed_os_mac_addrs: list[str] | Literal["all", "none"] | None = None,
-    qos_priority: int | Literal["none"] | None = None,
-    vsi_manager_id: int | None = None,
-    vsi_type_id: int | None = None,
-    vsi_type_version: int | None = None,
-) -> str:
+def build_client_network_adapter_document(spec: ClientNetworkAdapterSpec) -> str:
     """Virtual Ethernet client network adapter.
 
-    port_vlan_id is the PVID (the VLAN the adapter sits on). virtual_switch_id
-    selects a specific vSwitch (default switch used if omitted). tagged=True
-    makes this a tagged (VLAN-trunking) adapter; mac_address pins the MAC
-    (otherwise the HMC generates one).
+    spec.port_vlan_id is the PVID (the VLAN the adapter sits on).
+    spec.virtual_switch_id selects a specific vSwitch (default switch used if
+    omitted). spec.tagged=True makes this a tagged (VLAN-trunking) adapter;
+    spec.mac_address pins the MAC (otherwise the HMC generates one). The spec
+    validated itself on construction.
     """
-    validate_network_adapter_creation_fields(
-        tagged=tagged,
-        addl_vlan_ids=addl_vlan_ids,
-        allowed_os_mac_addrs=allowed_os_mac_addrs,
-        qos_priority=qos_priority,
-        vsi_manager_id=vsi_manager_id,
-        vsi_type_id=vsi_type_id,
-        vsi_type_version=vsi_type_version,
-    )
-    _require_mac_address(mac_address)
     # Element order and kb follow the served VirtualEthernetAdapter schema (#1399);
     # V10R3 refuses an out-of-order document with REST0001.
     parts = ["  <Metadata><Atom/></Metadata>"]
-    if slot_number is not None:
+    if spec.slot_number is not None:
         parts.append(
-            f'  <VirtualSlotNumber kb="COD" kxe="false">{slot_number}</VirtualSlotNumber>'
+            f'  <VirtualSlotNumber kb="COD" kxe="false">{spec.slot_number}</VirtualSlotNumber>'
         )
-    if allowed_os_mac_addrs is not None:
+    if spec.allowed_os_mac_addrs is not None:
         mac_policy = (
-            allowed_os_mac_addrs.upper()
-            if isinstance(allowed_os_mac_addrs, str)
-            else " ".join(value.upper() for value in allowed_os_mac_addrs)
+            spec.allowed_os_mac_addrs.upper()
+            if isinstance(spec.allowed_os_mac_addrs, str)
+            else " ".join(value.upper() for value in spec.allowed_os_mac_addrs)
         )
         parts.append(
             f'  <AllowedOperatingSystemMACAddresses kb="CUD" kxe="false">'
             f"{mac_policy}</AllowedOperatingSystemMACAddresses>"
         )
-    if mac_address:
-        parts.append(f'  <MACAddress kb="CUR" kxe="false">{mac_address}</MACAddress>')
-    parts.append(f'  <PortVLANID kb="CUR" kxe="false">{port_vlan_id}</PortVLANID>')
-    if qos_priority is not None:
-        if qos_priority != "none":
+    if spec.mac_address:
+        parts.append(
+            f'  <MACAddress kb="CUR" kxe="false">{spec.mac_address}</MACAddress>'
+        )
+    parts.append(f'  <PortVLANID kb="CUR" kxe="false">{spec.port_vlan_id}</PortVLANID>')
+    if spec.qos_priority is not None:
+        if spec.qos_priority != "none":
             parts.append(
                 f'  <QualityOfServicePriority kb="CUD" kxe="false">'
-                f"{qos_priority}</QualityOfServicePriority>"
+                f"{spec.qos_priority}</QualityOfServicePriority>"
             )
-        enabled = "false" if qos_priority == "none" else "true"
+        enabled = "false" if spec.qos_priority == "none" else "true"
         parts.append(
             f'  <QualityOfServicePriorityEnabled kb="CUD" kxe="false">'
             f"{enabled}</QualityOfServicePriorityEnabled>"
         )
-    if addl_vlan_ids is not None:
-        vlans = " ".join(str(value) for value in addl_vlan_ids)
+    if spec.addl_vlan_ids is not None:
+        vlans = " ".join(str(value) for value in spec.addl_vlan_ids)
         parts.append(f'  <TaggedVLANIDs kb="CUA" kxe="false">{vlans}</TaggedVLANIDs>')
-    if tagged:
+    if spec.tagged:
         parts.append(
             '  <TaggedVLANSupported kb="CUA" kxe="false">true</TaggedVLANSupported>'
         )
     for name, value in (
-        ("VirtualStationInterfaceManagerID", vsi_manager_id),
-        ("VirtualStationInterfaceTypeID", vsi_type_id),
+        ("VirtualStationInterfaceManagerID", spec.vsi_manager_id),
+        ("VirtualStationInterfaceTypeID", spec.vsi_type_id),
     ):
         if value is not None:
             parts.append(f'  <{name} kb="CUD" kxe="false">{value}</{name}>')
-    if virtual_switch_id is not None:
+    if spec.virtual_switch_id is not None:
         parts.append(
-            f'  <VirtualSwitchID kb="ROR" kxe="false">{virtual_switch_id}</VirtualSwitchID>'
+            f'  <VirtualSwitchID kb="ROR" kxe="false">{spec.virtual_switch_id}</VirtualSwitchID>'
         )
-    if vsi_type_version is not None:
+    if spec.vsi_type_version is not None:
         parts.append(
             f'  <VirtualStationInterfaceTypeVersion kb="CUD" kxe="false">'
-            f"{vsi_type_version}</VirtualStationInterfaceTypeVersion>"
+            f"{spec.vsi_type_version}</VirtualStationInterfaceTypeVersion>"
         )
     body = "\n".join(parts)
     return document_envelope("ClientNetworkAdapter", body)

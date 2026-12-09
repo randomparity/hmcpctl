@@ -56,6 +56,7 @@ from hmcpctl.cli_commands.virtualization import pcie as cli_pcie
 from hmcpctl.cli_commands.virtualization import vnic as cli_vnic
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations import jobs as operations_jobs
 from hmcpctl.operations.inventory.composite import _lpar_summary
 from hmcpctl.operations.logical import engine
@@ -443,24 +444,15 @@ class FakeHMC:
         self._record("list_adapters", lpar_uuid, adapter_type)
         return [{"UUID": "adapter-1", "Resource": {"PortVLANID": "100"}}]
 
-    async def add_network_adapter(
-        self,
-        lpar_uuid,
-        vlan,
-        *,
-        slot_number=None,
-        virtual_switch_id=None,
-        tagged=False,
-        mac_address=None,
-    ):
+    async def add_network_adapter(self, lpar_uuid, spec):
         self._record(
             "add_network_adapter",
             lpar_uuid,
-            vlan,
-            slot_number,
-            virtual_switch_id,
-            tagged,
-            mac_address,
+            spec.port_vlan_id,
+            spec.slot_number,
+            spec.virtual_switch_id,
+            spec.tagged,
+            spec.mac_address,
         )
         return {"UUID": "adapter-1"}
 
@@ -5008,8 +5000,7 @@ def test_migrate_cli_can_bypass_validation(fake_hmc):
             },
             {
                 "wait": False,
-                "timeout_seconds": 300,
-                "poll_interval": 5,
+                "polling": PollSchedule(300, 5),
                 "ownership_override": False,
             },
         ),
@@ -5053,8 +5044,7 @@ def test_migrate_cli_can_bypass_validation(fake_hmc):
             },
             {
                 "wait": True,
-                "timeout_seconds": 120,
-                "poll_interval": 10,
+                "polling": PollSchedule(120, 10),
                 "ownership_override": True,
             },
         ),
@@ -5090,13 +5080,26 @@ def test_migrate_affinity_cli_builds_preflight_request(
     assert request.capability_limits == (
         "Destination affinity is estimated, not guaranteed.",
     )
-    assert operation_controls == {"system_name_or_uuid": None, **expected_controls}
+    polling_factory = operation_controls.pop("polling_factory")
+    controls = dict(expected_controls)
+    assert polling_factory() == controls.pop("polling")
+    assert operation_controls == {"system_name_or_uuid": None, **controls}
 
 
 def test_migrate_cli_rejects_effective_wait_timing_before_confirmation(fake_hmc):
     result = RUNNER.invoke(
         cli.app,
         ["lpars", "migrate", LPAR_NAME, "--target", "sys1", "--interval", "0"],
+    )
+
+    assert result.exit_code == 1
+    assert fake_hmc.calls == []
+
+
+def test_migrate_affinity_cli_rejects_invalid_timing_before_confirmation(fake_hmc):
+    result = RUNNER.invoke(
+        cli.app,
+        ["lpars", "migrate-affinity", LPAR_NAME, "--target", "sys1", "--interval", "0"],
     )
 
     assert result.exit_code == 1

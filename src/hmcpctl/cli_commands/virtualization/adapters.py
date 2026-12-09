@@ -17,7 +17,7 @@ from ...client.client_contracts import (
 )
 from ...documents.adapters import (
     ClientNetworkAdapterPatch,
-    validate_network_adapter_creation_fields,
+    ClientNetworkAdapterSpec,
 )
 from ...operations.virtualization.adapters import (
     AdapterResult,
@@ -128,8 +128,12 @@ def adapters_add_network(
     ),
 ) -> None:
     """Add a Virtual Ethernet (network) adapter to an LPAR."""
-    selected = _network_cli_creation_fields(
+    spec = _network_cli_spec(
+        vlan,
+        slot,
+        virtual_switch_id,
         tagged,
+        mac,
         {
             "addl_vlan_ids": addl_vlan_ids,
             "allowed_os_mac_addrs": allowed_os_mac_addrs,
@@ -149,14 +153,9 @@ def adapters_add_network(
         lambda hmc: add_network_adapter(
             hmc,
             lpar,
-            vlan,
-            slot_number=slot,
-            virtual_switch_id=virtual_switch_id,
-            tagged=tagged,
-            mac_address=mac,
+            spec,
             ownership_override=ownership_override,
             system_name_or_uuid=system,
-            **selected,
         )
     )
     _adapter_mutation(result, lpar, "network")
@@ -252,9 +251,14 @@ def adapters_update_network(
         raise typer.Exit(1)
 
 
-def _network_cli_creation_fields(
-    tagged: bool, values: dict[str, Any]
-) -> dict[str, Any]:
+def _network_cli_spec(
+    port_vlan_id: int,
+    slot_number: int | None,
+    virtual_switch_id: int | None,
+    tagged: bool,
+    mac_address: str | None,
+    values: dict[str, Any],
+) -> ClientNetworkAdapterSpec:
     selected = {name: value for name, value in values.items() if value is not None}
     for name in ("addl_vlan_ids", "allowed_os_mac_addrs"):
         if name not in selected:
@@ -278,12 +282,17 @@ def _network_cli_creation_fields(
             selected["qos_priority"] = int(selected["qos_priority"], 10)
         except (ValueError, TypeError) as exc:
             raise typer.BadParameter("qos_priority must be 0–7 or none") from exc
-    if selected:
-        try:
-            validate_network_adapter_creation_fields(tagged=tagged, **selected)
-        except ValueError as exc:
-            raise typer.BadParameter(terminal_field(str(exc), err=True)) from exc
-    return selected
+    try:
+        return ClientNetworkAdapterSpec(
+            port_vlan_id=port_vlan_id,
+            slot_number=slot_number,
+            virtual_switch_id=virtual_switch_id,
+            tagged=tagged,
+            mac_address=mac_address,
+            **selected,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(terminal_field(str(exc), err=True)) from exc
 
 
 def adapters_add_vscsi(

@@ -1,11 +1,12 @@
 """Affinity-aware LPM preflight contract and orchestration tests."""
 
 from dataclasses import asdict
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.lpar.migration import (
     LpmAffinityPreflightRequest,
     LpmMigrationRequest,
@@ -211,6 +212,61 @@ async def test_fail_closed_preflight_submits_no_hmc_work() -> None:
     hmc.lpar_migrate.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_rejected_preflight_wins_over_invalid_timing() -> None:
+    hmc = AsyncMock()
+    polling_factory = Mock(side_effect=ValueError("timeout_seconds must be bad"))
+
+    result = await migrate_lpar_with_affinity_preflight(
+        hmc,
+        "lpar-1",
+        LpmMigrationRequest("target-1"),
+        _request(destination_estimated_score=70, response="fail"),
+        polling_factory=polling_factory,
+    )
+
+    assert result.job is None
+    polling_factory.assert_not_called()
+
+
+def test_mcp_rejected_preflight_wins_over_invalid_timing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmc = AsyncMock()
+    monkeypatch.setattr(
+        "hmcpctl._app.client_from_env", lambda profile: _ClientContext(hmc)
+    )
+
+    result = hmc_migrate_lpar_with_affinity_preflight(
+        lpar_name_or_uuid="lpar-1",
+        target_system_name_or_uuid="target-1",
+        affinity_preflight=_request(destination_estimated_score=70, response="fail"),
+        timeout_seconds=-1,
+    )
+
+    assert result.job is None
+    assert result.preflight.proceed is False
+
+
+def test_mcp_invalid_timing_rejected_before_canonical_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmc = AsyncMock()
+    monkeypatch.setattr(
+        "hmcpctl._app.client_from_env", lambda profile: _ClientContext(hmc)
+    )
+
+    with pytest.raises(ValueError, match="timeout_seconds must be"):
+        hmc_migrate_lpar_with_affinity_preflight(
+            lpar_name_or_uuid="lpar-1",
+            target_system_name_or_uuid="target-1",
+            affinity_preflight=_request(),
+            timeout_seconds=-1,
+        )
+
+    hmc.lpar_migrate_validate.assert_not_awaited()
+
+
 def test_mcp_fail_closed_surface_returns_stable_companion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -291,7 +347,7 @@ async def test_canonical_validation_timeout_never_submits_migration() -> None:
             "lpar-1",
             LpmMigrationRequest("target-1"),
             _request(),
-            timeout_seconds=0,
+            polling_factory=lambda: PollSchedule(0, 5),
         )
 
     hmc.lpar_migrate.assert_not_awaited()

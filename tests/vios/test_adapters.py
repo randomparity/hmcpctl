@@ -6,6 +6,7 @@ import pytest
 from conftest import live_fixture
 
 from hmcpctl.documents.adapters import (
+    ClientNetworkAdapterSpec,
     build_client_network_adapter_document,
     build_vfc_adapter_document,
     build_vscsi_adapter_document,
@@ -37,7 +38,9 @@ def test_vfc_adapter():
 
 
 def test_network_adapter_minimal():
-    xml = build_client_network_adapter_document(port_vlan_id=100)
+    xml = build_client_network_adapter_document(
+        ClientNetworkAdapterSpec(port_vlan_id=100)
+    )
     assert "ClientNetworkAdapter" in xml
     assert "<PortVLANID" in xml and ">100<" in xml
     assert "TaggedVLANSupported" not in xml
@@ -47,11 +50,13 @@ def test_network_adapter_minimal():
 
 def test_network_adapter_full():
     xml = build_client_network_adapter_document(
-        port_vlan_id=200,
-        slot_number=9,
-        virtual_switch_id=3,
-        tagged=True,
-        mac_address="020000000001",
+        ClientNetworkAdapterSpec(
+            port_vlan_id=200,
+            slot_number=9,
+            virtual_switch_id=3,
+            tagged=True,
+            mac_address="020000000001",
+        )
     )
     assert ">200<" in xml
     assert "<VirtualSlotNumber" in xml and ">9<" in xml
@@ -80,11 +85,13 @@ def test_network_adapter_document_follows_the_served_virtual_ethernet_schema():
     served = _children(live_fixture("rest-vios-entry")["body"], "TrunkAdapter")
     sent = _children(
         build_client_network_adapter_document(
-            port_vlan_id=200,
-            slot_number=9,
-            virtual_switch_id=3,
-            tagged=True,
-            mac_address="020000000001",
+            ClientNetworkAdapterSpec(
+                port_vlan_id=200,
+                slot_number=9,
+                virtual_switch_id=3,
+                tagged=True,
+                mac_address="020000000001",
+            )
         ),
         "ClientNetworkAdapter",
     )
@@ -107,4 +114,6 @@ def test_network_adapter_document_follows_the_served_virtual_ethernet_schema():
 )
 def test_network_adapter_rejects_mac_not_twelve_hex_digits(mac):
     with pytest.raises(ValueError, match="12 hexadecimal digits"):
-        build_client_network_adapter_document(port_vlan_id=1, mac_address=mac)
+        build_client_network_adapter_document(
+            ClientNetworkAdapterSpec(port_vlan_id=1, mac_address=mac)
+        )

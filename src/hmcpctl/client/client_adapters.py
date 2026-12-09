@@ -6,11 +6,12 @@ domain mixin; this module only defines methods for adapters.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from defusedxml import ElementTree as DET
 
 from ..documents.adapters import (
+    ClientNetworkAdapterSpec,
     build_client_network_adapter_document,
     build_vfc_adapter_document,
     build_vscsi_adapter_document,
@@ -132,36 +133,11 @@ class AdaptersMixin:
         )
 
     async def add_network_adapter(
-        self: AdaptersClient,
-        lpar_uuid: str,
-        port_vlan_id: int,
-        *,
-        slot_number: int | None = None,
-        virtual_switch_id: int | None = None,
-        tagged: bool = False,
-        mac_address: str | None = None,
-        addl_vlan_ids: list[int] | None = None,
-        allowed_os_mac_addrs: list[str] | Literal["all", "none"] | None = None,
-        qos_priority: int | Literal["none"] | None = None,
-        vsi_manager_id: int | None = None,
-        vsi_type_id: int | None = None,
-        vsi_type_version: int | None = None,
+        self: AdaptersClient, lpar_uuid: str, spec: ClientNetworkAdapterSpec
     ) -> dict[str, Any] | None:
         """Add a Virtual Ethernet client network adapter to an LPAR."""
 
-        xml = build_client_network_adapter_document(
-            port_vlan_id,
-            slot_number,
-            virtual_switch_id,
-            tagged,
-            mac_address,
-            addl_vlan_ids=addl_vlan_ids,
-            allowed_os_mac_addrs=allowed_os_mac_addrs,
-            qos_priority=qos_priority,
-            vsi_manager_id=vsi_manager_id,
-            vsi_type_id=vsi_type_id,
-            vsi_type_version=vsi_type_version,
-        )
+        xml = build_client_network_adapter_document(spec)
         return await self.create_child(
             "LogicalPartition", lpar_uuid, "ClientNetworkAdapter", xml
         )
