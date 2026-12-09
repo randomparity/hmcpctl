@@ -23,7 +23,8 @@ Refuse, before any connection and without echoing a value:
    letter and applies to the lookup name, the bound alias or else the host. An entry applies
    when its comma-separated pattern list, with `*`, `?` and `!` negation, matches the name
    either as written or with the patterns lowercased. The pattern is the first field, or the
-   second after an `@cert-authority` or `@revoked` marker. The refusal reads
+   second after an `@cert-authority` or `@revoked` marker, as each client splits the line
+   (AsyncSSH also reads `@ revoked` as a marker). The refusal reads
    `Direct SSH known_hosts line <n>: host pattern has uppercase letters ...`.
 
 Hashed (`|1|...`) entries never refuse: both clients hash the same lowercase name. Bracketed

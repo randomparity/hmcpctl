@@ -18,7 +18,7 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the existing owner:
    `_trust_target`'s message without the path.
 3. Lines split on LF and numbered from 1; each line is also split as AsyncSSH does
    (`str.splitlines`); each piece's fields split both as OpenSSH (spaces and tabs) and as
-   AsyncSSH (`str.split`), and every candidate pattern is judged. Uppercase means ASCII
+   AsyncSSH (`str.split`, marker after `@`), and every candidate is judged. Uppercase means ASCII
    `A`-`Z`, lowercased in ASCII only; `[` and `]` match literally, as in both clients.
 
 ### Failure model
@@ -50,11 +50,11 @@ In `tests/test_direct_ssh_config.py`:
   fixture in `tests/scripts/test_live_test_preflight.py` moves to a lowercase host.
 - Applicable patterns: focused-test — `HmC-R1.test`, `h?C-r1.test`, `*,!HMC-R1.test`,
   `@cert-authority HMC-R1.test`, `@revoked x,HMC-R1.test`, both markers before
-  `#x,*,!HMC-R1.test`, a `\r`-separated `*,!HMC-R1.test` piece and an alias lookup
-  refuse naming line `n` without the pattern. Red before change 2.
+  `#x,*,!HMC-R1.test`, `@ cert-authority` and `@\trevoked` before `*,!HMC-R1.test`, a
+  `\r`-separated piece and an alias lookup refuse by line. Red before change 2.
 - Read failure: focused-test — a read raising `OSError` refuses without the path.
 - Ignored entries: focused-test — `Other.test`, `|1|<base64 with uppercase>|...`,
   `[HMC-R1.test]:22` and lowercase entries admit, and verification off skips the read.
-- Agreement: focused-test — for the seven single-entry fixtures above, AsyncSSH's match
+- Agreement: focused-test — for the nine single-entry fixtures above, AsyncSSH's match
   differs from `ssh-keygen -F` when installed.
 - ADR and spec links: task-test-not-applicable — prose checked by `just doc-links` only.
