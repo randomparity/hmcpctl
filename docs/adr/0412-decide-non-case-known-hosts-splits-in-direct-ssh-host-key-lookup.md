@@ -5,7 +5,8 @@
 Proposed for #2167. Extends
 [ADR 0411](0411-refuse-letter-case-disagreements-in-direct-ssh-host-key-lookup.md) from letter
 case to the peer address, line breaks, whitespace and non-ASCII `?` splits between OpenSSH and
-AsyncSSH reading the bound `~/.ssh/known_hosts`; ADR 0400's rule (refuse whenever the two clients can disagree) and ADR 0411 are unchanged.
+AsyncSSH reading the bound `~/.ssh/known_hosts`; ADR 0400's rule (refuse whenever the two
+clients can disagree) and ADR 0411 are unchanged.
 
 ## Context
 
