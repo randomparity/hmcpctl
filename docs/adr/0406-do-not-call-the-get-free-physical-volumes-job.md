@@ -42,7 +42,9 @@ closed #2102 to #2118.
 The row is no longer pending in the inventory gate, and it no longer blocks a
 complete-coverage claim. The gate checks that this record stays Accepted.
 A later reason to call the job, such as a live capture showing it adds information the
-guarded reads lack, supersedes this record.
+guarded reads lack, supersedes this record. The gate checks only this record's status,
+not ADR 0402's, so rejecting or superseding ADR 0402 requires revisiting this record and
+the row's reason.
 
 ## Considered & rejected
 
