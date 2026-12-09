@@ -578,16 +578,18 @@ def creation_mock():
     """Build a canonical creation handoff from a consumer test's step scenario."""
     from unittest.mock import AsyncMock
 
-    from hmcpctl.operations.lpar.creation.core import (
-        LparCreationResult,
-        _creation_feature_inputs,
+    from hmcpctl.operations.lpar.creation.core import LparCreationResult
+    from hmcpctl.operations.partition_creation import (
+        _CreationFeatureInputs,
+        _CreationObservations,
     )
-    from hmcpctl.operations.partition_creation import _CreationObservations
 
     def make_mock(result):
         async def create(_hmc, _system, creation, **_kwargs):
             observations = _CreationObservations.selected(
-                _creation_feature_inputs(creation)
+                _CreationFeatureInputs(
+                    creation.to_native_spec(), creation.apply_profile
+                )
             )
             for name, _ in observations.public_items():
                 observations = observations.record(name, getattr(result, name))
