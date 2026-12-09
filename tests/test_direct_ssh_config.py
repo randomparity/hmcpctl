@@ -42,6 +42,10 @@ ADMITTED = [
         "first",
     ),
     ("Host hmc-R1.example\n HostKeyAlias first\nHost *\n HostKeyAlias none\n", "first"),
+    (
+        "Host hmc-R1.example\n HostKeyAlias first.example\nHost *\n HostKeyAlias Later.example\n",
+        "first.example",
+    ),
     ("Port 022\nHost *\n Port 2222\n", None),
     ("# comment\n\n  \t\nHost other-host\n# Match exec x\n User x\n", None),
     ("ServerAliveInterval 30\nServerAliveCountMax 3\nHost other-host\n User x\n", None),
@@ -128,6 +132,9 @@ def test_admitted_settings_match_openssh(tmp_path, text, alias):
         ("Host *\n HostKeyAlias none\n", 2, "HostKeyAlias"),
         ("Host hmc-R1.example\n HostKeyAlias NONE\n", 2, "HostKeyAlias"),
         ("HostKeyAlias NoNe\nHost *\n HostKeyAlias second\n", 1, "HostKeyAlias"),
+        ("Host *\n HostKeyAlias MiXeD-alias.example\n", 2, "HostKeyAlias"),
+        ("HostKeyAlias Z\nHost *\n HostKeyAlias second\n", 1, "HostKeyAlias"),
+        ("Host hmc-R1.example\n HostKeyAlias hmc-R1.example\n", 2, "HostKeyAlias"),
         ("Host other-host\n Match exec x\n", 2, "Match"),
         ("Host other-host\n Include other\n", 2, "Include"),
         ("match all\n", 1, "match"),
@@ -211,3 +218,17 @@ def test_none_alias_refusal_names_the_parser_split_without_the_value(tmp_path):
         "alias and AsyncSSH as no alias; remove it or name a real alias"
     )
     assert "NoNe" not in str(caught.value)
+
+
+def test_mixed_case_alias_refusal_names_the_parser_split_without_the_value(tmp_path):
+    path = tmp_path / "config"
+    path.write_text(
+        "Host other-host\n User x\nHost *\n HostKeyAlias MiXeD-alias.example\n"
+    )
+    with pytest.raises(ValueError) as caught:
+        _direct._settings(path, HOST)
+    assert str(caught.value) == (
+        "Direct SSH config line 4: HostKeyAlias has uppercase letters, which OpenSSH "
+        "lowercases and AsyncSSH matches as written; write the alias in lowercase"
+    )
+    assert "mixed-alias" not in str(caught.value).lower()

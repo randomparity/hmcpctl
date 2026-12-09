@@ -46,6 +46,11 @@ _NONE_ALIAS = (
     "is none, which OpenSSH reads as an alias and AsyncSSH as no alias; "
     "remove it or name a real alias"
 )
+# ADR 0410: OpenSSH lowercases the alias; AsyncSSH matches known hosts as written.
+_MIXED_CASE_ALIAS = (
+    "has uppercase letters, which OpenSSH lowercases and AsyncSSH matches as "
+    "written; write the alias in lowercase"
+)
 _HOME_REMEDY = (
     "Direct SSH cannot resolve the operator home directory; "
     "set HOME to the account's home directory"
@@ -181,6 +186,8 @@ def _literal(
     seen[name] = value
     if name == "hostkeyalias" and value.lower() == "none":
         raise _refuse(number, keyword, _NONE_ALIAS)
+    if name == "hostkeyalias" and value != value.lower():
+        raise _refuse(number, keyword, _MIXED_CASE_ALIAS)
     if (name == "hostname" and value != host) or (
         name == "port" and value.lstrip("0") != "22"
     ):
