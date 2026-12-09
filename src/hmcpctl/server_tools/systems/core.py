@@ -15,6 +15,7 @@ from ...config import (
     config_inventory,
 )
 from ...documents.system import (
+    ManagedSystemPatch,
     MemoryMirroringMode,
     PowerOffPolicy,
     PowerOnLparStartPolicy,
@@ -22,7 +23,6 @@ from ...documents.system import (
 from ...operations.lpar.inventory import get_lpar, get_lpar_state, list_lpars
 from ...operations.partition_state import PartitionState
 from ...operations.systems.core import (
-    ManagedSystemPatch,
     get_system,
     list_systems,
     modify_system,

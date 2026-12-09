@@ -6,7 +6,7 @@ from typing import Any
 
 from ..._app import with_client
 from ...client.client_contracts import AuthenticationFilter
-from ...documents.access import AuthenticationType
+from ...documents.access import AuthenticationType, UserProfileFields
 from ...operations.users.core import (
     CreateUserRequest,
     ModifyUserPatch,
@@ -128,20 +128,22 @@ def hmc_create_user(
             console_uuid,
             CreateUserRequest(
                 user_id=user_id,
-                password=password,
-                authentication_type=authentication_type,
-                description=description,
-                associated_task_role=associated_task_role,
-                associated_resource_roles=associated_resource_roles,
-                password_expiry=password_expiry,
-                session_timeout=session_timeout,
-                verify_session_timeout=verify_session_timeout,
-                idle_session_timeout=idle_session_timeout,
-                user_inactivity=user_inactivity,
-                minimum_password_age=minimum_password_age,
-                allow_web_remote_access=allow_web_remote_access,
-                allow_ssh_remote_access=allow_ssh_remote_access,
-                remote_user_id=remote_user_id,
+                fields=UserProfileFields(
+                    password=password,
+                    authentication_type=authentication_type,
+                    description=description,
+                    associated_task_role=associated_task_role,
+                    associated_resource_roles=associated_resource_roles,
+                    password_expiry=password_expiry,
+                    session_timeout=session_timeout,
+                    verify_session_timeout=verify_session_timeout,
+                    idle_session_timeout=idle_session_timeout,
+                    user_inactivity=user_inactivity,
+                    minimum_password_age=minimum_password_age,
+                    allow_web_remote_access=allow_web_remote_access,
+                    allow_ssh_remote_access=allow_ssh_remote_access,
+                    remote_user_id=remote_user_id,
+                ),
             ),
         ),
         profile=profile,
