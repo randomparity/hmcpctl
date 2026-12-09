@@ -27,7 +27,11 @@ from defusedxml import ElementTree as DET
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.common import UOM_NS
-from hmcpctl.documents.lpar import LparResources, build_lpar_document
+from hmcpctl.documents.lpar import (
+    LparResources,
+    PartitionCreationSpec,
+    build_lpar_document,
+)
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.creation.core import LparCreation, create_and_stamp_lpar
 from hmcpctl.operations.lpar.ownership import _resolve_system_name as _system_name
@@ -257,7 +261,7 @@ def test_create_lpar_http_406_falls_back_to_cli(monkeypatch, mock_hmc):
 
     assert result.lpar.get("UUID") == LPAR_UUID
     create_via_cli.assert_awaited_once()
-    resources = create_via_cli.await_args.kwargs["resources"]
+    resources = create_via_cli.await_args.args[2].resources
     assert isinstance(resources, LparResources)
     assert resources.desired_memory == 4096
     assert resources.desired_vcpus == 1
@@ -602,7 +606,9 @@ def _cli_create(resources: LparResources) -> AsyncMock:
     ) as run:
         asyncio.run(
             create_lpar_via_cli(
-                HMCConfig(host="hmc.test"), "sys1", "lp1", resources=resources
+                HMCConfig(host="hmc.test"),
+                "sys1",
+                PartitionCreationSpec("lp1", resources=resources),
             )
         )
     return run
@@ -626,7 +632,9 @@ def test_cli_create_refuses_default_units_for_several_vcpus(resources, option):
     ):
         asyncio.run(
             create_lpar_via_cli(
-                HMCConfig(host="hmc.test"), "sys1", "lp1", resources=resources
+                HMCConfig(host="hmc.test"),
+                "sys1",
+                PartitionCreationSpec("lp1", resources=resources),
             )
         )
     run.assert_not_awaited()
@@ -669,8 +677,7 @@ def test_cli_create_refuses_max_default_exceeding_max_vcpus():
             create_lpar_via_cli(
                 HMCConfig(host="hmc.test"),
                 "sys1",
-                "lp1",
-                resources=LparResources(max_vcpus=1),
+                PartitionCreationSpec("lp1", resources=LparResources(max_vcpus=1)),
             )
         )
     run.assert_not_awaited()
@@ -716,7 +723,9 @@ def test_cli_create_refuses_units_above_vcpus(resources, match):
     ):
         asyncio.run(
             create_lpar_via_cli(
-                HMCConfig(host="hmc.test"), "sys1", "lp1", resources=resources
+                HMCConfig(host="hmc.test"),
+                "sys1",
+                PartitionCreationSpec("lp1", resources=resources),
             )
         )
     run.assert_not_awaited()
@@ -849,7 +858,9 @@ def test_cli_create_refuses_fractional_dedicated_counts(resources, option):
     ):
         asyncio.run(
             create_lpar_via_cli(
-                HMCConfig(host="hmc.test"), "sys1", "lp1", resources=resources
+                HMCConfig(host="hmc.test"),
+                "sys1",
+                PartitionCreationSpec("lp1", resources=resources),
             )
         )
     run.assert_not_awaited()
@@ -874,9 +885,11 @@ def test_cli_create_refuses_shared_sharing_mode_for_dedicated(mode):
             create_lpar_via_cli(
                 HMCConfig(host="hmc.test"),
                 "sys1",
-                "lp1",
-                resources=LparResources(
-                    dedicated=True, desired_procs=1.0, sharing_mode=mode
+                PartitionCreationSpec(
+                    "lp1",
+                    resources=LparResources(
+                        dedicated=True, desired_procs=1.0, sharing_mode=mode
+                    ),
                 ),
             )
         )
@@ -901,8 +914,9 @@ def test_cli_create_refuses_dedicated_sharing_mode_for_shared(mode):
             create_lpar_via_cli(
                 HMCConfig(host="hmc.test"),
                 "sys1",
-                "lp1",
-                resources=LparResources(desired_procs=0.5, sharing_mode=mode),
+                PartitionCreationSpec(
+                    "lp1", resources=LparResources(desired_procs=0.5, sharing_mode=mode)
+                ),
             )
         )
     run.assert_not_awaited()
@@ -1012,7 +1026,7 @@ def test_create_with_no_resource_values_goes_straight_to_mksyscfg(
         for call in mock_hmc.calls
     )
     create_via_cli.assert_awaited_once()
-    assert create_via_cli.await_args.kwargs["resources"] == LparResources()
+    assert create_via_cli.await_args.args[2].resources == LparResources()
     assert order == ["lookup", "mksyscfg", "lookup"]
     assert result.lpar.get("UUID") == LPAR_UUID
 

@@ -17,6 +17,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 from hmcpctl.documents.lpar_security_policy import LparSecurityPolicy
@@ -270,17 +271,19 @@ async def test_one_fixed_record_composes_all_families(monkeypatch, controller):
     result = await native.create_lpar_via_cli(
         HMCConfig.from_mapping({}),
         "system; $(ignored)",
-        "new",
-        profile_name=None if controller else native.DEFAULT_PROFILE_NAME,
-        max_virtual_slots=32,
-        vtpm_settings=LparVtpmSettings(vtpm_enabled=False),
-        security_policy=LparSecurityPolicy(secure_boot=0),
-        physical_io=LparPhysicalIO(lpar_io_pool_ids=("1",)),
-        memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
-        hardware_mem_encryption=False,
-        hardware_mem_expansion=False,
-        virtual_serial_adapters=(VirtualSerialAdapter(14, "server", False, 0),),
-        creation_memory=request,
+        PartitionCreationSpec(
+            "new",
+            profile_name=None if controller else native.DEFAULT_PROFILE_NAME,
+            max_virtual_slots=32,
+            vtpm_settings=LparVtpmSettings(vtpm_enabled=False),
+            security_policy=LparSecurityPolicy(secure_boot=0),
+            physical_io=LparPhysicalIO(lpar_io_pool_ids=("1",)),
+            memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
+            hardware_mem_encryption=False,
+            hardware_mem_expansion=False,
+            virtual_serial_adapters=(VirtualSerialAdapter(14, "server", False, 0),),
+            creation_memory=request,
+        ),
     )
     assert result == "created"
     command.assert_awaited_once()
@@ -314,10 +317,11 @@ async def test_one_fixed_record_composes_all_families(monkeypatch, controller):
 async def test_omission_preserves_native_defaults(monkeypatch):
     command = AsyncMock(return_value="")
     monkeypatch.setattr(native, "run_hmc_command", command)
-    for request in (None, memory()):
-        await native.create_lpar_via_cli(
-            HMCConfig.from_mapping({}), "system", "new", creation_memory=request
-        )
+    for spec in (
+        PartitionCreationSpec("new"),
+        PartitionCreationSpec("new", creation_memory=memory()),
+    ):
+        await native.create_lpar_via_cli(HMCConfig.from_mapping({}), "system", spec)
     records = [shlex.split(call.args[1])[-1] for call in command.await_args_list]
     assert (
         records[0]
@@ -344,9 +348,11 @@ async def test_submission_error_sanitizes_only_transport(monkeypatch, error):
         await native.create_lpar_via_cli(
             HMCConfig.from_mapping({}),
             "system",
-            "new",
-            memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
-            creation_memory=memory(mem_expansion=0),
+            PartitionCreationSpec(
+                "new",
+                memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
+                creation_memory=memory(mem_expansion=0),
+            ),
         )
     command.assert_awaited_once()
     assert type(caught.value).__name__ == "_CreationMemorySubmissionError"
@@ -369,15 +375,15 @@ async def test_bad_direct_request_and_record_fail_before_submission(monkeypatch)
         await native.create_lpar_via_cli(
             HMCConfig.from_mapping({}),
             "system",
-            "new",
-            creation_memory={"mem_mode": "shared"},
+            PartitionCreationSpec("new", creation_memory={"mem_mode": "shared"}),
         )
     with pytest.raises(HMCCLIError) as caught:
         await native.create_lpar_via_cli(
             HMCConfig.from_mapping({}),
             "system",
-            "invalid,name",
-            creation_memory=memory(mem_expansion=0),
+            PartitionCreationSpec(
+                "invalid,name", creation_memory=memory(mem_expansion=0)
+            ),
         )
     assert type(caught.value) is HMCCLIError
     command.assert_not_awaited()

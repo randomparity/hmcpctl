@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hmcpctl.config import HMCConfig
-from hmcpctl.documents.lpar import LparResources, LparSettings
+from hmcpctl.documents.lpar import LparResources, LparSettings, PartitionCreationSpec
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.operations import partition_creation
 from hmcpctl.operations.lpar import configuration as operation
@@ -556,7 +556,9 @@ async def test_role_record_refuses_selector_dispatch(monkeypatch, name, operatio
     with pytest.raises(HMCCLIError):
         if operation == "create":
             await create_lpar_via_cli(
-                CONFIG, "system", name, settings=LparSettings(kvm_capable=True)
+                CONFIG,
+                "system",
+                PartitionCreationSpec(name, settings=LparSettings(kvm_capable=True)),
             )
         elif operation == "update":
             await set_lpar_settings(
@@ -595,12 +597,14 @@ async def test_native_same_record_and_profile(monkeypatch, profile, role):
     result = await create_lpar_via_cli(
         CONFIG,
         "system;quoted",
-        "owned;name",
-        resources=resources,
-        profile_name=profile,
-        partition_id=7,
-        max_virtual_slots=32,
-        settings=settings,
+        PartitionCreationSpec(
+            "owned;name",
+            resources=resources,
+            profile_name=profile,
+            partition_id=7,
+            max_virtual_slots=32,
+            settings=settings or LparSettings(),
+        ),
     )
     assert result == "created"
     run.assert_awaited_once()
@@ -642,7 +646,9 @@ async def test_native_default_profile_and_all_resources(monkeypatch):
     run = AsyncMock(return_value="")
     monkeypatch.setattr("hmcpctl.ssh.lpar.run_hmc_command", run)
     await create_lpar_via_cli(
-        CONFIG, "system", "owned", settings=LparSettings(kvm_capable=True)
+        CONFIG,
+        "system",
+        PartitionCreationSpec("owned", settings=LparSettings(kvm_capable=True)),
     )
     run.assert_awaited_once()
     record = shlex.split(run.await_args.args[1])[-1]
@@ -807,8 +813,8 @@ async def test_controller_apply_rejected_and_classic_preserved(
         return
     result = await create_and_stamp_lpar(b.hmc, SYSTEM, creation)
     assert result.settings_step.status == "ok"
-    assert b.create.await_args.kwargs["resources"] is creation.resources
-    assert b.create.await_args.kwargs.get("profile_name", DEFAULT_PROFILE_NAME) == (
+    assert b.create.await_args.args[2].resources is creation.resources
+    assert b.create.await_args.args[2].profile_name == (
         None if controller else DEFAULT_PROFILE_NAME
     )
     if controller:
@@ -1062,7 +1068,7 @@ async def test_classic_role_physical_io_is_preserved(creation_boundary, monkeypa
         == result.apply_step.status
         == "ok"
     )
-    assert b.create.await_args.kwargs["physical_io"] is io
+    assert b.create.await_args.args[2].physical_io is io
     b.apply.assert_awaited_once()
 
 
@@ -1088,7 +1094,7 @@ async def test_creation_selected_false_and_management_need_no_companion(
     result = await create_and_stamp_lpar(b.hmc, SYSTEM, creation)
     assert result.settings_step.status == "ok"
     assert getattr(result.settings_step.result, name) is value
-    assert b.create.await_args.kwargs["settings"] is settings
+    assert b.create.await_args.args[2].settings is settings
     b.compat.assert_not_awaited()
     b.caps.assert_awaited_once_with(
         b.hmc,
