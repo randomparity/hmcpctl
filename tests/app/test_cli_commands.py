@@ -5765,6 +5765,19 @@ def test_systems_power_on_declined_confirm_aborts(fake_hmc):
     assert fake_hmc.calls == []
 
 
+@pytest.mark.parametrize("command", ["power-on", "power-off"])
+def test_systems_power_rejects_invalid_wait_timing_before_confirmation(
+    fake_hmc, command
+):
+    result = RUNNER.invoke(
+        cli.app, ["systems", command, SYSTEM_UUID, "--wait", "--interval", "0"]
+    )
+
+    assert result.exit_code == 1
+    assert "Really" not in result.stdout
+    assert fake_hmc.calls == []
+
+
 def test_systems_power_off(fake_hmc):
     result = RUNNER.invoke(cli.app, ["systems", "power-off", SYSTEM_UUID, "--yes"])
 
