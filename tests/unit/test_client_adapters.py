@@ -10,6 +10,7 @@ import pytest
 
 from hmcpctl.client.client_adapters import AdaptersMixin
 from hmcpctl.client.client_contracts import ADAPTER_TYPES, validate_adapter_type
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 
 
 def test_adapter_type_validation_accepts_only_the_published_vocabulary():
@@ -74,13 +75,17 @@ async def test_list_and_delete_adapter_delegate_to_child_resources(
         ),
         (
             AdaptersMixin.add_network_adapter,
-            ("lpar-1", 200),
-            {
-                "slot_number": 4,
-                "virtual_switch_id": 0,
-                "tagged": True,
-                "mac_address": "020000000001",
-            },
+            (
+                "lpar-1",
+                ClientNetworkAdapterSpec(
+                    port_vlan_id=200,
+                    slot_number=4,
+                    virtual_switch_id=0,
+                    tagged=True,
+                    mac_address="020000000001",
+                ),
+            ),
+            {},
             "ClientNetworkAdapter",
             "ClientNetworkAdapter",
         ),
@@ -103,11 +108,10 @@ async def test_add_adapter_builds_document_and_creates_child(
     assert xml_fragment in xml
 
 
-def test_network_adapter_optional_controls_are_keyword_only():
+def test_network_adapter_takes_only_the_lpar_and_the_spec():
     parameters = inspect.signature(AdaptersMixin.add_network_adapter).parameters
 
-    for name in ("slot_number", "virtual_switch_id", "tagged", "mac_address"):
-        assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    assert list(parameters) == ["self", "lpar_uuid", "spec"]
 
 
 @pytest.mark.asyncio
@@ -141,14 +145,16 @@ async def test_network_creation_selected_xml_uses_one_real_child_put(mock_hmc):
     async with HMCClient(make_config()) as client:
         await client.add_network_adapter(
             partition,
-            100,
-            tagged=True,
-            addl_vlan_ids=[2],
-            allowed_os_mac_addrs="none",
-            qos_priority=0,
-            vsi_manager_id=1,
-            vsi_type_id=2,
-            vsi_type_version=3,
+            ClientNetworkAdapterSpec(
+                port_vlan_id=100,
+                tagged=True,
+                addl_vlan_ids=[2],
+                allowed_os_mac_addrs="none",
+                qos_priority=0,
+                vsi_manager_id=1,
+                vsi_type_id=2,
+                vsi_type_version=3,
+            ),
         )
     assert route.call_count == 1
     resource = parse_feed(route.calls[0].request.content.decode())[0]["Resource"]

@@ -22,8 +22,8 @@ every caller. #2154 added `ClientNetworkAdapterSpec` (`documents/adapters.py`), 
   flags unchanged); `reconfiguration/network.py` and `provisioning/core.py` from VLAN and MAC.
   Provisioning and reconfiguration build `ClientNetworkAdapterSpec(port_vlan_id=..., mac_address=...)`;
   in reconfiguration the spec is built inside the existing `try`, so a `ValueError` still
-  becomes `EffectNotApplied`. The tool and CLI copy list values when building the spec, as
-  they and the operation did before.
+  becomes `EffectNotApplied`. The operation snapshots the spec's list fields once before its
+  first await (`dataclasses.replace`), so the tool and CLI need no copy of their own.
 - `HMCClient` domain methods are not stable API (ADR 0118); no shim, no re-export.
   `tests/unit/test_public_api.py` is untouched.
 
