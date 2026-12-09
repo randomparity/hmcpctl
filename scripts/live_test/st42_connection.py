@@ -117,10 +117,19 @@ def native_source(
     }
 
 
+def ssh_source(config: HMCConfig) -> dict:
+    return {"ssh_source": _digest(asdict(_direct.resolve(config)))}
+
+
+# The connection sources one ST42 run binds, in check order, with refusal labels.
+SOURCES = (("REST/native", native_source), ("direct SSH", ssh_source))
+
+
 def source(config: HMCConfig) -> dict:
-    return native_source(config) | {
-        "ssh_source": _digest(asdict(_direct.resolve(config)))
-    }
+    composed: dict = {}
+    for _label, establish in SOURCES:
+        composed |= establish(config)
+    return composed
 
 
 def _permits_port(config: HMCConfig, port: object) -> bool:

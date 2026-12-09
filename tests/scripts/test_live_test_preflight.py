@@ -1914,12 +1914,13 @@ _ST42_PASSWORD = "pw-Sentinel-2094"  # pragma: allowlist secret
 _ST42_PREFIX = "ST42 preflight could not establish the"
 
 
-def _st42_refusal(monkeypatch, tmp_path, capsys, **settings) -> str:
+def _st42_refusal(monkeypatch, tmp_path, capsys, *, home=True, **settings) -> str:
     """Run the vg-lifecycle preflight up to its ST42 source check; return its output.
 
     The release is configured, so preflight checks both sources the run binds.
     `HOME` points at `tmp_path`, so the direct SSH selector reads only the
-    `~/.ssh/config` a case writes there.
+    `~/.ssh/config` a case writes there. With `home=False`, `HOME` is unset and
+    the account has no passwd entry, so no home directory resolves.
     """
     from types import SimpleNamespace
 
@@ -1942,7 +1943,16 @@ def _st42_refusal(monkeypatch, tmp_path, capsys, **settings) -> str:
         }
         | settings
     )
-    monkeypatch.setenv("HOME", str(tmp_path))
+    if home:
+        monkeypatch.setenv("HOME", str(tmp_path))
+    else:
+        import pwd
+
+        def unknown_account(_uid):
+            raise KeyError("no passwd entry")
+
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.setattr(pwd, "getpwuid", unknown_account)
     monkeypatch.setattr(preflight, "_check_configuration", lambda _: (release, None))
     monkeypatch.setattr(runner, "_bootstrap_config", lambda **_: config)
 
@@ -2008,3 +2018,25 @@ def test_st42_preflight_relays_os_error_without_its_arguments(
         f"files ({text}). Check that the configured key, trust and SSH "
         "configuration files exist and are readable.\n"
     )
+
+
+def test_st42_preflight_names_an_unresolvable_home(monkeypatch, tmp_path, capsys):
+    output = _st42_refusal(monkeypatch, tmp_path, capsys, home=False)
+
+    assert output == (
+        f"{_ST42_PREFIX} direct SSH source: Direct SSH cannot resolve the operator "
+        "home directory; set HOME to the account's home directory\n"
+    )
+
+
+def test_st42_preflight_iterates_the_shared_sources(monkeypatch, tmp_path, capsys):
+    from live_test import st42_connection
+
+    def refuse(_config):
+        raise ValueError("probe refusal")
+
+    monkeypatch.setattr(st42_connection, "SOURCES", (("probe", refuse),))
+
+    output = _st42_refusal(monkeypatch, tmp_path, capsys)
+
+    assert output == f"{_ST42_PREFIX} probe source: probe refusal\n"
