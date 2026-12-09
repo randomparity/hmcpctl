@@ -458,7 +458,7 @@ def _st42_verdict(document, results_path, custody_error=None):
             if procedure is not None:
                 return _recover_pending_group(document, message) if pending else 2
         named = st42_history.named(results_path, document)
-        if pending or not named and (implied is None or implied != group):
+        if pending or (not named and (implied is None or implied != group)):
             return _recover_generic_document(
                 document, results_path, storage_error=message
             )

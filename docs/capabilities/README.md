@@ -40,10 +40,22 @@ The validator checks only those named roots, rejects symlinks and unexpected fil
 and compares file bytes and regenerated source units. The large third-party source
 snapshots remain outside Git; their URLs, capture timestamps and hashes remain here.
 
-`supported`, `coverage-child`, `proposed-exclusion` and `unknown` are accounting
-states for this inventory. They are separate from the maturity and live-evidence
-contract owned by #622 and from runtime eligibility. A proposed exclusion is not an
-approved exclusion, and either it or an unknown blocks a complete-coverage claim.
+`supported`, `coverage-child`, `proposed-exclusion`, `approved-exclusion` and `unknown`
+are accounting states for this inventory; `approved-exclusion` extends the list in
+[ADR 0125](../adr/0125-versioned-capability-ledger.md). They are separate from the
+maturity and live-evidence contract owned by #622 and from runtime eligibility. A
+proposed exclusion is not an approved exclusion, and either it or an unknown blocks a
+complete-coverage claim.
+
+An `approved-exclusion` row records a decision not to implement the operation. It
+requires a non-empty `reason` and an integer `adr` naming exactly one
+`docs/adr/NNNN-*.md` record whose `## Status` section opens with `Accepted` and does
+not contain the word "superseded". A Proposed or missing record, or one whose Status
+contains that word, fails validation; cite the Accepted successor instead. Supersession
+recorded in other wording, or outside `## Status`, is not detected, so check the record
+before citing it. A `proposed-exclusion` needs only a reason and an owner and still blocks
+completeness. A valid approved exclusion does not, so "capability coverage: complete"
+can include approved exclusions, which the summary line does not count separately.
 
 The [existing-code baseline](baseline.md) reconciles the supported operation set and links
 native procedures, prerequisites and remaining obligations. The inventory gate requires
