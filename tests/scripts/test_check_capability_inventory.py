@@ -398,6 +398,194 @@ def test_unknowns_and_proposed_exclusions_prevent_completeness(tmp_path: Path) -
     assert not report.errors
 
 
+def _write_adr(repo_root: Path, name: str, status: str) -> None:
+    adr_dir = repo_root / "docs" / "adr"
+    adr_dir.mkdir(parents=True, exist_ok=True)
+    (adr_dir / name).write_text(
+        f"# Fixture decision\n\n## Status\n\n{status}\n\n## Context\n\nFixture.\n",
+        encoding="utf-8",
+    )
+
+
+def _set_disposition(root: Path, disposition: dict[str, object]) -> None:
+    rows = json.loads((root / "rows.json").read_text())
+    rows["rows"][0]["disposition"] = disposition
+    _write_json(root / "rows.json", rows)
+
+
+def test_approved_exclusion_with_accepted_adr_is_complete(tmp_path: Path) -> None:
+    _minimal_inventory(tmp_path)
+    _write_adr(tmp_path, "0042-skip-fixture-job.md", "Accepted (2026-12-08).")
+    _set_disposition(
+        tmp_path,
+        {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+    )
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert report.errors == ()
+    assert report.complete
+    assert report.pending_ids == ()
+    assert report.proposed_exclusion_ids == ()
+    assert report.unknown_ids == ()
+
+
+@pytest.mark.parametrize(
+    ("disposition", "adr_files", "message"),
+    [
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "  ", "adr": 42},
+            {"0042-skip-fixture-job.md": "Accepted"},
+            "approved exclusion requires reason",
+            id="blank-reason",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "adr": 42},
+            {"0042-skip-fixture-job.md": "Accepted"},
+            "approved exclusion requires reason",
+            id="missing-reason",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed."},
+            {},
+            "approved exclusion requires a positive integer adr",
+            id="missing-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": True},
+            {"0001-skip-fixture-job.md": "Accepted"},
+            "approved exclusion requires a positive integer adr",
+            id="bool-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": "42"},
+            {"0042-skip-fixture-job.md": "Accepted"},
+            "approved exclusion requires a positive integer adr",
+            id="string-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 0},
+            {"0000-skip-fixture-job.md": "Accepted"},
+            "approved exclusion requires a positive integer adr",
+            id="zero-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {},
+            "ADR 0042 must match exactly one docs/adr/0042-*.md, found 0",
+            id="absent-adr-file",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-first.md": "Accepted", "0042-second.md": "Accepted"},
+            "ADR 0042 must match exactly one docs/adr/0042-*.md, found 2",
+            id="duplicate-adr-file",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-skip-fixture-job.md": "Proposed for a fixture issue."},
+            "ADR 0042 status is not Accepted",
+            id="proposed-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-skip-fixture-job.md": "> **Superseded by [0043]**\n\nAccepted"},
+            "ADR 0042 status is not Accepted",
+            id="superseded-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-skip-fixture-job.md": "Accepted\n\n> **Superseded by [0043]**"},
+            "ADR 0042 status is not Accepted",
+            id="accepted-then-superseded-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {
+                "0042-skip-fixture-job.md": "Accepted\n\n> **Partially superseded by [0043]**"
+            },
+            "ADR 0042 status is not Accepted",
+            id="partially-superseded-adr",
+        ),
+        pytest.param(
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            {"0042-skip-fixture-job.md": "Accepted-pending-review"},
+            "ADR 0042 status is not Accepted",
+            id="hyphenated-accepted-adr",
+        ),
+    ],
+)
+def test_approved_exclusion_rejects_invalid_record(
+    tmp_path: Path,
+    disposition: dict[str, object],
+    adr_files: dict[str, str],
+    message: str,
+) -> None:
+    _minimal_inventory(tmp_path)
+    for name, status in adr_files.items():
+        _write_adr(tmp_path, name, status)
+    _set_disposition(tmp_path, disposition)
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert report.errors == (f"row cli:alpha: {message}",)
+    assert not report.complete
+
+
+@pytest.mark.parametrize("shape", ["symlink", "directory"])
+def test_approved_exclusion_rejects_non_regular_adr(tmp_path: Path, shape: str) -> None:
+    _minimal_inventory(tmp_path)
+    _write_adr(tmp_path, "0007-real-decision.md", "Accepted")
+    target = tmp_path / "docs" / "adr" / "0042-skip-fixture-job.md"
+    if shape == "symlink":
+        target.symlink_to(target.with_name("0007-real-decision.md"))
+    else:
+        target.mkdir()
+    _set_disposition(
+        tmp_path,
+        {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+    )
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert report.errors == ("row cli:alpha: ADR 0042 is not a regular file",)
+
+
+def test_approved_exclusion_reports_unreadable_adr(tmp_path: Path) -> None:
+    _minimal_inventory(tmp_path)
+    adr_dir = tmp_path / "docs" / "adr"
+    adr_dir.mkdir(parents=True)
+    (adr_dir / "0042-skip-fixture-job.md").write_bytes(b"## Status\n\n\xffAccepted\n")
+    _set_disposition(
+        tmp_path,
+        {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+    )
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert len(report.errors) == 1
+    assert report.errors[0].startswith("row cli:alpha: ADR 0042 cannot be read: ")
+
+
+def test_approved_exclusion_rejects_adr_without_status_heading(
+    tmp_path: Path,
+) -> None:
+    _minimal_inventory(tmp_path)
+    adr_dir = tmp_path / "docs" / "adr"
+    adr_dir.mkdir(parents=True)
+    (adr_dir / "0042-skip-fixture-job.md").write_text(
+        "# Fixture decision\n\nStatus: accepted\n", encoding="utf-8"
+    )
+    _set_disposition(
+        tmp_path,
+        {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+    )
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert report.errors == ("row cli:alpha: ADR 0042 status is not Accepted",)
+
+
 def test_registry_evidence_checks_signature_and_paths(tmp_path: Path) -> None:
     _minimal_inventory(tmp_path)
     operations = {
