@@ -46,15 +46,15 @@ Threat model: the operator's `known_hosts` is already bound; the change only add
 In `tests/test_direct_ssh_config.py`:
 
 - Host case: focused-test — `_direct.resolve` with `HmC-R1.test` raises the fixed message
-  without the host; `hmc-r1.test` admits. Red before change 1.
+  without the host; `hmc-r1.test` admits. Red before change 1. The `_st42_refusal`
+  fixture in `tests/scripts/test_live_test_preflight.py` moves to a lowercase host.
 - Applicable patterns: focused-test — `HmC-R1.test`, `h?C-r1.test`, `*,!HMC-R1.test`,
-  `@cert-authority HMC-R1.test`, `@revoked x,HMC-R1.test`, a `\r`-separated
-  `*,!HMC-R1.test` piece and an alias lookup refuse naming line `n` without the pattern.
-  Red before change 2.
+  `@cert-authority HMC-R1.test`, `@revoked x,HMC-R1.test`, both markers before
+  `#x,*,!HMC-R1.test`, a `\r`-separated `*,!HMC-R1.test` piece and an alias lookup
+  refuse naming line `n` without the pattern. Red before change 2.
 - Read failure: focused-test — a read raising `OSError` refuses without the path.
 - Ignored entries: focused-test — `Other.test`, `|1|<base64 with uppercase>|...`,
   `[HMC-R1.test]:22` and lowercase entries admit, and verification off skips the read.
-- Agreement: focused-test — for the five single-entry fixtures above, AsyncSSH's match
+- Agreement: focused-test — for the seven single-entry fixtures above, AsyncSSH's match
   differs from `ssh-keygen -F` when installed.
-- ADR and spec cross-reference: task-test-not-applicable — prose with no executable
-  consumer beyond `just adr-numbering` and `just doc-links`.
+- ADR and spec links: task-test-not-applicable — prose checked by `just doc-links` only.
