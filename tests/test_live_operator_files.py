@@ -342,10 +342,15 @@ def test_unestablished_mount_ownership_refuses(public_dir, monkeypatch, case):
 
 
 @pytest.mark.parametrize(
-    ("options", "accepted"), [(b"rw", True), (b"rw,idmapped", False)]
+    ("kind", "options", "accepted"),
+    [
+        (b"btrfs", b"rw", True),
+        (b"btrfs", b"rw,idmapped", False),
+        (b"xfs", b"rw", False),
+    ],
 )
-def test_btrfs_subvolume_device_differs_from_mountinfo_but_other_checks_hold(
-    public_dir, monkeypatch, options, accepted
+def test_only_btrfs_may_differ_in_device_from_mountinfo(
+    public_dir, monkeypatch, kind, options, accepted
 ):
     from hmcpctl import _operator_acl as acl
 
@@ -353,7 +358,7 @@ def test_btrfs_subvolume_device_differs_from_mountinfo_but_other_checks_hold(
     source.touch(mode=0o600)
     device = source.stat().st_dev
     number = f"{os.major(device)}:{os.minor(device)}".encode() + b"1"
-    row = b"7 1 " + number + b" /root / " + options + b" - btrfs disk rw"
+    row = b"7 1 " + number + b" /root / " + options + b" - " + kind + b" disk rw"
     monkeypatch.setattr(acl.sys, "platform", "linux")
     monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
     monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(row))
