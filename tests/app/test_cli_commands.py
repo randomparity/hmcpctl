@@ -5775,6 +5775,7 @@ def test_systems_power_rejects_invalid_wait_timing_before_confirmation(
 
     assert result.exit_code == 1
     assert "Really" not in result.stdout
+    assert str(result.exception) == "poll_interval must be greater than 0"
     assert fake_hmc.calls == []
 
 

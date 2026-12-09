@@ -378,11 +378,8 @@ def test_power_system_tools_report_client_errors_before_invalid_timing(
 ):
     for name in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(ValueError, match="Missing HMC configuration"):
         tool(SYSTEM_UUID, wait=True, timeout_seconds=-1)
-    assert not isinstance(excinfo.value, ValueError) or "timeout_seconds" not in str(
-        excinfo.value
-    )
 
 
 def test_power_on_system_without_wait_skips_timing_validation(monkeypatch, mock_hmc):
