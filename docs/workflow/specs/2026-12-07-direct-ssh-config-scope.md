@@ -81,7 +81,9 @@ file admits with no settings.
   connection (excluded by the operator for #2120); OpenSSH-only value forms
   such as `1m` refuse, and the operator writes seconds instead.
 - Covered elsewhere: `/etc/ssh/ssh_config` stays unread (ADR 0400); the
-  `HostKeyAlias none` refusal is ADR 0409's; the mixed-case refusal is ADR 0410's.
+  `HostKeyAlias none` refusal is ADR 0409's; the mixed-case refusal is ADR 0410's; the
+  configured-host and `known_hosts` case refusals are
+  [ADR 0411](../../adr/0411-refuse-letter-case-disagreements-in-direct-ssh-host-key-lookup.md)'s.
 
 ## Threat model
 
