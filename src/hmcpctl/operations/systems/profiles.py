@@ -710,7 +710,16 @@ def _new_witness(hmc, member, before, after):
         return False
 
 
-async def _rest(hmc, system, operation, document, timeout, poll):
+@dataclass(frozen=True, slots=True)
+class _RestJobResult:
+    state: CommandStatus
+    outcome: JobOutcome | None
+    return_code: str | None
+    warnings: tuple[str, ...]
+    error: str | None
+
+
+async def _rest(hmc, system, operation, document, timeout, poll) -> _RestJobResult:
     from ...jobs import FAILED_JOB_STATUSES, job_outcome, wait_for_submitted_job
 
     outcome = None
@@ -758,8 +767,8 @@ async def _rest(hmc, system, operation, document, timeout, poll):
             _job_facts(hmc, terminal, ident)
         except (ValueError, TypeError, KeyError) as exc:
             state = "failed" if outcome.status in FAILED_JOB_STATUSES else "uncertain"
-            return state, outcome, code, warnings, str(exc)[:2048]
-        return "completed", outcome, code, warnings, None
+            return _RestJobResult(state, outcome, code, warnings, str(exc)[:2048])
+        return _RestJobResult("completed", outcome, code, warnings, None)
     except HMCTLSFingerprintError as exc:
         raise _RestInterrupted(outcome, code, TLS_OBSERVATION_ABORTED) from exc
     except asyncio.CancelledError as exc:
@@ -771,7 +780,7 @@ async def _rest(hmc, system, operation, document, timeout, poll):
         KeyError,
         TimeoutError,
     ) as exc:
-        return "uncertain", outcome, code, (), str(exc)[:2048]
+        return _RestJobResult("uncertain", outcome, code, (), str(exc)[:2048])
 
 
 def _metadata_result(
@@ -864,7 +873,7 @@ async def _metadata(
                         profiles if members is not None else None,
                     )
                 )
-                state, job, code, warnings, error = await _rest(
+                rest = await _rest(
                     hmc,
                     system,
                     "CreateSystemProfile"
@@ -873,6 +882,13 @@ async def _metadata(
                     document,
                     timeout_seconds,
                     poll_interval,
+                )
+                state, job, code, warnings, error = (
+                    rest.state,
+                    rest.outcome,
+                    rest.return_code,
+                    rest.warnings,
+                    rest.error,
                 )
             after, records = await _inventory(hmc, system)
             expected = {r.name: r for r in initial if r.name != name}
@@ -1277,13 +1293,20 @@ async def activate_system_profile(
             await _refresh(hmc, phase)
             attempted = True
             if action == "activate":
-                state, job, code, warnings, error = await _rest(
+                rest = await _rest(
                     hmc,
                     system,
                     "ActivateSystemProfile",
                     activate_system_profile_job(name, continue_on_error),
                     timeout_seconds,
                     poll_interval,
+                )
+                state, job, code, warnings, error = (
+                    rest.state,
+                    rest.outcome,
+                    rest.return_code,
+                    rest.warnings,
+                    rest.error,
                 )
             else:
                 command_status = "uncertain"

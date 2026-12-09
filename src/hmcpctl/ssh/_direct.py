@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import hmac
 import os
 import re
+import string
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -12,6 +16,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 import asyncssh
+from asyncssh.misc import ip_address
+from asyncssh.packet import MPInt, SSHPacket, String
+from asyncssh.pattern import HostPatternList
 from asyncssh.public_key import CERT_TYPE_USER, SSHOpenSSHCertificate
 from asyncssh.saslprep import saslprep
 
@@ -46,6 +53,56 @@ _NONE_ALIAS = (
     "is none, which OpenSSH reads as an alias and AsyncSSH as no alias; "
     "remove it or name a real alias"
 )
+# ADR 0410: OpenSSH lowercases the alias; AsyncSSH matches known hosts as written.
+_MIXED_CASE_ALIAS = (
+    "has uppercase letters, which OpenSSH lowercases and AsyncSSH matches as "
+    "written; write the alias in lowercase"
+)
+# ADR 0411: the same split for the configured host and known-hosts patterns.
+_MIXED_CASE_HOST = (
+    "Direct SSH requires the configured HMC host in lowercase, which OpenSSH "
+    "lowercases and AsyncSSH matches as written; configure the host in lowercase"
+)
+_MIXED_CASE_PATTERN = (
+    "host pattern has uppercase letters, which OpenSSH lowercases and AsyncSSH "
+    "matches as written; write the pattern in lowercase"
+)
+# ADR 0412: the line forms and entries OpenSSH and AsyncSSH read differently.
+_SPACING = (
+    "has a line break, NUL or space other than space and tab, which OpenSSH and "
+    "AsyncSSH read differently; remove it"
+)
+_NOT_UTF8 = "is not UTF-8 text; write the file in UTF-8"
+_EMPTY_NAME = (
+    "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
+    "ignores the peer address; remove the pattern"
+)
+# ADR 0413: the one entry form OpenSSH and AsyncSSH read alike; any other line refuses.
+_ENTRY = re.compile(
+    r"(?:@(?:cert-authority|revoked) [ \t]*)?([^@ \t][^ \t]*)[ \t]+(([^ \t]+)[ \t]+([^ \t]+).*)"
+)
+_HASHED = re.compile(r"\|1\|([^|]*)\|([^|]*)")
+_ALGORITHMS = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+    }
+)
+_RSA_BITS = range(1024, 16385)  # OpenSSH skips RSA keys outside these sizes
+_SUBPATTERN_BYTES = 1023  # OpenSSH matches no name against a list with a longer one
+_NOT_ADMITTED = (
+    "is not in the form ssh-keygen writes, which OpenSSH and AsyncSSH read alike; "
+    "rewrite or remove the line"
+)
+_ADDRESS_PATTERN = (
+    "has an address pattern AsyncSSH matches as a network and OpenSSH as text for "
+    "the lookup name; remove the pattern"
+)
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_TRUST_REMEDY = "ST42 requires an accessible active trust source of the configured type"
 _HOME_REMEDY = (
     "Direct SSH cannot resolve the operator home directory; "
     "set HOME to the account's home directory"
@@ -60,8 +117,8 @@ _BOUND: ContextVar[tuple[HMCConfig, DirectSSH] | None] = ContextVar(
 
 
 def _pattern_matches(pattern: str, host: str) -> bool:
-    # Host arguments exclude brackets, so fnmatch applies only ``*`` and ``?``.
-    return fnmatchcase(host, pattern)
+    # Both clients read brackets literally; escape them so fnmatch applies only * and ?.
+    return fnmatchcase(host, re.sub(r"([][])", r"[\1]", pattern))
 
 
 def _list_matches(patterns: list[str], host: str) -> bool:
@@ -181,6 +238,8 @@ def _literal(
     seen[name] = value
     if name == "hostkeyalias" and value.lower() == "none":
         raise _refuse(number, keyword, _NONE_ALIAS)
+    if name == "hostkeyalias" and value != value.lower():
+        raise _refuse(number, keyword, _MIXED_CASE_ALIAS)
     if (name == "hostname" and value != host) or (
         name == "port" and value.lstrip("0") != "22"
     ):
@@ -213,9 +272,7 @@ def _trust_target(path: Path, *, directory: bool = False) -> str:
             return str(target)
     except (OSError, RuntimeError):
         pass
-    raise ValueError(
-        "ST42 requires an accessible active trust source of the configured type"
-    )
+    raise ValueError(_TRUST_REMEDY)
 
 
 def _home_path(path: Path, remedy: str) -> Path:
@@ -230,24 +287,181 @@ def _host_key_alias(config: HMCConfig, directory: Path) -> str | None:
     return None if alias == config.host else alias
 
 
+def _uppercase_applies(field: str, name: str) -> bool:
+    """Return whether a host-pattern field has uppercase and applies to either reading."""
+    lowered = field.translate(_ASCII_LOWER)
+    # A hashed ``|1|`` field never matches a name as a pattern, so it never refuses;
+    # both clients hash the same lowercase name.
+    if field == lowered:
+        return False
+    return _list_matches(field.split(","), name) or _list_matches(
+        lowered.split(","), name
+    )
+
+
+def _canonical_base64(text: str) -> bytes | None:
+    """Return the bytes of padded base64 that re-encodes exactly, as OpenSSH requires."""
+    try:
+        data = base64.b64decode(text, validate=True)
+    except ValueError:  # binascii.Error, or non-ASCII text
+        return None
+    return data if base64.b64encode(data).decode("ascii") == text else None
+
+
+def _field_admitted(field: str) -> bool:
+    """Return whether both clients read a host field alike as plain or hashed."""
+    if not field.startswith("|"):
+        return all(
+            len(pattern.removeprefix("!").encode()) < _SUBPATTERN_BYTES
+            for pattern in field.split(",")
+        )
+    hashed = _HASHED.fullmatch(field)
+    return hashed is not None and all(
+        len(_canonical_base64(part) or b"") == 20 for part in hashed.groups()
+    )
+
+
+def _key_admitted(data: str, algorithm: str, blob: str) -> bool:
+    """Return whether both clients load the key data as the same public key."""
+    public = _canonical_base64(blob)
+    if algorithm not in _ALGORITHMS or public is None:
+        return False
+    # AsyncSSH reads the whole data, comment included, as ASCII; OpenSSH stops at the blob.
+    asyncssh.import_public_key(data)
+    return _canonical_key(algorithm, public)
+
+
+def _canonical_key(algorithm: str, public: bytes) -> bool:
+    """Return whether a loaded key blob is the one encoding OpenSSH also reads."""
+    # AsyncSSH compares keys by value, so a padded integer, a compressed point or a
+    # foreign curve would trust a key OpenSSH skips; admit only the minimal encoding.
+    packet = SSHPacket(public)
+    packet.get_string()  # the algorithm, which AsyncSSH checked on import
+    if algorithm == "ssh-rsa":
+        exponent, modulus = packet.get_mpint(), packet.get_mpint()
+        if modulus.bit_length() not in _RSA_BITS:
+            return False
+        fields = MPInt(exponent) + MPInt(modulus)
+    elif algorithm == "ssh-ed25519":
+        fields = String(packet.get_string())
+    else:
+        curve, point = packet.get_string(), packet.get_string()
+        if curve != algorithm.rpartition("-")[2].encode() or point[:1] != b"\x04":
+            return False
+        fields = String(curve) + String(point)
+    return String(algorithm) + fields == public
+
+
+def _address_split(field: str, name: str) -> bool:
+    """Return whether AsyncSSH matches a plain field as an address network differently."""
+    # AsyncSSH matches other fields exactly, as OpenSSH reads a pattern without wildcards.
+    if field.startswith("|") or not any(c in field for c in "*?|/!"):
+        return False
+    try:
+        address = ip_address(name)  # as AsyncSSH derives it from the lookup name
+    except ValueError:
+        address = None
+    asyncssh_reading = HostPatternList(field).matches(name, "", address)
+    return asyncssh_reading != _list_matches(field.split(","), name)
+
+
+def _matches_empty_name(field: str) -> bool:
+    """Return whether AsyncSSH matches an admitted host field for an empty address."""
+    hashed = _HASHED.fullmatch(field)
+    if hashed is not None:
+        salt, digest = map(binascii.a2b_base64, hashed.groups())
+        return hmac.new(salt, b"", hashlib.sha1).digest() == digest
+    return "" in field.split(",")
+
+
+class _NameOnlyKnownHosts(asyncssh.SSHKnownHosts):
+    """Known hosts matched on the lookup name only, as OpenSSH's default lookup does."""
+
+    def match(self, host: str, addr: str, port: int | None):
+        return super().match(host, "", port)
+
+
+def _known_hosts_refusal(number: int, reason: str) -> ValueError:
+    return ValueError(f"Direct SSH known_hosts line {number}: {reason}")
+
+
+def _undecodable_line(data: bytes) -> int | None:
+    """Return the number of the first line that is not UTF-8 text, if any."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return data.count(b"\n", 0, error.start) + 1
+    return None
+
+
+def _line_refusal(trusted: _NameOnlyKnownHosts, line: str, name: str) -> str | None:
+    """Load one line into the known hosts, or return why it refuses."""
+    if any(c == "\0" or (c.isspace() and c not in " \t") for c in line):
+        return _SPACING
+    stripped = line.strip(" \t")
+    if not stripped or stripped.startswith("#"):
+        return None
+    entry = _ENTRY.fullmatch(stripped)
+    if entry is None or not _field_admitted(entry[1]):
+        return _NOT_ADMITTED
+    field = entry[1]
+    if _uppercase_applies(field, name):
+        return _MIXED_CASE_PATTERN
+    if _address_split(field, name):
+        return _ADDRESS_PATTERN
+    # Loading parses wildcard and address patterns with numeric-only getaddrinfo
+    # (no DNS). The empty-name check reads the field directly: SSHKnownHosts.match
+    # would call getaddrinfo for every line, exact entries included.
+    try:
+        if not _key_admitted(*entry.group(2, 3, 4)):
+            return _NOT_ADMITTED
+        trusted.load(line)
+    except (ValueError, OverflowError):  # OverflowError: e.g. a negative RSA exponent
+        return _NOT_ADMITTED
+    return _EMPTY_NAME if _matches_empty_name(field) else None
+
+
+def _known_hosts(target: str, name: str) -> _NameOnlyKnownHosts:
+    """Return the known hosts loaded from the checked text, refusing ADR 0411-0413 lines."""
+    try:
+        data = Path(target).read_bytes()
+    except OSError:
+        raise ValueError(_TRUST_REMEDY) from None
+    # Refusals are raised outside any handler: AsyncSSH and codec errors quote the line.
+    number = _undecodable_line(data)
+    if number is not None:
+        raise _known_hosts_refusal(number, _NOT_UTF8)
+    trusted = _NameOnlyKnownHosts()
+    # OpenSSH ends lines at LF and NUL; AsyncSSH also wherever str.splitlines does.
+    for number, line in enumerate(data.decode("utf-8").split("\n"), 1):
+        reason = _line_refusal(trusted, line.removesuffix("\r"), name)
+        if reason is not None:
+            raise _known_hosts_refusal(number, reason)
+    return trusted
+
+
 def _trust_sources(
-    config: HMCConfig, directory: Path
-) -> tuple[str | None, str | None, str | None]:
-    """Return the known-hosts file, X.509 bundle and X.509 directory in effect."""
+    config: HMCConfig, directory: Path, name: str
+) -> tuple[tuple[str | None, str | None, str | None], _NameOnlyKnownHosts | None]:
+    """Return the known-hosts file, X.509 bundle and directory, and the checked hosts."""
     if not config.ssh_verify_host_key:
-        return None, None, None
+        return (None, None, None), None
+    known_hosts = _trust_target(directory / "known_hosts")
+    trusted = _known_hosts(known_hosts, name)
     bundle, certs = directory / "ca-bundle.crt", directory / "crt"
     return (
-        _trust_target(directory / "known_hosts"),
+        known_hosts,
         _trust_target(bundle) if os.access(bundle, os.R_OK) else None,
         _trust_target(certs, directory=True) if certs.is_dir() else None,
-    )
+    ), trusted
 
 
 def _selection(config: HMCConfig):
     config.validate_credentials(require_password=not config.ssh_key_file)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", config.host):
         raise ValueError("Direct SSH requires a literal hostname or IPv4 address")
+    if config.host != config.host.lower():
+        raise ValueError(_MIXED_CASE_HOST)
     try:
         prepared_user = saslprep(config.user)
     except ValueError:
@@ -261,16 +475,14 @@ def _selection(config: HMCConfig):
         key_path = _home_path(Path(config.ssh_key_file), _KEY_PATH_REMEDY)
         key, companion, pair = _load_key(key_path)
         identity = hashlib.sha256(pair.public_data).hexdigest()
-    return DirectSSH(
-        config.host,
-        22,
-        config.user,
-        alias,
-        *_trust_sources(config, directory),
-        key,
-        companion,
-        identity,
-    ), pair
+    sources, trusted = _trust_sources(config, directory, alias or config.host)
+    return (
+        DirectSSH(
+            config.host, 22, config.user, alias, *sources, key, companion, identity
+        ),
+        pair,
+        trusted,
+    )
 
 
 def resolve(config: HMCConfig) -> DirectSSH:
@@ -301,7 +513,7 @@ def connection_overrides(config: HMCConfig) -> dict:
     scoped = _BOUND.get()
     if scoped is None:
         return {}
-    current, pair = _selection(config)
+    current, pair, trusted = _selection(config)
     if current != scoped[1]:
         raise ValueError("The served SSH destination, account or trust source changed")
     overrides = {
@@ -309,7 +521,7 @@ def connection_overrides(config: HMCConfig) -> dict:
         "port": current.port,
         "config": None,
         "host_key_alias": current.alias,
-        "known_hosts": current.known_hosts,
+        "known_hosts": trusted,
         "x509_trusted_certs": current.x509_bundle or [],
         "x509_trusted_cert_paths": [current.x509_directory]
         if current.x509_directory

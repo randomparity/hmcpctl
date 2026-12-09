@@ -15,6 +15,7 @@ from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.logical.engine import EffectNotApplied
 from hmcpctl.operations.logical.models import EffectRecord
 from hmcpctl.operations.lpar.profiles import persist as profile_persist
+from hmcpctl.operations.lpar.profiles.core import ProfileOverwrite
 
 SYS = "0000000a-0000-4000-8000-000000000000"
 LPAR = "0000000a-0000-4000-b000-000000000000"
@@ -113,7 +114,7 @@ async def test_a_save_the_readback_shows_is_applied_and_names_recovery_copies(hm
         "confirmed_by": "first_read",
     }
     assert hmc.saves == [
-        {"overwrite": True, "expected_etag": "E7", "exclusive_writer_window": True}
+        {"overwrite": ProfileOverwrite("E7"), "exclusive_writer_window": True}
     ]
 
 

@@ -20,7 +20,10 @@ from hmcpctl.jobs import job_outcome
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import OperationRequest
 from hmcpctl.operations.lpar.profiles import persist as profile_persist
-from hmcpctl.operations.lpar.profiles.core import PartitionProfileOutcome
+from hmcpctl.operations.lpar.profiles.core import (
+    PartitionProfileOutcome,
+    ProfileOverwrite,
+)
 from hmcpctl.operations.lpar.reconfiguration import core as reconfigure
 from hmcpctl.operations.lpar.reconfiguration.core import ReconfigurePatch
 
@@ -297,7 +300,7 @@ def test_an_add_creates_maps_owns_and_saves_the_default_profile(hmc):
         )
     ]
     assert hmc.saves == [
-        {"overwrite": True, "expected_etag": "E1", "exclusive_writer_window": True}
+        {"overwrite": ProfileOverwrite("E1"), "exclusive_writer_window": True}
     ]
     change = record.result["changes"][0]
     assert (change["field"], change["applied"], change["after"]["name"]) == (
