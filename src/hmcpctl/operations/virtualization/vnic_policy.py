@@ -7,7 +7,7 @@ from dataclasses import dataclass, fields
 from typing import Any, Literal
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VnicPolicy:
     pvid_priority: int | None = None
     allowed_vlan_ids: tuple[int, ...] | Literal["all", "none"] | None = None
@@ -68,6 +68,17 @@ def creation_policy(**values: Any) -> VnicPolicy:
     """Validate the five supplied fields without inventing omitted defaults."""
     return VnicPolicy(
         **{name: _canonical(name, value) for name, value in values.items()}
+    )
+
+
+def validated_policy(policy: VnicPolicy) -> VnicPolicy:
+    """Re-run creation validation on a directly constructed policy."""
+    values = {item.name: getattr(policy, item.name) for item in fields(VnicPolicy)}
+    return creation_policy(
+        **{
+            name: list(value) if isinstance(value, tuple) else value
+            for name, value in values.items()
+        }
     )
 
 

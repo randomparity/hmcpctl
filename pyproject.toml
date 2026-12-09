@@ -101,6 +101,7 @@ extend-immutable-calls = [
     "typer.Argument",
     "hmcpctl.documents.lpar.LparResources",
     "hmcpctl.operations.lpar.assignments.LparPcieAssignments",
+    "hmcpctl.operations.virtualization.vnic_policy.VnicPolicy",
 ]
 
 [tool.ruff.lint.per-file-ignores]

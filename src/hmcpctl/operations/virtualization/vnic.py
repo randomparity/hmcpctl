@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -50,6 +50,7 @@ from .vnic_policy import (
     creation_policy,
     observed_policy,
     policy_attributes,
+    validated_policy,
     verify_policy,
 )
 
@@ -677,34 +678,26 @@ async def add_vnic(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-    pvid_priority: int | None = None,
-    allowed_vlan_ids: list[int] | Literal["all", "none"] | None = None,
-    allowed_os_mac_addrs: list[str] | Literal["all", "none"] | None = None,
-    auto_priority_failover: bool | None = None,
-    mac_addr: str | None = None,
+    policy: VnicPolicy = VnicPolicy(),
 ) -> VnicChangeResult:
     """Add one vNIC backing with optional selected-policy verification.
 
     Omitted policies retain HMC defaults. Explicit zero/false remain selected;
     list policies accept nonempty unique members or all/none. Policy evidence is
-    independent of the topology outcome, including in partial results.
+    independent of the topology outcome, including in partial results. The
+    policy is validated here, so a directly constructed ``VnicPolicy`` is held
+    to the same rules as one built by ``creation_policy``.
 
     Raises:
-        ValueError: If selectors, VLAN, capacity granularity, or available capacity
-            are invalid.
+        ValueError: If selectors, VLAN, policy, capacity granularity, or available
+            capacity are invalid.
         VnicCapabilityError: If current inventory forbids the mutation.
         VnicPartialError: If a dispatched mutation cannot be reconciled.
     """
     selector = _validate_vnic_backing_selector(selector)
     if type(port_vlan_id) is not int or not 0 <= port_vlan_id <= 4094:
         raise ValueError("port_vlan_id must be an integer between 0 and 4094")
-    selected_policy = creation_policy(
-        pvid_priority=pvid_priority,
-        allowed_vlan_ids=allowed_vlan_ids,
-        allowed_os_mac_addrs=allowed_os_mac_addrs,
-        auto_priority_failover=auto_priority_failover,
-        mac_addr=mac_addr,
-    )
+    selected_policy = validated_policy(policy)
     selected_attributes = policy_attributes(selected_policy)
     if selected_attributes:
         build_vnic_add_attributes(
@@ -881,8 +874,58 @@ async def remove_vnic(
 _UPDATE_LISTS = ("allowed_vlan_ids", "allowed_os_mac_addrs")
 
 
+VnicPolicyField = Literal[
+    "port_vlan_id",
+    "pvid_priority",
+    "auto_priority_failover",
+    "add_allowed_vlan_ids",
+    "add_allowed_os_mac_addrs",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class VnicPolicyChange:
+    """One validated policy mutation for an existing vNIC slot."""
+
+    field: VnicPolicyField
+    value: int | bool | tuple[int, ...] | tuple[str, ...]
+
+
+def vnic_policy_change(
+    *,
+    port_vlan_id: int | None = None,
+    pvid_priority: int | None = None,
+    auto_priority_failover: bool | None = None,
+    add_allowed_vlan_ids: list[int] | None = None,
+    add_allowed_os_mac_addrs: list[str] | None = None,
+) -> VnicPolicyChange:
+    """Validate exactly one requested change and wrap it for ``update_vnic_policy``."""
+    name, value = _requested_update(
+        {
+            "port_vlan_id": port_vlan_id,
+            "pvid_priority": pvid_priority,
+            "auto_priority_failover": auto_priority_failover,
+            "add_allowed_vlan_ids": add_allowed_vlan_ids,
+            "add_allowed_os_mac_addrs": add_allowed_os_mac_addrs,
+        }
+    )
+    return VnicPolicyChange(cast(VnicPolicyField, name), value)
+
+
+def _validated_change(change: VnicPolicyChange) -> tuple[str, Any]:
+    """Re-validate a directly constructed change; return its policy field and value."""
+    if change.field not in get_args(VnicPolicyField):
+        raise ValueError(
+            f"unknown vNIC policy change field {change.field!r}; "
+            f"expected one of {', '.join(get_args(VnicPolicyField))}"
+        )
+    value = list(change.value) if isinstance(change.value, tuple) else change.value
+    name, canonical = _requested_update({change.field: value})
+    return name.removeprefix("add_"), canonical
+
+
 def _requested_update(values: dict[str, object]) -> tuple[str, Any]:
-    """Validate the one requested change and return its policy field and value."""
+    """Validate the one requested change and return its name and canonical value."""
     given = [(name, value) for name, value in values.items() if value is not None]
     if len(given) != 1:
         raise ValueError(
@@ -903,7 +946,7 @@ def _requested_update(values: dict[str, object]) -> tuple[str, Any]:
             f"{name} requires a nonempty list of members to add; replacement, "
             "removal and all/none are not natively qualified updates"
         )
-    return field, getattr(creation_policy(**{field: value}), field)
+    return name, getattr(creation_policy(**{field: value}), field)
 
 
 def _update_pairs(
@@ -1055,14 +1098,10 @@ async def update_vnic_policy(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
     slot_num: str,
+    change: VnicPolicyChange,
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-    port_vlan_id: int | None = None,
-    pvid_priority: int | None = None,
-    auto_priority_failover: bool | None = None,
-    add_allowed_vlan_ids: list[int] | None = None,
-    add_allowed_os_mac_addrs: list[str] | None = None,
 ) -> VnicPolicyUpdateResult:
     """Apply one natively qualified policy change to an existing vNIC (ADR 0332).
 
@@ -1071,22 +1110,14 @@ async def update_vnic_policy(
     command is submitted once, with no retry or rollback.
 
     Raises:
-        ValueError: If the request is not exactly one valid change, the slot is
+        ValueError: If ``change`` is not one valid change, the slot is
             unsafe, or the partition's vNIC inventory is malformed.
         VnicCapabilityError: If the slot is absent or the change is not a
             natively qualified mode for its current policy.
         VnicPartialError: If a dispatched update is not completed, verified and
             preserved; the attached result carries every axis.
     """
-    field, value = _requested_update(
-        {
-            "port_vlan_id": port_vlan_id,
-            "pvid_priority": pvid_priority,
-            "auto_priority_failover": auto_priority_failover,
-            "add_allowed_vlan_ids": add_allowed_vlan_ids,
-            "add_allowed_os_mac_addrs": add_allowed_os_mac_addrs,
-        }
-    )
+    field, value = _validated_change(change)
     slot_num = require_command_safe_text(slot_num, "slot_num")
     system_name, lpar_name = await resolve_and_authorize_lpar_names(
         hmc,

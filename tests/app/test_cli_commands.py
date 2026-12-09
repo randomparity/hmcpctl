@@ -74,7 +74,12 @@ from hmcpctl.operations.storage.resources import (
     VolumeGroup,
 )
 from hmcpctl.operations.virtualization.adapters import AdapterResult
-from hmcpctl.operations.virtualization.vnic import VnicChangeResult, VnicPartialError
+from hmcpctl.operations.virtualization.vnic import (
+    VnicChangeResult,
+    VnicPartialError,
+    VnicPolicyChange,
+)
+from hmcpctl.operations.virtualization.vnic_policy import VnicPolicy
 from hmcpctl.ssh import affinity as ssh_affinity
 from hmcpctl.ssh import commands as ssh_commands
 from hmcpctl.ssh import io_inventory, sriov, vnic
@@ -5403,6 +5408,7 @@ def test_add_vnic_cli_default_confirmation_keeps_stdout_json(monkeypatch):
     assert operation.await_args.kwargs == {
         "ownership_override": True,
         "system_name_or_uuid": "system",
+        "policy": VnicPolicy(),
     }
 
 
@@ -5467,15 +5473,14 @@ def test_update_vnic_policy_cli_parses_one_list_and_keeps_stdout_json(monkeypatc
     assert result.exit_code == 1
     assert json.loads(result.stdout)["slot_num"] == "4"
     assert "Update policy of vNIC slot 4" in result.stderr
-    assert operation.await_args.args[1:] == ("lpar", "4")
+    assert operation.await_args.args[1:] == (
+        "lpar",
+        "4",
+        VnicPolicyChange("add_allowed_vlan_ids", (20, 30)),
+    )
     assert operation.await_args.kwargs == {
         "system_name_or_uuid": "system",
         "ownership_override": False,
-        "port_vlan_id": None,
-        "pvid_priority": None,
-        "auto_priority_failover": None,
-        "add_allowed_vlan_ids": [20, 30],
-        "add_allowed_os_mac_addrs": None,
     }
 
 
@@ -5503,7 +5508,24 @@ def test_update_vnic_policy_cli_refuses_non_integer_vlans(monkeypatch):
     operation.assert_not_awaited()
 
 
-def test_update_vnic_policy_cli_forwards_scalars_and_macs(monkeypatch):
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (
+            ["--no-auto-priority-failover"],
+            VnicPolicyChange("auto_priority_failover", False),
+        ),
+        (
+            ["--add-allowed-os-mac-addrs", "0a0b0c0d0e01,0a0b0c0d0e02"],
+            VnicPolicyChange(
+                "add_allowed_os_mac_addrs", ("0a0b0c0d0e01", "0a0b0c0d0e02")
+            ),
+        ),
+    ],
+)
+def test_update_vnic_policy_cli_forwards_scalars_and_macs(
+    monkeypatch, options, expected
+):
     operation = AsyncMock(return_value=_vnic_result("add"))
     monkeypatch.setattr(
         "hmcpctl.cli_commands.virtualization.vnic.update_vnic_policy", operation
@@ -5521,19 +5543,46 @@ def test_update_vnic_policy_cli_forwards_scalars_and_macs(monkeypatch):
             "system",
             "lpar",
             "4",
-            "--no-auto-priority-failover",
-            "--add-allowed-os-mac-addrs",
-            "0a0b0c0d0e01,0a0b0c0d0e02",
+            *options,
             "--ownership-override",
             "--yes",
         ],
     )
 
     assert result.exit_code == 0, result.output
-    kwargs = operation.await_args.kwargs
-    assert kwargs["auto_priority_failover"] is False
-    assert kwargs["add_allowed_os_mac_addrs"] == ["0a0b0c0d0e01", "0a0b0c0d0e02"]
-    assert kwargs["ownership_override"] is True
+    assert operation.await_args.args[3] == expected
+    assert operation.await_args.kwargs["ownership_override"] is True
+
+
+def test_update_vnic_policy_cli_refuses_combined_changes(monkeypatch):
+    operation = AsyncMock(return_value=_vnic_result("add"))
+    monkeypatch.setattr(
+        "hmcpctl.cli_commands.virtualization.vnic.update_vnic_policy", operation
+    )
+    monkeypatch.setattr(
+        "hmcpctl.cli_commands.virtualization.vnic.with_client",
+        lambda fn: asyncio.run(fn(object())),
+    )
+
+    result = RUNNER.invoke(
+        cli.app,
+        [
+            "network",
+            "update-vnic-policy",
+            "system",
+            "lpar",
+            "4",
+            "--pvid-priority",
+            "1",
+            "--no-auto-priority-failover",
+            "--yes",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "exactly one of" in str(result.exception)
+    operation.assert_not_awaited()
 
 
 # --------------------------------------------------------------------------- #

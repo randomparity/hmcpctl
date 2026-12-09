@@ -21,7 +21,9 @@ from ...operations.virtualization.vnic import (
     list_vnics,
     remove_vnic,
     update_vnic_policy,
+    vnic_policy_change,
 )
+from ...operations.virtualization.vnic_policy import VnicPolicy
 from ...tool_registry import tool_module
 
 tool, register_tools, tool_security = tool_module()
@@ -175,7 +177,8 @@ def hmc_add_vnic(
         mac_addr: Adapter MAC address, exactly 12 hexadecimal characters.
     """
 
-    policy: dict[str, Any] = {
+    # Unvalidated on purpose: add_vnic validates after the selector checks.
+    policy_values: dict[str, Any] = {
         "pvid_priority": pvid_priority,
         "allowed_vlan_ids": allowed_vlan_ids,
         "allowed_os_mac_addrs": allowed_os_mac_addrs,
@@ -198,7 +201,7 @@ def hmc_add_vnic(
                 port_vlan_id,
                 ownership_override=ownership_override,
                 system_name_or_uuid=system_name_or_uuid,
-                **{name: value for name, value in policy.items() if value is not None},
+                policy=VnicPolicy(**policy_values),
             )
         except VnicPartialError as exc:
             evidence = json.dumps(serialize_tool_result(exc.result), default=str)
@@ -294,13 +297,15 @@ def hmc_update_vnic_policy(
                 hmc,
                 lpar_name_or_uuid,
                 slot_num,
+                vnic_policy_change(
+                    port_vlan_id=port_vlan_id,
+                    pvid_priority=pvid_priority,
+                    auto_priority_failover=auto_priority_failover,
+                    add_allowed_vlan_ids=add_allowed_vlan_ids,
+                    add_allowed_os_mac_addrs=add_allowed_os_mac_addrs,
+                ),
                 system_name_or_uuid=system_name_or_uuid,
                 ownership_override=ownership_override,
-                port_vlan_id=port_vlan_id,
-                pvid_priority=pvid_priority,
-                auto_priority_failover=auto_priority_failover,
-                add_allowed_vlan_ids=add_allowed_vlan_ids,
-                add_allowed_os_mac_addrs=add_allowed_os_mac_addrs,
             )
         except VnicPartialError as exc:
             evidence = json.dumps(serialize_tool_result(exc.result), default=str)
