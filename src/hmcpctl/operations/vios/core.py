@@ -26,6 +26,7 @@ from hmcpctl.operations.systems.fleet import (
 
 from ...documents.lpar import (
     LparResources,
+    PartitionCreationSpec,
     build_vios_document,
     reject_update_only_processor_fields,
 )
@@ -174,19 +175,21 @@ async def create_vios(
     if vtpm_settings is not None and not isinstance(vtpm_settings, LparVtpmSettings):
         raise TypeError("vtpm_settings must be LparVtpmSettings")
     inputs = _CreationFeatureInputs(
-        name,
-        "Virtual IO Server",
-        resources,
-        max_virtual_slots=max_virtual_slots,
-        virtual_serial_adapters=virtual_serial_adapters,
-        creation_memory=creation_memory or LparCreationMemory(),
-        start_settings=start_settings or LparStartSettings(),
-        memory_layout=memory_layout or LparMemoryLayout(),
-        vtpm_settings=vtpm_settings or LparVtpmSettings(),
-        security_policy=security_policy or LparSecurityPolicy(),
-        hardware_mem_encryption=hardware_mem_encryption,
-        hardware_mem_expansion=hardware_mem_expansion,
-        affinity_group_id=affinity_group_id,
+        PartitionCreationSpec(
+            name,
+            "Virtual IO Server",
+            resources,
+            max_virtual_slots=max_virtual_slots,
+            virtual_serial_adapters=virtual_serial_adapters,
+            creation_memory=creation_memory or LparCreationMemory(),
+            start_settings=start_settings or LparStartSettings(),
+            memory_layout=memory_layout or LparMemoryLayout(),
+            vtpm_settings=vtpm_settings or LparVtpmSettings(),
+            security_policy=security_policy or LparSecurityPolicy(),
+            hardware_mem_encryption=hardware_mem_encryption,
+            hardware_mem_expansion=hardware_mem_expansion,
+            affinity_group_id=affinity_group_id,
+        )
     )
     strict_cli_name_required = (
         inputs.layout_requested
@@ -209,7 +212,7 @@ async def create_vios(
                 f"VIOS {creation_kind} creation requires explicit memory/processor resource values; implicit all_resources allocation is not supported"
             )
         resources = completed
-        inputs = replace(inputs, resources=completed)
+        inputs = replace(inputs, spec=replace(inputs.spec, resources=completed))
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     features = _CreationFeatureCoordinator(
         hmc, system_uuid, system_name_or_uuid, inputs

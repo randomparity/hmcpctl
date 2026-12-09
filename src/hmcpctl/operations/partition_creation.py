@@ -9,17 +9,9 @@ from types import MappingProxyType
 from typing import Any, Literal, cast
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.documents.lpar import LparReportingSettings, LparResources, LparSettings
-from hmcpctl.documents.lpar_affinity_group import AffinityGroupID
-from hmcpctl.documents.lpar_creation_memory import LparCreationMemory
+from hmcpctl.documents.lpar import LparSettings, PartitionCreationSpec
 from hmcpctl.documents.lpar_hardware_memory import hardware_memory_pairs
-from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
-from hmcpctl.documents.lpar_security_policy import LparSecurityPolicy
-from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
-from hmcpctl.documents.lpar_start import LparStartSettings
-from hmcpctl.documents.lpar_vscsi import VirtualScsiClientAdapter
-from hmcpctl.documents.lpar_vtpm import LparVtpmSettings
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.affinity_group import created_affinity_group_step
 from hmcpctl.operations.lpar.creation.serial import (
@@ -91,31 +83,12 @@ class _CreationObservation:
 class _CreationFeatureInputs:
     """Normalized native feature requests shared by admission and observation."""
 
-    name: str
-    environment: Literal["AIX/Linux", "OS400", "Virtual IO Server"]
-    resources: LparResources
-    partition_id: int | None = None
-    max_virtual_slots: int | None = None
-    virtual_serial_adapters: tuple[VirtualSerialAdapter, ...] = ()
-    virtual_scsi_adapters: tuple[VirtualScsiClientAdapter, ...] = ()
-    creation_memory: LparCreationMemory = field(default_factory=LparCreationMemory)
-    start_settings: LparStartSettings = field(default_factory=LparStartSettings)
-    memory_layout: LparMemoryLayout = field(default_factory=LparMemoryLayout)
-    vtpm_settings: LparVtpmSettings = field(default_factory=LparVtpmSettings)
-    security_policy: LparSecurityPolicy = field(default_factory=LparSecurityPolicy)
-    hardware_mem_encryption: bool | None = None
-    hardware_mem_expansion: bool | None = None
-    affinity_group_id: AffinityGroupID | None = None
-    settings: LparSettings = field(default_factory=LparSettings)
-    reporting_settings: LparReportingSettings = field(
-        default_factory=LparReportingSettings
-    )
-    physical_io: LparPhysicalIO = field(default_factory=LparPhysicalIO)
+    spec: PartitionCreationSpec
     apply_profile: bool | None = None
 
     @property
     def vios(self) -> bool:
-        return self.environment == "Virtual IO Server"
+        return self.spec.environment == "Virtual IO Server"
 
     @property
     def kind(self) -> Literal["VirtualIOServer", "LogicalPartition"]:
@@ -123,41 +96,41 @@ class _CreationFeatureInputs:
 
     @property
     def serial_requested(self) -> bool:
-        return bool(self.virtual_serial_adapters)
+        return bool(self.spec.virtual_serial_adapters)
 
     @property
     def vscsi_requested(self) -> bool:
-        return bool(self.virtual_scsi_adapters)
+        return bool(self.spec.virtual_scsi_adapters)
 
     @property
     def memory_requested(self) -> bool:
-        return bool(self.creation_memory.pairs())
+        return bool(self.spec.creation_memory.pairs())
 
     @property
     def start_requested(self) -> bool:
-        return self.start_settings.requested()
+        return self.spec.start_settings.requested()
 
     @property
     def layout_requested(self) -> bool:
-        return bool(self.memory_layout.pairs())
+        return bool(self.spec.memory_layout.pairs())
 
     @property
     def affinity_requested(self) -> bool:
-        return self.affinity_group_id is not None
+        return self.spec.affinity_group_id is not None
 
     @property
     def vtpm_requested(self) -> bool:
-        return bool(self.vtpm_settings.pairs())
+        return bool(self.spec.vtpm_settings.pairs())
 
     @property
     def policy_requested(self) -> bool:
-        return bool(self.security_policy.pairs())
+        return bool(self.spec.security_policy.pairs())
 
     @property
     def hardware_requested(self) -> bool:
         return bool(
             hardware_memory_pairs(
-                self.hardware_mem_encryption, self.hardware_mem_expansion
+                self.spec.hardware_mem_encryption, self.spec.hardware_mem_expansion
             )
         )
 
@@ -199,14 +172,14 @@ class _CreationObservations:
     def selected(cls, inputs: _CreationFeatureInputs) -> _CreationObservations:
         return cls(
             settings_step=_CreationObservation(
-                "settings", bool(inputs.settings.pairs()) or inputs.start_requested
+                "settings", bool(inputs.spec.settings.pairs()) or inputs.start_requested
             ),
             reporting_step=_CreationObservation(
-                "reporting_settings", bool(inputs.reporting_settings.pairs())
+                "reporting_settings", bool(inputs.spec.reporting_settings.pairs())
             ),
             vtpm_step=_CreationObservation("vtpm", inputs.vtpm_requested),
             physical_io_step=_CreationObservation(
-                "physical_io", inputs.physical_io.requested
+                "physical_io", inputs.spec.physical_io.requested
             ),
             security_policy_step=_CreationObservation(
                 "security_policy", inputs.policy_requested
@@ -414,49 +387,49 @@ class _CreationFeatureCoordinator:
         if self.inputs.vtpm_requested:
             self._attempted_feature = "vtpm_admission"
             admit_vtpm(
-                self.inputs.vtpm_settings,
+                self.inputs.spec.vtpm_settings,
                 await read_vtpm_capabilities(self.hmc, self.system_uuid),
             )
         if self.inputs.policy_requested:
             self._attempted_feature = "security_policy_admission"
             admit_security_policy(
-                self.inputs.security_policy,
+                self.inputs.spec.security_policy,
                 await read_security_policy_capabilities(
                     self.hmc,
                     self.system_uuid,
                     **(
                         {
-                            "need_power11": self.inputs.environment == "OS400"
-                            and self.inputs.security_policy.secure_boot is not None
+                            "need_power11": self.inputs.spec.environment == "OS400"
+                            and self.inputs.spec.security_policy.secure_boot is not None
                         }
                         if not self.inputs.vios
                         else {}
                     ),
                 ),
-                environment=self.inputs.environment,
+                environment=self.inputs.spec.environment,
             )
         self._attempted_feature = "hardware_memory_admission"
         await admit_hardware_memory(
             self.hmc,
             self.system_uuid,
-            self.inputs.hardware_mem_encryption,
-            self.inputs.hardware_mem_expansion,
+            self.inputs.spec.hardware_mem_encryption,
+            self.inputs.spec.hardware_mem_expansion,
         )
 
     async def admit_partition_features(self) -> None:
         if self.inputs.vios and self.inputs.layout_requested:
             await admit_memory_layout(
-                self.hmc.config, self.system, self.inputs.memory_layout
+                self.hmc.config, self.system, self.inputs.spec.memory_layout
             )
         if self.inputs.serial_requested:
             self._attempted_feature = "serial_admission"
             self.serial_admission = await admit_serial_creation(
                 self.hmc,
                 self.system_uuid,
-                name=self.inputs.name,
-                partition_id=self.inputs.partition_id,
-                maximum=self.inputs.max_virtual_slots,
-                adapters=self.inputs.virtual_serial_adapters,
+                name=self.inputs.spec.name,
+                partition_id=self.inputs.spec.partition_id,
+                maximum=self.inputs.spec.max_virtual_slots,
+                adapters=self.inputs.spec.virtual_serial_adapters,
                 kind=self.inputs.kind,
                 declared_families=frozenset({VSCSI_FAMILY})
                 if self.inputs.vscsi_requested
@@ -467,20 +440,20 @@ class _CreationFeatureCoordinator:
             self.vscsi_admission = await admit_vscsi_creation(
                 self.hmc,
                 self.system_uuid,
-                name=self.inputs.name,
-                partition_id=self.inputs.partition_id,
-                maximum=self.inputs.max_virtual_slots,
-                adapters=self.inputs.virtual_scsi_adapters,
-                serial=self.inputs.virtual_serial_adapters,
-                roles=self.inputs.physical_io.virtual_tagged(),
+                name=self.inputs.spec.name,
+                partition_id=self.inputs.spec.partition_id,
+                maximum=self.inputs.spec.max_virtual_slots,
+                adapters=self.inputs.spec.virtual_scsi_adapters,
+                serial=self.inputs.spec.virtual_serial_adapters,
+                roles=self.inputs.spec.physical_io.virtual_tagged(),
             )
         if not self.inputs.vios and self.inputs.start_requested:
             self._attempted_feature = "start_admission"
             self.start_admission = await admit_start_creation(
-                self.hmc, self.system_uuid, self.system, self.inputs.start_settings
+                self.hmc, self.system_uuid, self.system, self.inputs.spec.start_settings
             )
         if not self.inputs.vios:
-            resources = complete_create_resources(self.inputs.resources)
+            resources = complete_create_resources(self.inputs.spec.resources)
             if (
                 (
                     self.inputs.policy_requested
@@ -492,7 +465,7 @@ class _CreationFeatureCoordinator:
                     or self.inputs.start_requested
                 )
                 and resources is not None
-                and self.inputs.creation_memory.mem_mode != "shared"
+                and self.inputs.spec.creation_memory.mem_mode != "shared"
             ):
                 await require_memory_within_system(
                     self.hmc, self.system_uuid, resources
@@ -507,14 +480,14 @@ class _CreationFeatureCoordinator:
                 self.hmc,
                 self.system_uuid,
                 self.system,
-                self.inputs.creation_memory,
-                complete_create_resources(self.inputs.resources)
-                or self.inputs.resources,
+                self.inputs.spec.creation_memory,
+                complete_create_resources(self.inputs.spec.resources)
+                or self.inputs.spec.resources,
                 kind=self.inputs.kind,
-                environment=self.inputs.environment,
-                name=self.inputs.name,
+                environment=self.inputs.spec.environment,
+                name=self.inputs.spec.name,
                 **(
-                    {"partition_id": self.inputs.partition_id}
+                    {"partition_id": self.inputs.spec.partition_id}
                     if not self.inputs.vios
                     else {}
                 ),
@@ -522,7 +495,7 @@ class _CreationFeatureCoordinator:
         if self.inputs.vios and self.inputs.start_requested:
             self._attempted_feature = "start_admission"
             self.start_admission = await admit_start_creation(
-                self.hmc, self.system_uuid, self.system, self.inputs.start_settings
+                self.hmc, self.system_uuid, self.system, self.inputs.spec.start_settings
             )
 
     async def confirm_identity(
@@ -538,7 +511,7 @@ class _CreationFeatureCoordinator:
             self._attempted_feature = "created_identity"
             try:
                 self._entry = await self.hmc.find_vios_by_name(
-                    self.inputs.name, system_uuid=self.system_uuid
+                    self.inputs.spec.name, system_uuid=self.system_uuid
                 )
             except HMCTLSFingerprintError:
                 raise
@@ -559,7 +532,7 @@ class _CreationFeatureCoordinator:
                 not isinstance(self.entry.get("UUID"), str)
                 or not is_uuid(self.entry["UUID"])
                 or not isinstance(self.entry.get("Resource"), dict)
-                or self.entry["Resource"].get("PartitionName") != self.inputs.name
+                or self.entry["Resource"].get("PartitionName") != self.inputs.spec.name
             ):
                 raise ValueError("Created VIOS identity unconfirmed")
             if self.start_admission is not None:
@@ -568,7 +541,7 @@ class _CreationFeatureCoordinator:
                     self.hmc,
                     self.start_admission,
                     self.entry,
-                    self.inputs.name,
+                    self.inputs.spec.name,
                     "Virtual IO Server",
                 )
         elif created_lpar is not None:
@@ -623,8 +596,8 @@ class _CreationFeatureCoordinator:
                             self.hmc,
                             self.start_admission,
                             created_lpar,
-                            self.inputs.name,
-                            self.inputs.environment,
+                            self.inputs.spec.name,
+                            self.inputs.spec.environment,
                         ),
                     )
                 )
@@ -703,9 +676,9 @@ class _CreationFeatureCoordinator:
                 self.hmc,
                 self.system_uuid,
                 None,
-                self.inputs.name,
-                self.inputs.environment,
-                self.inputs.affinity_group_id,
+                self.inputs.spec.name,
+                self.inputs.spec.environment,
+                self.inputs.spec.affinity_group_id,
                 controller_mode=self.controller_mode,
             ),
         )
@@ -722,10 +695,10 @@ class _CreationFeatureCoordinator:
                 self.hmc,
                 self.system_uuid,
                 self.entry,
-                self.inputs.name,
-                self.inputs.environment,
-                self.inputs.hardware_mem_encryption,
-                self.inputs.hardware_mem_expansion,
+                self.inputs.spec.name,
+                self.inputs.spec.environment,
+                self.inputs.spec.hardware_mem_encryption,
+                self.inputs.spec.hardware_mem_expansion,
             ),
         )
         if missing:
@@ -809,9 +782,9 @@ class _CreationFeatureCoordinator:
                 self.hmc,
                 self.system_uuid,
                 self.entry,
-                self.inputs.name,
-                self.inputs.environment,
-                self.inputs.affinity_group_id,
+                self.inputs.spec.name,
+                self.inputs.spec.environment,
+                self.inputs.spec.affinity_group_id,
                 controller_mode=self.controller_mode,
             ),
         )
@@ -821,10 +794,10 @@ class _CreationFeatureCoordinator:
                 self.hmc,
                 self.system_uuid,
                 self.entry,
-                self.inputs.name,
-                self.inputs.environment,
-                self.inputs.hardware_mem_encryption,
-                self.inputs.hardware_mem_expansion,
+                self.inputs.spec.name,
+                self.inputs.spec.environment,
+                self.inputs.spec.hardware_mem_encryption,
+                self.inputs.spec.hardware_mem_expansion,
             ),
         )
 
@@ -836,11 +809,11 @@ class _CreationFeatureCoordinator:
                 )
             self._attempted_feature = "memory_layout_step"
             observed_layout = await get_lpar_memory_layout(
-                self.hmc.config, self.system, self.inputs.name
+                self.hmc.config, self.system, self.inputs.spec.name
             )
             mismatch = any(
                 getattr(observed_layout, field) != value
-                for field, value in self.inputs.memory_layout.pairs()
+                for field, value in self.inputs.spec.memory_layout.pairs()
             )
             await self.observe(
                 "memory_layout_step",
@@ -850,15 +823,15 @@ class _CreationFeatureCoordinator:
             )
             if mismatch:
                 raise ValueError("Created VIOS memory ratios unavailable or mismatched")
-        if self.inputs.vtpm_settings is not None and self.inputs.vtpm_requested:
+        if self.inputs.spec.vtpm_settings is not None and self.inputs.vtpm_requested:
             self._attempted_feature = "vtpm_step"
             observed = await get_lpar_vtpm_state(
-                self.hmc.config, self.system, self.inputs.name, vios=True
+                self.hmc.config, self.system, self.inputs.spec.name, vios=True
             )
             mismatch = any(
                 getattr(observed.settings, field)
-                != getattr(self.inputs.vtpm_settings, field)
-                for field, _ in self.inputs.vtpm_settings.pairs()
+                != getattr(self.inputs.spec.vtpm_settings, field)
+                for field, _ in self.inputs.spec.vtpm_settings.pairs()
             )
             await self.observe(
                 "vtpm_step",
@@ -868,7 +841,10 @@ class _CreationFeatureCoordinator:
                 raise ValueError(
                     "Created VIOS vTPM readback differs from the requested fields"
                 )
-        if self.inputs.security_policy is not None and self.inputs.policy_requested:
+        if (
+            self.inputs.spec.security_policy is not None
+            and self.inputs.policy_requested
+        ):
             assert self.entry is not None
             self._attempted_feature = "security_policy_step"
             policy = await read_lpar_security_policy(
@@ -879,8 +855,8 @@ class _CreationFeatureCoordinator:
             )
             mismatch = any(
                 getattr(policy.settings, field)
-                != getattr(self.inputs.security_policy, field)
-                for field, _ in self.inputs.security_policy.pairs()
+                != getattr(self.inputs.spec.security_policy, field)
+                for field, _ in self.inputs.spec.security_policy.pairs()
             )
             await self.observe(
                 "security_policy_step",
@@ -960,10 +936,10 @@ class _CreationFeatureCoordinator:
                     self.hmc,
                     self.system_uuid,
                     self.entry,
-                    self.inputs.name,
+                    self.inputs.spec.name,
                     "Virtual IO Server",
-                    self.inputs.hardware_mem_encryption,
-                    self.inputs.hardware_mem_expansion,
+                    self.inputs.spec.hardware_mem_encryption,
+                    self.inputs.spec.hardware_mem_expansion,
                     vios=True,
                 ),
             )
@@ -978,9 +954,9 @@ class _CreationFeatureCoordinator:
                     self.hmc,
                     self.system_uuid,
                     self.entry,
-                    self.inputs.name,
+                    self.inputs.spec.name,
                     "Virtual IO Server",
-                    self.inputs.affinity_group_id,
+                    self.inputs.spec.affinity_group_id,
                     controller_mode=self.controller_mode,
                     vios=True,
                 ),
@@ -1019,8 +995,8 @@ class _CreationFeatureCoordinator:
                 self.hmc,
                 self.start_admission,
                 entry,
-                self.inputs.name,
-                self.inputs.environment,
+                self.inputs.spec.name,
+                self.inputs.spec.environment,
                 controller_mode=self.controller_mode,
             ),
             active_step="start_step" if self.inputs.vios else "settings_step",
@@ -1074,7 +1050,7 @@ async def _created_memory_layout_step(
     *,
     controller_mode: bool = False,
 ) -> WorkflowStep | None:
-    requested = inputs.memory_layout
+    requested = inputs.spec.memory_layout
     names = tuple(name for name, _ in requested.pairs())
     if not names:
         return None
@@ -1090,7 +1066,9 @@ async def _created_memory_layout_step(
         )
     else:
         try:
-            layout = await get_lpar_memory_layout(hmc.config, cli_system, inputs.name)
+            layout = await get_lpar_memory_layout(
+                hmc.config, cli_system, inputs.spec.name
+            )
             observed = {
                 name: getattr(layout, name)
                 for name in names
@@ -1121,22 +1099,24 @@ async def _created_security_policy_step(
     inputs: _CreationFeatureInputs,
     created_lpar: dict[str, Any],
 ) -> WorkflowStep | None:
-    if not inputs.security_policy.pairs():
+    if not inputs.spec.security_policy.pairs():
         return None
     try:
         uuid = created_lpar.get("UUID")
         if (
             not isinstance(uuid, str)
             or not is_uuid(uuid)
-            or (created_lpar.get("Resource") or {}).get("PartitionName") != inputs.name
+            or (created_lpar.get("Resource") or {}).get("PartitionName")
+            != inputs.spec.name
         ):
             raise ValueError("Created partition identity unconfirmed")
         observed = await read_lpar_security_policy(
             hmc, uuid, system_name_or_uuid=system_uuid
         )
-        matches = observed.environment == inputs.environment and all(
-            getattr(observed.settings, name) == getattr(inputs.security_policy, name)
-            for name, _ in inputs.security_policy.pairs()
+        matches = observed.environment == inputs.spec.environment and all(
+            getattr(observed.settings, name)
+            == getattr(inputs.spec.security_policy, name)
+            for name, _ in inputs.spec.security_policy.pairs()
         )
     except HMCTLSFingerprintError:
         raise
@@ -1152,12 +1132,12 @@ async def _created_security_policy_step(
 async def _created_vtpm_step(
     hmc: HMCClient, cli_system: str | None, inputs: _CreationFeatureInputs
 ) -> WorkflowStep | None:
-    if not inputs.vtpm_settings.pairs():
+    if not inputs.spec.vtpm_settings.pairs():
         return None
     try:
         if cli_system is None:
             raise ValueError("Native vTPM creation did not retain its system identity")
-        observed = await get_lpar_vtpm_state(hmc.config, cli_system, inputs.name)
+        observed = await get_lpar_vtpm_state(hmc.config, cli_system, inputs.spec.name)
     except HMCTLSFingerprintError:
         raise
     except (HMCError, ValueError, PermissionError) as error:
@@ -1165,7 +1145,7 @@ async def _created_vtpm_step(
             "vtpm", "error", f"Partition exists; vTPM unverified: {error}"
         )
     matches = all(
-        getattr(observed.settings, name) == getattr(inputs.vtpm_settings, name)
-        for name, _ in inputs.vtpm_settings.pairs()
+        getattr(observed.settings, name) == getattr(inputs.spec.vtpm_settings, name)
+        for name, _ in inputs.spec.vtpm_settings.pairs()
     )
     return WorkflowStep("vtpm", "ok" if matches else "error", observed)
