@@ -19,6 +19,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
     JobOutcome,
+    PollSchedule,
     job_identifier,
     job_outcome,
     wait_for_submitted_job,
@@ -517,7 +518,9 @@ async def test_a_submitted_real_job_hands_out_a_handle_every_later_read_resolves
 
     async with HMCClient(make_config()) as submitting:
         submitted = await submitting.submit_job(_REAL_POWER_ON, "<JobRequest/>")
-        waited = await wait_for_submitted_job(submitting, submitted, True, 30, 1)
+        waited = await wait_for_submitted_job(
+            submitting, submitted, PollSchedule(30, 1)
+        )
         outcome = job_outcome(job_identifier(submitted) or "", waited)
     handle = json.loads(
         json.dumps({"job_id": outcome.job_id, "job_href": outcome.job_href})

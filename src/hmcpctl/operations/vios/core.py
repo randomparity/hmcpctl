@@ -43,6 +43,7 @@ from ...errors import HMCError
 from ...jobs import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
+    PollSchedule,
     validate_wait_timing,
     wait_for_submitted_job,
 )
@@ -375,7 +376,9 @@ async def power_vios(
         job = await hmc.power_on_vios(vios_uuid)
     else:
         job = await hmc.power_off_vios(vios_uuid, immediate=immediate)
-    return await wait_for_submitted_job(hmc, job, wait, timeout_seconds, poll_interval)
+    return await wait_for_submitted_job(
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
+    )
 
 
 async def _resolve_vios_backup_system_name(
