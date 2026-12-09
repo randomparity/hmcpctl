@@ -335,6 +335,9 @@ SPACING_IDS = [
 ]
 # OpenSSH and AsyncSSH read each of these alike for LOOKUP; each one applies.
 
+# 511 two-byte characters: OpenSSH bounds a subpattern in bytes, not characters.
+WIDE_1022 = "\u00fc" * 511
+
 
 def _hashed(name: str, salt: bytes = b"\xfa" * 20) -> str:
     digest = hmac.new(salt, name.encode(), hashlib.sha1).digest()
@@ -352,9 +355,11 @@ AGREED_ENTRIES = [
     f"{LOOKUP} {_rsa(16384)}\n",
     f"{LOOKUP},{'a' * 1022} {KEY}\n",
     f"!{'a' * 1022},{LOOKUP} {KEY}\n",
+    f"{LOOKUP},{WIDE_1022} {KEY}\n",
 ]
 AGREED_IDS = ["crlf", "non-ascii-wildcard", "hash-agreed", "ca", "revoked", "ecdsa"]
 AGREED_IDS += ["rsa-1024", "rsa-16384", "subpattern-1022", "negated-1022"]
+AGREED_IDS += ["subpattern-1022-bytes"]
 # Canonical "...vo=" salt; "vp=" sets the two unused bits, which only AsyncSSH ignores.
 _SALT = base64.b64encode(b"\xfa" * 20).decode()
 # One entry each, outside the admitted grammar; the clients read each differently for LOOKUP.
@@ -378,12 +383,13 @@ GRAMMAR_ENTRIES = [
     f"{LOOKUP} {_rsa(2048, pad=2100)}\n",
     f"{LOOKUP},{'a' * 1023} {KEY}\n",
     f"!{'a' * 1023},{LOOKUP} {KEY}\n",
+    f"@cert-authority {LOOKUP},{WIDE_1022}a {KEY}\n",
 ]
 GRAMMAR_IDS = ["hash-list", "salt-bits", "salt-junk", "salt-short", "key-junk"]
 GRAMMAR_IDS += ["ca-spaced", "revoked-spaced", "ca-tab", "dss", "ed448"]
 GRAMMAR_IDS += ["rsa-1023", "rsa-16385", "comment-non-ascii", "ecdsa-compressed"]
 GRAMMAR_IDS += ["ca-compressed", "curve-mismatch", "rsa-padded"]
-GRAMMAR_IDS += ["subpattern-1023", "negated-subpattern-1023"]
+GRAMMAR_IDS += ["subpattern-1023", "negated-subpattern-1023", "subpattern-1023-bytes"]
 # (HostName or HostKeyAlias, entry): AsyncSSH reads an address pattern as a network.
 ADDRESS_ENTRIES = [
     ("192.0.2.10", f"192.0.2.0/24,x.* {KEY}\n"),

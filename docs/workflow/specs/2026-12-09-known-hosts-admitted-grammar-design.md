@@ -15,7 +15,7 @@ only when, without leading and trailing space/tab, it fullmatches
 `cert-authority` or `revoked` followed by a space), and:
 
 - a field starting `|` is `|1|<salt>|<hash>`, each the canonical base64 of 20 bytes; other
-  subpatterns, less one `!`, are under 1023 characters;
+  subpatterns, less one `!`, are under 1023 UTF-8 bytes;
 - `<blob>` is canonical padded base64 of the minimal key encoding (uncompressed point on the
   named curve) that AsyncSSH imports as `<algorithm>`: `ssh-ed25519`, `ssh-rsa` (1024 to 16384
   bits) or `ecdsa-sha2-nistp256/384/521`;

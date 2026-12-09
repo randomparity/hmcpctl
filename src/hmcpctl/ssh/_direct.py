@@ -92,7 +92,7 @@ _ALGORITHMS = frozenset(
     }
 )
 _RSA_BITS = range(1024, 16385)  # OpenSSH skips RSA keys outside these sizes
-_SUBPATTERN_LIMIT = 1023  # OpenSSH matches no name against a list with a longer one
+_SUBPATTERN_BYTES = 1023  # OpenSSH matches no name against a list with a longer one
 _NOT_ADMITTED = (
     "is not in the form ssh-keygen writes, which OpenSSH and AsyncSSH read alike; "
     "rewrite or remove the line"
@@ -312,7 +312,7 @@ def _field_admitted(field: str) -> bool:
     """Return whether both clients read a host field alike as plain or hashed."""
     if not field.startswith("|"):
         return all(
-            len(pattern.removeprefix("!")) < _SUBPATTERN_LIMIT
+            len(pattern.removeprefix("!").encode()) < _SUBPATTERN_BYTES
             for pattern in field.split(",")
         )
     hashed = _HASHED.fullmatch(field)
