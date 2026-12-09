@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import string
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -51,6 +52,17 @@ _MIXED_CASE_ALIAS = (
     "has uppercase letters, which OpenSSH lowercases and AsyncSSH matches as "
     "written; write the alias in lowercase"
 )
+# ADR 0411: the same split for the configured host and known-hosts patterns.
+_MIXED_CASE_HOST = (
+    "Direct SSH requires the configured HMC host in lowercase, which OpenSSH "
+    "lowercases and AsyncSSH matches as written; configure the host in lowercase"
+)
+_MIXED_CASE_PATTERN = (
+    "host pattern has uppercase letters, which OpenSSH lowercases and AsyncSSH "
+    "matches as written; write the pattern in lowercase"
+)
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_TRUST_REMEDY = "ST42 requires an accessible active trust source of the configured type"
 _HOME_REMEDY = (
     "Direct SSH cannot resolve the operator home directory; "
     "set HOME to the account's home directory"
@@ -65,8 +77,8 @@ _BOUND: ContextVar[tuple[HMCConfig, DirectSSH] | None] = ContextVar(
 
 
 def _pattern_matches(pattern: str, host: str) -> bool:
-    # Host arguments exclude brackets, so fnmatch applies only ``*`` and ``?``.
-    return fnmatchcase(host, pattern)
+    # Both clients read brackets literally; escape them so fnmatch applies only * and ?.
+    return fnmatchcase(host, re.sub(r"([][])", r"[\1]", pattern))
 
 
 def _list_matches(patterns: list[str], host: str) -> bool:
@@ -220,9 +232,7 @@ def _trust_target(path: Path, *, directory: bool = False) -> str:
             return str(target)
     except (OSError, RuntimeError):
         pass
-    raise ValueError(
-        "ST42 requires an accessible active trust source of the configured type"
-    )
+    raise ValueError(_TRUST_REMEDY)
 
 
 def _home_path(path: Path, remedy: str) -> Path:
@@ -237,15 +247,53 @@ def _host_key_alias(config: HMCConfig, directory: Path) -> str | None:
     return None if alias == config.host else alias
 
 
+def _uppercase_applies(field: str, name: str) -> bool:
+    """Return whether a host-pattern field has uppercase and applies to either reading."""
+    lowered = field.translate(_ASCII_LOWER)
+    # A hashed ``|1|`` field never matches a name as a pattern, so it never refuses;
+    # both clients hash the same lowercase name.
+    if field == lowered:
+        return False
+    return _list_matches(field.split(","), name) or _list_matches(
+        lowered.split(","), name
+    )
+
+
+def _host_fields(piece: str):
+    """Yield the host-pattern field of one entry as OpenSSH and as AsyncSSH split it."""
+    for fields in (re.split(r"[ \t]+", piece.strip(" \t")), piece.split()):
+        if fields and fields[0].startswith("@"):
+            fields = fields[1:]
+        if fields and not fields[0].startswith("#"):
+            yield fields[0]
+
+
+def _known_hosts_case(target: str, name: str) -> None:
+    """Refuse an applicable known-hosts entry whose host patterns have uppercase."""
+    try:
+        text = Path(target).read_bytes().decode("utf-8", "surrogateescape")
+    except OSError:
+        raise ValueError(_TRUST_REMEDY) from None
+    # OpenSSH ends lines at LF only; AsyncSSH also ends them where splitlines does.
+    for number, line in enumerate(text.split("\n"), 1):
+        for piece in (line, *line.splitlines()):
+            if any(_uppercase_applies(f, name) for f in _host_fields(piece)):
+                raise ValueError(
+                    f"Direct SSH known_hosts line {number}: {_MIXED_CASE_PATTERN}"
+                )
+
+
 def _trust_sources(
-    config: HMCConfig, directory: Path
+    config: HMCConfig, directory: Path, name: str
 ) -> tuple[str | None, str | None, str | None]:
     """Return the known-hosts file, X.509 bundle and X.509 directory in effect."""
     if not config.ssh_verify_host_key:
         return None, None, None
+    known_hosts = _trust_target(directory / "known_hosts")
+    _known_hosts_case(known_hosts, name)
     bundle, certs = directory / "ca-bundle.crt", directory / "crt"
     return (
-        _trust_target(directory / "known_hosts"),
+        known_hosts,
         _trust_target(bundle) if os.access(bundle, os.R_OK) else None,
         _trust_target(certs, directory=True) if certs.is_dir() else None,
     )
@@ -255,6 +303,8 @@ def _selection(config: HMCConfig):
     config.validate_credentials(require_password=not config.ssh_key_file)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", config.host):
         raise ValueError("Direct SSH requires a literal hostname or IPv4 address")
+    if config.host != config.host.lower():
+        raise ValueError(_MIXED_CASE_HOST)
     try:
         prepared_user = saslprep(config.user)
     except ValueError:
@@ -273,7 +323,7 @@ def _selection(config: HMCConfig):
         22,
         config.user,
         alias,
-        *_trust_sources(config, directory),
+        *_trust_sources(config, directory, alias or config.host),
         key,
         companion,
         identity,
