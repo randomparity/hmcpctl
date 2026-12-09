@@ -50,7 +50,6 @@ def operator(monkeypatch, tmp_path):
         "# an inert comment\n\n",
         "Port 022",
         "Host *\n Port 22\nHost hmc.test\n HostName hmc.test\n HostKeyAlias witness.test\n",
-        "Host other.test\n HostKeyAlias ignored.test\nHost hmc.test\n HostKeyAlias NoNe\n",
         "Host *\n HostKeyAlias first.test\nHost hmc.test\n HostKeyAlias second.test",
         (
             "Host other.test\n ProxyJump jump.test\n IdentityFile ~/.ssh/other\n"
@@ -131,6 +130,7 @@ async def test_authorized_command_binds_actual_ssh_kwargs(
         "HostName changed.test",
         "Port 2222",
         "Port 22\nPort invalid",
+        "Host other.test\n HostKeyAlias ignored.test\nHost hmc.test\n HostKeyAlias NoNe",
     ],
 )
 def test_offline_admission_refuses_unsupported_policy_without_effects(
@@ -786,6 +786,42 @@ async def test_served_command_uses_only_approved_identity(
     assert opts.preferred_auth == ["publickey"] and not opts.agent_path
     assert not opts.pkcs11_provider and not opts.gss_auth and opts.gss_host is None
     assert opts.disable_trivial_auth
+
+
+@pytest.mark.parametrize(
+    ("setting", "remedy"),
+    [
+        (
+            None,
+            (
+                "Direct SSH cannot resolve the operator home directory; "
+                "set HOME to the account's home directory"
+            ),
+        ),
+        (
+            "~nosuchuser-R1/key",
+            (
+                "Direct SSH cannot expand the configured SSH key path; "
+                "configure an absolute SSH key path"
+            ),
+        ),
+    ],
+)
+def test_unresolvable_home_refuses_by_name(operator, monkeypatch, setting, remedy):
+    import pwd
+
+    def unknown_account(_uid):
+        raise KeyError("no passwd entry")
+
+    config = operator
+    if setting is None:
+        monkeypatch.delenv("HOME")
+        monkeypatch.setattr(pwd, "getpwuid", unknown_account)
+    else:
+        config = operator.model_copy(update={"ssh_key_file": setting})
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(config)
+    assert str(caught.value) == remedy
 
 
 @pytest.mark.parametrize("user", ["cafe\u0301", "test\x07"])

@@ -1425,7 +1425,7 @@ class _ST42SourceRefusal(Exception):
 
 
 def _establish_st42_sources(config: HMCConfig) -> None:
-    """Resolve the REST/native source, then the direct SSH selector; name a refusal.
+    """Establish each shared ST42 connection source in order; name a refusal.
 
     A `ValueError` from either selector carries a fixed message. An `OSError`'s
     arguments may carry paths or other operator text, so only its kind and
@@ -1433,12 +1433,7 @@ def _establish_st42_sources(config: HMCConfig) -> None:
     """
     from live_test import st42_connection
 
-    from hmcpctl.ssh import _direct
-
-    for label, establish in (
-        ("REST/native", st42_connection.native_source),
-        ("direct SSH", _direct.resolve),
-    ):
+    for label, establish in st42_connection.SOURCES:
         try:
             establish(config)
         except OSError as error:
