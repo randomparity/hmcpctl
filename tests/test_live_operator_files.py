@@ -341,6 +341,32 @@ def test_unestablished_mount_ownership_refuses(public_dir, monkeypatch, case):
         acl.access_checks()(stream.fileno(), False)
 
 
+@pytest.mark.parametrize(
+    ("options", "accepted"), [(b"rw", True), (b"rw,idmapped", False)]
+)
+def test_btrfs_subvolume_device_differs_from_mountinfo_but_other_checks_hold(
+    public_dir, monkeypatch, options, accepted
+):
+    from hmcpctl import _operator_acl as acl
+
+    source = public_dir / "input"
+    source.touch(mode=0o600)
+    device = source.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode() + b"1"
+    row = b"7 1 " + number + b" /root / " + options + b" - btrfs disk rw"
+    monkeypatch.setattr(acl.sys, "platform", "linux")
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
+    monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(row))
+    monkeypatch.setattr(acl, "_linux_mount", lambda _fd: b"7")
+    with source.open("rb") as stream:
+        check = acl.access_checks()
+        if accepted:
+            assert check(stream.fileno(), False) is False
+        else:
+            with pytest.raises(ValueError, match="local POSIX access controls"):
+                check(stream.fileno(), False)
+
+
 @pytest.mark.parametrize("separator", [b"\r", b"\v", b"\f"])
 def test_linux_mount_path_preserves_bytes_other_than_ascii_space(separator):
     from hmcpctl import _operator_acl as acl

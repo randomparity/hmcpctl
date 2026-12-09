@@ -173,12 +173,14 @@ def access_checks():
             mount = mounts.get(_linux_mount(fd))
             device = os.fstat(fd).st_dev
             device_number = f"{os.major(device)}:{os.minor(device)}".encode("ascii")
+            # btrfs reports a per-subvolume anonymous st_dev that never equals
+            # the superblock device in mountinfo, so only the mount ID binds it.
             # Upstream Linux reports idmapped in these VFS options since v5.12,
             # the release introducing ID-mapped mounts (fs/proc_namespace.c).
             if (
                 mount is None
                 or mount[0].decode("ascii") not in _LOCAL_POSIX
-                or mount[1] != device_number
+                or (mount[0] != b"btrfs" and mount[1] != device_number)
                 or b"idmapped" in mount[2]
             ):
                 raise ValueError("live file requires local POSIX access controls")
