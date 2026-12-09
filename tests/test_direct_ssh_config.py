@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import shutil
 import subprocess
 import sys
@@ -9,6 +12,7 @@ import sys
 import asyncssh
 import pytest
 
+from hmcpctl.config import HMCConfig
 from hmcpctl.ssh import _direct
 
 HOST = "hmc-R1.example"
@@ -232,3 +236,150 @@ def test_mixed_case_alias_refusal_names_the_parser_split_without_the_value(tmp_p
         "lowercases and AsyncSSH matches as written; write the alias in lowercase"
     )
     assert "mixed-alias" not in str(caught.value).lower()
+
+
+# A fixed public key keeps parametrized test ids identical across xdist workers.
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyCXEeEGf6lYznW/CYkU4X/TCU+5s7M+XcJj57kLJpb"
+LOOKUP = "hmc-r1.test"
+PATTERN_REFUSAL = (
+    "host pattern has uppercase letters, which OpenSSH lowercases and AsyncSSH "
+    "matches as written; write the pattern in lowercase"
+)
+# One entry each; OpenSSH and AsyncSSH read every one differently for LOOKUP.
+SPLIT_ENTRIES = [
+    f"HmC-R1.test {KEY}\n",
+    f"h?C-r1.test {KEY}\n",
+    f"*,!HMC-R1.test {KEY}\n",
+    f"@cert-authority HMC-R1.test {KEY}\n",
+    f"@revoked x,HMC-R1.test {KEY}\n",
+    f"@cert-authority #x,*,!HMC-R1.test {KEY}\n",
+    f"@revoked #x,*,!HMC-R1.test {KEY}\n",
+    f"@ cert-authority *,!HMC-R1.test {KEY}\n",
+    f"@\trevoked *,!HMC-R1.test {KEY}\n",
+]
+
+
+def _hashed(name: str) -> str:
+    salt = b"\xfa" * 20
+    digest = hmac.new(salt, name.encode(), hashlib.sha1).digest()
+    return f"|1|{base64.b64encode(salt).decode()}|{base64.b64encode(digest).decode()}"
+
+
+@pytest.fixture
+def account(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir(mode=0o700)
+    known_hosts = tmp_path / ".ssh/known_hosts"
+    known_hosts.touch(mode=0o600)
+    return known_hosts
+
+
+def _config(host: str = LOOKUP, **values) -> HMCConfig:
+    return HMCConfig.from_mapping(
+        {
+            "host": host,
+            "user": "tester",
+            "password": "fixture",  # pragma: allowlist secret - inert test input
+            **values,
+        }
+    )
+
+
+def test_mixed_case_host_refuses_without_echoing_it(account):
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config("HmC-R1.test"))
+    assert str(caught.value) == (
+        "Direct SSH requires the configured HMC host in lowercase, which OpenSSH "
+        "lowercases and AsyncSSH matches as written; configure the host in lowercase"
+    )
+    assert "r1" not in str(caught.value).lower()
+    assert _direct.resolve(_config()).host == LOOKUP
+
+
+@pytest.mark.parametrize(
+    "text,line,alias",
+    [
+        *[(entry, 1, None) for entry in SPLIT_ENTRIES],
+        (f"# Other,*\nother.test {KEY}\n\n{SPLIT_ENTRIES[2]}", 4, None),
+        (f"x.test {KEY}\r*,!HMC-R1.test {KEY}\n", 1, None),
+        (f"hmc-r1.test {KEY}\nWitness.test {KEY}\n", 2, "witness.test"),
+        # OpenSSH splits fields on spaces and tabs only; AsyncSSH on any whitespace.
+        (f"x\u00a0y,HMC-R1.test {KEY}\n", 1, None),
+        (f"\u00a0*,!HMC-R1.test {KEY}\n", 1, None),
+    ],
+    ids=[
+        *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
+        *["ca-spaced", "revoked-spaced", "later", "cr", "alias"],
+        *["openssh-field", "asyncssh-field"],
+    ],
+)
+def test_applicable_uppercase_known_hosts_entry_refuses_by_line(
+    account, text, line, alias
+):
+    account.write_text(text, newline="")
+    if alias:
+        (account.parent / "config").write_text(f"HostKeyAlias {alias}\n")
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config())
+    assert str(caught.value) == f"Direct SSH known_hosts line {line}: {PATTERN_REFUSAL}"
+
+
+@pytest.mark.parametrize(
+    "text,alias,verify",
+    [
+        (f"Other.test {KEY}\nhmc-r1.test {KEY}\n", None, True),
+        (f"{_hashed(LOOKUP)} {KEY}\n", None, True),
+        (f"[HMC-R1.test]:22 {KEY}\n", None, True),
+        (f"# HMC-R1.test,*\n  #Other,* {KEY}\n@revoked other.test {KEY}\n", None, True),
+        (f"HMC-R1.test {KEY}\nwitness.test {KEY}\n", "witness.test", True),
+        (f"HMC-R1.test {KEY}\n", None, False),
+    ],
+    ids=["other", "hashed", "bracketed", "comments", "unused-host", "unverified"],
+)
+def test_inapplicable_hashed_or_unverified_entries_admit(account, text, alias, verify):
+    assert any(c.isupper() for c in _hashed(LOOKUP))
+    account.write_text(text, newline="")
+    if alias:
+        (account.parent / "config").write_text(f"HostKeyAlias {alias}\n")
+    selected = _direct.resolve(_config(ssh_verify_host_key=verify))
+    assert selected.alias == alias
+    assert selected.known_hosts == (str(account.resolve()) if verify else None)
+
+
+def test_unreadable_known_hosts_refuses_without_the_path(account, monkeypatch):
+    def unreadable(path):
+        raise OSError(f"cannot read {path}")
+
+    monkeypatch.setattr(_direct.Path, "read_bytes", unreadable)
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config())
+    assert str(caught.value) == (
+        "ST42 requires an accessible active trust source of the configured type"
+    )
+
+
+def test_bracketed_pattern_is_literal():
+    assert not _direct._list_matches(["[hmc-r1.test]:22"], LOOKUP)
+    assert _direct._list_matches(["[hmc-r1.test]:2?"], "[hmc-r1.test]:22")
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="no OpenSSH client")
+@pytest.mark.parametrize(
+    "text",
+    SPLIT_ENTRIES,
+    ids=[
+        *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
+        *["ca-spaced", "revoked-spaced"],
+    ],
+)
+def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
+    path = tmp_path / "known_hosts"
+    path.write_text(text)
+    found = subprocess.run(
+        ["ssh-keygen", "-F", LOOKUP, "-f", str(path)],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    keys = asyncssh.import_known_hosts(text).match(LOOKUP, "", None)
+    assert (found.returncode == 0) != any(keys[:3])
