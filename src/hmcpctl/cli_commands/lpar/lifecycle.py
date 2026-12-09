@@ -12,9 +12,9 @@ from ...jobs import (
     BootMode,
     Netboot,
     PowerOffOperation,
+    PowerOnActivation,
     PowerOnKeylock,
     PowerOnOperationType,
-    validate_power_on_activation,
     validate_wait_timing,
 )
 from ...operations.lpar.activation import (
@@ -120,13 +120,13 @@ def lpars_power_on(
         )
         if netboot is not None:
             validate_wait_timing(True, timeout, interval)
-            validate_power_on_activation(
-                boot_mode,
-                operation_type,
-                keylock,
-                profile_uuid=partition_profile,
-                netboot=netboot,
-            )
+        activation = PowerOnActivation(
+            boot_mode=boot_mode,
+            partition_profile_uuid=partition_profile,
+            operation_type=operation_type,
+            keylock=keylock,
+            netboot=netboot,
+        )
     except ValidationError as exc:
         problems = [
             f"--{str(error['loc'][0]).replace('_', '-')}: {error['msg']}"
@@ -152,11 +152,7 @@ def lpars_power_on(
             timeout_seconds=timeout,
             poll_interval=interval,
             ownership_override=ownership_override,
-            boot_mode=boot_mode,
-            partition_profile_uuid=partition_profile,
-            operation_type=operation_type,
-            keylock=keylock,
-            netboot=netboot,
+            activation=activation,
         )
     )
     _render_power_on(result, name_or_uuid)

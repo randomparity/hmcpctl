@@ -18,6 +18,7 @@ from hmcpctl.jobs import (
     POWER_OFF_OPERATIONS,
     POWER_ON_KEYLOCKS,
     POWER_ON_OPERATION_TYPES,
+    PowerOnActivation,
     power_off_lpar_job,
     power_off_system_job,
     power_off_vios_job,
@@ -150,15 +151,18 @@ def _parameter_values(document: str, name: str) -> list[str]:
 def test_power_on_lpar_job_emits_optional_parameters_when_supplied():
     """LogicalPartitionProfile and keylock appear only when asked for."""
     supplied = power_on_lpar_job(
-        profile_uuid=PROFILE_UUID,
-        bootmode="sms",
-        keylock="manual",
+        PowerOnActivation(
+            boot_mode="sms", partition_profile_uuid=PROFILE_UUID, keylock="manual"
+        )
     )
     assert _parameter_values(supplied, "LogicalPartitionProfile") == [PROFILE_UUID]
     assert _parameter_values(supplied, "bootmode") == ["sms"]
     assert _parameter_values(supplied, "keylock") == ["manual"]
 
-    for omitted in (power_on_lpar_job(), power_on_lpar_job(profile_uuid="")):
+    for omitted in (
+        power_on_lpar_job(),
+        power_on_lpar_job(PowerOnActivation(partition_profile_uuid="")),
+    ):
         assert _parameter_values(omitted, "LogicalPartitionProfile") == []
         assert _parameter_values(omitted, "OperationType") == []
         assert _parameter_values(omitted, "keylock") == []
@@ -172,31 +176,32 @@ def test_power_on_lpar_job_never_sends_operation_type_for_activate():
     'OperationType' is not allowed for this Job." (#1392), so stating the default
     explicitly must emit the same document as omitting it.
     """
-    for kwargs in ({}, {"profile_uuid": PROFILE_UUID}, {"keylock": "norm"}):
-        explicit = power_on_lpar_job(operation_type="activate", **kwargs)
+    for kwargs in ({}, {"partition_profile_uuid": PROFILE_UUID}, {"keylock": "norm"}):
+        explicit = power_on_lpar_job(
+            PowerOnActivation(operation_type="activate", **kwargs)
+        )
         assert _parameter_values(explicit, "OperationType") == []
-        assert explicit == power_on_lpar_job(**kwargs)
+        assert explicit == power_on_lpar_job(PowerOnActivation(**kwargs))
 
 
 @pytest.mark.parametrize("keylock", sorted(POWER_ON_KEYLOCKS))
 def test_power_on_lpar_job_accepts_every_keylock_position(keylock):
     """Both documented job keylock positions reach the document unaltered."""
-    document = power_on_lpar_job(keylock=keylock)
+    document = power_on_lpar_job(PowerOnActivation(keylock=keylock))
     assert _parameter_values(document, "keylock") == [keylock]
 
 
 @pytest.mark.parametrize("boot_mode", sorted(BOOT_MODES))
 def test_power_on_lpar_job_accepts_every_boot_mode(boot_mode):
     """Every documented boot mode reaches the document unaltered."""
-    assert _parameter_values(power_on_lpar_job(bootmode=boot_mode), "bootmode") == [
-        boot_mode
-    ]
+    document = power_on_lpar_job(PowerOnActivation(boot_mode=boot_mode))
+    assert _parameter_values(document, "bootmode") == [boot_mode]
 
 
 @pytest.mark.parametrize(
     ("kwargs", "permitted"),
     [
-        ({"bootmode": "warp"}, BOOT_MODES),
+        ({"boot_mode": "warp"}, BOOT_MODES),
         ({"operation_type": "changeKeylock"}, POWER_ON_OPERATION_TYPES),
         ({"operation_type": ""}, POWER_ON_OPERATION_TYPES),
         # The creation-time Keylock spelling is not the job's (ADR 0161 amendment).
@@ -205,10 +210,10 @@ def test_power_on_lpar_job_accepts_every_boot_mode(boot_mode):
         ({"keylock": ""}, POWER_ON_KEYLOCKS),
     ],
 )
-def test_power_on_lpar_job_rejects_unknown_vocabulary(kwargs, permitted):
+def test_power_on_activation_rejects_unknown_vocabulary(kwargs, permitted):
     """A non-member is refused before XML exists, naming the sorted permitted set."""
     with pytest.raises(ValueError) as rejected:
-        power_on_lpar_job(**kwargs)
+        PowerOnActivation(**kwargs)
     assert ", ".join(sorted(permitted)) in str(rejected.value)
 
 
@@ -365,10 +370,12 @@ async def test_power_operation_forwards_activation_parameters():
         await submit_power_on_lpar(
             hmc,
             LPAR_UUID,
-            boot_mode="sms",
-            partition_profile_uuid=PROFILE_UUID,
-            operation_type="activate",
-            keylock="norm",
+            activation=PowerOnActivation(
+                boot_mode="sms",
+                partition_profile_uuid=PROFILE_UUID,
+                operation_type="activate",
+                keylock="norm",
+            ),
         )
 
     _, document = hmc.submit_job.await_args.args
@@ -595,9 +602,15 @@ async def test_decommission_power_off_document_is_unchanged(immediate):
 
 @pytest.mark.asyncio
 async def test_power_on_lpar_passes_activation_parameters():
-    """power_on_lpar hands all three straight to the shared power entry point."""
+    """power_on_lpar hands the activation straight to the shared entry point."""
     hmc = _power_client()
     forwarded = AsyncMock(return_value=LparPowerResult(LPAR_UUID, {"UUID": "job-uuid"}))
+    activation = PowerOnActivation(
+        boot_mode="of",
+        partition_profile_uuid=PROFILE_UUID,
+        operation_type="activate",
+        keylock="manual",
+    )
 
     with patch(
         "hmcpctl.operations.lpar.activation.submit_power_on_lpar", new=forwarded
@@ -605,16 +618,10 @@ async def test_power_on_lpar_passes_activation_parameters():
         await power_on_lpar(
             hmc,
             LPAR_UUID,
-            boot_mode="of",
-            partition_profile_uuid=PROFILE_UUID,
-            operation_type="activate",
-            keylock="manual",
+            activation=activation,
         )
 
-    assert forwarded.await_args.kwargs["boot_mode"] == "of"
-    assert forwarded.await_args.kwargs["partition_profile_uuid"] == PROFILE_UUID
-    assert forwarded.await_args.kwargs["operation_type"] == "activate"
-    assert forwarded.await_args.kwargs["keylock"] == "manual"
+    assert forwarded.await_args.kwargs["activation"] is activation
 
 
 @pytest.mark.asyncio
@@ -632,7 +639,9 @@ async def test_power_operation_already_running_names_the_dropped_activation_para
         "hmcpctl.operations.lpar.activation.resolve_lpar_uuid",
         new=AsyncMock(return_value=LPAR_UUID),
     ):
-        requested = await submit_power_on_lpar(hmc, LPAR_UUID, boot_mode="sms")
+        requested = await submit_power_on_lpar(
+            hmc, LPAR_UUID, activation=PowerOnActivation(boot_mode="sms")
+        )
         plain = await submit_power_on_lpar(hmc, LPAR_UUID)
 
     hmc.submit_job.assert_not_awaited()
@@ -793,14 +802,7 @@ async def test_power_operation_force_submits_from_open_firmware_and_surfaces_hsc
 )
 def test_unapplied_activation_clause_names_only_what_was_supplied(kwargs, expected):
     """The clause enumerates supplied parameters only, with matching grammar."""
-    assert (
-        _unapplied_activation_clause(
-            kwargs.get("boot_mode", "norm"),
-            kwargs.get("partition_profile_uuid"),
-            kwargs.get("keylock"),
-        )
-        == expected
-    )
+    assert _unapplied_activation_clause(PowerOnActivation(**kwargs)) == expected
 
 
 # --------------------------------------------------------------------------- #
@@ -825,7 +827,11 @@ async def test_power_operation_accepts_a_profile_contained_by_the_target_partiti
         "hmcpctl.operations.lpar.activation.resolve_lpar_uuid",
         new=AsyncMock(return_value=LPAR_UUID),
     ):
-        await submit_power_on_lpar(hmc, LPAR_UUID, partition_profile_uuid=PROFILE_UUID)
+        await submit_power_on_lpar(
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID),
+        )
 
     assert hmc.list_child.await_args_list[0].args == (
         "LogicalPartition",
@@ -854,7 +860,11 @@ async def test_power_operation_refuses_a_profile_the_target_partition_does_not_c
         ),
         pytest.raises(ValueError) as refused,
     ):
-        await submit_power_on_lpar(hmc, LPAR_UUID, partition_profile_uuid=PROFILE_UUID)
+        await submit_power_on_lpar(
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID),
+        )
 
     hmc.submit_job.assert_not_awaited()
     # The rejected value is not echoed, matching the module's other refusals.
@@ -870,7 +880,9 @@ async def test_power_operation_reads_no_profile_feed_when_no_profile_is_supplied
         "hmcpctl.operations.lpar.activation.resolve_lpar_uuid",
         new=AsyncMock(return_value=LPAR_UUID),
     ):
-        await submit_power_on_lpar(hmc, LPAR_UUID, boot_mode="sms")
+        await submit_power_on_lpar(
+            hmc, LPAR_UUID, activation=PowerOnActivation(boot_mode="sms")
+        )
 
     hmc.list_child.assert_not_awaited()
     hmc.submit_job.assert_awaited_once()
@@ -891,7 +903,9 @@ async def test_power_operation_matches_a_profile_uuid_case_insensitively():
         new=AsyncMock(return_value=LPAR_UUID),
     ):
         await submit_power_on_lpar(
-            hmc, LPAR_UUID, partition_profile_uuid=PROFILE_UUID.upper()
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID.upper()),
         )
 
     # The partition's own spelling reaches the wire, not the caller's: the match
@@ -921,43 +935,15 @@ async def test_power_operation_distinguishes_a_degraded_profile_feed_from_a_refu
         ),
         pytest.raises(ValueError) as refused,
     ):
-        await submit_power_on_lpar(hmc, LPAR_UUID, partition_profile_uuid=PROFILE_UUID)
+        await submit_power_on_lpar(
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID),
+        )
 
     hmc.submit_job.assert_not_awaited()
     assert "came back empty" in str(refused.value)
     assert "is not a profile of the target partition" not in str(refused.value)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("kwargs", "expected"),
-    [
-        ({"boot_mode": "warp"}, "PowerOn boot mode must be one of"),
-        ({"keylock": "normal"}, "PowerOn keylock must be one of: manual, norm"),
-    ],
-)
-async def test_power_operation_refuses_an_invalid_activation_value_on_the_already_running_path(
-    kwargs, expected
-):
-    """Criterion 2's refusal must not be swallowed by the early return.
-
-    The already-running branch returns without building a document, so the
-    builder's own check never runs on that path. The refusal also precedes the
-    state read, so no HMC call is made at all.
-    """
-    hmc = _power_client()
-    hmc.get_quick_property.return_value = "running"
-    resolver = AsyncMock(return_value=LPAR_UUID)
-
-    with (
-        patch("hmcpctl.operations.lpar.activation.resolve_lpar_uuid", new=resolver),
-        pytest.raises(ValueError, match=expected),
-    ):
-        await submit_power_on_lpar(hmc, LPAR_UUID, **kwargs)
-
-    resolver.assert_not_awaited()
-    hmc.get_quick_property.assert_not_awaited()
-    hmc.submit_job.assert_not_awaited()
 
 
 # --------------------------------------------------------------------------- #
@@ -1001,7 +987,9 @@ async def _power_on_with_profile(hmc: AsyncMock) -> LparPowerResult:
         new=AsyncMock(return_value=LPAR_UUID),
     ):
         return await submit_power_on_lpar(
-            hmc, LPAR_UUID, partition_profile_uuid=PROFILE_UUID
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID),
         )
 
 
@@ -1075,7 +1063,9 @@ async def test_power_on_lpar_outcome_carries_the_profile_warnings():
         new=AsyncMock(return_value=LPAR_UUID),
     ):
         outcome = await power_on_lpar(
-            hmc, LPAR_UUID, partition_profile_uuid=PROFILE_UUID
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID),
         )
 
     assert len(outcome.warnings) == 1

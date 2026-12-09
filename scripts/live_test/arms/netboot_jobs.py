@@ -13,6 +13,7 @@ from hmcpctl.client.discovery import DiscoveryJobIdentity
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
+    PowerOnActivation,
     build_job_request,
     power_on_lpar_job,
 )
@@ -253,11 +254,13 @@ class ObservedClient(HMCClient):
                 raise ValueError(
                     "Directed submission requires a completed matching discovery"
                 )
-            expected = power_on_lpar_job(
-                profile_uuid=self.fixture.profile_uuid,
+            activation = PowerOnActivation(
+                partition_profile_uuid=self.fixture.profile_uuid,
                 operation_type="netboot",
                 netboot=self.fixture.netboot,
-                slot_physical_location_code=self.location,
+            )
+            expected = power_on_lpar_job(
+                activation, slot_physical_location_code=self.location
             )
             if (job_path, job_request_xml, schema_version, accept, discovery) != (
                 f"/rest/api/uom/LogicalPartition/{self.fixture.partition}/do/PowerOn",
@@ -271,10 +274,7 @@ class ObservedClient(HMCClient):
                 )
             await self.prepare_directed()
             if job_request_xml != power_on_lpar_job(
-                profile_uuid=self.fixture.profile_uuid,
-                operation_type="netboot",
-                netboot=self.fixture.netboot,
-                slot_physical_location_code=self.location,
+                activation, slot_physical_location_code=self.location
             ):
                 raise ValueError("Pending directed request changed during handoff")
             self.advance(

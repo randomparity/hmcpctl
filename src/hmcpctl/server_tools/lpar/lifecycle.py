@@ -28,9 +28,9 @@ from ...documents.lpar_processors import LparProcessorChange, LparProcessorMove
 from ...jobs import (
     BootMode,
     Netboot,
+    PowerOnActivation,
     PowerOnKeylock,
     PowerOnOperationType,
-    validate_power_on_activation,
     validate_wait_timing,
 )
 from ...operations.affinity.rest import ProvisionAffinityAssessment
@@ -558,15 +558,18 @@ def hmc_power_on_lpar(
             Omit it to send no keylock parameter and leave the position to the HMC.
     """
 
-    if operation_type == "netboot" or netboot is not None:
-        validate_wait_timing(True, timeout_seconds, poll_interval)
-        validate_power_on_activation(
-            boot_mode,
-            operation_type,
-            keylock,
-            profile_uuid=partition_profile_uuid,
-            netboot=netboot,
-        )
+    validate_wait_timing(
+        wait or operation_type == "netboot" or netboot is not None,
+        timeout_seconds,
+        poll_interval,
+    )
+    activation = PowerOnActivation(
+        boot_mode=boot_mode,
+        partition_profile_uuid=partition_profile_uuid,
+        operation_type=operation_type,
+        keylock=keylock,
+        netboot=netboot,
+    )
     return with_client(
         lambda hmc: power_on_lpar(
             hmc,
@@ -578,11 +581,7 @@ def hmc_power_on_lpar(
             force=force,
             affinity_assessment=affinity_assessment,
             ownership_override=ownership_override,
-            boot_mode=boot_mode,
-            partition_profile_uuid=partition_profile_uuid,
-            operation_type=operation_type,
-            keylock=keylock,
-            netboot=netboot,
+            activation=activation,
         ),
         profile=profile,
     )
