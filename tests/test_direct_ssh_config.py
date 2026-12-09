@@ -244,8 +244,8 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyCXEeEGf6lYznW/CYkU4X/TCU+5s7M+XcJj
 LOOKUP = "hmc-r1.test"
 UNLOADABLE_REFUSAL = "is an entry AsyncSSH cannot read; correct or remove the line"
 EMPTY_NAME_REFUSAL = (
-    "matches an empty host name, which AsyncSSH looks up once it ignores the peer "
-    "address; remove the empty pattern"
+    "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
+    "ignores the peer address; remove the pattern"
 )
 PATTERN_REFUSAL = (
     "host pattern has uppercase letters, which OpenSSH lowercases and AsyncSSH "
@@ -457,8 +457,8 @@ def test_split_known_hosts_line_refuses_by_line_without_its_value(
     with pytest.raises(ValueError) as caught:
         _direct.resolve(_config())
     assert str(caught.value) == f"Direct SSH known_hosts line {line}: {reason}"
-    # AsyncSSH's own errors quote the line; the refusal must not show them chained.
-    assert caught.value.__suppress_context__ or caught.value.__context__ is None
+    # AsyncSSH and codec errors quote the line; the refusal must not carry them.
+    assert caught.value.__context__ is None
 
 
 def _bound_known_hosts(account, text: str):

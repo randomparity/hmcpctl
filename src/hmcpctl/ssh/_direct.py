@@ -71,8 +71,8 @@ _SPACING = (
 _NOT_UTF8 = "is not UTF-8 text; write the file in UTF-8"
 _UNLOADABLE = "is an entry AsyncSSH cannot read; correct or remove the line"
 _EMPTY_NAME = (
-    "matches an empty host name, which AsyncSSH looks up once it ignores the peer "
-    "address; remove the empty pattern"
+    "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
+    "ignores the peer address; remove the pattern"
 )
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _TRUST_REMEDY = "ST42 requires an accessible active trust source of the configured type"
@@ -313,35 +313,48 @@ def _known_hosts_refusal(number: int, reason: str) -> ValueError:
     return ValueError(f"Direct SSH known_hosts line {number}: {reason}")
 
 
+def _undecodable_line(data: bytes) -> int | None:
+    """Return the number of the first line that is not UTF-8 text, if any."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return data.count(b"\n", 0, error.start) + 1
+    return None
+
+
+def _line_refusal(trusted: _NameOnlyKnownHosts, line: str, name: str) -> str | None:
+    """Load one line into the known hosts, or return why it refuses."""
+    if any(c == "\0" or (c.isspace() and c not in " \t") for c in line):
+        return _SPACING
+    if any(_uppercase_applies(f, name) for f in _host_fields(line)):
+        return _MIXED_CASE_PATTERN
+    # Loading parses wildcard and address patterns with numeric-only getaddrinfo
+    # (no DNS). The empty-name check reads fields directly: SSHKnownHosts.match
+    # would call getaddrinfo for every line, exact entries included.
+    try:
+        trusted.load(line)
+        empty = any(map(_matches_empty_name, _asyncssh_field(line)))
+    except ValueError:
+        return _UNLOADABLE
+    return _EMPTY_NAME if empty else None
+
+
 def _known_hosts(target: str, name: str) -> _NameOnlyKnownHosts:
     """Return the known hosts loaded from the checked text, refusing ADR 0411/0412 lines."""
     try:
         data = Path(target).read_bytes()
     except OSError:
         raise ValueError(_TRUST_REMEDY) from None
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        number = data.count(b"\n", 0, error.start) + 1
-        raise _known_hosts_refusal(number, _NOT_UTF8) from None
+    # Refusals are raised outside any handler: AsyncSSH and codec errors quote the line.
+    number = _undecodable_line(data)
+    if number is not None:
+        raise _known_hosts_refusal(number, _NOT_UTF8)
     trusted = _NameOnlyKnownHosts()
     # OpenSSH ends lines at LF and NUL; AsyncSSH also wherever str.splitlines does.
-    for number, line in enumerate(text.split("\n"), 1):
-        line = line.removesuffix("\r")
-        if any(c == "\0" or (c.isspace() and c not in " \t") for c in line):
-            raise _known_hosts_refusal(number, _SPACING)
-        if any(_uppercase_applies(f, name) for f in _host_fields(line)):
-            raise _known_hosts_refusal(number, _MIXED_CASE_PATTERN)
-        # Loading parses wildcard and address patterns with numeric-only getaddrinfo
-        # (no DNS). The empty-name check reads fields directly: SSHKnownHosts.match
-        # would call getaddrinfo for every line, exact entries included.
-        try:
-            trusted.load(line)
-            empty = any(map(_matches_empty_name, _asyncssh_field(line)))
-        except ValueError:
-            raise _known_hosts_refusal(number, _UNLOADABLE) from None
-        if empty:
-            raise _known_hosts_refusal(number, _EMPTY_NAME)
+    for number, line in enumerate(data.decode("utf-8").split("\n"), 1):
+        reason = _line_refusal(trusted, line.removesuffix("\r"), name)
+        if reason is not None:
+            raise _known_hosts_refusal(number, reason)
     return trusted
 
 
