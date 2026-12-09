@@ -1,0 +1,4 @@
+36 1 0:30 /root / rw,relatime shared:1 - btrfs /dev/<disk>p3 rw,seclabel,compress=zstd:1,ssd,space_cache=v2,subvolid=256,subvol=/root
+37 36 0:30 /home /home rw,relatime shared:2 - btrfs /dev/<disk>p3 rw,seclabel,compress=zstd:1,ssd,space_cache=v2,subvolid=257,subvol=/home
+38 36 0:30 /var/lib/containers /var/lib/containers rw,relatime shared:3 - btrfs /dev/<disk>p3 rw,seclabel,compress=zstd:1,ssd,space_cache=v2,subvolid=258,subvol=/var/lib/containers
+39 36 0:31 / /boot rw,relatime shared:4 - ext4 /dev/<disk>p2 rw,seclabel

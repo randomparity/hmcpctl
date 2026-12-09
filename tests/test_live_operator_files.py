@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import subprocess
@@ -31,6 +32,28 @@ def public_dir(monkeypatch):
 
 def read(path):
     return files.read_operator_bytes(path, limit=128)
+
+
+MOUNTINFO_SAMPLES = Path(__file__).parent / "fixtures" / "mountinfo"
+
+
+@pytest.fixture
+def hostile_mountinfo(monkeypatch):
+    """Serve this host's mount table with every filesystem turned into overlay."""
+    real_open = Path.open
+    with real_open(Path("/proc/self/mountinfo"), "rb") as stream:
+        rows = stream.read().splitlines()
+    table = b"\n".join(
+        before + b" - overlay " + after.split(b" ", 1)[1]
+        for before, _, after in (row.partition(b" - ") for row in rows)
+    )
+
+    def serve(self, *args, **kwargs):
+        if str(self) == "/proc/self/mountinfo":
+            return io.BytesIO(table)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", serve)
 
 
 @pytest.mark.parametrize("name", ["HMC_PASSWORD", "HmC_PasSwOrD", "INACTIVE"])
@@ -411,6 +434,7 @@ def test_operator_file_on_an_nsfs_mount_record_refuses(public_dir, monkeypatch):
         acl.access_checks()(stream.fileno(), False)
 
 
+@pytest.mark.real_mounts
 @pytest.mark.skipif(
     sys.platform != "linux", reason="inspects the actual Linux root mount"
 )
@@ -430,3 +454,66 @@ def test_actual_overlay_root_refuses_even_a_private_input_on_another_mount(tmp_p
             leaf.touch(mode=0o600)
             with pytest.raises(ValueError, match="local POSIX access controls"):
                 read(leaf)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mount table")
+@pytest.mark.parametrize(
+    "fixture_active",
+    [
+        pytest.param(True, id="with-fixture"),
+        pytest.param(False, marks=pytest.mark.real_mounts, id="without-fixture"),
+    ],
+)
+def test_hostile_mount_table_reaches_only_tests_that_opt_out(
+    public_dir, hostile_mountinfo, fixture_active
+):
+    leaf = public_dir / "input"
+    leaf.touch(mode=0o600)
+    if fixture_active:
+        assert read(leaf) == (b"", True)
+    else:
+        with pytest.raises(ValueError, match="local POSIX access controls"):
+            read(leaf)
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        (
+            "docker-host-nsfs.txt",
+            {
+                b"36": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+                b"40": (b"nsfs", b"0:5", {b"rw"}),
+                b"42": (b"nsfs", b"0:5", {b"rw"}),
+            },
+        ),
+        (
+            "btrfs-subvolumes.txt",
+            {
+                b"36": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+                b"38": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+                b"39": (b"ext4", b"0:31", {b"rw", b"relatime"}),
+            },
+        ),
+        (
+            "overlay-root.txt",
+            {
+                b"600": (b"overlay", b"0:90", {b"rw", b"relatime"}),
+                b"603": (
+                    b"sysfs",
+                    b"0:93",
+                    {b"ro", b"nosuid", b"nodev", b"noexec", b"relatime"},
+                ),
+                b"604": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+            },
+        ),
+    ],
+)
+def test_real_host_shaped_mount_samples_parse(sample, expected):
+    from hmcpctl import _operator_acl as acl
+
+    data = (MOUNTINFO_SAMPLES / sample).read_bytes()
+    mounts = acl._parse_mounts(data)
+    assert len(mounts) == len(data.splitlines())
+    for mount_id, (kind, device, options) in expected.items():
+        assert mounts[mount_id] == (kind, device, frozenset(options))
