@@ -27,8 +27,8 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the existing owner:
   with their own `~/.ssh`.
 - Invariants: no applicable entry is matched differently by the two clients because of
   letter case; a refusal names the line, never a host or pattern.
-- Accepted: the file is read whole, as AsyncSSH reads it; non-case splits (peer-IP
-  matching, a CR inside a comment, Unicode whitespace, non-ASCII `?`) are outside ADR 0411;
+- Accepted: the file is read whole, as AsyncSSH reads it; non-case splits (peer IP, a CR
+  in a comment, Unicode whitespace, non-ASCII `?`) are deferred to #2167;
   the rule also refuses some uppercase entries both clients read alike.
 - Covered elsewhere: alias case is ADR 0410's; `HostKeyAlias none` is ADR 0409's.
 
