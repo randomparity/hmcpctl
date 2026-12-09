@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
@@ -437,6 +437,10 @@ def _validate_network_update_target(
         )
 
 
+def _copied(values: list[int] | None) -> list[int] | None:
+    return None if values is None else list(values)
+
+
 async def update_network_adapter(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
@@ -484,6 +488,8 @@ async def update_network_adapter(
     )
     if not math.isfinite(hmc.config.ssh_timeout) or hmc.config.ssh_timeout <= 0:
         raise ValueError("network update requires a finite positive ssh_timeout")
+    # Re-validates: the frozen patch still holds a mutable list a caller may have edited.
+    patch = replace(patch, addl_vlan_ids=_copied(patch.addl_vlan_ids))
     selected = {
         name: value
         for name, value in asdict(patch).items()

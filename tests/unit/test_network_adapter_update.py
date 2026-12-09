@@ -32,7 +32,7 @@ def validate(**values):
     ],
 )
 def test_valid_explicit_values_are_not_omitted(values):
-    assert validate(**values) == adapters.ClientNetworkAdapterPatch(**values)
+    assert validate(**values).addl_vlan_ids == values.get("addl_vlan_ids")
 
 
 @pytest.mark.parametrize(

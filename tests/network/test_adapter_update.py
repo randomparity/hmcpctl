@@ -536,3 +536,20 @@ async def test_postwrite_fatal_tls_retains_update_and_stops_reads(context, fault
     assert result.verification.status == result.preservation.status == "unavailable"
     assert any("TLS" in error for error in result.errors)
     assert "private-pin" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_patch_edited_after_construction_is_revalidated_before_transport(context):
+    patch = ClientNetworkAdapterPatch(tagged=True, addl_vlan_ids=[5])
+    patch.addl_vlan_ids.append(0)
+    with pytest.raises(ValueError, match="addl_vlan_ids"):
+        await adapters.update_network_adapter(
+            context[0],
+            LPAR,
+            TARGET,
+            patch,
+            system_name_or_uuid=SYSTEM,
+            exclusive_writer_window=True,
+        )
+    context[0].list_system_summaries.assert_not_awaited()
+    context[4].assert_not_awaited()
