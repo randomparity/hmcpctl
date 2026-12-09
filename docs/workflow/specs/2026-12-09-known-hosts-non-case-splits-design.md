@@ -28,11 +28,11 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownersh
 - Actors and deployments: the local operator running ST42 preflight, run and recovery with
   their own `~/.ssh`.
 - Invariants: for a lookup name, AsyncSSH trusts only the keys OpenSSH's name lookup would
-  trust, except the accepted class below; a refusal names the line, never a value.
+  trust, except the classes below; a refusal names the line, never a value.
 - Accepted: CIDR patterns against an IP-literal lookup name (owned by #2172); over-refusal of
   NBSP or other Unicode spaces in comments; non-ASCII `?` (ASCII names, ADR 0412).
 - Covered elsewhere: letter case (ADR 0411), alias forms (ADR 0409, 0410), X.509 trust
-  sources (unchanged).
+  sources (unchanged); lenient base64 and spaced markers (deferred to #2175).
 
 Threat model: the bound file is the operator's own; AsyncSSH now matches as OpenSSH's name
 lookup does.

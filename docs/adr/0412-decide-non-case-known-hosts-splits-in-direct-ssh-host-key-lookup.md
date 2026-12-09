@@ -4,8 +4,8 @@
 
 Proposed for #2167. Extends
 [ADR 0411](0411-refuse-letter-case-disagreements-in-direct-ssh-host-key-lookup.md) from letter
-case to the remaining ways OpenSSH and AsyncSSH read the bound `~/.ssh/known_hosts` differently;
-ADR 0400's rule (refuse whenever the two clients can disagree) and ADR 0411 are unchanged.
+case to the peer address, line breaks, whitespace and non-ASCII `?` splits between OpenSSH and
+AsyncSSH reading the bound `~/.ssh/known_hosts`; ADR 0400's rule (refuse whenever the two clients can disagree) and ADR 0411 are unchanged.
 
 ## Context
 
@@ -44,7 +44,9 @@ non-UTF-8 comment now refuses ST42 preflight, run and recovery where it was admi
 non-UTF-8 file already failed at connection). A CRLF file still admits: OpenSSH parses the key
 before the trailing CR. A `@revoked` entry listed only under the peer address no longer
 revokes, as in OpenSSH. An IP-literal lookup name still lets AsyncSSH match CIDR patterns
-OpenSSH reads as wildcards; #2172 owns that split.
+OpenSSH reads as wildcards; #2172 owns that split. AsyncSSH's lenient base64 in hashed
+fields and keys, and its reading of a spaced `@ cert-authority` marker, are further splits
+this record does not decide; #2175 owns them.
 
 ## Considered & rejected
 
