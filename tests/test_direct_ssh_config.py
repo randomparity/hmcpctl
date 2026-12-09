@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import shutil
@@ -360,6 +361,12 @@ AGREED_ENTRIES = [
 AGREED_IDS = ["crlf", "non-ascii-wildcard", "hash-agreed", "ca", "revoked", "ecdsa"]
 AGREED_IDS += ["rsa-1024", "rsa-16384", "subpattern-1022", "negated-1022"]
 AGREED_IDS += ["subpattern-1022-bytes"]
+# Newer CPython patch releases stop ignoring base64 data after padding; AsyncSSH then
+# reads a hashed field with a comma list as OpenSSH does, and the grammar refuses it anyway.
+_DIGEST = _hashed(LOOKUP).rpartition("|")[2]
+LENIENT_TAIL = binascii.a2b_base64(f"{_DIGEST},other.test") == binascii.a2b_base64(
+    _DIGEST
+)
 # Canonical "...vo=" salt; "vp=" sets the two unused bits, which only AsyncSSH ignores.
 _SALT = base64.b64encode(b"\xfa" * 20).decode()
 # One entry each, outside the admitted grammar; the clients read each differently for LOOKUP.
@@ -643,6 +650,8 @@ def _openssh_major() -> int:
 def test_grammar_refusals_split_and_admitted_forms_agree(tmp_path, name, text, split):
     if "ssh-dss" in text and _openssh_major() < 10:
         pytest.skip("OpenSSH before 10 may still read DSA keys")
+    if text == GRAMMAR_ENTRIES[0] and not LENIENT_TAIL:
+        pytest.skip("this Python decodes base64 strictly after padding")
     path = tmp_path / "known_hosts"
     path.write_text(text, newline="")
     found = subprocess.run(

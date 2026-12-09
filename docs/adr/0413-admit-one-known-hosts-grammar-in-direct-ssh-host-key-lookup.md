@@ -11,7 +11,8 @@ AsyncSSH can read the same `~/.ssh` files differently) governs.
 
 After ADR 0412, AsyncSSH 2.24.1 still trusted `known_hosts` keys OpenSSH 10.5p1 would not.
 AsyncSSH decodes hashed fields and key blobs with non-strict `binascii.a2b_base64`, accepts
-any salt length and a hashed field followed by `,name`; reads `@ cert-authority` and
+any salt length and (where CPython's decoder ignores data after padding) a hashed field
+followed by `,name`; reads `@ cert-authority` and
 `@cert-authority<TAB>` as markers where OpenSSH's marker ends at the line's first space; loads
 `ssh-dss`, `ssh-ed448` and RSA moduli under 1024 or over 16384 bits, which OpenSSH skips;
 reads compressed ECDSA points, a curve other than the algorithm's, and zero-padded integers
