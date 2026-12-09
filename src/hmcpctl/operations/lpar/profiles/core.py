@@ -6,6 +6,7 @@ import asyncio
 import json
 import secrets
 import shlex
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
@@ -31,13 +32,14 @@ from hmcpctl.documents.partition_profile import (
 )
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
+    DEFAULT_JOB_POLL_INTERVAL,
+    DEFAULT_JOB_TIMEOUT_SECONDS,
     JobOutcome,
     PollSchedule,
     build_job_request,
     canonical_job_path,
     job_identifier,
     job_outcome,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from hmcpctl.operations.lpar.ownership import authorize_lpar_ownership_description
@@ -54,6 +56,7 @@ Execution = Literal["completed", "rejected", "unknown"]
 Requested = Literal["verified", "mismatched", "unverified"]
 Preservation = Literal["verified", "drifted", "unverified", "not-applicable"]
 LIMIT = 5 * 1024 * 1024
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,8 +557,7 @@ async def _profile_job(
     operation: str,
     parameters: dict[str, str],
     outcome: PartitionProfileOutcome,
-    timeout: int,
-    poll: int,
+    polling: PollSchedule,
 ) -> PartitionProfileOutcome:
     if operation not in {"ChangeDefaultProfileName", "SaveCurrentConfig"}:
         raise ValueError("unsupported partition-profile job operation")
@@ -567,9 +569,7 @@ async def _profile_job(
         )
         ident = _job_identity(hmc, submitted)
         submitted_outcome = replace(job_outcome(ident, submitted), job=None)
-        terminal = await wait_for_submitted_job(
-            hmc, submitted, PollSchedule(timeout, poll)
-        )
+        terminal = await wait_for_submitted_job(hmc, submitted, polling)
         _job_identity(hmc, terminal, ident)
         normalized = replace(job_outcome(ident, terminal), job=None)
         values = _result_values(terminal)
@@ -602,8 +602,7 @@ async def _profile_job(
         return replace(outcome, job=submitted_outcome, error=str(error)[:2048])
 
 
-async def _job_version(hmc: HMCClient, timeout: int, poll: int) -> None:
-    validate_wait_timing(True, timeout, poll)
+async def _job_version(hmc: HMCClient) -> None:
     console = await hmc.get_console_info()
     version = (
         console_version(console.get("Resource", {}))
@@ -623,12 +622,12 @@ async def set_default_partition_profile(
     partition_type: PartitionKind = "LogicalPartition",
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling_factory: Callable[[], PollSchedule] | None = None,
 ) -> PartitionProfileOutcome:
     """Select one contained default profile with strict native job/readback facts."""
     _window(exclusive_writer_window)
-    await _job_version(hmc, timeout_seconds, poll_interval)
+    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    await _job_version(hmc)
     target = await _target(
         hmc,
         system_name_or_uuid,
@@ -651,8 +650,7 @@ async def set_default_partition_profile(
         "ChangeDefaultProfileName",
         {"DefaultProfileName": before.name},
         _outcome("default", target, before),
-        timeout_seconds,
-        poll_interval,
+        polling,
     )
     if outcome.execution != "completed":
         return outcome
@@ -780,15 +778,15 @@ async def save_current_partition_profile(
     overwrite: ProfileOverwrite | None = None,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling_factory: Callable[[], PollSchedule] | None = None,
 ) -> PartitionProfileOutcome:
     """Save current configuration; force-save only after a retained on-HMC copy verifies."""
     _window(exclusive_writer_window)
     profile_name(name)
     if overwrite is not None and not isinstance(overwrite, ProfileOverwrite):
         raise TypeError("overwrite must be a ProfileOverwrite or None")
-    await _job_version(hmc, timeout_seconds, poll_interval)
+    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    await _job_version(hmc)
     target = await _target(
         hmc,
         system_name_or_uuid,
@@ -844,8 +842,7 @@ async def save_current_partition_profile(
             "SaveCurrentConfig",
             parameters,
             outcome,
-            timeout_seconds,
-            poll_interval,
+            polling,
         )
         if outcome.execution != "completed":
             return outcome

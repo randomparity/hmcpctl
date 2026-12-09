@@ -26,6 +26,7 @@ from hmcpctl.operations.lpar.profiles.core import (
 from ...client.client_profiles import PartitionKind
 from ...documents.boot import select_boot_string
 from ...documents.partition_profile import ProfilePatch
+from ...jobs import PollSchedule
 from ...operations.lpar.boot_order import (
     clear_lpar_boot_order,
     read_lpar_boot_order,
@@ -381,8 +382,7 @@ def lpars_save_current_partition_profile(
             ),
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         )
     )
     _show_partition_profile_outcome(result)
@@ -432,8 +432,7 @@ def lpars_set_default_partition_profile(
             partition_type=_profile_kind(vios),
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         )
     )
     _show_partition_profile_outcome(result)

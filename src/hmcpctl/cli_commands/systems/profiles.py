@@ -7,6 +7,7 @@ from dataclasses import asdict
 import typer
 from pydantic import ValidationError
 
+from ...jobs import PollSchedule
 from ...operations.systems.profiles import (
     Action,
     SystemProfileInventory,
@@ -67,8 +68,7 @@ def profile_list(
                 hmc,
                 system,
                 name=name,
-                timeout_seconds=timeout_seconds,
-                poll_interval=poll_interval,
+                polling=PollSchedule(timeout_seconds, poll_interval),
             )
         ),
         as_json,
@@ -96,8 +96,7 @@ def profile_create(
                 pairs,
                 exclusive_writer_window=exclusive_writer_window,
                 ownership_override=ownership_override,
-                timeout_seconds=timeout_seconds,
-                poll_interval=poll_interval,
+                polling=PollSchedule(timeout_seconds, poll_interval),
             )
         ),
         as_json,
@@ -127,8 +126,7 @@ def profile_update(
                 members=pairs,
                 exclusive_writer_window=exclusive_writer_window,
                 ownership_override=ownership_override,
-                timeout_seconds=timeout_seconds,
-                poll_interval=poll_interval,
+                polling=PollSchedule(timeout_seconds, poll_interval),
             )
         ),
         as_json,
@@ -179,8 +177,7 @@ def profile_activate(
                 continue_on_error=continue_on_error,
                 exclusive_writer_window=exclusive_writer_window,
                 ownership_override=ownership_override,
-                timeout_seconds=timeout_seconds,
-                poll_interval=poll_interval,
+                polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
             )
         ),
         as_json,

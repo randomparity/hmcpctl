@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..._app import with_client
+from ...jobs import PollSchedule
 from ...operations.systems.profiles import (
     Action,
     SystemProfileInventory,
@@ -45,8 +46,7 @@ def hmc_list_system_profiles(
             hmc,
             system_name_or_uuid,
             name=name,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -92,8 +92,7 @@ def hmc_create_system_profile(
             members,
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -141,8 +140,7 @@ def hmc_update_system_profile(
             members=members,
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -230,8 +228,7 @@ def hmc_activate_system_profile(
             continue_on_error=continue_on_error,
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )

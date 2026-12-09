@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hmcpctl.config import HMCConfig
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.systems import profiles as ops
 
 S = "11111111-1111-4111-8111-111111111111"
@@ -839,7 +840,9 @@ async def test_job_malformed_results_preserves_known_handle(
     monkeypatch.setattr(
         "hmcpctl.jobs.wait_for_submitted_job", AsyncMock(return_value=malformed)
     )
-    result = await ops._rest(h, S, "CreateSystemProfile", "<JobRequest/>", 30, 1)
+    result = await ops._rest(
+        h, S, "CreateSystemProfile", "<JobRequest/>", PollSchedule(30, 1)
+    )
     assert result.state == "uncertain" and result.outcome.job_id == "job-1"
 
 
@@ -1247,17 +1250,25 @@ async def test_public_rest_interruption_stops_reconciliation_reads(
     )
     args = {
         "exclusive_writer_window": True,
-        "timeout_seconds": 1 if interruption == "deadline" else 30,
-        "poll_interval": 1,
     }
+    polling = PollSchedule(1 if interruption == "deadline" else 30, 1)
     if operation == "create":
         call = ops.create_system_profile(
-            h, S, "new", [ops.SystemProfilePair(partition=L, profile=P)], **args
+            h,
+            S,
+            "new",
+            [ops.SystemProfilePair(partition=L, profile=P)],
+            polling=polling,
+            **args,
         )
     elif operation == "update":
-        call = ops.update_system_profile(h, S, "scratch", new_name="renamed", **args)
+        call = ops.update_system_profile(
+            h, S, "scratch", new_name="renamed", polling=polling, **args
+        )
     else:
-        call = ops.activate_system_profile(h, S, "scratch", **args)
+        call = ops.activate_system_profile(
+            h, S, "scratch", polling_factory=lambda: polling, **args
+        )
     task = asyncio.create_task(call)
     await asyncio.wait_for(begun.wait(), 5)
     if interruption == "cancel":
@@ -1520,7 +1531,7 @@ async def test_whole_call_deadline_includes_name_discovery(
 
     h.list_system_summaries = AsyncMock(side_effect=discover)
     h.submit_job = AsyncMock()
-    kwargs = {"timeout_seconds": 1, "poll_interval": 1}
+    kwargs = {"polling": PollSchedule(1, 1)}
     if action == "list":
         call = ops.list_system_profiles(h, "system-name", **kwargs)
     elif action == "create":
@@ -1547,7 +1558,11 @@ async def test_whole_call_deadline_includes_name_discovery(
         call = ops.delete_system_profile(h, "system-name", "scratch")
     else:
         call = ops.activate_system_profile(
-            h, "system-name", "scratch", action=action, **kwargs
+            h,
+            "system-name",
+            "scratch",
+            action=action,
+            polling_factory=lambda: kwargs["polling"],
         )
     task = asyncio.create_task(call)
     # The outer wait is a test bound, not a replacement for the operation deadline.
