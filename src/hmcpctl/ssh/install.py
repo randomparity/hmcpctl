@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from dataclasses import dataclass
 
 from ..config import HMCConfig
 from .transport import HMCCLIError, run_hmc_command
@@ -131,17 +132,35 @@ def validate_hmc_name(value: str, field: str) -> str:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class InstallRequest:
+    """Shared install source, network, and partition-profile settings.
+
+    Attributes:
+        install_source: Image source for ``installios -d``: a device path, an
+            absolute HMC path to a ``backupios`` tarball or VIOS ISO, or an NFS
+            ``server:/path``. The HMC serves the image under CLI semantics.
+        client_ip: IPv4 address assigned during installation (``-i``).
+        subnet_mask: IPv4 subnet mask for the install-time interface (``-S``).
+        gateway: IPv4 gateway used during installation (``-g``).
+        profile_name: Partition profile holding the install resources (``-r``).
+        vlan_id: Install-network VLAN identifier (``-V``); ``"0"`` means
+            untagged traffic.
+        mac_address: Optional client MAC address (``-m``). When omitted,
+            ``installios`` discovers it, which can time out on some networks.
+    """
+
+    install_source: str
+    client_ip: str
+    subnet_mask: str
+    gateway: str
+    profile_name: str = "default"
+    vlan_id: str = "0"
+    mac_address: str | None = None
+
+
 def build_installios_command(
-    *,
-    install_source: str,
-    client_ip: str,
-    subnet_mask: str,
-    gateway: str,
-    system_name: str,
-    partition_name: str,
-    profile_name: str,
-    vlan_id: str = "0",
-    mac_address: str | None = None,
+    system_name: str, partition_name: str, request: InstallRequest
 ) -> tuple[str, str]:
     """Compose the detached ``installios`` invocation for one partition.
 
@@ -154,35 +173,35 @@ def build_installios_command(
     Every interpolated value is validated here as well as at the tool layer:
     this function is the injection boundary, and it does not trust its callers.
     """
-    validate_install_source(install_source)
-    validate_ipv4_address(client_ip)
-    validate_ipv4_subnet_mask(subnet_mask)
-    validate_ipv4_address(gateway)
+    validate_install_source(request.install_source)
+    validate_ipv4_address(request.client_ip)
+    validate_ipv4_subnet_mask(request.subnet_mask)
+    validate_ipv4_address(request.gateway)
     validate_hmc_name(system_name, "system_name")
     validate_hmc_name(partition_name, "partition_name")
-    validate_hmc_name(profile_name, "profile_name")
-    validate_vlan_id(vlan_id)
+    validate_hmc_name(request.profile_name, "profile_name")
+    validate_vlan_id(request.vlan_id)
 
     flags = [
         "-d",
-        shlex.quote(install_source),
+        shlex.quote(request.install_source),
         "-i",
-        shlex.quote(client_ip),
+        shlex.quote(request.client_ip),
         "-S",
-        shlex.quote(subnet_mask),
+        shlex.quote(request.subnet_mask),
         "-g",
-        shlex.quote(gateway),
+        shlex.quote(request.gateway),
         "-s",
         shlex.quote(system_name),
         "-p",
         shlex.quote(partition_name),
         "-r",
-        shlex.quote(profile_name),
+        shlex.quote(request.profile_name),
         "-V",
-        vlan_id,
+        request.vlan_id,
     ]
-    if mac_address is not None:
-        flags += ["-m", shlex.quote(validate_mac_address(mac_address))]
+    if request.mac_address is not None:
+        flags += ["-m", shlex.quote(validate_mac_address(request.mac_address))]
 
     slug = _LOG_SLUG_PATTERN.sub("_", partition_name)
     log_path = _INSTALLIOS_LOG_TEMPLATE.format(slug=slug)

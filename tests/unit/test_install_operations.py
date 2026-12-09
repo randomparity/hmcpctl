@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from contextlib import contextmanager
-from dataclasses import asdict, replace
+from dataclasses import replace
 from typing import get_type_hints
 from unittest.mock import AsyncMock, patch
 
@@ -22,10 +22,13 @@ from hmcpctl.audit import sink as audit_sink
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.vios.install import (
     InstallHandle,
-    InstallRequest,
     install_vios,
 )
-from hmcpctl.ssh.install import INSTALLIOS_PID_PREFIX, build_installios_command
+from hmcpctl.ssh.install import (
+    INSTALLIOS_PID_PREFIX,
+    InstallRequest,
+    build_installios_command,
+)
 from hmcpctl.ssh.transport import HMCCLIError
 
 LPAR_UUID = "11111111-1111-4111-8111-111111111111"
@@ -128,11 +131,7 @@ async def test_operation_submits_the_composed_installios_command():
     with _patch_ssh(ssh):
         result = await install_vios(hmc, "sys1", "target1", _REQUEST)
 
-    expected, log_path = build_installios_command(
-        system_name="sys1",
-        partition_name="target1",
-        **asdict(_REQUEST),
-    )
+    expected, log_path = build_installios_command("sys1", "target1", _REQUEST)
     assert ssh.commands == [expected]
     assert set(result) == set(get_type_hints(InstallHandle))
     assert (result["system"], result["partition"], result["pid"]) == (

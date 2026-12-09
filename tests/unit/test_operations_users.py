@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from hmcpctl.documents.access import UserProfileFields
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.users.core import (
     CreateUserRequest,
@@ -22,9 +23,11 @@ async def test_create_user_builds_document_from_typed_request() -> None:
     hmc.create_hmc_user.return_value = {"Resource": {"UserID": "alice"}}
     request = CreateUserRequest(
         user_id="alice",
-        password="secret",  # pragma: allowlist secret -- synthetic fixture
-        authentication_type="Local",
-        description="operator",
+        fields=UserProfileFields(
+            password="secret",  # pragma: allowlist secret -- synthetic fixture
+            authentication_type="Local",
+            description="operator",
+        ),
     )
 
     result = await create_user(hmc, "console-1", request)
@@ -45,9 +48,11 @@ async def test_create_user_without_a_description_sends_the_hmcs_default() -> Non
     hmc = AsyncMock()
     request = CreateUserRequest(
         user_id="alice",
-        password="",
-        authentication_type="Kerberos",
-        remote_user_id="primary/instance@EXAMPLE.TEST",
+        fields=UserProfileFields(
+            password="",
+            authentication_type="Kerberos",
+            remote_user_id="primary/instance@EXAMPLE.TEST",
+        ),
     )
 
     await create_user(hmc, "console-1", request)
@@ -84,9 +89,11 @@ async def test_create_user_sends_verify_session_timeout_as_minutes() -> None:
     hmc = AsyncMock()
     request = CreateUserRequest(
         user_id="alice",
-        password="secret",  # pragma: allowlist secret -- synthetic fixture
-        authentication_type="Local",
-        verify_session_timeout=15,
+        fields=UserProfileFields(
+            password="secret",  # pragma: allowlist secret -- synthetic fixture
+            authentication_type="Local",
+            verify_session_timeout=15,
+        ),
     )
 
     await create_user(hmc, "console-1", request)
@@ -276,9 +283,11 @@ async def test_modify_user_refuses_before_posting_without_required_fields(
     [
         lambda value: CreateUserRequest(
             user_id="alice",
-            password="secret",  # pragma: allowlist secret -- synthetic fixture
-            authentication_type="Local",
-            verify_session_timeout=value,
+            fields=UserProfileFields(
+                password="secret",  # pragma: allowlist secret -- synthetic fixture
+                authentication_type="Local",
+                verify_session_timeout=value,
+            ),
         ),
         lambda value: ModifyUserPatch(verify_session_timeout=value),
     ],
@@ -315,3 +324,18 @@ async def test_modify_user_preserves_explicit_clear_values() -> None:
         in document
     )
     assert result is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        UserProfileFields(authentication_type="Local"),
+        UserProfileFields(password="x"),  # pragma: allowlist secret -- synthetic
+    ],
+    ids=["no-password", "no-authentication-type"],
+)
+def test_create_user_request_requires_password_and_authentication_type(
+    fields: UserProfileFields,
+) -> None:
+    with pytest.raises(ValueError, match="password and an authentication_type"):
+        CreateUserRequest(user_id="alice", fields=fields)

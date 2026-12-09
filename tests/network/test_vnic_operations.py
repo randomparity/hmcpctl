@@ -16,6 +16,7 @@ from hmcpctl.operations.virtualization.vnic import (
     add_vnic,
     remove_vnic,
 )
+from hmcpctl.operations.virtualization.vnic_policy import VnicPolicy, creation_policy
 from hmcpctl.ssh.transport import HMCCLIError
 
 
@@ -671,7 +672,7 @@ async def test_add_before_state_after_dispatch_is_known_unchanged_partial(
             VnicBackingSelector("vios-a", "100", "1", "1", Decimal(2)),
             7,
             system_name_or_uuid="system-a",
-            pvid_priority=0,
+            policy=VnicPolicy(pvid_priority=0),
         )
 
     result = caught.value.result
@@ -942,7 +943,7 @@ async def test_add_command_and_both_read_failures_are_retained_in_order(
             VnicBackingSelector("vios-a", "100", "1", "1", Decimal(2)),
             7,
             system_name_or_uuid="system-a",
-            pvid_priority=0,
+            policy=VnicPolicy(pvid_priority=0),
         )
     result = caught.value.result
     assert result.changed is None
@@ -1426,7 +1427,7 @@ async def test_policy_invalid_before_preflight(monkeypatch, bad):
             VnicBackingSelector("vios-a", "100", "1", "1", Decimal(2)),
             7,
             system_name_or_uuid="system-a",
-            **bad,
+            policy=VnicPolicy(**bad),
         )
     preflight.assert_not_awaited()
 
@@ -1465,7 +1466,7 @@ async def test_selected_policy_reconciliation(monkeypatch, existing, defect):
             VnicBackingSelector("vios-a", "100", "1", "1", Decimal(2)),
             7,
             system_name_or_uuid="system-a",
-            **_POLICY,
+            policy=creation_policy(**_POLICY),
         )
 
     if existing and defect:
@@ -1578,7 +1579,9 @@ async def test_complete_policy_record_is_bounded_before_preflight(monkeypatch):
             VnicBackingSelector("vios-a", "100", "1", "1", Decimal(2)),
             7,
             system_name_or_uuid="system-a",
-            allowed_os_mac_addrs=[f"{n:012x}" for n in range(5100)],
+            policy=creation_policy(
+                allowed_os_mac_addrs=[f"{n:012x}" for n in range(5100)]
+            ),
         )
     preflight.assert_not_awaited()
 

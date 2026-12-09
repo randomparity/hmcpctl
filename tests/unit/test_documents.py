@@ -7,7 +7,11 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from hmcpctl.documents import common
-from hmcpctl.documents.access import AUTHENTICATION_TYPES, build_hmc_user_document
+from hmcpctl.documents.access import (
+    AUTHENTICATION_TYPES,
+    UserProfileFields,
+    build_hmc_user_document,
+)
 from hmcpctl.documents.adapters import build_client_network_adapter_document
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.logon import build_logon_request_document
@@ -275,14 +279,17 @@ def test_all_authentication_types_serialize_in_the_hmcs_lower_case():
     """The HMC lists and accepts only lower case (#632, live 2026-10-06)."""
     for authentication_type in AUTHENTICATION_TYPES:
         xml = build_hmc_user_document(
-            user_id="operator", authentication_type=authentication_type
+            UserProfileFields(authentication_type=authentication_type),
+            user_id="operator",
         )
         assert f">{authentication_type.lower()}</AuthenticationType>" in xml
 
 
 def test_invalid_authentication_type_is_rejected():
     with pytest.raises(ValueError, match="authentication_type"):
-        build_hmc_user_document(user_id="operator", authentication_type="radius")
+        build_hmc_user_document(
+            UserProfileFields(authentication_type="radius"), user_id="operator"
+        )
 
 
 def test_operating_system_type_is_never_sent():
@@ -358,13 +365,15 @@ def test_logon_request_document_is_unchanged():
 
 def test_user_profile_document_is_unchanged():
     xml = build_hmc_user_document(
+        UserProfileFields(
+            password="p",
+            description="d",
+            authentication_type="LDAP",
+            associated_task_role="hmcviewer",
+            associated_resource_roles=["AllSystemResources"],
+            session_timeout=5,
+        ),
         user_id="operator",
-        password="p",
-        description="d",
-        authentication_type="LDAP",
-        associated_task_role="hmcviewer",
-        associated_resource_roles=["AllSystemResources"],
-        session_timeout=5,
     )
 
     assert xml == (
