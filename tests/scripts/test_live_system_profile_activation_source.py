@@ -246,12 +246,11 @@ def hardware(packet, monkeypatch):
         state["next"] += 1
         return f"{state['next']:08x}-0000-4000-8000-{state['next']:012x}"
 
-    async def create(config, system, name, **kwargs):
-        assert (
-            kwargs["resources"] == arm.resources() and kwargs["max_virtual_slots"] == 2
-        )
+    async def create(config, system, spec):
+        name = spec.name
+        assert spec.resources == arm.resources() and spec.max_virtual_slots == 2
         u = uid()
-        p = profile(kwargs["profile_name"], uid(), u)
+        p = profile(spec.profile_name, uid(), u)
         state["members"][u] = {
             "UUID": u,
             "Resource": {

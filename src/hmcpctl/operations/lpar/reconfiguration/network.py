@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.operations.lpar.provisioning.core import check_vlan_exists, mac_colon_form
 
 from ....client.core import HMCClient
@@ -337,11 +338,11 @@ def _add_write(hmc: HMCClient, lpar_uuid: str, add: NetworkAddPlan) -> Write:
     async def write() -> Mapping[str, Any]:
         mac = add["mac"]
         try:
-            created = await hmc.add_network_adapter(
-                lpar_uuid,
-                add["port_vlan_id"],
+            spec = ClientNetworkAdapterSpec(
+                port_vlan_id=add["port_vlan_id"],
                 mac_address=mac.replace(":", "") if mac else None,
             )
+            created = await hmc.add_network_adapter(lpar_uuid, spec)
         except ValueError as exc:
             raise EffectNotApplied(
                 f"the adapter add to LPAR {lpar_uuid} was refused before submission"

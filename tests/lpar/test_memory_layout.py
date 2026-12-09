@@ -6,6 +6,7 @@ from decimal import Decimal, localcontext
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 from hmcpctl.operations import partition_creation
 
@@ -1103,11 +1104,13 @@ async def test_layout_native_record_composes_existing_owners(layout_creation_tar
     await create_lpar_via_cli(
         target.hmc.config,
         "sys-R1",
-        "part-R1",
-        memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
-        hardware_mem_encryption=False,
-        security_policy=LparSecurityPolicy(secure_boot=0),
-        vtpm_settings=LparVtpmSettings(vtpm_enabled=False),
+        PartitionCreationSpec(
+            "part-R1",
+            memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
+            hardware_mem_encryption=False,
+            security_policy=LparSecurityPolicy(secure_boot=0),
+            vtpm_settings=LparVtpmSettings(vtpm_enabled=False),
+        ),
     )
     parts = shlex.split(target.write.await_args.args[1])
     assert parts[:3] == ["mksyscfg", "-r", "lpar"]
@@ -1150,9 +1153,11 @@ async def test_layout_mixed_native_error_retains_code_without_provider_chain(
         await create_lpar_via_cli(
             target.hmc.config,
             "sys-R1",
-            "part-R1",
-            memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
-            hardware_mem_encryption=False,
+            PartitionCreationSpec(
+                "part-R1",
+                memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
+                hardware_mem_encryption=False,
+            ),
         )
     assert "private-provider-detail" not in "".join(
         traceback.format_exception(caught.value)

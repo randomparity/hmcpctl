@@ -31,6 +31,7 @@ from conftest import (
     mock_system_summary,
 )
 
+from hmcpctl.config import ConfigError
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.updates.models import (
@@ -1122,6 +1123,109 @@ def test_submit_available_hmc_ptfs_query_validates_wait_timing_before_io(
         )
 
     assert not route.called
+
+
+_BAD_TIMING = [(-1, 1, "timeout_seconds"), (60, 0, "poll_interval")]
+_UPDATE_TOOLS = [
+    pytest.param(
+        lambda **kw: hmc_update_console_software(MC_UUID, CONSOLE_SOURCE, **kw),
+        id="console",
+    ),
+    pytest.param(
+        lambda **kw: hmc_submit_available_hmc_ptfs_query(MC_UUID, **kw), id="ptfs"
+    ),
+    pytest.param(
+        lambda **kw: hmc_vios_update(VIOS_UUID, VIOS_UPDATE_SOURCE, **kw), id="vios"
+    ),
+    pytest.param(
+        lambda **kw: hmc_vios_upgrade(VIOS_UUID, VIOS_UPGRADE_SOURCE, **kw),
+        id="upgrade",
+    ),
+    pytest.param(
+        lambda **kw: hmc_update_firmware(SYSTEM_UUID, PLATFORM_UPDATE, **kw),
+        id="firmware",
+    ),
+]
+
+
+@pytest.mark.parametrize("call", _UPDATE_TOOLS)
+@pytest.mark.parametrize(("timeout_seconds", "poll_interval", "message"), _BAD_TIMING)
+def test_update_tools_validate_wait_timing_before_any_job_request(
+    monkeypatch, mock_hmc, call, timeout_seconds, poll_interval, message
+):
+    _hmc_env(monkeypatch)
+    job_routes = mock_hmc.route(url__regex=r".*/(do/|jobs|ManagedSystem/.*/do).*")
+
+    with pytest.raises(ValueError, match=message):
+        call(wait=True, timeout_seconds=timeout_seconds, poll_interval=poll_interval)
+
+    assert not job_routes.called
+
+
+@pytest.mark.parametrize("call", _UPDATE_TOOLS)
+def test_update_tools_skip_timing_validation_without_wait(monkeypatch, mock_hmc, call):
+    _hmc_env(monkeypatch)
+    mock_hmc.get("/rest/api/uom/ManagementConsole").mock(
+        return_value=httpx.Response(200, text=_console_feed(("11", "1", "1111")))
+    )
+    mock_hmc.put(url__regex=r".*/do/PlatformUpdate").mock(
+        return_value=httpx.Response(
+            202, json={"id": "j", "content": {"JobResponse": {"Status": "RUNNING"}}}
+        )
+    )
+    mock_hmc.put(url__regex=r".*/do/.*").mock(
+        return_value=httpx.Response(202, text=JOB_ENTRY)
+    )
+
+    call(wait=False, timeout_seconds=-1, poll_interval=0)
+
+    assert any(c.request.method == "PUT" for c in mock_hmc.calls)
+
+
+@pytest.mark.parametrize("call", _UPDATE_TOOLS)
+def test_update_tools_report_client_errors_before_timing_errors(
+    monkeypatch, mock_hmc, call
+):
+    _hmc_env(monkeypatch)
+    monkeypatch.setattr(
+        "hmcpctl._app.client_from_env",
+        MagicMock(side_effect=ConfigError("profile not found")),
+    )
+
+    with pytest.raises(ConfigError, match="profile not found"):
+        call(wait=True, timeout_seconds=-1, poll_interval=0)
+
+
+def test_console_update_timing_error_precedes_path_length_error(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        hmc_update_console_software(
+            "B" * 257, CONSOLE_SOURCE, wait=True, timeout_seconds=-1
+        )
+
+
+def test_vios_update_timing_error_precedes_resolution_error(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+    monkeypatch.setattr(
+        "hmcpctl.operations.updates.service.resolve_vios_uuid",
+        AsyncMock(side_effect=LookupError("vios lookup")),
+    )
+
+    with pytest.raises(ValueError, match="poll_interval"):
+        hmc_vios_update(
+            VIOS_UUID, VIOS_UPDATE_SOURCE, wait=True, timeout_seconds=1, poll_interval=0
+        )
+
+
+def test_update_firmware_timing_error_precedes_version_error(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+    mock_hmc.get("/rest/api/uom/ManagementConsole").mock(
+        return_value=httpx.Response(200, text=_console_feed(("10", "3", "1060")))
+    )
+
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        hmc_update_firmware(SYSTEM_UUID, PLATFORM_UPDATE, wait=True, timeout_seconds=-1)
 
 
 # hmc_wait_for_job

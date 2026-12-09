@@ -444,24 +444,15 @@ class FakeHMC:
         self._record("list_adapters", lpar_uuid, adapter_type)
         return [{"UUID": "adapter-1", "Resource": {"PortVLANID": "100"}}]
 
-    async def add_network_adapter(
-        self,
-        lpar_uuid,
-        vlan,
-        *,
-        slot_number=None,
-        virtual_switch_id=None,
-        tagged=False,
-        mac_address=None,
-    ):
+    async def add_network_adapter(self, lpar_uuid, spec):
         self._record(
             "add_network_adapter",
             lpar_uuid,
-            vlan,
-            slot_number,
-            virtual_switch_id,
-            tagged,
-            mac_address,
+            spec.port_vlan_id,
+            spec.slot_number,
+            spec.virtual_switch_id,
+            spec.tagged,
+            spec.mac_address,
         )
         return {"UUID": "adapter-1"}
 

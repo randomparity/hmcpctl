@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.ssh import io_inventory, sriov, vnic
 from hmcpctl.ssh import profiles as ssh_profiles
@@ -370,13 +371,17 @@ HOSTILE = "x,injected=1"
 
 def test_create_lpar_via_cli_rejects_a_hostile_name():
     with pytest.raises(HMCCLIError, match="comma"):
-        asyncio.run(create_lpar_via_cli(_config(), "sys", HOSTILE))
+        asyncio.run(
+            create_lpar_via_cli(_config(), "sys", PartitionCreationSpec(HOSTILE))
+        )
 
 
 def test_create_lpar_via_cli_rejects_a_hostile_profile_name():
     with pytest.raises(HMCCLIError, match="comma"):
         asyncio.run(
-            create_lpar_via_cli(_config(), "sys", "lpar1", profile_name=HOSTILE)
+            create_lpar_via_cli(
+                _config(), "sys", PartitionCreationSpec("lpar1", profile_name=HOSTILE)
+            )
         )
 
 
