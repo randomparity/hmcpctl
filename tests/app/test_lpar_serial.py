@@ -60,9 +60,7 @@ def adapter(request, monkeypatch):
 
 def forwarded(adapter):
     call = adapter.operation.await_args
-    if adapter.kind == "lpar":
-        return call.args[2].virtual_serial_adapters, call.args[2].max_virtual_slots
-    return call.kwargs["virtual_serial_adapters"], call.kwargs["max_virtual_slots"]
+    return call.args[2].virtual_serial_adapters, call.args[2].max_virtual_slots
 
 
 def test_cli_forwards_all_seven_fields_and_maximum(adapter):

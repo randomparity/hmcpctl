@@ -298,7 +298,7 @@ def test_creation_presenters_forward_false_zero_policy(monkeypatch):
     lifecycle_create.hmc_create_lpar("sys-R1", "p", security_policy=settings)
     assert lpar.await_args.args[2].security_policy == settings
     vios_tools.hmc_create_vios("sys-R1", "v", security_policy=settings)
-    assert vios.await_args.kwargs["security_policy"] == settings
+    assert vios.await_args.args[2].security_policy == settings
     for group in ("lpars", "vios"):
         result = CliRunner().invoke(
             app,
@@ -315,7 +315,7 @@ def test_creation_presenters_forward_false_zero_policy(monkeypatch):
         )
         assert result.exit_code == 0, result.output
     assert lpar.await_args.args[2].security_policy == settings
-    assert vios.await_args.kwargs["security_policy"] == settings
+    assert vios.await_args.args[2].security_policy == settings
 
 
 @pytest.mark.parametrize("kind", ["lpar", "vios"])

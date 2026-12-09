@@ -32,7 +32,7 @@ from ...jobs import validate_wait_timing
 from ...operations.lpar.vtpm import configure_lpar_vtpm, read_lpar_vtpm
 from ...operations.partition_state import PartitionState
 from ...operations.vios.boot_order import read_vios_boot_order, set_vios_boot_order
-from ...operations.vios.core import create_vios, list_vios, power_vios
+from ...operations.vios.core import ViosCreation, create_vios, list_vios, power_vios
 from ..output import (
     InventoryFormat,
     console,
@@ -400,18 +400,20 @@ def vios_create(
         lambda hmc: create_vios(
             hmc,
             system,
-            name,
-            resource_values,
-            vtpm_settings=settings,
-            security_policy=policy,
-            hardware_mem_encryption=hardware_mem_encryption,
-            hardware_mem_expansion=hardware_mem_expansion,
-            memory_layout=layout,
-            max_virtual_slots=max_virtual_slots,
-            creation_memory=creation_memory,
-            virtual_serial_adapters=serial,
-            affinity_group_id=affinity,
-            start_settings=start,
+            ViosCreation(
+                name,
+                resource_values,
+                vtpm_settings=settings,
+                security_policy=policy,
+                hardware_mem_encryption=hardware_mem_encryption,
+                hardware_mem_expansion=hardware_mem_expansion,
+                memory_layout=layout,
+                max_virtual_slots=max_virtual_slots,
+                creation_memory=creation_memory,
+                virtual_serial_adapters=serial,
+                affinity_group_id=affinity,
+                start_settings=start,
+            ),
         )
     )
     if isinstance(result, dict) and isinstance(

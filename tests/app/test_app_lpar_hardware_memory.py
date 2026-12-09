@@ -88,12 +88,10 @@ def application(name, targets="all-targets"):
 def assert_forwarded(adapter, encryption, expansion):
     call = adapter.operation.await_args
     assert call.args[:2] == (adapter.client, "sys-R1")
-    values = call.args[2] if adapter.kind == "lpar" else SimpleNamespace(**call.kwargs)
+    values = call.args[2]
     assert values.hardware_mem_encryption is encryption
     assert values.hardware_mem_expansion is expansion
-    assert (
-        call.args[2].name if adapter.kind == "lpar" else call.args[2]
-    ) == "target-R1"
+    assert (call.args[2].name) == "target-R1"
 
 
 @pytest.mark.asyncio
@@ -191,11 +189,7 @@ def test_direct_mcp_adapter_preserves_connection_and_flags(
     assert_forwarded(adapter, encryption, expansion)
     assert adapter.connections == [{"profile": "connection-R1"}]
     call = adapter.operation.await_args
-    assert (
-        call.args[2].security_policy
-        if adapter.kind == "lpar"
-        else call.kwargs["security_policy"]
-    ) == POLICY
+    assert (call.args[2].security_policy) == POLICY
 
 
 @pytest.mark.parametrize("encryption,expansion", COMBINATIONS)
@@ -327,14 +321,10 @@ def test_old_positional_adapters_preserve_security_and_yes(
     fn(*(values[name] for name in old_names))
     assert_forwarded(adapter, None, None)
     call = adapter.operation.await_args
-    request = call.args[2] if adapter.kind == "lpar" else SimpleNamespace(**call.kwargs)
+    request = call.args[2]
     assert request.virtual_serial_adapters == ()
     assert request.max_virtual_slots is None
-    assert (
-        call.args[2].security_policy
-        if adapter.kind == "lpar"
-        else call.kwargs["security_policy"]
-    ) == POLICY
+    assert (call.args[2].security_policy) == POLICY
     assert adapter.connections == (
         [{"profile": "connection-R1"}] if surface == "mcp" else [{}]
     )
