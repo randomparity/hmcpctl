@@ -6,14 +6,14 @@ import math
 import re
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.adapters import (
+    ClientNetworkAdapterPatch,
     validate_network_adapter_creation_fields,
-    validate_network_adapter_update_fields,
 )
 from hmcpctl.errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.ownership import (
@@ -441,17 +441,10 @@ async def update_network_adapter(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
     adapter_uuid: str,
+    patch: ClientNetworkAdapterPatch,
     *,
     system_name_or_uuid: str,
     exclusive_writer_window: bool,
-    tagged: bool | None = None,
-    addl_vlan_ids: list[int] | None = None,
-    vlan_action: Literal["replace", "add", "remove"] = "replace",
-    qos_priority: int | Literal["none"] | None = None,
-    vsi_manager_id: int | None = None,
-    vsi_type_id: int | None = None,
-    vsi_type_version: int | None = None,
-    remove_vsi_profile: bool = False,
     ownership_override: bool = False,
 ) -> NetworkUpdateResult:
     """Attempt one coordinated native update, independently observing its stored result.
@@ -482,17 +475,6 @@ async def update_network_adapter(
         preservation.scope. No automatic retry or rollback is performed; reconcile
         uncertain or drifted state before another attempt.
     """
-    fields: dict[str, Any] = {
-        "tagged": tagged,
-        "addl_vlan_ids": addl_vlan_ids,
-        "vlan_action": vlan_action,
-        "qos_priority": qos_priority,
-        "vsi_manager_id": vsi_manager_id,
-        "vsi_type_id": vsi_type_id,
-        "vsi_type_version": vsi_type_version,
-        "remove_vsi_profile": remove_vsi_profile,
-    }
-    validate_network_adapter_update_fields(**fields)
     if exclusive_writer_window is not True or type(ownership_override) is not bool:
         raise ValueError(
             "network update requires exclusive_writer_window=true and boolean override"
@@ -503,13 +485,13 @@ async def update_network_adapter(
     if not math.isfinite(hmc.config.ssh_timeout) or hmc.config.ssh_timeout <= 0:
         raise ValueError("network update requires a finite positive ssh_timeout")
     selected = {
-        name: value.copy() if isinstance(value, list) else value
-        for name, value in fields.items()
+        name: value
+        for name, value in asdict(patch).items()
         if value is not None and name not in ("vlan_action", "remove_vsi_profile")
     }
-    if addl_vlan_ids is not None:
-        selected["vlan_action"] = vlan_action
-    if remove_vsi_profile:
+    if patch.addl_vlan_ids is not None:
+        selected["vlan_action"] = patch.vlan_action
+    if patch.remove_vsi_profile:
         selected["remove_vsi_profile"] = True
     adapter_uuid = adapter_uuid.casefold()
     system_uuid = (await resolve_system_uuid(hmc, system_name_or_uuid)).casefold()
