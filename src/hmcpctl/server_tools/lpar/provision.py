@@ -193,13 +193,7 @@ def _check_plan(
         PlanRequest(
             name=request.name,
             adapters=PlanAdapters(request.adapters.port_vlan_id, request.adapters.mac),
-            storage=PlanStorage(
-                storage.storage_name,
-                storage.kind,
-                storage.vios_uuid,
-                storage.vg_uuid,
-                storage.capacity_mib,
-            ),
+            storage=PlanStorage.from_provision(storage),
             resources=request.resources,
             partition_type=request.partition_type,
             system_name_or_uuid=system,

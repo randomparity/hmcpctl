@@ -2,8 +2,9 @@
 
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Any
 
+from ....client.client_profiles import PartitionIdentity, PartitionKind
 from ....client.core import HMCClient
 from ....documents.lpar_start import LparStartSettings
 from ....resource_identity import is_uuid
@@ -11,26 +12,16 @@ from ....xmlutil import leaf_text
 from ..ownership import authorize_lpar_ownership_description
 from ..workflow_contract import WorkflowStep
 
-PartitionKind = Literal["LogicalPartition", "VirtualIOServer"]
-
-
-@dataclass(frozen=True)
-class StartController:
-    kind: PartitionKind
-    uuid: str
-    name: str
-    partition_id: int
-
 
 @dataclass(frozen=True)
 class StartAdmission:
     system_uuid: str
     system_name: str
     settings: LparStartSettings
-    controllers: tuple[StartController, ...]
+    controllers: tuple[PartitionIdentity, ...]
 
 
-def _controller(kind: PartitionKind, entry: Any) -> StartController:
+def _controller(kind: PartitionKind, entry: Any) -> PartitionIdentity:
     if not isinstance(entry, dict) or entry.get("ResourceType") != kind:
         raise ValueError("Power controller resource kind is unavailable")
     uuid, resource = entry.get("UUID"), entry.get("Resource")
@@ -47,10 +38,10 @@ def _controller(kind: PartitionKind, entry: Any) -> StartController:
         or not re.fullmatch(r"[1-9][0-9]*", native)
     ):
         raise ValueError("Power controller name/native identity is unavailable")
-    return StartController(kind, uuid, name, int(native))
+    return PartitionIdentity(uuid=uuid, name=name, partition_id=int(native), kind=kind)
 
 
-async def _inventory(hmc: HMCClient, system: str) -> tuple[StartController, ...]:
+async def _inventory(hmc: HMCClient, system: str) -> tuple[PartitionIdentity, ...]:
     targets = []
     for kind, rows in (
         ("LogicalPartition", await hmc.list_logical_partitions(system)),
@@ -154,7 +145,7 @@ def _observed_bool(value: object) -> bool:
 
 def _power_set(
     hmc: HMCClient, value: object, admission: StartAdmission
-) -> set[StartController]:
+) -> set[PartitionIdentity]:
     from urllib.parse import urlsplit
 
     if value == "":
