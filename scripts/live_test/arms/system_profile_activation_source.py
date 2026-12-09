@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.documents.lpar import LparResources
+from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.jobs import TERMINAL_JOB_STATUSES, build_job_request
 from hmcpctl.operations.lpar.activation import ACTIVATED_STATES, submit_power_off
@@ -508,10 +508,12 @@ async def _create_fixture(hmc, packet, document, directory, index):
     await create_lpar_via_cli(
         hmc.config,
         system,
-        NAMES[index],
-        resources=resources(),
-        max_virtual_slots=2,
-        profile_name=BASE[index],
+        PartitionCreationSpec(
+            NAMES[index],
+            resources=resources(),
+            max_virtual_slots=2,
+            profile_name=BASE[index],
+        ),
     )
     current = await observe(hmc, packet)
     matches = [

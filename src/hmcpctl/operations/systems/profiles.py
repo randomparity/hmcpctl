@@ -720,7 +720,12 @@ class _RestJobResult:
 
 
 async def _rest(hmc, system, operation, document, timeout, poll) -> _RestJobResult:
-    from ...jobs import FAILED_JOB_STATUSES, job_outcome, wait_for_submitted_job
+    from ...jobs import (
+        FAILED_JOB_STATUSES,
+        PollSchedule,
+        job_outcome,
+        wait_for_submitted_job,
+    )
 
     outcome = None
     code = None
@@ -747,7 +752,9 @@ async def _rest(hmc, system, operation, document, timeout, poll) -> _RestJobResu
             job=None,
             job_href=f"/rest/api/uom/jobs/{ident}",
         )
-        terminal = await wait_for_submitted_job(hmc, submission, True, timeout, poll)
+        terminal = await wait_for_submitted_job(
+            hmc, submission, PollSchedule(timeout, poll)
+        )
         _job_identity(hmc, terminal, ident)
         _bounded(json.dumps(terminal))
         outcome = job_outcome(ident, terminal)

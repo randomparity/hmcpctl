@@ -213,17 +213,17 @@ def rig(tmp_path, monkeypatch):
         )
         return stream.getvalue()
 
-    async def create(*args, **kwargs):
+    async def create(config, system, spec):
         r.effects.append("create")
-        assert args[3] == p["partition_type"]
-        assert args[4] == arm.RESOURCES
-        assert kwargs["max_virtual_slots"] == 8
-        assert kwargs["physical_io"] == (
+        assert spec.environment == p["partition_type"]
+        assert spec.resources == arm.RESOURCES
+        assert spec.max_virtual_slots == 8
+        assert spec.physical_io == (
             LparPhysicalIO(console_slot="hmc")
             if p["partition_type"] == "OS400"
-            else None
+            else LparPhysicalIO()
         )
-        selected = kwargs["virtual_serial_adapters"]
+        selected = spec.virtual_serial_adapters
         assert [
             (a.local_slot, a.role, a.remote_slot, a.remote_lpar_name) for a in selected
         ] == [

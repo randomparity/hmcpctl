@@ -43,6 +43,7 @@ from ...errors import HMCError
 from ...jobs import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
+    PollSchedule,
     validate_wait_timing,
     wait_for_submitted_job,
 )
@@ -244,38 +245,18 @@ async def create_vios(
     serial_admission = features.serial_admission
     memory_admission = features.memory_admission
     start_admission = features.start_admission
-    native_options: dict[str, Any] = {}
-    if features.inputs.memory_requested:
-        native_options["creation_memory"] = creation_memory
-    if max_virtual_slots is not None:
-        native_options["max_virtual_slots"] = max_virtual_slots
-    if features.inputs.serial_requested:
-        native_options["virtual_serial_adapters"] = virtual_serial_adapters
-    if features.inputs.layout_requested:
-        native_options["memory_layout"] = memory_layout
+    spec = features.inputs.spec
     if controller_mode:
-        native_options["profile_name"] = None
+        spec = replace(spec, profile_name=None)
     if start_admission is not None:
         await recheck_start_controllers(hmc, start_admission)
-        native_options["start_settings"] = start_admission.settings
+        spec = replace(spec, start_settings=start_admission.settings)
     unknown_outcome = (
         "VIOS exists or may exist; creation outcome unknown. Inspect before retrying. "
         "No second create or rollback performed"
     )
     try:
-        await create_lpar_via_cli(
-            hmc.config,
-            system,
-            name,
-            "Virtual IO Server",
-            resources,
-            vtpm_settings=vtpm_settings,
-            security_policy=security_policy,
-            hardware_mem_encryption=hardware_mem_encryption,
-            hardware_mem_expansion=hardware_mem_expansion,
-            affinity_group_id=affinity_group_id,
-            **native_options,
-        )
+        await create_lpar_via_cli(hmc.config, system, spec)
     except _CreationMemorySubmissionError as error:
         assert memory_admission is not None
         await _raise_creation_memory_failure(hmc, memory_admission, error)
@@ -375,7 +356,9 @@ async def power_vios(
         job = await hmc.power_on_vios(vios_uuid)
     else:
         job = await hmc.power_off_vios(vios_uuid, immediate=immediate)
-    return await wait_for_submitted_job(hmc, job, wait, timeout_seconds, poll_interval)
+    return await wait_for_submitted_job(
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
+    )
 
 
 async def _resolve_vios_backup_system_name(

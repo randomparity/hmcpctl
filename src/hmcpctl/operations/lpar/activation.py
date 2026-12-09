@@ -27,6 +27,7 @@ from ...jobs import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
+    PollSchedule,
     PowerOffOperation,
     PowerOnActivation,
     job_outcome,
@@ -435,7 +436,7 @@ async def submit_power_on_lpar(
             power_on_lpar_job(activation),
         )
     selected_job = await wait_for_submitted_job(
-        hmc, job, wait, timeout_seconds, poll_interval
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     )
     return LparPowerResult(lpar_uuid, selected_job, warnings)
 
@@ -483,7 +484,7 @@ async def power_off_lpar(
         allow_dump_restart=allow_dump_restart,
     )
     selected_job = await wait_for_submitted_job(
-        hmc, job, wait, timeout_seconds, poll_interval
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     )
     return LparPowerResult(lpar_uuid, selected_job)
 
