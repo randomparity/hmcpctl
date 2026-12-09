@@ -9,12 +9,10 @@ configured host and the `~/.ssh/known_hosts` host patterns; their decisions are 
 
 ## Context
 
-The ST42 selector binds the configured HMC host and `~/.ssh/known_hosts` for AsyncSSH.
 OpenSSH lowercases the host name before its known-hosts lookup and compares host patterns
-without regard to case. AsyncSSH looks up the name as given and matches patterns
-case-sensitively. So an uppercase configured host, or an uppercase pattern such as
-`HMC-R1.test` or `*,!HMC-R1.test`, makes the two clients trust different keys from the same
-file. ADR 0400 refuses whenever the parsers can disagree.
+without regard to case; AsyncSSH does neither. An uppercase configured host, or a pattern
+such as `*,!HMC-R1.test`, makes the two clients trust different keys from one file. ADR 0400
+refuses whenever the parsers can disagree; this record covers letter case only.
 
 ## Decision
 
