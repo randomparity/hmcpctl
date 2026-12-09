@@ -78,6 +78,24 @@ def validate_wait_timing(wait: bool, timeout_seconds: int, poll_interval: int) -
         raise ValueError("poll_interval must be greater than 0")
 
 
+@dataclass(frozen=True, slots=True)
+class PollSchedule:
+    """Validated timing for waiting on an HMC job; absent when not waiting."""
+
+    timeout_seconds: int
+    poll_interval: int
+
+    def __post_init__(self) -> None:
+        validate_wait_timing(True, self.timeout_seconds, self.poll_interval)
+
+    @classmethod
+    def from_wait(
+        cls, wait: bool, timeout_seconds: int, poll_interval: int
+    ) -> PollSchedule | None:
+        """Return the schedule for ``wait=True``, else ``None`` without validating."""
+        return cls(timeout_seconds, poll_interval) if wait else None
+
+
 def canonical_job_path(path: str) -> str:
     """Reduce a read-side job SELF-link path to the stable JobID path it extends."""
     read_link = _READ_SELF_LINK.fullmatch(path)
@@ -214,13 +232,10 @@ def vios_stdout(job: dict[str, Any] | None) -> str | None:
 async def wait_for_submitted_job(
     client: JobWaitClient,
     job: dict[str, Any] | None,
-    wait: bool,
-    timeout_seconds: int,
-    poll_interval: int,
+    schedule: PollSchedule | None,
 ) -> dict[str, Any] | None:
-    if not wait:
+    if schedule is None:
         return job
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     if job is None:
         raise HMCError(
             "Cannot wait for the submitted HMC job: the submission returned no job resource"
@@ -231,5 +246,8 @@ async def wait_for_submitted_job(
             "Cannot wait for the submitted HMC job: the response contained no usable JobID, UUID, or polling link"
         )
     return await client.wait_for_job_entry(
-        identifier, timeout_seconds, poll_interval, job_href=_job_href(job)
+        identifier,
+        schedule.timeout_seconds,
+        schedule.poll_interval,
+        job_href=_job_href(job),
     )

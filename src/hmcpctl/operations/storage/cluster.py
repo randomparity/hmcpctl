@@ -11,6 +11,7 @@ from ...jobs import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
     DeviceType,
     LuType,
+    PollSchedule,
     validate_logical_unit_types,
     validate_wait_timing,
     wait_for_submitted_job,
@@ -52,7 +53,9 @@ async def create_logical_unit(
         device_type=device_type,
         cloned_from=cloned_from,
     )
-    return await wait_for_submitted_job(hmc, job, wait, timeout_seconds, poll_interval)
+    return await wait_for_submitted_job(
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
+    )
 
 
 async def delete_logical_unit(
@@ -77,7 +80,9 @@ async def delete_logical_unit(
     """
     validate_wait_timing(wait, timeout_seconds, poll_interval)
     job = await hmc.delete_logical_unit(cluster_uuid, lu_udid)
-    return await wait_for_submitted_job(hmc, job, wait, timeout_seconds, poll_interval)
+    return await wait_for_submitted_job(
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
+    )
 
 
 def validate_logical_unit_create(

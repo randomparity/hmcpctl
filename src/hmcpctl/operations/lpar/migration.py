@@ -16,6 +16,7 @@ from ...jobs import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
     JobOutcome,
+    PollSchedule,
     RemoteRestartOperation,
     job_identifier,
     job_outcome,
@@ -295,7 +296,7 @@ async def _finish_job(
     if not wait:
         return replace(job_outcome(submitted_id or "", job), timed_out=False)
     completed_job = await wait_for_submitted_job(
-        hmc, job, True, timeout_seconds, poll_interval
+        hmc, job, PollSchedule(timeout_seconds, poll_interval)
     )
     return job_outcome(submitted_id or "", completed_job)
 

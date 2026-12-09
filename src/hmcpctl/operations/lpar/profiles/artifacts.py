@@ -11,6 +11,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
     JobOutcome,
+    PollSchedule,
     build_job_request,
     job_outcome,
     wait_for_submitted_job,
@@ -168,7 +169,7 @@ async def list_backup_profile_artifacts(
         build_job_request("ListBackupProfileData", "ManagedSystem"),
     )
     handle = _project(job_outcome("", submitted))
-    terminal = await wait_for_submitted_job(hmc, submitted, True, 300, 5)
+    terminal = await wait_for_submitted_job(hmc, submitted, PollSchedule(300, 5))
     outcome = job_outcome(handle.job_id, terminal)
     if terminal is None:
         outcome = replace(outcome, job_href=handle.job_href)
@@ -202,7 +203,7 @@ async def delete_backup_profile_artifact(
         ),
     )
     handle = _project(job_outcome("", submitted))
-    terminal = await wait_for_submitted_job(hmc, submitted, True, 300, 5)
+    terminal = await wait_for_submitted_job(hmc, submitted, PollSchedule(300, 5))
     outcome = job_outcome(handle.job_id, terminal)
     if terminal is None:
         outcome = replace(outcome, job_href=handle.job_href)

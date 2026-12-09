@@ -32,6 +32,7 @@ from hmcpctl.documents.partition_profile import (
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
     JobOutcome,
+    PollSchedule,
     build_job_request,
     canonical_job_path,
     job_identifier,
@@ -566,7 +567,9 @@ async def _profile_job(
         )
         ident = _job_identity(hmc, submitted)
         submitted_outcome = replace(job_outcome(ident, submitted), job=None)
-        terminal = await wait_for_submitted_job(hmc, submitted, True, timeout, poll)
+        terminal = await wait_for_submitted_job(
+            hmc, submitted, PollSchedule(timeout, poll)
+        )
         _job_identity(hmc, terminal, ident)
         normalized = replace(job_outcome(ident, terminal), job=None)
         values = _result_values(terminal)

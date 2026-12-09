@@ -14,6 +14,7 @@ from .core import (
     TERMINAL_JOB_STATUSES,
     JobOutcome,
     JobWaitClient,
+    PollSchedule,
     canonical_job_href,
     canonical_job_path,
     job_identifier,

@@ -7,6 +7,7 @@ import pytest
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.adapters import ClientNetworkAdapterPatch
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar import ownership
 from hmcpctl.operations.virtualization import adapters
@@ -71,16 +72,17 @@ def context(monkeypatch):
     return hmc, partition, before, after, writer, description
 
 
-async def update(context, **values):
+async def update(context, *, ownership_override=False, **values):
     subject = getattr(adapters, "update_network_adapter", None)
     assert callable(subject), "typed running-adapter update is missing"
     return await subject(
         context[0],
         LPAR,
         TARGET,
+        ClientNetworkAdapterPatch(**values),
         system_name_or_uuid=SYSTEM,
         exclusive_writer_window=True,
-        **values,
+        ownership_override=ownership_override,
     )
 
 
@@ -147,9 +149,9 @@ async def test_bad_adapter_selector_has_no_transport(context, bad):
             context[0],
             LPAR,
             bad,
+            ClientNetworkAdapterPatch(qos_priority=0),
             system_name_or_uuid=SYSTEM,
             exclusive_writer_window=True,
-            qos_priority=0,
         )
     context[0].list_system_summaries.assert_not_awaited()
     context[4].assert_not_awaited()
@@ -165,9 +167,9 @@ async def test_explicit_literal_writer_acknowledgement_is_required(context, ack)
             context[0],
             LPAR,
             TARGET,
+            ClientNetworkAdapterPatch(qos_priority=0),
             system_name_or_uuid=SYSTEM,
             exclusive_writer_window=ack,
-            qos_priority=0,
         )
     context[0].list_system_summaries.assert_not_awaited()
     context[4].assert_not_awaited()
@@ -534,3 +536,20 @@ async def test_postwrite_fatal_tls_retains_update_and_stops_reads(context, fault
     assert result.verification.status == result.preservation.status == "unavailable"
     assert any("TLS" in error for error in result.errors)
     assert "private-pin" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_patch_edited_after_construction_is_revalidated_before_transport(context):
+    patch = ClientNetworkAdapterPatch(tagged=True, addl_vlan_ids=[5])
+    patch.addl_vlan_ids.append(0)
+    with pytest.raises(ValueError, match="addl_vlan_ids"):
+        await adapters.update_network_adapter(
+            context[0],
+            LPAR,
+            TARGET,
+            patch,
+            system_name_or_uuid=SYSTEM,
+            exclusive_writer_window=True,
+        )
+    context[0].list_system_summaries.assert_not_awaited()
+    context[4].assert_not_awaited()
