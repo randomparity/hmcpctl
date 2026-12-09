@@ -11,6 +11,7 @@ from fastmcp.exceptions import ToolError
 
 from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
 from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
+from hmcpctl.documents.access import UserProfileFields
 from hmcpctl.server import TOOL_SECURITY, create_mcp
 from hmcpctl.server_tools.users import core as server_users
 
@@ -71,20 +72,22 @@ def test_create_user_tool_forwards_identifiers_and_optional_fields() -> None:
         "console-1",
         server_users.CreateUserRequest(
             user_id="alice",
-            password="secret",  # pragma: allowlist secret -- synthetic fixture
-            authentication_type="LDAP",
-            description="database operator",
-            associated_task_role="/roles/task-operator",
-            associated_resource_roles=resource_roles,
-            password_expiry=30,
-            session_timeout=60,
-            verify_session_timeout=15,
-            idle_session_timeout=15,
-            user_inactivity=90,
-            minimum_password_age=2,
-            allow_web_remote_access=True,
-            allow_ssh_remote_access=False,
-            remote_user_id="directory-alice",
+            fields=UserProfileFields(
+                password="secret",  # pragma: allowlist secret -- synthetic fixture
+                authentication_type="LDAP",
+                description="database operator",
+                associated_task_role="/roles/task-operator",
+                associated_resource_roles=resource_roles,
+                password_expiry=30,
+                session_timeout=60,
+                verify_session_timeout=15,
+                idle_session_timeout=15,
+                user_inactivity=90,
+                minimum_password_age=2,
+                allow_web_remote_access=True,
+                allow_ssh_remote_access=False,
+                remote_user_id="directory-alice",
+            ),
         ),
     )
     context.__aexit__.assert_awaited_once()

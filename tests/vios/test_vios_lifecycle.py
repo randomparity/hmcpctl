@@ -17,6 +17,7 @@ from hmcpctl.documents.lpar import (
 from hmcpctl.errors import HMCError
 from hmcpctl.ssh.install import (
     INSTALLIOS_PID_PREFIX,
+    InstallRequest,
     build_installios_command,
 )
 
@@ -143,14 +144,16 @@ async def test_logical_partition_create_of_a_vios_surfaces_rest0140(mock_hmc):
 
 def test_build_installios_command_exact_line_for_vios():
     command, log_path = build_installios_command(
-        install_source="/extra/viosimages/VIOS_4.1/dvdimage.v1.iso",
-        client_ip="192.168.1.20",
-        subnet_mask="255.255.255.0",
-        gateway="192.168.1.1",
-        system_name="sys1",
-        partition_name="vios1",
-        profile_name="default",
-        vlan_id="100",
+        "sys1",
+        "vios1",
+        InstallRequest(
+            install_source="/extra/viosimages/VIOS_4.1/dvdimage.v1.iso",
+            client_ip="192.168.1.20",
+            subnet_mask="255.255.255.0",
+            gateway="192.168.1.1",
+            profile_name="default",
+            vlan_id="100",
+        ),
     )
     assert log_path == "/tmp/hmcpctl-installios-vios1.log"
     assert command == (
@@ -237,14 +240,16 @@ def test_install_vios_accepts_partition_name(monkeypatch, mock_hmc):
     assert result["log_path"] == "/tmp/hmcpctl-installios-sys-R1-vios1.log"
     assert "no HMC job exists on this path" in result["message"]
     expected, _ = build_installios_command(
-        install_source="/extra/viosimages/VIOS_4.1/dvdimage.v1.iso",
-        client_ip="192.168.1.20",
-        subnet_mask="255.255.255.0",
-        gateway="192.168.1.1",
-        system_name="sys1",
-        partition_name="sys-R1-vios1",
-        profile_name="default",
-        vlan_id="100",
+        "sys1",
+        "sys-R1-vios1",
+        InstallRequest(
+            install_source="/extra/viosimages/VIOS_4.1/dvdimage.v1.iso",
+            client_ip="192.168.1.20",
+            subnet_mask="255.255.255.0",
+            gateway="192.168.1.1",
+            profile_name="default",
+            vlan_id="100",
+        ),
     )
     assert submitted["cmd"] == expected
 

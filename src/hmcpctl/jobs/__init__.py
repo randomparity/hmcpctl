@@ -35,6 +35,7 @@ from .requests import (
     LuType,
     Netboot,
     PowerOffOperation,
+    PowerOnActivation,
     PowerOnKeylock,
     PowerOnOperationType,
     RemoteRestartOperation,
