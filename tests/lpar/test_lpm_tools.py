@@ -20,6 +20,7 @@ from conftest import (
 )
 
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.lpar.migration import (
     RemoteRestartRequest,
     abort_lpar_migration,
@@ -288,9 +289,7 @@ async def test_lpm_recovery_operations_wait_for_terminal_outcome(
     setattr(hmc, submit_method, AsyncMock(return_value=submitted))
     hmc.wait_for_job_entry.return_value = completed
 
-    result = await operation(
-        hmc, *args, **kwargs, wait=True, timeout_seconds=60, poll_interval=2
-    )
+    result = await operation(hmc, *args, **kwargs, polling=PollSchedule(60, 2))
 
     assert set(asdict(result.job)) == JOB_OUTCOME_KEYS
     assert result.job.status == "COMPLETED_OK"
@@ -329,7 +328,7 @@ async def test_lpm_recovery_operations_surface_terminal_failure(
     setattr(hmc, submit_method, AsyncMock(return_value=submitted))
     hmc.wait_for_job_entry.return_value = failed
 
-    result = await operation(hmc, *args, **kwargs, wait=True)
+    result = await operation(hmc, *args, **kwargs, polling=PollSchedule(300, 5))
 
     assert set(asdict(result.job)) == JOB_OUTCOME_KEYS
     assert result.job.job_id == "job-1"
@@ -339,24 +338,68 @@ async def test_lpm_recovery_operations_surface_terminal_failure(
     assert result.job.job is failed
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("operation", "submit_method", "args", "kwargs"),
-    LPM_RECOVERY_OPERATION_CASES,
+    ("tool_fn", "operation", "args"),
+    LPM_RECOVERY_TOOL_CASES,
 )
-async def test_lpm_recovery_operations_reject_invalid_active_timing_before_work(
-    operation, submit_method, args, kwargs
+def test_lpm_recovery_tools_reject_invalid_active_timing_before_work(
+    monkeypatch, mock_hmc, tool_fn, operation, args
 ):
-    hmc = AsyncMock()
-    hmc.list_system_summaries.return_value = [
-        {"UUID": TARGET_SYSTEM_UUID, "SystemName": "source-system"}
-    ]
-    hmc.list_logical_partitions.return_value = [{"UUID": LPAR_UUID}]
+    _hmc_env(monkeypatch)
+    route = _job_route(mock_hmc, operation)
 
     with pytest.raises(ValueError, match="timeout_seconds"):
-        await operation(hmc, *args, **kwargs, wait=True, timeout_seconds=-1)
+        tool_fn(**args, wait=True, timeout_seconds=-1)
 
-    getattr(hmc, submit_method).assert_not_awaited()
+    assert not route.called
+
+
+@pytest.mark.parametrize(
+    ("tool_fn", "operation", "args"),
+    LPM_RECOVERY_TOOL_CASES,
+)
+def test_lpm_recovery_tools_skip_timing_validation_without_wait(
+    monkeypatch, mock_hmc, tool_fn, operation, args
+):
+    _hmc_env(monkeypatch)
+    route = _job_route(mock_hmc, operation)
+
+    result = tool_fn(**args, wait=False, timeout_seconds=-1, poll_interval=0)
+
+    assert route.called
+    assert result.job_id == JOB_ID
+
+
+def test_migrate_validate_first_rejects_invalid_timing_before_work(
+    monkeypatch, mock_hmc
+):
+    _hmc_env(monkeypatch)
+    route = _job_route(mock_hmc, "Migrate")
+
+    with pytest.raises(ValueError, match="poll_interval"):
+        hmc_migrate_lpar(
+            lpar_name_or_uuid=LPAR_UUID,
+            target_system_name_or_uuid="vrml12-fsp",
+            poll_interval=0,
+        )
+
+    assert not route.called
+
+
+def test_migrate_direct_submission_skips_timing_validation(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+    route = _job_route(mock_hmc, "Migrate")
+
+    result = hmc_migrate_lpar(
+        lpar_name_or_uuid=LPAR_UUID,
+        target_system_name_or_uuid="vrml12-fsp",
+        validate_first=False,
+        timeout_seconds=-1,
+        poll_interval=0,
+    )
+
+    assert route.called
+    assert result.job_id == JOB_ID
 
 
 def test_migrate_lpar_error_propagates(monkeypatch, mock_hmc):

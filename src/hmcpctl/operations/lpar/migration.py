@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -20,7 +21,6 @@ from ...jobs import (
     RemoteRestartOperation,
     job_identifier,
     job_outcome,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from ...resource_identity import is_uuid, resolve_lpar_uuid, resolve_system_name
@@ -30,6 +30,7 @@ LpmCapability = Literal["available", "unavailable"]
 LpmResponse = Literal["warn", "fail"]
 LpmPreflightStatus = Literal["passed", "warned", "failed", "unavailable"]
 
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 _MAX_CAPABILITY_LIMITS = 8
 _MAX_CAPABILITY_LIMIT_LENGTH = 200
 
@@ -257,8 +258,7 @@ async def migrate_lpar_with_affinity_preflight(
     *,
     system_name_or_uuid: str | None = None,
     wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling_factory: Callable[[], PollSchedule] | None = None,
     ownership_override: bool = False,
 ) -> LpmAffinityMigrationResult:
     """Run affinity preflight before canonical validation-first migration.
@@ -266,18 +266,20 @@ async def migrate_lpar_with_affinity_preflight(
     A rejected preflight is returned without a migration result. Selector,
     authorization, submission, and validation failures raise before migration;
     waited migration timeouts and job failures remain in the returned job outcome.
+    ``polling_factory`` is called only after a proceeding preflight so a rejected
+    preflight outranks invalid timing; ``None`` uses the default schedule.
     """
     preflight = await run_lpm_affinity_preflight(affinity_preflight)
     if not preflight.proceed:
         return LpmAffinityMigrationResult(None, preflight, None)
+    polling = polling_factory() if polling_factory is not None else None
     result = await migrate_lpar(
         hmc,
         lpar_name_or_uuid,
         migration,
         system_name_or_uuid=system_name_or_uuid,
         wait=wait,
-        timeout_seconds=timeout_seconds,
-        poll_interval=poll_interval,
+        polling=polling,
         validate_first=True,
         ownership_override=ownership_override,
     )
@@ -287,17 +289,13 @@ async def migrate_lpar_with_affinity_preflight(
 async def _finish_job(
     hmc: HMCClient,
     job: dict[str, Any] | None,
-    wait: bool,
-    timeout_seconds: int,
-    poll_interval: int,
+    polling: PollSchedule | None,
 ) -> JobOutcome:
     """Normalize an immediate submission or its final waited state."""
     submitted_id = job_identifier(job) if job is not None else None
-    if not wait:
+    if polling is None:
         return replace(job_outcome(submitted_id or "", job), timed_out=False)
-    completed_job = await wait_for_submitted_job(
-        hmc, job, PollSchedule(timeout_seconds, poll_interval)
-    )
+    completed_job = await wait_for_submitted_job(hmc, job, polling)
     return job_outcome(submitted_id or "", completed_job)
 
 
@@ -325,16 +323,13 @@ async def validate_lpar_migration(
     migration: LpmMigrationRequest,
     *,
     system_name_or_uuid: str | None = None,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
 ) -> LpmResult:
     """Resolve selectors and submit standalone LPM validation.
 
     Invalid controls, unresolved selectors, and submission failures raise. When
     waiting, timeout and terminal job failure are represented by ``result.job``.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     lpar_uuid = await resolve_lpar_uuid(
         hmc, lpar_name_or_uuid, system_name_or_uuid=system_name_or_uuid
     )
@@ -349,7 +344,7 @@ async def validate_lpar_migration(
     )
     return LpmResult(
         lpar_uuid,
-        await _finish_job(hmc, job, wait, timeout_seconds, poll_interval),
+        await _finish_job(hmc, job, polling),
     )
 
 
@@ -361,8 +356,7 @@ async def migrate_lpar(
     system_name_or_uuid: str | None = None,
     validate_first: bool = True,
     wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
     ownership_override: bool = False,
 ) -> LpmResult:
     """Resolve selectors and submit a migration, optionally validating first.
@@ -370,9 +364,10 @@ async def migrate_lpar(
     Invalid controls, resolution, authorization, and submission failures raise.
     With ``validate_first``, an unsuccessful validation raises before migration is
     submitted. Waited migration timeout or job failure remains in ``result.job``.
+    ``polling`` times the validation and, when ``wait``, the migration job; ``None``
+    uses the default schedule.
     """
-    effective_wait = wait or validate_first
-    validate_wait_timing(effective_wait, timeout_seconds, poll_interval)
+    schedule = polling or _DEFAULT_POLLING
     lpar_uuid = await resolve_lpar_uuid(
         hmc, lpar_name_or_uuid, system_name_or_uuid=system_name_or_uuid
     )
@@ -386,9 +381,7 @@ async def migrate_lpar(
             migration.wait_time,
             validate=True,
         )
-        validation = await _finish_job(
-            hmc, validation_job, True, timeout_seconds, poll_interval
-        )
+        validation = await _finish_job(hmc, validation_job, schedule)
         if validation.timed_out or validation.status not in SUCCESSFUL_JOB_STATUSES:
             detail = validation.error or "no validation error detail returned"
             raise HMCError(
@@ -412,7 +405,7 @@ async def migrate_lpar(
     )
     return LpmResult(
         lpar_uuid,
-        await _finish_job(hmc, job, wait, timeout_seconds, poll_interval),
+        await _finish_job(hmc, job, schedule if wait else None),
     )
 
 
@@ -421,9 +414,7 @@ async def abort_lpar_migration(
     lpar_name_or_uuid: str,
     *,
     system_name_or_uuid: str | None = None,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
     ownership_override: bool = False,
 ) -> LpmResult:
     """Resolve and abort an in-progress migration.
@@ -431,7 +422,6 @@ async def abort_lpar_migration(
     Invalid controls, resolution, authorization, and submission failures raise.
     Waited timeout or terminal job failure is represented by ``result.job``.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     lpar_uuid = await resolve_and_authorize_lpar_mutation(
         hmc,
         lpar_name_or_uuid,
@@ -441,7 +431,7 @@ async def abort_lpar_migration(
     job = await hmc.lpar_migrate_abort(lpar_uuid)
     return LpmResult(
         lpar_uuid,
-        await _finish_job(hmc, job, wait, timeout_seconds, poll_interval),
+        await _finish_job(hmc, job, polling),
     )
 
 
@@ -450,9 +440,7 @@ async def recover_lpar_migration(
     lpar_name_or_uuid: str,
     *,
     system_name_or_uuid: str | None = None,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
     ownership_override: bool = False,
 ) -> LpmResult:
     """Resolve and recover a failed migration.
@@ -460,7 +448,6 @@ async def recover_lpar_migration(
     Invalid controls, resolution, authorization, and submission failures raise.
     Waited timeout or terminal job failure is represented by ``result.job``.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     lpar_uuid = await resolve_and_authorize_lpar_mutation(
         hmc,
         lpar_name_or_uuid,
@@ -470,7 +457,7 @@ async def recover_lpar_migration(
     job = await hmc.lpar_migrate_recover(lpar_uuid)
     return LpmResult(
         lpar_uuid,
-        await _finish_job(hmc, job, wait, timeout_seconds, poll_interval),
+        await _finish_job(hmc, job, polling),
     )
 
 
@@ -480,16 +467,13 @@ async def remote_restart_lpar(
     request: RemoteRestartRequest,
     *,
     system_name_or_uuid: str,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
 ) -> LpmResult:
     """Resolve selectors and submit an explicit RemoteRestart operation.
 
     Invalid controls, resolution, authorization, and submission failures raise.
     Waited timeout or terminal job failure is represented by ``result.job``.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     lpar_uuid = await resolve_and_authorize_lpar_mutation(
         hmc,
         lpar_name_or_uuid,
@@ -515,5 +499,5 @@ async def remote_restart_lpar(
     )
     return LpmResult(
         lpar_uuid,
-        await _finish_job(hmc, job, wait, timeout_seconds, poll_interval),
+        await _finish_job(hmc, job, polling),
     )
