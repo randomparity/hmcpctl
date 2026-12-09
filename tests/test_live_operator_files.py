@@ -406,16 +406,32 @@ def test_unrelated_malformed_mount_line_does_not_block_a_good_mount(
     [
         [b"7 1 <dev> / / rw - ext4 disk"],
         [b"7 1 <dev> / / garbled - ext4 disk rw"],
+        [b"7 1 <dev> / / rw, - ext4 disk rw"],
+        [b"7 1 <dev> / / ro,rw - ext4 disk rw"],
         [GOOD_ROW, GOOD_ROW],
         [GOOD_ROW, b"7 1 <dev> / / rw - ext4 disk rw extra"],
     ],
-    ids=["malformed-line", "bad-options", "duplicate-id", "later-malformed-duplicate"],
+    ids=[
+        "malformed-line",
+        "bad-options",
+        "empty-option",
+        "ro-and-rw",
+        "duplicate-id",
+        "later-malformed-duplicate",
+    ],
 )
 def test_checked_mount_with_a_malformed_or_duplicated_record_refuses(
     public_dir, monkeypatch, rows
 ):
     with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
         _check_against_table(public_dir, monkeypatch, rows)
+
+
+def test_blank_line_is_an_unreadable_id_and_rejects_the_table(public_dir, monkeypatch):
+    with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
+        _check_against_table(
+            public_dir, monkeypatch, [GOOD_ROW, b"", GOOD_ROW.replace(b"7 ", b"8 ", 1)]
+        )
 
 
 @pytest.mark.parametrize("bad_id", [b"x7 1 <dev> / / rw - ext4 disk rw", b"-1 1 2"])
