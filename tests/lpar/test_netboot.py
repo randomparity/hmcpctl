@@ -15,7 +15,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import DiscoveryJobIdentity
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
-from hmcpctl.jobs.requests import Netboot, power_on_lpar_job
+from hmcpctl.jobs.requests import Netboot, PowerOnActivation, power_on_lpar_job
 from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.netboot import _matching_location
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS, parse_atom_entry
@@ -40,9 +40,11 @@ DEVICE = (
 def test_netboot_wire_envelope():
     location = 'PROFILE-&<>"'
     document = power_on_lpar_job(
-        profile_uuid=PROFILE,
-        operation_type="netboot",
-        netboot=Netboot(**NETWORK),
+        PowerOnActivation(
+            partition_profile_uuid=PROFILE,
+            operation_type="netboot",
+            netboot=Netboot(**NETWORK),
+        ),
         slot_physical_location_code=location,
     )
     root = ET.fromstring(document)
@@ -107,9 +109,11 @@ async def run_boot(hmc, **kwargs):
     return await power_on_lpar(
         hmc,
         LPAR,
-        operation_type="netboot",
-        partition_profile_uuid=PROFILE,
-        netboot=Netboot(**NETWORK),
+        activation=PowerOnActivation(
+            operation_type="netboot",
+            partition_profile_uuid=PROFILE,
+            netboot=Netboot(**NETWORK),
+        ),
         **kwargs,
     )
 
@@ -159,14 +163,17 @@ def test_discontiguous_or_host_mask(mask):
     [
         ({"operation_type": "netboot"}, "partition_profile_uuid"),
         (
-            {"operation_type": "netboot", "profile_uuid": "invalid"},
+            {"operation_type": "netboot", "partition_profile_uuid": "invalid"},
             "partition_profile_uuid",
         ),
-        ({"operation_type": "netboot", "profile_uuid": PROFILE}, "adapter_mac"),
+        (
+            {"operation_type": "netboot", "partition_profile_uuid": PROFILE},
+            "adapter_mac",
+        ),
         (
             {
                 "operation_type": "netboot",
-                "profile_uuid": PROFILE,
+                "partition_profile_uuid": PROFILE,
                 "netboot": Netboot(**NETWORK),
             },
             "slot_physical_location_code",
@@ -174,7 +181,7 @@ def test_discontiguous_or_host_mask(mask):
         (
             {
                 "operation_type": "netboot",
-                "profile_uuid": PROFILE,
+                "partition_profile_uuid": PROFILE,
                 "netboot": Netboot(**NETWORK),
                 "keylock": "manual",
             },
@@ -185,8 +192,10 @@ def test_discontiguous_or_host_mask(mask):
     ],
 )
 def test_refused_envelope(options, message):
+    slot = options.get("slot_physical_location_code")
+    fields = {k: v for k, v in options.items() if k != "slot_physical_location_code"}
     with pytest.raises(ValueError, match=message):
-        power_on_lpar_job(**options)
+        power_on_lpar_job(PowerOnActivation(**fields), slot_physical_location_code=slot)
 
 
 @pytest.mark.parametrize("allowlist", ["", "192.0.2.199"])
@@ -284,9 +293,11 @@ async def test_netboot_header_is_local_to_one_request(mock_hmc):
     route = mock_hmc.put(path).mock(return_value=httpx.Response(200, text=JOB_ENTRY))
     async with HMCClient(make_config()) as hmc:
         document = power_on_lpar_job(
-            profile_uuid=PROFILE,
-            operation_type="netboot",
-            netboot=Netboot(**NETWORK),
+            PowerOnActivation(
+                partition_profile_uuid=PROFILE,
+                operation_type="netboot",
+                netboot=Netboot(**NETWORK),
+            ),
             slot_physical_location_code="TEST-C4",
         )
         await hmc.submit_job(path, document, schema_version="V1_2_0", accept="*/*")
@@ -298,6 +309,27 @@ async def test_netboot_header_is_local_to_one_request(mock_hmc):
     assert "X-HMC-Schema-Version" not in second.headers
     assert second.headers["Accept"] == "application/atom+xml"
     assert second.content.decode() == power_on_lpar_job()
+
+
+def test_cli_power_on_checks_wait_timing_before_the_activation():
+    from typer.testing import CliRunner
+
+    from hmcpctl import cli
+
+    flags = [
+        arg
+        for key, value in NETWORK.items()
+        for arg in ("--" + key.replace("_", "-"), value)
+    ]
+    result = CliRunner().invoke(
+        cli.app,
+        ["lpars", "power-on", LPAR, "--yes", "--operation-type", "netboot"]
+        + flags
+        + ["--timeout", "-1"],
+    )
+    assert result.exit_code == 2
+    assert "--timeout" in result.stderr
+    assert "--partition-profile" not in result.stderr
 
 
 def test_cli_power_on_selects_profile_and_verifies_adapter(monkeypatch):
@@ -468,9 +500,11 @@ async def test_updated_coordinates_revalidated_before_reads(field):
         await power_on_lpar(
             hmc,
             LPAR,
-            operation_type="netboot",
-            partition_profile_uuid=PROFILE,
-            netboot=updated,
+            activation=PowerOnActivation(
+                operation_type="netboot",
+                partition_profile_uuid=PROFILE,
+                netboot=updated,
+            ),
         )
     assert not hmc.mock_calls
 
@@ -485,9 +519,11 @@ async def test_copied_coordinates_require_strings_before_reads():
         await power_on_lpar(
             hmc,
             LPAR,
-            operation_type="netboot",
-            partition_profile_uuid=PROFILE,
-            netboot=updated,
+            activation=PowerOnActivation(
+                operation_type="netboot",
+                partition_profile_uuid=PROFILE,
+                netboot=updated,
+            ),
         )
     assert not hmc.mock_calls
 
@@ -564,9 +600,11 @@ async def test_netboot_from_profile_discovery_through_poweron_http(mock_hmc):
     request = power_on.calls.last.request
     assert request.headers["X-HMC-Schema-Version"] == "V1_2_0"
     assert request.content.decode() == power_on_lpar_job(
-        profile_uuid=PROFILE,
-        operation_type="netboot",
-        netboot=Netboot(**NETWORK),
+        PowerOnActivation(
+            partition_profile_uuid=PROFILE,
+            operation_type="netboot",
+            netboot=Netboot(**NETWORK),
+        ),
         slot_physical_location_code="TEST-C4",
     )
     assert result.job["Resource"]["JobID"] == "1787837921266"
@@ -638,9 +676,11 @@ async def test_ordinary_job_retains_first_entry_response(mock_hmc):
 def _st77_power_response():
     request = ET.fromstring(
         power_on_lpar_job(
-            profile_uuid=PROFILE,
-            operation_type="netboot",
-            netboot=Netboot(**NETWORK),
+            PowerOnActivation(
+                partition_profile_uuid=PROFILE,
+                operation_type="netboot",
+                netboot=Netboot(**NETWORK),
+            ),
             slot_physical_location_code="TEST-C4",
         )
     )
@@ -995,9 +1035,11 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
         assert put.call_count == events.count("PUT")
     if put.called:
         assert put.calls.last.request.content.decode() == power_on_lpar_job(
-            profile_uuid=PROFILE,
-            operation_type="netboot",
-            netboot=fixture.netboot,
+            PowerOnActivation(
+                partition_profile_uuid=PROFILE,
+                operation_type="netboot",
+                netboot=fixture.netboot,
+            ),
             slot_physical_location_code="TEST-C4",
         )
     if early or fault in {

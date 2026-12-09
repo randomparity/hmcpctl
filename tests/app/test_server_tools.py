@@ -309,6 +309,20 @@ def test_power_on_lpar_submits_job(monkeypatch, mock_hmc):
     assert result.message is None
 
 
+def test_power_on_lpar_tool_checks_wait_timing_before_the_activation(
+    monkeypatch, mock_hmc
+):
+    """An invalid timing wins over an invalid activation, before any client I/O."""
+    monkeypatch.setenv("HMC_HOST", "hmc.test")
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        hmc_power_on_lpar(
+            lpar_name_or_uuid=LPAR_UUID,
+            operation_type="netboot",
+            timeout_seconds=-1,
+        )
+    assert not mock_hmc.calls
+
+
 def test_power_on_lpar_tool_forwards_activation_parameters(monkeypatch, mock_hmc):
     """The three activation parameters reach the PowerOn job document."""
     _hmc_env(monkeypatch)
