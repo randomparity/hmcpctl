@@ -195,6 +195,22 @@ def test_deploy_partition_template_invalid_timing_precedes_selector_lookup(
     resolver.assert_not_awaited()
 
 
+def test_deploy_partition_template_client_setup_error_precedes_invalid_timing(
+    monkeypatch,
+):
+    """The schedule is built inside the client scope, so setup errors surface first."""
+    monkeypatch.delenv("HMC_HOST", raising=False)
+    monkeypatch.delenv("HMC_USER", raising=False)
+    monkeypatch.delenv("HMC_PASSWORD", raising=False)
+
+    with pytest.raises(Exception) as caught:
+        hmc_deploy_partition_template(
+            "draft-uuid", "system-prod", wait=True, timeout_seconds=-1
+        )
+
+    assert "timeout_seconds" not in str(caught.value)
+
+
 def test_deploy_partition_template_wait_false_skips_timing_validation(
     monkeypatch, mock_hmc
 ):
