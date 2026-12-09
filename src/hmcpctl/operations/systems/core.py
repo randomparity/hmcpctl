@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 from hmcpctl.client.core import HMCClient
 
 from ...documents.system import (
-    MemoryMirroringMode,
-    PowerOffPolicy,
-    PowerOnLparStartPolicy,
+    ManagedSystemPatch,
     build_managed_system_document,
 )
 from ...jobs import (
@@ -21,16 +18,6 @@ from ...jobs import (
 )
 from ...resource_identity import resolve_system_uuid, summary_matching
 from .fleet import system_entry
-
-
-@dataclass(frozen=True)
-class ManagedSystemPatch:
-    new_name: str | None = None
-    power_off_policy: PowerOffPolicy | None = None
-    power_on_lpar_start_policy: PowerOnLparStartPolicy | None = None
-    pend_mem_region_size: int | None = None
-    requested_num_sys_huge_pages: int | None = None
-    mem_mirroring_mode: MemoryMirroringMode | None = None
 
 
 async def list_systems(
@@ -83,14 +70,7 @@ async def modify_system(
         HMCError: If the HMC rejects the update or the request cannot be completed.
     """
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
-    document = build_managed_system_document(
-        new_name=patch.new_name,
-        power_off_policy=patch.power_off_policy,
-        power_on_lpar_start_policy=patch.power_on_lpar_start_policy,
-        pend_mem_region_size=patch.pend_mem_region_size,
-        requested_num_sys_huge_pages=patch.requested_num_sys_huge_pages,
-        mem_mirroring_mode=patch.mem_mirroring_mode,
-    )
+    document = build_managed_system_document(patch)
     return await hmc.modify_managed_system(system_uuid, document)
 
 

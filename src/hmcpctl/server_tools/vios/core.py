@@ -42,10 +42,10 @@ from ...operations.vios.core import (
     validate_vios_restore_request,
 )
 from ...operations.vios.install import (
-    InstallRequest,
     install_vios,
     validate_install_request,
 )
+from ...ssh.install import InstallRequest
 from ...tool_registry import tool_module
 
 tool, register_tools, tool_security = tool_module()

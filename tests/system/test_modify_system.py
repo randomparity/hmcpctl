@@ -5,7 +5,7 @@ import pytest
 from conftest import make_config
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.documents.system import build_managed_system_document
+from hmcpctl.documents.system import ManagedSystemPatch, build_managed_system_document
 
 SYSTEM_UUID = "00000000-0000-0000-0000-000000000001"
 
@@ -29,38 +29,44 @@ SYSTEM_ENTRY = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 
 def test_build_managed_system_document_rename():
-    xml = build_managed_system_document(new_name="prod-p9-01")
+    xml = build_managed_system_document(ManagedSystemPatch(new_name="prod-p9-01"))
     assert "<ManagedSystem" in xml
     assert "prod-p9-01" in xml
     assert "<SystemName" in xml
 
 
 def test_build_managed_system_document_power_off_policy():
-    xml = build_managed_system_document(power_off_policy=1)
+    xml = build_managed_system_document(ManagedSystemPatch(power_off_policy=1))
     assert '<PowerOffPolicy kb="CUD" kxe="false">1</PowerOffPolicy>' in xml
 
 
 def test_build_managed_system_document_invalid_power_off_policy():
     with pytest.raises(ValueError, match="power_off_policy"):
-        build_managed_system_document(power_off_policy=2)
+        build_managed_system_document(ManagedSystemPatch(power_off_policy=2))
 
 
 def test_build_managed_system_document_lpar_start_policy():
-    xml = build_managed_system_document(power_on_lpar_start_policy="autostart")
+    xml = build_managed_system_document(
+        ManagedSystemPatch(power_on_lpar_start_policy="autostart")
+    )
     assert "<PowerOnLparStartPolicy" in xml
     assert "autostart" in xml
 
 
 def test_build_managed_system_document_invalid_lpar_start_policy():
     with pytest.raises(ValueError, match="power_on_lpar_start_policy"):
-        build_managed_system_document(power_on_lpar_start_policy="always")
+        build_managed_system_document(
+            ManagedSystemPatch(power_on_lpar_start_policy="always")
+        )
 
 
 def test_build_managed_system_document_mem_fields():
     xml = build_managed_system_document(
-        pend_mem_region_size=256,
-        requested_num_sys_huge_pages=4,
-        mem_mirroring_mode="sys_firmware_only",
+        ManagedSystemPatch(
+            pend_mem_region_size=256,
+            requested_num_sys_huge_pages=4,
+            mem_mirroring_mode="sys_firmware_only",
+        )
     )
     assert "<SystemMemoryConfiguration" in xml
     assert "256" in xml
@@ -70,11 +76,11 @@ def test_build_managed_system_document_mem_fields():
 
 def test_build_managed_system_document_invalid_mem_mirroring_mode():
     with pytest.raises(ValueError, match="mem_mirroring_mode"):
-        build_managed_system_document(mem_mirroring_mode="weird")
+        build_managed_system_document(ManagedSystemPatch(mem_mirroring_mode="weird"))
 
 
 def test_build_managed_system_document_all_none_emits_metadata_only():
-    xml = build_managed_system_document()
+    xml = build_managed_system_document(ManagedSystemPatch())
     assert "<ManagedSystem" in xml
     assert "<Metadata>" in xml
     # No optional fields should appear
@@ -84,7 +90,7 @@ def test_build_managed_system_document_all_none_emits_metadata_only():
 
 
 def test_build_managed_system_document_namespace():
-    xml = build_managed_system_document(new_name="x")
+    xml = build_managed_system_document(ManagedSystemPatch(new_name="x"))
     assert "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/" in xml
 
 
@@ -98,7 +104,9 @@ async def test_modify_managed_system(mock_hmc):
     route = mock_hmc.post(f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}").mock(
         return_value=httpx.Response(200, text=SYSTEM_ENTRY)
     )
-    xml = build_managed_system_document(new_name="newsysname", power_off_policy=1)
+    xml = build_managed_system_document(
+        ManagedSystemPatch(new_name="newsysname", power_off_policy=1)
+    )
     async with HMCClient(make_config()) as hmc:
         result = await hmc.modify_managed_system(SYSTEM_UUID, xml)
     assert route.called

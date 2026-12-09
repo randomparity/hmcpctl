@@ -14,6 +14,7 @@ from conftest import make_config
 from hmcpctl.errors import HMCError
 from hmcpctl.ssh.install import (
     INSTALLIOS_PID_PREFIX,
+    InstallRequest,
     build_installios_command,
     parse_installios_pid,
     validate_hmc_name,
@@ -135,14 +136,16 @@ def test_hmc_name_with_inner_dash_accepted():
 
 def test_build_installios_command_exact_line():
     command, log_path = build_installios_command(
-        install_source="/extra/vios.iso",
-        client_ip="192.168.1.20",
-        subnet_mask="255.255.255.0",
-        gateway="192.168.1.1",
-        system_name="sys1",
-        partition_name="aixprod",
-        profile_name="default",
-        vlan_id="100",
+        "sys1",
+        "aixprod",
+        InstallRequest(
+            install_source="/extra/vios.iso",
+            client_ip="192.168.1.20",
+            subnet_mask="255.255.255.0",
+            gateway="192.168.1.1",
+            profile_name="default",
+            vlan_id="100",
+        ),
     )
     assert log_path == "/tmp/hmcpctl-installios-aixprod.log"
     assert command == (
@@ -155,14 +158,16 @@ def test_build_installios_command_exact_line():
 
 def test_build_installios_command_quotes_and_includes_optional_mac():
     command, _ = build_installios_command(
-        install_source="server1:/export/nim_resources.tar",
-        client_ip="10.0.0.5",
-        subnet_mask="255.255.252.0",
-        gateway="10.0.0.1",
-        system_name="my system",
-        partition_name="vios 1",
-        profile_name="default profile",
-        mac_address="f2:d4:60:00:d0:03",
+        "my system",
+        "vios 1",
+        InstallRequest(
+            install_source="server1:/export/nim_resources.tar",
+            client_ip="10.0.0.5",
+            subnet_mask="255.255.252.0",
+            gateway="10.0.0.1",
+            profile_name="default profile",
+            mac_address="f2:d4:60:00:d0:03",
+        ),
     )
     assert "-m f2:d4:60:00:d0:03" in command
     # Values with shell metacharacters arrive quoted; stdin is closed so any
@@ -176,13 +181,15 @@ def test_build_installios_command_quotes_and_includes_optional_mac():
 def test_build_installios_command_rejects_bad_values_before_composition():
     with pytest.raises(ValueError):
         build_installios_command(
-            install_source="/extra/vios.iso",
-            client_ip="not-an-ip",
-            subnet_mask="255.255.255.0",
-            gateway="192.168.1.1",
-            system_name="sys1",
-            partition_name="aixprod",
-            profile_name="default",
+            "sys1",
+            "aixprod",
+            InstallRequest(
+                install_source="/extra/vios.iso",
+                client_ip="not-an-ip",
+                subnet_mask="255.255.255.0",
+                gateway="192.168.1.1",
+                profile_name="default",
+            ),
         )
 
 

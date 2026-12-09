@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 
 # Not `typing.TypedDict`: pydantic refuses one on Python < 3.12, which is inside
 # this package's supported range, and `InstallHandle` may be used in a
@@ -21,6 +20,7 @@ from ...resource_identity import (
     resolve_vios_uuid,
 )
 from ...ssh.install import (
+    InstallRequest,
     build_installios_command,
     run_installios,
     validate_hmc_name,
@@ -62,33 +62,6 @@ class InstallHandle(TypedDict):
     message: str
     """Operator-facing restatement of ``pid`` and ``log_path`` with the cleanup
     command a failed install needs."""
-
-
-@dataclass(frozen=True)
-class InstallRequest:
-    """Shared install source, network, and partition-profile settings.
-
-    Attributes:
-        install_source: Image source for ``installios -d``: a device path, an
-            absolute HMC path to a ``backupios`` tarball or VIOS ISO, or an NFS
-            ``server:/path``. The HMC serves the image under CLI semantics.
-        client_ip: IPv4 address assigned during installation (``-i``).
-        subnet_mask: IPv4 subnet mask for the install-time interface (``-S``).
-        gateway: IPv4 gateway used during installation (``-g``).
-        profile_name: Partition profile holding the install resources (``-r``).
-        vlan_id: Install-network VLAN identifier (``-V``); ``"0"`` means
-            untagged traffic.
-        mac_address: Optional client MAC address (``-m``). When omitted,
-            ``installios`` discovers it, which can time out on some networks.
-    """
-
-    install_source: str
-    client_ip: str
-    subnet_mask: str
-    gateway: str
-    profile_name: str = "default"
-    vlan_id: str = "0"
-    mac_address: str | None = None
 
 
 def validate_install_request(request: InstallRequest) -> None:
@@ -230,17 +203,7 @@ async def install_vios(
         else await resolve_lpar_cli_name(hmc.config, target_uuid, system_name)
     )
 
-    command, log_path = build_installios_command(
-        install_source=request.install_source,
-        client_ip=request.client_ip,
-        subnet_mask=request.subnet_mask,
-        gateway=request.gateway,
-        system_name=system_name,
-        partition_name=partition_name,
-        profile_name=request.profile_name,
-        vlan_id=request.vlan_id,
-        mac_address=request.mac_address,
-    )
+    command, log_path = build_installios_command(system_name, partition_name, request)
     # The record precedes the irreversible submit, because a submit that raises
     # cannot say whether anything was submitted. It goes on the reserved audit
     # logger rather than this module's, which nothing configures (ADR 0102).
