@@ -1,6 +1,7 @@
 """PartitionCreationSpec: the shared native creation value and its LPAR converter."""
 
 from dataclasses import FrozenInstanceError, fields, replace
+from decimal import Decimal
 
 import pytest
 
@@ -13,10 +14,12 @@ from hmcpctl.documents.lpar import (
     PartitionCreationSpec,
 )
 from hmcpctl.documents.lpar_creation_memory import LparCreationMemory
+from hmcpctl.documents.lpar_io import LparPhysicalIO, SriovLogicalPortAssignment
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 from hmcpctl.documents.lpar_security_policy import LparSecurityPolicy
 from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
 from hmcpctl.documents.lpar_start import LparStartSettings
+from hmcpctl.documents.lpar_vscsi import VirtualScsiClientAdapter
 from hmcpctl.documents.lpar_vtpm import LparVtpmSettings
 from hmcpctl.operations.lpar.creation.core import LparCreation
 from hmcpctl.ssh import lpar as native
@@ -54,6 +57,13 @@ def test_to_native_spec_carries_every_shared_field(partition_type):
         ),
         creation_memory=LparCreationMemory(),
         affinity_group_id=3,
+        physical_io=LparPhysicalIO(lpar_io_pool_ids=("1",)),
+        creation_sriov=(
+            SriovLogicalPortAssignment(
+                "default_profile", "1", "0", "2", Decimal("5.00")
+            ),
+        ),
+        virtual_scsi_adapters=(VirtualScsiClientAdapter(3, 4, True, remote_lpar_id=2),),
         start_settings=LparStartSettings(auto_start=False),
     )
     spec = creation.to_native_spec()
@@ -63,6 +73,17 @@ def test_to_native_spec_carries_every_shared_field(partition_type):
         name for name in _SHARED if getattr(spec, name) != getattr(creation, name)
     } == set()
     assert _SHARED <= {f.name for f in fields(LparCreation)}
+    defaults = PartitionCreationSpec("x")
+    unset = {n for n in _SHARED if getattr(creation, n) == getattr(defaults, n)}
+    assert unset <= {
+        "resources",
+        "settings",
+        "reporting_settings",
+        "vtpm_settings",
+        "security_policy",
+        "memory_layout",
+        "creation_memory",
+    }
 
 
 def test_controller_mode_profile_name_none_survives_replace():
