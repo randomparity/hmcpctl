@@ -14,7 +14,7 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownersh
 1. `_known_hosts(target, name)` replaces `_known_hosts_case`. It reads the resolved file once,
    decodes strict UTF-8 (a decode error refuses at the line holding the bad byte), and for each
    LF line, after removing one trailing CR, refuses in this order: a `str.isspace()` character
-   other than space or tab; ADR 0411's uppercase check (now on the line alone); a line
+   other than space or tab, or NUL; ADR 0411's uppercase check (now on the line alone); a line
    `asyncssh.import_known_hosts` raises `ValueError` on; a line whose entry matches
    `match("", "", None)`. It returns a `_NameOnlyKnownHosts` loaded from the checked lines.
 2. `_NameOnlyKnownHosts(asyncssh.SSHKnownHosts)` overrides `match` to pass an empty address.
@@ -34,12 +34,12 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownersh
 - Covered elsewhere: letter case (ADR 0411), alias forms (ADR 0409, 0410), X.509 trust
   sources (unchanged).
 
-Threat model: the bound file is the operator's own; the change narrows what AsyncSSH matches.
+Threat model: the bound file is the operator's own; AsyncSSH now matches as OpenSSH's name lookup does.
 
 ## Success
 
 - A known host listed only under the peer address is not trusted; the lookup name still is.
-- Each split fixture (CR, `\v`, `\f`, NEL, NBSP inside a line; empty pattern; empty-name hash;
+- Each split fixture (CR, `\v`, `\f`, NEL, NBSP, NUL inside a line; empty pattern; empty-name hash;
   non-UTF-8; unloadable line) refuses by line without echoing it.
 - CRLF, a non-ASCII `?` pattern and ADR 0411's admitted fixtures admit; its CR and NBSP
   refusal fixtures now refuse under the whitespace rule.
