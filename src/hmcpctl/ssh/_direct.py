@@ -334,7 +334,7 @@ def _line_refusal(trusted: _NameOnlyKnownHosts, line: str, name: str) -> str | N
     try:
         trusted.load(line)
         empty = any(map(_matches_empty_name, _asyncssh_field(line)))
-    except ValueError:
+    except (ValueError, OverflowError):  # OverflowError: e.g. a negative RSA exponent
         return _UNLOADABLE
     return _EMPTY_NAME if empty else None
 

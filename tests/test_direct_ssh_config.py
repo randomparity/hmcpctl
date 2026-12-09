@@ -242,6 +242,13 @@ def test_mixed_case_alias_refusal_names_the_parser_split_without_the_value(tmp_p
 # A fixed public key keeps parametrized test ids identical across xdist workers.
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyCXEeEGf6lYznW/CYkU4X/TCU+5s7M+XcJj57kLJpb"
 LOOKUP = "hmc-r1.test"
+# AsyncSSH raises OverflowError, not ValueError, importing this negative exponent.
+NEGATIVE_EXPONENT_RSA = base64.b64encode(
+    b"".join(
+        len(part).to_bytes(4, "big") + part
+        for part in (b"ssh-rsa", b"\x80\x01", b"\x00" + b"\xc5" * 128)
+    )
+).decode()
 UNLOADABLE_REFUSAL = "is an entry AsyncSSH cannot read; correct or remove the line"
 EMPTY_NAME_REFUSAL = (
     "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
@@ -444,11 +451,12 @@ def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
             (f"{field} ssh-ed25519 junk\n".encode(), 1, UNLOADABLE_REFUSAL)
             for field in ("|1|abc|def", "|1|AAAA|BBBB|CC", "|x")
         ],
+        (f"{LOOKUP} ssh-rsa {NEGATIVE_EXPONENT_RSA}\n".encode(), 1, UNLOADABLE_REFUSAL),
         (f",other.test {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
         (f"{_hashed('')} {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
     ],
     ids=[*SPACING_IDS, "comment-nbsp", "not-utf8", "marker", "no-key"]
-    + ["hash-padding", "hash-fields", "hash-short", "empty", "hash"],
+    + ["hash-padding", "hash-fields", "hash-short", "rsa-exponent", "empty", "hash"],
 )
 def test_split_known_hosts_line_refuses_by_line_without_its_value(
     account, data, line, reason
