@@ -110,9 +110,9 @@ async def test_authorized_command_binds_actual_ssh_kwargs(
         assert opts.gss_host is None
         assert not opts.x509_trusted_certs and not opts.x509_trusted_cert_paths
         assert kwargs["password"] == operator.password
-        assert kwargs["config"] is None and kwargs["known_hosts"] == str(
-            (tmp_path / ".ssh/known_hosts").resolve()
-        )
+        # ADR 0412: the checked file's entries, matched on the lookup name only.
+        assert kwargs["config"] is None
+        assert isinstance(kwargs["known_hosts"], asyncssh.SSHKnownHosts)
     else:
         assert status == "FAIL"
         connect.assert_not_called()

@@ -15,6 +15,7 @@ from hmcpctl.operations.lpar.profiles.core import (
     PartitionProfileRecord,
     delete_partition_profile,
     list_partition_profiles,
+    profile_overwrite,
     read_partition_profile,
     save_current_partition_profile,
     set_default_partition_profile,
@@ -495,9 +496,9 @@ def hmc_save_current_partition_profile(
             lpar_name_or_uuid=lpar_name_or_uuid,
             name=name,
             partition_type="LogicalPartition",
-            overwrite=overwrite,
-            expected_etag=expected_etag,
-            recovery_profile_selector=recovery_profile_selector,
+            overwrite=profile_overwrite(
+                overwrite, expected_etag, recovery_profile_selector
+            ),
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
             timeout_seconds=timeout_seconds,
@@ -721,9 +722,9 @@ def hmc_save_current_vios_partition_profile(
             lpar_name_or_uuid=vios_name_or_uuid,
             name=name,
             partition_type="VirtualIOServer",
-            overwrite=overwrite,
-            expected_etag=expected_etag,
-            recovery_profile_selector=recovery_profile_selector,
+            overwrite=profile_overwrite(
+                overwrite, expected_etag, recovery_profile_selector
+            ),
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
             timeout_seconds=timeout_seconds,
