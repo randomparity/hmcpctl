@@ -27,7 +27,7 @@ from hmcpctl.operations.lpar.assignments import (
 )
 from hmcpctl.operations.lpar.creation import core
 from hmcpctl.operations.lpar.creation import workflow as workflows
-from hmcpctl.operations.vios.core import create_vios
+from hmcpctl.operations.vios.core import ViosCreation, create_vios
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import ATOM_NS
 
@@ -162,10 +162,12 @@ async def invoke(b, kind="workflow", value=1, **options):
         return await create_vios(
             b.hmc,
             SYSTEM,
-            "part-R1",
-            LparResources(desired_memory=1024),
-            affinity_group_id=value,
-            **options,
+            ViosCreation(
+                "part-R1",
+                LparResources(desired_memory=1024),
+                affinity_group_id=value,
+                **options,
+            ),
         )
     options.setdefault("physical_io", b.console(b.entry["Resource"]["PartitionType"]))
     creation = core.LparCreation(
@@ -653,10 +655,12 @@ async def test_vios_layout_mode_only_and_mixed_share_one_authority(
     call = create_vios(
         b.hmc,
         SYSTEM,
-        "part-R1",
-        LparResources(desired_memory=1024),
-        memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
-        affinity_group_id=affinity,
+        ViosCreation(
+            "part-R1",
+            LparResources(desired_memory=1024),
+            memory_layout=LparMemoryLayout(hpt_ratio="1:128"),
+            affinity_group_id=affinity,
+        ),
     )
     if fault:
         with pytest.raises(HMCError, match="VIOS exists or may exist") as caught:
@@ -722,7 +726,12 @@ def test_affinity_appends_after_landed_memory_layout_inputs():
         "affinity_group_step",
         "vscsi_step",
     ]
-    assert list(inspect.signature(create_vios).parameters)[-6:] == [
+    assert list(inspect.signature(create_vios).parameters) == [
+        "hmc",
+        "system_name_or_uuid",
+        "creation",
+    ]
+    assert [item.name for item in fields(ViosCreation)][-6:] == [
         "memory_layout",
         "max_virtual_slots",
         "virtual_serial_adapters",
@@ -1066,7 +1075,9 @@ async def test_affinity_sharing_weight_refusal(target, kind):
     with pytest.raises(ValueError, match="uncapped_weight.*only.*update"):
         if kind == "vios":
             await create_vios(
-                target.hmc, SYSTEM, "part-R1", creation.resources, affinity_group_id=1
+                target.hmc,
+                SYSTEM,
+                ViosCreation("part-R1", creation.resources, affinity_group_id=1),
             )
         elif kind == "direct":
             await core.create_and_stamp_lpar(target.hmc, SYSTEM, creation)

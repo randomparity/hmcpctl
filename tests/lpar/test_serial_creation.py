@@ -30,7 +30,7 @@ from hmcpctl.operations.lpar.assignments import (
 )
 from hmcpctl.operations.lpar.creation import core, physical_io
 from hmcpctl.operations.lpar.creation import workflow as workflows
-from hmcpctl.operations.vios.core import create_vios
+from hmcpctl.operations.vios.core import ViosCreation, create_vios
 from hmcpctl.ssh import lpar as native
 from hmcpctl.ssh import profiles
 from hmcpctl.ssh.transport import HMCCLIError, run_hmc_command
@@ -207,11 +207,13 @@ async def invoke(b, *, direct=False, adapters=(ADAPTER,), **options):
         return await create_vios(
             b.hmc,
             SYSTEM,
-            "new",
-            resources,
-            max_virtual_slots=8,
-            virtual_serial_adapters=adapters,
-            **options,
+            ViosCreation(
+                "new",
+                resources,
+                max_virtual_slots=8,
+                virtual_serial_adapters=adapters,
+                **options,
+            ),
         )
     options.setdefault("physical_io", b.console)
     creation = core.LparCreation(
