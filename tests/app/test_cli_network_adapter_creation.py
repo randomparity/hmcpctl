@@ -99,7 +99,8 @@ def test_existing_tool_shape_and_profile_tail_remain_compatible(adapter):
     assert "change_location" in returned
     assert "creation_verification" not in returned
     assert adapter.connections == [{"profile": "profile-R1"}]
-    assert not set(FIELDS) & adapter.operation.await_args.kwargs.keys()
+    spec = adapter.operation.await_args.args[2]
+    assert all(getattr(spec, name) is None for name in FIELDS)
 
 
 def test_tool_forwards_six_fields_and_adds_metadata_without_wrapping_identity(adapter):
@@ -110,8 +111,9 @@ def test_tool_forwards_six_fields_and_adds_metadata_without_wrapping_identity(ad
     assert returned["UUID"] == CREATED
     assert returned["creation_verification"] == verification()
     assert returned["change_location"]["lives_in"] == "current-configuration"
+    spec = adapter.operation.await_args.args[2]
     for key, value in FIELDS.items():
-        assert adapter.operation.await_args.kwargs[key] == value
+        assert getattr(spec, key) == value
 
 
 def test_cli_accepts_structured_lists_and_preserves_zero(adapter):
@@ -141,8 +143,9 @@ def test_cli_accepts_structured_lists_and_preserves_zero(adapter):
         ],
     )
     assert invoked.exit_code == 0, invoked.output
+    spec = adapter.operation.await_args.args[2]
     for key, value in FIELDS.items():
-        assert adapter.operation.await_args.kwargs[key] == value
+        assert getattr(spec, key) == value
     assert "verified" in unstyle(invoked.output)
 
 
@@ -256,7 +259,7 @@ async def test_real_mcp_result_exposes_verification_and_original_identity(adapte
         and "creation_verification" in rendered
         and "verified" in rendered
     )
-    assert adapter.operation.await_args.kwargs["qos_priority"] == 0
+    assert adapter.operation.await_args.args[2].qos_priority == 0
 
 
 @pytest.mark.asyncio

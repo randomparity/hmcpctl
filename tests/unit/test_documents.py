@@ -12,7 +12,10 @@ from hmcpctl.documents.access import (
     UserProfileFields,
     build_hmc_user_document,
 )
-from hmcpctl.documents.adapters import build_client_network_adapter_document
+from hmcpctl.documents.adapters import (
+    ClientNetworkAdapterSpec,
+    build_client_network_adapter_document,
+)
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.logon import build_logon_request_document
 from hmcpctl.documents.lpar import (
@@ -411,13 +414,31 @@ def test_remote_access_document_is_unchanged():
 _NETWORK_LEGACY_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<ClientNetworkAdapter xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/" schemaVersion="V1_0">\n  <Metadata><Atom/></Metadata>\n  <VirtualSlotNumber kb="COD" kxe="false">3</VirtualSlotNumber>\n  <MACAddress kb="CUR" kxe="false">020000000001</MACAddress>\n  <PortVLANID kb="CUR" kxe="false">100</PortVLANID>\n  <TaggedVLANSupported kb="CUA" kxe="false">true</TaggedVLANSupported>\n  <VirtualSwitchID kb="ROR" kxe="false">1</VirtualSwitchID>\n</ClientNetworkAdapter>\n'
 
 
-def test_network_creation_omission_preserves_legacy_bytes():
-    assert (
-        build_client_network_adapter_document(100, 3, 1, True, "020000000001")
-        == _NETWORK_LEGACY_XML
+def _network_xml(
+    port_vlan_id,
+    slot_number=None,
+    virtual_switch_id=None,
+    tagged=False,
+    mac=None,
+    **fields,
+):
+    """Render a ClientNetworkAdapter document from loose creation values."""
+    return build_client_network_adapter_document(
+        ClientNetworkAdapterSpec(
+            port_vlan_id=port_vlan_id,
+            slot_number=slot_number,
+            virtual_switch_id=virtual_switch_id,
+            tagged=tagged,
+            mac_address=mac,
+            **fields,
+        )
     )
+
+
+def test_network_creation_omission_preserves_legacy_bytes():
+    assert _network_xml(100, 3, 1, True, "020000000001") == _NETWORK_LEGACY_XML
     assert (
-        build_client_network_adapter_document(
+        _network_xml(
             100,
             3,
             1,
@@ -436,7 +457,7 @@ def test_network_creation_omission_preserves_legacy_bytes():
 
 def test_network_creation_six_fields_use_schema_order_and_explicit_zero():
     root = ET.fromstring(
-        build_client_network_adapter_document(
+        _network_xml(
             100,
             3,
             1,
@@ -487,7 +508,7 @@ def test_network_creation_six_fields_use_schema_order_and_explicit_zero():
 @pytest.mark.parametrize("policy, expected", [("all", "ALL"), ("none", "NONE")])
 def test_network_creation_mac_policies_and_disabled_qos(policy, expected):
     root = ET.fromstring(
-        build_client_network_adapter_document(
+        _network_xml(
             100,
             allowed_os_mac_addrs=policy,
             qos_priority="none",
@@ -529,21 +550,22 @@ def test_network_creation_mac_policies_and_disabled_qos(policy, expected):
 )
 def test_network_creation_rejects_invalid_selected_fields(kwargs):
     with pytest.raises(ValueError):
-        build_client_network_adapter_document(100, tagged=True, **kwargs)
+        _network_xml(100, tagged=True, **kwargs)
 
 
 def test_network_creation_requires_explicit_tagging_for_additional_vlans():
     with pytest.raises(ValueError, match="tagged"):
-        build_client_network_adapter_document(100, addl_vlan_ids=[2])
+        _network_xml(100, addl_vlan_ids=[2])
 
 
 @pytest.mark.parametrize("value", [-(2**31), 2**31 - 1])
 def test_network_creation_retains_vsi_representational_limits_for_hmc_validation(value):
-    xml = build_client_network_adapter_document(100, vsi_type_id=value)
+    xml = _network_xml(100, vsi_type_id=value)
     root = ET.fromstring(xml)
     assert root.find(f"{{{UOM_NS}}}VirtualStationInterfaceTypeID").text == str(value)
 
 
-def test_network_creation_retains_escaping_boundary_for_unsupported_tuple():
-    with pytest.raises(TypeError, match="escaping boundary"):
-        build_client_network_adapter_document(100, tagged=True, addl_vlan_ids=(1,))
+def test_network_creation_refuses_a_tuple_before_the_escaping_boundary():
+    """The spec validates on construction, so a tuple never reaches the escaper."""
+    with pytest.raises(ValueError, match="addl_vlan_ids must be a list"):
+        _network_xml(100, tagged=True, addl_vlan_ids=(1,))
