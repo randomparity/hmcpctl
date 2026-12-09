@@ -61,11 +61,7 @@ def adapter(request, monkeypatch):
 
 def forwarded(adapter):
     call = adapter.operation.await_args
-    return (
-        call.args[2].creation_memory
-        if adapter.kind == "lpar"
-        else call.kwargs["creation_memory"]
-    )
+    return call.args[2].creation_memory
 
 
 def policy(adapter, targets="all-targets"):

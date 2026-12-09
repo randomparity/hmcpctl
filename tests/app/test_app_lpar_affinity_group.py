@@ -77,11 +77,7 @@ def application(name, targets="all-targets"):
 
 def forwarded(adapter):
     call = adapter.operation.await_args
-    return (
-        call.args[2].affinity_group_id
-        if adapter.kind == "lpar"
-        else call.kwargs["affinity_group_id"]
-    )
+    return call.args[2].affinity_group_id
 
 
 @pytest.mark.asyncio
@@ -200,11 +196,7 @@ async def test_mixed_layout_affinity_forwarding_and_target_authorization(adapter
         assert not result.is_error
         assert forwarded(adapter) == 1
         call = adapter.operation.await_args
-        layout = (
-            call.args[2].memory_layout
-            if adapter.kind == "lpar"
-            else call.kwargs["memory_layout"]
-        )
+        layout = call.args[2].memory_layout
         assert layout.hpt_ratio == "1:128"
     adapter.operation.reset_mock()
     adapter.connections.clear()
@@ -242,11 +234,7 @@ def test_mixed_cli_forwarding(adapter, monkeypatch):
     assert result.exit_code == 0, result.output
     assert forwarded(adapter) == 1
     call = adapter.operation.await_args
-    layout = (
-        call.args[2].memory_layout
-        if adapter.kind == "lpar"
-        else call.kwargs["memory_layout"]
-    )
+    layout = call.args[2].memory_layout
     assert layout.hpt_ratio == "1:128"
 
 

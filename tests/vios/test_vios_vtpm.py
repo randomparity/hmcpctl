@@ -11,7 +11,7 @@ from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_vtpm import LparVtpmSettings
 from hmcpctl.errors import HMCError
 from hmcpctl.operations import partition_creation
-from hmcpctl.operations.vios.core import create_vios
+from hmcpctl.operations.vios.core import ViosCreation, create_vios
 from hmcpctl.ssh.transport import HMCCLIError
 
 SYSTEM = "00000001-abcd-4ef0-8abc-000000000001"
@@ -76,7 +76,7 @@ async def test_existing_rest_path_and_shape_remain_when_no_vtpm_requested(bounda
     b = boundary
     assert (
         await create_vios(
-            b.hmc, "sys-R1", "vios-R1", LparResources(desired_memory=1024)
+            b.hmc, "sys-R1", ViosCreation("vios-R1", LparResources(desired_memory=1024))
         )
         == b.entry
     )
@@ -91,9 +91,9 @@ async def test_native_vios_creation_keeps_its_owner_and_scoped_readback(boundary
     actual = await create_vios(
         b.hmc,
         "sys-R1",
-        "vios-R1",
-        LparResources(desired_memory=1024),
-        vtpm_settings=SETTINGS,
+        ViosCreation(
+            "vios-R1", LparResources(desired_memory=1024), vtpm_settings=SETTINGS
+        ),
     )
     assert actual == b.entry
     assert len(b.calls) == 1
@@ -129,9 +129,11 @@ async def test_vios_pre_effect_admission_refuses_before_native_creation(
         await create_vios(
             b.hmc,
             "sys-R1",
-            "vios-R1",
-            LparResources(desired_memory=1024),
-            vtpm_settings={} if mode == "wrong-model" else SETTINGS,
+            ViosCreation(
+                "vios-R1",
+                LparResources(desired_memory=1024),
+                vtpm_settings={} if mode == "wrong-model" else SETTINGS,
+            ),
         )
     assert not b.calls
     b.hmc.create_vios.assert_not_awaited()
@@ -157,9 +159,9 @@ async def test_vios_created_or_uncertain_result_never_replays_or_claims_verified
         await create_vios(
             b.hmc,
             "sys-R1",
-            "vios-R1",
-            LparResources(desired_memory=1024),
-            vtpm_settings=SETTINGS,
+            ViosCreation(
+                "vios-R1", LparResources(desired_memory=1024), vtpm_settings=SETTINGS
+            ),
         )
     assert len(b.calls) == 1
     b.hmc.create_vios.assert_not_awaited()
@@ -172,7 +174,9 @@ async def test_vtpm_native_creation_does_not_implicitly_allocate_all_resources(
     b = boundary
     with pytest.raises(ValueError, match="resource|all_resources"):
         await create_vios(
-            b.hmc, "sys-R1", "vios-R1", LparResources(), vtpm_settings=SETTINGS
+            b.hmc,
+            "sys-R1",
+            ViosCreation("vios-R1", LparResources(), vtpm_settings=SETTINGS),
         )
     assert not b.calls
 
@@ -196,9 +200,9 @@ async def test_vios_native_capacity_uses_completed_resource_values(
         await create_vios(
             b.hmc,
             "sys-R1",
-            "vios-R1",
-            LparResources(desired_procs=0.1),
-            vtpm_settings=SETTINGS,
+            ViosCreation(
+                "vios-R1", LparResources(desired_procs=0.1), vtpm_settings=SETTINGS
+            ),
         )
     assert not b.calls
 
@@ -257,15 +261,22 @@ async def test_vios_policy_resource_and_duplicate_admission(
     }
     if mode in {"duplicate", "capacity", "empty"}:
         with pytest.raises(ValueError):
-            await create_vios(b.hmc, SYSTEM, "vios-R1", resources, **kwargs)
+            await create_vios(
+                b.hmc, SYSTEM, ViosCreation("vios-R1", resources, **kwargs)
+            )
         assert not b.calls
     elif mode in {"mismatch", "identity"}:
         with pytest.raises(HMCError, match="exists or may exist.*[Ii]nspect"):
-            await create_vios(b.hmc, SYSTEM, "vios-R1", resources, **kwargs)
+            await create_vios(
+                b.hmc, SYSTEM, ViosCreation("vios-R1", resources, **kwargs)
+            )
         assert len(b.calls) == 1
     else:
         assert (
-            await create_vios(b.hmc, SYSTEM, "vios-R1", resources, **kwargs) == b.entry
+            await create_vios(
+                b.hmc, SYSTEM, ViosCreation("vios-R1", resources, **kwargs)
+            )
+            == b.entry
         )
         assert len(b.calls) == 1
         record = shlex.split(b.calls[0])[-1]
@@ -288,10 +299,12 @@ async def test_empty_policy_preserves_each_route(boundary, vtpm, empty):
     await create_vios(
         b.hmc,
         SYSTEM,
-        "vios-R1",
-        LparResources(desired_memory=1024),
-        vtpm_settings=SETTINGS if vtpm else None,
-        security_policy=LparSecurityPolicy() if empty else None,
+        ViosCreation(
+            "vios-R1",
+            LparResources(desired_memory=1024),
+            vtpm_settings=SETTINGS if vtpm else None,
+            security_policy=LparSecurityPolicy() if empty else None,
+        ),
     )
     assert len(b.calls) == int(vtpm)
     assert b.hmc.create_vios.await_count == int(not vtpm)
@@ -313,9 +326,11 @@ async def test_vios_policy_uncertain_submission_is_bounded(boundary, monkeypatch
         await create_vios(
             b.hmc,
             SYSTEM,
-            "vios-R1",
-            LparResources(desired_memory=1024),
-            security_policy=LparSecurityPolicy(secure_boot=0),
+            ViosCreation(
+                "vios-R1",
+                LparResources(desired_memory=1024),
+                security_policy=LparSecurityPolicy(secure_boot=0),
+            ),
         )
     assert "secret-host" not in str(error.value)
     assert len(b.calls) == 1

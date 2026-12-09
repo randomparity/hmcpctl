@@ -1244,7 +1244,7 @@ async def test_single_provider_same_saved_pair_is_still_mismatch(memory_target):
 @pytest.mark.parametrize("fault", [None, "affinity", "memory", "serial"])
 async def test_c07_c08_c11_creation_barriers(memory_target, monkeypatch, kind, fault):
     from hmcpctl.operations.lpar import affinity_group
-    from hmcpctl.operations.vios.core import create_vios
+    from hmcpctl.operations.vios.core import ViosCreation, create_vios
 
     b = memory_target
     if kind == "vios":
@@ -1281,11 +1281,15 @@ async def test_c07_c08_c11_creation_barriers(memory_target, monkeypatch, kind, f
         if fault:
             with pytest.raises(HMCError):
                 await create_vios(
-                    b.hmc, SYSTEM, "new", RESOURCES, creation_memory=SHARED, **options
+                    b.hmc,
+                    SYSTEM,
+                    ViosCreation("new", RESOURCES, creation_memory=SHARED, **options),
                 )
         else:
             result = await create_vios(
-                b.hmc, SYSTEM, "new", RESOURCES, creation_memory=SHARED, **options
+                b.hmc,
+                SYSTEM,
+                ViosCreation("new", RESOURCES, creation_memory=SHARED, **options),
             )
             assert result["creation_memory_verification"].saved.status == "verified"
             assert result["serial_verification"]["configuration"] == "verified"
@@ -1416,7 +1420,9 @@ async def test_creation_feature_order_and_partial_facts(
         b.local["ResourceType"] = "VirtualIOServer"
         b.local["Resource"]["PartitionType"] = "Virtual IO Server"
         b.hmc.get_vios.side_effect = lambda uuid: deepcopy(b.local)
-        result = await vios_core.create_vios(b.hmc, SYSTEM, "new", RESOURCES, **options)
+        result = await vios_core.create_vios(
+            b.hmc, SYSTEM, vios_core.ViosCreation("new", RESOURCES, **options)
+        )
         assert result["creation_memory_verification"].saved.status == "verified"
         assert result["serial_verification"]["configuration"] == "verified"
         assert result["start_verification"]["start_settings"]["status"] == "verified"
@@ -1458,7 +1464,7 @@ async def test_creation_later_tls_preserves_facts_and_stops(
     memory_target, monkeypatch, kind
 ):
     from hmcpctl.errors import HMCTLSFingerprintError
-    from hmcpctl.operations.vios.core import create_vios
+    from hmcpctl.operations.vios.core import ViosCreation, create_vios
 
     b = memory_target
     failure = HMCTLSFingerprintError("certificate identity changed")
@@ -1479,7 +1485,7 @@ async def test_creation_later_tls_preserves_facts_and_stops(
         b.hmc.get_vios.side_effect = lambda uuid: deepcopy(b.local)
         monkeypatch.setattr(serial, "read_serial_profile", reject)
         with pytest.raises(HMCTLSFingerprintError) as caught:
-            await create_vios(b.hmc, SYSTEM, "new", RESOURCES, **options)
+            await create_vios(b.hmc, SYSTEM, ViosCreation("new", RESOURCES, **options))
         assert caught.value is failure
         assert "VIOS exists or may exist" in " ".join(failure.__notes__)
         assert "saved" in b.events  # Memory observation precedes serial observation.
@@ -1616,7 +1622,7 @@ async def test_uncertain_memory_creation_preserves_tls_reconciliation_failure(
     memory_target, kind, stage
 ):
     from hmcpctl.errors import HMCTLSFingerprintError
-    from hmcpctl.operations.vios.core import create_vios
+    from hmcpctl.operations.vios.core import ViosCreation, create_vios
 
     b = memory_target
     if kind == "vios":
@@ -1643,7 +1649,9 @@ async def test_uncertain_memory_creation_preserves_tls_reconciliation_failure(
     b.hmc._get.side_effect = read
     with pytest.raises(HMCTLSFingerprintError) as caught:
         if kind == "vios":
-            await create_vios(b.hmc, SYSTEM, "new", RESOURCES, creation_memory=SHARED)
+            await create_vios(
+                b.hmc, SYSTEM, ViosCreation("new", RESOURCES, creation_memory=SHARED)
+            )
         else:
             await create(b, apply_profile=True)
     assert caught.value is failure

@@ -7,6 +7,7 @@ from typing import Any
 from .._app import (
     with_client,
 )
+from ..jobs import PollSchedule
 from ..operations.updates.models import (
     ConsoleUpdateSource,
     PlatformUpdateParameter,
@@ -64,9 +65,7 @@ def hmc_update_console_software(
             hmc,
             console_uuid,
             repository,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -103,9 +102,7 @@ def hmc_submit_available_hmc_ptfs_query(
         lambda hmc: submit_available_hmc_ptfs_query(
             hmc,
             console_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -144,9 +141,7 @@ def hmc_vios_update(
             vios_name_or_uuid,
             repository,
             system_name_or_uuid=system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -185,9 +180,7 @@ def hmc_vios_upgrade(
             vios_name_or_uuid,
             repository,
             system_name_or_uuid=system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -229,9 +222,7 @@ def hmc_update_firmware(
             hmc,
             system_name_or_uuid,
             platform_update,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
