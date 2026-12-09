@@ -1412,7 +1412,9 @@ async def test_cli_creation_error_keeps_refusal_code(monkeypatch, hardware):
     config = HMCConfig.from_mapping({"host": "hmc.test", "user": "test"})
     with pytest.raises(HMCCLIError) as raised:
         await create_lpar_via_cli(
-            config, "sys-R1", "part-R1", hardware_mem_encryption=hardware
+            config,
+            "sys-R1",
+            PartitionCreationSpec("part-R1", hardware_mem_encryption=hardware),
         )
     assert raised.value.remote_refusal_code == "HSCL0DCE"
     if hardware:

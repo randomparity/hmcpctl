@@ -238,40 +238,14 @@ async def _create_via_cli(
         system_name = system_name_or_uuid
     if creation.memory_layout.pairs():
         await admit_memory_layout(hmc.config, system_name, creation.memory_layout)
-    native_options: dict[str, Any] = {}
+    spec = creation.to_native_spec()
     if controller_mode:
-        native_options["profile_name"] = None
-    if creation.memory_layout.pairs():
-        native_options["memory_layout"] = creation.memory_layout
-    if creation.virtual_serial_adapters:
-        native_options["virtual_serial_adapters"] = creation.virtual_serial_adapters
-    if creation.virtual_scsi_adapters:
-        native_options["virtual_scsi_adapters"] = creation.virtual_scsi_adapters
-    if creation.creation_memory.pairs():
-        native_options["creation_memory"] = creation.creation_memory
+        spec = replace(spec, profile_name=None)
     if start_admission is not None:
         await recheck_start_controllers(hmc, start_admission)
-        native_options["start_settings"] = start_admission.settings
+        spec = replace(spec, start_settings=start_admission.settings)
     try:
-        await create_lpar_via_cli(
-            hmc.config,
-            system_name=system_name,
-            name=creation.name,
-            partition_type=creation.partition_type,
-            resources=creation.resources,
-            max_virtual_slots=creation.max_virtual_slots,
-            partition_id=creation.partition_id,
-            settings=creation.settings,
-            reporting_settings=creation.reporting_settings,
-            vtpm_settings=creation.vtpm_settings,
-            physical_io=creation.physical_io,
-            creation_sriov=creation.creation_sriov,
-            security_policy=creation.security_policy,
-            hardware_mem_encryption=creation.hardware_mem_encryption,
-            hardware_mem_expansion=creation.hardware_mem_expansion,
-            affinity_group_id=creation.affinity_group_id,
-            **native_options,
-        )
+        await create_lpar_via_cli(hmc.config, system_name, spec)
     except _CreationMemorySubmissionError as error:
         assert memory_admission is not None
         await _raise_creation_memory_failure(hmc, memory_admission, error)

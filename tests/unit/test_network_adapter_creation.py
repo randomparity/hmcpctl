@@ -1,5 +1,8 @@
 """Selected client Ethernet creation and independent stored-field proof (#1821)."""
 
+import ast
+import importlib
+import inspect
 from copy import deepcopy
 from unittest.mock import AsyncMock
 
@@ -8,6 +11,7 @@ from conftest import live_fixture
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.operations.lpar import ownership
 from hmcpctl.operations.virtualization.adapters import add_network_adapter
@@ -71,9 +75,8 @@ def hmc(monkeypatch):
 
 
 async def create(hmc, **values):
-    return await add_network_adapter(
-        hmc, LPAR, 100, tagged=True, system_name_or_uuid=SYSTEM, **values
-    )
+    spec = ClientNetworkAdapterSpec(port_vlan_id=100, tagged=True, **values)
+    return await add_network_adapter(hmc, LPAR, spec, system_name_or_uuid=SYSTEM)
 
 
 @pytest.mark.asyncio
@@ -91,13 +94,11 @@ async def test_selected_fields_require_new_contained_identity_and_independent_va
     }
     assert hmc.list_adapters.await_count == 2
     hmc.add_network_adapter.assert_awaited_once()
-    assert hmc.add_network_adapter.await_args.kwargs == {
-        "slot_number": None,
-        "virtual_switch_id": None,
-        "tagged": True,
-        "mac_address": None,
-        **FIELDS,
-    }
+    assert hmc.add_network_adapter.await_args.args == (
+        LPAR,
+        ClientNetworkAdapterSpec(port_vlan_id=100, tagged=True, **FIELDS),
+    )
+    assert hmc.add_network_adapter.await_args.kwargs == {}
 
 
 @pytest.mark.asyncio
@@ -105,7 +106,8 @@ async def test_omitted_new_fields_keep_legacy_reads_and_result(hmc):
     result = await create(hmc)
     assert result.creation_verification is None
     hmc.list_adapters.assert_not_awaited()
-    assert not set(FIELDS) & hmc.add_network_adapter.await_args.kwargs.keys()
+    spec = hmc.add_network_adapter.await_args.args[1]
+    assert all(getattr(spec, name) is None for name in FIELDS)
 
 
 @pytest.mark.asyncio
@@ -444,7 +446,7 @@ async def test_input_lists_are_snapshotted_before_the_first_remote_await(hmc):
 
     hmc.list_adapters.side_effect = inventory
     result = await create(hmc, addl_vlan_ids=requested)
-    assert hmc.add_network_adapter.await_args.kwargs["addl_vlan_ids"] == [2, 3]
+    assert hmc.add_network_adapter.await_args.args[1].addl_vlan_ids == [2, 3]
     assert result.creation_verification["status"] == "verified"
 
 
@@ -536,3 +538,39 @@ async def test_creation_identity_failure_stops_with_known_submission_state(
         note = " ".join(caught.value.__notes__)
         assert CREATED in note and LPAR in note
         assert "after submission" in note
+
+
+ADD_PATH_MODULES = (
+    "hmcpctl.client.client_adapters",
+    "hmcpctl.operations.virtualization.adapters",
+    "hmcpctl.operations.lpar.reconfiguration.network",
+    "hmcpctl.operations.lpar.provisioning.core",
+    "hmcpctl.server_tools.virtualization.adapters",
+    "hmcpctl.cli_commands.virtualization.adapters",
+)
+ADD_PATH_CALLS = {"add_network_adapter", "build_client_network_adapter_document"}
+
+
+def _called_name(call: ast.Call) -> str | None:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+
+
+@pytest.mark.parametrize("module", ADD_PATH_MODULES)
+def test_add_path_forwards_the_spec_without_repacking_or_splatting(module):
+    """The creation values travel as one spec, never as a rebuilt dict or ``**`` splat."""
+    tree = ast.parse(inspect.getsource(importlib.import_module(module)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _called_name(node) in ADD_PATH_CALLS:
+            assert all(keyword.arg is not None for keyword in node.keywords)
+        if isinstance(node, ast.FunctionDef) and node.name == "add_network_adapter":
+            targets = [
+                target.id
+                for stmt in ast.walk(node)
+                if isinstance(stmt, ast.AnnAssign | ast.Assign)
+                for target in (
+                    [stmt.target] if isinstance(stmt, ast.AnnAssign) else stmt.targets
+                )
+                if isinstance(target, ast.Name)
+            ]
+            assert "fields" not in targets

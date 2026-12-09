@@ -14,7 +14,7 @@ from ...client.client_contracts import AdapterType, StorageAdapterType
 from ...client.core import HMCClient
 from ...documents.adapters import (
     ClientNetworkAdapterPatch,
-    validate_network_adapter_creation_fields,
+    ClientNetworkAdapterSpec,
 )
 from ...operations.virtualization.adapters import (
     _validate_network_update_target,
@@ -158,34 +158,27 @@ def hmc_add_network_adapter(
             partition name; when omitted the name is searched fleet-wide.
     """
 
-    fields: dict[str, Any] = {
-        "addl_vlan_ids": addl_vlan_ids,
-        "allowed_os_mac_addrs": allowed_os_mac_addrs,
-        "qos_priority": qos_priority,
-        "vsi_manager_id": vsi_manager_id,
-        "vsi_type_id": vsi_type_id,
-        "vsi_type_version": vsi_type_version,
-    }
-    selected = {name: value for name, value in fields.items() if value is not None}
-    if selected:
-        validate_network_adapter_creation_fields(tagged=tagged, **selected)
-        selected = {
-            name: value.copy() if isinstance(value, list) else value
-            for name, value in selected.items()
-        }
+    spec = ClientNetworkAdapterSpec(
+        port_vlan_id=port_vlan_id,
+        slot_number=slot_number,
+        virtual_switch_id=virtual_switch_id,
+        tagged=tagged,
+        mac_address=mac_address,
+        addl_vlan_ids=addl_vlan_ids,
+        allowed_os_mac_addrs=allowed_os_mac_addrs,
+        qos_priority=qos_priority,
+        vsi_manager_id=vsi_manager_id,
+        vsi_type_id=vsi_type_id,
+        vsi_type_version=vsi_type_version,
+    )
 
     async def operation(hmc: HMCClient):
         result = await add_network_adapter(
             hmc,
             lpar_name_or_uuid,
-            port_vlan_id,
-            slot_number=slot_number,
-            virtual_switch_id=virtual_switch_id,
-            tagged=tagged,
-            mac_address=mac_address,
+            spec,
             ownership_override=ownership_override,
             system_name_or_uuid=system_name_or_uuid,
-            **selected,
         )
         rendered = resource_with_change_location(
             result.resource, result.change_location

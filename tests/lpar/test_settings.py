@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hmcpctl.config import HMCConfig
-from hmcpctl.documents.lpar import LparSettings
+from hmcpctl.documents.lpar import LparSettings, PartitionCreationSpec
 from hmcpctl.operations.lpar.configuration import configure_lpar_settings
 from hmcpctl.ssh.lpar import get_lpar_settings, set_lpar_settings
 from hmcpctl.ssh.transport import HMCCLIError
@@ -238,10 +238,10 @@ async def test_settings_creation_preserves_requested_resources_and_options(
         configure.assert_awaited_once()
     else:
         hmc.create_logical_partition.assert_not_awaited()
-        assert create.call_args.kwargs["partition_id"] == 7
-        assert create.call_args.kwargs["settings"] == settings
-        assert create.call_args.kwargs["resources"] == resources
-        assert create.call_args.kwargs["max_virtual_slots"] == 32
+        assert create.call_args.args[2].partition_id == 7
+        assert create.call_args.args[2].settings == settings
+        assert create.call_args.args[2].resources == resources
+        assert create.call_args.args[2].max_virtual_slots == 32
         configure.assert_not_awaited()
 
 
@@ -302,10 +302,12 @@ async def test_create_cli_serializes_settings_and_id_and_marks_unknown_failure(
     await create_lpar_via_cli(
         CONFIG,
         "s",
-        "l",
-        resources=LparResources(desired_memory=4096),
-        partition_id=7,
-        settings=LparSettings(False, 0, False, True, False),
+        PartitionCreationSpec(
+            "l",
+            resources=LparResources(desired_memory=4096),
+            partition_id=7,
+            settings=LparSettings(False, 0, False, True, False),
+        ),
     )
     record = shlex.split(run.await_args.args[1])[-1]
     assert "lpar_id=7" in record
@@ -316,7 +318,9 @@ async def test_create_cli_serializes_settings_and_id_and_marks_unknown_failure(
     run.side_effect = HMCCLIError("connection lost")
     with pytest.raises(HMCCLIError, match="Creation outcome unknown"):
         await create_lpar_via_cli(
-            CONFIG, "s", "l", settings=LparSettings(time_ref=False)
+            CONFIG,
+            "s",
+            PartitionCreationSpec("l", settings=LparSettings(time_ref=False)),
         )
 
 
@@ -338,7 +342,11 @@ async def test_all_resources_settings_creation_preserves_max_slots(monkeypatch):
     run = AsyncMock(return_value="")
     monkeypatch.setattr("hmcpctl.ssh.lpar.run_hmc_command", run)
     await create_lpar_via_cli(
-        CONFIG, "s", "l", max_virtual_slots=32, settings=LparSettings(time_ref=False)
+        CONFIG,
+        "s",
+        PartitionCreationSpec(
+            "l", max_virtual_slots=32, settings=LparSettings(time_ref=False)
+        ),
     )
     record = shlex.split(run.await_args.args[1])[-1]
     assert "all_resources=1" in record
