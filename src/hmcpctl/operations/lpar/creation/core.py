@@ -33,6 +33,7 @@ from ....documents.lpar import (
     LparReportingSettings,
     LparResources,
     LparSettings,
+    PartitionCreationSpec,
     PartitionType,
     build_lpar_document,
     reject_update_only_processor_fields,
@@ -115,6 +116,30 @@ class LparCreation:
     affinity_group_id: AffinityGroupID | None = None
     start_settings: LparStartSettings = field(default_factory=LparStartSettings)
     virtual_scsi_adapters: tuple[VirtualScsiClientAdapter, ...] = ()
+
+    def to_native_spec(self) -> PartitionCreationSpec:
+        """Return the native creation fields shared with the other creation paths."""
+        return PartitionCreationSpec(
+            self.name,
+            self.partition_type,
+            self.resources,
+            partition_id=self.partition_id,
+            max_virtual_slots=self.max_virtual_slots,
+            settings=self.settings,
+            reporting_settings=self.reporting_settings,
+            vtpm_settings=self.vtpm_settings,
+            security_policy=self.security_policy,
+            physical_io=self.physical_io,
+            creation_sriov=self.creation_sriov,
+            hardware_mem_encryption=self.hardware_mem_encryption,
+            hardware_mem_expansion=self.hardware_mem_expansion,
+            memory_layout=self.memory_layout,
+            virtual_serial_adapters=self.virtual_serial_adapters,
+            creation_memory=self.creation_memory,
+            affinity_group_id=self.affinity_group_id,
+            start_settings=self.start_settings,
+            virtual_scsi_adapters=self.virtual_scsi_adapters,
+        )
 
 
 @dataclass(frozen=True)
@@ -420,30 +445,6 @@ def _srr_keystore_requested(creation: LparCreation) -> bool:
     )
 
 
-def _creation_feature_inputs(creation: LparCreation) -> _CreationFeatureInputs:
-    return _CreationFeatureInputs(
-        creation.name,
-        creation.partition_type,
-        creation.resources,
-        partition_id=creation.partition_id,
-        max_virtual_slots=creation.max_virtual_slots,
-        virtual_serial_adapters=creation.virtual_serial_adapters,
-        virtual_scsi_adapters=creation.virtual_scsi_adapters,
-        creation_memory=creation.creation_memory,
-        start_settings=creation.start_settings,
-        memory_layout=creation.memory_layout,
-        vtpm_settings=creation.vtpm_settings,
-        security_policy=creation.security_policy,
-        hardware_mem_encryption=creation.hardware_mem_encryption,
-        hardware_mem_expansion=creation.hardware_mem_expansion,
-        affinity_group_id=creation.affinity_group_id,
-        settings=creation.settings,
-        reporting_settings=creation.reporting_settings,
-        physical_io=creation.physical_io,
-        apply_profile=creation.apply_profile,
-    )
-
-
 async def create_and_stamp_lpar(
     hmc: HMCClient,
     system_name_or_uuid: str,
@@ -484,7 +485,7 @@ async def _create_and_stamp_lpar(
     preflight_assignments: LparPcieAssignments | None = None,
 ) -> _CreationCompletion:
     validate_lpar_creation(creation)
-    inputs = _creation_feature_inputs(creation)
+    inputs = _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile)
     features = await _admit_lpar_creation(
         hmc, system_name_or_uuid, creation, inputs, preflight_assignments
     )
@@ -563,7 +564,7 @@ async def _admit_lpar_creation(
             )
     await features.admit_host_features()
     await admit_creation_io(hmc, system_uuid, creation)
-    if features.inputs.creation_memory.mem_mode != "shared":
+    if features.inputs.spec.creation_memory.mem_mode != "shared":
         await require_memory_within_system(hmc, system_uuid, creation.resources)
     await features.admit_partition_features()
     return features
@@ -1162,7 +1163,9 @@ def creation_followup(
     creation: LparCreation, created: LparCreationResult
 ) -> tuple[list[WorkflowStep], bool]:
     """Return ordered creation evidence and whether PCIe assignments may proceed."""
-    observations = _CreationObservations.selected(_creation_feature_inputs(creation))
+    observations = _CreationObservations.selected(
+        _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile)
+    )
     for name, _ in observations.public_items():
         observations = observations.record(name, getattr(created, name))
     return _creation_followup(creation, created, observations)

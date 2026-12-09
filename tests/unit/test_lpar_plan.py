@@ -42,6 +42,7 @@ from hmcpctl.operations.lpar.plan import (
     plan_lpar,
     required_tools,
 )
+from hmcpctl.operations.lpar.provisioning.core import ProvisionStorage
 from hmcpctl.operations.lpar.provisioning.media import (
     InstallMedia,
     InstallNetwork,
@@ -1590,3 +1591,20 @@ def test_pin_mismatch_aborts_planning_before_further_reads(stage):
         assert hmc.calls[-1] == ("list_logical_partitions", _uuid(1))
     else:
         assert hmc.calls == [("list_system_summaries", None)]
+
+
+def test_plan_storage_from_provision_maps_fields_by_name() -> None:
+    storage = ProvisionStorage(
+        vios_uuid="vios-uuid",
+        storage_name="disk1",
+        kind="PhysicalVolume",
+        vg_uuid="vg-uuid",
+        capacity_mib=2048,
+    )
+    assert PlanStorage.from_provision(storage) == PlanStorage(
+        storage_name="disk1",
+        kind="PhysicalVolume",
+        vios_uuid="vios-uuid",
+        vg_uuid="vg-uuid",
+        capacity_mib=2048,
+    )

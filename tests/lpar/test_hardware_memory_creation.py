@@ -15,7 +15,7 @@ import pytest
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.common import UOM_NS
-from hmcpctl.documents.lpar import LparResources, LparSettings
+from hmcpctl.documents.lpar import LparResources, LparSettings, PartitionCreationSpec
 from hmcpctl.documents.lpar_security_policy import LparSecurityPolicy
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.assignments import AssignmentResult, LparPcieAssignments
@@ -151,7 +151,9 @@ async def test_prefollowup_observes_coordinator_feature_selection(
         SYSTEM,
         "sys-R1",
         _CreationFeatureInputs(
-            "part-R1", "AIX/Linux", LparResources(), **(requested if selected else {})
+            PartitionCreationSpec(
+                "part-R1", "AIX/Linux", **(requested if selected else {})
+            )
         ),
     )
 
@@ -196,11 +198,12 @@ async def test_prefollowup_hardware_observation_uses_coordinator_identity(target
         SYSTEM,
         "sys-R1",
         _CreationFeatureInputs(
-            "part-R1",
-            "AIX/Linux",
-            LparResources(),
-            hardware_mem_encryption=True,
-            hardware_mem_expansion=False,
+            PartitionCreationSpec(
+                "part-R1",
+                "AIX/Linux",
+                hardware_mem_encryption=True,
+                hardware_mem_expansion=False,
+            )
         ),
     )
     features._entry = target.entry
@@ -234,11 +237,11 @@ async def test_creation_constructs_resolved_inputs_before_admission(
         events.append("construct")
         assert system_uuid == SYSTEM
         assert selector == "sys-R1"
-        assert inputs.resources.desired_memory == 1024
+        assert inputs.spec.resources.desired_memory == 1024
         if vios:
-            assert inputs.resources.min_memory is not None
-            assert inputs.resources.max_memory is not None
-            assert inputs.resources.desired_procs is not None
+            assert inputs.spec.resources.min_memory is not None
+            assert inputs.spec.resources.max_memory is not None
+            assert inputs.spec.resources.desired_procs is not None
         instance = _CreationFeatureCoordinator(hmc, system_uuid, selector, inputs)
         invocations.append(instance)
         return instance

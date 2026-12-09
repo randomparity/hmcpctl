@@ -31,6 +31,7 @@ from pydantic import TypeAdapter
 
 from ..config import HMCConfig
 from ..documents.lpar import (
+    DEFAULT_PROFILE_NAME,
     SHARING_MODES,
     LparReportingSettings,
     LparResources,
@@ -43,9 +44,6 @@ from ..documents.native_records import build_attribute_record, build_filter
 from .description_validation import validate_lpar_description
 from .profiles import set_lpar_description
 from .transport import HMCCLIError, run_hmc_command
-
-# The one partition profile create_lpar_via_cli writes and the create path applies.
-DEFAULT_PROFILE_NAME = "default_profile"
 
 # mksyscfg's dedicated-processor sharing_mode values (hmc-commands-p10 mksyscfg).
 _DEDICATED_SHARING_MODES = (

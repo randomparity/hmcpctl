@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 from hmcpctl.cli import app
 from hmcpctl.cli_commands.virtualization import vnic as cli_vnic
 from hmcpctl.operations.virtualization.vnic import VnicChangeResult
+from hmcpctl.operations.virtualization.vnic_policy import VnicPolicy
 from hmcpctl.server_tools.virtualization import vnic as tools
 
 
@@ -67,11 +68,13 @@ def test_cli_forwards_both_lists_zero_false_and_mac(operation):
     assert operation.await_args.kwargs == {
         "system_name_or_uuid": "system",
         "ownership_override": False,
-        "pvid_priority": 0,
-        "auto_priority_failover": False,
-        "allowed_vlan_ids": [2, 3],
-        "allowed_os_mac_addrs": ["aabbccddeeff", "001122334455"],
-        "mac_addr": "aabbccddee01",
+        "policy": VnicPolicy(
+            pvid_priority=0,
+            auto_priority_failover=False,
+            allowed_vlan_ids=[2, 3],
+            allowed_os_mac_addrs=["aabbccddeeff", "001122334455"],
+            mac_addr="aabbccddee01",
+        ),
     }
 
 
@@ -93,11 +96,13 @@ def test_mcp_forwards_creation_sentinels(operation, sentinel):
         mac_addr="AABBCCDDEE01",
     )
     assert result["policy_verification"]["status"] == "not_requested"
-    assert operation.await_args.kwargs["pvid_priority"] == 0
-    assert operation.await_args.kwargs["auto_priority_failover"] is False
-    assert operation.await_args.kwargs["allowed_vlan_ids"] == sentinel
-    assert operation.await_args.kwargs["allowed_os_mac_addrs"] == sentinel
-    assert operation.await_args.kwargs["mac_addr"] == "AABBCCDDEE01"
+    assert operation.await_args.kwargs["policy"] == VnicPolicy(
+        pvid_priority=0,
+        auto_priority_failover=False,
+        allowed_vlan_ids=sentinel,
+        allowed_os_mac_addrs=sentinel,
+        mac_addr="AABBCCDDEE01",
+    )
 
 
 def test_mcp_schema_exposes_selected_policy_shape():
