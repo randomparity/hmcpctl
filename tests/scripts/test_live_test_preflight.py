@@ -1936,7 +1936,7 @@ def _st42_refusal(monkeypatch, tmp_path, capsys, *, home=True, **settings) -> st
     )
     config = HMCConfig.from_mapping(
         {
-            "host": "hmc-R1.example",
+            "host": "hmc-r1.example",
             "user": "operator-R1",
             "password": _ST42_PASSWORD,
             "verify_ssl": False,
