@@ -55,6 +55,31 @@ Preservation = Literal["verified", "drifted", "unverified", "not-applicable"]
 LIMIT = 5 * 1024 * 1024
 
 
+@dataclass(frozen=True, slots=True)
+class ProfileOverwrite:
+    """Explicit force-save preconditions for replacing an existing profile."""
+
+    expected_etag: str
+    recovery_profile_selector: str | None = None
+
+
+def profile_overwrite(
+    overwrite: bool, expected_etag: str | None, recovery_profile_selector: str | None
+) -> ProfileOverwrite | None:
+    """Fold the flat CLI/MCP overwrite flags into the operation's precondition."""
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be boolean")
+    if not overwrite:
+        if expected_etag is not None or recovery_profile_selector is not None:
+            raise ValueError(
+                "expected_etag and recovery_profile_selector require overwrite=true"
+            )
+        return None
+    if not expected_etag:
+        raise ValueError("expected_etag must match a fresh contained profile ETag")
+    return ProfileOverwrite(expected_etag, recovery_profile_selector)
+
+
 @dataclass(frozen=True)
 class PartitionProfileRecord:
     uuid: str
@@ -750,9 +775,7 @@ async def save_current_partition_profile(
     *,
     system_name_or_uuid: str,
     partition_type: PartitionKind = "LogicalPartition",
-    overwrite: bool = False,
-    expected_etag: str | None = None,
-    recovery_profile_selector: str | None = None,
+    overwrite: ProfileOverwrite | None = None,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
     timeout_seconds: int = 300,
@@ -761,8 +784,8 @@ async def save_current_partition_profile(
     """Save current configuration; force-save only after a retained on-HMC copy verifies."""
     _window(exclusive_writer_window)
     profile_name(name)
-    if not isinstance(overwrite, bool):
-        raise TypeError("overwrite must be boolean")
+    if overwrite is not None and not isinstance(overwrite, ProfileOverwrite):
+        raise TypeError("overwrite must be a ProfileOverwrite or None")
     await _job_version(hmc, timeout_seconds, poll_interval)
     target = await _target(
         hmc,
@@ -775,16 +798,16 @@ async def save_current_partition_profile(
     records = await _inventory(hmc, target)
     before = next((r for r in records if r.name == name), None)
     if before is not None:
-        if not overwrite:
+        if overwrite is None:
             raise ValueError(
                 "existing profile requires explicit overwrite=true and expected_etag"
             )
-        _etag(before, expected_etag)
+        _etag(before, overwrite.expected_etag)
         if one(before.element, "ProfileType").text != "REG_LPAR_PROFILE_TYPE":
             raise ValueError(
                 "full-system or unknown profile type cannot be force-saved"
             )
-    elif expected_etag is not None or recovery_profile_selector is not None:
+    elif overwrite is not None:
         raise ValueError("overwrite preconditions cannot target a nonexistent profile")
     outcome = _outcome("save", target, before, name)
     try:
@@ -794,7 +817,7 @@ async def save_current_partition_profile(
                 target,
                 before,
                 records,
-                recovery_profile_selector,
+                overwrite.recovery_profile_selector if overwrite else None,
                 outcome,
                 ownership_override,
             )

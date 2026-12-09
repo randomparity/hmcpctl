@@ -25,7 +25,10 @@ from hmcpctl.operations.logical.engine import (
     OperationRequest,
 )
 from hmcpctl.operations.lpar.profiles import persist as profile_persist
-from hmcpctl.operations.lpar.profiles.core import PartitionProfileOutcome
+from hmcpctl.operations.lpar.profiles.core import (
+    PartitionProfileOutcome,
+    ProfileOverwrite,
+)
 from hmcpctl.operations.lpar.reconfiguration import core as reconfigure
 from hmcpctl.operations.lpar.reconfiguration import network as net
 from hmcpctl.operations.lpar.reconfiguration.core import ReconfigurePatch
@@ -721,7 +724,7 @@ def test_an_add_creates_the_adapter_and_saves_the_default_profile(body):
         ("profile_save", "lpar.profile_save", "applied"),
     ]
     assert body.saves == [
-        {"overwrite": True, "expected_etag": "E1", "exclusive_writer_window": True}
+        {"overwrite": ProfileOverwrite("E1"), "exclusive_writer_window": True}
     ]
     change = record.result["changes"][0]
     assert (change["field"], change["applied"]) == ("networks.add", "profile")

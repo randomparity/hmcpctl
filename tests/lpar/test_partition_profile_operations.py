@@ -15,8 +15,10 @@ from hmcpctl.config import HMCConfig
 from hmcpctl.documents.partition_profile import N, ProfilePatch, compare_profiles
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.profiles.core import (
+    ProfileOverwrite,
     delete_partition_profile,
     list_partition_profiles,
+    profile_overwrite,
     read_partition_profile,
     save_current_partition_profile,
     set_default_partition_profile,
@@ -444,10 +446,73 @@ async def test_existing_save_requires_explicit_overwrite_and_etag(service):
             system_name_or_uuid=S,
             lpar_name_or_uuid=P,
             name="source",
-            overwrite=True,
+            overwrite=ProfileOverwrite(""),
             exclusive_writer_window=True,
         )
     assert not [c for c in service.calls if c[0] != "GET"]
+
+
+@pytest.mark.asyncio
+async def test_overwrite_preconditions_cannot_target_a_nonexistent_profile(service):
+    with pytest.raises(ValueError, match="nonexistent profile"):
+        await save_current_partition_profile(
+            hmc=service.hmc,
+            system_name_or_uuid=S,
+            lpar_name_or_uuid=P,
+            name="new",
+            overwrite=ProfileOverwrite("e1"),
+            exclusive_writer_window=True,
+        )
+    assert not [c for c in service.calls if c[0] != "GET"]
+
+
+@pytest.mark.asyncio
+async def test_overwrite_must_be_a_profile_overwrite(service):
+    with pytest.raises(TypeError, match="ProfileOverwrite"):
+        await save_current_partition_profile(
+            hmc=service.hmc,
+            system_name_or_uuid=S,
+            lpar_name_or_uuid=P,
+            name="source",
+            overwrite=True,  # type: ignore[arg-type]
+            exclusive_writer_window=True,
+        )
+    assert not service.calls
+
+
+def test_profile_overwrite_is_frozen_and_slotted():
+    value = ProfileOverwrite("e1")
+    assert not hasattr(value, "__dict__")
+    with pytest.raises(AttributeError):
+        value.expected_etag = "e2"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ((False, None, None), None),
+        ((True, "e1", None), ProfileOverwrite("e1")),
+        ((True, "e1", "kept"), ProfileOverwrite("e1", "kept")),
+    ],
+)
+def test_flat_flags_fold_into_profile_overwrite(flags, expected):
+    assert profile_overwrite(*flags) == expected
+
+
+@pytest.mark.parametrize(
+    ("flags", "error", "match"),
+    [
+        ((False, "e1", None), ValueError, "require overwrite=true"),
+        ((False, None, "kept"), ValueError, "require overwrite=true"),
+        ((True, None, None), ValueError, "expected_etag must match"),
+        ((True, "", "kept"), ValueError, "expected_etag must match"),
+        ("yes", TypeError, "overwrite must be boolean"),
+    ],
+)
+def test_invalid_flat_flag_combinations_are_rejected(flags, error, match):
+    args = flags if isinstance(flags, tuple) else (flags, None, None)
+    with pytest.raises(error, match=match):
+        profile_overwrite(*args)
 
 
 @pytest.mark.asyncio
@@ -458,8 +523,7 @@ async def test_force_save_has_verified_retained_copy_before_job(service):
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.execution == "completed" and result.requested_change == "verified"
@@ -479,8 +543,7 @@ async def test_drifted_recovery_copy_prevents_force_job_and_retains_copy(service
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.requested_change == "unverified" and not result.recovery_verified
@@ -499,8 +562,7 @@ async def test_failed_native_overwrite_retains_verified_recovery_and_uncertain_d
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.execution == "unknown" and result.requested_change == "unverified"
@@ -521,8 +583,7 @@ async def test_refused_recovery_copy_is_classified_and_never_force_saves(
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     name = "hmcprec-" + "ab" * 12
@@ -614,8 +675,7 @@ async def test_staleness_after_copy_keeps_its_identity_in_outcome(service):
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.recovery_profile is not None
@@ -642,8 +702,7 @@ async def test_cancelled_copy_reports_retained_recovery_name(service):
             system_name_or_uuid=S,
             lpar_name_or_uuid=P,
             name="source",
-            overwrite=True,
-            expected_etag="e1",
+            overwrite=ProfileOverwrite("e1"),
             exclusive_writer_window=True,
         )
     recovery = next(root for key, root in service.docs.items() if key not in {F, G})
@@ -738,8 +797,7 @@ async def test_save_full_system_profile_refuses_before_copy_or_force(service):
             system_name_or_uuid=S,
             lpar_name_or_uuid=P,
             name="source",
-            overwrite=True,
-            expected_etag="e1",
+            overwrite=ProfileOverwrite("e1"),
             exclusive_writer_window=True,
         )
     assert not [c for c in service.calls if c[0] != "GET"]
@@ -762,9 +820,7 @@ async def test_existing_recovery_copy_is_revalidated_and_reused(service):
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
-        recovery_profile_selector="retained",
+        overwrite=ProfileOverwrite("e1", recovery_profile_selector="retained"),
         exclusive_writer_window=True,
     )
     assert result.recovery_verified and result.requested_change == "verified"
@@ -783,8 +839,7 @@ async def test_overwrite_identity_drift_is_not_verified_save(service):
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.requested_change == "unverified"
@@ -892,8 +947,7 @@ async def test_vios_lifecycle_retains_its_own_containment_and_native_paths(
                 system_name_or_uuid=S,
                 lpar_name_or_uuid=P,
                 name="source",
-                overwrite=True,
-                expected_etag="e1",
+                overwrite=ProfileOverwrite("e1"),
                 **kwargs,
             )
             assert result.recovery_verified
@@ -929,8 +983,7 @@ async def test_async_recovery_creation_never_admits_force_save(service):
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.recovery_profile is not None and not result.recovery_verified
@@ -1005,8 +1058,7 @@ async def test_save_fingerprint_failure_retains_known_state_without_more_request
         system_name_or_uuid=S,
         lpar_name_or_uuid=P,
         name="source",
-        overwrite=True,
-        expected_etag="e1",
+        overwrite=ProfileOverwrite("e1"),
         exclusive_writer_window=True,
     )
     assert result.diagnostics == ("tls-identity-verification-failed",)
