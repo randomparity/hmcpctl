@@ -11,6 +11,18 @@ from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 from ..errors import HMCError
 from ..xmlutil import escapes_string_arguments, localname
 from .common import UOM_NS, document_envelope
+from .lpar_affinity_group import AffinityGroupID
+from .lpar_creation_memory import LparCreationMemory
+from .lpar_io import LparPhysicalIO, SriovLogicalPortAssignment
+from .lpar_memory_layout import LparMemoryLayout
+from .lpar_security_policy import LparSecurityPolicy
+from .lpar_serial import VirtualSerialAdapter
+from .lpar_start import LparStartSettings
+from .lpar_vscsi import VirtualScsiClientAdapter
+from .lpar_vtpm import LparVtpmSettings
+
+# The one partition profile create_lpar_via_cli writes and the create path applies.
+DEFAULT_PROFILE_NAME = "default_profile"
 
 # The types a LogicalPartition create accepts. V10R3 answers a LogicalPartition PUT typed
 # Virtual IO Server with 500 REST0140 (#1179); a VIOS is created through its own collection.
@@ -952,3 +964,31 @@ def partition_updates(
         if value is not None
     }
     return updates | _processor_updates(lpar, resources)
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionCreationSpec:
+    """Partition creation fields shared by LPAR, VIOS, and native mksyscfg paths."""
+
+    name: str
+    environment: Literal["AIX/Linux", "OS400", "Virtual IO Server"] = "AIX/Linux"
+    resources: LparResources = field(default_factory=LparResources)
+    partition_id: int | None = None
+    max_virtual_slots: int | None = None
+    profile_name: str | None = DEFAULT_PROFILE_NAME
+    settings: LparSettings = field(default_factory=LparSettings)
+    reporting_settings: LparReportingSettings = field(
+        default_factory=LparReportingSettings
+    )
+    vtpm_settings: LparVtpmSettings = field(default_factory=LparVtpmSettings)
+    security_policy: LparSecurityPolicy = field(default_factory=LparSecurityPolicy)
+    physical_io: LparPhysicalIO = field(default_factory=LparPhysicalIO)
+    creation_sriov: tuple[SriovLogicalPortAssignment, ...] = ()
+    hardware_mem_encryption: bool | None = None
+    hardware_mem_expansion: bool | None = None
+    memory_layout: LparMemoryLayout = field(default_factory=LparMemoryLayout)
+    virtual_serial_adapters: tuple[VirtualSerialAdapter, ...] = ()
+    creation_memory: LparCreationMemory = field(default_factory=LparCreationMemory)
+    affinity_group_id: AffinityGroupID | None = None
+    start_settings: LparStartSettings = field(default_factory=LparStartSettings)
+    virtual_scsi_adapters: tuple[VirtualScsiClientAdapter, ...] = ()

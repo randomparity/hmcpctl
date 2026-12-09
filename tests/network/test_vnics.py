@@ -11,7 +11,9 @@ from hmcpctl.operations.virtualization.vnic import (
     VnicBackingSelector,
     VnicChangeResult,
     VnicPartialError,
+    VnicPolicyChange,
 )
+from hmcpctl.operations.virtualization.vnic_policy import VnicPolicy
 from hmcpctl.server_tools.virtualization.vnic import (
     hmc_add_vnic,
     hmc_remove_vnic,
@@ -94,6 +96,7 @@ def test_add_vnic_forwards_ownership_override(monkeypatch) -> None:
     assert operation.await_args.kwargs == {
         "ownership_override": True,
         "system_name_or_uuid": "system",
+        "policy": VnicPolicy(),
     }
 
 
@@ -197,15 +200,14 @@ def test_update_vnic_policy_forwards_one_change(monkeypatch) -> None:
         add_allowed_vlan_ids=[20],
     )
 
-    assert operation.await_args.args[1:] == ("lpar", "4")
+    assert operation.await_args.args[1:] == (
+        "lpar",
+        "4",
+        VnicPolicyChange("add_allowed_vlan_ids", (20,)),
+    )
     assert operation.await_args.kwargs == {
         "system_name_or_uuid": "system",
         "ownership_override": False,
-        "port_vlan_id": None,
-        "pvid_priority": None,
-        "auto_priority_failover": None,
-        "add_allowed_vlan_ids": [20],
-        "add_allowed_os_mac_addrs": None,
     }
 
 

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.documents.lpar import LparResources
+from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_start import LparStartSettings
 from hmcpctl.errors import HMCTLSFingerprintError
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
@@ -24,7 +24,7 @@ def coordinator():
         AsyncMock(spec=HMCClient),
         "11111111-1111-4111-8111-111111111111",
         "original-selector",
-        _CreationFeatureInputs("partition", "AIX/Linux", LparResources()),
+        _CreationFeatureInputs(PartitionCreationSpec("partition", "AIX/Linux")),
     )
 
 
@@ -126,7 +126,7 @@ def test_sanitization_retains_canonical_completion_and_unmodified_payloads(coord
         coordinator.hmc,
         coordinator.system_uuid,
         coordinator.system_selector,
-        core._creation_feature_inputs(creation),
+        _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile),
     )
     payload = {"observed": "retained"}
     successful = WorkflowStep("settings", "ok", payload)
@@ -157,7 +157,7 @@ def test_canonical_verification_requires_ownership_and_completed_evidence():
     from hmcpctl.operations.lpar.creation.core import _creation_steps_verified
 
     inputs = _CreationFeatureInputs(
-        "partition", "AIX/Linux", LparResources(), hardware_mem_encryption=False
+        PartitionCreationSpec("partition", "AIX/Linux", hardware_mem_encryption=False)
     )
     observations = _CreationObservations.selected(inputs).record(
         "hardware_memory_step", WorkflowStep("hardware_memory", "ok")
@@ -188,18 +188,20 @@ def test_normalized_inputs_preserve_selection_and_cannot_be_reassigned(
     options, hardware, profile
 ):
     resources = LparResources()
-    inputs = _CreationFeatureInputs("partition", "AIX/Linux", resources, **options)
-    assert inputs.resources is resources
+    inputs = _CreationFeatureInputs(
+        PartitionCreationSpec("partition", "AIX/Linux", resources, **options)
+    )
+    assert inputs.spec.resources is resources
     assert inputs.hardware_requested is hardware
     assert inputs.profile_features_requested is profile
     assert inputs.native_features_requested is (hardware or profile)
     with pytest.raises(FrozenInstanceError):
-        inputs.name = "other"
+        inputs.apply_profile = True
 
 
 @pytest.mark.parametrize("environment", ["AIX/Linux", "OS400", "Virtual IO Server"])
 def test_input_environment_selects_the_existing_resource_kind(environment):
-    inputs = _CreationFeatureInputs("partition", environment, LparResources())
+    inputs = _CreationFeatureInputs(PartitionCreationSpec("partition", environment))
     assert inputs.vios is (environment == "Virtual IO Server")
     assert inputs.kind == ("VirtualIOServer" if inputs.vios else "LogicalPartition")
 
@@ -275,7 +277,7 @@ async def test_cli_context_is_bound_by_the_existing_phase_without_caller_field_w
 @pytest.mark.parametrize("status", [None, "error", "skipped", "ok"])
 def test_selected_evidence_requires_success_even_for_explicit_false(status):
     inputs = _CreationFeatureInputs(
-        "partition", "AIX/Linux", LparResources(), hardware_mem_encryption=False
+        PartitionCreationSpec("partition", "AIX/Linux", hardware_mem_encryption=False)
     )
     observations = _CreationObservations.selected(inputs)
     assert observations.hardware_memory_step.requested is True
@@ -297,10 +299,11 @@ def test_selected_evidence_requires_success_even_for_explicit_false(status):
 
 def test_apply_and_raw_start_do_not_gate_their_own_observation():
     inputs = _CreationFeatureInputs(
-        "partition",
-        "AIX/Linux",
-        LparResources(),
-        start_settings=LparStartSettings(auto_start=False),
+        PartitionCreationSpec(
+            "partition",
+            "AIX/Linux",
+            start_settings=LparStartSettings(auto_start=False),
+        ),
         apply_profile=True,
     )
     observations = _CreationObservations.selected(inputs)
@@ -313,11 +316,12 @@ def test_apply_and_raw_start_do_not_gate_their_own_observation():
 
 def test_interruption_preserves_facts_and_distinguishes_apply_from_requested_steps():
     inputs = _CreationFeatureInputs(
-        "partition",
-        "AIX/Linux",
-        LparResources(),
-        hardware_mem_encryption=False,
-        affinity_group_id=1,
+        PartitionCreationSpec(
+            "partition",
+            "AIX/Linux",
+            hardware_mem_encryption=False,
+            affinity_group_id=1,
+        ),
         apply_profile=True,
     )
     previous = WorkflowStep("affinity_group", "ok", {"verified": True})
@@ -338,7 +342,7 @@ def test_interruption_preserves_facts_and_distinguishes_apply_from_requested_ste
 
 
 def test_interruption_before_requested_observations_keeps_fallback_error():
-    inputs = _CreationFeatureInputs("partition", "AIX/Linux", LparResources())
+    inputs = _CreationFeatureInputs(PartitionCreationSpec("partition", "AIX/Linux"))
     observations = _CreationObservations.selected(inputs)
     assert observations.interrupted(
         None, "TLS cutoff"
@@ -355,8 +359,11 @@ async def test_real_start_observer_retains_raw_evidence_and_existing_failure_pha
 
     inputs = replace(
         coordinator.inputs,
-        environment=environment,
-        start_settings=LparStartSettings(conn_monitoring=False),
+        spec=replace(
+            coordinator.inputs.spec,
+            environment=environment,
+            start_settings=LparStartSettings(conn_monitoring=False),
+        ),
     )
     coordinator = _CreationFeatureCoordinator(
         coordinator.hmc, coordinator.system_uuid, coordinator.system_selector, inputs
@@ -366,7 +373,7 @@ async def test_real_start_observer_retains_raw_evidence_and_existing_failure_pha
         "UUID": "22222222-2222-4222-8222-222222222222",
         "ResourceType": inputs.kind,
         "Resource": {
-            "PartitionName": inputs.name,
+            "PartitionName": inputs.spec.name,
             "PartitionID": "1",
             "PartitionType": environment,
             "IsConnectionMonitoringEnabled": "false",
@@ -377,7 +384,7 @@ async def test_real_start_observer_retains_raw_evidence_and_existing_failure_pha
     hmc.list_vios.return_value = [entry] if inputs.vios else []
     hmc.get_uom.return_value = entry
     coordinator.start_admission = await admit_start_creation(
-        hmc, coordinator.system_uuid, coordinator.system, inputs.start_settings
+        hmc, coordinator.system_uuid, coordinator.system, inputs.spec.start_settings
     )
     earlier = WorkflowStep("serial", "ok", {"retained": True})
     await coordinator.observe("serial_step", earlier)

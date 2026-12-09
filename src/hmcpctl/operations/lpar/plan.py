@@ -18,6 +18,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from hmcpctl.operations.lpar.provisioning.core import (
+    ProvisionStorage,
     check_vlan_exists,
     validate_provision_assignments,
 )
@@ -100,6 +101,17 @@ class PlanStorage:
             "existing storage."
         },
     )
+
+    @classmethod
+    def from_provision(cls, storage: ProvisionStorage) -> PlanStorage:
+        """Build by keyword; the two classes order their fields differently."""
+        return cls(
+            storage_name=storage.storage_name,
+            kind=storage.kind,
+            vios_uuid=storage.vios_uuid,
+            vg_uuid=storage.vg_uuid,
+            capacity_mib=storage.capacity_mib,
+        )
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from hmcpctl.client.client_profiles import PartitionIdentity
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCTLSFingerprintError
@@ -182,7 +183,7 @@ def paging_boundary(monkeypatch):
 
 async def observe(boundary):
     mod = observation_module()
-    target = mod.PartitionIdentity(TARGET, "consumer", 9, "LogicalPartition")
+    target = PartitionIdentity(TARGET, "consumer", 9, "LogicalPartition")
     return await mod.observe_paging(boundary.hmc, SYSTEM, "system", target)
 
 
@@ -423,7 +424,7 @@ async def test_vios_consumer_kind_and_association(paging_boundary):
         b.hmc,
         SYSTEM,
         "system",
-        mod.PartitionIdentity(TARGET, "consumer", 9, "VirtualIOServer"),
+        PartitionIdentity(TARGET, "consumer", 9, "VirtualIOServer"),
     )
     assert result.unavailable == result.invalid == ()
     assert result.target.kind == "VirtualIOServer" and result.shared is True
@@ -540,7 +541,7 @@ async def test_positive_different_identity_is_drift_not_missing(paging_boundary,
 async def test_uncontained_consumer_is_never_fetched(paging_boundary):
     mod = observation_module()
     foreign = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-    target = mod.PartitionIdentity(foreign, "consumer", 9, "LogicalPartition")
+    target = PartitionIdentity(foreign, "consumer", 9, "LogicalPartition")
     result = await mod.observe_paging(paging_boundary.hmc, SYSTEM, "system", target)
     assert "consumer-not-contained" in result.invalid
     assert not any(

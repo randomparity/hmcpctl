@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import subprocess
@@ -31,6 +32,28 @@ def public_dir(monkeypatch):
 
 def read(path):
     return files.read_operator_bytes(path, limit=128)
+
+
+MOUNTINFO_SAMPLES = Path(__file__).parent / "fixtures" / "mountinfo"
+
+
+@pytest.fixture
+def hostile_mountinfo(monkeypatch):
+    """Serve this host's mount table with every filesystem turned into overlay."""
+    real_open = Path.open
+    with real_open(Path("/proc/self/mountinfo"), "rb") as stream:
+        rows = stream.read().splitlines()
+    table = b"\n".join(
+        before + b" - overlay " + after.split(b" ", 1)[1]
+        for before, _, after in (row.partition(b" - ") for row in rows)
+    )
+
+    def serve(self, *args, **kwargs):
+        if str(self) == "/proc/self/mountinfo":
+            return io.BytesIO(table)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", serve)
 
 
 @pytest.mark.parametrize("name", ["HMC_PASSWORD", "HmC_PasSwOrD", "INACTIVE"])
@@ -341,6 +364,84 @@ def test_unestablished_mount_ownership_refuses(public_dir, monkeypatch, case):
         acl.access_checks()(stream.fileno(), False)
 
 
+def _check_against_table(public_dir, monkeypatch, rows, mount_id=b"7"):
+    """Run the Linux checker for a local file whose descriptor is on mount_id."""
+    from hmcpctl import _operator_acl as acl
+
+    source = public_dir / "input"
+    source.touch(mode=0o600)
+    device = source.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    data = b"\n".join(row.replace(b"<dev>", number) for row in rows)
+    monkeypatch.setattr(acl.sys, "platform", "linux")
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
+    monkeypatch.setattr(acl, "_linux_mounts", lambda: acl._parse_mounts(data))
+    monkeypatch.setattr(acl, "_linux_mount", lambda _fd: mount_id)
+    with source.open("rb") as stream:
+        return acl.access_checks()(stream.fileno(), False)
+
+
+GOOD_ROW = b"7 1 <dev> / / rw - ext4 disk rw"
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        b"9 7 0:5 / /x rw - nsfs nsfs",
+        b"9 7 0:5 / /x garbled - nsfs nsfs rw",
+        b"9 7 0:5 / x rw - nsfs nsfs rw",
+        b"9 7 0:5 / /x rw shared:1",
+        b"9 7 0:5 / /x rw - nsfs nsfs rw\n9 7 0:5 / /y rw - nsfs nsfs rw",
+    ],
+)
+def test_unrelated_malformed_mount_line_does_not_block_a_good_mount(
+    public_dir, monkeypatch, unrelated
+):
+    rows = [GOOD_ROW, *unrelated.split(b"\n")]
+    assert _check_against_table(public_dir, monkeypatch, rows) is False
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [b"7 1 <dev> / / rw - ext4 disk"],
+        [b"7 1 <dev> / / garbled - ext4 disk rw"],
+        [b"7 1 <dev> / / rw, - ext4 disk rw"],
+        [b"7 1 <dev> / / ro,rw - ext4 disk rw"],
+        [GOOD_ROW, GOOD_ROW],
+        [GOOD_ROW, b"7 1 <dev> / / rw - ext4 disk rw extra"],
+    ],
+    ids=[
+        "malformed-line",
+        "bad-options",
+        "empty-option",
+        "ro-and-rw",
+        "duplicate-id",
+        "later-malformed-duplicate",
+    ],
+)
+def test_checked_mount_with_a_malformed_or_duplicated_record_refuses(
+    public_dir, monkeypatch, rows
+):
+    with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
+        _check_against_table(public_dir, monkeypatch, rows)
+
+
+def test_blank_line_is_an_unreadable_id_and_rejects_the_table(public_dir, monkeypatch):
+    with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
+        _check_against_table(
+            public_dir, monkeypatch, [GOOD_ROW, b"", GOOD_ROW.replace(b"7 ", b"8 ", 1)]
+        )
+
+
+@pytest.mark.parametrize("bad_id", [b"x7 1 <dev> / / rw - ext4 disk rw", b"-1 1 2"])
+def test_unreadable_mount_id_field_rejects_the_whole_table(
+    public_dir, monkeypatch, bad_id
+):
+    with pytest.raises(ValueError, match="cannot interpret Linux mount metadata"):
+        _check_against_table(public_dir, monkeypatch, [GOOD_ROW, bad_id])
+
+
 @pytest.mark.parametrize(
     ("kind", "options", "accepted"),
     [
@@ -411,6 +512,16 @@ def test_operator_file_on_an_nsfs_mount_record_refuses(public_dir, monkeypatch):
         acl.access_checks()(stream.fileno(), False)
 
 
+@pytest.mark.real_mounts
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the live Linux fdinfo")
+def test_real_descriptor_reports_a_numeric_mount_id(tmp_path):
+    from hmcpctl import _operator_acl as acl
+
+    with (tmp_path / "input").open("wb") as stream:
+        assert acl._linux_mount(stream.fileno()).isdigit()
+
+
+@pytest.mark.real_mounts
 @pytest.mark.skipif(
     sys.platform != "linux", reason="inspects the actual Linux root mount"
 )
@@ -430,3 +541,66 @@ def test_actual_overlay_root_refuses_even_a_private_input_on_another_mount(tmp_p
             leaf.touch(mode=0o600)
             with pytest.raises(ValueError, match="local POSIX access controls"):
                 read(leaf)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mount table")
+@pytest.mark.parametrize(
+    "fixture_active",
+    [
+        pytest.param(True, id="with-fixture"),
+        pytest.param(False, marks=pytest.mark.real_mounts, id="without-fixture"),
+    ],
+)
+def test_hostile_mount_table_reaches_only_tests_that_opt_out(
+    public_dir, hostile_mountinfo, fixture_active
+):
+    leaf = public_dir / "input"
+    leaf.touch(mode=0o600)
+    if fixture_active:
+        assert read(leaf) == (b"", True)
+    else:
+        with pytest.raises(ValueError, match="local POSIX access controls"):
+            read(leaf)
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        (
+            "docker-host-nsfs.txt",
+            {
+                b"36": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+                b"40": (b"nsfs", b"0:5", {b"rw"}),
+                b"42": (b"nsfs", b"0:5", {b"rw"}),
+            },
+        ),
+        (
+            "btrfs-subvolumes.txt",
+            {
+                b"36": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+                b"38": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+                b"39": (b"ext4", b"0:31", {b"rw", b"relatime"}),
+            },
+        ),
+        (
+            "overlay-root.txt",
+            {
+                b"600": (b"overlay", b"0:90", {b"rw", b"relatime"}),
+                b"603": (
+                    b"sysfs",
+                    b"0:93",
+                    {b"ro", b"nosuid", b"nodev", b"noexec", b"relatime"},
+                ),
+                b"604": (b"btrfs", b"0:30", {b"rw", b"relatime"}),
+            },
+        ),
+    ],
+)
+def test_real_host_shaped_mount_samples_parse(sample, expected):
+    from hmcpctl import _operator_acl as acl
+
+    data = (MOUNTINFO_SAMPLES / sample).read_bytes()
+    mounts = acl._parse_mounts(data)
+    assert len(mounts) == len(data.splitlines())
+    for mount_id, (kind, device, options) in expected.items():
+        assert mounts[mount_id] == (kind, device, frozenset(options))

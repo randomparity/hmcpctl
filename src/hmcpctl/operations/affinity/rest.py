@@ -60,6 +60,23 @@ class AffinityEvidence:
     regression_threshold: int | None
     optimization_threshold: int | None
 
+    @classmethod
+    def from_input(cls, value: AffinityAssessmentInput) -> AffinityEvidence:
+        return cls(
+            captured_score=value.captured_score,
+            current_score=value.current_score,
+            predicted_score=value.predicted_score,
+            policy_state=value.policy_state,
+            captured_policy_state=value.captured_policy_state,
+            configured_minimum=value.configured_minimum,
+            captured_minimum=value.captured_minimum,
+            captured_at=value.captured_at.isoformat(),
+            assessed_at=value.assessed_at.isoformat(),
+            stale_after_seconds=value.stale_after_seconds,
+            regression_threshold=value.regression_threshold,
+            optimization_threshold=value.optimization_threshold,
+        )
+
 
 @dataclass(frozen=True)
 class AffinityAssessmentResult:
@@ -269,29 +286,12 @@ def _validate_threshold(value: int | None, name: str) -> None:
         raise ValueError(f"{name} must be a non-negative integer or null")
 
 
-def _evidence(value: AffinityAssessmentInput) -> AffinityEvidence:
-    return AffinityEvidence(
-        captured_score=value.captured_score,
-        current_score=value.current_score,
-        predicted_score=value.predicted_score,
-        policy_state=value.policy_state,
-        captured_policy_state=value.captured_policy_state,
-        configured_minimum=value.configured_minimum,
-        captured_minimum=value.captured_minimum,
-        captured_at=value.captured_at.isoformat(),
-        assessed_at=value.assessed_at.isoformat(),
-        stale_after_seconds=value.stale_after_seconds,
-        regression_threshold=value.regression_threshold,
-        optimization_threshold=value.optimization_threshold,
-    )
-
-
 def _unsupported(
     value: AffinityAssessmentInput, reason: str, action: str
 ) -> AffinityAssessmentResult:
     return AffinityAssessmentResult(
         classification="unsupported-data",
-        evidence=_evidence(value),
+        evidence=AffinityEvidence.from_input(value),
         explanation=f"Affinity assessment is unsupported because {reason}.",
         recommended_actions=(action,),
     )
@@ -421,7 +421,7 @@ def assess_affinity(value: AffinityAssessmentInput) -> AffinityAssessmentResult:
     if isinstance(scores, AffinityAssessmentResult):
         return scores
     captured, current, predicted = scores
-    evidence = _evidence(value)
+    evidence = AffinityEvidence.from_input(value)
     prediction_caveat = (
         " IBM guidance warns that 100 may be unattainable." if predicted == 100 else ""
     )

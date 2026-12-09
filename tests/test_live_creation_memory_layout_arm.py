@@ -17,7 +17,7 @@ import pytest
 from live_connection import offline_hmc_config
 from pydantic import TypeAdapter
 
-from hmcpctl.documents.lpar import LparResources
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 from hmcpctl.operations import partition_creation
 
@@ -274,7 +274,7 @@ def target(monkeypatch):
                 json.loads(json.dumps(args["memory_layout"]))
             )
             creation = partition_creation._CreationFeatureInputs(
-                env.name, "AIX/Linux", LparResources(), memory_layout=layout
+                PartitionCreationSpec(env.name, "AIX/Linux", memory_layout=layout)
             )
             step = await partition_creation._created_memory_layout_step(
                 hmc,

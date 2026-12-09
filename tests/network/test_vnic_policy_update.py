@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import FrozenInstanceError, fields
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,8 +9,10 @@ from hmcpctl.config import HMCConfig
 from hmcpctl.operations.virtualization.vnic import (
     VnicCapabilityError,
     VnicPartialError,
+    VnicPolicyChange,
     VnicPolicyUpdateResult,
     update_vnic_policy,
+    vnic_policy_change,
 )
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.ssh.vnic import build_vnic_update_attributes
@@ -70,7 +72,11 @@ def _setup(
 
 async def _update(**inputs: object) -> VnicPolicyUpdateResult:
     return await update_vnic_policy(
-        _hmc(), "client-a", "4", system_name_or_uuid="system-a", **inputs
+        _hmc(),
+        "client-a",
+        "4",
+        vnic_policy_change(**inputs),
+        system_name_or_uuid="system-a",
     )
 
 
@@ -123,12 +129,46 @@ async def test_invalid_requests_are_refused_before_any_hmc_call(
     mutation.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (VnicPolicyChange("pvid_priority", 8), "pvid_priority"),
+        (VnicPolicyChange("add_allowed_vlan_ids", (20, 20)), "duplicate"),
+        (VnicPolicyChange("add_allowed_vlan_ids", ()), "nonempty"),
+        (VnicPolicyChange("port_vlan_id", 0), "port_vlan_id"),
+        (VnicPolicyChange("mac_addr", "aabbccddeeff"), "unknown vNIC policy"),  # type: ignore[arg-type]
+    ],
+)
+@pytest.mark.asyncio
+async def test_directly_constructed_changes_are_revalidated(
+    monkeypatch, change, message
+) -> None:
+    reads, mutation = _setup(monkeypatch, [_row()])
+    with pytest.raises(ValueError, match=message):
+        await update_vnic_policy(
+            _hmc(), "client-a", "4", change, system_name_or_uuid="system-a"
+        )
+    reads.assert_not_awaited()
+    mutation.assert_not_awaited()
+
+
+def test_change_factory_stores_canonical_immutable_values() -> None:
+    change = vnic_policy_change(add_allowed_vlan_ids=[30, 20])
+    assert change == VnicPolicyChange("add_allowed_vlan_ids", (20, 30))
+    with pytest.raises(FrozenInstanceError):
+        change.value = (1,)  # type: ignore[misc]
+
+
 @pytest.mark.asyncio
 async def test_unsafe_slot_is_refused_before_any_hmc_call(monkeypatch) -> None:
     reads, mutation = _setup(monkeypatch, [_row()])
     with pytest.raises(ValueError, match="slot_num"):
         await update_vnic_policy(
-            _hmc(), "client-a", "4,x", system_name_or_uuid="s", pvid_priority=1
+            _hmc(),
+            "client-a",
+            "4,x",
+            vnic_policy_change(pvid_priority=1),
+            system_name_or_uuid="s",
         )
     reads.assert_not_awaited()
     mutation.assert_not_awaited()

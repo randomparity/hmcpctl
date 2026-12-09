@@ -529,7 +529,7 @@ async def _capture(hmc, packet, document, output, budget):
         _selector(packet),
         packet["port_vlan_id"],
         system_name_or_uuid=packet["system_uuid"],
-        **packet["policy"],
+        policy=creation_policy(**packet["policy"]),
     )
     document["create"] = _plain(asdict(added))
     save(output, document)
@@ -1169,7 +1169,7 @@ async def _capture_source(hmc, packet, document, output, budget):
         _selector(packet),
         packet["port_vlan_id"],
         system_name_or_uuid=packet["system_uuid"],
-        **packet["policy"],
+        policy=creation_policy(**packet["policy"]),
     )
     created = document["create"] = _plain(asdict(added))
     save(output, document)
