@@ -19,7 +19,9 @@ from ...operations.virtualization.vnic import (
     list_vnics,
     remove_vnic,
     update_vnic_policy,
+    vnic_policy_change,
 )
+from ...operations.virtualization.vnic_policy import VnicPolicy
 from ..output import confirm_on_stderr, output, print_json, terminal_field
 from ..runtime import with_client
 
@@ -100,7 +102,7 @@ def network_add_vnic(
     ),
 ) -> None:
     """Add and verify a vNIC with one typed SR-IOV backing selector."""
-    policy: dict[str, Any] = {
+    values: dict[str, Any] = {  # raw: add_vnic validates after selector checks
         "pvid_priority": pvid_priority,
         "allowed_vlan_ids": allowed_vlan_ids,
         "allowed_os_mac_addrs": allowed_os_mac_addrs,
@@ -108,7 +110,7 @@ def network_add_vnic(
         "mac_addr": mac_addr,
     }
     for name in ("allowed_vlan_ids", "allowed_os_mac_addrs"):
-        raw = policy[name]
+        raw = values[name]
         if raw is None or raw in ("all", "none"):
             continue
         parts = raw.split(",")
@@ -117,9 +119,9 @@ def network_add_vnic(
                 raise typer.BadParameter(
                     "use comma-separated integer VLAN IDs or all/none"
                 )
-            policy[name] = [int(part) for part in parts]
+            values[name] = [int(part) for part in parts]
         else:
-            policy[name] = parts
+            values[name] = parts
     if not yes and not confirm_on_stderr(
         terminal_field(
             f"Add vNIC (VIOS={vios_name}, adapter={adapter_id}, "
@@ -145,7 +147,7 @@ def network_add_vnic(
                 port_vlan_id,
                 ownership_override=ownership_override,
                 system_name_or_uuid=system_name,
-                **{name: value for name, value in policy.items() if value is not None},
+                policy=VnicPolicy(**values),
             )
         except VnicPartialError as exc:
             return exc
@@ -239,13 +241,15 @@ def network_update_vnic_policy(
                 hmc,
                 lpar,
                 slot_num,
+                vnic_policy_change(
+                    port_vlan_id=port_vlan_id,
+                    pvid_priority=pvid_priority,
+                    auto_priority_failover=auto_priority_failover,
+                    add_allowed_vlan_ids=vlans,
+                    add_allowed_os_mac_addrs=macs,
+                ),
                 system_name_or_uuid=system_name,
                 ownership_override=ownership_override,
-                port_vlan_id=port_vlan_id,
-                pvid_priority=pvid_priority,
-                auto_priority_failover=auto_priority_failover,
-                add_allowed_vlan_ids=vlans,
-                add_allowed_os_mac_addrs=macs,
             )
         except VnicPartialError as exc:
             return exc

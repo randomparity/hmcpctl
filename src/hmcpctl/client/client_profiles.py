@@ -28,6 +28,14 @@ PartitionKind = Literal["LogicalPartition", "VirtualIOServer"]
 
 
 @dataclass(frozen=True)
+class PartitionIdentity:
+    uuid: str
+    name: str
+    partition_id: int
+    kind: PartitionKind
+
+
+@dataclass(frozen=True)
 class NativeProfile:
     uuid: str
     name: str
