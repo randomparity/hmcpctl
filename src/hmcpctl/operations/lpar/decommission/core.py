@@ -450,13 +450,32 @@ async def resolve_target_lpar(
     raise _ambiguous_name_error(matches, system_uuid, lpar_name_or_uuid)
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedInventoryIdentity:
+    system_uuid: str
+    system_name: str
+    lpar_uuid: str
+    lpar_name: str
+    owner: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _StorageMappingInventory:
+    mappings: tuple[dict[str, str], ...]
+    unresolved_count: int
+    source_warnings: tuple[str, ...]
+    vscsi_detaches: tuple[_VScsiDetach, ...]
+    vscsi_errors: tuple[str, ...]
+    mapping_evidence: tuple[dict[str, str], ...]
+
+
 async def _resolve_inventory_identity(
     hmc: HMCClient,
     system_name_or_uuid: str,
     lpar_name_or_uuid: str,
     *,
     ownership_override: bool,
-) -> tuple[str, str, str, str, str | None]:
+) -> _ResolvedInventoryIdentity:
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     child = await resolve_target_lpar(hmc, system_uuid, lpar_name_or_uuid)
     lpar_uuid = _text(child.get("UUID"))
@@ -469,7 +488,13 @@ async def _resolve_inventory_identity(
     owner = await authorize_decommission_lpar_ownership_snapshot(
         hmc, system_name, lpar_name, ownership_override=ownership_override
     )
-    return system_uuid, system_name, lpar_uuid, lpar_name, owner
+    return _ResolvedInventoryIdentity(
+        system_uuid=system_uuid,
+        system_name=system_name,
+        lpar_uuid=lpar_uuid,
+        lpar_name=lpar_name,
+        owner=owner,
+    )
 
 
 async def _partition_snapshot(
@@ -745,14 +770,7 @@ def _unavailable_evidence(vios_uuid: str, name: str, reason: str) -> dict[str, s
 
 async def _inventory_storage_mappings(
     hmc: HMCClient, system_uuid: str, lpar_uuid: str, partition_id: int | None
-) -> tuple[
-    tuple[dict[str, str], ...],
-    int,
-    tuple[str, ...],
-    tuple[_VScsiDetach, ...],
-    tuple[str, ...],
-    tuple[dict[str, str], ...],
-]:
+) -> _StorageMappingInventory:
     storage_mappings: list[dict[str, str]] = []
     unresolved = 0
     source_warnings: list[str] = []
@@ -835,15 +853,15 @@ async def _inventory_storage_mappings(
             )
         targets.extend(found)
         errors.extend(failures)
-    return (
-        tuple(storage_mappings),
-        unresolved,
-        tuple(source_warnings),
-        tuple(
+    return _StorageMappingInventory(
+        mappings=tuple(storage_mappings),
+        unresolved_count=unresolved,
+        source_warnings=tuple(source_warnings),
+        vscsi_detaches=tuple(
             sorted(targets, key=lambda item: (item["vios_uuid"], item["mapping_id"]))
         ),
-        tuple(source_warnings + errors),
-        tuple(evidence),
+        vscsi_errors=tuple(source_warnings + errors),
+        mapping_evidence=tuple(evidence),
     )
 
 
@@ -868,49 +886,45 @@ async def _inventory(
     *,
     ownership_override: bool,
 ) -> _Inventory:
-    (
-        system_uuid,
-        system_name,
-        lpar_uuid,
-        lpar_name,
-        owner,
-    ) = await _resolve_inventory_identity(
+    identity = await _resolve_inventory_identity(
         hmc,
         system_name_or_uuid,
         lpar_name_or_uuid,
         ownership_override=ownership_override,
     )
+    lpar_uuid = identity.lpar_uuid
     partition_name, partition_id, state = await _partition_snapshot(
-        hmc, lpar_uuid, lpar_name
+        hmc, lpar_uuid, identity.lpar_name
     )
     adapters = await _inventory_adapters(hmc, lpar_uuid)
-    (
-        storage_mappings,
-        unresolved,
-        source_warnings,
-        detaches,
-        errors,
-        evidence,
-    ) = await _inventory_storage_mappings(hmc, system_uuid, lpar_uuid, partition_id)
+    storage = await _inventory_storage_mappings(
+        hmc, identity.system_uuid, lpar_uuid, partition_id
+    )
 
     return _Inventory(
-        system_uuid=system_uuid,
-        system_name=system_name,
-        ownership_lpar_name=lpar_name,
+        system_uuid=identity.system_uuid,
+        system_name=identity.system_name,
+        ownership_lpar_name=identity.lpar_name,
         lpar_uuid=lpar_uuid,
         lpar_name=partition_name,
         partition_id=partition_id,
         state=state,
-        owner=owner,
+        owner=identity.owner,
         adapters=adapters,
-        storage_mappings=storage_mappings,
-        unresolved_storage_mapping_count=unresolved,
-        unavailable_storage_source_count=len(source_warnings),
-        warnings=_inventory_warnings(partition_name, unresolved, source_warnings)
-        + tuple(error for error in errors if error not in source_warnings),
-        vscsi_detaches=detaches,
-        vscsi_inventory_errors=errors,
-        mapping_evidence=evidence,
+        storage_mappings=storage.mappings,
+        unresolved_storage_mapping_count=storage.unresolved_count,
+        unavailable_storage_source_count=len(storage.source_warnings),
+        warnings=_inventory_warnings(
+            partition_name, storage.unresolved_count, storage.source_warnings
+        )
+        + tuple(
+            error
+            for error in storage.vscsi_errors
+            if error not in storage.source_warnings
+        ),
+        vscsi_detaches=storage.vscsi_detaches,
+        vscsi_inventory_errors=storage.vscsi_errors,
+        mapping_evidence=storage.mapping_evidence,
     )
 
 
