@@ -839,10 +839,8 @@ async def test_job_malformed_results_preserves_known_handle(
     monkeypatch.setattr(
         "hmcpctl.jobs.wait_for_submitted_job", AsyncMock(return_value=malformed)
     )
-    state, job, *_ = await ops._rest(
-        h, S, "CreateSystemProfile", "<JobRequest/>", 30, 1
-    )
-    assert state == "uncertain" and job.job_id == "job-1"
+    result = await ops._rest(h, S, "CreateSystemProfile", "<JobRequest/>", 30, 1)
+    assert result.state == "uncertain" and result.outcome.job_id == "job-1"
 
 
 @pytest.mark.parametrize("raw", [None, [], {"link": []}, {"href": 0}])
