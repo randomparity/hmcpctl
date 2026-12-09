@@ -446,7 +446,7 @@ async def test_existing_save_requires_explicit_overwrite_and_etag(service):
             system_name_or_uuid=S,
             lpar_name_or_uuid=P,
             name="source",
-            overwrite=ProfileOverwrite(""),
+            overwrite=ProfileOverwrite(),
             exclusive_writer_window=True,
         )
     assert not [c for c in service.calls if c[0] != "GET"]
@@ -491,28 +491,68 @@ def test_profile_overwrite_is_frozen_and_slotted():
     ("flags", "expected"),
     [
         ((False, None, None), None),
+        ((True, None, None), ProfileOverwrite()),
         ((True, "e1", None), ProfileOverwrite("e1")),
         ((True, "e1", "kept"), ProfileOverwrite("e1", "kept")),
+        ((False, "e1", None), ProfileOverwrite("e1", None, False)),
+        ((False, None, "kept"), ProfileOverwrite(None, "kept", False)),
     ],
 )
 def test_flat_flags_fold_into_profile_overwrite(flags, expected):
     assert profile_overwrite(*flags) == expected
 
 
+def test_a_non_boolean_overwrite_flag_is_a_type_error():
+    with pytest.raises(TypeError, match="overwrite must be boolean"):
+        profile_overwrite("yes", None, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_overwrite_without_etag_still_creates_a_nonexistent_profile(service):
+    result = await save_current_partition_profile(
+        hmc=service.hmc,
+        system_name_or_uuid=S,
+        lpar_name_or_uuid=P,
+        name="new",
+        overwrite=profile_overwrite(True, None, None),
+        exclusive_writer_window=True,
+    )
+    assert result.execution == "completed" and result.requested_change == "verified"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("flags", "error", "match"),
+    ("flags", "name", "match"),
     [
-        ((False, "e1", None), ValueError, "require overwrite=true"),
-        ((False, None, "kept"), ValueError, "require overwrite=true"),
-        ((True, None, None), ValueError, "expected_etag must match"),
-        ((True, "", "kept"), ValueError, "expected_etag must match"),
-        ("yes", TypeError, "overwrite must be boolean"),
+        (
+            (False, "e1", None),
+            "source",
+            "requires explicit overwrite=true and expected_etag",
+        ),
+        (
+            (False, None, "kept"),
+            "source",
+            "requires explicit overwrite=true and expected_etag",
+        ),
+        ((False, "e1", None), "new", "cannot target a nonexistent profile"),
+        ((False, None, "kept"), "new", "cannot target a nonexistent profile"),
+        ((True, None, None), "source", "expected_etag must match a fresh contained"),
+        ((True, "e1", None), "new", "cannot target a nonexistent profile"),
     ],
 )
-def test_invalid_flat_flag_combinations_are_rejected(flags, error, match):
-    args = flags if isinstance(flags, tuple) else (flags, None, None)
-    with pytest.raises(error, match=match):
-        profile_overwrite(*args)
+async def test_flat_flag_errors_keep_their_messages_and_order(
+    service, flags, name, match
+):
+    with pytest.raises(ValueError, match=match):
+        await save_current_partition_profile(
+            hmc=service.hmc,
+            system_name_or_uuid=S,
+            lpar_name_or_uuid=P,
+            name=name,
+            overwrite=profile_overwrite(*flags),
+            exclusive_writer_window=True,
+        )
+    assert not [c for c in service.calls if c[0] != "GET"]
 
 
 @pytest.mark.asyncio

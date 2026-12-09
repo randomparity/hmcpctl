@@ -179,7 +179,7 @@ async def save_current_over(
             system_name_or_uuid=system_uuid,
             lpar_name_or_uuid=lpar_uuid,
             name=profile_name,
-            overwrite=ProfileOverwrite(record.etag or ""),
+            overwrite=ProfileOverwrite(record.etag),
             exclusive_writer_window=exclusive_writer_window,
         )
     except HMCTLSFingerprintError:

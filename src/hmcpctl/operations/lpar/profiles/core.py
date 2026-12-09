@@ -57,10 +57,15 @@ LIMIT = 5 * 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
 class ProfileOverwrite:
-    """Explicit force-save preconditions for replacing an existing profile."""
+    """Force-save preconditions for replacing an existing profile.
 
-    expected_etag: str
+    ``consented`` is the caller's explicit overwrite consent; an unconsented value
+    carries preconditions so the operation rejects them after the inventory read.
+    """
+
+    expected_etag: str | None = None
     recovery_profile_selector: str | None = None
+    consented: bool = True
 
 
 def profile_overwrite(
@@ -69,15 +74,9 @@ def profile_overwrite(
     """Fold the flat CLI/MCP overwrite flags into the operation's precondition."""
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be boolean")
-    if not overwrite:
-        if expected_etag is not None or recovery_profile_selector is not None:
-            raise ValueError(
-                "expected_etag and recovery_profile_selector require overwrite=true"
-            )
+    if not overwrite and expected_etag is None and recovery_profile_selector is None:
         return None
-    if not expected_etag:
-        raise ValueError("expected_etag must match a fresh contained profile ETag")
-    return ProfileOverwrite(expected_etag, recovery_profile_selector)
+    return ProfileOverwrite(expected_etag, recovery_profile_selector, overwrite)
 
 
 @dataclass(frozen=True)
@@ -798,7 +797,7 @@ async def save_current_partition_profile(
     records = await _inventory(hmc, target)
     before = next((r for r in records if r.name == name), None)
     if before is not None:
-        if overwrite is None:
+        if overwrite is None or not overwrite.consented:
             raise ValueError(
                 "existing profile requires explicit overwrite=true and expected_etag"
             )
@@ -807,7 +806,10 @@ async def save_current_partition_profile(
             raise ValueError(
                 "full-system or unknown profile type cannot be force-saved"
             )
-    elif overwrite is not None:
+    elif overwrite is not None and (
+        overwrite.expected_etag is not None
+        or overwrite.recovery_profile_selector is not None
+    ):
         raise ValueError("overwrite preconditions cannot target a nonexistent profile")
     outcome = _outcome("save", target, before, name)
     try:
