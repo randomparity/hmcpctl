@@ -29,8 +29,24 @@ Five coupled activation parameters (`boot_mode`, `partition_profile_uuid`,
   exclusion). Each builds the activation where it called `validate_power_on_activation`;
   wait timing is validated before construction in both, so a timing error keeps
   precedence. Outside netboot the CLI and MCP now construct it too, so an invalid
-  activation raises before the client call instead of inside it (same message text; the
-  CLI surfaces it as `BadParameter` with flag names, and MCP checks timing before the client).
+  activation raises before the client call instead of inside it (same message text; for the CLI
+  this is unreachable outside netboot because Typer refuses non-members first, and MCP
+  checks timing before the client).
+- Owner transition: activation invariants move from three call sites to the
+  dataclass; the two wrapper pre-validations and the builder's inline validation
+  are removed. No compatibility path is retained (internal modules, ADR 0118).
+  ADR 0161 recorded builder validation as the wire-level guarantee; it gets an
+  amendment (a validated `PowerOnActivation` cannot exist invalid, so the builder
+  trusts it) and the validator's docstring is refreshed.
+- `_submit_netboot` keeps `(profile_uuid, netboot)` and builds its own
+  `PowerOnActivation` with `operation_type="netboot"` for the job builder.
+- CLI `lpars power-on` and MCP `hmc_power_on_lpar` keep flat parameters (approved
+  exclusion). Each builds the activation where it called `validate_power_on_activation`;
+  wait timing is validated before construction in both, so a timing error keeps
+  precedence. Outside netboot the CLI and MCP now construct it too, so an invalid
+  activation raises before the client call instead of inside it (same message text; for the CLI
+  this is unreachable outside netboot because Typer refuses non-members first, and MCP
+  checks timing before the client).
 - Owner transition: activation invariants move from three call sites to the
   dataclass; the two wrapper pre-validations and the builder's inline validation
   are removed. No compatibility path is retained (internal modules, ADR 0118).

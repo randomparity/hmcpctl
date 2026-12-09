@@ -22,7 +22,7 @@ from hmcpctl.documents.lpar import (
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.storage import StorageKind, validate_virtual_disk
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
-from hmcpctl.jobs import JobOutcome, job_outcome
+from hmcpctl.jobs import JobOutcome, PowerOnActivation, job_outcome
 from hmcpctl.operations.affinity.rest import (
     ProvisionAffinityAssessment,
     assess_post_activation_affinity,
@@ -380,7 +380,7 @@ async def _power_on(
         system_name_or_uuid=system_name_or_uuid,
         # Not forced: an already active partition would not activate the saved profile.
         force=partition_profile_uuid is None,
-        partition_profile_uuid=partition_profile_uuid,
+        activation=PowerOnActivation(partition_profile_uuid=partition_profile_uuid),
         wait=assessment is not None,
         timeout_seconds=assessment.timeout_seconds if assessment else 300,
         poll_interval=assessment.poll_interval if assessment else 5,

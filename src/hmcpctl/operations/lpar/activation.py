@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from hmcpctl.client.core import HMCClient
@@ -27,16 +27,12 @@ from ...jobs import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
-    BootMode,
-    Netboot,
     PowerOffOperation,
-    PowerOnKeylock,
-    PowerOnOperationType,
+    PowerOnActivation,
     job_outcome,
     power_off_lpar_job,
     power_on_lpar_job,
     validate_power_off_operation,
-    validate_power_on_activation,
     validate_wait_timing,
     wait_for_submitted_job,
 )
@@ -157,22 +153,18 @@ async def power_on_lpar(
     force: bool = False,
     affinity_assessment: ProvisionAffinityAssessment | None = None,
     ownership_override: bool = False,
-    boot_mode: BootMode = "norm",
-    partition_profile_uuid: str | None = None,
-    operation_type: PowerOnOperationType | None = None,
-    keylock: PowerOnKeylock | None = None,
-    netboot: Netboot | None = None,
+    activation: PowerOnActivation | None = None,
 ) -> LparPowerOnOutcome:
     """Activate an LPAR and optionally assess its resulting affinity.
 
-    ``boot_mode``, ``partition_profile_uuid``, ``operation_type`` and ``keylock``
-    are passed through to the PowerOn job document; their defaults leave it
-    unchanged. ``operation_type="activate"`` is validated and never sent: it is
-    the job's default, and a V10R3 HMC refuses the ``OperationType`` parameter.
-    Activating against ``partition_profile_uuid`` discards current-configuration
-    changes the profile lacks (memory, processor and adapter changes), unless it
-    is the partition's current profile and CurrentProfileSync was On when they
-    were made.
+    ``activation`` carries the boot mode, partition profile, operation type,
+    keylock and netboot options passed through to the PowerOn job document; its
+    defaults leave it unchanged. ``operation_type="activate"`` is validated and
+    never sent: it is the job's default, and a V10R3 HMC refuses the
+    ``OperationType`` parameter. Activating against a partition profile
+    discards current-configuration changes the profile lacks (memory, processor
+    and adapter changes), unless it is the partition's current profile and
+    CurrentProfileSync was On when they were made.
 
     Validation, target lookup, ownership, submission, polling and activation
     readback exceptions propagate. A returned job retains its reported status.
@@ -212,11 +204,7 @@ async def power_on_lpar(
         timeout_seconds=timeout_seconds,
         poll_interval=poll_interval,
         ownership_override=ownership_override,
-        boot_mode=boot_mode,
-        partition_profile_uuid=partition_profile_uuid,
-        operation_type=operation_type,
-        keylock=keylock,
-        netboot=netboot,
+        activation=activation,
     )
     if (
         wait
@@ -298,11 +286,7 @@ async def _require_contained_partition_profile(
     )
 
 
-def _unapplied_activation_clause(
-    boot_mode: BootMode,
-    partition_profile_uuid: str | None,
-    keylock: PowerOnKeylock | None,
-) -> str:
+def _unapplied_activation_clause(activation: PowerOnActivation) -> str:
     """Name the activation parameters an already-running partition discarded.
 
     "Boot this partition into SMS" is usually asked about a running partition,
@@ -316,9 +300,9 @@ def _unapplied_activation_clause(
     requested = [
         name
         for name, supplied in (
-            ("boot mode", boot_mode != "norm"),
-            ("partition profile", bool(partition_profile_uuid)),
-            ("keylock position", bool(keylock)),
+            ("boot mode", activation.boot_mode != "norm"),
+            ("partition profile", bool(activation.partition_profile_uuid)),
+            ("keylock position", bool(activation.keylock)),
         )
         if supplied
     ]
@@ -369,11 +353,7 @@ async def submit_power_on_lpar(
     timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
     poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
     ownership_override: bool = False,
-    boot_mode: BootMode = "norm",
-    partition_profile_uuid: str | None = None,
-    operation_type: PowerOnOperationType | None = None,
-    keylock: PowerOnKeylock | None = None,
-    netboot: Netboot | None = None,
+    activation: PowerOnActivation | None = None,
 ) -> LparPowerResult:
     """Submit activation and optionally wait, retaining the raw job result.
 
@@ -390,14 +370,9 @@ async def submit_power_on_lpar(
         HMCError: Target/profile reads, submission or polling fail, or the current
             partition state does not admit activation without ``force``.
     """
+    activation = activation or PowerOnActivation()
+    netboot = activation.netboot
     validate_wait_timing(wait or netboot is not None, timeout_seconds, poll_interval)
-    validate_power_on_activation(
-        boot_mode,
-        operation_type,
-        keylock,
-        profile_uuid=partition_profile_uuid,
-        netboot=netboot,
-    )
     if netboot is not None and netboot.server_ip_address not in filter(
         None, hmc.config.netboot_server_allowlist.split(",")
     ):
@@ -417,9 +392,7 @@ async def submit_power_on_lpar(
         # guard holds for either rendering.
         observed = (state or "").strip().lower()
         if observed in ACTIVATED_STATES:
-            unapplied = _unapplied_activation_clause(
-                boot_mode, partition_profile_uuid, keylock
-            )
+            unapplied = _unapplied_activation_clause(activation)
             described = "running" if observed == "running" else f"active ({state})"
             return LparPowerResult(
                 lpar_uuid,
@@ -439,11 +412,13 @@ async def submit_power_on_lpar(
                 status_code=409,
             )
     warnings: tuple[str, ...] = ()
+    partition_profile_uuid = activation.partition_profile_uuid
     if partition_profile_uuid:
         profile = await _require_contained_partition_profile(
             hmc, lpar_uuid, partition_profile_uuid
         )
         partition_profile_uuid = str(profile["UUID"])
+        activation = replace(activation, partition_profile_uuid=partition_profile_uuid)
         warnings = await profile_adapter_warnings(hmc, lpar_uuid, profile)
     if netboot is not None and partition_profile_uuid is not None:
         job = await _submit_netboot(
@@ -457,12 +432,7 @@ async def submit_power_on_lpar(
     else:
         job = await hmc.submit_job(
             f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn",
-            power_on_lpar_job(
-                profile_uuid=partition_profile_uuid,
-                bootmode=boot_mode,
-                operation_type=operation_type,
-                keylock=keylock,
-            ),
+            power_on_lpar_job(activation),
         )
     selected_job = await wait_for_submitted_job(
         hmc, job, wait, timeout_seconds, poll_interval

@@ -14,6 +14,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
     Netboot,
+    PowerOnActivation,
     build_job_request,
     job_outcome,
     power_on_lpar_job,
@@ -158,9 +159,11 @@ async def _submit_netboot(
         poll_interval=poll_interval,
     )
     document = power_on_lpar_job(
-        profile_uuid=profile_uuid,
-        operation_type="netboot",
-        netboot=netboot,
+        PowerOnActivation(
+            partition_profile_uuid=profile_uuid,
+            operation_type="netboot",
+            netboot=netboot,
+        ),
         slot_physical_location_code=location,
     )
     return await hmc.submit_job(

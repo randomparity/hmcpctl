@@ -153,3 +153,14 @@ The matched MCP grant must explicitly permit netboot and the selected connection
 the server address. The December 1 probe establishes the accepted envelope. The client
 requires those fields as policy. [Evidence](../workflow/poweron-netboot-discovery-2032.md)
 and [design](../workflow/specs/2026-12-01-lpar-ipv4-netboot-design.md).
+
+## Amendment (#2144): activation parameters travel as `PowerOnActivation`
+
+The five activation parameters now travel as one frozen `PowerOnActivation`
+(`hmcpctl.jobs.requests`) through `power_on_lpar`, `submit_power_on_lpar` and
+`power_on_lpar_job`. Its `__post_init__` calls `validate_power_on_activation`, so an
+instance cannot exist invalid and the builder no longer validates. This replaces the
+wire-level check recorded above without weakening it: a direct caller of
+`power_on_lpar_job` cannot hold an unvalidated argument, and the already-running path
+receives an activation validated before the state read. The CLI and MCP surfaces stay
+flat and build the activation after wait timing.
