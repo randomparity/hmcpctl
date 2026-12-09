@@ -86,7 +86,8 @@ def known_good_mount_table(request, monkeypatch):
 
     ``_operator_acl`` reads ``/proc/self/mountinfo`` on Linux, so an unusual
     host layout (Docker ``nsfs`` mounts, overlay roots) otherwise fails unrelated
-    tests that CI's fresh runners pass. Tests that read the real table say so with
+    tests that CI's fresh runners pass. User-namespace ownership maps are pinned to
+    the identity map for the same reason. Tests that read the real table say so with
     ``@pytest.mark.real_mounts``; tests that need a specific table patch the
     lookup themselves, which overrides this fixture.
     """
@@ -98,6 +99,7 @@ def known_good_mount_table(request, monkeypatch):
         device = os.fstat(fd).st_dev
         return f"{os.major(device)}:{os.minor(device)}".encode("ascii")
 
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
     monkeypatch.setattr(acl, "_linux_mounts", _LocalPosixMounts)
     monkeypatch.setattr(acl, "_linux_mount", device_as_mount_id)
 

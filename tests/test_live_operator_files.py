@@ -435,6 +435,15 @@ def test_operator_file_on_an_nsfs_mount_record_refuses(public_dir, monkeypatch):
 
 
 @pytest.mark.real_mounts
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the live Linux fdinfo")
+def test_real_descriptor_reports_a_numeric_mount_id(tmp_path):
+    from hmcpctl import _operator_acl as acl
+
+    with (tmp_path / "input").open("wb") as stream:
+        assert acl._linux_mount(stream.fileno()).isdigit()
+
+
+@pytest.mark.real_mounts
 @pytest.mark.skipif(
     sys.platform != "linux", reason="inspects the actual Linux root mount"
 )
