@@ -254,6 +254,8 @@ SPLIT_ENTRIES = [
     f"@revoked x,HMC-R1.test {KEY}\n",
     f"@cert-authority #x,*,!HMC-R1.test {KEY}\n",
     f"@revoked #x,*,!HMC-R1.test {KEY}\n",
+    f"@ cert-authority *,!HMC-R1.test {KEY}\n",
+    f"@\trevoked *,!HMC-R1.test {KEY}\n",
 ]
 
 
@@ -307,7 +309,7 @@ def test_mixed_case_host_refuses_without_echoing_it(account):
     ],
     ids=[
         *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
-        *["later", "cr", "alias"],
+        *["ca-spaced", "revoked-spaced", "later", "cr", "alias"],
         *["openssh-field", "asyncssh-field"],
     ],
 )
@@ -365,7 +367,10 @@ def test_bracketed_pattern_is_literal():
 @pytest.mark.parametrize(
     "text",
     SPLIT_ENTRIES,
-    ids=["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
+    ids=[
+        *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
+        *["ca-spaced", "revoked-spaced"],
+    ],
 )
 def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
     path = tmp_path / "known_hosts"

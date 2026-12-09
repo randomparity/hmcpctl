@@ -260,15 +260,16 @@ def _uppercase_applies(field: str, name: str) -> bool:
 
 
 def _host_fields(piece: str):
-    """Yield the host-pattern field of one entry as OpenSSH and as AsyncSSH split it."""
-    for fields in (re.split(r"[ \t]+", piece.strip(" \t")), piece.split()):
-        # Both clients skip a comment line before reading a marker, never after one.
-        if not fields or fields[0].startswith("#"):
-            continue
-        if fields[0].startswith("@"):
-            fields = fields[1:]
-        if fields:
-            yield fields[0]
+    """Yield the host-pattern field of one entry as OpenSSH and as AsyncSSH read it."""
+    openssh, asyncssh = piece.strip(" \t"), piece.strip()
+    # Both clients skip a comment line before reading a marker, never after one.
+    if not openssh.startswith("#"):
+        fields = re.split(r"[ \t]+", openssh)
+        yield from fields[1:2] if fields[0].startswith("@") else fields[:1]
+    if not asyncssh.startswith("#"):
+        # AsyncSSH reads the first word after "@" as the marker, so "@ revoked" is one.
+        marked = asyncssh.startswith("@")
+        yield from asyncssh[1:].split()[1:2] if marked else asyncssh.split()[:1]
 
 
 def _known_hosts_case(target: str, name: str) -> None:
