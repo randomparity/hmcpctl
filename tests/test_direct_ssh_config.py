@@ -199,3 +199,15 @@ def test_many_wildcards_decide_quickly(tmp_path):
     subprocess.run(
         [sys.executable, "-c", program, str(path), HOST], check=True, timeout=10
     )
+
+
+def test_none_alias_refusal_names_the_parser_split_without_the_value(tmp_path):
+    path = tmp_path / "config"
+    path.write_text("HostKeyAlias NoNe\n")
+    with pytest.raises(ValueError) as caught:
+        _direct._settings(path, HOST)
+    assert str(caught.value) == (
+        "Direct SSH config line 1: HostKeyAlias is none, which OpenSSH reads as an "
+        "alias and AsyncSSH as no alias; remove it or name a real alias"
+    )
+    assert "NoNe" not in str(caught.value)
