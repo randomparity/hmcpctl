@@ -8,6 +8,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.ssh.lpar import create_lpar_via_cli
 
 VALID = (None, "none", 1, 255)
@@ -37,7 +38,9 @@ async def test_native_record(value, monkeypatch):
     command = AsyncMock(return_value="")
     monkeypatch.setattr("hmcpctl.ssh.lpar.run_hmc_command", command)
     await create_lpar_via_cli(
-        HMCConfig.from_mapping({}), "sys-R1", "part-R1", affinity_group_id=value
+        HMCConfig.from_mapping({}),
+        "sys-R1",
+        PartitionCreationSpec("part-R1", affinity_group_id=value),
     )
     command.assert_awaited_once()
     record = shlex.split(command.await_args.args[1])[-1]
@@ -54,7 +57,9 @@ async def test_native_invalid_before_io(value, monkeypatch):
     monkeypatch.setattr("hmcpctl.ssh.lpar.run_hmc_command", command)
     with pytest.raises((TypeError, ValueError), match="affinity_group_id"):
         await create_lpar_via_cli(
-            HMCConfig.from_mapping({}), "s", "p", affinity_group_id=value
+            HMCConfig.from_mapping({}),
+            "s",
+            PartitionCreationSpec("p", affinity_group_id=value),
         )
     command.assert_not_awaited()
 

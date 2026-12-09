@@ -11,7 +11,7 @@ from lpar.test_serial_creation import target as serial_target  # noqa: F401 — 
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
-from hmcpctl.documents.lpar import LparResources
+from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
 from hmcpctl.documents.lpar_start import LparStartSettings
 from hmcpctl.operations.lpar.creation.start import (
@@ -110,6 +110,57 @@ async def test_controllers_rechecked_for_identity_and_ownership(hmc):
         await recheck_start_controllers(hmc, admission)
 
 
+@pytest.mark.parametrize("controller", [False, True])
+async def test_resolved_start_settings_replace_the_spec_after_the_recheck(
+    hmc, monkeypatch, controller
+):
+    from hmcpctl.operations.lpar.creation import core
+    from hmcpctl.operations.lpar.creation.core import LparCreation
+
+    order = []
+    created = []
+    admission = await admit_start_creation(
+        hmc, SYSTEM, "system", LparStartSettings(power_ctrl_lpar_names=("peer",))
+    )
+
+    async def recheck(_hmc, checked):
+        assert checked is admission
+        order.append("recheck")
+
+    async def create(_config, system, spec):
+        order.append("create")
+        created.append((system, spec))
+
+    monkeypatch.setattr(core, "recheck_start_controllers", recheck)
+    monkeypatch.setattr(core, "create_lpar_via_cli", create)
+    monkeypatch.setattr(
+        core, "resolve_system_cli_name", AsyncMock(return_value="system")
+    )
+    monkeypatch.setattr(core, "_apply_created_profile", AsyncMock(return_value=None))
+    creation = LparCreation(
+        "new",
+        "AIX/Linux",
+        LparResources(),
+        start_settings=LparStartSettings(power_ctrl_lpar_names=("peer",)),
+    )
+    await core._create_via_cli(
+        hmc,
+        SYSTEM,
+        "system",
+        creation,
+        defer_apply=True,
+        native_readback=False,
+        controller_mode=controller,
+        start_admission=admission,
+    )
+    assert order == ["recheck", "create"]
+    ((system, spec),) = created
+    assert system == "system"
+    assert spec.start_settings is admission.settings
+    assert spec.start_settings.power_ctrl_lpar_names is None
+    assert (spec.profile_name is None) is controller
+
+
 async def test_record_composes_all_native_families(monkeypatch):
     commands = []
 
@@ -121,14 +172,20 @@ async def test_record_composes_all_native_families(monkeypatch):
     await native.create_lpar_via_cli(
         HMCConfig.from_mapping({}),
         "system",
-        "new",
-        resources=LparResources(min_memory=1024, desired_memory=1024, max_memory=1024),
-        max_virtual_slots=8,
-        virtual_serial_adapters=(
-            VirtualSerialAdapter(2, "client", False, remote_lpar_id=7, remote_slot=3),
-        ),
-        start_settings=LparStartSettings(
-            auto_start=False, conn_monitoring=True, power_ctrl_lpar_ids=(7, 8)
+        PartitionCreationSpec(
+            "new",
+            resources=LparResources(
+                min_memory=1024, desired_memory=1024, max_memory=1024
+            ),
+            max_virtual_slots=8,
+            virtual_serial_adapters=(
+                VirtualSerialAdapter(
+                    2, "client", False, remote_lpar_id=7, remote_slot=3
+                ),
+            ),
+            start_settings=LparStartSettings(
+                auto_start=False, conn_monitoring=True, power_ctrl_lpar_ids=(7, 8)
+            ),
         ),
     )
     record = shlex.split(commands[0])[-1]

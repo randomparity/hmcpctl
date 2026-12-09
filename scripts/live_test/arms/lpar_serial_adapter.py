@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.documents.lpar import LparResources
+from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
 from hmcpctl.documents.native_records import build_filter
@@ -494,15 +494,17 @@ async def execute(
     await create_lpar_via_cli(
         hmc.config,
         baseline["system"],
-        packet["name"],
-        packet["partition_type"],
-        RESOURCES,
-        max_virtual_slots=8,
-        # IBM i native creation needs an explicit console (ADR 0382).
-        physical_io=LparPhysicalIO(console_slot="hmc")
-        if packet["partition_type"] == "OS400"
-        else None,
-        virtual_serial_adapters=serial,
+        PartitionCreationSpec(
+            packet["name"],
+            packet["partition_type"],
+            RESOURCES,
+            max_virtual_slots=8,
+            # IBM i native creation needs an explicit console (ADR 0382).
+            physical_io=LparPhysicalIO(console_slot="hmc")
+            if packet["partition_type"] == "OS400"
+            else LparPhysicalIO(),
+            virtual_serial_adapters=serial,
+        ),
     )
     # Only an acknowledged call can reach fresh identity reconciliation. A raised/lost
     # response leaves create-pending and never reaches stamp, delete or a replay.

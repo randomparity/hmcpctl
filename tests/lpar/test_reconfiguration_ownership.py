@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from hmcpctl import cli
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.operations.lpar.configuration import (
     configure_lpar_msp,
@@ -63,7 +64,12 @@ Operation = Callable[[AsyncMock], Awaitable[object]]
 CASES: tuple[tuple[str, Operation], ...] = (
     (
         "hmcpctl.operations.virtualization.adapters.resolve_and_authorize_lpar_mutation",
-        lambda hmc: add_network_adapter(hmc, LPAR, 100, system_name_or_uuid=None),
+        lambda hmc: add_network_adapter(
+            hmc,
+            LPAR,
+            ClientNetworkAdapterSpec(port_vlan_id=100),
+            system_name_or_uuid=None,
+        ),
     ),
     (
         "hmcpctl.operations.virtualization.adapters.resolve_and_authorize_lpar_mutation",
