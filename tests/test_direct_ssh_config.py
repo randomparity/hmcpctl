@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import shutil
@@ -242,14 +243,50 @@ def test_mixed_case_alias_refusal_names_the_parser_split_without_the_value(tmp_p
 # A fixed public key keeps parametrized test ids identical across xdist workers.
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyCXEeEGf6lYznW/CYkU4X/TCU+5s7M+XcJj57kLJpb"
 LOOKUP = "hmc-r1.test"
+
+
+def _blob(*parts: bytes) -> str:
+    return base64.b64encode(
+        b"".join(len(p).to_bytes(4, "big") + p for p in parts)
+    ).decode()
+
+
+def _mpint(value: int) -> bytes:
+    return value.to_bytes((value.bit_length() + 8) // 8, "big")
+
+
+def _rsa(bits: int, exponent: int = 65537, pad: int = 0) -> str:
+    """Return an ssh-rsa key line body with a modulus of exactly ``bits`` bits."""
+    padded = bytes(pad) + _mpint(exponent)
+    return "ssh-rsa " + _blob(b"ssh-rsa", padded, _mpint(2 ** (bits - 1) + 1))
+
+
+# The P-256 base point: a valid public point, so both clients load the key.
+P256 = bytes.fromhex(
+    "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"  # pragma: allowlist secret -- public P-256 base point
+    "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"  # pragma: allowlist secret -- public P-256 base point
+)
+ECDSA_KEY = "ecdsa-sha2-nistp256 " + _blob(b"ecdsa-sha2-nistp256", b"nistp256", P256)
+# The same point compressed (its y is odd), which only AsyncSSH decodes.
+COMPRESSED_KEY = "ecdsa-sha2-nistp256 " + _blob(
+    b"ecdsa-sha2-nistp256", b"nistp256", b"\x03" + P256[1:33]
+)
+_P384 = asyncssh.generate_private_key("ecdsa-sha2-nistp384").public_data[-97:]
+CURVE_MISMATCH_KEY = "ecdsa-sha2-nistp256 " + _blob(
+    b"ecdsa-sha2-nistp256", b"nistp384", _P384
+)
+DSS_KEY = "ssh-dss " + _blob(b"ssh-dss", *map(_mpint, (2**1023 + 1, 2**159 + 1, 2, 2)))
+ED448_KEY = "ssh-ed448 " + _blob(b"ssh-ed448", bytes(57))
 # AsyncSSH raises OverflowError, not ValueError, importing this negative exponent.
-NEGATIVE_EXPONENT_RSA = base64.b64encode(
-    b"".join(
-        len(part).to_bytes(4, "big") + part
-        for part in (b"ssh-rsa", b"\x80\x01", b"\x00" + b"\xc5" * 128)
-    )
-).decode()
-UNLOADABLE_REFUSAL = "is an entry AsyncSSH cannot read; correct or remove the line"
+NEGATIVE_EXPONENT_RSA = _blob(b"ssh-rsa", b"\x80\x01", b"\x00" + b"\xc5" * 128)
+GRAMMAR_REFUSAL = (
+    "is not in the form ssh-keygen writes, which OpenSSH and AsyncSSH read alike; "
+    "rewrite or remove the line"
+)
+ADDRESS_REFUSAL = (
+    "has an address pattern AsyncSSH matches as a network and OpenSSH as text for "
+    "the lookup name; remove the pattern"
+)
 EMPTY_NAME_REFUSAL = (
     "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
     "ignores the peer address; remove the pattern"
@@ -267,8 +304,6 @@ SPLIT_ENTRIES = [
     f"@revoked x,HMC-R1.test {KEY}\n",
     f"@cert-authority #x,*,!HMC-R1.test {KEY}\n",
     f"@revoked #x,*,!HMC-R1.test {KEY}\n",
-    f"@ cert-authority *,!HMC-R1.test {KEY}\n",
-    f"@\trevoked *,!HMC-R1.test {KEY}\n",
 ]
 
 
@@ -300,14 +335,77 @@ SPACING_IDS = [
     "cr-case",
 ]
 # OpenSSH and AsyncSSH read each of these alike for LOOKUP; each one applies.
-AGREED_ENTRIES = [f"{LOOKUP} {KEY}\r\n", f"hmc-r?.test,\u00fc?x {KEY}\n"]
-AGREED_IDS = ["crlf", "non-ascii-wildcard"]
+
+# 511 two-byte characters: OpenSSH bounds a subpattern in bytes, not characters.
+WIDE_1022 = "\u00fc" * 511
 
 
-def _hashed(name: str) -> str:
-    salt = b"\xfa" * 20
+def _hashed(name: str, salt: bytes = b"\xfa" * 20) -> str:
     digest = hmac.new(salt, name.encode(), hashlib.sha1).digest()
     return f"|1|{base64.b64encode(salt).decode()}|{base64.b64encode(digest).decode()}"
+
+
+AGREED_ENTRIES = [
+    f"{LOOKUP} {KEY}\r\n",
+    f"hmc-r?.test,\u00fc?x {KEY}\n",
+    f"{_hashed(LOOKUP)} {KEY}\n",
+    f"@cert-authority {LOOKUP} {KEY}\n",
+    f"@revoked  {LOOKUP}\t{KEY} comment\n",
+    f"\n \t\n\t{LOOKUP} {ECDSA_KEY}  \n",
+    f"{LOOKUP} {_rsa(1024)}\n",
+    f"{LOOKUP} {_rsa(16384)}\n",
+    f"{LOOKUP},{'a' * 1022} {KEY}\n",
+    f"!{'a' * 1022},{LOOKUP} {KEY}\n",
+    f"{LOOKUP},{WIDE_1022} {KEY}\n",
+]
+AGREED_IDS = ["crlf", "non-ascii-wildcard", "hash-agreed", "ca", "revoked", "ecdsa"]
+AGREED_IDS += ["rsa-1024", "rsa-16384", "subpattern-1022", "negated-1022"]
+AGREED_IDS += ["subpattern-1022-bytes"]
+# Newer CPython patch releases stop ignoring base64 data after padding; AsyncSSH then
+# reads a hashed field with a comma list as OpenSSH does, and the grammar refuses it anyway.
+_DIGEST = _hashed(LOOKUP).rpartition("|")[2]
+LENIENT_TAIL = binascii.a2b_base64(f"{_DIGEST},other.test") == binascii.a2b_base64(
+    _DIGEST
+)
+# Canonical "...vo=" salt; "vp=" sets the two unused bits, which only AsyncSSH ignores.
+_SALT = base64.b64encode(b"\xfa" * 20).decode()
+# One entry each, outside the admitted grammar; the clients read each differently for LOOKUP.
+GRAMMAR_ENTRIES = [
+    f"{_hashed(LOOKUP)},other.test {KEY}\n",
+    _hashed(LOOKUP).replace(_SALT, _SALT[:26] + "p=") + f" {KEY}\n",
+    _hashed(LOOKUP).replace(_SALT, _SALT[:5] + "*" + _SALT[5:]) + f" {KEY}\n",
+    f"{_hashed(LOOKUP, b'salt' * 3)} {KEY}\n",
+    f"{LOOKUP} {KEY[:22]}*{KEY[22:]}\n",
+    f"@ cert-authority {LOOKUP} {KEY}\n",
+    f"@\trevoked {LOOKUP} {KEY}\n",
+    f"@cert-authority\t{LOOKUP} {KEY}\n",
+    f"{LOOKUP} {DSS_KEY}\n",
+    f"{LOOKUP} {ED448_KEY}\n",
+    f"{LOOKUP} {_rsa(1023)}\n",
+    f"{LOOKUP} {_rsa(16385)}\n",
+    f"@revoked {LOOKUP} {KEY} \u00e9\n",
+    f"{LOOKUP} {COMPRESSED_KEY}\n",
+    f"@cert-authority {LOOKUP} {COMPRESSED_KEY}\n",
+    f"{LOOKUP} {CURVE_MISMATCH_KEY}\n",
+    f"{LOOKUP} {_rsa(2048, pad=2100)}\n",
+    f"{LOOKUP},{'a' * 1023} {KEY}\n",
+    f"!{'a' * 1023},{LOOKUP} {KEY}\n",
+    f"@cert-authority {LOOKUP},{WIDE_1022}a {KEY}\n",
+]
+GRAMMAR_IDS = ["hash-list", "salt-bits", "salt-junk", "salt-short", "key-junk"]
+GRAMMAR_IDS += ["ca-spaced", "revoked-spaced", "ca-tab", "dss", "ed448"]
+GRAMMAR_IDS += ["rsa-1023", "rsa-16385", "comment-non-ascii", "ecdsa-compressed"]
+GRAMMAR_IDS += ["ca-compressed", "curve-mismatch", "rsa-padded"]
+GRAMMAR_IDS += ["subpattern-1023", "negated-subpattern-1023", "subpattern-1023-bytes"]
+# (HostName or HostKeyAlias, entry): AsyncSSH reads an address pattern as a network.
+ADDRESS_ENTRIES = [
+    ("192.0.2.10", f"192.0.2.0/24,x.* {KEY}\n"),
+    ("192.0.2.10", f"*,!192.0.2.0/24 {KEY}\n"),
+    ("192.0.2.10", f"@revoked *,!192.0.2.0/24 {KEY}\n"),
+    ("192.0.2.10", f"192.0.2.10/32 {KEY}\n"),
+    ("2001:db8:0::1", f"2001:db8::1,x.* {KEY}\n"),
+]
+ADDRESS_IDS = ["cidr", "negated", "revoked-negated", "host-prefix", "ipv6"]
 
 
 @pytest.fixture
@@ -350,7 +448,7 @@ def test_mixed_case_host_refuses_without_echoing_it(account):
     ],
     ids=[
         *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
-        *["ca-spaced", "revoked-spaced", "later", "alias"],
+        *["later", "alias"],
     ],
 )
 def test_applicable_uppercase_known_hosts_entry_refuses_by_line(
@@ -409,10 +507,7 @@ def test_bracketed_pattern_is_literal():
 @pytest.mark.parametrize(
     "text",
     SPLIT_ENTRIES,
-    ids=[
-        *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
-        *["ca-spaced", "revoked-spaced"],
-    ],
+    ids=["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
 )
 def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
     path = tmp_path / "known_hosts"
@@ -437,26 +532,31 @@ def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
             2,
             "is not UTF-8 text; write the file in UTF-8",
         ),
-        (
-            f"@bogus {LOOKUP} {KEY}\n".encode(),
-            1,
-            UNLOADABLE_REFUSAL,
-        ),
-        (
-            f"{LOOKUP}\n".encode(),
-            1,
-            UNLOADABLE_REFUSAL,
-        ),
+        (f"@bogus {LOOKUP} {KEY}\n".encode(), 1, GRAMMAR_REFUSAL),
+        (f"{LOOKUP}\n".encode(), 1, GRAMMAR_REFUSAL),
         *[
-            (f"{field} ssh-ed25519 junk\n".encode(), 1, UNLOADABLE_REFUSAL)
+            (f"{field} ssh-ed25519 junk\n".encode(), 1, GRAMMAR_REFUSAL)
             for field in ("|1|abc|def", "|1|AAAA|BBBB|CC", "|x")
         ],
-        (f"{LOOKUP} ssh-rsa {NEGATIVE_EXPONENT_RSA}\n".encode(), 1, UNLOADABLE_REFUSAL),
+        (f"{LOOKUP} ssh-rsa {NEGATIVE_EXPONENT_RSA}\n".encode(), 1, GRAMMAR_REFUSAL),
+        *[
+            (f"{LOOKUP} {_rsa(2048, e)}\n".encode(), 1, GRAMMAR_REFUSAL)
+            for e in (1, 65536)
+        ],
+        (f"{LOOKUP} ssh-rsa {KEY.split()[1]}\n".encode(), 1, GRAMMAR_REFUSAL),
+        (f"@revoked\t{KEY}\n".encode(), 1, GRAMMAR_REFUSAL),
+        (f"{LOOKUP} {_rsa(2048, pad=1)}\n".encode(), 1, GRAMMAR_REFUSAL),
+        *[(text.encode(), 1, GRAMMAR_REFUSAL) for text in GRAMMAR_ENTRIES],
+        (f"other.test {KEY}\n\n{GRAMMAR_ENTRIES[0]}".encode(), 3, GRAMMAR_REFUSAL),
         (f",other.test {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
         (f"{_hashed('')} {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
     ],
     ids=[*SPACING_IDS, "comment-nbsp", "not-utf8", "marker", "no-key"]
-    + ["hash-padding", "hash-fields", "hash-short", "rsa-exponent", "empty", "hash"],
+    + ["hash-padding", "hash-fields", "hash-short", "rsa-exponent"]
+    + ["rsa-exponent-1", "rsa-exponent-even", "type-mismatch", "marker-tab"]
+    + ["rsa-zero-byte"]
+    + GRAMMAR_IDS
+    + ["later", "empty", "hash"],
 )
 def test_split_known_hosts_line_refuses_by_line_without_its_value(
     account, data, line, reason
@@ -509,6 +609,58 @@ def test_spacing_entries_split_and_admitted_entries_agree(tmp_path, text, split)
         timeout=10,
     )
     keys = asyncssh.import_known_hosts(text).match(LOOKUP, "", None)
+    assert ((found.returncode == 0) != any(keys[:3])) is split
+
+
+@pytest.mark.parametrize("name,text", ADDRESS_ENTRIES, ids=ADDRESS_IDS)
+def test_address_pattern_split_refuses_by_line(account, name, text):
+    account.write_text(f"{name},x.test {KEY}\n{text}")
+    if ":" in name:
+        (account.parent / "config").write_text(f"HostKeyAlias {name}\n")
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config(name if ":" not in name else LOOKUP))
+    assert str(caught.value) == f"Direct SSH known_hosts line 2: {ADDRESS_REFUSAL}"
+
+
+@pytest.mark.parametrize(
+    "name,text",
+    [("192.0.2.10", f"192.0.2.10,x.* {KEY}\n"), (LOOKUP, f"192.0.2.0/24,!x {KEY}\n")],
+    ids=["address-literal", "hostname-lookup"],
+)
+def test_address_patterns_both_clients_read_alike_admit(account, name, text):
+    account.write_text(text)
+    assert _direct.resolve(_config(name)).known_hosts == str(account.resolve())
+
+
+def _openssh_major() -> int:
+    version = subprocess.run(["ssh", "-V"], capture_output=True, text=True, check=False)
+    return int(version.stderr.split("_", 1)[1].split(".", 1)[0])
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="no OpenSSH client")
+@pytest.mark.parametrize(
+    "name,text,split",
+    [
+        *[(LOOKUP, text, True) for text in GRAMMAR_ENTRIES],
+        *[(name, text, True) for name, text in ADDRESS_ENTRIES],
+        *[(LOOKUP, text, False) for text in AGREED_ENTRIES],
+    ],
+    ids=GRAMMAR_IDS + ADDRESS_IDS + AGREED_IDS,
+)
+def test_grammar_refusals_split_and_admitted_forms_agree(tmp_path, name, text, split):
+    if "ssh-dss" in text and _openssh_major() < 10:
+        pytest.skip("OpenSSH before 10 may still read DSA keys")
+    if text == GRAMMAR_ENTRIES[0] and not LENIENT_TAIL:
+        pytest.skip("this Python decodes base64 strictly after padding")
+    path = tmp_path / "known_hosts"
+    path.write_text(text, newline="")
+    found = subprocess.run(
+        ["ssh-keygen", "-l", "-F", name, "-f", str(path)],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    keys = asyncssh.import_known_hosts(text).match(name, "", None)
     assert ((found.returncode == 0) != any(keys[:3])) is split
 
 
