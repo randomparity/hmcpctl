@@ -16,8 +16,8 @@ from ...client.client_contracts import (
     StorageAdapterType,
 )
 from ...documents.adapters import (
+    ClientNetworkAdapterPatch,
     validate_network_adapter_creation_fields,
-    validate_network_adapter_update_fields,
 )
 from ...operations.virtualization.adapters import (
     AdapterResult,
@@ -206,17 +206,16 @@ def adapters_update_network(
             if qos_priority not in (None, "none")
             else qos_priority
         )
-        fields: dict[str, Any] = {
-            "tagged": tagged,
-            "addl_vlan_ids": vlans,
-            "vlan_action": vlan_action,
-            "qos_priority": qos,
-            "vsi_manager_id": vsi_manager_id,
-            "vsi_type_id": vsi_type_id,
-            "vsi_type_version": vsi_type_version,
-            "remove_vsi_profile": remove_vsi_profile,
-        }
-        validate_network_adapter_update_fields(**fields)
+        patch = ClientNetworkAdapterPatch(
+            tagged=tagged,
+            addl_vlan_ids=vlans,
+            vlan_action=vlan_action,
+            qos_priority=qos,
+            vsi_manager_id=vsi_manager_id,
+            vsi_type_id=vsi_type_id,
+            vsi_type_version=vsi_type_version,
+            remove_vsi_profile=remove_vsi_profile,
+        )
     except (ValueError, TypeError) as exc:
         raise typer.BadParameter(terminal_field(str(exc), err=True)) from exc
     if not yes and not typer.confirm(
@@ -228,10 +227,10 @@ def adapters_update_network(
             hmc,
             lpar,
             adapter_uuid,
+            patch,
             system_name_or_uuid=system,
             exclusive_writer_window=True,
             ownership_override=ownership_override,
-            **fields,
         )
     )
     print_json(asdict(result))

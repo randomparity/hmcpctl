@@ -23,6 +23,7 @@ from typing import Any, cast
 from unittest.mock import patch
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.adapters import ClientNetworkAdapterPatch
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
@@ -1028,9 +1029,9 @@ async def execute(packet, digest, preflight_path, output_path, grant, exclusive)
             hmc,
             packet["lpar_uuid"],
             packet["adapter_uuid"],
+            ClientNetworkAdapterPatch(**CASES[packet["case"]]),
             system_name_or_uuid=packet["system_uuid"],
             exclusive_writer_window=True,
-            **CASES[packet["case"]],
         )
         hmc.allowed_write = None
         document["submission"] = asdict(result)

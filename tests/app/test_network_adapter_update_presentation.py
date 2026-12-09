@@ -116,8 +116,8 @@ def test_cli_preserves_tri_state_zero_and_result(boundary, tagged, expected):
         app, COMMAND + ["--exclusive-writer-window", "--yes", *tagged]
     )
     assert result.exit_code == 0, result.output
-    assert boundary.operation.await_args.kwargs["tagged"] is expected
-    assert boundary.operation.await_args.kwargs["qos_priority"] == 0
+    assert boundary.operation.await_args.args[3].tagged is expected
+    assert boundary.operation.await_args.args[3].qos_priority == 0
     assert boundary.printed == [asdict(boundary.result)]
     boundary.operation.assert_awaited_once()
 
@@ -188,9 +188,9 @@ def test_cli_empty_remove_and_disabled_values_forwarded(boundary):
         ],
     )
     assert result.exit_code == 0, result.output
-    kwargs = boundary.operation.await_args.kwargs
-    assert kwargs["addl_vlan_ids"] == [] and kwargs["qos_priority"] == "none"
-    assert kwargs["tagged"] is False and kwargs["remove_vsi_profile"] is True
+    patch = boundary.operation.await_args.args[3]
+    assert patch.addl_vlan_ids == [] and patch.qos_priority == "none"
+    assert patch.tagged is False and patch.remove_vsi_profile is True
 
 
 @pytest.mark.asyncio
@@ -206,7 +206,7 @@ async def test_mcp_result_and_contained_target_inventory(boundary):
         result = await client.call_tool(NAME, ARGS, raise_on_error=False)
     assert not result.is_error
     assert result.structured_content == json.loads(json.dumps(asdict(boundary.result)))
-    assert boundary.operation.await_args.kwargs["qos_priority"] == 0
+    assert boundary.operation.await_args.args[3].qos_priority == 0
 
 
 @pytest.mark.asyncio

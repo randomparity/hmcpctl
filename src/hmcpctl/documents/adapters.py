@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 from ..xmlutil import escapes_string_arguments
@@ -90,6 +91,14 @@ def _require_network_integer(name: str, value: object, low: int, high: int) -> N
         raise ValueError(f"{name} must be an integer from {low} to {high}")
 
 
+def _require_mac_address(mac_address: str | None) -> None:
+    if mac_address and not _MAC_ADDRESS.fullmatch(mac_address):
+        raise ValueError(
+            f"mac_address {mac_address!r} must be 12 hexadecimal digits with "
+            "no separators, for example 020000000001"
+        )
+
+
 def validate_network_adapter_creation_fields(
     *,
     tagged: bool,
@@ -131,57 +140,113 @@ def validate_network_adapter_creation_fields(
         _require_network_integer(name, value, -(2**31), 2**31 - 1)
 
 
-def validate_network_adapter_update_fields(
-    *,
-    tagged: bool | None = None,
-    addl_vlan_ids: list[int] | None = None,
-    vlan_action: Literal["replace", "add", "remove"] = "replace",
-    qos_priority: int | Literal["none"] | None = None,
-    vsi_manager_id: int | None = None,
-    vsi_type_id: int | None = None,
-    vsi_type_version: int | None = None,
-    remove_vsi_profile: bool = False,
-) -> None:
-    """Validate explicit running-client settings; baseline rules belong to the operation."""
-    if tagged is not None and type(tagged) is not bool:
-        raise ValueError("tagged must be a boolean or omitted")
-    if type(remove_vsi_profile) is not bool:
-        raise ValueError("remove_vsi_profile must be a boolean")
-    if vlan_action not in ("replace", "add", "remove"):
-        raise ValueError("vlan_action must be replace, add or remove")
-    if addl_vlan_ids is None and vlan_action != "replace":
-        raise ValueError("vlan_action requires explicit addl_vlan_ids")
-    if addl_vlan_ids is not None:
-        if not isinstance(addl_vlan_ids, list):
-            raise ValueError("addl_vlan_ids must be a list of integer VLAN IDs")
-        for value in addl_vlan_ids:
-            _require_network_integer("addl_vlan_ids", value, 1, 4094)
-            if value is None:
-                raise ValueError("addl_vlan_ids must contain integers from 1 to 4094")
-        if len(set(addl_vlan_ids)) != len(addl_vlan_ids):
-            raise ValueError("addl_vlan_ids must not contain duplicates")
-        if vlan_action != "remove" and len(addl_vlan_ids) > 20:
-            raise ValueError("the resulting VLAN set must contain at most twenty IDs")
-        if vlan_action != "replace" and not addl_vlan_ids:
-            raise ValueError("VLAN add/remove requires a nonempty list")
-    if qos_priority != "none":
-        _require_network_integer("qos_priority", qos_priority, 0, 7)
-    vsi = (
-        ("vsi_manager_id", vsi_manager_id),
-        ("vsi_type_id", vsi_type_id),
-        ("vsi_type_version", vsi_type_version),
-    )
-    for name, value in vsi:
-        _require_network_integer(name, value, -(2**31), 2**31 - 1)
-    if remove_vsi_profile and any(value is not None for _, value in vsi):
-        raise ValueError(
-            "VSI profile removal cannot be combined with numeric VSI settings"
+@dataclass(frozen=True, slots=True)
+class ClientNetworkAdapterSpec:
+    """Declarative configuration for a new Virtual Ethernet client adapter.
+
+    List-typed fields stay lists: ``@escapes_string_arguments`` recurses into
+    lists but refuses tuples, and its rule is deliberately unchanged.
+    """
+
+    port_vlan_id: int
+    slot_number: int | None = None
+    virtual_switch_id: int | None = None
+    tagged: bool = False
+    mac_address: str | None = None
+    addl_vlan_ids: list[int] | None = None
+    allowed_os_mac_addrs: list[str] | Literal["all", "none"] | None = None
+    qos_priority: int | Literal["none"] | None = None
+    vsi_manager_id: int | None = None
+    vsi_type_id: int | None = None
+    vsi_type_version: int | None = None
+
+    def __post_init__(self) -> None:
+        validate_network_adapter_creation_fields(
+            tagged=self.tagged,
+            addl_vlan_ids=self.addl_vlan_ids,
+            allowed_os_mac_addrs=self.allowed_os_mac_addrs,
+            qos_priority=self.qos_priority,
+            vsi_manager_id=self.vsi_manager_id,
+            vsi_type_id=self.vsi_type_id,
+            vsi_type_version=self.vsi_type_version,
         )
-    if not remove_vsi_profile and all(
-        value is None
-        for value in (tagged, addl_vlan_ids, qos_priority, *(value for _, value in vsi))
-    ):
-        raise ValueError("select at least one network adapter update setting")
+        _require_mac_address(self.mac_address)
+
+
+@dataclass(frozen=True, slots=True)
+class ClientNetworkAdapterPatch:
+    """Coordinated running-client Ethernet adapter settings update.
+
+    Validates explicit running-client settings; baseline rules belong to the
+    operation. ``addl_vlan_ids`` stays a list for the escaper (see the spec).
+    """
+
+    tagged: bool | None = None
+    addl_vlan_ids: list[int] | None = None
+    vlan_action: Literal["replace", "add", "remove"] = "replace"
+    qos_priority: int | Literal["none"] | None = None
+    vsi_manager_id: int | None = None
+    vsi_type_id: int | None = None
+    vsi_type_version: int | None = None
+    remove_vsi_profile: bool = False
+
+    def __post_init__(self) -> None:
+        tagged = self.tagged
+        addl_vlan_ids = self.addl_vlan_ids
+        vlan_action = self.vlan_action
+        qos_priority = self.qos_priority
+        vsi_manager_id = self.vsi_manager_id
+        vsi_type_id = self.vsi_type_id
+        vsi_type_version = self.vsi_type_version
+        remove_vsi_profile = self.remove_vsi_profile
+        if tagged is not None and type(tagged) is not bool:
+            raise ValueError("tagged must be a boolean or omitted")
+        if type(remove_vsi_profile) is not bool:
+            raise ValueError("remove_vsi_profile must be a boolean")
+        if vlan_action not in ("replace", "add", "remove"):
+            raise ValueError("vlan_action must be replace, add or remove")
+        if addl_vlan_ids is None and vlan_action != "replace":
+            raise ValueError("vlan_action requires explicit addl_vlan_ids")
+        if addl_vlan_ids is not None:
+            if not isinstance(addl_vlan_ids, list):
+                raise ValueError("addl_vlan_ids must be a list of integer VLAN IDs")
+            for value in addl_vlan_ids:
+                _require_network_integer("addl_vlan_ids", value, 1, 4094)
+                if value is None:
+                    raise ValueError(
+                        "addl_vlan_ids must contain integers from 1 to 4094"
+                    )
+            if len(set(addl_vlan_ids)) != len(addl_vlan_ids):
+                raise ValueError("addl_vlan_ids must not contain duplicates")
+            if vlan_action != "remove" and len(addl_vlan_ids) > 20:
+                raise ValueError(
+                    "the resulting VLAN set must contain at most twenty IDs"
+                )
+            if vlan_action != "replace" and not addl_vlan_ids:
+                raise ValueError("VLAN add/remove requires a nonempty list")
+        if qos_priority != "none":
+            _require_network_integer("qos_priority", qos_priority, 0, 7)
+        vsi = (
+            ("vsi_manager_id", vsi_manager_id),
+            ("vsi_type_id", vsi_type_id),
+            ("vsi_type_version", vsi_type_version),
+        )
+        for name, value in vsi:
+            _require_network_integer(name, value, -(2**31), 2**31 - 1)
+        if remove_vsi_profile and any(value is not None for _, value in vsi):
+            raise ValueError(
+                "VSI profile removal cannot be combined with numeric VSI settings"
+            )
+        if not remove_vsi_profile and all(
+            value is None
+            for value in (
+                tagged,
+                addl_vlan_ids,
+                qos_priority,
+                *(value for _, value in vsi),
+            )
+        ):
+            raise ValueError("select at least one network adapter update setting")
 
 
 @escapes_string_arguments
@@ -215,11 +280,7 @@ def build_client_network_adapter_document(
         vsi_type_id=vsi_type_id,
         vsi_type_version=vsi_type_version,
     )
-    if mac_address and not _MAC_ADDRESS.fullmatch(mac_address):
-        raise ValueError(
-            f"mac_address {mac_address!r} must be 12 hexadecimal digits with "
-            "no separators, for example 020000000001"
-        )
+    _require_mac_address(mac_address)
     # Element order and kb follow the served VirtualEthernetAdapter schema (#1399);
     # V10R3 refuses an out-of-order document with REST0001.
     parts = ["  <Metadata><Atom/></Metadata>"]
