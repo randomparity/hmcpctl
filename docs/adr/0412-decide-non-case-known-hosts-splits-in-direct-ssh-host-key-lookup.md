@@ -11,21 +11,23 @@ ADR 0400's rule (refuse whenever the two clients can disagree) and ADR 0411 are 
 
 OpenSSH 10.5p1 looks up known hosts by name only (`CheckHostIP no` is the default), ends a
 line at LF and, reading it as a C string, at NUL, and splits its fields on spaces and tabs.
-AsyncSSH 2.24.1 also matches the peer IP address, reads the file in universal-newline mode and splits lines with `str.splitlines()` and fields with
-`str.split()`, and its `?` matches one character where OpenSSH's matches one byte. Each lets
-AsyncSSH trust a key OpenSSH would not.
+AsyncSSH 2.24.1 also matches the peer IP address, reads the file in universal-newline mode,
+and splits lines with `str.splitlines()` and fields with `str.split()`, and its `?` matches
+one character where OpenSSH's matches one byte. Each lets AsyncSSH trust a key OpenSSH would
+not.
 
 ## Decision
 
 1. **Peer address: neutralize.** The selector reads the file once, checks it, and binds AsyncSSH
    to a known-hosts object loaded from that checked text whose lookup drops the peer address,
    so AsyncSSH matches the lookup name only, as OpenSSH does. AsyncSSH then also looks up the
-   empty address, so an entry it matches for an empty name (an empty comma-separated pattern,
-   or a hashed entry of the empty string) refuses.
+   empty address, so an entry with an empty comma-separated pattern, or a hashed entry of the
+   empty string, refuses.
 2. **Line breaks and whitespace: refuse.** A line, split on LF, refuses when it holds a
    NUL or a character that `str.isspace()` accepts other than space and tab, except one
-   trailing CR. This covers CR, `\v`, `\f`, NEL and the Unicode line and paragraph separators inside a line,
-   and Unicode spaces such as NBSP, in any line, comment lines included.
+   trailing CR. This covers CR, `\v`, `\f`, NEL and the Unicode line and paragraph
+   separators inside a line, and Unicode spaces such as NBSP, in any line, comment lines
+   included.
 3. **Non-ASCII `?`: accept.** The lookup name is ASCII by construction (the configured host and
    `HostKeyAlias` admit only ASCII literals) and the peer address is no longer consulted, so `?`
    always meets one ASCII character, which is one byte, and the two readings cannot differ.

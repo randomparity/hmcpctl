@@ -14,9 +14,9 @@ In `src/hmcpctl/ssh/_direct.py`, a clean extension of the #2162 scan (no ownersh
 1. `_known_hosts(target, name)` replaces `_known_hosts_case`. It reads the resolved file once,
    decodes strict UTF-8 (a decode error refuses at the line holding the bad byte), and for each
    LF line, after removing one trailing CR, refuses in this order: a `str.isspace()` character
-   other than space or tab, or NUL; ADR 0411's uppercase check (now on the line alone); a line
-   `asyncssh.import_known_hosts` raises `ValueError` on; a line whose entry matches
-   `match("", "", None)`. It returns a `_NameOnlyKnownHosts` loaded from the checked lines.
+   other than space or tab, or NUL; ADR 0411's uppercase check (now on the line alone); a line AsyncSSH's
+   `load` raises `ValueError` on; an AsyncSSH host field with an empty comma-separated pattern
+   or hashing the empty string (not via `match`, which calls `getaddrinfo`). It returns a `_NameOnlyKnownHosts` loaded from the checked lines.
 2. `_NameOnlyKnownHosts(asyncssh.SSHKnownHosts)` overrides `match` to pass an empty address.
 3. `_trust_sources` returns the three paths and that object; `_selection` returns it third;
    `connection_overrides` binds it as `known_hosts`. `DirectSSH` is unchanged.
