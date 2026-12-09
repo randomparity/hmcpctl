@@ -311,6 +311,27 @@ async def test_netboot_header_is_local_to_one_request(mock_hmc):
     assert second.content.decode() == power_on_lpar_job()
 
 
+def test_cli_power_on_checks_wait_timing_before_the_activation():
+    from typer.testing import CliRunner
+
+    from hmcpctl import cli
+
+    flags = [
+        arg
+        for key, value in NETWORK.items()
+        for arg in ("--" + key.replace("_", "-"), value)
+    ]
+    result = CliRunner().invoke(
+        cli.app,
+        ["lpars", "power-on", LPAR, "--yes", "--operation-type", "netboot"]
+        + flags
+        + ["--timeout", "-1"],
+    )
+    assert result.exit_code == 2
+    assert "--timeout" in result.stderr
+    assert "--partition-profile" not in result.stderr
+
+
 def test_cli_power_on_selects_profile_and_verifies_adapter(monkeypatch):
     from typer.testing import CliRunner
 

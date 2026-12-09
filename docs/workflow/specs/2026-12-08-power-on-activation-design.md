@@ -47,7 +47,8 @@ Five coupled activation parameters (`boot_mode`, `partition_profile_uuid`,
 - Actors: local operator (CLI), MCP client, in-process callers and live-test arms.
 - Invariants: netboot refusal rules; wait-timing precedence; PowerOn XML unchanged.
 - Accepted: an invalid activation built by an in-process caller now raises at
-  construction rather than inside the call (internal APIs only; wording identical).
+  construction rather than inside the call (internal APIs only; wording identical). The MCP wrapper therefore
+  reports an invalid activation before an invalid affinity assessment.
 - Covered elsewhere: HMC-side errors by existing job handling; XML escaping by
   `build_job_request`.
 
