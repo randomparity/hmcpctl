@@ -1,4 +1,4 @@
-# 0407 — Refuse `HostKeyAlias none` in the direct SSH config
+# 0409 — Refuse `HostKeyAlias none` in the direct SSH config
 
 ## Status
 

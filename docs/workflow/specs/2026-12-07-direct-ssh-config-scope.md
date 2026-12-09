@@ -50,7 +50,7 @@ first-obtained-value rule. Line numbers count physical lines from 1.
    the first applicable `Port` must equal 22 after removing leading zeros.
    Later applicable values are ignored, as in OpenSSH. The first applicable
    `HostKeyAlias` is returned; a value of `none` in any case refuses there
-   ([ADR 0407](../../adr/0407-refuse-hostkeyalias-none-in-direct-ssh-config.md)). `ServerAliveInterval` and `ConnectTimeout`
+   ([ADR 0409](../../adr/0409-refuse-hostkeyalias-none-in-direct-ssh-config.md)). `ServerAliveInterval` and `ConnectTimeout`
    take 1 to 9 ASCII digits, `ServerAliveCountMax` takes 1 to 9 ASCII digits
    without a leading zero, because AsyncSSH refuses a zero count, and `TCPKeepAlive` takes
    `yes`, `no`, `true` or `false` in any case; any other value refuses. These
@@ -80,7 +80,7 @@ file admits with no settings.
   connection (excluded by the operator for #2120); OpenSSH-only value forms
   such as `1m` refuse, and the operator writes seconds instead.
 - Covered elsewhere: `/etc/ssh/ssh_config` stays unread (ADR 0400); the
-  `HostKeyAlias none` refusal is ADR 0407's.
+  `HostKeyAlias none` refusal is ADR 0409's.
 
 ## Threat model
 

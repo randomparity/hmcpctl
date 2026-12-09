@@ -41,7 +41,7 @@ _IGNORED = {
         "requires yes or no",
     ),
 }
-# ADR 0407: OpenSSH keeps ``none`` as a literal alias; AsyncSSH reads it as no alias.
+# ADR 0409: OpenSSH keeps ``none`` as a literal alias; AsyncSSH reads it as no alias.
 _NONE_ALIAS = (
     "is none, which OpenSSH reads as an alias and AsyncSSH as no alias; "
     "remove it or name a real alias"

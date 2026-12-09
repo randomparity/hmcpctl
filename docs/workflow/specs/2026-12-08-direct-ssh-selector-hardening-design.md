@@ -1,6 +1,6 @@
 # Harden the ST42 direct SSH selector and share its source checks
 
-Issue #2129, part of #2112. Decision: [ADR 0407](../../adr/0407-refuse-hostkeyalias-none-in-direct-ssh-config.md).
+Issue #2129, part of #2112. Decision: [ADR 0409](../../adr/0409-refuse-hostkeyalias-none-in-direct-ssh-config.md).
 Config grammar: [direct SSH config scope](2026-12-07-direct-ssh-config-scope.md).
 
 ## Problem
@@ -18,7 +18,7 @@ direct SSH checks that `st42_connection.source` composes.
    resolve the operator home directory; set HOME to the account's home directory`; for the
    configured `ssh_key_file` it is `Direct SSH cannot expand the configured SSH key path;
    configure an absolute SSH key path`. Neither message carries a path.
-2. **`HostKeyAlias none`.** Per ADR 0407, the first applicable `HostKeyAlias` whose value is
+2. **`HostKeyAlias none`.** Per ADR 0409, the first applicable `HostKeyAlias` whose value is
    `none` in any case refuses as `Direct SSH config line <n>: HostKeyAlias is none, which OpenSSH
    reads as an alias and AsyncSSH as no alias; remove it or name a real alias`. Later
    applicable values stay ignored. An alias equal to the configured host still returns `None`.
@@ -39,7 +39,7 @@ direct SSH checks that `st42_connection.source` composes.
   their own `HOME` and `~/.ssh/config`.
 - Invariants: for a first applicable alias of `none` in any case, the selector refuses before
   any connection instead of choosing one parser's reading; refusals never echo a value or path.
-- Accepted: a configuration whose first applicable alias is `none` stops admitting (ADR 0407);
+- Accepted: a configuration whose first applicable alias is `none` stops admitting (ADR 0409);
   a relative `HOME` is used as given, as before.
 - Covered elsewhere: config grammar and applicability (ADR 0400, ADR 0408); a mixed-case alias,
   which OpenSSH lowercases and AsyncSSH does not, is owned by #2134.
