@@ -483,7 +483,9 @@ async def test_decommission_refuses_an_untrusted_vios_feed(
     mock_hmc, monkeypatch, dry_run
 ) -> None:
     _mock_no_connection_system(mock_hmc)
-    identity = (SYSTEM_UUID, SYSTEM_NAME, LPAR_UUID, "lpar-a", None)
+    identity = decommission_module._ResolvedInventoryIdentity(
+        SYSTEM_UUID, SYSTEM_NAME, LPAR_UUID, "lpar-a", None
+    )
     snapshot = ("lpar-a", 3, "not activated")
     precheck = AsyncMock()
     monkeypatch.setattr(
