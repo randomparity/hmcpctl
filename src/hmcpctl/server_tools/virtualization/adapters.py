@@ -13,8 +13,8 @@ from ..._app import run_limited_collection, with_client
 from ...client.client_contracts import AdapterType, StorageAdapterType
 from ...client.core import HMCClient
 from ...documents.adapters import (
+    ClientNetworkAdapterPatch,
     validate_network_adapter_creation_fields,
-    validate_network_adapter_update_fields,
 )
 from ...operations.virtualization.adapters import (
     _validate_network_update_target,
@@ -245,19 +245,16 @@ def hmc_update_network_adapter(
     _validate_network_update_target(
         lpar_name_or_uuid, adapter_uuid, system_name_or_uuid
     )
-    fields: dict[str, Any] = {
-        "tagged": tagged,
-        "addl_vlan_ids": addl_vlan_ids,
-        "vlan_action": vlan_action,
-        "qos_priority": qos_priority,
-        "vsi_manager_id": vsi_manager_id,
-        "vsi_type_id": vsi_type_id,
-        "vsi_type_version": vsi_type_version,
-        "remove_vsi_profile": remove_vsi_profile,
-    }
-    validate_network_adapter_update_fields(**fields)
-    if addl_vlan_ids is not None:
-        fields["addl_vlan_ids"] = addl_vlan_ids.copy()
+    patch = ClientNetworkAdapterPatch(
+        tagged=tagged,
+        addl_vlan_ids=addl_vlan_ids,
+        vlan_action=vlan_action,
+        qos_priority=qos_priority,
+        vsi_manager_id=vsi_manager_id,
+        vsi_type_id=vsi_type_id,
+        vsi_type_version=vsi_type_version,
+        remove_vsi_profile=remove_vsi_profile,
+    )
 
     async def operation(hmc: HMCClient):
         return asdict(
@@ -265,10 +262,10 @@ def hmc_update_network_adapter(
                 hmc,
                 lpar_name_or_uuid,
                 adapter_uuid,
+                patch,
                 system_name_or_uuid=system_name_or_uuid,
                 exclusive_writer_window=True,
                 ownership_override=ownership_override,
-                **fields,
             )
         )
 

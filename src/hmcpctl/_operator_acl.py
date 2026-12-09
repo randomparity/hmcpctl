@@ -92,7 +92,10 @@ def _darwin_rights(fd: int) -> int:
         lib.acl_free(acl)
 
 
-def _linux_mounts() -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
+_MountRecord = tuple[bytes, bytes, frozenset[bytes]]
+
+
+def _linux_mounts() -> dict[bytes, _MountRecord | None]:
     with Path("/proc/self/mountinfo").open("rb") as stream:
         data = stream.read(2 * 1024 * 1024 + 1)
     if len(data) > 2 * 1024 * 1024:
@@ -100,28 +103,39 @@ def _linux_mounts() -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
     return _parse_mounts(data)
 
 
-def _parse_mounts(data: bytes) -> dict[bytes, tuple[bytes, bytes, frozenset[bytes]]]:
-    mounts = {}
+def _parse_mount(line: bytes) -> _MountRecord | None:
+    before, separator, after = line.partition(b" - ")
+    fields = before.split(b" ")
+    kinds = after.split(b" ")
+    if (
+        not separator
+        or len(fields) < 6
+        or len(kinds) != 3
+        or b"" in fields
+        or b"" in kinds
+        or not fields[1].isdigit()
+        or not fields[4].startswith(b"/")
+    ):
+        return None
+    options = frozenset(fields[5].split(b","))
+    if len(options.intersection({b"ro", b"rw"})) != 1 or b"" in options:
+        return None
+    return kinds[0], fields[2], options
+
+
+def _parse_mounts(data: bytes) -> dict[bytes, _MountRecord | None]:
+    """Map mount ID to its record, or to None when the record is unusable.
+
+    A record that is malformed or whose ID repeats is poisoned rather than
+    dropped, so only a lookup of that ID refuses. A line whose ID cannot be
+    read could be any mount, including the checked one, so it rejects the table.
+    """
+    mounts: dict[bytes, _MountRecord | None] = {}
     for line in data.removesuffix(b"\n").split(b"\n"):
-        before, separator, after = line.partition(b" - ")
-        fields = before.split(b" ")
-        kinds = after.split(b" ")
-        if (
-            not separator
-            or len(fields) < 6
-            or len(kinds) != 3
-            or b"" in fields
-            or b"" in kinds
-            or not fields[1].isdigit()
-            or not fields[4].startswith(b"/")
-            or not fields[0].isdigit()
-            or fields[0] in mounts
-        ):
+        mount_id = line.split(b" ", 1)[0]
+        if not mount_id.isdigit():
             raise ValueError("cannot interpret Linux mount metadata")
-        options = frozenset(fields[5].split(b","))
-        if len(options.intersection({b"ro", b"rw"})) != 1 or b"" in options:
-            raise ValueError("cannot verify Linux mount options")
-        mounts[fields[0]] = (kinds[0], fields[2], options)
+        mounts[mount_id] = None if mount_id in mounts else _parse_mount(line)
     return mounts
 
 
@@ -170,7 +184,10 @@ def access_checks():
         mounts = _linux_mounts()
 
         def check(fd: int, directory: bool) -> bool:
-            mount = mounts.get(_linux_mount(fd))
+            mount_id = _linux_mount(fd)
+            mount = mounts.get(mount_id)
+            if mount is None and mount_id in mounts:
+                raise ValueError("cannot interpret Linux mount metadata")
             device = os.fstat(fd).st_dev
             device_number = f"{os.major(device)}:{os.minor(device)}".encode("ascii")
             # btrfs reports a per-subvolume anonymous st_dev that never equals
