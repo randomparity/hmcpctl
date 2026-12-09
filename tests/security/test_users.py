@@ -5,7 +5,7 @@ import pytest
 from conftest import live_fixture, make_config
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.documents.access import build_hmc_user_document
+from hmcpctl.documents.access import UserProfileFields, build_hmc_user_document
 from hmcpctl.xmlutil import leaf_text
 
 CONSOLE = "console-1"
@@ -29,17 +29,19 @@ xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
 
 def test_user_profile_builder_uses_documented_fields_and_escapes() -> None:
     xml = build_hmc_user_document(
+        UserProfileFields(
+            authentication_type="Local",
+            password="<&",
+            associated_task_role="role&1",
+            associated_resource_roles=["role<2"],
+            password_expiry=30,
+            verify_session_timeout=15,
+            idle_session_timeout=15,
+            user_inactivity=60,
+            minimum_password_age=1,
+            allow_ssh_remote_access=False,
+        ),
         user_id="a&b",
-        authentication_type="Local",
-        password="<&",
-        associated_task_role="role&1",
-        associated_resource_roles=["role<2"],
-        password_expiry=30,
-        verify_session_timeout=15,
-        idle_session_timeout=15,
-        user_inactivity=60,
-        minimum_password_age=1,
-        allow_ssh_remote_access=False,
     )
     assert "UserProfile" in xml
     assert "HmcUser" not in xml
@@ -107,10 +109,12 @@ def test_user_profile_builder_places_remote_user_id_where_the_hmc_expects_it():
 
     children = _profile_children(
         build_hmc_user_document(
+            UserProfileFields(
+                authentication_type="Kerberos",
+                associated_task_role="hmcviewer",
+                remote_user_id="primary/instance@EXAMPLE.TEST",
+            ),
             user_id="u",
-            authentication_type="Kerberos",
-            associated_task_role="hmcviewer",
-            remote_user_id="primary/instance@EXAMPLE.TEST",
         )
     )
     assert children.index("RemoteUserID") < children.index("AssociatedTaskRole")
@@ -121,21 +125,23 @@ def test_user_profile_builder_follows_the_documented_shape() -> None:
     from xml.etree import ElementTree as ET
 
     xml = build_hmc_user_document(
+        UserProfileFields(
+            authentication_type="Local",
+            password="p",
+            description="d",
+            associated_task_role="hmcviewer",
+            associated_resource_roles=["AllSystemResources"],
+            password_expiry=30,
+            session_timeout=1,
+            verify_session_timeout=15,
+            idle_session_timeout=2,
+            user_inactivity=3,
+            minimum_password_age=4,
+            allow_web_remote_access=False,
+            allow_ssh_remote_access=False,
+            remote_user_id="r",
+        ),
         user_id="u",
-        authentication_type="Local",
-        password="p",
-        description="d",
-        associated_task_role="hmcviewer",
-        associated_resource_roles=["AllSystemResources"],
-        password_expiry=30,
-        session_timeout=1,
-        verify_session_timeout=15,
-        idle_session_timeout=2,
-        user_inactivity=3,
-        minimum_password_age=4,
-        allow_web_remote_access=False,
-        allow_ssh_remote_access=False,
-        remote_user_id="r",
     )
     children = [child.tag.rsplit("}", 1)[-1] for child in ET.fromstring(xml)]
     sent = [name for name in _SCHEMA_SEQUENCE if name in children]
@@ -175,21 +181,23 @@ def test_user_profile_builder_marks_each_element_as_the_hmc_lists_it() -> None:
     captured.update(facets_by_tag(live_fixture("rest-user-profile-kerberos")["body"]))
     built = facets_by_tag(
         build_hmc_user_document(
+            UserProfileFields(
+                authentication_type="Local",
+                password="p",
+                description="d",
+                associated_task_role="hmcviewer",
+                associated_resource_roles=["AllSystemResources"],
+                password_expiry=30,
+                session_timeout=1,
+                verify_session_timeout=15,
+                idle_session_timeout=2,
+                user_inactivity=3,
+                minimum_password_age=4,
+                allow_web_remote_access=False,
+                allow_ssh_remote_access=False,
+                remote_user_id="r",
+            ),
             user_id="u",
-            authentication_type="Local",
-            password="p",
-            description="d",
-            associated_task_role="hmcviewer",
-            associated_resource_roles=["AllSystemResources"],
-            password_expiry=30,
-            session_timeout=1,
-            verify_session_timeout=15,
-            idle_session_timeout=2,
-            user_inactivity=3,
-            minimum_password_age=4,
-            allow_web_remote_access=False,
-            allow_ssh_remote_access=False,
-            remote_user_id="r",
         )
     )
 
@@ -214,7 +222,7 @@ def test_user_profile_builder_sends_the_empty_password_element_as_the_hmc_serves
         )
         return element
 
-    xml = build_hmc_user_document(user_id="u")
+    xml = build_hmc_user_document(UserProfileFields(), user_id="u")
     served = password_element(live_fixture("rest-user-profile")["body"])
     sent = password_element(xml)
 
@@ -232,7 +240,7 @@ def test_user_profile_builder_sends_the_hmcs_lowercase_authentication_type(
 ) -> None:
     """V10R3 lists every profile's AuthenticationType in lower case, and refused a
     create carrying ``Local`` with REST0001 (2026-10-06 users arm, #632)."""
-    xml = build_hmc_user_document(authentication_type=requested)
+    xml = build_hmc_user_document(UserProfileFields(authentication_type=requested))
 
     assert (
         f'<AuthenticationType ksv="V1_17_0" kb="CUD" kxe="false">{wire}</AuthenticationType>'
@@ -242,13 +250,13 @@ def test_user_profile_builder_sends_the_hmcs_lowercase_authentication_type(
 
 def test_user_profile_builder_rejects_unknown_authentication_type() -> None:
     with pytest.raises(ValueError, match="authentication_type"):
-        build_hmc_user_document(authentication_type="radius")
+        build_hmc_user_document(UserProfileFields(authentication_type="radius"))
 
 
 def test_user_profile_builder_distinguishes_omitted_and_cleared_roles() -> None:
-    omitted = build_hmc_user_document()
+    omitted = build_hmc_user_document(UserProfileFields())
     cleared = build_hmc_user_document(
-        associated_task_role="", associated_resource_roles=[]
+        UserProfileFields(associated_task_role="", associated_resource_roles=[])
     )
     assert "AssociatedTaskRole" not in omitted
     assert "AssociatedResourceRoles" not in omitted

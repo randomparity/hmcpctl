@@ -37,7 +37,7 @@ from defusedxml import ElementTree as DET
 from pydantic import BaseModel
 
 from hmcpctl import documents, jobs
-from hmcpctl.documents.access import build_hmc_user_document
+from hmcpctl.documents.access import UserProfileFields, build_hmc_user_document
 from hmcpctl.documents.logon import build_logon_request_document
 from hmcpctl.documents.lpar import build_lpar_document
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
@@ -430,8 +430,10 @@ def test_ldap_search_filter_accepts_an_ordinary_conjunction():
 
 def test_hmc_user_description_cannot_add_a_second_user_id():
     xml = build_hmc_user_document(
+        UserProfileFields(
+            description="</Description><UserID>root</UserID><Description>x"
+        ),
         user_id="alice",
-        description="</Description><UserID>root</UserID><Description>x",
     )
 
     parsed = DET.fromstring(xml.encode("utf-8"))
@@ -571,12 +573,12 @@ def test_escaping_is_the_identity_for_ordinary_values(value):
 def test_characters_xml_cannot_carry_are_rejected(value, codepoint):
     """Escaping cannot rescue these, so the boundary refuses them by name."""
     with pytest.raises(ValueError, match=re.escape(codepoint)):
-        build_hmc_user_document(user_id=value)
+        build_hmc_user_document(UserProfileFields(), user_id=value)
 
 
 @pytest.mark.parametrize("value", ["a\tb", "a\nb", "a\rb", "caf\u00e9", "\U0001f600"])
 def test_characters_xml_can_carry_are_accepted(value):
-    xml = build_hmc_user_document(user_id=value)
+    xml = build_hmc_user_document(UserProfileFields(), user_id=value)
 
     assert DET.fromstring(xml.encode("utf-8")) is not None
 

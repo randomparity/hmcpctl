@@ -6,6 +6,7 @@ changes to a ``do/*`` payload do not require editing lifecycle code.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from typing import Literal, get_args
 from uuid import UUID
@@ -126,11 +127,11 @@ def validate_power_on_activation(
 ) -> None:
     """Validate the PowerOn activation vocabularies for direct callers.
 
-    Exposed the way ``validate_logical_unit_types`` is, because the builder is
-    not the only place that must refuse: ``submit_power_on_lpar`` returns early when the
-    partition is already running, reaching an activation-consuming exit without
-    ever building a document. Both sites call this, so the permitted sets and
-    the wording live in one place.
+    ``PowerOnActivation.__post_init__`` is the only production caller, so every
+    activation that reaches ``submit_power_on_lpar`` or ``power_on_lpar_job`` has
+    already passed it, including on the early return for an already-running
+    partition that never builds a document. The permitted sets and the wording
+    live here.
     """
     if bootmode not in BOOT_MODES:
         allowed = ", ".join(sorted(BOOT_MODES))
@@ -175,31 +176,51 @@ def _validate_netboot_options(
         raise ValueError("PowerOn netboot coordinates require operation_type=netboot")
 
 
+@dataclass(frozen=True, slots=True)
+class PowerOnActivation:
+    """Activation-mode options for an LPAR PowerOn or netboot job.
+
+    Construction validates through ``validate_power_on_activation``, so an
+    instance cannot exist in an invalid combination.
+    """
+
+    boot_mode: BootMode = "norm"
+    partition_profile_uuid: str | None = None
+    operation_type: PowerOnOperationType | None = None
+    keylock: PowerOnKeylock | None = None
+    netboot: Netboot | None = None
+
+    def __post_init__(self) -> None:
+        validate_power_on_activation(
+            self.boot_mode,
+            self.operation_type,
+            self.keylock,
+            profile_uuid=self.partition_profile_uuid,
+            netboot=self.netboot,
+        )
+
+
 def power_on_lpar_job(
-    profile_uuid: str | None = None,
-    bootmode: BootMode = "norm",
-    operation_type: PowerOnOperationType | None = None,
-    keylock: PowerOnKeylock | None = None,
+    activation: PowerOnActivation | None = None,
     *,
-    netboot: Netboot | None = None,
     slot_physical_location_code: str | None = None,
 ) -> str:
     """Build a PowerOn request for one logical partition.
 
-    ``bootmode``, ``operation_type`` and ``keylock`` are the job's own closed
-    vocabularies and are refused here, before any XML is built. ``profile_uuid``
-    is the UUID of the partition profile to activate against, not a connection
-    profile; it has no vocabulary to check against, so an empty value is omitted
-    rather than refused. An omitted ``keylock`` sends no parameter, leaving the
-    keylock position to the HMC. A call passing none of the four emits the
-    document this builder has always emitted.
+    ``activation`` carries the job's closed vocabularies, already refused at its
+    construction, before any XML is built. Its ``partition_profile_uuid`` is the
+    UUID of the partition profile to activate against, not a connection profile;
+    it has no vocabulary to check against, so an empty value is omitted rather
+    than refused. An omitted ``keylock`` sends no parameter, leaving the keylock
+    position to the HMC. A call passing no activation emits the document this
+    builder has always emitted.
 
     Ordinary activate omits OperationType (ADR 0161). Network boot uses the
     verified static IPv4 envelope and the physical location from profile discovery.
     """
-    validate_power_on_activation(
-        bootmode, operation_type, keylock, profile_uuid=profile_uuid, netboot=netboot
-    )
+    activation = activation or PowerOnActivation()
+    profile_uuid = activation.partition_profile_uuid
+    netboot = activation.netboot
     if netboot is not None and profile_uuid is not None:
         if not slot_physical_location_code or not slot_physical_location_code.strip():
             raise ValueError("PowerOn netboot requires slot_physical_location_code")
@@ -221,11 +242,11 @@ def power_on_lpar_job(
         )
     if slot_physical_location_code is not None:
         raise ValueError("slot_physical_location_code requires operation_type=netboot")
-    parameters = {"force": "false", "novsi": "true", "bootmode": bootmode}
+    parameters = {"force": "false", "novsi": "true", "bootmode": activation.boot_mode}
     if profile_uuid:
         parameters["LogicalPartitionProfile"] = profile_uuid
-    if keylock:
-        parameters["keylock"] = keylock
+    if activation.keylock:
+        parameters["keylock"] = activation.keylock
     return build_job_request("PowerOn", "LogicalPartition", parameters)
 
 

@@ -15,7 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
-from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, Netboot, job_outcome
+from hmcpctl.jobs import (
+    SUCCESSFUL_JOB_STATUSES,
+    Netboot,
+    PowerOnActivation,
+    job_outcome,
+)
 from hmcpctl.operations.lpar.activation import power_on_lpar
 from hmcpctl.operations.lpar.console import _console_names
 from hmcpctl.operations.lpar.profiles.sync import profile_adapter_warnings
@@ -410,9 +415,11 @@ async def _observe_boot(hmc, f, prepare_directed, running, released):
             hmc,
             f.partition,
             system_name_or_uuid=f.system,
-            partition_profile_uuid=f.profile_uuid,
-            operation_type="netboot",
-            netboot=f.netboot,
+            activation=PowerOnActivation(
+                partition_profile_uuid=f.profile_uuid,
+                operation_type="netboot",
+                netboot=f.netboot,
+            ),
             wait=True,
         )
         job = result.job or {}

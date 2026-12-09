@@ -1,0 +1,7 @@
+36 1 0:30 /root / rw,relatime shared:1 - btrfs /dev/<disk>p3 rw,seclabel,compress=zstd:1,ssd,space_cache=v2,subvolid=256,subvol=/root
+24 36 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+25 36 0:22 / /sys rw,nosuid,nodev,noexec,relatime shared:2 - sysfs sysfs rw,seclabel
+27 36 0:24 / /run rw,nosuid,nodev shared:23 - tmpfs tmpfs rw,seclabel,size=<size>k,mode=755
+40 27 0:5 net:[4026500001] /run/docker/netns/<netns-a> rw shared:900 - nsfs nsfs rw
+41 27 0:5 net:[4026500002] /run/docker/netns/<netns-b> rw shared:901 - nsfs nsfs rw
+42 27 0:5 mnt:[4026500003] /run/docker/netns/<netns-c> rw shared:902 - nsfs nsfs rw

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any
 
 from pydantic import BeforeValidator, Field
@@ -12,77 +12,38 @@ from hmcpctl.client.core import HMCClient
 from ...documents.access import (
     AUTHENTICATION_TYPES,
     DEFAULT_USER_DESCRIPTION,
-    AuthenticationType,
+    UserProfileFields,
     build_hmc_user_document,
+    require_timeout_minutes,
 )
 from ...errors import HMCError
 from ...xmlutil import leaf_text
 
-
-def _require_timeout_minutes(value: object) -> object:
-    """Refuse a VerifySessionTimeout that is not a whole number of minutes.
-
-    The reference sends ``15`` and documents minutes with no upper bound; the V10R3
-    capture reads ``0``. ``bool`` subclasses ``int``, so it is refused by name.
-    """
-    if isinstance(value, bool) or (isinstance(value, int) and value < 0):
-        raise ValueError(
-            f"verify_session_timeout {value!r} must be a non-negative whole "
-            "number of minutes"
-        )
-    return value
-
-
 #: The tool parameter type. FastMCP validates arguments in lax mode, overriding even a
 #: field-level ``strict``, so JSON ``true`` would become 1 without the validator.
-TimeoutMinutes = Annotated[int, Field(ge=0), BeforeValidator(_require_timeout_minutes)]
+TimeoutMinutes = Annotated[int, Field(ge=0), BeforeValidator(require_timeout_minutes)]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CreateUserRequest:
-    """Fields required to create an HMC user profile."""
+    """A user ID with the profile fields to create it with.
+
+    The HMC requires a password and an authentication type on create.
+    """
 
     user_id: str
-    password: str
-    authentication_type: AuthenticationType
-    description: str | None = None
-    associated_task_role: str | None = None
-    associated_resource_roles: list[str] | None = None
-    password_expiry: int | None = None
-    session_timeout: int | None = None
-    verify_session_timeout: int | None = None
-    idle_session_timeout: int | None = None
-    user_inactivity: int | None = None
-    minimum_password_age: int | None = None
-    allow_web_remote_access: bool | None = None
-    allow_ssh_remote_access: bool | None = None
-    remote_user_id: str | None = None
+    fields: UserProfileFields
 
     def __post_init__(self) -> None:
-        _require_timeout_minutes(self.verify_session_timeout)
+        if self.fields.password is None or self.fields.authentication_type is None:
+            raise ValueError(
+                "A create needs both a password and an authentication_type"
+            )
 
 
-@dataclass(frozen=True)
-class ModifyUserPatch:
+@dataclass(frozen=True, slots=True)
+class ModifyUserPatch(UserProfileFields):
     """User-profile fields to replace; omitted values remain unchanged."""
-
-    password: str | None = None
-    description: str | None = None
-    authentication_type: AuthenticationType | None = None
-    associated_task_role: str | None = None
-    associated_resource_roles: list[str] | None = None
-    password_expiry: int | None = None
-    session_timeout: int | None = None
-    verify_session_timeout: int | None = None
-    idle_session_timeout: int | None = None
-    user_inactivity: int | None = None
-    minimum_password_age: int | None = None
-    allow_web_remote_access: bool | None = None
-    allow_ssh_remote_access: bool | None = None
-    remote_user_id: str | None = None
-
-    def __post_init__(self) -> None:
-        _require_timeout_minutes(self.verify_session_timeout)
 
 
 async def create_user(
@@ -91,10 +52,10 @@ async def create_user(
     request: CreateUserRequest,
 ) -> dict[str, Any] | None:
     """Create an HMC user profile, describing it as the HMC does when unset."""
-    fields = asdict(request)
-    if fields["description"] is None:
-        fields["description"] = DEFAULT_USER_DESCRIPTION
-    document = build_hmc_user_document(**fields)
+    fields = request.fields
+    if fields.description is None:
+        fields = replace(fields, description=DEFAULT_USER_DESCRIPTION)
+    document = build_hmc_user_document(fields, user_id=request.user_id)
     return await hmc.create_hmc_user(console_uuid, document)
 
 
@@ -134,21 +95,21 @@ async def modify_user(
     user_id = _profile_text(
         resource, "UserID", user_profile_uuid, "confirm the UUID with hmc_list_users"
     )
-    fields = asdict(patch)
-    if fields["authentication_type"] is None:
+    if patch.authentication_type is None:
         current = _profile_text(
             resource,
             "AuthenticationType",
             user_profile_uuid,
             "passing authentication_type sets how the user authenticates",
         )
-        fields["authentication_type"] = _AUTHENTICATION_SPELLING.get(current.lower())
-        if fields["authentication_type"] is None:
+        authentication_type = _AUTHENTICATION_SPELLING.get(current.lower())
+        if authentication_type is None:
             raise HMCError(
                 f"User profile {user_profile_uuid!r} returned AuthenticationType "
                 f"{current!r}, which this tool cannot resend (it knows "
                 f"{', '.join(sorted(AUTHENTICATION_TYPES))}); passing "
                 "authentication_type would change how the user authenticates"
             )
-    document = build_hmc_user_document(user_id=user_id, **fields)
+        patch = replace(patch, authentication_type=authentication_type)
+    document = build_hmc_user_document(patch, user_id=user_id)
     return await hmc.modify_hmc_user(console_uuid, user_profile_uuid, document)

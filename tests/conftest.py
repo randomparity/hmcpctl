@@ -65,6 +65,45 @@ _PACKAGE_LOGGER = logging.getLogger("hmcpctl")
 _PRISTINE_SHOWWARNING = warnings.showwarning
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_mounts: opt out of known_good_mount_table and read the host's real "
+        "Linux mount table",
+    )
+
+
+class _LocalPosixMounts(dict):
+    """Every mount ID resolves to a local ext4 record on the descriptor's device."""
+
+    def get(self, key, default=None):
+        return (b"ext4", key, frozenset({b"rw"}))
+
+
+@pytest.fixture(autouse=True)
+def known_good_mount_table(request, monkeypatch):
+    """Keep operator-file tests independent of the host's mount table.
+
+    ``_operator_acl`` reads ``/proc/self/mountinfo`` on Linux, so an unusual
+    host layout (Docker ``nsfs`` mounts, overlay roots) otherwise fails unrelated
+    tests that CI's fresh runners pass. User-namespace ownership maps are pinned to
+    the identity map for the same reason. Tests that read the real table say so with
+    ``@pytest.mark.real_mounts``; tests that need a specific table patch the
+    lookup themselves, which overrides this fixture.
+    """
+    if sys.platform != "linux" or request.node.get_closest_marker("real_mounts"):
+        return
+    from hmcpctl import _operator_acl as acl
+
+    def device_as_mount_id(fd):
+        device = os.fstat(fd).st_dev
+        return f"{os.major(device)}:{os.minor(device)}".encode("ascii")
+
+    monkeypatch.setattr(acl, "_identity_namespace", lambda: True)
+    monkeypatch.setattr(acl, "_linux_mounts", _LocalPosixMounts)
+    monkeypatch.setattr(acl, "_linux_mount", device_as_mount_id)
+
+
 @pytest.fixture(autouse=True)
 def enable_tls_verification_for_tests(monkeypatch):
     """Keep mocked HMC connections secure unless a test opts out explicitly."""

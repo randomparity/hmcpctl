@@ -1,0 +1,5 @@
+600 400 0:90 / / rw,relatime master:50 - overlay overlay rw,seclabel,lowerdir=/<lower-a>:/<lower-b>,upperdir=/<upper>,workdir=/<work>
+601 600 0:91 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+602 600 0:92 / /dev rw,nosuid - tmpfs tmpfs rw,seclabel,size=65536k,mode=755
+603 600 0:93 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs ro,seclabel
+604 600 0:30 /<volume> /workspace rw,relatime - btrfs /dev/<disk>p3 rw,seclabel,subvolid=300,subvol=/<volume>
