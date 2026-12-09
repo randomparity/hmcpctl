@@ -164,13 +164,14 @@ def _admit(
             "HostName, Port, HostKeyAlias, ServerAliveInterval, "
             "ServerAliveCountMax, ConnectTimeout and TCPKeepAlive there",
         )
-    _literal(number, keyword, name, value, host, seen)
+    _literal(number, keyword, value, host, seen)
 
 
 def _literal(
-    number: int, keyword: str, name: str, value: str, host: str, seen: dict[str, str]
+    number: int, keyword: str, value: str, host: str, seen: dict[str, str]
 ) -> None:
     """Check one HostName, Port or HostKeyAlias value; keep the first of each."""
+    name = keyword.lower()
     if not _LITERAL.fullmatch(value):
         raise _refuse(number, keyword, "requires one literal value")
     if name == "port" and not value.isdecimal():
