@@ -9,7 +9,10 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 from urllib.parse import urlsplit
 
-from hmcpctl.client.client_profiles import PartitionKind, read_native_profile
+from hmcpctl.client.client_profiles import (
+    PartitionIdentity,
+    read_native_profile,
+)
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.partition_profile import one
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
@@ -30,14 +33,6 @@ if TYPE_CHECKING:
 
 _LIMIT = 5 * 1024 * 1024
 T = TypeVar("T")
-
-
-@dataclass(frozen=True)
-class PartitionIdentity:
-    uuid: str
-    name: str
-    partition_id: int
-    kind: PartitionKind
 
 
 @dataclass(frozen=True)

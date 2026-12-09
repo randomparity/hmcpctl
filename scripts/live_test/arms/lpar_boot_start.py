@@ -1301,9 +1301,9 @@ def dispatch(args):
 
 def verify_start_snapshot(hmc, p, current, entry):
     """Apply the approved finite matrix to the fresh complete snapshot, without new transport."""
+    from hmcpctl.client.client_profiles import PartitionIdentity
     from hmcpctl.operations.lpar.creation.start import (
         StartAdmission,
-        StartController,
         _observed_bool,
         _power_set,
     )
@@ -1363,7 +1363,7 @@ def verify_start_snapshot(hmc, p, current, entry):
             p["system_uuid"],
             current["system"]["SystemName"],
             requested,
-            tuple(StartController(**c) for c in p["controllers"]),
+            tuple(PartitionIdentity(**c) for c in p["controllers"]),
         )
         planes = {"current": entry["resource"]["PowerControlPartitions"]}
         if saved is not None:

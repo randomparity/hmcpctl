@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from hmcpctl.client.client_profiles import PartitionIdentity
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.memory.creation import (
     PagingProvider,
@@ -16,7 +17,6 @@ from hmcpctl.operations.lpar.memory.creation import (
 )
 from hmcpctl.operations.lpar.memory.paging_observation import (
     PagingObservation,
-    PartitionIdentity,
     observe_paging,
 )
 from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
