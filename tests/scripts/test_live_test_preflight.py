@@ -1961,8 +1961,9 @@ def test_st42_preflight_names_the_ssh_selector_refusal(monkeypatch, tmp_path, ca
 
     assert output == (
         f"{_ST42_PREFIX} direct SSH source: Direct SSH config line 2: User applies "
-        "to the configured host; direct SSH supports only HostName, Port and "
-        "HostKeyAlias there\n"
+        "to the configured host; direct SSH supports only HostName, Port, "
+        "HostKeyAlias, ServerAliveInterval, ServerAliveCountMax, ConnectTimeout "
+        "and TCPKeepAlive there\n"
     )
 
 
