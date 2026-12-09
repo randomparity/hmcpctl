@@ -4,6 +4,7 @@ import pytest
 
 from hmcpctl.operations.affinity.rest import (
     AffinityAssessmentInput,
+    AffinityEvidence,
     assess_affinity,
 )
 
@@ -152,3 +153,23 @@ def test_result_evidence_is_immutable() -> None:
 
     with pytest.raises((AttributeError, TypeError)):
         result.evidence.captured_score = 0  # type: ignore[misc]
+
+
+def test_evidence_from_input_copies_fields_and_isoformats_datetimes() -> None:
+    value = _input(current_score=71, configured_minimum=60)
+    evidence = AffinityEvidence.from_input(value)
+    assert evidence.captured_at == value.captured_at.isoformat()
+    assert evidence.assessed_at == value.assessed_at.isoformat()
+    for name in (
+        "captured_score",
+        "current_score",
+        "predicted_score",
+        "policy_state",
+        "captured_policy_state",
+        "configured_minimum",
+        "captured_minimum",
+        "stale_after_seconds",
+        "regression_threshold",
+        "optimization_threshold",
+    ):
+        assert getattr(evidence, name) == getattr(value, name)
