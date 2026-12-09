@@ -41,6 +41,19 @@ _IGNORED = {
         "requires yes or no",
     ),
 }
+# ADR 0407: OpenSSH keeps ``none`` as a literal alias; AsyncSSH reads it as no alias.
+_NONE_ALIAS = (
+    "is none, which OpenSSH reads as an alias and AsyncSSH as no alias; "
+    "remove it or name a real alias"
+)
+_HOME_REMEDY = (
+    "Direct SSH cannot resolve the operator home directory; "
+    "set HOME to the account's home directory"
+)
+_KEY_PATH_REMEDY = (
+    "Direct SSH cannot expand the configured SSH key path; "
+    "configure an absolute SSH key path"
+)
 _BOUND: ContextVar[tuple[HMCConfig, DirectSSH] | None] = ContextVar(
     "direct_ssh_connection", default=None
 )
@@ -151,6 +164,13 @@ def _admit(
             "HostName, Port, HostKeyAlias, ServerAliveInterval, "
             "ServerAliveCountMax, ConnectTimeout and TCPKeepAlive there",
         )
+    _literal(number, keyword, name, value, host, seen)
+
+
+def _literal(
+    number: int, keyword: str, name: str, value: str, host: str, seen: dict[str, str]
+) -> None:
+    """Check one HostName, Port or HostKeyAlias value; keep the first of each."""
     if not _LITERAL.fullmatch(value):
         raise _refuse(number, keyword, "requires one literal value")
     if name == "port" and not value.isdecimal():
@@ -158,6 +178,8 @@ def _admit(
     if name in seen:
         return
     seen[name] = value
+    if name == "hostkeyalias" and value.lower() == "none":
+        raise _refuse(number, keyword, _NONE_ALIAS)
     if (name == "hostname" and value != host) or (
         name == "port" and value.lstrip("0") != "22"
     ):
@@ -195,6 +217,32 @@ def _trust_target(path: Path, *, directory: bool = False) -> str:
     )
 
 
+def _home_path(path: Path, remedy: str) -> Path:
+    try:
+        return path.expanduser()
+    except RuntimeError:
+        raise ValueError(remedy) from None
+
+
+def _host_key_alias(config: HMCConfig, directory: Path) -> str | None:
+    alias = _settings(directory / "config", config.host)
+    return None if alias == config.host else alias
+
+
+def _trust_sources(
+    config: HMCConfig, directory: Path
+) -> tuple[str | None, str | None, str | None]:
+    """Return the known-hosts file, X.509 bundle and X.509 directory in effect."""
+    if not config.ssh_verify_host_key:
+        return None, None, None
+    bundle, certs = directory / "ca-bundle.crt", directory / "crt"
+    return (
+        _trust_target(directory / "known_hosts"),
+        _trust_target(bundle) if os.access(bundle, os.R_OK) else None,
+        _trust_target(certs, directory=True) if certs.is_dir() else None,
+    )
+
+
 def _selection(config: HMCConfig):
     config.validate_credentials(require_password=not config.ssh_key_file)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", config.host):
@@ -205,30 +253,19 @@ def _selection(config: HMCConfig):
         prepared_user = None
     if prepared_user != config.user:
         raise ValueError("ST42 requires the same prepared SSH and native account")
-    directory = Path.home() / ".ssh"
-    alias = _settings(directory / "config", config.host)
-    if alias and (alias.lower() == "none" or alias == config.host):
-        alias = None
+    directory = _home_path(Path("~/.ssh"), _HOME_REMEDY)
+    alias = _host_key_alias(config, directory)
     key = companion = identity = pair = None
     if config.ssh_key_file:
-        key, companion, pair = _load_key(Path(config.ssh_key_file).expanduser())
+        key_path = _home_path(Path(config.ssh_key_file), _KEY_PATH_REMEDY)
+        key, companion, pair = _load_key(key_path)
         identity = hashlib.sha256(pair.public_data).hexdigest()
-    known_hosts = x509_bundle = x509_directory = None
-    if config.ssh_verify_host_key:
-        known_hosts = _trust_target(directory / "known_hosts")
-        bundle, certs = directory / "ca-bundle.crt", directory / "crt"
-        if os.access(bundle, os.R_OK):
-            x509_bundle = _trust_target(bundle)
-        if certs.is_dir():
-            x509_directory = _trust_target(certs, directory=True)
     return DirectSSH(
         config.host,
         22,
         config.user,
         alias,
-        known_hosts,
-        x509_bundle,
-        x509_directory,
+        *_trust_sources(config, directory),
         key,
         companion,
         identity,
