@@ -21,6 +21,7 @@ from hmcpctl.jobs import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
+    PollSchedule,
     job_identifier,
     job_outcome,
     power_off_lpar_job,
@@ -957,7 +958,7 @@ async def _power_off(
         power_off_lpar_job(immediate=immediate),
     )
     completed_job = await wait_for_submitted_job(
-        hmc, submitted_job, True, timeout_seconds, poll_interval
+        hmc, submitted_job, PollSchedule(timeout_seconds, poll_interval)
     )
     submitted_id = job_identifier(submitted_job) if submitted_job is not None else None
     outcome = job_outcome(submitted_id or "", completed_job)

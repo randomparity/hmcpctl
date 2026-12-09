@@ -12,6 +12,7 @@ from hmcpctl.client.core import HMCClient
 from ...errors import HMCError
 from ...jobs import (
     TERMINAL_JOB_STATUSES,
+    PollSchedule,
     validate_wait_timing,
     vios_stdout,
     wait_for_submitted_job,
@@ -70,7 +71,7 @@ async def _wait_for_platform_update(
                 "returned a nonterminal response without a selfLink"
             )
     return await wait_for_submitted_job(
-        hmc, raw_job, wait, timeout_seconds, poll_interval
+        hmc, raw_job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     )
 
 
@@ -104,7 +105,9 @@ async def update_console_software(
         f"/rest/api/uom/ManagementConsole/{console_path_id}/do/UpdateManagementConsole",
         update_hmc_job(repository),
     )
-    return await wait_for_submitted_job(hmc, job, wait, timeout_seconds, poll_interval)
+    return await wait_for_submitted_job(
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
+    )
 
 
 async def submit_available_hmc_ptfs_query(
@@ -124,7 +127,9 @@ async def submit_available_hmc_ptfs_query(
         "/do/ListManagementConsoleUpdates",
         list_management_console_updates_job(),
     )
-    return await wait_for_submitted_job(hmc, job, wait, timeout_seconds, poll_interval)
+    return await wait_for_submitted_job(
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
+    )
 
 
 async def update_vios(
@@ -148,7 +153,7 @@ async def update_vios(
         update_vios_job(repository),
     )
     result = await wait_for_submitted_job(
-        hmc, job, wait, timeout_seconds, poll_interval
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     )
     return _with_vios_stdout(result, wait)
 
@@ -174,7 +179,7 @@ async def upgrade_vios(
         upgrade_vios_job(repository),
     )
     result = await wait_for_submitted_job(
-        hmc, job, wait, timeout_seconds, poll_interval
+        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     )
     return _with_vios_stdout(result, wait)
 

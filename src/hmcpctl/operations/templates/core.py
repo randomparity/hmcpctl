@@ -13,6 +13,7 @@ from ...jobs import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
+    PollSchedule,
     validate_wait_timing,
     wait_for_submitted_job,
 )
@@ -133,7 +134,7 @@ async def deploy_partition_template(
             raise
         raise translated from exc
     selected_job = await wait_for_submitted_job(
-        hmc, submitted_job, wait, timeout_seconds, poll_interval
+        hmc, submitted_job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     )
     if not wait:
         return {
