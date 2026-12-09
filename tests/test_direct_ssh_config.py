@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import shutil
+import socket
 import subprocess
 import sys
 
 import asyncssh
 import pytest
 
+from hmcpctl.config import HMCConfig
 from hmcpctl.ssh import _direct
 
 HOST = "hmc-R1.example"
@@ -42,6 +47,10 @@ ADMITTED = [
         "first",
     ),
     ("Host hmc-R1.example\n HostKeyAlias first\nHost *\n HostKeyAlias none\n", "first"),
+    (
+        "Host hmc-R1.example\n HostKeyAlias first.example\nHost *\n HostKeyAlias Later.example\n",
+        "first.example",
+    ),
     ("Port 022\nHost *\n Port 2222\n", None),
     ("# comment\n\n  \t\nHost other-host\n# Match exec x\n User x\n", None),
     ("ServerAliveInterval 30\nServerAliveCountMax 3\nHost other-host\n User x\n", None),
@@ -128,6 +137,9 @@ def test_admitted_settings_match_openssh(tmp_path, text, alias):
         ("Host *\n HostKeyAlias none\n", 2, "HostKeyAlias"),
         ("Host hmc-R1.example\n HostKeyAlias NONE\n", 2, "HostKeyAlias"),
         ("HostKeyAlias NoNe\nHost *\n HostKeyAlias second\n", 1, "HostKeyAlias"),
+        ("Host *\n HostKeyAlias MiXeD-alias.example\n", 2, "HostKeyAlias"),
+        ("HostKeyAlias Z\nHost *\n HostKeyAlias second\n", 1, "HostKeyAlias"),
+        ("Host hmc-R1.example\n HostKeyAlias hmc-R1.example\n", 2, "HostKeyAlias"),
         ("Host other-host\n Match exec x\n", 2, "Match"),
         ("Host other-host\n Include other\n", 2, "Include"),
         ("match all\n", 1, "match"),
@@ -211,3 +223,305 @@ def test_none_alias_refusal_names_the_parser_split_without_the_value(tmp_path):
         "alias and AsyncSSH as no alias; remove it or name a real alias"
     )
     assert "NoNe" not in str(caught.value)
+
+
+def test_mixed_case_alias_refusal_names_the_parser_split_without_the_value(tmp_path):
+    path = tmp_path / "config"
+    path.write_text(
+        "Host other-host\n User x\nHost *\n HostKeyAlias MiXeD-alias.example\n"
+    )
+    with pytest.raises(ValueError) as caught:
+        _direct._settings(path, HOST)
+    assert str(caught.value) == (
+        "Direct SSH config line 4: HostKeyAlias has uppercase letters, which OpenSSH "
+        "lowercases and AsyncSSH matches as written; write the alias in lowercase"
+    )
+    assert "mixed-alias" not in str(caught.value).lower()
+
+
+# A fixed public key keeps parametrized test ids identical across xdist workers.
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyCXEeEGf6lYznW/CYkU4X/TCU+5s7M+XcJj57kLJpb"
+LOOKUP = "hmc-r1.test"
+# AsyncSSH raises OverflowError, not ValueError, importing this negative exponent.
+NEGATIVE_EXPONENT_RSA = base64.b64encode(
+    b"".join(
+        len(part).to_bytes(4, "big") + part
+        for part in (b"ssh-rsa", b"\x80\x01", b"\x00" + b"\xc5" * 128)
+    )
+).decode()
+UNLOADABLE_REFUSAL = "is an entry AsyncSSH cannot read; correct or remove the line"
+EMPTY_NAME_REFUSAL = (
+    "has an empty or empty-hashed host pattern, which AsyncSSH can match once it "
+    "ignores the peer address; remove the pattern"
+)
+PATTERN_REFUSAL = (
+    "host pattern has uppercase letters, which OpenSSH lowercases and AsyncSSH "
+    "matches as written; write the pattern in lowercase"
+)
+# One entry each; OpenSSH and AsyncSSH read every one differently for LOOKUP.
+SPLIT_ENTRIES = [
+    f"HmC-R1.test {KEY}\n",
+    f"h?C-r1.test {KEY}\n",
+    f"*,!HMC-R1.test {KEY}\n",
+    f"@cert-authority HMC-R1.test {KEY}\n",
+    f"@revoked x,HMC-R1.test {KEY}\n",
+    f"@cert-authority #x,*,!HMC-R1.test {KEY}\n",
+    f"@revoked #x,*,!HMC-R1.test {KEY}\n",
+    f"@ cert-authority *,!HMC-R1.test {KEY}\n",
+    f"@\trevoked *,!HMC-R1.test {KEY}\n",
+]
+
+
+SPACING_REFUSAL = (
+    "has a line break, NUL or space other than space and tab, which OpenSSH and "
+    "AsyncSSH read differently; remove it"
+)
+# One entry each; OpenSSH and AsyncSSH read every one differently for LOOKUP.
+SPACING_ENTRIES = [
+    f"# c\r{LOOKUP} {KEY}\n",
+    f"# c\v{LOOKUP} {KEY}\n",
+    f"# c\f{LOOKUP} {KEY}\n",
+    f"# c\u0085{LOOKUP} {KEY}\n",
+    f"# c\u2028{LOOKUP} {KEY}\n",
+    f"{LOOKUP}\u00a0{KEY}\n",
+    f"x\u00a0y,{LOOKUP} {KEY}\n",
+    f"\0,{LOOKUP} {KEY}\n",
+    f"x.test {KEY}\r*,!HMC-R1.test {KEY}\n",
+]
+SPACING_IDS = [
+    "cr",
+    "vt",
+    "ff",
+    "nel",
+    "ls",
+    "nbsp-key",
+    "nbsp-field",
+    "nul",
+    "cr-case",
+]
+# OpenSSH and AsyncSSH read each of these alike for LOOKUP; each one applies.
+AGREED_ENTRIES = [f"{LOOKUP} {KEY}\r\n", f"hmc-r?.test,\u00fc?x {KEY}\n"]
+AGREED_IDS = ["crlf", "non-ascii-wildcard"]
+
+
+def _hashed(name: str) -> str:
+    salt = b"\xfa" * 20
+    digest = hmac.new(salt, name.encode(), hashlib.sha1).digest()
+    return f"|1|{base64.b64encode(salt).decode()}|{base64.b64encode(digest).decode()}"
+
+
+@pytest.fixture
+def account(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir(mode=0o700)
+    known_hosts = tmp_path / ".ssh/known_hosts"
+    known_hosts.touch(mode=0o600)
+    return known_hosts
+
+
+def _config(host: str = LOOKUP, **values) -> HMCConfig:
+    return HMCConfig.from_mapping(
+        {
+            "host": host,
+            "user": "tester",
+            "password": "fixture",  # pragma: allowlist secret - inert test input
+            **values,
+        }
+    )
+
+
+def test_mixed_case_host_refuses_without_echoing_it(account):
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config("HmC-R1.test"))
+    assert str(caught.value) == (
+        "Direct SSH requires the configured HMC host in lowercase, which OpenSSH "
+        "lowercases and AsyncSSH matches as written; configure the host in lowercase"
+    )
+    assert "r1" not in str(caught.value).lower()
+    assert _direct.resolve(_config()).host == LOOKUP
+
+
+@pytest.mark.parametrize(
+    "text,line,alias",
+    [
+        *[(entry, 1, None) for entry in SPLIT_ENTRIES],
+        (f"# Other,*\nother.test {KEY}\n\n{SPLIT_ENTRIES[2]}", 4, None),
+        (f"hmc-r1.test {KEY}\nWitness.test {KEY}\n", 2, "witness.test"),
+    ],
+    ids=[
+        *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
+        *["ca-spaced", "revoked-spaced", "later", "alias"],
+    ],
+)
+def test_applicable_uppercase_known_hosts_entry_refuses_by_line(
+    account, text, line, alias
+):
+    account.write_text(text, newline="")
+    if alias:
+        (account.parent / "config").write_text(f"HostKeyAlias {alias}\n")
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config())
+    assert str(caught.value) == f"Direct SSH known_hosts line {line}: {PATTERN_REFUSAL}"
+
+
+@pytest.mark.parametrize(
+    "text,alias,verify",
+    [
+        (f"Other.test {KEY}\nhmc-r1.test {KEY}\n", None, True),
+        (f"{_hashed(LOOKUP)} {KEY}\n", None, True),
+        (f"[HMC-R1.test]:22 {KEY}\n", None, True),
+        (f"# HMC-R1.test,*\n  #Other,* {KEY}\n@revoked other.test {KEY}\n", None, True),
+        (f"HMC-R1.test {KEY}\nwitness.test {KEY}\n", "witness.test", True),
+        (f"HMC-R1.test {KEY}\n", None, False),
+        *[(text, None, True) for text in AGREED_ENTRIES],
+    ],
+    ids=["other", "hashed", "bracketed", "comments", "unused-host", "unverified"]
+    + AGREED_IDS,
+)
+def test_inapplicable_hashed_or_unverified_entries_admit(account, text, alias, verify):
+    assert any(c.isupper() for c in _hashed(LOOKUP))
+    account.write_text(text, newline="")
+    if alias:
+        (account.parent / "config").write_text(f"HostKeyAlias {alias}\n")
+    selected = _direct.resolve(_config(ssh_verify_host_key=verify))
+    assert selected.alias == alias
+    assert selected.known_hosts == (str(account.resolve()) if verify else None)
+
+
+def test_unreadable_known_hosts_refuses_without_the_path(account, monkeypatch):
+    def unreadable(path):
+        raise OSError(f"cannot read {path}")
+
+    monkeypatch.setattr(_direct.Path, "read_bytes", unreadable)
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config())
+    assert str(caught.value) == (
+        "ST42 requires an accessible active trust source of the configured type"
+    )
+
+
+def test_bracketed_pattern_is_literal():
+    assert not _direct._list_matches(["[hmc-r1.test]:22"], LOOKUP)
+    assert _direct._list_matches(["[hmc-r1.test]:2?"], "[hmc-r1.test]:22")
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="no OpenSSH client")
+@pytest.mark.parametrize(
+    "text",
+    SPLIT_ENTRIES,
+    ids=[
+        *["exact", "wildcard", "negated", "ca", "revoked", "ca-pound", "revoked-pound"],
+        *["ca-spaced", "revoked-spaced"],
+    ],
+)
+def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
+    path = tmp_path / "known_hosts"
+    path.write_text(text)
+    found = subprocess.run(
+        ["ssh-keygen", "-F", LOOKUP, "-f", str(path)],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    keys = asyncssh.import_known_hosts(text).match(LOOKUP, "", None)
+    assert (found.returncode == 0) != any(keys[:3])
+
+
+@pytest.mark.parametrize(
+    "data,line,reason",
+    [
+        *[(text.encode(), 1, SPACING_REFUSAL) for text in SPACING_ENTRIES],
+        (f"other.test {KEY}\n# a\u00a0b\n".encode(), 2, SPACING_REFUSAL),
+        (
+            f"other.test {KEY}\n# \xff\n".encode("latin-1"),
+            2,
+            "is not UTF-8 text; write the file in UTF-8",
+        ),
+        (
+            f"@bogus {LOOKUP} {KEY}\n".encode(),
+            1,
+            UNLOADABLE_REFUSAL,
+        ),
+        (
+            f"{LOOKUP}\n".encode(),
+            1,
+            UNLOADABLE_REFUSAL,
+        ),
+        *[
+            (f"{field} ssh-ed25519 junk\n".encode(), 1, UNLOADABLE_REFUSAL)
+            for field in ("|1|abc|def", "|1|AAAA|BBBB|CC", "|x")
+        ],
+        (f"{LOOKUP} ssh-rsa {NEGATIVE_EXPONENT_RSA}\n".encode(), 1, UNLOADABLE_REFUSAL),
+        (f",other.test {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
+        (f"{_hashed('')} {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
+    ],
+    ids=[*SPACING_IDS, "comment-nbsp", "not-utf8", "marker", "no-key"]
+    + ["hash-padding", "hash-fields", "hash-short", "rsa-exponent", "empty", "hash"],
+)
+def test_split_known_hosts_line_refuses_by_line_without_its_value(
+    account, data, line, reason
+):
+    account.write_bytes(data)
+    with pytest.raises(ValueError) as caught:
+        _direct.resolve(_config())
+    assert str(caught.value) == f"Direct SSH known_hosts line {line}: {reason}"
+    # AsyncSSH and codec errors quote the line; the refusal must not carry them.
+    assert caught.value.__context__ is None
+
+
+def _bound_known_hosts(account, text: str):
+    account.write_text(text, newline="")
+    config = _config()
+    with _direct.bound(config):
+        return _direct.connection_overrides(config)["known_hosts"]
+
+
+def test_bound_known_hosts_match_the_name_and_ignore_the_peer_address(account):
+    peer = "192.0.2.10"
+    by_address = _bound_known_hosts(account, f"{peer} {KEY}\n@revoked {peer} {KEY}\n")
+    assert not any(asyncssh.match_known_hosts(by_address, LOOKUP, peer, None))
+    by_name = _bound_known_hosts(account, f"{LOOKUP} {KEY}\n")
+    assert len(asyncssh.match_known_hosts(by_name, LOOKUP, peer, None)[0]) == 1
+
+
+def test_bound_known_hosts_are_the_checked_text(account):
+    trusted = _bound_known_hosts(account, f"{LOOKUP} {KEY}\n")
+    account.write_text("")
+    assert len(asyncssh.match_known_hosts(trusted, LOOKUP, "", None)[0]) == 1
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="no OpenSSH client")
+@pytest.mark.parametrize(
+    "text,split",
+    [
+        *[(text, True) for text in SPACING_ENTRIES[:-1]],
+        *[(text, False) for text in AGREED_ENTRIES],
+    ],
+    ids=SPACING_IDS[:-1] + AGREED_IDS,
+)
+def test_spacing_entries_split_and_admitted_entries_agree(tmp_path, text, split):
+    path = tmp_path / "known_hosts"
+    path.write_text(text, newline="")
+    found = subprocess.run(
+        ["ssh-keygen", "-F", LOOKUP, "-f", str(path)],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    keys = asyncssh.import_known_hosts(text).match(LOOKUP, "", None)
+    assert ((found.returncode == 0) != any(keys[:3])) is split
+
+
+def test_selection_parses_known_hosts_without_resolving_names(account, monkeypatch):
+    resolve = socket.getaddrinfo
+    flags = []
+
+    def numeric_only(host, port, *args, **kwargs):
+        flags.append(kwargs.get("flags", 0))
+        return resolve(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", numeric_only)
+    account.write_text(f"*.other.test,192.0.2.0/24 {KEY}\n")
+    _direct.resolve(_config())
+    # AsyncSSH parses address patterns with numeric-only getaddrinfo, never DNS.
+    assert flags and all(flag & socket.AI_NUMERICHOST for flag in flags)

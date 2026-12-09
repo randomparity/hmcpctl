@@ -30,6 +30,7 @@ from hmcpctl.operations.logical.engine import (
 )
 from hmcpctl.operations.logical.models import EffectRecord
 from hmcpctl.operations.lpar.profiles.core import (
+    ProfileOverwrite,
     read_partition_profile,
     save_current_partition_profile,
 )
@@ -178,8 +179,7 @@ async def save_current_over(
             system_name_or_uuid=system_uuid,
             lpar_name_or_uuid=lpar_uuid,
             name=profile_name,
-            overwrite=True,
-            expected_etag=record.etag,
+            overwrite=ProfileOverwrite(record.etag),
             exclusive_writer_window=exclusive_writer_window,
         )
     except HMCTLSFingerprintError:
