@@ -8,8 +8,9 @@ every caller. #2154 added `ClientNetworkAdapterSpec` (`documents/adapters.py`), 
 ## Contract
 
 - `build_client_network_adapter_document(spec)`, still `@escapes_string_arguments`. It no
-  longer validates: the spec validated itself at construction. The escaper rebuilds the
-  dataclass with `dataclasses.replace`, so validation re-runs on the escaped copy.
+  longer validates: the spec validated itself at construction. Every string field of the spec
+  is a closed vocabulary (MAC hex, `all`/`none`), so the escaper has no free-form string to
+  escape in this builder.
 - `AdaptersMixin.add_network_adapter(lpar_uuid, spec)`.
 - `operations.add_network_adapter(hmc, lpar_name_or_uuid, spec, *, system_name_or_uuid=None,
   ownership_override=False)`. It still runs `require_vlan_id("port_vlan_id", ...)` first,
@@ -19,16 +20,21 @@ every caller. #2154 added `ClientNetworkAdapterSpec` (`documents/adapters.py`), 
 - Callers build the spec: `server_tools/virtualization/adapters.py` and
   `cli_commands/virtualization/adapters.py` from their flat parameters (wire schema and
   flags unchanged); `reconfiguration/network.py` and `provisioning/core.py` from VLAN and MAC.
-  Provisioning and reconfiguration build `ClientNetworkAdapterSpec(port_vlan_id=..., mac_address=...)`.
+  Provisioning and reconfiguration build `ClientNetworkAdapterSpec(port_vlan_id=..., mac_address=...)`;
+  in reconfiguration the spec is built inside the existing `try`, so a `ValueError` still
+  becomes `EffectNotApplied`. The tool and CLI copy list values when building the spec, as
+  they and the operation did before.
 - `HMCClient` domain methods are not stable API (ADR 0118); no shim, no re-export.
   `tests/unit/test_public_api.py` is untouched.
 
 ## Invariants
 
 - XML is byte-identical: the builder body is unchanged apart from reading the spec.
-- Validation wording is unchanged. Field validation now happens where the spec is
-  constructed (before the operation's PVID check); a caller supplying both an invalid PVID
-  and an invalid optional field sees the field error first. No test pins that pair.
+- Validation wording is unchanged for every message the tests pin. Field validation now
+  happens where the spec is constructed, before the operation's PVID check: a direct operation
+  caller with both an invalid PVID and an invalid field sees the field error first. A MAC
+  rejection quotes the raw value rather than its escaped form, and an invalid `--mac` becomes
+  a `BadParameter` before the CLI confirm prompt.
 - List fields stay `list`; the escaper's tuple rule is untouched.
 - MAC format is now checked at spec construction rather than inside the builder, so a bad
   MAC fails before authorization and before any HMC call.
@@ -39,9 +45,9 @@ every caller. #2154 added `ClientNetworkAdapterSpec` (`documents/adapters.py`), 
   internal workflow callers (provision, reconfigure). No other deployment.
 - Invariants at stake: generated ClientNetworkAdapter XML sent to the HMC; validation
   messages that tests and clients pin; the `hmc_add_network_adapter` schema and CLI flags.
-- Accepted: a caller bypassing spec validation via `object.__setattr__` is caught by the
-  escaper's `replace` re-validation and the builder; no further guard. Both-invalid ordering
-  difference above is accepted (unpinned, still an error).
+- Accepted: a caller bypassing spec validation via `object.__setattr__` is not re-checked
+  (frozen dataclass, in-process callers only). The ordering and quoting differences above
+  (invalid input, still an error).
 - Covered elsewhere: update path (#2154); provisioning dedupe (#2148); escaper rules (ADR 0042).
 
 ## Validation
@@ -56,5 +62,8 @@ every caller. #2154 added `ClientNetworkAdapterSpec` (`documents/adapters.py`), 
 - Contract: callers migrated, schema and flags unchanged. Mode: focused-test.
   `tests/app/test_cli_network_adapter_creation.py`, `tests/unit/test_lpar_reconfigure_networks.py`,
   `tests/lpar/test_provision_tool.py`, `tests/lpar/test_selector_signatures.py`; green runs them.
+- Contract: escaping harness. Mode: focused-test. `tests/unit/test_xml_escaping.py` samples the
+  builder's dataclass parameter; red is its TypeError on the spec; the harness is adjusted so
+  the closed-vocabulary spec stays covered. Green runs that file.
 - Contract: no `**selected` splat or `fields = {` repack remains in the add path. Mode: focused-test.
   A structural AST test in `tests/unit/test_network_adapter_creation.py`; red before migration.
