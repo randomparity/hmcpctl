@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -241,6 +242,7 @@ def test_mixed_case_alias_refusal_names_the_parser_split_without_the_value(tmp_p
 # A fixed public key keeps parametrized test ids identical across xdist workers.
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyCXEeEGf6lYznW/CYkU4X/TCU+5s7M+XcJj57kLJpb"
 LOOKUP = "hmc-r1.test"
+UNLOADABLE_REFUSAL = "is an entry AsyncSSH cannot read; correct or remove the line"
 EMPTY_NAME_REFUSAL = (
     "matches an empty host name, which AsyncSSH looks up once it ignores the peer "
     "address; remove the empty pattern"
@@ -431,17 +433,22 @@ def test_refused_entries_split_openssh_and_asyncssh(tmp_path, text):
         (
             f"@bogus {LOOKUP} {KEY}\n".encode(),
             1,
-            "is an entry AsyncSSH cannot read; correct or remove the line",
+            UNLOADABLE_REFUSAL,
         ),
         (
             f"{LOOKUP}\n".encode(),
             1,
-            "is an entry AsyncSSH cannot read; correct or remove the line",
+            UNLOADABLE_REFUSAL,
         ),
+        *[
+            (f"{field} ssh-ed25519 junk\n".encode(), 1, UNLOADABLE_REFUSAL)
+            for field in ("|1|abc|def", "|1|AAAA|BBBB|CC", "|x")
+        ],
         (f",other.test {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
         (f"{_hashed('')} {KEY}\n".encode(), 1, EMPTY_NAME_REFUSAL),
     ],
-    ids=[*SPACING_IDS, "comment-nbsp", "not-utf8", "marker", "no-key", "empty", "hash"],
+    ids=[*SPACING_IDS, "comment-nbsp", "not-utf8", "marker", "no-key"]
+    + ["hash-padding", "hash-fields", "hash-short", "empty", "hash"],
 )
 def test_split_known_hosts_line_refuses_by_line_without_its_value(
     account, data, line, reason
@@ -495,3 +502,18 @@ def test_spacing_entries_split_and_admitted_entries_agree(tmp_path, text, split)
     )
     keys = asyncssh.import_known_hosts(text).match(LOOKUP, "", None)
     assert ((found.returncode == 0) != any(keys[:3])) is split
+
+
+def test_selection_parses_known_hosts_without_resolving_names(account, monkeypatch):
+    resolve = socket.getaddrinfo
+    flags = []
+
+    def numeric_only(host, port, *args, **kwargs):
+        flags.append(kwargs.get("flags", 0))
+        return resolve(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", numeric_only)
+    account.write_text(f"*.other.test,192.0.2.0/24 {KEY}\n")
+    _direct.resolve(_config())
+    # AsyncSSH parses address patterns with numeric-only getaddrinfo, never DNS.
+    assert flags and all(flag & socket.AI_NUMERICHOST for flag in flags)

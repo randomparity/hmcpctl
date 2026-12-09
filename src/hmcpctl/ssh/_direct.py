@@ -294,7 +294,8 @@ def _host_fields(piece: str):
 def _matches_empty_name(field: str) -> bool:
     """Return whether AsyncSSH matches a loaded host field for an empty address."""
     if field.startswith("|"):
-        # AsyncSSH loaded this hashed field, so it splits and decodes as it does here.
+        # AsyncSSH skips a line whose key it cannot import before checking the hash,
+        # so a malformed hash raises ValueError here, which the caller refuses.
         _, salt, digest = field[1:].split("|")
         empty = hmac.new(binascii.a2b_base64(salt), b"", hashlib.sha1).digest()
         return empty == binascii.a2b_base64(digest)
@@ -331,12 +332,15 @@ def _known_hosts(target: str, name: str) -> _NameOnlyKnownHosts:
             raise _known_hosts_refusal(number, _SPACING)
         if any(_uppercase_applies(f, name) for f in _host_fields(line)):
             raise _known_hosts_refusal(number, _MIXED_CASE_PATTERN)
+        # Loading parses address patterns with numeric-only getaddrinfo (no DNS);
+        # the empty-name check avoids SSHKnownHosts.match, which resolves no names
+        # either but would parse the empty lookup name the same way.
         try:
             trusted.load(line)
+            empty = any(map(_matches_empty_name, _asyncssh_field(line)))
         except ValueError:
             raise _known_hosts_refusal(number, _UNLOADABLE) from None
-        # Checked without SSHKnownHosts.match, which parses addresses via getaddrinfo.
-        if any(map(_matches_empty_name, _asyncssh_field(line))):
+        if empty:
             raise _known_hosts_refusal(number, _EMPTY_NAME)
     return trusted
 
