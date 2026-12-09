@@ -29,10 +29,16 @@ Five coupled activation parameters (`boot_mode`, `partition_profile_uuid`,
   exclusion). Each builds the activation where it called `validate_power_on_activation`;
   wait timing is validated before construction in both, so a timing error keeps
   precedence. Outside netboot the CLI and MCP now construct it too, so an invalid
-  activation raises before the client call instead of inside it (same message).
+  activation raises before the client call instead of inside it (same message text; the
+  CLI surfaces it as `BadParameter` with flag names, and MCP checks timing before the client).
 - Owner transition: activation invariants move from three call sites to the
   dataclass; the two wrapper pre-validations and the builder's inline validation
   are removed. No compatibility path is retained (internal modules, ADR 0118).
+  ADR 0161 recorded builder validation as the wire-level guarantee; it gets an
+  amendment (a validated `PowerOnActivation` cannot exist invalid, so the builder
+  trusts it) and the validator's docstring is refreshed.
+- `_submit_netboot` takes the (already replaced) activation in place of
+  `profile_uuid` and `netboot`, and builds nothing new.
 - Excluded: PollSchedule for wait/timeout/poll (#2145).
 
 ### Failure model
@@ -52,7 +58,7 @@ Five coupled activation parameters (`boot_mode`, `partition_profile_uuid`,
    before any activation error for a valid activation, and the CLI/MCP raise it before
    construction for an invalid one.
 4. The already-running message names the same unapplied parameters.
-5. No removed keyword remains in `src`, `scripts` or `tests`.
+5. No caller of `power_on_lpar`, `submit_power_on_lpar` or `power_on_lpar_job` passes a removed keyword.
 
 ## Validation
 
@@ -61,5 +67,6 @@ Five coupled activation parameters (`boot_mode`, `partition_profile_uuid`,
 - Contract: signatures and call-through. focused-test: `tests/lpar/test_power.py`,
   `tests/lpar/test_netboot.py`, `tests/lpar/test_selector_signatures.py`, red
   `TypeError` on the new keyword, green `uv run --no-sync pytest tests/lpar tests/app`.
-- Contract: scripts. focused-test: `tests/test_live_lpar_power_arm.py`,
-  `tests/scripts/test_live_bare_cec.py`, same green command with `tests/scripts tests/test_live_lpar_*`.
+- Contract: scripts. focused-test: `tests/test_live_netboot_arm.py`, red `TypeError`,
+  green `uv run --no-sync pytest tests/test_live_netboot_arm.py`.
+- Gates before push: `just verify` and `uv run --no-sync prek run --all-files`.
