@@ -37,23 +37,23 @@ or MCP schema change.
 ## Failure model
 
 1. Actors: a local operator through the CLI and an MCP client, against one HMC.
-2. Invariants: invalid timing is refused before any HMC request and with
-   unchanged wording; `wait=False` never validates or polls.
-3. Accepted: a direct service caller passing a bare triple fails at call time
-   (TypeError) under the test suite; domain functions are not stable API.
+2. Invariants: invalid timing is refused after profile resolution and logon and
+   before any job submission or resource read, with unchanged wording; `wait=False` never validates or polls.
+3. Accepted: a stale direct caller passing the old triple raises TypeError,
+   because the new parameter is keyword-only and the sole caller is migrated
+   here; domain functions are not stable API (ADR 0118).
 4. Covered elsewhere: other modules, issues 2155, 2157, 2159-2163; shared
    helper, issue 2168.
 
 ## Validation
 
-- Unit (`tests/unit/test_update_service.py`): each of the five functions with an
-  invalid-timing `PollSchedule` cannot be constructed, so tests assert the
-  service forwards the given schedule to `wait_for_submitted_job` and passes
-  `None` through unchanged; VIOS stdout projection follows `polling`.
-- Tool tests (`tests/app/test_server_tools.py`): for every tool, invalid timing
-  with `wait=True` raises the unchanged `ValueError` before any HTTP request,
-  and with `wait=False` invalid timing is accepted; one test per tool pins
-  that the timing error follows the profile error and precedes the
-  path-length error, the VIOS-resolution error, and the console-version error.
+- Unit (`tests/unit/test_update_service.py`): each of the five functions
+  forwards the given `PollSchedule` to `wait_for_submitted_job`, and `None`
+  yields the submission untouched; VIOS stdout projection follows `polling`.
+- Tool tests (`tests/app/test_server_tools.py`), per tool: `wait=True` with
+  invalid timing raises the unchanged `ValueError` with the job route uncalled;
+  `wait=False` with the same values succeeds; the timing error follows the
+  profile error and precedes the path-length (console tools), VIOS-resolution
+  (VIOS tools), and console-version (firmware) errors.
 - Existing server-tool and system tests pass unchanged.
 - `just verify` and prek.
