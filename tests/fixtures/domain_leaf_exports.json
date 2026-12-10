@@ -94,12 +94,19 @@
     "CpuFigures",
     "DiskFigures",
     "FleetSurvey",
+    "FleetSystem",
     "MemoryFigures",
     "PartitionFigures",
     "ProfileFailure",
+    "Rollup",
     "SurveyClient",
     "SystemReading",
-    "survey_fleet"
+    "allocated",
+    "capacity_pairs",
+    "fleet_systems",
+    "rollup",
+    "survey_fleet",
+    "utilization_pct"
   ],
   "hmcpctl.operations.jobs": [
     "get_job",

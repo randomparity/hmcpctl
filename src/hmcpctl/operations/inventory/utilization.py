@@ -27,12 +27,19 @@ __all__ = [
     "CpuFigures",
     "DiskFigures",
     "FleetSurvey",
+    "FleetSystem",
     "MemoryFigures",
     "PartitionFigures",
     "ProfileFailure",
+    "Rollup",
     "SurveyClient",
     "SystemReading",
+    "allocated",
+    "capacity_pairs",
+    "fleet_systems",
+    "rollup",
     "survey_fleet",
+    "utilization_pct",
 ]
 
 _logger = logging.getLogger(__name__)
