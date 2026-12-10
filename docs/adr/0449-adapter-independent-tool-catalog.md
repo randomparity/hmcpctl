@@ -25,7 +25,9 @@ requiredness and explicitly named nested fields. It compares shapes independentl
 ordering and uses the original tuple for authorization. A missing classification or
 contradictory binding stops composition. The neutral index checks the record itself and
 rejects duplicate tool names and operation identities. MCP checks duplicate handler claims
-before registration or a policy ceiling can hide them.
+before registration or a policy ceiling can hide them. A collector rejects a repeated
+name before projecting its registration claims into a mapping. The escape hatch retains
+its import-time signature check and its two existing registration gates.
 
 ## Consequences
 

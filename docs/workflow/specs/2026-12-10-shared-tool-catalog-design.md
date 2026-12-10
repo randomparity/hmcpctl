@@ -25,9 +25,10 @@ handlers moves out of decorator arguments. The decorator binds by registered nam
 validates the record against the real callable. Known identity parameters must have
 matching selectors. Explicit extra selectors are checked against the signature or declared
 fields. Field-for-field parity preserves shipped extras the argument table cannot infer.
-Each bespoke registration site reads its record from the same catalog and validates the
-callable when the existing ceiling permits it. Record validity and name-claim checks
-run independently of the ceiling. Keep the registered and primary MCP names and the arbitrary
+Specialized registration sites read their records from the same catalog. The callable
+check still runs under the existing ceiling for factory-built handlers. The optional
+command retains its unconditional import-time signature check. Record validity and
+name-claim checks run independently of the ceiling. Keep the registered and primary MCP names and the arbitrary
 command opt-in. Direct old-catalog metadata consumers use the neutral owner, including
 the capability evidence reader. The MCP catalog retains the module tuple and primary set.
 
@@ -52,7 +53,7 @@ Security type extraction belongs to #2186. Permission policy changes belong to #
 | Failure | Required response and evidence |
 | --- | --- |
 | A CLI path imports a concrete MCP adapter again | An isolated process imports the CLI and runs capabilities, config init and diff, and mirrored help with server and registry imports blocked. |
-| A record is omitted, a name or operation is repeated, or the callable shape drifts | The index refuses malformed and duplicate records. MCP refuses duplicate registration names before filtering. Binding refuses unknown or contradictory records, and composed registration tests compare all names against the real map. Exercise these refusal paths with synthetic handlers. |
+| A record is omitted, a name or operation is repeated, or the callable shape drifts | The index refuses malformed and duplicate records. MCP refuses duplicate names during collection and across registration sites before filtering. Binding refuses unknown or contradictory records, and composed registration tests compare all names against the real map. Exercise these refusal paths with synthetic handlers. |
 | An authorization classification or catalog entry changes during the move | Compare all base-head records field for field, and exercise registration, primary discovery, annotation, target and connection policy, effective permissions, and hold behavior with existing synthetic contracts. |
 
 ### Threat model
