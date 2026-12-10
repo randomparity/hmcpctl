@@ -17,6 +17,13 @@ from ...jobs import (
 from ...resource_identity import resolve_system_uuid
 from ..error_translation import translate_template_error
 
+__all__ = [
+    "TemplateDeploymentResult",
+    "deploy_partition_template",
+    "get_partition_template",
+    "list_partition_templates",
+]
+
 _logger = logging.getLogger(__name__)
 
 MANUAL_TEMPLATE_STAMP_WARNING = (

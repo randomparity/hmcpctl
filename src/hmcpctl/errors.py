@@ -14,6 +14,16 @@ from .xmlutil import localname
 if TYPE_CHECKING:
     from xml.etree.ElementTree import Element  # nosec B405 - type only
 
+__all__ = [
+    "HMCCLIError",
+    "HMCError",
+    "HMCOperationError",
+    "HMCTLSFingerprintError",
+    "HMCTransportError",
+    "HMCValidationError",
+    "LparUpdateError",
+]
+
 MAX_ERROR_BODY_BYTES = 4096
 
 #: What a declared secret value reads as in any diagnostic (ADR 0246).

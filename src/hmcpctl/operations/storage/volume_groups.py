@@ -17,6 +17,8 @@ from ...client import volume_group_lifecycle
 from ...client.core import HMCClient
 from .resources import StorageMutationResult
 
+__all__ = ["delete_volume_group", "extend_volume_group", "reduce_volume_group"]
+
 
 async def _target(
     hmc: HMCClient, selector: str, system_selector: str | None

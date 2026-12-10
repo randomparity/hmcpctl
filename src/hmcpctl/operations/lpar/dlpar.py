@@ -34,6 +34,8 @@ from .processor_pool import prepare_pool_assignment
 from .sharing import apply_sharing_change, prevalidate_sharing_change
 from .workflow_contract import WorkflowStep
 
+__all__ = ["modify_lpar", "set_lpar_memory", "set_lpar_processors"]
+
 _PROCESSOR_FIELDS = (
     "dedicated",
     "min_procs",

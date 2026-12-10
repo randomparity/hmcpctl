@@ -33,6 +33,13 @@ from .models import (
     OperationState,
 )
 
+__all__ = [
+    "OperationRefused",
+    "operation_status",
+    "operator_abandon",
+    "operator_status",
+]
+
 STATE_DIR_ENV = "HMCPCTL_STATE_DIR"
 # The connection label of the environment connection: the access policy's own
 # DEFAULT_CONNECTION_TOKEN, restated so operations/ does not import authorization/.

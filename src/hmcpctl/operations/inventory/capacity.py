@@ -12,6 +12,8 @@ from hmcpctl.errors import HMCError
 from hmcpctl.operations.systems.fleet import UnreadableSystem, unreadable_system
 from hmcpctl.xmlutil import leaf_text
 
+__all__ = ["CapacitySummary", "fetch_capacity_report", "find_placement"]
+
 _logger = logging.getLogger(__name__)
 
 _MEMORY = "AssociatedSystemMemoryConfiguration"

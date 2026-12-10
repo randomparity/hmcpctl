@@ -37,6 +37,23 @@ from .resources import (
     resolve_volume_group_uuid,
 )
 
+__all__ = [
+    "OpticalMedia",
+    "StorageOpticalResult",
+    "create_media_repository",
+    "create_optical_media",
+    "delete_media_repository",
+    "delete_optical_media",
+    "get_media_repository",
+    "list_optical_mappings",
+    "list_optical_media",
+    "load_optical_media",
+    "mount_optical_media",
+    "resize_media_repository",
+    "unload_optical_media",
+    "unmount_optical_media",
+]
+
 
 @dataclass(frozen=True, kw_only=True)
 class StorageOpticalResult(StorageMutationResult):

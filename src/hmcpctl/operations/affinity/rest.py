@@ -14,6 +14,17 @@ from .ssh import (
     plan_lpar_memopt_scores,
 )
 
+__all__ = [
+    "AffinityAssessmentResult",
+    "AffinityClassification",
+    "AffinityEvidence",
+    "CapturedPolicyState",
+    "LparAffinityAssessmentOutcome",
+    "PolicyState",
+    "PostActivationAffinityAssessment",
+    "ProvisionAffinityAssessment",
+]
+
 AffinityClassification = Literal[
     "regression",
     "optimization-opportunity",

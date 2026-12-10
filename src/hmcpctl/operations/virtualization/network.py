@@ -12,6 +12,15 @@ from ...resource_identity import ResourceNotFoundError, resolve_system_uuid
 from ...xmlutil import leaf_text
 from ..error_translation import translate_virtual_network_create_error
 
+__all__ = [
+    "VirtualNetworkResult",
+    "create_virtual_network",
+    "delete_virtual_network",
+    "list_network_bridges",
+    "list_virtual_networks",
+    "list_virtual_switches",
+]
+
 
 def require_vlan_id(argument: str, value: int) -> None:
     """Refuse a VLAN id outside IEEE 802.1Q's usable 1-4094 before any HMC call."""

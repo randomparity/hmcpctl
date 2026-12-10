@@ -21,6 +21,8 @@ from ...ssh.transport import run_hmc_command
 from ...xmlutil import leaf_text
 from ..lpar.ownership import authorize_lpar_ownership_description
 
+__all__ = ["ViosBootOrderResult", "read_vios_boot_order", "set_vios_boot_order"]
+
 
 class ViosBootOrderResult(TypedDict):
     """Contained VIOS identity and its independently observed pending boot text."""

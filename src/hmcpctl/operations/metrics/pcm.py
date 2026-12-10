@@ -18,6 +18,17 @@ from ...resource_identity import (
 )
 from ..error_translation import translate_pcm_error
 
+__all__ = [
+    "MetricKind",
+    "PcmCategory",
+    "PcmMetricDocument",
+    "PcmPreferences",
+    "fetch_metric_data",
+    "fetch_metric_links",
+    "get_pcm_preferences",
+    "set_pcm_preferences",
+]
+
 MetricKind = Literal["processed", "aggregated"]
 PcmCategory = Literal["ManagedSystem", "LogicalPartition"]
 PCM_CATEGORIES: frozenset[PcmCategory] = frozenset(

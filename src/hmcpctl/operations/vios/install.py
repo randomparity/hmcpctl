@@ -32,6 +32,8 @@ from ...ssh.install import (
 )
 from ...ssh.lpar import resolve_lpar_cli_name
 
+__all__ = ["InstallHandle", "install_vios"]
+
 _logger = logging.getLogger(__name__)
 
 

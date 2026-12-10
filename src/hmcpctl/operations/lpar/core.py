@@ -11,6 +11,8 @@ from hmcpctl.operations.lpar.errors import translate_lpar_write_error
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.xmlutil import escape_xml
 
+__all__ = ["delete_lpar", "rename_lpar"]
+
 
 async def delete_lpar(
     hmc: HMCClient,

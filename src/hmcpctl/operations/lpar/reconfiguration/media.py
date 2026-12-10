@@ -45,6 +45,8 @@ from ..boot_order import read_lpar_boot_order, set_lpar_boot_order
 if TYPE_CHECKING:
     from .core import PartitionView, ReconfigurationPlan
 
+__all__ = ["InstallerMedia"]
+
 
 # Persisted contract (ADR 0195 Consequences): never change while an operation can be open.
 BOOT_KEY, BOOT_KIND = "boot", "lpar.boot_order"

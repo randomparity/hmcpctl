@@ -45,6 +45,21 @@ from ...ssh.transport import HMCCLIError
 from ...xmlutil import leaf_text
 from .network import require_vlan_id
 
+__all__ = [
+    "AdapterResult",
+    "NetworkCreationVerification",
+    "NetworkUpdatePreservation",
+    "NetworkUpdateResult",
+    "NetworkUpdateVerification",
+    "add_network_adapter",
+    "add_vfc_adapter",
+    "add_vscsi_adapter",
+    "delete_adapter",
+    "get_adapter",
+    "list_adapters",
+    "update_network_adapter",
+]
+
 
 class NetworkCreationVerification(TypedDict):
     status: Literal["verified", "mismatched", "unavailable"]

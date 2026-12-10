@@ -28,6 +28,8 @@ from hmcpctl.xmlutil import leaf_text
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
 
+__all__ = ["PagingSwitchoverResult", "switch_lpar_paging_vios"]
+
 
 @dataclass(frozen=True)
 class PagingSwitchoverResult:

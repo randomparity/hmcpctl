@@ -9,6 +9,16 @@ from ...ssh import vios_labels as ssh
 from ...ssh.selectors import resolve_system_name
 from ...ssh.transport import HMCCLIError
 
+__all__ = [
+    "create_vios_vfc_group_label",
+    "list_vios_fc_port_labels",
+    "list_vios_vfc_group_labels",
+    "remove_vios_fc_port_label",
+    "remove_vios_vfc_group_label",
+    "set_vios_fc_port_label",
+    "update_vios_vfc_group_label",
+]
+
 
 async def _system_name(config: HMCConfig, system_name_or_uuid: str) -> str:
     name = await resolve_system_name(config, system_name_or_uuid)

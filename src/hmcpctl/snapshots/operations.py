@@ -60,6 +60,13 @@ from .models import (
     serialize_snapshot,
 )
 
+__all__ = [
+    "assess_snapshot_affinity",
+    "capture_lpar_snapshot",
+    "inspect_lpar_snapshot",
+    "validate_lpar_snapshot",
+]
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)

@@ -33,6 +33,8 @@ from hmcpctl.ssh.profiles import get_lpar_description, set_lpar_description
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import leaf_text
 
+__all__ = ["list_lpar_ownership", "set_lpar_ownership_description"]
+
 _logger = logging.getLogger(__name__)
 
 

@@ -32,6 +32,17 @@ from .composite import (
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
 
+__all__ = [
+    "Admit",
+    "InventoryPage",
+    "InventoryPartition",
+    "InventorySystem",
+    "SourceState",
+    "SourceStatus",
+    "SystemSources",
+    "read_inventory",
+]
+
 
 SYSTEMS_TOOL = "hmc_list_systems"
 PARTITIONS_TOOL = "hmc_list_lpars"

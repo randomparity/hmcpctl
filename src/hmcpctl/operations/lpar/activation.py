@@ -41,6 +41,14 @@ from ...resource_identity import (
 )
 from ...ssh.transport import HMCCLIError
 
+__all__ = [
+    "LparPowerOnOutcome",
+    "LparPowerResult",
+    "power_off_lpar",
+    "power_on_lpar",
+    "submit_power_on_lpar",
+]
+
 # The HMC accepts PowerOn only from ``not activated`` (otherwise the REST job fails
 # with HSCL3681, and ``chsysstate -o on`` with HSCL05EA). In these
 # states the partition is already activated, so the request is already satisfied;

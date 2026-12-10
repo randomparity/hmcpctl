@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, fields
 from typing import Any, Literal
 
+__all__ = ["VnicPolicy", "VnicPolicyVerification"]
+
 
 @dataclass(frozen=True, slots=True)
 class VnicPolicy:

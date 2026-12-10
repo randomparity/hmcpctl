@@ -21,6 +21,8 @@ from hmcpctl.ssh.profiles import (
     validate_profile_sync_mode,
 )
 
+__all__ = ["ChangeLivesIn", "ChangeLocation", "synchronize_lpar_profile"]
+
 
 async def synchronize_lpar_profile(
     hmc: HMCClient,

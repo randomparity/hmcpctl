@@ -10,6 +10,25 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 from ..errors import HMCError
 from ..xmlutil import leaf_text
 
+__all__ = [
+    "DEFAULT_JOB_POLL_INTERVAL",
+    "DEFAULT_JOB_TIMEOUT_SECONDS",
+    "DEFAULT_POLLING",
+    "FAILED_JOB_STATUSES",
+    "SUCCESSFUL_JOB_STATUSES",
+    "TERMINAL_JOB_STATUSES",
+    "JobOutcome",
+    "JobWaitClient",
+    "PollSchedule",
+    "canonical_job_href",
+    "canonical_job_path",
+    "job_identifier",
+    "job_outcome",
+    "validate_wait_timing",
+    "vios_stdout",
+    "wait_for_submitted_job",
+]
+
 DEFAULT_JOB_TIMEOUT_SECONDS = 300
 DEFAULT_JOB_POLL_INTERVAL = 5
 # The documented job statuses (docs/refs/hmc-rest-api-p10/016-job-status.md);

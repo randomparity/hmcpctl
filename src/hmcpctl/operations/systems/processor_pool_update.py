@@ -24,6 +24,8 @@ from hmcpctl.ssh.install import validate_hmc_name
 from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import leaf_text, render_mtms
 
+__all__ = ["PoolUpdateResult", "update_shared_processor_pool"]
+
 
 @dataclass(frozen=True)
 class PoolCapacity:

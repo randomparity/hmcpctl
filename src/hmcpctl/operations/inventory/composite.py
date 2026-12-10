@@ -16,6 +16,13 @@ from ...resource_identity import resolve_lpar_uuid, resolve_system_uuid
 from ...xmlutil import leaf_text, render_mtms
 from .capacity import system_capacity
 
+__all__ = [
+    "LparSummary",
+    "SystemSummary",
+    "fetch_lpar_summary",
+    "fetch_system_summary",
+]
+
 
 @dataclass(frozen=True)
 class LparSummary:

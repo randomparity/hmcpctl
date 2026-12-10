@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
     from hmcpctl.ssh.lpar import CreationMemorySubmissionError
 
+__all__ = [
+    "CreationMemoryObservation",
+    "CreationMemoryVerification",
+    "PagingProvider",
+]
+
 _LIMIT = 5 * 1024 * 1024
 Environment = Literal["AIX/Linux", "OS400", "Virtual IO Server"]
 

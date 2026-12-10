@@ -42,6 +42,32 @@ from hmcpctl.ssh.sriov import (
 )
 from hmcpctl.ssh.transport import HMCCLIError
 
+__all__ = [
+    "CapabilityState",
+    "DedicatedSlot",
+    "InventoryResult",
+    "InventorySelector",
+    "PcieAssignmentPartialError",
+    "PcieAssignmentUnavailableError",
+    "ResourceKind",
+    "SriovAdapter",
+    "SriovLogicalPort",
+    "SriovLogicalPortCapabilityError",
+    "SriovLogicalPortChangeResult",
+    "SriovLogicalPortPartialError",
+    "SriovLogicalPortSnapshot",
+    "SriovPhysicalPort",
+    "assign_dedicated_pcie_slot",
+    "assign_sriov_logical_port",
+    "list_dedicated_slots",
+    "list_sriov_adapters",
+    "list_sriov_logical_ports",
+    "list_sriov_physical_ports",
+    "set_sriov_adapter_mode",
+    "unassign_dedicated_pcie_slot",
+    "unassign_sriov_logical_port",
+]
+
 CapabilityState = Literal["available", "capability-unavailable"]
 ResourceKind = Literal[
     "dedicated_slot",

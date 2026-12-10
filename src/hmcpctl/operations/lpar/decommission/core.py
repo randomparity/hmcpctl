@@ -36,6 +36,13 @@ from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.resource_identity import guard_partition, is_uuid, resolve_system_uuid
 from hmcpctl.xmlutil import leaf_text
 
+__all__ = [
+    "DecommissionAdapterRecord",
+    "DecommissionBlastRadius",
+    "DecommissionResult",
+    "DecommissionStorage",
+]
+
 _ADAPTER_ORDER: tuple[AdapterType, ...] = (
     "ClientNetworkAdapter",
     "VirtualSCSIClientAdapter",

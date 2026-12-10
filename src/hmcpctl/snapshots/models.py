@@ -24,6 +24,35 @@ from pydantic import (
 
 from hmcpctl.errors import HMCValidationError
 
+__all__ = [
+    "FORMAT",
+    "MINIMUM_AFFINITY_POLICY_MEDIA_TYPE",
+    "PLACEMENT_MEDIA_TYPE",
+    "PROFILE_MEDIA_TYPE",
+    "SCORES_MEDIA_TYPE",
+    "VERSION",
+    "HMCIdentity",
+    "LparIdentity",
+    "LparSnapshot",
+    "MemoryProjection",
+    "NativeProfile",
+    "NormalizedConfiguration",
+    "ObservationEnvelope",
+    "ProcessorProjection",
+    "SnapshotCapability",
+    "SnapshotConfiguration",
+    "SnapshotInspection",
+    "SnapshotObservations",
+    "SnapshotSource",
+    "SnapshotValidationError",
+    "SystemIdentity",
+    "inspect_snapshot",
+    "parse_snapshot",
+    "read_snapshot",
+    "read_snapshot_text",
+    "serialize_snapshot",
+]
+
 FORMAT = "hmcpctl.lpar-snapshot"
 VERSION = 1
 MAX_SNAPSHOT_BYTES = 1024 * 1024

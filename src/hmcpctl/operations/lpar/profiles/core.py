@@ -51,6 +51,23 @@ from hmcpctl.resource_identity import (
 from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import console_version, leaf_text
 
+__all__ = [
+    "Execution",
+    "PartitionProfileInventory",
+    "PartitionProfileOutcome",
+    "PartitionProfileRecord",
+    "Preservation",
+    "ProfileOverwrite",
+    "RecoveryProfile",
+    "Requested",
+    "delete_partition_profile",
+    "list_partition_profiles",
+    "read_partition_profile",
+    "save_current_partition_profile",
+    "set_default_partition_profile",
+    "update_partition_profile",
+]
+
 Execution = Literal["completed", "rejected", "unknown"]
 Requested = Literal["verified", "mismatched", "unverified"]
 Preservation = Literal["verified", "drifted", "unverified", "not-applicable"]

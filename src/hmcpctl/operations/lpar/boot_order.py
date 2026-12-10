@@ -15,6 +15,13 @@ from ...errors import HMCError, HMCTLSFingerprintError, LparUpdateError
 from ...resource_identity import optional_system_selector, resolve_lpar_uuid
 from .errors import translate_lpar_write_error
 
+__all__ = [
+    "BootOrderResult",
+    "clear_lpar_boot_order",
+    "read_lpar_boot_order",
+    "set_lpar_boot_order",
+]
+
 _logger = logging.getLogger(__name__)
 
 _CLEAR_REFUSAL = (

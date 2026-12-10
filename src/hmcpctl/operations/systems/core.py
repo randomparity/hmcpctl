@@ -17,6 +17,8 @@ from ...jobs import (
 from ...resource_identity import resolve_system_uuid, summary_matching
 from .fleet import system_entry
 
+__all__ = ["get_system", "list_systems", "modify_system", "power_system"]
+
 
 async def list_systems(
     hmc: HMCClient, state: str | None = None

@@ -39,6 +39,18 @@ from ...ssh.profiles import (
 from ...ssh.transport import HMCCLIError
 from ...xmlutil import leaf_text
 
+__all__ = [
+    "LparReportingSettingsResult",
+    "LparSettingsResult",
+    "ProcessorCompatibilityMode",
+    "configure_lpar_msp",
+    "configure_lpar_processor_compatibility",
+    "configure_lpar_reporting_settings",
+    "configure_lpar_settings",
+    "read_lpar_reporting_settings",
+    "read_lpar_settings",
+]
+
 ProcessorCompatibilityMode = Literal[
     "default",
     "POWER5",

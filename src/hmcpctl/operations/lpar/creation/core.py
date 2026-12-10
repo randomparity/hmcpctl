@@ -81,6 +81,8 @@ from ..linux_roles import admit_role_creation, roles_requested, with_role_eviden
 from .physical_io import admit_creation_io, created_io_step
 from .start import StartAdmission, recheck_start_controllers
 
+__all__ = ["LparCreation", "LparCreationResult"]
+
 _logger = logging.getLogger(__name__)
 
 

@@ -31,6 +31,21 @@ from ...resource_identity import (
 from ...ssh.transport import run_hmc_command
 from ...xmlutil import leaf_text
 
+__all__ = [
+    "DiskGrowthResult",
+    "StorageMapping",
+    "StorageMutationResult",
+    "VolumeGroup",
+    "create_virtual_disk",
+    "create_volume_group",
+    "delete_virtual_disk",
+    "detach_storage_mapping",
+    "extend_virtual_disk",
+    "list_storage_mappings",
+    "list_volume_groups",
+    "map_storage",
+]
+
 
 @dataclass(frozen=True)
 class StorageMutationResult:

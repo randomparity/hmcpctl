@@ -28,6 +28,16 @@ from ....resource_identity import (
 from ....xmlutil import leaf_text
 from ..ownership import resolve_and_authorize_lpar_mutation
 
+__all__ = [
+    "PersistentMemoryVolumeResult",
+    "PmemStatus",
+    "create_persistent_memory_volume",
+    "delete_persistent_memory_volume",
+    "get_persistent_memory_volume",
+    "list_persistent_memory_volumes",
+    "rename_persistent_memory_volume",
+]
+
 PmemStatus = Literal[
     "verified", "mismatch", "readback-unavailable", "write-outcome-unknown"
 ]

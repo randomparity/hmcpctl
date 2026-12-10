@@ -29,6 +29,8 @@ from ..jobs import (
     job_outcome,
 )
 
+__all__ = ["get_job", "wait_for_job"]
+
 _logger = logging.getLogger(__name__)
 
 

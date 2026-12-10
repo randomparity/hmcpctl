@@ -22,6 +22,26 @@ from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.systems.fleet import UnreadableSystem, unreadable_system
 from hmcpctl.xmlutil import leaf_text, mtms_parts
 
+__all__ = [
+    "AdapterFigures",
+    "CpuFigures",
+    "DiskFigures",
+    "FleetSurvey",
+    "FleetSystem",
+    "MemoryFigures",
+    "PartitionFigures",
+    "ProfileFailure",
+    "Rollup",
+    "SurveyClient",
+    "SystemReading",
+    "allocated",
+    "capacity_pairs",
+    "fleet_systems",
+    "rollup",
+    "survey_fleet",
+    "utilization_pct",
+]
+
 _logger = logging.getLogger(__name__)
 
 _NOT_ACTIVATED = "not activated"

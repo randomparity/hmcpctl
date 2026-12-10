@@ -13,6 +13,8 @@ from hmcpctl.discovery_limits import MAX_PARENT_DISCOVERY_SYSTEMS
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.resource_identity import is_uuid
 
+__all__ = ["FleetListing", "UnreadableSystem"]
+
 _logger = logging.getLogger(__name__)
 
 #: Managed-system states for which LogicalPartition/quick/All was seen to answer (ADR 0248).
