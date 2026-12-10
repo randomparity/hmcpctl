@@ -142,6 +142,18 @@ class _ProcessorQuantity(TypedDict):
     runtime: int | Decimal | None
 
 
+class ProcessorChangeResult(TypedDict):
+    UUID: str
+    outcome: str
+    workflow_completed: bool
+    before: dict[str, object]
+    after: dict[str, object] | None
+    expected: dict[str, object]
+    submission_error: str | None
+    change_location: dict[str, object]
+    warnings: list[str]
+
+
 def _quantity(
     snapshot: _ProcessorSnapshot, quantity: Literal["processors", "processing_units"]
 ) -> _ProcessorQuantity:
@@ -543,7 +555,7 @@ def _result(
     outcome: str,
     submission_error: str | None = None,
     read_error: str | None = None,
-) -> dict[str, Any]:
+) -> ProcessorChangeResult:
     location = (after or before)["change_location"]
     warnings = (
         []
@@ -564,29 +576,25 @@ def _result(
         warnings.append(read_error[:2048])
 
     def render(
-        values: _ProcessorSnapshot | _ProcessorTargets | None,
-    ) -> dict[str, Any] | None:
-        return (
-            None
-            if values is None
-            else {
-                key: asdict(value)
-                if isinstance(value, ChangeLocation)
-                else f"{_number(value, key):.2f}"
-                if isinstance(value, Decimal)
-                else _number(value, key, whole=True)
-                if type(value) is int
-                else value
-                for key, value in values.items()
-            }
-        )
+        values: _ProcessorSnapshot | _ProcessorTargets,
+    ) -> dict[str, object]:
+        return {
+            key: asdict(value)
+            if isinstance(value, ChangeLocation)
+            else f"{_number(value, key):.2f}"
+            if isinstance(value, Decimal)
+            else _number(value, key, whole=True)
+            if type(value) is int
+            else value
+            for key, value in values.items()
+        }
 
     return {
         "UUID": before["uuid"],
         "outcome": outcome,
         "workflow_completed": outcome in ("applied", "noop"),
         "before": render(before),
-        "after": render(after),
+        "after": render(after) if after is not None else None,
         "expected": render(expected),
         "submission_error": submission_error,
         "change_location": asdict((after or before)["change_location"]),
@@ -601,7 +609,7 @@ async def change_lpar_processors(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-) -> dict[str, Any]:
+) -> ProcessorChangeResult:
     """Authorize, recheck and submit once; independently classify current CPU/memory state.
 
     Raises:

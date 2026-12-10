@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import asyncssh
 
@@ -21,6 +21,23 @@ from ..partition_state import PARTITION_STATES
 from ..resource_reading import resource_container
 from .observation import contained_partition
 from .ownership import authorize_lpar_mutation
+
+
+class AcceleratorQosResult(TypedDict):
+    UUID: str
+    requested_qos: int
+    submission: str
+    submission_error: str | None
+    before: dict[str, object]
+    after: dict[str, object] | None
+    observation_error: str | None
+    outcome: str
+    workflow_completed: bool
+    completion_scope: Literal["native-current-and-pending"]
+    effective_runtime: Literal["unavailable"]
+    profile_persistence: Literal["unverified"]
+    restart_required: bool | None
+    warnings: list[str]
 
 
 def _integer(value: object, name: str) -> int:
@@ -214,7 +231,7 @@ def _result(
     submission: str,
     submission_error: str | None,
     observation_error: str | None,
-) -> dict[str, Any]:
+) -> AcceleratorQosResult:
     outcome = "unverified"
     if after is not None and not observation_error:
         if all(value == change.qos for value in after["native"].values()):
@@ -264,7 +281,7 @@ async def set_lpar_accelerator_qos(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-) -> dict[str, Any]:
+) -> AcceleratorQosResult:
     """Admit and submit exactly once, without retry, then report independent evidence."""
     if not isinstance(change, LparAcceleratorQos):
         raise TypeError("change must be a typed LparAcceleratorQos")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from hmcpctl.operations.lpar.ownership import list_lpar_ownership
 from hmcpctl.operations.systems.fleet import FleetListing
@@ -35,11 +35,12 @@ def hmc_read_lpar_boot_order(
     """
 
     async def read_boot_order(hmc) -> dict[str, Any]:
-        return await read_lpar_boot_order(
+        result = await read_lpar_boot_order(
             hmc,
             system_name_or_uuid=system_name_or_uuid,
             lpar_name_or_uuid=lpar_name_or_uuid,
         )
+        return cast(dict[str, Any], result)
 
     return with_client(read_boot_order, profile=profile)
 

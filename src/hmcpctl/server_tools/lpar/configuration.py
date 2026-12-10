@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from pydantic import StrictBool
 
@@ -744,7 +744,7 @@ def hmc_set_lpar_accelerator_qos(
         profile: Configured HMC connection profile, or environment default.
         ownership_override: Operator-approved ownership bypass, recorded in the audit.
     """
-    return with_client(
+    result = with_client(
         lambda hmc: set_lpar_accelerator_qos(
             hmc,
             lpar_name_or_uuid,
@@ -754,3 +754,4 @@ def hmc_set_lpar_accelerator_qos(
         ),
         profile=profile,
     )
+    return cast(dict[str, Any], result)

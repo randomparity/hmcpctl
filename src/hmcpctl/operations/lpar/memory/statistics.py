@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import math
 import re
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_memory import LparMemoryStatisticsReset
@@ -36,9 +36,36 @@ _ALLOCATION = (
 )
 
 
-def parse_statistics(raw: str) -> dict[str, Any]:
+class MemoryStatistics(TypedDict):
+    raw: str | None
+    entries: list[dict[str, str]]
+    missing: list[str] | None
+    usable: bool
+    error: str | None
+
+
+class MemoryStatisticsResetResult(TypedDict):
+    system_uuid: str
+    system_name: str
+    lpar_uuid: str
+    lpar_name: str
+    partition_id: int
+    partition_kind: str
+    request: dict[str, object]
+    native_completion: str
+    native_output: str | None
+    submission_error: str | None
+    before_statistics: MemoryStatistics
+    after_statistics: MemoryStatistics | None
+    after_error: str | None
+    identity_preserved: bool | None
+    workflow_completed: bool
+    reset_verification: Literal["unavailable"]
+
+
+def parse_statistics(raw: str) -> MemoryStatistics:
     """Retain text observations without assigning units or inferring a reset."""
-    result: dict[str, Any] = {
+    result: MemoryStatistics = {
         "raw": raw,
         "entries": [],
         "missing": None,
@@ -203,7 +230,7 @@ def _admit(context: dict[str, Any], reset: LparMemoryStatisticsReset) -> None:
         )
 
 
-async def _statistics(hmc: HMCClient, context: dict[str, Any]) -> dict[str, Any]:
+async def _statistics(hmc: HMCClient, context: dict[str, Any]) -> MemoryStatistics:
     try:
         return parse_statistics(
             await read_lpar_memory_statistics(
@@ -227,7 +254,7 @@ async def reset_lpar_memory_statistics(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-) -> dict[str, Any]:
+) -> MemoryStatisticsResetResult:
     """Admit one reset, retain native facts and independently observe the same target."""
     if not isinstance(reset, LparMemoryStatisticsReset):
         raise TypeError("reset must be a typed LparMemoryStatisticsReset")
@@ -253,7 +280,7 @@ async def reset_lpar_memory_statistics(
         max_output_bytes=65536,
     )
     statistics = await _statistics(hmc, before)
-    result = {
+    result: MemoryStatisticsResetResult = {
         "system_uuid": before["system_uuid"],
         "system_name": before["system_name"],
         "lpar_uuid": before["uuid"],

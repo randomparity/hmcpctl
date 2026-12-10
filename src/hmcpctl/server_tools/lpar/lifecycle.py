@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import StrictBool
 
@@ -146,7 +146,7 @@ def hmc_reset_lpar_memory_statistics(
         raise TypeError("reset must be a typed LparMemoryStatisticsReset")
     if type(ownership_override) is not bool:
         raise TypeError("ownership_override must be a boolean")
-    return with_client(
+    result = with_client(
         lambda hmc: reset_lpar_memory_statistics(
             hmc,
             lpar_name_or_uuid,
@@ -156,6 +156,7 @@ def hmc_reset_lpar_memory_statistics(
         ),
         profile=profile,
     )
+    return cast(dict[str, Any], result)
 
 
 # PowerOff operations hmc_power_off_lpar admits. dumprestart is served only by
@@ -325,7 +326,7 @@ def hmc_dlpar_proc(
             raise ValueError(
                 "system_name_or_uuid is required for native processor quantities"
             )
-        return with_client(
+        result = with_client(
             lambda hmc: change_lpar_processors(
                 hmc,
                 lpar_name_or_uuid,
@@ -335,6 +336,7 @@ def hmc_dlpar_proc(
             ),
             profile=profile,
         )
+        return cast(dict[str, Any], result)
 
     return with_client(
         lambda hmc: set_lpar_processors(
@@ -395,7 +397,7 @@ def hmc_dlpar_mem(
             raise ValueError(
                 "system_name_or_uuid is required for native memory quantities"
             )
-        return with_client(
+        result = with_client(
             lambda hmc: change_lpar_memory(
                 hmc,
                 lpar_name_or_uuid,
@@ -405,6 +407,7 @@ def hmc_dlpar_mem(
             ),
             profile=profile,
         )
+        return cast(dict[str, Any], result)
 
     return with_client(
         lambda hmc: set_lpar_memory(
@@ -747,7 +750,7 @@ def hmc_move_lpar_memory(
         for value in (lpar_name_or_uuid, target_lpar_name_or_uuid, system_name_or_uuid)
     ):
         raise ValueError("Memory move requires source, destination and managed system")
-    return with_client(
+    result = with_client(
         lambda hmc: move_lpar_memory(
             hmc,
             lpar_name_or_uuid,
@@ -758,6 +761,7 @@ def hmc_move_lpar_memory(
         ),
         profile=profile,
     )
+    return cast(dict[str, Any], result)
 
 
 @tool(
@@ -797,7 +801,7 @@ def hmc_move_lpar_processors(
         raise ValueError(
             "Processor move requires source, destination and managed system"
         )
-    return with_client(
+    result = with_client(
         lambda hmc: move_lpar_processors(
             hmc,
             lpar_name_or_uuid,
@@ -808,3 +812,4 @@ def hmc_move_lpar_processors(
         ),
         profile=profile,
     )
+    return cast(dict[str, Any], result)

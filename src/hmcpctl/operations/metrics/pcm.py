@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal, TypedDict, cast
+
+from pydantic import JsonValue
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCValidationError
@@ -21,6 +23,18 @@ PcmCategory = Literal["ManagedSystem", "LogicalPartition"]
 PCM_CATEGORIES: frozenset[PcmCategory] = frozenset(
     {"ManagedSystem", "LogicalPartition"}
 )
+
+
+PcmMetricDocument = dict[str, JsonValue]
+
+
+class PcmPreferences(TypedDict, total=False):
+    LongTermMonitorEnabled: bool | Literal[""]
+    ShortTermMonitorEnabled: bool | Literal[""]
+    AggregationEnabled: bool | Literal[""]
+    ComputeLTMEnabled: bool | Literal[""]
+    EnergyMonitorEnabled: bool | Literal[""]
+    EnergyMonitoringCapable: bool | Literal[""]
 
 
 @dataclass(frozen=True)
@@ -112,7 +126,7 @@ def preference_flags(
 
 async def get_pcm_preferences(
     hmc: HMCClient, category: PcmCategory, resource_name_or_uuid: str
-) -> dict[str, Any]:
+) -> PcmPreferences:
     """Return PCM preferences for a managed system.
 
     Raises:
@@ -121,7 +135,10 @@ async def get_pcm_preferences(
     validate_pcm_preferences_category(category)
     target = await resolve_pcm_resource(hmc, category, resource_name_or_uuid)
     try:
-        return await hmc.get_pcm_preferences(category, target.resource_uuid)
+        return cast(
+            PcmPreferences,
+            await hmc.get_pcm_preferences(category, target.resource_uuid),
+        )
     except HMCError as exc:
         translated = translate_pcm_error(exc)
         if translated is exc:
@@ -134,7 +151,7 @@ async def set_pcm_preferences(
     category: PcmCategory,
     resource_name_or_uuid: str,
     flags: dict[str, bool],
-) -> dict[str, Any]:
+) -> PcmPreferences:
     """Update PCM preferences on a managed system.
 
     Raises:
@@ -145,7 +162,10 @@ async def set_pcm_preferences(
     validate_pcm_preferences_category(category)
     target = await resolve_pcm_resource(hmc, category, resource_name_or_uuid)
     try:
-        return await hmc.set_pcm_preferences(category, target.resource_uuid, **flags)
+        return cast(
+            PcmPreferences,
+            await hmc.set_pcm_preferences(category, target.resource_uuid, **flags),
+        )
     except HMCError as exc:
         translated = translate_pcm_error(exc)
         if translated is exc:
@@ -227,7 +247,7 @@ async def fetch_metric_data(
     end_ts: str | None,
     no_of_samples: int | None,
     system_name_or_uuid: str | None = None,
-) -> dict[str, Any]:
+) -> PcmMetricDocument:
     """Fetch the newest PCM metric payload, or an empty mapping if absent.
 
     Raises:
