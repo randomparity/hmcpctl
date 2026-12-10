@@ -32,8 +32,7 @@ from hmcpctl.documents.partition_profile import (
 )
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     JobOutcome,
     PollSchedule,
     build_job_request,
@@ -56,7 +55,6 @@ Execution = Literal["completed", "rejected", "unknown"]
 Requested = Literal["verified", "mismatched", "unverified"]
 Preservation = Literal["verified", "drifted", "unverified", "not-applicable"]
 LIMIT = 5 * 1024 * 1024
-_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,7 +624,7 @@ async def set_default_partition_profile(
 ) -> PartitionProfileOutcome:
     """Select one contained default profile with strict native job/readback facts."""
     _window(exclusive_writer_window)
-    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    polling = polling_factory() if polling_factory else DEFAULT_POLLING
     await _job_version(hmc)
     target = await _target(
         hmc,
@@ -785,7 +783,7 @@ async def save_current_partition_profile(
     profile_name(name)
     if overwrite is not None and not isinstance(overwrite, ProfileOverwrite):
         raise TypeError("overwrite must be a ProfileOverwrite or None")
-    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    polling = polling_factory() if polling_factory else DEFAULT_POLLING
     await _job_version(hmc)
     target = await _target(
         hmc,

@@ -18,8 +18,7 @@ from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     SUCCESSFUL_JOB_STATUSES,
     PollSchedule,
     job_identifier,
@@ -37,7 +36,6 @@ from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.resource_identity import guard_partition, is_uuid, resolve_system_uuid
 from hmcpctl.xmlutil import leaf_text
 
-_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 _ADAPTER_ORDER: tuple[AdapterType, ...] = (
     "ClientNetworkAdapter",
     "VirtualSCSIClientAdapter",
@@ -1259,7 +1257,7 @@ async def decommission_lpar(
     dry_run: bool = False,
     ownership_override: bool = False,
     immediate: bool = False,
-    polling: PollSchedule = _DEFAULT_POLLING,
+    polling: PollSchedule = DEFAULT_POLLING,
     journal: DecommissionJournal | None = None,
 ) -> DecommissionResult:
     """Inventory, authorize, and optionally decommission one LPAR.
