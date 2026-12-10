@@ -31,6 +31,9 @@ its status/body attributes.
   ahead of the HMC fallbacks around journal effects in decommission power-off,
   mapping detach, adapter detach and delete, and in the provisioning leg. A full
   journal with settled effects remains terminal/failed without another HMC write.
+  Disk and boot reconfiguration planners propagate the original OperationFailed
+  advice from their nested planning helpers. Provisioning continuation preflight
+  preserves the paused outcome of a PCIe or SR-IOV capability refusal.
 - Both supported PCM categories are checked before lookup. Use the validated
   two-way dispatch, remove the redundant assertion, and classify an unsupported
   category as a validation refusal before HMC access.
