@@ -1,0 +1,58 @@
+# Domain exception hierarchy
+
+## Library contract
+
+Issue [#2182](https://github.com/randomparity/hmcpctl/issues/2182) places two
+catch points in `hmcpctl.errors`. Domain modules retain ownership of the leaves.
+
+| Base | Concrete types |
+| --- | --- |
+| `HMCValidationError(ValueError)` | ResourceNotFoundError, OperationRefused, InsufficientPoolCapacityError, MediaMismatch, SnapshotValidationError, SriovLogicalPortCapabilityError, VnicCapabilityError, PcieAssignmentUnavailableError |
+| `HMCOperationError(HMCError)` | OperationFailed, PcieAssignmentPartialError, SriovLogicalPortPartialError, VnicPartialError, BuildFailed |
+
+The explicit leaf constructors preserve selectors, reasons and results. BuildFailed
+and PcieAssignmentPartialError accept the HMCError message constructor and inherit
+its status/body attributes.
+
+## Reachable error paths
+
+- Eight console raises guard the ownership, lifecycle, or availability required
+  by a public read, write, pause, resume, open or close. Use the validation
+  base and preserve cleanup on a close concurrent with resume.
+- OperationContext.effect refuses to replay an unresolved effect. Store.set_state
+  refuses ledger reclamation without a write transaction. Both preconditions
+  are reachable by callers through those named methods and use the validation base.
+- The decommission body currently wraps HMC and local input/permission exceptions
+  with a bare RuntimeError. Preserve original HMC exceptions, including the
+  concrete OperationFailed and its result. Wrap local validation/lookup/policy
+  refusals with safe validation advice containing the cause type only. The
+  engine continues to pause an unexpected execution failure. Keep OperationFailed
+  ahead of the HMC fallbacks around journal effects in decommission power-off,
+  mapping detach, adapter detach and delete, and in the provisioning leg. A full
+  journal with settled effects remains terminal/failed without another HMC write.
+- Both supported PCM categories are checked before lookup. Use the validated
+  two-way dispatch, remove the redundant assertion, and classify an unsupported
+  category as a validation refusal before HMC access.
+
+## Failure model
+
+- Actors and deployments: third-party library callers, local CLI, MCP service
+  and its logical worker on the supported Python versions.
+- Invariants and assets: concrete recovery data, operation outcome, ledger and
+  guard ownership, bounded warnings, and confidentiality of remote diagnostics.
+- Accepted failure classes: consumers of the old RuntimeError ancestry must
+  migrate under the pre-publication contract change in #2182.
+- Covered elsewhere: transport/configuration ancestry and unrelated families
+  (#2180), warning imports (#2185), public export lists (#2189).
+
+Remote HMC bodies cross a disclosure boundary when a logical worker persists
+warnings. In both reconciliation and execution, ordinary HMC errors expose
+only type and HTTP status. OperationFailed contains curated advice. Catch the
+concrete operation result before generic HMC processing.
+
+## Success
+
+A consumer can catch the 13 leaves using the table above, recover existing
+fields and handle console and local operation preconditions through ValueError.
+Focused lifecycle, logical and transport warning tests exercise those routes.
+The repository integration and hook suites check the facade, CLI and MCP behavior.
