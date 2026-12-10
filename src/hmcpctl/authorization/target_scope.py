@@ -22,7 +22,7 @@ from typing import Any, Final
 
 from hmcpctl.audit.records import MAX_VALUE_LENGTH, Reason, State
 from hmcpctl.authorization.access_policy import ALL_TARGETS_TOKEN, AllTargets
-from hmcpctl.tool_registry import TargetKind, TargetSelector, ToolSecurity
+from hmcpctl.tool_security import TargetKind, TargetSelector, ToolSecurity
 
 
 class TargetScopeError(Exception):

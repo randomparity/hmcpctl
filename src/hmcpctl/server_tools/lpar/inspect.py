@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+
 from ..._app import with_client
 from ...authorization.connection_scope import ConnectionScopeError
 from ...authorization.target_scope import TargetScopeError
@@ -26,9 +28,6 @@ from ...operations.lpar.inspect import (
     inspect_lpar,
 )
 from ...tool_registry import (
-    Authorize,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

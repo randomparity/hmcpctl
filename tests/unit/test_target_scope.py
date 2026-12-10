@@ -27,7 +27,7 @@ from hmcpctl.authorization.target_scope import (
     target_denial,
     targets_permitted,
 )
-from hmcpctl.tool_registry import TargetSelector, ToolSecurity
+from hmcpctl.tool_security import TargetSelector, ToolSecurity
 
 
 def _security(*selectors, exhaustive=True):

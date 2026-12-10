@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+
 from ...config import build_config
 from ...operations.logical import engine
 from ...operations.logical.engine import OperationRequest
@@ -27,9 +29,6 @@ from ...operations.lpar.power import (
     power_body,
 )
 from ...tool_registry import (
-    Authorize,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

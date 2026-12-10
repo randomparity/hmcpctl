@@ -9,7 +9,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import Tool
 
 from hmcpctl.operation_maturity import operation_maturity_meta
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 MATURITY_META_KEY = "io.github.randomparity.hmcpctl/operation-maturity"
 # ADR 0189 Decision 4: "primary" or "secondary". A primary-catalog listing (ADR 0330)

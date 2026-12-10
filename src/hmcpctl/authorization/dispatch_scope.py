@@ -36,7 +36,7 @@ from hmcpctl.authorization.target_scope import (
     target_denial,
     targets_permitted,
 )
-from hmcpctl.tool_registry import Authorize, ToolSecurity
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 
 def _audit_view(

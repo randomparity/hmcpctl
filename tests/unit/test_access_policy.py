@@ -22,7 +22,7 @@ from hmcpctl.authorization.access_policy import (
     unboundable_effect_tools,
 )
 from hmcpctl.server import TOOL_SECURITY
-from hmcpctl.tool_registry import TargetSelector, ToolSecurity
+from hmcpctl.tool_security import TargetSelector, ToolSecurity
 
 
 def _document(**grant: object) -> dict[str, object]:
@@ -959,7 +959,7 @@ def test_module_imports_only_the_declared_first_party_modules() -> None:
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
     }
 
-    assert first_party == {"hmcpctl.config", "hmcpctl.tool_registry"}
+    assert first_party == {"hmcpctl.config", "hmcpctl.tool_security"}
     assert third_party & {"fastmcp", "mcp", "rich", "typer"} == set()
     assert "pydantic" in third_party
 
@@ -972,7 +972,7 @@ def test_grant_effects_track_the_registry_vocabulary() -> None:
     ``arbitrary-command``. A test converts silent drift into a red build without
     that risk.
     """
-    from hmcpctl.tool_registry import EFFECTS
+    from hmcpctl.tool_security import EFFECTS
 
     assert GRANT_EFFECTS | {"arbitrary-command"} == EFFECTS
 

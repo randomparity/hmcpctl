@@ -24,7 +24,7 @@ from typing import Any
 from live_test import definitions, runner
 
 from hmcpctl.server import TOOL_SECURITY
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 _OPERATIONS = (
     Path(__file__).resolve().parent.parent / "docs/capabilities/operations.json"
