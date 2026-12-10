@@ -57,6 +57,7 @@ JOB_TIMEOUT_SECONDS = 300
 SETTLE_SECONDS = 120
 POLL_SECONDS = 5
 _NOT_ACTIVATED = "not activated"
+_RMC_WARNING_STATES = frozenset({"active", "busy", "inactive", "none"})
 
 
 def check_inputs(action: str, mode: str) -> None:
@@ -71,6 +72,10 @@ def check_inputs(action: str, mode: str) -> None:
 
 def _norm(value: Any) -> str:
     return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _partition_state_for_warning(state: str) -> str:
+    return state if state in PARTITION_STATES else "unknown"
 
 
 async def _state(hmc: HMCClient, lpar_uuid: str) -> str:
@@ -136,8 +141,9 @@ def _precheck(
         if state in ACTIVATED_STATES:
             return True
         if state != _NOT_ACTIVATED:
+            reported_state = _partition_state_for_warning(state)
             raise OperationFailed(
-                f"LPAR {lpar_uuid} is {state!r}; start needs 'not activated'"
+                f"LPAR {lpar_uuid} is {reported_state!r}; start needs 'not activated'"
             )
         return False
     if state == _NOT_ACTIVATED:
@@ -147,17 +153,19 @@ def _precheck(
     allowed = ACTIVATED_STATES | ({"error"} if mode == "immediate" else set())
     if state not in allowed:
         hint = "" if mode == "immediate" else ", or 'error' with mode=immediate"
+        reported_state = _partition_state_for_warning(state)
         raise OperationFailed(
-            f"LPAR {lpar_uuid} is {state!r}; {action} needs it activated{hint}"
+            f"LPAR {lpar_uuid} is {reported_state!r}; {action} needs it activated{hint}"
         )
     rmc = _norm(resource.get("ResourceMonitoringControlState"))
     # IBM i takes osshutdown without RMC; every other type needs it (ADR 0372).
     ibm_i = leaf_text(resource.get("PartitionType")) == "OS400"
     if mode == "graceful" and rmc != "active" and not ibm_i:
+        reported_rmc = "unknown" if rmc and rmc not in _RMC_WARNING_STATES else rmc
         raise OperationFailed(
             f"a graceful {action} asks the operating system and needs RMC 'active' "
             f"unless the partition is IBM i (OS400); LPAR {lpar_uuid} reports "
-            f"{rmc or 'no RMC state'!r}. Pass mode=immediate to act without the "
+            f"{reported_rmc or 'no RMC state'!r}. Pass mode=immediate to act without the "
             "operating system"
         )
     return False
@@ -325,10 +333,11 @@ async def _classify_power_on(
     if state in ACTIVATED_STATES:
         return Classification("applied", {"job_id": None})
     # 'not activated' cannot tell a queued PowerOn from none, so it is not resubmitted.
+    reported_state = _partition_state_for_warning(state)
     return Classification(
         "needs_attention",
         reason=(
-            f"the partition is {state!r}; a power-on job may still be queued, so it is "
+            f"the partition is {reported_state!r}; a power-on job may still be queued, so it is "
             "not resubmitted. Resume once it is activated, or abandon"
         ),
     )
@@ -341,10 +350,11 @@ async def _classify_power_off(
         state = await _state(hmc, _lpar_uuid(effect))
     if state == _NOT_ACTIVATED:
         return Classification("applied", {"job_id": None})
+    reported_state = _partition_state_for_warning(state)
     return Classification(
         "needs_attention",
         reason=(
-            f"the partition is {state!r}; a power-off job may still be queued, so it is "
+            f"the partition is {reported_state!r}; a power-off job may still be queued, so it is "
             "not resubmitted. Resume once it reads 'not activated', or abandon"
         ),
     )

@@ -15,6 +15,7 @@ from hmcpctl.operations.lpar import power
 SYS = "0000000a-0000-4000-8000-000000000000"
 LPAR = "0000000a-0000-4000-b000-000000000000"
 ARGS = {"lpar_name_or_uuid": "web1", "system_name_or_uuid": "sysA"}
+UNRECOGNIZED_STATE = "private remote state\n" + "x" * 1024
 
 
 class FakeHMC:
@@ -191,6 +192,7 @@ def test_graceful_without_rmc_fails_naming_immediate_and_writes_nothing(
     record = _run(action)
     assert _end(record) == ("terminal", "failed")
     assert "mode=immediate" in record.warnings[0]
+    assert repr(rmc or "no RMC state") in record.warnings[0]
     assert hmc.submits == [] and record.effects == ()
 
 
@@ -226,6 +228,36 @@ def test_refused_states_fail_before_any_write(hmc, action, state, names):
     assert _end(record) == ("terminal", "failed")
     assert names in record.warnings[0]
     assert hmc.submits == []
+
+
+@pytest.mark.parametrize(
+    ("action", "advice"),
+    [
+        ("start", "start needs 'not activated'"),
+        ("stop", "stop needs it activated, or 'error' with mode=immediate"),
+        ("restart", "restart needs it activated, or 'error' with mode=immediate"),
+    ],
+)
+def test_precheck_warning_bounds_unrecognized_partition_state(hmc, action, advice):
+    hmc.state = UNRECOGNIZED_STATE
+    record = _run(action)
+    assert _end(record) == ("terminal", "failed")
+    assert record.warnings == (f"OperationFailed: LPAR {LPAR} is 'unknown'; {advice}",)
+    assert hmc.submits == [] and record.effects == ()
+
+
+@pytest.mark.parametrize("action", ["stop", "restart"])
+def test_precheck_warning_bounds_unrecognized_rmc_state(hmc, action):
+    hmc.state, hmc.rmc = "running", UNRECOGNIZED_STATE
+    record = _run(action)
+    assert _end(record) == ("terminal", "failed")
+    warning = (
+        f"OperationFailed: a graceful {action} asks the operating system and needs RMC 'active' "
+        f"unless the partition is IBM i (OS400); LPAR {LPAR} reports 'unknown'. "
+        "Pass mode=immediate to act without the operating system"
+    )
+    assert record.warnings == (warning,)
+    assert hmc.submits == [] and record.effects == ()
 
 
 def test_unknown_partition_fails_without_echoing_the_selector(hmc):
@@ -366,6 +398,7 @@ def test_open_power_on_is_never_resubmitted(hmc, state):
     hmc.state = state
     record = _run("start", continuation="resume")
     assert _end(record) == ("paused", "needs_attention")
+    assert f"the partition is {state!r}" in record.warnings[0]
     assert hmc.submits == []
 
 
@@ -381,7 +414,36 @@ def test_open_power_off_is_never_resubmitted(hmc, state, end):
     hmc.state = state
     record = _run("stop", "immediate", continuation="resume")
     assert _end(record) == end
+    if end[1] == "needs_attention":
+        assert f"the partition is {state!r}" in record.warnings[0]
     assert hmc.submits == []
+
+
+@pytest.mark.parametrize(
+    ("action", "mode", "transition", "advice"),
+    [
+        ("start", "graceful", "power-on", "Resume once it is activated, or abandon"),
+        (
+            "stop",
+            "immediate",
+            "power-off",
+            "Resume once it reads 'not activated', or abandon",
+        ),
+    ],
+)
+def test_resume_warning_bounds_unrecognized_partition_state(
+    hmc, action, mode, transition, advice
+):
+    _crashed(action)
+    hmc.state = UNRECOGNIZED_STATE
+    record = _run(action, mode, continuation="resume")
+    assert _end(record) == ("paused", "needs_attention")
+    warning = (
+        f"effect power: the partition is 'unknown'; a {transition} job may still be queued, "
+        f"so it is not resubmitted. {advice}"
+    )
+    assert record.warnings == (warning,)
+    assert hmc.submits == [] and hmc.waits == 0
 
 
 def test_open_restart_always_needs_attention(hmc):
