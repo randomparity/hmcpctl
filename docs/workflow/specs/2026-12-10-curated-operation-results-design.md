@@ -12,8 +12,8 @@ twelve curated results. Declare each shape beside its producer. Reuse the
 change shape for the corresponding move endpoint when the endpoint extends
 that result. Memory and processor values follow the rendered dictionaries.
 Processor inventory retains raw leaves. Boot order retains the raw partition
-name and the existing optional strings. Template deployment retains its job,
-nullable stamp result and warnings on the early return paths.
+name and the existing optional strings. Template deployment always includes the job,
+stamp result and warnings. Both the job and stamp result can be null.
 
 Sharing supplies completion and verification fields in addition to the
 copied resource. Preserve unknown resource keys and conditional pool evidence.
