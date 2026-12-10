@@ -230,6 +230,27 @@ def test_list_holds_operator_release_and_presence():
     assert holds.list_holds() == ()
 
 
+@pytest.mark.parametrize("ambient_override", [False, True])
+def test_explicit_hold_read_on_platform_without_default(
+    monkeypatch, tmp_path, ambient_override
+):
+    held_root = store.state_dir()
+    placed = _place()
+    missing_root = tmp_path / "missing"
+    monkeypatch.setattr(sys, "platform", "unsupported")
+    if ambient_override:
+        monkeypatch.setenv(store.STATE_DIR_ENV, str(missing_root))
+    else:
+        monkeypatch.delenv(store.STATE_DIR_ENV)
+    assert holds.find_hold(LPAR.upper(), state_dir=held_root) == placed
+    assert holds.holds_present(state_dir=held_root)
+    assert holds.find_hold(LPAR, state_dir=missing_root) is None
+    assert not holds.holds_present(state_dir=missing_root)
+    assert holds.find_hold(LPAR) is None
+    assert not holds.holds_present()
+    assert not missing_root.exists()
+
+
 def test_reads_never_create_a_store():
     assert holds.find_hold(LPAR) is None
     assert holds.holds_present() is False
