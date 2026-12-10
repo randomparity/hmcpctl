@@ -111,13 +111,15 @@ def test_explicit_missing_private_and_corrupt_reads(tmp_path):
     assert root.stat().st_mode & 0o777 == 0o700
     db = root / store.DB_NAME
     assert db.stat().st_mode & 0o777 == 0o600
-    db.chmod(0o644)
+    sentinel = root / store.SENTINEL_NAME
+    sentinel.chmod(0o644)
     with pytest.raises(OperationRefused) as private, store.read_session(state_dir=root):
         pass
     assert private.value.reason == "store_not_private"
     assert str(db) in str(private.value)
-    db.chmod(0o600)
-    (root / store.SENTINEL_NAME).write_text("another-store")
+    assert str(sentinel) in str(private.value)
+    sentinel.chmod(0o600)
+    sentinel.write_text("another-store")
     with pytest.raises(OperationRefused) as corrupt, store.read_session(state_dir=root):
         pass
     assert corrupt.value.reason == "store_corrupt"
@@ -152,6 +154,19 @@ def test_nested_caller_query_does_not_blame_inner_database(monkeypatch, tmp_path
             store.find_operation(reader, "agent-a", "r1")
     assert caught.value.reason == "store_unreadable"
     assert str(first) not in str(caught.value) and str(second) not in str(caught.value)
+
+
+def test_open_filesystem_failure_names_selected_database(monkeypatch, tmp_path):
+    root = tmp_path / "chosen"
+
+    def denied(directory, **_):
+        raise PermissionError(13, "Permission denied", directory)
+
+    monkeypatch.setattr(Path, "mkdir", denied)
+    with pytest.raises(OperationRefused) as caught, store.session(state_dir=root):
+        pass
+    assert caught.value.reason == "store_unreadable"
+    assert str(root / store.DB_NAME) in str(caught.value)
 
 
 def test_native_caller_corruption_is_source_neutral(tmp_path):

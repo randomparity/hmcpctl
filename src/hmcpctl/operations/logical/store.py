@@ -157,9 +157,10 @@ def _check_private(path: Path, *, directory: bool) -> None:
     wanted = (
         "a directory with mode 0700" if directory else "a regular file with mode 0600"
     )
+    db = path / DB_NAME if directory else path.with_name(DB_NAME)
     raise OperationRefused(
         "store_not_private",
-        f"{path} must be {wanted} owned by uid {os.geteuid()} (observed "
+        f"to open {db}, {path} must be {wanted} owned by uid {os.geteuid()} (observed "
         f"{stat.filemode(st.st_mode)}, uid {st.st_uid}); fix it with chmod or chown",
     )
 
@@ -315,10 +316,10 @@ def _translated(root: Path | None = None) -> Generator[None]:
             "failing statement before restoring a backup",
         ) from exc
     except OSError as exc:
-        directory = root if root is not None else "the state directory"
+        database = root / DB_NAME if root is not None else "the operation store"
         raise OperationRefused(
             "store_unreadable",
-            f"{directory} could not be used ({exc.strerror}); check the state directory",
+            f"{database} could not be used ({exc.strerror}); check the state directory",
         ) from exc
 
 
@@ -330,7 +331,8 @@ def session(*, state_dir: Path | None = None) -> Generator[sqlite3.Connection]:
         conn = _open(root, create=True)
         if conn is None:
             raise OperationRefused(
-                "store_unreadable", f"no store was created; check {root}"
+                "store_unreadable",
+                f"{root / DB_NAME} was not created; check the state directory",
             )
         try:
             with _translated():
