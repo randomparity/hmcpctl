@@ -51,7 +51,7 @@ escapes terminal controls through JSON encoding, so decoded values are unchanged
 encodes C0, DEL, C1 and Unicode format (Cf) characters, such as bidi overrides, with its
 reversible escapes on every destination
 ([ADR 0404](adr/0404-escape-control-characters-in-tsv-inventory-output.md),
-[ADR 0414](adr/0414-escape-unicode-format-characters-in-tsv-inventory-output.md));
+[ADR 0417](adr/0417-escape-unicode-format-characters-in-tsv-inventory-output.md));
 choose a table for human display. Raw/capture files and other
 machine streams, including redirected JSON, can contain controls, so consumers displaying
 those bytes later must apply their own display policy (ADR 0229).
@@ -449,7 +449,7 @@ so ESC is `\x1b`. Every Unicode format character in the running Python's Unicode
 database (general category Cf: bidi controls such as U+202E, zero-width joiners,
 soft hyphen U+00AD, byte-order mark, language tags) becomes `\u` and four lowercase hex digits, or `\U` and eight for code
 points above U+FFFF, so U+202E is `\u202e`
-([ADR 0414](adr/0414-escape-unicode-format-characters-in-tsv-inventory-output.md)).
+([ADR 0417](adr/0417-escape-unicode-format-characters-in-tsv-inventory-output.md)).
 Other Unicode, such as no-break space, is retained. Thus a literal `\N` value is
 encoded as `\\N`, distinct from null.
 Decode `\N` as null first, then scan other cells once left-to-right, replacing

@@ -300,7 +300,7 @@ def test_machine_tsv_escapes_format_characters_on_every_destination(stdout_tty):
 PAYLOAD_CONTROLS = ("\x00", "\x07", "\x08", "\t", "\r", "\x1b", "\x7f", "\x85", "\x9b")
 JSON_PIPE_CONTROLS = PAYLOAD_CONTROLS[:6]  # DEL and C1 in redirected JSON: ADR 0404
 TSV_CONTROLS = tuple(char for char in PAYLOAD_CONTROLS if char != "\t")  # the delimiter
-TSV_FORMATS = ("\u202e", "\u2066")  # Cf: escaped by TSV (ADR 0414)
+TSV_FORMATS = ("\u202e", "\u2066")  # Cf: escaped by TSV (ADR 0417)
 TSV_PAYLOAD = "雪[bold]:smile:\\\\\\x00\\x07\\x08\\t\\n\\r\\x1b]0;title\\x7f\\x85\\x9b\\u202e\\u2066"
 
 

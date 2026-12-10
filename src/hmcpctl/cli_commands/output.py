@@ -250,7 +250,7 @@ def _inventory_cell(value: Any) -> str:
 
 
 # C0, DEL and C1 become reversible \xHH escapes on every destination (ADR 0404);
-# Unicode format characters (category Cf) become \uHHHH or \UHHHHHHHH (ADR 0414).
+# Unicode format characters (category Cf) become \uHHHH or \UHHHHHHHH (ADR 0417).
 _TSV_CONTROLS = (*range(0x20), *range(0x7F, 0xA0))
 
 

@@ -1,6 +1,6 @@
 # TSV Unicode format-character escaping — design
 
-**Issue:** #2137 · **ADR:** [0414](../../adr/0414-escape-unicode-format-characters-in-tsv-inventory-output.md)
+**Issue:** #2137 · **ADR:** [0417](../../adr/0417-escape-unicode-format-characters-in-tsv-inventory-output.md)
 
 ## Problem
 
@@ -16,7 +16,7 @@ they reach terminals and can reorder how a row displays.
   and backslash/tab/LF/CR entries are unchanged. No import-time scan of the code space.
 - Table output, JSON, and `escape_controls` are unchanged (charter exclusions).
 - `docs/cli.md` TSV grammar and terminal-text paragraphs state the new escapes and
-  decoding; ADR 0404's status points at ADR 0414.
+  decoding; ADR 0404's status points at ADR 0417.
 - Tests: the reference `_decode` in `tests/app/test_cli_inventory_output.py` learns
   `\u` and `\U`; a round-trip test over soft hyphen, ZWNJ, ZWJ, bidi, BOM and tag
   characters; a retention test for U+00A0, U+2028, U+3000, CJK, emoji and a private-use
