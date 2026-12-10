@@ -1,6 +1,8 @@
 # ADR 0251: README links resolve per revision
 
 ## Status
+Superseded by [ADR 0415](0415-canonical-readme-links-for-pypi.md).
+
 Accepted (2026-10-19), issue #1481. Amends the README-pointer bullet of
 [ADR 0097](0097-generated-tool-reference-from-the-registry.md).
 
