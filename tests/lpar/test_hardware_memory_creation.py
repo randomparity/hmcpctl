@@ -25,7 +25,7 @@ from hmcpctl.operations.partition_creation import (
     _CreationFeatureCoordinator,
     _CreationFeatureInputs,
 )
-from hmcpctl.operations.vios.core import create_vios
+from hmcpctl.operations.vios.core import ViosCreation, create_vios
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import ATOM_NS
 
@@ -266,9 +266,9 @@ async def test_creation_constructs_resolved_inputs_before_admission(
         await vios_core.create_vios(
             target.hmc,
             "sys-R1",
-            "part-R1",
-            LparResources(desired_memory=1024),
-            **options,
+            vios_core.ViosCreation(
+                "part-R1", LparResources(desired_memory=1024), **options
+            ),
         )
         assert events == ["construct", "host-admit", "host-admitted", "cli-context"]
     else:
@@ -299,7 +299,9 @@ async def invoke(b, vios=False, *, direct=False, **options):
     if vios:
         b.entry["Resource"]["PartitionType"] = "Virtual IO Server"
         return await create_vios(
-            b.hmc, SYSTEM, "part-R1", LparResources(desired_memory=1024), **options
+            b.hmc,
+            SYSTEM,
+            ViosCreation("part-R1", LparResources(desired_memory=1024), **options),
         )
     if direct:
         return await core.create_and_stamp_lpar(b.hmc, SYSTEM, creation(**options))
@@ -623,7 +625,9 @@ async def test_existing_creation_admission_is_retained(target, vios, failure):
     with pytest.raises(ValueError):
         if vios:
             await create_vios(
-                b.hmc, SYSTEM, "part-R1", resources, hardware_mem_encryption=False
+                b.hmc,
+                SYSTEM,
+                ViosCreation("part-R1", resources, hardware_mem_encryption=False),
             )
         else:
             await core.create_and_stamp_lpar(
@@ -704,9 +708,11 @@ async def test_malformed_created_identity_blocks_stamping_and_followups(target, 
             await create_vios(
                 b.hmc,
                 SYSTEM,
-                "part-R1",
-                LparResources(desired_memory=1024),
-                hardware_mem_expansion=False,
+                ViosCreation(
+                    "part-R1",
+                    LparResources(desired_memory=1024),
+                    hardware_mem_expansion=False,
+                ),
             )
         assert PRIVATE not in str(error.value)
     else:

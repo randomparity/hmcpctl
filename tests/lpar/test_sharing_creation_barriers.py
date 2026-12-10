@@ -21,7 +21,7 @@ from hmcpctl.operations.lpar.provisioning.core import (
     _preflight_provision_request,
     preview_provision,
 )
-from hmcpctl.operations.vios.core import create_vios
+from hmcpctl.operations.vios.core import ViosCreation, create_vios
 from hmcpctl.ssh.lpar import _lpar_resource_pairs, complete_create_resources
 
 
@@ -83,14 +83,16 @@ async def test_sharing_create_barrier(weight, route):
             await create_vios(
                 hmc,
                 "system",
-                "new",
-                resources,
-                security_policy=LparSecurityPolicy(secure_boot=1)
-                if route == "vios-native"
-                else None,
-                memory_layout=LparMemoryLayout(hpt_ratio="1:128")
-                if route == "vios-layout"
-                else None,
+                ViosCreation(
+                    "new",
+                    resources,
+                    security_policy=LparSecurityPolicy(secure_boot=1)
+                    if route == "vios-native"
+                    else None,
+                    memory_layout=LparMemoryLayout(hpt_ratio="1:128")
+                    if route == "vios-layout"
+                    else None,
+                ),
             )
         elif route in {"preflight", "dry-run"}:
             request = ProvisionRequest(
@@ -132,9 +134,9 @@ async def test_sharing_create_barrier_precedes_other_validation(owner):
             await create_vios(
                 hmc,
                 "system",
-                "new",
-                resources,
-                security_policy=cast(LparSecurityPolicy, object()),
+                ViosCreation(
+                    "new", resources, security_policy=cast(LparSecurityPolicy, object())
+                ),
             )
         else:
             request = ProvisionRequest(

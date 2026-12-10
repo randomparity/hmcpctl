@@ -56,6 +56,7 @@ from hmcpctl.cli_commands.virtualization import pcie as cli_pcie
 from hmcpctl.cli_commands.virtualization import vnic as cli_vnic
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations import jobs as operations_jobs
 from hmcpctl.operations.inventory.composite import _lpar_summary
 from hmcpctl.operations.logical import engine
@@ -4999,8 +5000,7 @@ def test_migrate_cli_can_bypass_validation(fake_hmc):
             },
             {
                 "wait": False,
-                "timeout_seconds": 300,
-                "poll_interval": 5,
+                "polling": PollSchedule(300, 5),
                 "ownership_override": False,
             },
         ),
@@ -5044,8 +5044,7 @@ def test_migrate_cli_can_bypass_validation(fake_hmc):
             },
             {
                 "wait": True,
-                "timeout_seconds": 120,
-                "poll_interval": 10,
+                "polling": PollSchedule(120, 10),
                 "ownership_override": True,
             },
         ),
@@ -5081,13 +5080,26 @@ def test_migrate_affinity_cli_builds_preflight_request(
     assert request.capability_limits == (
         "Destination affinity is estimated, not guaranteed.",
     )
-    assert operation_controls == {"system_name_or_uuid": None, **expected_controls}
+    polling_factory = operation_controls.pop("polling_factory")
+    controls = dict(expected_controls)
+    assert polling_factory() == controls.pop("polling")
+    assert operation_controls == {"system_name_or_uuid": None, **controls}
 
 
 def test_migrate_cli_rejects_effective_wait_timing_before_confirmation(fake_hmc):
     result = RUNNER.invoke(
         cli.app,
         ["lpars", "migrate", LPAR_NAME, "--target", "sys1", "--interval", "0"],
+    )
+
+    assert result.exit_code == 1
+    assert fake_hmc.calls == []
+
+
+def test_migrate_affinity_cli_rejects_invalid_timing_before_confirmation(fake_hmc):
+    result = RUNNER.invoke(
+        cli.app,
+        ["lpars", "migrate-affinity", LPAR_NAME, "--target", "sys1", "--interval", "0"],
     )
 
     assert result.exit_code == 1
@@ -5756,6 +5768,20 @@ def test_systems_power_on_declined_confirm_aborts(fake_hmc):
     assert fake_hmc.calls == []
 
 
+@pytest.mark.parametrize("command", ["power-on", "power-off"])
+def test_systems_power_rejects_invalid_wait_timing_before_confirmation(
+    fake_hmc, command
+):
+    result = RUNNER.invoke(
+        cli.app, ["systems", command, SYSTEM_UUID, "--wait", "--interval", "0"]
+    )
+
+    assert result.exit_code == 1
+    assert "Really" not in result.stdout
+    assert str(result.exception) == "poll_interval must be greater than 0"
+    assert fake_hmc.calls == []
+
+
 def test_systems_power_off(fake_hmc):
     result = RUNNER.invoke(cli.app, ["systems", "power-off", SYSTEM_UUID, "--yes"])
 
@@ -6188,6 +6214,42 @@ def test_cluster_create_lu_rejects_invalid_vocabulary(fake_hmc, option, value):
     assert result.exit_code == 2
     assert value in result.stderr
     assert fake_hmc.calls == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["create-lu", CLUSTER_UUID, "--name", "vol1", "--lu-size-gib", "50"],
+        ["delete-lu", CLUSTER_UUID, "--udid", "udid-1"],
+    ],
+)
+def test_cluster_lu_wait_validates_timing_before_confirm_or_connect(fake_hmc, command):
+    result = RUNNER.invoke(
+        cli.app, ["cluster", *command, "--wait", "--poll-interval", "0", "--yes"]
+    )
+
+    assert isinstance(result.exception, ValueError)
+    assert str(result.exception) == "poll_interval must be greater than 0"
+    assert fake_hmc.calls == []
+
+
+@pytest.mark.parametrize(
+    "command,call",
+    [
+        (
+            ["create-lu", CLUSTER_UUID, "--name", "vol1", "--lu-size-gib", "50"],
+            "create_logical_unit",
+        ),
+        (["delete-lu", CLUSTER_UUID, "--udid", "udid-1"], "delete_logical_unit"),
+    ],
+)
+def test_cluster_lu_submit_only_skips_timing_validation(fake_hmc, command, call):
+    result = RUNNER.invoke(
+        _cluster_app(), [*command, "--poll-interval", "0", "--timeout", "-1", "--yes"]
+    )
+
+    assert result.exit_code == 0
+    assert fake_hmc.calls[0][0] == call
 
 
 def test_cluster_delete_lu(fake_hmc):

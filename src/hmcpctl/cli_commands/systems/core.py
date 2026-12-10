@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 import typer
 
-from ...jobs import validate_wait_timing
+from ...jobs import PollSchedule
 from ...operations.inventory.capacity import fetch_capacity_report, find_placement
 from ...operations.inventory.composite import fetch_system_summary
 from ...operations.systems.core import (
@@ -135,7 +135,7 @@ def systems_power_on(
     yes: bool = typer.Option(False, "--yes", "-y"),
 ) -> None:
     """Power on a managed system (submits a PowerOn job)."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
     if not yes and not typer.confirm(
         f"Really PowerOn system {terminal_field(name_or_uuid)}?"
     ):
@@ -146,9 +146,7 @@ def systems_power_on(
             hmc,
             name_or_uuid,
             power_on=True,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
         )
     )
 
@@ -173,7 +171,7 @@ def systems_power_off(
     yes: bool = typer.Option(False, "--yes", "-y"),
 ) -> None:
     """Power off a managed system (submits a PowerOff job)."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
     op = "Immediate PowerOff" if immediate else "PowerOff"
     if not yes and not typer.confirm(
         f"Really {terminal_field(op)} system {terminal_field(name_or_uuid)}?"
@@ -186,9 +184,7 @@ def systems_power_off(
             name_or_uuid,
             power_on=False,
             immediate=immediate,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
         )
     )
 

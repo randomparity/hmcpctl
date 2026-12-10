@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.templates import core as operations_templates
 from hmcpctl.operations.templates.core import (
     _new_lpar_from_snapshots,
@@ -111,9 +112,7 @@ async def test_waited_deploy_stamps_after_ordered_snapshots(monkeypatch):
         hmc,
         "draft-uuid",
         "system-name",
-        wait=True,
-        timeout_seconds=60,
-        poll_interval=1,
+        polling=PollSchedule(60, 1),
     )
 
     assert events == ["baseline", "submit", "wait", "post", "stamp"]
@@ -144,9 +143,7 @@ async def test_waited_deploy_reports_stamp_failure(monkeypatch):
         hmc,
         "draft-uuid",
         "system-name",
-        wait=True,
-        timeout_seconds=60,
-        poll_interval=1,
+        polling=PollSchedule(60, 1),
     )
 
     assert result["ownership_stamped"] is False
@@ -193,9 +190,7 @@ async def test_waited_deploy_keeps_success_when_snapshot_fails(
         hmc,
         "draft-uuid",
         "system-name",
-        wait=True,
-        timeout_seconds=60,
-        poll_interval=1,
+        polling=PollSchedule(60, 1),
     )
 
     expected_warning = (
@@ -249,9 +244,7 @@ async def test_non_completed_waited_deploy_does_not_post_list_or_stamp(monkeypat
         hmc,
         "draft-uuid",
         "system-name",
-        wait=True,
-        timeout_seconds=60,
-        poll_interval=1,
+        polling=PollSchedule(60, 1),
     )
 
     assert hmc.list_logical_partitions.await_count == 1
@@ -273,9 +266,6 @@ async def test_non_waited_deploy_does_not_list_or_stamp(monkeypatch):
         hmc,
         "draft-uuid",
         "system-name",
-        wait=False,
-        timeout_seconds=60,
-        poll_interval=1,
     )
 
     hmc.list_logical_partitions.assert_not_awaited()
@@ -299,7 +289,9 @@ async def test_template_pin_mismatch_stops_deployment_workflow(monkeypatch, stag
     )
     monkeypatch.setattr(operations_templates, "stamp_created_lpar_ownership", stamp)
     with pytest.raises(HMCTLSFingerprintError) as caught:
-        await deploy_partition_template(hmc, "draft", "system", wait=True)
+        await deploy_partition_template(
+            hmc, "draft", "system", polling=PollSchedule(60, 1)
+        )
     assert caught.value is failure
     assert hmc.deploy_partition_template.await_count == (
         0 if stage == "baseline" else 1

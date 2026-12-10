@@ -10,11 +10,8 @@ from hmcpctl.operations.lpar.ownership import stamp_created_lpar_ownership
 
 from ...errors import HMCError, HMCTLSFingerprintError
 from ...jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
     PollSchedule,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from ...resource_identity import resolve_system_uuid
@@ -102,15 +99,12 @@ async def deploy_partition_template(
     draft_template_uuid: str,
     target_system_name_or_uuid: str,
     *,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any]:
-    """Submit a template deployment and optionally wait for its terminal job."""
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
+    """Submit a template deployment; wait for its terminal job when *polling* is set."""
     target_system_uuid = await resolve_system_uuid(hmc, target_system_name_or_uuid)
     baseline: list[dict[str, Any]] | None = None
-    if wait:
+    if polling is not None:
         try:
             baseline = await hmc.list_logical_partitions(target_system_uuid)
         except HMCTLSFingerprintError:
@@ -133,10 +127,8 @@ async def deploy_partition_template(
         if translated is exc:
             raise
         raise translated from exc
-    selected_job = await wait_for_submitted_job(
-        hmc, submitted_job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
-    if not wait:
+    selected_job = await wait_for_submitted_job(hmc, submitted_job, polling)
+    if polling is None:
         return {
             "job": selected_job,
             "ownership_stamped": None,
