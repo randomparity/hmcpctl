@@ -11,10 +11,7 @@ from ...documents.system import (
     build_managed_system_document,
 )
 from ...jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
     PollSchedule,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from ...resource_identity import resolve_system_uuid, summary_matching
@@ -81,23 +78,19 @@ async def power_system(
     *,
     power_on: bool,
     immediate: bool = False,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Resolve a system selector, submit its power job, and optionally wait.
 
+    ``polling=None`` returns the submitted job without waiting.
+
     Raises:
-        ValueError: If wait timing is invalid.
         ResourceNotFoundError: If the managed-system selector cannot be resolved.
         HMCError: If job submission, polling, or the HMC request fails.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     if power_on:
         job = await hmc.power_on_system(system_uuid)
     else:
         job = await hmc.power_off_system(system_uuid, immediate=immediate)
-    return await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    return await wait_for_submitted_job(hmc, job, polling)
