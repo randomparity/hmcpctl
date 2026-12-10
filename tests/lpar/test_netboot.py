@@ -15,9 +15,10 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import DiscoveryJobIdentity
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs.core import PollSchedule
 from hmcpctl.jobs.requests import Netboot, PowerOnActivation, power_on_lpar_job
 from hmcpctl.operations.lpar.activation import power_on_lpar
-from hmcpctl.operations.lpar.netboot import _matching_location
+from hmcpctl.operations.lpar.netboot import _matching_location, _submit_netboot
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS, parse_atom_entry
 
 PROFILE = "00000000-0000-0000-0000-000000000123"
@@ -142,6 +143,25 @@ async def test_profile_discovery_and_activation():
         "discovery-1", 300, 5, discovery=DiscoveryJobIdentity(LPAR, PROFILE)
     )
     assert outcome.job == power_on
+
+
+@pytest.mark.asyncio
+async def test_discovery_polls_with_the_given_schedule():
+    hmc = client()
+    await _submit_netboot(
+        hmc, LPAR, PROFILE, Netboot(**NETWORK), polling=PollSchedule(30, 2)
+    )
+    hmc.wait_for_job_entry.assert_awaited_once_with(
+        "discovery-1", 30, 2, discovery=DiscoveryJobIdentity(LPAR, PROFILE)
+    )
+
+
+@pytest.mark.asyncio
+async def test_submit_only_power_on_still_polls_discovery_with_defaults():
+    hmc = client()
+    await run_boot(hmc, polling=None)
+    hmc.wait_for_job_entry.assert_awaited_once()
+    assert hmc.wait_for_job_entry.await_args.args[1:] == (300, 5)
 
 
 @pytest.mark.parametrize("field", NETWORK)
