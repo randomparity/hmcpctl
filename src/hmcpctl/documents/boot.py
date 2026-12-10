@@ -1,6 +1,11 @@
-"""Boot-order input validation for ``BootListInformation/PendingBootString``."""
+"""Partition boot modes and boot-order input validation."""
 
 from __future__ import annotations
+
+from typing import Literal, get_args
+
+BootMode = Literal["norm", "dd", "ds", "of", "sms"]
+BOOT_MODES = frozenset(get_args(BootMode))
 
 
 def _is_joinable(path: str) -> bool:

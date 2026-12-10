@@ -25,14 +25,12 @@ from .core import (
     wait_for_submitted_job,
 )
 from .requests import (
-    BOOT_MODES,
     DEVICE_TYPES,
     LU_TYPES,
     POWER_OFF_OPERATIONS,
     POWER_ON_KEYLOCKS,
     POWER_ON_OPERATION_TYPES,
     REMOTE_RESTART_OPERATIONS,
-    BootMode,
     DeviceType,
     LuType,
     Netboot,

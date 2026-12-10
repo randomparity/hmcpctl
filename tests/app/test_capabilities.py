@@ -887,6 +887,13 @@ def test_power_on_lpar_not_activated_submits_job(monkeypatch, mock_hmc):
     assert result.affinity_assessment.status == "skipped"
 
 
+def test_power_on_lpar_boot_mode_schema_preserves_enum_and_default():
+    field = _tools_by_name()["hmc_power_on_lpar"].parameters["properties"]["boot_mode"]
+    assert field["enum"] == ["norm", "dd", "ds", "of", "sms"]
+    assert field["type"] == "string"
+    assert field["default"] == "norm"
+
+
 def test_power_on_lpar_has_one_stable_output_schema():
     schema = _tools_by_name()["hmc_power_on_lpar"].output_schema
 
