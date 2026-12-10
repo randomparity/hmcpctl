@@ -169,7 +169,7 @@ def shadowed_cwd(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def shadowed_stdlib_cwd(tmp_path: Path, stdlib_module: str) -> Path:
-    """A launch directory with one stdlib name that package initialization imports."""
+    """Provide a fixture for a dependency used during CLI startup."""
     (tmp_path / f"{stdlib_module}.py").write_text(
         f"raise SystemExit({_SHADOW_STDLIB_STATUS})\n"
     )
@@ -253,7 +253,7 @@ def test_the_documented_remedy_reaches_the_installed_package(
 def test_a_bare_module_launch_imports_the_shadowing_stdlib_module(
     shadowed_stdlib_cwd, installed_package, stdlib_module
 ):
-    """The launch directory wins before package initialization reaches the stdlib."""
+    """The CLI resolves this dependency during startup."""
     result = _launch(shadowed_stdlib_cwd)
 
     assert result.returncode == _SHADOW_STDLIB_STATUS, (
