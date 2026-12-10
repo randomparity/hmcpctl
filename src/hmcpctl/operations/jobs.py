@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,13 +24,15 @@ from ..jobs import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
     TERMINAL_JOB_STATUSES,
     JobOutcome,
+    PollSchedule,
     canonical_job_href,
     canonical_job_path,
     job_outcome,
-    validate_wait_timing,
 )
 
 _logger = logging.getLogger(__name__)
+
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 #: The one HTTP status that means "this HMC does not have that job" rather than
 #: "this request failed" (V10R3 answers ``404 REST0005 No such Job``). Every other
@@ -299,8 +302,7 @@ async def wait_for_job(
     job_id: str,
     *,
     job_href: str | None = None,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling_factory: Callable[[], PollSchedule] | None = None,
 ) -> JobOutcome:
     """Poll a persisted job identifier until it settles, vanishes, or times out.
 
@@ -309,7 +311,9 @@ async def wait_for_job(
     knows about (``found=False``), or the deadline (``found=True`` and
     ``timed_out=True``, carrying the last observed status).
 
-    ``timeout_seconds=0`` performs exactly one poll. Cancelling the returned
+    ``polling_factory`` builds the schedule after the identifier and link checks, so
+    an invalid timing never outranks them; omitted, the default schedule applies.
+    A schedule with ``timeout_seconds=0`` performs exactly one poll. Cancelling the returned
     coroutine is safe: it never logs the injected client on or off and issues no
     writes, so cancellation leaves no session state to unwind and does not disturb
     the HMC-side job.
@@ -319,7 +323,7 @@ async def wait_for_job(
     performs no re-logon and a wait sized to a multi-hour job can outlive the
     HMC's session lifetime. There is no retry inside this operation, deliberately:
     it is a pure read, and re-calling it with the same ``job_id`` and ``job_href``
-    resumes exactly where it stopped. So size ``timeout_seconds`` to how long one
+    resumes exactly where it stopped. So size the schedule's ``timeout_seconds`` to how long one
     session can be expected to last, and drive a longer wait by calling again.
 
     A job that disappears **after** the wait has seen it alive is not reported
@@ -345,7 +349,8 @@ async def wait_for_job(
     """
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
-    validate_wait_timing(True, timeout_seconds, poll_interval)
+    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    timeout_seconds, poll_interval = polling.timeout_seconds, polling.poll_interval
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     last_status: str | None = None

@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 import typer
 
+from ..jobs import PollSchedule
 from ..operations import jobs as operations_jobs
 from .output import console, err_console, print_json, terminal_field
 from .runtime import with_client
@@ -54,8 +55,7 @@ def jobs_wait(
             hmc,
             job_id,
             job_href=job_href,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling_factory=lambda: PollSchedule(timeout, interval),
         )
     )
 

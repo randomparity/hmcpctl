@@ -25,6 +25,7 @@ from hmcpctl.audit import sink as audit_sink
 from hmcpctl.audit.sink import AUDIT_LOGGER_NAME
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar_io import LparPhysicalIO
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.lpar.creation import physical_io
 
 #: The ``fastmcp`` logger and its handlers as importing ``fastmcp`` leaves them.
@@ -587,6 +588,11 @@ def mock_uuid_resolution(
                 ),
             )
         )
+
+
+def poll_factory(timeout_seconds: int, poll_interval: int):
+    """Return a ``polling_factory`` that builds (and so validates) lazily."""
+    return lambda: PollSchedule(timeout_seconds, poll_interval)
 
 
 def make_config(**kw) -> HMCConfig:

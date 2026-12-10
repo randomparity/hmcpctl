@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .._app import with_client
-from ..jobs import JobOutcome
+from ..jobs import JobOutcome, PollSchedule
 from ..operations import jobs as operations_jobs
 from ..tool_registry import tool_module
 
@@ -159,8 +159,7 @@ def hmc_wait_for_job(
             hmc,
             job_id,
             job_href=job_href,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
