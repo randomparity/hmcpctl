@@ -1294,7 +1294,6 @@ _CLASSIFIED_UOM_SITES = (
             "lpar_uuid",
             "comparison",
         ),
-        ("client_optical_media", "_filter_optical_mappings", "lpar_uuid", "comparison"),
         # ADR 0379: these local values compare advertised links to verified identities.
         ("volume_group_inventory", "parsed_inventory", "identity", "comparison"),
         # Discovery checks a fixed operation and its validated partition against the
@@ -1431,17 +1430,9 @@ def _uom_path_sites() -> tuple[
                     node.value, ast.JoinedStr
                 ):
                     targets = {ast.unparse(target) for target in node.targets}
-                    if (
-                        "expected_link" in targets
-                        and (
-                            module in {"client_storage", "discovery"}
-                            or owner
-                            == ("client_optical_media", "_filter_optical_mappings")
-                        )
-                        or (
-                            owner == ("volume_group_inventory", "parsed_inventory")
-                            and targets == {"direct"}
-                        )
+                    if (module == "discovery" and "expected_link" in targets) or (
+                        owner == ("volume_group_inventory", "parsed_inventory")
+                        and targets == {"direct"}
                     ):
                         usages[id(node.value)] = "comparison"
                     elif module == "client_network" and "switch_link" in targets:
@@ -1832,9 +1823,9 @@ def test_uom_inventory_keeps_prefixed_composed_and_inline_segments(
         "        return f\"{self._child_path(console_uuid, 'UserProfile')}/{profile_path_id}\"\n",
         encoding="utf-8",
     )
-    (tmp_path / "client_optical_media.py").write_text(
-        "def _filter_optical_mappings(lpar_uuid):\n"
-        '    expected_link = f"/rest/api/uom/LogicalPartition/{lpar_uuid}"\n',
+    (tmp_path / "volume_group_inventory.py").write_text(
+        "def parsed_inventory(identity):\n"
+        '    direct = f"/rest/api/uom/VirtualIOServer/{identity}"\n',
         encoding="utf-8",
     )
     nested = tmp_path / "nested"
@@ -1860,7 +1851,7 @@ def test_uom_inventory_keeps_prefixed_composed_and_inline_segments(
             "document-link",
         ),
         ("client_users", "UsersMixin.get_hmc_user", "profile_path_id", "request"),
-        ("client_optical_media", "_filter_optical_mappings", "lpar_uuid", "comparison"),
+        ("volume_group_inventory", "parsed_inventory", "identity", "comparison"),
         ("nested/inline", "example", "system_uuid", "request"),
         ("nested/inline", "example", "data.id", "request"),
     }
