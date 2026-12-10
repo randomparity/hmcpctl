@@ -98,6 +98,9 @@ def test_json_aliases_keep_original_values(monkeypatch, module, args, data, flag
     assert json.loads(result.stdout) == json.loads(json.dumps(expected))
 
 
+_HEX_ESCAPE_DIGITS = {"x": 2, "u": 4, "U": 8}
+
+
 def _decode(cell):
     if cell == "\\N":
         return None
@@ -106,8 +109,9 @@ def _decode(cell):
     for char in chars:
         if char != "\\":
             output.append(char)
-        elif (escape := next(chars)) == "x":
-            output.append(chr(int(next(chars) + next(chars), 16)))
+        elif (escape := next(chars)) in _HEX_ESCAPE_DIGITS:
+            digits = "".join(next(chars) for _ in range(_HEX_ESCAPE_DIGITS[escape]))
+            output.append(chr(int(digits, 16)))
         else:
             output.append({"\\": "\\", "t": "\t", "n": "\n", "r": "\r"}[escape])
     return "".join(output)
@@ -119,6 +123,22 @@ def test_tsv_round_trips_control_characters():
     assert _decode(cell) == value
     assert [c for c in cell if ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0] == []
     assert _tsv_cell("\x1b\t\\") == "\\x1b\\t\\\\"
+
+
+def test_tsv_escapes_format_characters_reversibly():
+    # Cf: soft hyphen, ZWNJ, bidi override and isolates, BOM, and a supplementary tag.
+    formats = "\u00ad\u200c\u200d\u202e\u2066\u2069\ufeff\U000e0001\U000e007f"
+    cell = _tsv_cell(f"a{formats}b")
+    assert cell == (
+        "a\\u00ad\\u200c\\u200d\\u202e\\u2066\\u2069\\ufeff\\U000e0001\\U000e007fb"
+    )
+    assert _decode(cell) == f"a{formats}b"
+    assert _decode(_tsv_cell("\\u202e")) == "\\u202e"
+
+
+def test_tsv_retains_non_format_unicode():
+    value = "\u00a0\u2028\u3000雪\U0001f600\ue000"  # NBSP, LS, ideographic space, emoji, PUA
+    assert _tsv_cell(value) == value
 
 
 def test_mapping_tsv_preserves_absent_empty_and_literal_null(monkeypatch):
