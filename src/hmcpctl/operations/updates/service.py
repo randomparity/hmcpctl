@@ -13,7 +13,6 @@ from ...errors import HMCError
 from ...jobs import (
     TERMINAL_JOB_STATUSES,
     PollSchedule,
-    validate_wait_timing,
     vios_stdout,
     wait_for_submitted_job,
 )
@@ -53,13 +52,11 @@ def _with_vios_stdout(
 async def _wait_for_platform_update(
     hmc: HMCClient,
     job: PlatformUpdateJobEntry | None,
-    wait: bool,
-    timeout_seconds: int,
-    poll_interval: int,
+    polling: PollSchedule | None,
 ) -> dict[str, Any] | None:
-    """Validate and optionally wait for an already-submitted PlatformUpdate job."""
+    """Optionally wait for an already-submitted PlatformUpdate job."""
     raw_job = dict(job) if job is not None else None
-    if not wait:
+    if polling is None:
         return raw_job
     if job is not None:
         if job["Resource"]["Status"] in TERMINAL_JOB_STATUSES:
@@ -70,9 +67,7 @@ async def _wait_for_platform_update(
                 "PlatformUpdate was accepted but cannot be polled because the HMC "
                 "returned a nonterminal response without a selfLink"
             )
-    return await wait_for_submitted_job(
-        hmc, raw_job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    return await wait_for_submitted_job(hmc, raw_job, polling)
 
 
 def _require_platform_update_version(console: dict[str, Any] | None) -> None:
@@ -93,33 +88,25 @@ async def update_console_software(
     console_uuid: str,
     repository: ConsoleUpdateSource,
     *,
-    wait: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit a supported management-console software update."""
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     _reject_over_long_path_value("console_uuid", console_uuid)
     console_path_id = quote(console_uuid, safe="")
     job = await hmc.submit_job(
         f"/rest/api/uom/ManagementConsole/{console_path_id}/do/UpdateManagementConsole",
         update_hmc_job(repository),
     )
-    return await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    return await wait_for_submitted_job(hmc, job, polling)
 
 
 async def submit_available_hmc_ptfs_query(
     hmc: HMCClient,
     console_uuid: str,
     *,
-    wait: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit the management-console job that lists available PTFs."""
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     _reject_over_long_path_value("console_uuid", console_uuid)
     console_path_id = quote(console_uuid, safe="")
     job = await hmc.submit_job(
@@ -127,9 +114,7 @@ async def submit_available_hmc_ptfs_query(
         "/do/ListManagementConsoleUpdates",
         list_management_console_updates_job(),
     )
-    return await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    return await wait_for_submitted_job(hmc, job, polling)
 
 
 async def update_vios(
@@ -138,12 +123,9 @@ async def update_vios(
     repository: VIOSUpdateSource,
     *,
     system_name_or_uuid: str | None = None,
-    wait: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit a VIOS software update and project terminal output."""
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     vios_uuid = await resolve_vios_uuid(
         hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
     )
@@ -152,10 +134,8 @@ async def update_vios(
         f"/rest/api/uom/VirtualIOServer/{vios_path_id}/do/UpdateVIOS",
         update_vios_job(repository),
     )
-    result = await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
-    return _with_vios_stdout(result, wait)
+    result = await wait_for_submitted_job(hmc, job, polling)
+    return _with_vios_stdout(result, polling is not None)
 
 
 async def upgrade_vios(
@@ -164,12 +144,9 @@ async def upgrade_vios(
     repository: VIOSUpgradeSource,
     *,
     system_name_or_uuid: str | None = None,
-    wait: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit a VIOS version upgrade and project terminal output."""
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     vios_uuid = await resolve_vios_uuid(
         hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
     )
@@ -178,10 +155,8 @@ async def upgrade_vios(
         f"/rest/api/uom/VirtualIOServer/{vios_path_id}/do/UpgradeVIOS",
         upgrade_vios_job(repository),
     )
-    result = await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
-    return _with_vios_stdout(result, wait)
+    result = await wait_for_submitted_job(hmc, job, polling)
+    return _with_vios_stdout(result, polling is not None)
 
 
 async def update_firmware(
@@ -189,17 +164,12 @@ async def update_firmware(
     system_name_or_uuid: str,
     platform_update: PlatformUpdateParameter,
     *,
-    wait: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit a supported Power11 PlatformUpdate workflow."""
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     _require_platform_update_version(await hmc.get_console_info())
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     job = await hmc.submit_platform_update(
         system_uuid, platform_update_job(platform_update)
     )
-    return await _wait_for_platform_update(
-        hmc, job, wait, timeout_seconds, poll_interval
-    )
+    return await _wait_for_platform_update(hmc, job, polling)

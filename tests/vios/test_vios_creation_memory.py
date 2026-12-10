@@ -18,7 +18,7 @@ from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations import partition_creation
 from hmcpctl.operations.lpar.creation import serial
-from hmcpctl.operations.vios.core import create_vios
+from hmcpctl.operations.vios.core import ViosCreation, create_vios
 
 pytestmark = pytest.mark.asyncio
 
@@ -40,9 +40,11 @@ async def test_vios_ame_configured_only(memory_target, factor):
     result = await create_vios(
         b.hmc,
         "system",
-        "new",
-        LparResources(desired_memory=1024),
-        creation_memory=Memory(mem_mode="ded", mem_expansion=factor),
+        ViosCreation(
+            "new",
+            LparResources(desired_memory=1024),
+            creation_memory=Memory(mem_mode="ded", mem_expansion=factor),
+        ),
     )
     proof = result["creation_memory_verification"]
     assert proof.saved.status == "verified" and proof.current is None
@@ -57,7 +59,7 @@ async def test_vios_shared_can_exceed_physical_memory(memory_target):
     b = memory_target
     vios(b)
     result = await create_vios(
-        b.hmc, "system", "new", RESOURCES, creation_memory=SHARED
+        b.hmc, "system", ViosCreation("new", RESOURCES, creation_memory=SHARED)
     )
     assert result["creation_memory_verification"].saved.status == "verified"
     assert "stamp" not in b.events and "apply" not in b.events
@@ -68,7 +70,9 @@ async def test_vios_dedicated_retains_bound(memory_target):
     vios(b)
     with pytest.raises(ValueError, match="memory|Memory"):
         await create_vios(
-            b.hmc, "system", "new", RESOURCES, creation_memory=Memory(mem_mode="ded")
+            b.hmc,
+            "system",
+            ViosCreation("new", RESOURCES, creation_memory=Memory(mem_mode="ded")),
         )
     assert not b.created
 
@@ -85,11 +89,13 @@ async def test_vios_c11_c07_neither_returns_over_missing_other(memory_target, mi
         await create_vios(
             b.hmc,
             "system",
-            "new",
-            RESOURCES,
-            creation_memory=SHARED,
-            max_virtual_slots=8,
-            virtual_serial_adapters=(VirtualSerialAdapter(2, "server", False),),
+            ViosCreation(
+                "new",
+                RESOURCES,
+                creation_memory=SHARED,
+                max_virtual_slots=8,
+                virtual_serial_adapters=(VirtualSerialAdapter(2, "server", False),),
+            ),
         )
     assert PRIVATE not in str(error.value) and error.value.__cause__ is None
     assert (
@@ -105,11 +111,13 @@ async def test_vios_c11_c07_metadata_compose(memory_target):
     result = await create_vios(
         b.hmc,
         "system",
-        "new",
-        RESOURCES,
-        creation_memory=SHARED,
-        max_virtual_slots=8,
-        virtual_serial_adapters=(VirtualSerialAdapter(2, "server", False),),
+        ViosCreation(
+            "new",
+            RESOURCES,
+            creation_memory=SHARED,
+            max_virtual_slots=8,
+            virtual_serial_adapters=(VirtualSerialAdapter(2, "server", False),),
+        ),
     )
     assert result["creation_memory_verification"].saved.status == "verified"
     assert result["serial_verification"]["configuration"] == "verified"
@@ -125,7 +133,9 @@ async def test_vios_uncertainty_reconciles_without_replay(
     vios(b)
     b.fault = fault
     with pytest.raises(HMCError, match=classification) as error:
-        await create_vios(b.hmc, "system", "new", RESOURCES, creation_memory=SHARED)
+        await create_vios(
+            b.hmc, "system", ViosCreation("new", RESOURCES, creation_memory=SHARED)
+        )
     assert PRIVATE not in str(error.value) and b.events.count("create") == 1
     assert "stamp" not in b.events and "apply" not in b.events
 
@@ -138,7 +148,9 @@ async def test_vios_single_provider_omitted_secondary_verifies_saved_empty(
     b.providers = b.providers[:1]
     del b.pools[0]["Resource"]["PagingServicePartitionTwo"]
     result = await create_vios(
-        b.hmc, "system", "new", RESOURCES, creation_memory=Memory(mem_mode="shared")
+        b.hmc,
+        "system",
+        ViosCreation("new", RESOURCES, creation_memory=Memory(mem_mode="shared")),
     )
     proof = result["creation_memory_verification"]
     assert proof.saved.status == "verified" and proof.current is None
@@ -170,7 +182,9 @@ async def test_vios_verification_retains_fingerprint_failure_and_stops(
     else:
         monkeypatch.setattr(partition_creation, "creation_memory_step", fail)
     with pytest.raises(HMCTLSFingerprintError) as caught:
-        await create_vios(b.hmc, "system", "new", RESOURCES, creation_memory=SHARED)
+        await create_vios(
+            b.hmc, "system", ViosCreation("new", RESOURCES, creation_memory=SHARED)
+        )
     assert caught.value is failure
     assert b.events[-1] == "tls-refusal"
     assert b.events.count("create") == 1

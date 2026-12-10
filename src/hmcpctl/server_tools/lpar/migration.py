@@ -5,7 +5,7 @@ from __future__ import annotations
 from ..._app import (
     with_client,
 )
-from ...jobs import JobOutcome, RemoteRestartOperation
+from ...jobs import JobOutcome, PollSchedule, RemoteRestartOperation
 from ...operations.lpar.migration import (
     LpmAffinityMigrationResult,
     LpmAffinityPreflightRequest,
@@ -71,6 +71,9 @@ def hmc_migrate_lpar(
     """
 
     async def _go(hmc):
+        polling = PollSchedule.from_wait(
+            wait or validate_first, timeout_seconds, poll_interval
+        )
         result = await migrate_lpar(
             hmc,
             lpar_name_or_uuid,
@@ -79,8 +82,7 @@ def hmc_migrate_lpar(
             ),
             system_name_or_uuid=system_name_or_uuid,
             wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
             validate_first=validate_first,
             ownership_override=ownership_override,
         )
@@ -134,8 +136,7 @@ def hmc_migrate_lpar_with_affinity_preflight(
             affinity_preflight,
             system_name_or_uuid=system_name_or_uuid,
             wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
             ownership_override=ownership_override,
         ),
         profile=profile,
@@ -180,6 +181,7 @@ def hmc_migrate_validate_lpar(
     """
 
     async def _go(hmc):
+        polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
         result = await validate_lpar_migration(
             hmc,
             lpar_name_or_uuid,
@@ -187,9 +189,7 @@ def hmc_migrate_validate_lpar(
                 target_system_name_or_uuid, target_profile_name, wait_time
             ),
             system_name_or_uuid=system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         )
         return result.job
 
@@ -230,13 +230,12 @@ def hmc_migrate_abort_lpar(
     """
 
     async def _go(hmc):
+        polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
         result = await abort_lpar_migration(
             hmc,
             lpar_name_or_uuid,
             system_name_or_uuid=system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
             ownership_override=ownership_override,
         )
         return result.job
@@ -278,13 +277,12 @@ def hmc_migrate_recover_lpar(
     """
 
     async def _go(hmc):
+        polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
         result = await recover_lpar_migration(
             hmc,
             lpar_name_or_uuid,
             system_name_or_uuid=system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
             ownership_override=ownership_override,
         )
         return result.job
@@ -332,6 +330,7 @@ def hmc_remote_restart_lpar(
     """
 
     async def _go(hmc):
+        polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
         result = await remote_restart_lpar(
             hmc,
             lpar_name_or_uuid,
@@ -342,9 +341,7 @@ def hmc_remote_restart_lpar(
                 retain_devices=retain_devices,
                 ownership_override=ownership_override,
             ),
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
             system_name_or_uuid=system_name_or_uuid,
         )
         return result.job

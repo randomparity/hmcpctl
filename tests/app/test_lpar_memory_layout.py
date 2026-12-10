@@ -49,11 +49,7 @@ def adapter(request, monkeypatch):
 
 def forwarded(adapter):
     call = adapter.operation.await_args
-    return (
-        call.args[2].memory_layout
-        if adapter.kind == "lpar"
-        else call.kwargs["memory_layout"]
-    )
+    return call.args[2].memory_layout
 
 
 def test_presenters_forward_all_six_values(adapter):

@@ -20,11 +20,7 @@ from hmcpctl.server_tools.vios import core as vios_tools
 
 def forwarded(boundary):
     call = boundary.operation.await_args
-    return (
-        call.args[2].start_settings
-        if boundary.kind == "lpar"
-        else call.kwargs["start_settings"]
-    )
+    return call.args[2].start_settings
 
 
 @pytest.mark.asyncio

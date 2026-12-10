@@ -90,7 +90,9 @@ async def test_ratios_force_existing_native_once_with_mode_only(boundary):
     b = boundary
     assert (
         await core.create_vios(
-            b.hmc, "selector", "vios-R1", RESOURCES, memory_layout=LAYOUT
+            b.hmc,
+            "selector",
+            core.ViosCreation("vios-R1", RESOURCES, memory_layout=LAYOUT),
         )
         == b.entry
     )
@@ -111,7 +113,9 @@ async def test_omitted_layout_preserves_rest_without_reads(boundary, layout):
     b = boundary
     assert (
         await core.create_vios(
-            b.hmc, "selector", "vios-R1", RESOURCES, memory_layout=layout
+            b.hmc,
+            "selector",
+            core.ViosCreation("vios-R1", RESOURCES, memory_layout=layout),
         )
         == b.entry
     )
@@ -133,7 +137,9 @@ async def test_omitted_layout_preserves_rest_without_reads(boundary, layout):
 async def test_vios_excluded_fields_refused_before_effects(boundary, layout):
     with pytest.raises((ValueError, TypeError)):
         await core.create_vios(
-            boundary.hmc, "selector", "vios-R1", RESOURCES, memory_layout=layout
+            boundary.hmc,
+            "selector",
+            core.ViosCreation("vios-R1", RESOURCES, memory_layout=layout),
         )
     boundary.hmc.find_vios_by_name.assert_not_awaited()
     boundary.write.assert_not_awaited()
@@ -145,7 +151,9 @@ async def test_vios_excluded_fields_refused_before_effects(boundary, layout):
 async def test_layout_requires_explicit_resources_before_effects(boundary):
     with pytest.raises(ValueError, match="explicit"):
         await core.create_vios(
-            boundary.hmc, "selector", "vios-R1", LparResources(), memory_layout=LAYOUT
+            boundary.hmc,
+            "selector",
+            core.ViosCreation("vios-R1", LparResources(), memory_layout=LAYOUT),
         )
     boundary.write.assert_not_awaited()
     boundary.mode.assert_not_awaited()
@@ -190,7 +198,9 @@ async def test_layout_partial_or_unknown_never_replays_or_claims_verified(
         b.mode.return_value = ({}, True)
     with pytest.raises(HMCError) as caught:
         await core.create_vios(
-            b.hmc, "selector", "vios-R1", RESOURCES, memory_layout=LAYOUT
+            b.hmc,
+            "selector",
+            core.ViosCreation("vios-R1", RESOURCES, memory_layout=LAYOUT),
         )
     assert "private-provider-marker" not in str(caught.value)
     assert "VIOS exists or may exist" in str(caught.value)
@@ -212,7 +222,9 @@ async def test_vios_layout_canonical_system_failure_prevents_create(
     )
     with pytest.raises(HMCError):
         await core.create_vios(
-            boundary.hmc, "selector", "vios-R1", RESOURCES, memory_layout=LAYOUT
+            boundary.hmc,
+            "selector",
+            core.ViosCreation("vios-R1", RESOURCES, memory_layout=LAYOUT),
         )
     boundary.write.assert_not_awaited()
     boundary.read.assert_not_awaited()
@@ -259,19 +271,20 @@ async def test_vios_ratios_compose_existing_security_and_vtpm(
         )
     monkeypatch.setattr(partition_creation, "get_lpar_vtpm_state", vtpm_read)
     monkeypatch.setattr(partition_creation, "read_lpar_security_policy", policy_read)
-    args = (boundary.hmc, "selector", "vios-R1", RESOURCES)
+    creation = core.ViosCreation(
+        "vios-R1",
+        RESOURCES,
+        memory_layout=LAYOUT,
+        vtpm_settings=vtpm,
+        security_policy=policy,
+    )
     if failed:
         with pytest.raises(HMCError) as caught:
-            await core.create_vios(
-                *args, memory_layout=LAYOUT, vtpm_settings=vtpm, security_policy=policy
-            )
+            await core.create_vios(boundary.hmc, "selector", creation)
         assert "private-provider-marker" not in str(caught.value)
     else:
         assert (
-            await core.create_vios(
-                *args, memory_layout=LAYOUT, vtpm_settings=vtpm, security_policy=policy
-            )
-            == boundary.entry
+            await core.create_vios(boundary.hmc, "selector", creation) == boundary.entry
         )
     boundary.write.assert_awaited_once()
     record = shlex.split(boundary.write.await_args.args[1])[-1]
@@ -313,20 +326,24 @@ async def test_vios_ratios_preserve_independent_hardware_barrier(boundary, obser
             await core.create_vios(
                 b.hmc,
                 "selector",
-                "vios-R1",
-                RESOURCES,
-                memory_layout=LAYOUT,
-                hardware_mem_encryption=False,
+                core.ViosCreation(
+                    "vios-R1",
+                    RESOURCES,
+                    memory_layout=LAYOUT,
+                    hardware_mem_encryption=False,
+                ),
             )
     else:
         assert (
             await core.create_vios(
                 b.hmc,
                 "selector",
-                "vios-R1",
-                RESOURCES,
-                memory_layout=LAYOUT,
-                hardware_mem_encryption=False,
+                core.ViosCreation(
+                    "vios-R1",
+                    RESOURCES,
+                    memory_layout=LAYOUT,
+                    hardware_mem_encryption=False,
+                ),
             )
             == b.entry
         )
@@ -340,9 +357,9 @@ async def test_vios_unadvertised_ratio_refused_before_create(boundary):
         await core.create_vios(
             boundary.hmc,
             "selector",
-            "vios-R1",
-            RESOURCES,
-            memory_layout=LparMemoryLayout(hpt_ratio="1:512"),
+            core.ViosCreation(
+                "vios-R1", RESOURCES, memory_layout=LparMemoryLayout(hpt_ratio="1:512")
+            ),
         )
     boundary.write.assert_not_awaited()
     assert boundary.hmc.find_vios_by_name.await_count == 1
