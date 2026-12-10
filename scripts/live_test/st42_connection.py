@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from hmcpctl.client.core import _tls_source
+from hmcpctl.client import _tls
 from hmcpctl.config import HMCConfig
 from hmcpctl.ssh import _direct
 
@@ -87,7 +87,7 @@ def _linux_system_trust() -> LinuxSystemTrust:
 
 
 def resolved_tls(config: HMCConfig) -> tuple[str, str] | LinuxSystemTrust:
-    kind, value = _tls_source(config)
+    kind, value = _tls.trust_source(config)
     if kind == "system" and sys.platform == "linux":
         return _linux_system_trust()
     if kind in ("bundle", "file"):

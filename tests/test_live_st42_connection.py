@@ -503,6 +503,8 @@ async def test_native_tls_uses_the_measured_ca_path(
         if argument == "cafile"
         else os.pathsep.join([str(alias), str(second)])
     )
+    if setting == "SSL_CERT_FILE":
+        monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
     monkeypatch.setenv(setting, configured)
     config = HMCConfig()
     witness = st42_connection.source(config) | {"negotiated_port": config.port}
@@ -512,6 +514,41 @@ async def test_native_tls_uses_the_measured_ca_path(
         native = ReleasedClient(pinned, Release("sys", "vios", PV, PVID, GROUP))
     try:
         observed.assert_any_call(**{argument: approved})
+    finally:
+        await native._http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_native_tls_keeps_default_roots_after_tls_environment_changes(
+    operator, monkeypatch, tmp_path
+):
+    import ssl
+
+    import certifi
+    from live_test.st42_identity import Release
+    from live_test.st42_native import ReleasedClient
+
+    monkeypatch.setenv("HMC_TRUST_SYSTEM_STORE", "false")
+    resolve = st42_connection.resolved_tls
+
+    def capture_then_change_environment(config):
+        source = resolve(config)
+        monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "absent.pem"))
+        return source
+
+    monkeypatch.setattr(
+        st42_connection, "resolved_tls", capture_then_change_environment
+    )
+    native = ReleasedClient(HMCConfig(), Release("sys", "vios", PV, PVID, GROUP))
+    try:
+        assert native.tls == ("default", "")
+        context = native._http._transport._pool._ssl_context
+        expected = ssl.create_default_context(cafile=certifi.where())
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname
+        assert context.get_ca_certs(binary_form=True) == expected.get_ca_certs(
+            binary_form=True
+        )
     finally:
         await native._http.aclose()
 

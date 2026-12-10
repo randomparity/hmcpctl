@@ -10,7 +10,8 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client.core import HMCClient, _tls_verification
+from hmcpctl.client import _tls
+from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_inventory import parsed_inventory
 from hmcpctl.client.volume_group_lifecycle import vios_identity
 from hmcpctl.documents.storage import (
@@ -153,7 +154,7 @@ class ReleasedClient(HMCClient):
     def _http_verification(self):
         if isinstance(self.tls, st42_connection.LinuxSystemTrust):
             return self.tls.context()
-        return _tls_verification(self.config.host, self.tls, bind_environment=True)
+        return _tls.verification(self.config.host, self.tls, bind_environment=True)
 
     def _select_transport(self, select, url):
         return _ObservedTransport(select(url), self._at_transport)

@@ -9,7 +9,11 @@ response, which httpx reports as ``Server disconnected``.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
+import json
+import logging
+import socket
 import ssl
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -19,10 +23,11 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from hmcpctl.audit.sink import AUDIT_LOGGER_NAME
 from hmcpctl.client import core
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
-from hmcpctl.errors import HMCTransportError
+from hmcpctl.errors import HMCTLSFingerprintError, HMCTransportError
 
 # Below every gap the stale-connection case waits, so an unfixed client reuses it.
 _HMC_IDLE_CLOSE_SECONDS = 1.1
@@ -110,6 +115,80 @@ def _self_signed_cert(directory: Path) -> tuple[Path, Path]:
 @pytest.fixture(scope="module")
 def tls_files(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     return _self_signed_cert(tmp_path_factory.mktemp("keepalive-tls"))
+
+
+def _read_first_tls_bytes(listener: socket.socket, context: ssl.SSLContext) -> bytes:
+    """Report any application data, including a partial HTTP request."""
+    connection, _ = listener.accept()
+    received = b""
+    with connection:
+        connection.settimeout(10)
+        try:
+            with context.wrap_socket(connection, server_side=True) as peer:
+                received = peer.recv(4096)
+                if received:
+                    peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        except (ssl.SSLEOFError, ConnectionError):
+            # A refused client may close before TLS finishes or before HTTP.
+            return received
+    return received
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matches", [True, False], ids=["match", "mismatch"])
+async def test_certificate_pin_controls_http_delivery_and_audit(
+    tls_files, monkeypatch, caplog, matches
+):
+    certfile, keyfile = tls_files
+    der = ssl.PEM_cert_to_DER_cert(certfile.read_text())
+    digest = hashlib.sha256(der).digest()
+    selected = digest if matches else bytes([digest[0] ^ 1]) + digest[1:]
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+        client = HMCClient(
+            HMCConfig.from_mapping(
+                {
+                    "host": "127.0.0.1",
+                    "port": listener.getsockname()[1],
+                    "user": "fixture",
+                    "password": "fixture",  # pragma: allowlist secret
+                    "verify_ssl": True,
+                    "cert_fingerprint": selected.hex(":"),
+                }
+            )
+        )
+        done = asyncio.create_task(
+            asyncio.to_thread(_read_first_tls_bytes, listener, context)
+        )
+        try:
+            async with client._http:
+                with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER_NAME):
+                    if matches:
+                        response = await client._request("GET", _PATH)
+                        assert response.status_code == 200
+                    else:
+                        with pytest.raises(
+                            HMCTLSFingerprintError, match="Nothing was sent"
+                        ):
+                            await client.logon()
+        finally:
+            received = await done
+
+    events = [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == AUDIT_LOGGER_NAME
+    ]
+    assert bool(received) is matches
+    if matches:
+        assert [
+            (event["event"], event["host"], event["fingerprint"]) for event in events
+        ] == [("tls-fingerprint-verified", "127.0.0.1", digest.hex(":").upper())]
+    else:
+        assert events == []
 
 
 @pytest_asyncio.fixture

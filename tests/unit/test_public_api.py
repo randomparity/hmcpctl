@@ -14,7 +14,11 @@ from pathlib import Path
 import pytest
 
 from hmcpctl import api
-from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
+from hmcpctl.client.core import (
+    HMCClient,
+    HMCVerifySSLDefaultWarning,
+    TLSVerificationDisabledWarning,
+)
 from hmcpctl.config import ConfigError, HMCConfig
 from hmcpctl.errors import HMCError, HMCTransportError
 
@@ -45,6 +49,10 @@ def test_public_api_does_not_reexport_domain_operations() -> None:
     assert not hasattr(api, "list_vios")
     assert not hasattr(api, "migrate_lpar")
     assert not hasattr(api, "VolumeGroup")
+
+
+def test_default_tls_warning_has_its_documented_owner() -> None:
+    assert HMCVerifySSLDefaultWarning.__module__ == "hmcpctl.client.core"
 
 
 def test_old_package_name_is_absent() -> None:
