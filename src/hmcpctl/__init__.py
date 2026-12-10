@@ -1,5 +1,6 @@
 """hmcpctl: MCP server and CLI for the IBM HMC REST API."""
 
+import sys
 from importlib.metadata import version
 
 
@@ -11,7 +12,23 @@ def __getattr__(name: str) -> str:
 
 
 def main() -> None:
-    """Entry point for the `hmcpctl` console script."""
-    from .cli import app
+    """Run the CLI through the console script or the module entry point."""
+    try:
+        from hmcpctl.cli import app
+    except ModuleNotFoundError as error:
+        if error.name not in {
+            "typer",
+            "rich",
+            "fastmcp",
+            "mcp",
+            "mcp_types",
+            "uvicorn",
+        }:
+            raise
+        print(
+            'The CLI requires the app extra. Run pip install "hmcpctl[app]"',
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
 
     app()

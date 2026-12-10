@@ -70,3 +70,24 @@ def test_library_probe_still_rejects_app_dependencies_under_optimization(
     with pytest.raises(subprocess.CalledProcessError):
         smoke_release_wheel.smoke(tmp_path)
     assert created == [False]
+
+
+def test_smoke_rejects_a_module_only_library_cli_failure(tmp_path, monkeypatch):
+    (tmp_path / "hmcpctl-1-py3-none-any.whl").touch()
+    library_python = str(tmp_path / "library-python")
+
+    def fake_run(argv, **_kwargs):
+        if argv == [library_python, "-m", "hmcpctl", "--help"]:
+            return subprocess.CompletedProcess(argv, 1, "", "missing dependency")
+        hint = 'The CLI requires the app extra. Run pip install "hmcpctl[app]"\n'
+        return subprocess.CompletedProcess(argv, 2, "", hint)
+
+    monkeypatch.setattr(
+        smoke_release_wheel,
+        "_create_environment",
+        lambda path, wheel, *, app: Path(library_python),
+    )
+    monkeypatch.setattr(smoke_release_wheel, "_run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(smoke_release_wheel.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="missing dependency"):
+        smoke_release_wheel.smoke(tmp_path)
