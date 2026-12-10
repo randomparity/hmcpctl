@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import subprocess
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -139,6 +142,56 @@ def test_cli_capabilities_table_and_json_share_sorted_rows_without_hmc_client(
     assert "Runtime eligibility" in table_result.stdout
     positions = [table_result.stdout.index(operation) for operation in operations]
     assert positions == sorted(positions)
+
+
+def test_cli_metadata_commands_do_not_load_mcp_adapters(tmp_path) -> None:
+    script = """
+import importlib.abc
+import json
+import re
+import sys
+
+class RefuseMCPAdapters(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in {
+            "hmcpctl.server", "hmcpctl.tool_registry", "hmcpctl.server_tools"
+        } or fullname.startswith("hmcpctl.server_tools."):
+            raise AssertionError(f"CLI metadata imported {fullname}")
+
+sys.meta_path.insert(0, RefuseMCPAdapters())
+
+from typer.testing import CliRunner
+from hmcpctl.cli import app
+
+def invoke(*arguments):
+    result = CliRunner().invoke(app, list(arguments), catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+policy = sys.argv[1]
+rows = json.loads(invoke("capabilities", "--json"))
+assert any("hmc_power_off_lpar" in row["tools"] for row in rows)
+invoke("config", "init-access-policy", "--output", policy)
+invoke("config", "diff-access-policy", policy)
+help_text = invoke("lpars", "power-off", "--help")
+assert "--hold-id" in re.sub(r"\x1b\\[[0-9;]*m", "", help_text)
+"""
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith("HMC_")
+    }
+    environment.update(
+        HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path), APPDATA=str(tmp_path)
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(tmp_path / "access-policy.toml")],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_cli_capabilities_preserves_root_rejection_of_malformed_hmc_option(

@@ -31,7 +31,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="adapter.list", target_kind="lpar")
+@tool
 def hmc_list_adapters(
     lpar_name_or_uuid: str,
     adapter_type: AdapterType = "ClientNetworkAdapter",
@@ -65,7 +65,7 @@ def hmc_list_adapters(
     )
 
 
-@tool(effect="read", operation="adapter.get", target_kind="lpar")
+@tool
 def hmc_get_adapter(
     lpar_name_or_uuid: str,
     adapter_uuid: str,
@@ -103,7 +103,7 @@ def hmc_get_adapter(
     )
 
 
-@tool(effect="mutate", operation="adapter.add_network", target_kind="lpar")
+@tool
 def hmc_add_network_adapter(
     lpar_name_or_uuid: str,
     port_vlan_id: int,
@@ -190,7 +190,7 @@ def hmc_add_network_adapter(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="mutate", operation="adapter.update_network", target_kind="lpar")
+@tool
 def hmc_update_network_adapter(
     lpar_name_or_uuid: str,
     adapter_uuid: str,
@@ -263,16 +263,7 @@ def hmc_update_network_adapter(
     return with_client(operation, profile=profile)
 
 
-# Not exhaustive: `vios_partition_id` is a slot number within one managed
-# system, reused on every system in a fleet, so a `vios` allowlist entry can
-# never name the VIOS this call actually pairs to. It has no UUID form to fall
-# back on, so ADR 0039 grants this tool only under `targets = "all-targets"`.
-@tool(
-    effect="mutate",
-    operation="adapter.add_vscsi",
-    target_kind="lpar",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_add_vscsi_adapter(
     lpar_name_or_uuid: str,
     vios_partition_id: int,
@@ -313,16 +304,7 @@ def hmc_add_vscsi_adapter(
     return with_client(operation, profile=profile)
 
 
-# Not exhaustive: `vios_partition_id` is a slot number within one managed
-# system, reused on every system in a fleet, so a `vios` allowlist entry can
-# never name the VIOS this call actually pairs to. It has no UUID form to fall
-# back on, so ADR 0039 grants this tool only under `targets = "all-targets"`.
-@tool(
-    effect="mutate",
-    operation="adapter.add_vfc",
-    target_kind="lpar",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_add_vfc_adapter(
     lpar_name_or_uuid: str,
     vios_partition_id: int,
@@ -363,7 +345,7 @@ def hmc_add_vfc_adapter(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="destructive", operation="adapter.delete", target_kind="lpar")
+@tool
 def hmc_delete_adapter(
     lpar_name_or_uuid: str,
     adapter_type: AdapterType,

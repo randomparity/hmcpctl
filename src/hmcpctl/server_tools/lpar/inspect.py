@@ -13,7 +13,8 @@ from collections.abc import Callable, Mapping
 
 from fastmcp import FastMCP
 
-from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+from hmcpctl.tool_catalog import TOOL_SECURITY
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..._app import with_client
 from ...authorization.connection_scope import ConnectionScopeError
@@ -35,17 +36,7 @@ from ...tool_registry import (
 from ..delegation import authorize_as
 
 INSPECT_TOOL_NAME = "hmc_inspect_lpar"
-# Not exhaustive, as hmc_plan_lpar: the VIOS reads sit below the signature, so the
-# delegated tools carry the target bound (ADR 0200 Decision 6).
-INSPECT_SECURITY = ToolSecurity(
-    effect="read",
-    operation="lpar.inspect",
-    target_kind="lpar",
-    targets=(
-        TargetSelector("lpar", "lpar_name_or_uuid", True),
-        TargetSelector("managed_system", "system_name_or_uuid", True),
-    ),
-)
+INSPECT_SECURITY = TOOL_SECURITY[INSPECT_TOOL_NAME]
 
 
 def admitter(

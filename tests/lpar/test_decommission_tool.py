@@ -28,8 +28,8 @@ from hmcpctl.operations.lpar.decommission.core import (
     _vscsi_detach_inventory,
     decommission_lpar,
 )
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar.decommission import decommission_handler
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.xmlutil import element_to_dict
 
 # The served handler under a policy that permits and admits everything.

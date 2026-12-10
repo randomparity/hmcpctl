@@ -23,7 +23,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="mutate", operation="lpar.migrate", target_kind="lpar")
+@tool
 def hmc_migrate_lpar(
     lpar_name_or_uuid: str,
     target_system_name_or_uuid: str,
@@ -91,7 +91,7 @@ def hmc_migrate_lpar(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="mutate", operation="lpar.migrate_affinity", target_kind="lpar")
+@tool
 def hmc_migrate_lpar_with_affinity_preflight(
     lpar_name_or_uuid: str,
     target_system_name_or_uuid: str,
@@ -143,7 +143,7 @@ def hmc_migrate_lpar_with_affinity_preflight(
     )
 
 
-@tool(effect="mutate", operation="lpar.migrate_validate", target_kind="lpar")
+@tool
 def hmc_migrate_validate_lpar(
     lpar_name_or_uuid: str,
     target_system_name_or_uuid: str,
@@ -196,7 +196,7 @@ def hmc_migrate_validate_lpar(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="destructive", operation="lpar.migrate_abort", target_kind="lpar")
+@tool
 def hmc_migrate_abort_lpar(
     lpar_name_or_uuid: str,
     wait: bool = False,
@@ -243,7 +243,7 @@ def hmc_migrate_abort_lpar(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="mutate", operation="lpar.migrate_recover", target_kind="lpar")
+@tool
 def hmc_migrate_recover_lpar(
     lpar_name_or_uuid: str,
     wait: bool = False,
@@ -290,7 +290,7 @@ def hmc_migrate_recover_lpar(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="destructive", operation="lpar.remote_restart", target_kind="lpar")
+@tool
 def hmc_remote_restart_lpar(
     lpar_name_or_uuid: str,
     operation: RemoteRestartOperation,

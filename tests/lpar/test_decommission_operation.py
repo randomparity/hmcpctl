@@ -41,8 +41,8 @@ from hmcpctl.operations.lpar.decommission.operation import (
     preview,
     result_from_record,
 )
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar.decommission import decommission_handler
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 hmc_decommission_lpar = decommission_handler(
     TOOL_SECURITY, lambda _name: True, lambda *_args: None

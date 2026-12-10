@@ -76,7 +76,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="storage.list_volume_groups", target_kind="vios")
+@tool
 def hmc_list_volume_groups(
     vios_name_or_uuid: str,
     profile: str | None = None,
@@ -109,7 +109,7 @@ def hmc_list_volume_groups(
     ]
 
 
-@tool(effect="read", operation="storage.list_physical_volumes", target_kind="vios")
+@tool
 def hmc_list_physical_volumes(
     vios_name_or_uuid: str,
     profile: str | None = None,
@@ -142,7 +142,7 @@ def hmc_list_physical_volumes(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="mutate", operation="storage.create_volume_group", target_kind="vios")
+@tool
 def hmc_create_volume_group(
     vios_name_or_uuid: str,
     name: str,
@@ -190,7 +190,7 @@ VolumeGroupDiskNames = Annotated[
 ]
 
 
-@tool(effect="mutate", operation="storage.extend_volume_group", target_kind="vios")
+@tool
 def hmc_extend_volume_group(
     vios_name_or_uuid: str,
     vg: str,
@@ -231,7 +231,7 @@ def hmc_extend_volume_group(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="destructive", operation="storage.reduce_volume_group", target_kind="vios")
+@tool
 def hmc_reduce_volume_group(
     vios_name_or_uuid: str,
     vg: str,
@@ -273,7 +273,7 @@ def hmc_reduce_volume_group(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="destructive", operation="storage.delete_volume_group", target_kind="vios")
+@tool
 def hmc_delete_volume_group(
     vios_name_or_uuid: str,
     vg: str,
@@ -311,11 +311,7 @@ def hmc_delete_volume_group(
     return with_client(operation, profile=profile)
 
 
-# Exhaustive (#1086): the LPAR, its optional system, and `vios_uuid` are declared
-# selectors, and `vg_uuid`/`disk_name` are addressed inside that VIOS, which ADR
-# 0039 treats as contained — the same surface as `hmc_create_virtual_disk` plus
-# `hmc_map_storage_to_lpar`, both table-grantable.
-@tool(effect="mutate", operation="storage.attach_disk", target_kind="lpar")
+@tool
 def hmc_attach_disk_to_lpar(
     lpar_name_or_uuid: str,
     vios_uuid: str,
@@ -370,7 +366,7 @@ def hmc_attach_disk_to_lpar(
     )
 
 
-@tool(effect="mutate", operation="storage.create_disk", target_kind="vios")
+@tool
 def hmc_create_virtual_disk(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -416,7 +412,7 @@ def hmc_create_virtual_disk(
     )
 
 
-@tool(effect="destructive", operation="storage.delete_disk", target_kind="vios")
+@tool
 def hmc_delete_virtual_disk(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -466,7 +462,7 @@ def _gib(value: Decimal) -> int | float:
     return int(value) if value == value.to_integral_value() else float(value)
 
 
-@tool(effect="mutate", operation="storage.extend_disk", target_kind="vios")
+@tool
 def hmc_extend_virtual_disk(
     vios_name_or_uuid: str,
     vg: str,
@@ -526,7 +522,7 @@ def hmc_extend_virtual_disk(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="mutate", operation="storage.map", target_kind="vios")
+@tool
 def hmc_map_storage_to_lpar(
     lpar_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -584,7 +580,7 @@ def hmc_map_storage_to_lpar(
     return with_client(mapping, profile=profile)
 
 
-@tool(effect="mutate", operation="media.create_repository", target_kind="vios")
+@tool
 def hmc_create_media_repository(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -627,7 +623,7 @@ def hmc_create_media_repository(
     )
 
 
-@tool(effect="mutate", operation="media.resize_repository", target_kind="vios")
+@tool
 def hmc_resize_media_repository(
     vios_name_or_uuid: str,
     vg: str,
@@ -676,7 +672,7 @@ def hmc_resize_media_repository(
     return with_client(operation, profile=profile)
 
 
-@tool(effect="mutate", operation="media.create", target_kind="vios")
+@tool
 def hmc_create_optical_media(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -722,7 +718,7 @@ def hmc_create_optical_media(
     )
 
 
-@tool(effect="destructive", operation="media.delete_repository", target_kind="vios")
+@tool
 def hmc_delete_media_repository(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -754,7 +750,7 @@ def hmc_delete_media_repository(
     return with_client(delete_repository_and_confirm, profile=profile)
 
 
-@tool(effect="destructive", operation="media.delete", target_kind="vios")
+@tool
 def hmc_delete_optical_media(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -792,7 +788,7 @@ def hmc_delete_optical_media(
     return with_client(delete_media_and_confirm, profile=profile)
 
 
-@tool(effect="read", operation="media.get_repository", target_kind="vios")
+@tool
 def hmc_get_media_repository(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -821,7 +817,7 @@ def hmc_get_media_repository(
     )
 
 
-@tool(effect="read", operation="media.list", target_kind="vios")
+@tool
 def hmc_list_optical_media(
     vios_name_or_uuid: str,
     vg_uuid: str,
@@ -852,7 +848,7 @@ def hmc_list_optical_media(
     ]
 
 
-@tool(effect="read", operation="storage.list_mappings", target_kind="vios")
+@tool
 def hmc_list_storage_mappings(
     lpar_name_or_uuid: str | None = None,
     *,
@@ -890,7 +886,7 @@ def hmc_list_storage_mappings(
     ]
 
 
-@tool(effect="destructive", operation="storage.detach_mapping", target_kind="vios")
+@tool
 def hmc_detach_storage_mapping(
     vios_name_or_uuid: str,
     mapping_id: str,
@@ -931,7 +927,7 @@ def hmc_detach_storage_mapping(
     return with_client(detach_mapping, profile=profile)
 
 
-@tool(effect="read", operation="cluster.list", target_kind="console")
+@tool
 def hmc_list_clusters(
     profile: str | None = None, limit: int | None = None
 ) -> list[dict[str, Any]]:
@@ -949,7 +945,7 @@ def hmc_list_clusters(
     )
 
 
-@tool(effect="read", operation="cluster.list_pools", target_kind="console")
+@tool
 def hmc_list_shared_storage_pools(
     profile: str | None = None,
     limit: int | None = None,
@@ -968,7 +964,7 @@ def hmc_list_shared_storage_pools(
     )
 
 
-@tool(effect="read", operation="cluster.get_pool", target_kind="shared_storage_pool")
+@tool
 def hmc_get_shared_storage_pool(
     ssp_uuid: str, profile: str | None = None
 ) -> dict[str, Any] | None:
@@ -984,7 +980,7 @@ def hmc_get_shared_storage_pool(
     )
 
 
-@tool(effect="mutate", operation="cluster.create_logical_unit", target_kind="cluster")
+@tool
 def hmc_create_logical_unit(
     cluster_uuid: str,
     lu_name: str,
@@ -1038,9 +1034,7 @@ def hmc_create_logical_unit(
     )
 
 
-@tool(
-    effect="destructive", operation="cluster.delete_logical_unit", target_kind="cluster"
-)
+@tool
 def hmc_delete_logical_unit(
     cluster_uuid: str,
     lu_udid: str,
@@ -1077,7 +1071,7 @@ def hmc_delete_logical_unit(
     )
 
 
-@tool(effect="mutate", operation="media.upload_iso", target_kind="vios")
+@tool
 def hmc_upload_iso(
     vios_name_or_uuid: str,  # VIOS name or UUID to target
     vg_uuid: str,  # Volume Group UUID containing the media repository
@@ -1144,7 +1138,7 @@ def hmc_upload_iso(
     )
 
 
-@tool(effect="read", operation="media.list_mappings", target_kind="vios")
+@tool
 def hmc_list_optical_mappings(
     lpar_name_or_uuid: str | None = None,
     limit: int | None = None,
@@ -1181,7 +1175,7 @@ def hmc_list_optical_mappings(
     return with_client(limited_optical_mappings, profile=profile)
 
 
-@tool(effect="mutate", operation="media.mount", target_kind="vios")
+@tool
 def hmc_mount_optical_media(
     lpar_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -1232,7 +1226,7 @@ def hmc_mount_optical_media(
     return with_client(mount, profile=profile)
 
 
-@tool(effect="destructive", operation="media.unmount", target_kind="vios")
+@tool
 def hmc_unmount_optical_media(
     lpar_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -1287,7 +1281,7 @@ def hmc_unmount_optical_media(
     return with_client(unmount_media_and_confirm, profile=profile)
 
 
-@tool(effect="destructive", operation="media.load", target_kind="vios")
+@tool
 def hmc_load_optical_media(
     lpar_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -1344,7 +1338,7 @@ def hmc_load_optical_media(
     return with_client(load, profile=profile)
 
 
-@tool(effect="destructive", operation="media.unload", target_kind="vios")
+@tool
 def hmc_unload_optical_media(
     lpar_name_or_uuid: str,
     vios_name_or_uuid: str,

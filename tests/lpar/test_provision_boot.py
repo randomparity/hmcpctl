@@ -35,9 +35,9 @@ from hmcpctl.operations.lpar.provisioning.operation import (
     provision_classifiers,
     result_from_record,
 )
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar.provision import provision_handler
 from hmcpctl.ssh.transport import HMCCLIError
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 IMMEDIATE = replace(REQUEST, boot="immediate")
 OLD = {"lpar_name": "lpar-a", "time_stamp": "11/03/2026 10:00:00", "refcode": "OLD1"}

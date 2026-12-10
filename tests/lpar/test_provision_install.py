@@ -65,8 +65,8 @@ from hmcpctl.operations.virtualization.pcie import (
     PcieAssignmentUnavailableError,
     SriovLogicalPortCapabilityError,
 )
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar.provision import delegated_tools, provision_handler
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 SYSTEM = "00000000-0000-0000-0000-0000000000a1"
 LPAR = "00000000-0000-0000-0000-0000000000b2"

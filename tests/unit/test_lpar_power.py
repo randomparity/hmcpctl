@@ -340,7 +340,7 @@ def test_start_with_immediate_is_refused():
 
 
 def test_delegation_row_names_registered_specialists():
-    from hmcpctl.server_tools.catalog import TOOL_SECURITY
+    from hmcpctl.tool_catalog import TOOL_SECURITY
 
     assert dict(power.DELEGATED) == {
         "start": "hmc_power_on_lpar",

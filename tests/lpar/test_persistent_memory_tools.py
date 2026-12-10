@@ -12,8 +12,8 @@ from hmcpctl import _app, cli
 from hmcpctl.cli_commands.lpar import memory as cli_memory
 from hmcpctl.documents.persistent_memory import PersistentMemoryVolume
 from hmcpctl.operations.lpar.memory.persistent import PersistentMemoryVolumeResult
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar import pmem
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 HMC = object()
 RUNNER = CliRunner()

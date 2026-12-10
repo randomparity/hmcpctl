@@ -15,12 +15,11 @@ from typer._click.core import ParameterSource
 from typer.core import TyperCommand, TyperGroup, TyperOption
 
 import hmcpctl
+from hmcpctl.tool_catalog import TOOL_SECURITY, hold_guarded
 
 from ..call_context import CallContext, calling
 from ..operations.logical.holds import HOLD_GUARD
 from ..resource_identity import guarding_partitions
-from ..server_tools.catalog import TOOL_SECURITY
-from ..tool_registry import hold_guarded
 from .capabilities import capabilities
 from .output import print_raw, usage_error
 from .runtime import GlobalOpts

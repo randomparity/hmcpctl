@@ -53,12 +53,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(
-    effect="mutate",
-    operation="vios.create",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_create_vios(
     system_name_or_uuid: str,
     name: str,
@@ -168,7 +163,7 @@ def hmc_create_vios(
     )
 
 
-@tool(effect="destructive", operation="vios.delete", target_kind="vios")
+@tool
 def hmc_delete_vios(
     vios_name_or_uuid: str,
     profile: str | None = None,
@@ -205,7 +200,7 @@ def hmc_delete_vios(
     )
 
 
-@tool(effect="destructive", operation="vios.install", target_kind="vios")
+@tool
 def hmc_install_vios(
     vios_name_or_uuid: str,
     system_name_or_uuid: str,
@@ -294,7 +289,7 @@ def hmc_install_vios(
     return dict(with_client(_go, profile=profile))
 
 
-@tool(effect="read", operation="vios.list_backups", target_kind="vios")
+@tool
 def hmc_list_vios_backups(
     vios_name_or_uuid: str,
     profile: str | None = None,
@@ -325,13 +320,7 @@ def hmc_list_vios_backups(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="vios.backup",
-    target_kind="vios",
-    # An SSP backup can cover the cluster and associated nodes beyond this VIOS.
-    exhaustive_targets=False,
-)
+@tool
 def hmc_backup_vios(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -378,13 +367,7 @@ def hmc_backup_vios(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="vios.restore",
-    target_kind="vios",
-    # An SSP restore can affect the cluster beyond the selected VIOS (#282).
-    exhaustive_targets=False,
-)
+@tool
 def hmc_restore_vios(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -432,7 +415,7 @@ def hmc_restore_vios(
     )
 
 
-@tool(effect="mutate", operation="vios.power_on", target_kind="vios")
+@tool
 def hmc_power_on_vios(
     vios_name_or_uuid: str,
     wait: bool = False,
@@ -466,7 +449,7 @@ def hmc_power_on_vios(
     )
 
 
-@tool(effect="destructive", operation="vios.power_off", target_kind="vios")
+@tool
 def hmc_power_off_vios(
     vios_name_or_uuid: str,
     immediate: bool = False,
@@ -502,7 +485,7 @@ def hmc_power_off_vios(
     )
 
 
-@tool(effect="read", operation="vios.get_vtpm_settings", target_kind="vios")
+@tool
 def hmc_get_vios_vtpm_settings(
     system_name_or_uuid: str, vios_name_or_uuid: str, profile: str | None = None
 ) -> VtpmState:
@@ -521,7 +504,7 @@ def hmc_get_vios_vtpm_settings(
     )
 
 
-@tool(effect="destructive", operation="vios.configure_vtpm", target_kind="vios")
+@tool
 def hmc_configure_vios_vtpm(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -557,7 +540,7 @@ def hmc_configure_vios_vtpm(
     )
 
 
-@tool(effect="read", operation="vios.get_security_policy", target_kind="vios")
+@tool
 def hmc_get_vios_security_policy(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -580,9 +563,7 @@ def hmc_get_vios_security_policy(
     )
 
 
-@tool(
-    effect="destructive", operation="vios.configure_security_policy", target_kind="vios"
-)
+@tool
 def hmc_configure_vios_security_policy(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -619,7 +600,7 @@ def hmc_configure_vios_security_policy(
     )
 
 
-@tool(effect="read", operation="vios.read_boot_order", target_kind="vios")
+@tool
 def hmc_read_vios_boot_order(
     system_name_or_uuid: str, vios_name_or_uuid: str, profile: str | None = None
 ) -> dict[str, Any]:
@@ -643,7 +624,7 @@ def hmc_read_vios_boot_order(
     )
 
 
-@tool(effect="mutate", operation="vios.set_boot_order", target_kind="vios")
+@tool
 def hmc_set_vios_boot_order(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
