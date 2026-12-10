@@ -258,9 +258,11 @@ class _TsvEscapes(dict[int, str]):
     """`str.translate` table: fixed escapes plus Cf characters, looked up lazily."""
 
     def __missing__(self, code: int) -> str:
-        if unicodedata.category(chr(code)) == "Cf":
-            return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
-        raise KeyError(code)
+        char = chr(code)
+        if unicodedata.category(char) == "Cf":
+            char = f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+        self[code] = char  # memoize, so each distinct character is classified once
+        return char
 
 
 _TSV_ESCAPES = _TsvEscapes(

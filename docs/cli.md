@@ -457,7 +457,7 @@ Decode `\N` as null first, then scan other cells once left-to-right, replacing
 point U+00HH, `\uHHHH` and `\UHHHHHHHH` with the code point of that hex value.
 Do not repeatedly apply replacements: a literal backslash followed by
 `n` is not a newline.
-Zero and false are values, not missing; Unicode and brackets are retained.
+Zero and false are values, not missing; other Unicode and brackets are retained.
 
 Empty collections exit 0, with an informative notice on stderr for table/TSV;
 JSON retains its original empty collection or envelope. Missing named systems or
