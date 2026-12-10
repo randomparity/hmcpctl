@@ -11,7 +11,7 @@ from xml.etree.ElementTree import Element  # nosec B405: annotation only
 
 from hmcpctl.client.client_contracts import (
     _reject_non_uuid_path_argument,
-    _reject_over_long_path_value,
+    reject_over_long_path_value,
 )
 from hmcpctl.client.client_parse import _tag_parse_errors
 from hmcpctl.documents.common import UOM_NS
@@ -265,7 +265,7 @@ class DiscoveryJobIdentity:
         observed = _scalar(resource, WEB_NS, "JobID")
         if observed is None or not _JOB_ID.fullmatch(observed):
             raise ValueError("Expected one valid JobID")
-        _reject_over_long_path_value("JobID", observed)
+        reject_over_long_path_value("JobID", observed)
         if job_id is not None and job_id != observed:
             raise ValueError("JobID differs from the submitted JobID")
         expected_link = f"/rest/api/uom/jobs/{observed}"

@@ -22,13 +22,14 @@ from asyncssh.pattern import HostPatternList
 from asyncssh.public_key import CERT_TYPE_USER, SSHOpenSSHCertificate
 from asyncssh.saslprep import saslprep
 
-from .._operator_acl import access_checks
-from .._operator_file import (
+from hmcpctl._operator_file import (
     MissingOperatorFile,
-    _link_target,
-    _parents,
+    open_checked_parent,
+    read_checked_link_target,
     read_operator_bytes,
 )
+
+from .._operator_acl import access_checks
 from ..config import HMCConfig
 
 _LITERAL = re.compile(r"[A-Za-z0-9_.:-]+")
@@ -556,12 +557,12 @@ def _key_file(path: Path):
             followed_link = True
             with ExitStack() as stack:
                 check = access_checks()
-                parent = _parents(stack, path, check)
+                parent = open_checked_parent(stack, path, check)
                 if os.fstat(parent).st_mode & 0o022:
                     raise ValueError(
                         "SSH key link requires an operator-controlled directory"
                     )
-                path = path.parent / _link_target(parent, path.name, check)
+                path = path.parent / read_checked_link_target(parent, path.name, check)
         except FileNotFoundError:
             if followed_link:
                 raise ValueError("Unresolved SSH key link") from None

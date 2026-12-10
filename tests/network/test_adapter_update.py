@@ -68,7 +68,7 @@ def context(monkeypatch):
     )
     monkeypatch.setattr(ownership, "get_lpar_description", description)
     writer = AsyncMock(return_value="native text is not an observation")
-    monkeypatch.setattr(adapters, "_set_ethernet_adapter", writer, raising=False)
+    monkeypatch.setattr(adapters, "set_ethernet_adapter", writer)
     return hmc, partition, before, after, writer, description
 
 

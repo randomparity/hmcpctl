@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from hmcpctl.client.client_parse import _parse_complete_feed, parse_hmc_feed
+
 from ..errors import HMCError, HMCTLSFingerprintError
 from ..jobs import (
     power_off_system_job,
@@ -21,7 +23,6 @@ from .client_contracts import (
     _reject_non_uuid_path_argument,
     _reject_unknown_uom_type,
 )
-from .client_parse import _parse_complete_feed, _parse_feed
 from .client_resolution import (
     ambiguity_candidate_ids,
     ambiguous_parent_details,
@@ -238,7 +239,7 @@ class SystemsMixin:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}"
         xml = await self._post(path, system_xml, resource_type="ManagedSystem")
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     # Managed-system / VIOS power jobs
@@ -374,7 +375,7 @@ class SystemsMixin:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualIOServer"
         xml = await self._get(path, "VirtualIOServer")
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         if not entries:
             await require_operating_system(
                 self.list_system_summaries, system_uuid, "VIOSes"
@@ -416,7 +417,7 @@ class SystemsMixin:
             resource_type="VirtualIOServer",
             include_schema_version=False,
         )
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     async def delete_vios(self: SystemsClient, vios_uuid: str) -> None:
@@ -442,7 +443,7 @@ class SystemsMixin:
         xml = await self._get(path, "VirtualIOServer")
         if not xml:
             return None
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         return entries[0] if entries else None
 
     # -- Virtual persistent-memory volumes (#643, ADR 0373) ------------- #
@@ -463,7 +464,7 @@ class SystemsMixin:
             f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualPersistentMemoryVolume"
         )
         xml = await self._get(path, "VirtualPersistentMemoryVolume")
-        return _parse_feed(xml, path) if xml else []
+        return parse_hmc_feed(xml, path) if xml else []
 
     async def get_persistent_memory_volume(
         self: SystemsClient, system_uuid: str, volume_uuid: str
@@ -476,7 +477,7 @@ class SystemsMixin:
             f"/VirtualPersistentMemoryVolume/{volume_uuid}"
         )
         xml = await self._get(path, "VirtualPersistentMemoryVolume")
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     async def create_persistent_memory_volume(
@@ -493,7 +494,7 @@ class SystemsMixin:
             resource_type="VirtualPersistentMemoryVolume",
             include_schema_version=False,
         )
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     async def update_persistent_memory_volume(

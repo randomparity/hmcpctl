@@ -9,6 +9,18 @@ from typing import Any, Literal
 import typer
 from rich.text import Text
 
+from hmcpctl.operations.virtualization.adapters import (
+    AdapterResult,
+    add_network_adapter,
+    add_vfc_adapter,
+    add_vscsi_adapter,
+    delete_adapter,
+    get_adapter,
+    list_adapters,
+    update_network_adapter,
+    validate_network_update_target,
+)
+
 from ...client.client_contracts import (
     ADAPTER_TYPES,
     STORAGE_ADAPTER_TYPES,
@@ -18,17 +30,6 @@ from ...client.client_contracts import (
 from ...documents.adapters import (
     ClientNetworkAdapterPatch,
     ClientNetworkAdapterSpec,
-)
-from ...operations.virtualization.adapters import (
-    AdapterResult,
-    _validate_network_update_target,
-    add_network_adapter,
-    add_vfc_adapter,
-    add_vscsi_adapter,
-    delete_adapter,
-    get_adapter,
-    list_adapters,
-    update_network_adapter,
 )
 from ..output import console, output, print_json, terminal_field
 from ..runtime import with_client
@@ -198,7 +199,7 @@ def adapters_update_network(
             "--exclusive-writer-window is required, including with --yes"
         )
     try:
-        _validate_network_update_target(lpar, adapter_uuid, system)
+        validate_network_update_target(lpar, adapter_uuid, system)
         vlans = json.loads(addl_vlan_ids) if addl_vlan_ids is not None else None
         qos = (
             int(qos_priority, 10)

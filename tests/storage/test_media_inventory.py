@@ -141,7 +141,7 @@ async def test_list_optical_media_discards_malformed_response_elements(
     ).mock(return_value=httpx.Response(200, text="<feed/>"))
     monkeypatch.setattr(
         client_storage,
-        "_parse_feed",
+        "parse_hmc_feed",
         lambda _xml, _path: [
             {"Resource": "not-a-mapping"},
             {"Resource": {"MediaRepositories": []}},

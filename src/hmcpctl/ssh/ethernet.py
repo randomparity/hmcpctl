@@ -10,7 +10,7 @@ from ..documents.native_records import build_attribute_record
 from .transport import run_hmc_command
 
 
-async def _set_ethernet_adapter(
+async def set_ethernet_adapter(
     config: HMCConfig,
     system_name: str,
     partition_id: int,

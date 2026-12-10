@@ -16,7 +16,7 @@ def native():
         "native Ethernet writer missing"
     )
     module = importlib.import_module("hmcpctl.ssh.ethernet")
-    assert callable(getattr(module, "_set_ethernet_adapter", None))
+    assert callable(getattr(module, "set_ethernet_adapter", None))
     return module
 
 
@@ -52,7 +52,7 @@ async def test_exact_one_native_command(monkeypatch, attributes, record):
     transport = AsyncMock(return_value="native-output")
     monkeypatch.setattr(module, "run_hmc_command", transport)
     config = HMCConfig.from_mapping({})
-    assert await module._set_ethernet_adapter(
+    assert await module.set_ethernet_adapter(
         config, "system one", 7, 4, attributes
     ) == ("native-output")
     transport.assert_awaited_once()
@@ -83,7 +83,7 @@ async def test_system_name_stays_one_shell_word(monkeypatch, name):
     module = native()
     transport = AsyncMock(return_value="")
     monkeypatch.setattr(module, "run_hmc_command", transport)
-    await module._set_ethernet_adapter(
+    await module.set_ethernet_adapter(
         HMCConfig.from_mapping({}), name, 7, 4, [("qos_priority", 0)]
     )
     words = shlex.split(transport.await_args.args[1])
@@ -98,7 +98,7 @@ async def test_invalid_partition_id_has_zero_transports(monkeypatch, partition_i
     transport = AsyncMock()
     monkeypatch.setattr(module, "run_hmc_command", transport)
     with pytest.raises(ValueError):
-        await module._set_ethernet_adapter(
+        await module.set_ethernet_adapter(
             HMCConfig.from_mapping({}), "sys-R1", partition_id, 4, [("qos_priority", 0)]
         )
     transport.assert_not_awaited()
@@ -111,7 +111,7 @@ async def test_invalid_slot_has_zero_transports(monkeypatch, slot):
     transport = AsyncMock()
     monkeypatch.setattr(module, "run_hmc_command", transport)
     with pytest.raises(ValueError):
-        await module._set_ethernet_adapter(
+        await module.set_ethernet_adapter(
             HMCConfig.from_mapping({}), "sys-R1", 7, slot, [("qos_priority", 0)]
         )
     transport.assert_not_awaited()
@@ -138,7 +138,7 @@ async def test_record_injection_and_conflicts_have_zero_transports(
     transport = AsyncMock()
     monkeypatch.setattr(module, "run_hmc_command", transport)
     with pytest.raises((ValueError, HMCError)):
-        await module._set_ethernet_adapter(
+        await module.set_ethernet_adapter(
             HMCConfig.from_mapping({}), "sys-R1", 7, 4, attributes
         )
     transport.assert_not_awaited()
@@ -151,7 +151,7 @@ async def test_invalid_timeout_has_zero_transports(monkeypatch, timeout):
     transport = AsyncMock()
     monkeypatch.setattr(module, "run_hmc_command", transport)
     with pytest.raises(ValueError, match="finite positive"):
-        await module._set_ethernet_adapter(
+        await module.set_ethernet_adapter(
             HMCConfig.from_mapping({"ssh_timeout": timeout}),
             "sys-R1",
             7,

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from conftest import live_fixture
 
-from hmcpctl.client.client_parse import _parse_feed
+from hmcpctl.client.client_parse import parse_hmc_feed
 
 SCRIPTS_ROOT = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS_ROOT))
@@ -21,8 +21,10 @@ from live_test.observation import classify_failure  # noqa: E402
 
 CONSOLE = "00000002-abcd-4ef0-8abc-000000000002"
 #: A pre-existing user, parsed from the V10R3 capture so field shapes are real.
-_CAPTURED = _parse_feed(live_fixture("rest-user-profile")["body"], "/x")[0]
-_CONSOLE_ENTRY = _parse_feed(live_fixture("rest-management-console")["body"], "/x")[0]
+_CAPTURED = parse_hmc_feed(live_fixture("rest-user-profile")["body"], "/x")[0]
+_CONSOLE_ENTRY = parse_hmc_feed(live_fixture("rest-management-console")["body"], "/x")[
+    0
+]
 
 
 def _profile(uuid: str, user_id: str, **fields: Any) -> dict[str, Any]:

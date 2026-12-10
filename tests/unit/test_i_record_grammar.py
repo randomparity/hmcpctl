@@ -943,7 +943,7 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "_source_command",
         "_capture_source",
         "_source_history",
-        "_set_ethernet_adapter",
+        "set_ethernet_adapter",
         "assign_sriov_logical_port_dynamic",
         "add_vnic_backing",
         "update_vnic_slot_policy",

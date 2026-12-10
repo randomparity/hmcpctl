@@ -17,7 +17,7 @@ import httpx
 import pytest
 from conftest import live_fixture, make_config
 
-from hmcpctl.client.client_parse import _parse_feed
+from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import (
     lpar_uuid_from_href,
     mapping_lpar_uuid,
@@ -279,7 +279,7 @@ async def test_list_optical_mappings_filters_by_exact_lpar_path(mock_hmc):
 
 
 def _observed_mapping() -> dict:
-    entries = _parse_feed(vios_feed(OBSERVED_MAPPINGS), "observed")
+    entries = parse_hmc_feed(vios_feed(OBSERVED_MAPPINGS), "observed")
     return entries[0]["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
 
 
@@ -301,7 +301,7 @@ def test_observed_mapping_has_no_uuid_but_an_adapter_target_identity():
 )
 def test_storage_mapping_id_tolerates_unignored_attributes(old, new):
     feed = vios_feed(OBSERVED_MAPPINGS.replace(old, new, 1))
-    mapping = _parse_feed(feed, "observed")[0]["Resource"]["VirtualSCSIMappings"][
+    mapping = parse_hmc_feed(feed, "observed")[0]["Resource"]["VirtualSCSIMappings"][
         "VirtualSCSIMapping"
     ]
 

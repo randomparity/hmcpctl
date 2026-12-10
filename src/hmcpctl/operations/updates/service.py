@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
-from hmcpctl.client.client_contracts import _reject_over_long_path_value
+from hmcpctl.client.client_contracts import reject_over_long_path_value
 from hmcpctl.client.client_updates import PlatformUpdateJobEntry
 from hmcpctl.client.core import HMCClient
 
@@ -91,7 +91,7 @@ async def update_console_software(
     polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit a supported management-console software update."""
-    _reject_over_long_path_value("console_uuid", console_uuid)
+    reject_over_long_path_value("console_uuid", console_uuid)
     console_path_id = quote(console_uuid, safe="")
     job = await hmc.submit_job(
         f"/rest/api/uom/ManagementConsole/{console_path_id}/do/UpdateManagementConsole",
@@ -107,7 +107,7 @@ async def submit_available_hmc_ptfs_query(
     polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
     """Submit the management-console job that lists available PTFs."""
-    _reject_over_long_path_value("console_uuid", console_uuid)
+    reject_over_long_path_value("console_uuid", console_uuid)
     console_path_id = quote(console_uuid, safe="")
     job = await hmc.submit_job(
         f"/rest/api/uom/ManagementConsole/{console_path_id}"

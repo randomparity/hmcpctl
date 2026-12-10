@@ -201,7 +201,7 @@ async def test_arm_refuses_foreign_product_list_before_effects(environment):
 
 @pytest.mark.asyncio
 async def test_inactive_admission_accepts_the_captured_native_state(environment):
-    from hmcpctl.client.client_parse import _parse_feed
+    from hmcpctl.client.client_parse import parse_hmc_feed
 
     service, state, _ = environment
     capture = json.loads(
@@ -215,7 +215,7 @@ async def test_inactive_admission_accepts_the_captured_native_state(environment)
             )
         ).read_text()
     )
-    resource = _parse_feed(capture["body"], "/rest/api/uom/LogicalPartition")[0][
+    resource = parse_hmc_feed(capture["body"], "/rest/api/uom/LogicalPartition")[0][
         "Resource"
     ]
     service.parent["PartitionState"] = resource["PartitionState"]

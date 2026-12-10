@@ -49,11 +49,11 @@ _DEDICATED_SHARING_MODES = (
 )
 
 
-class _CreationMemorySubmissionError(HMCCLIError):
+class CreationMemorySubmissionError(HMCCLIError):
     """A native C07 create requires scoped identity reconciliation."""
 
 
-class _LayoutCreateSubmissionError(HMCCLIError):
+class LayoutCreateSubmissionError(HMCCLIError):
     """A native layout create failed after entering transport submission."""
 
 
@@ -282,12 +282,12 @@ async def create_lpar_via_cli(
         if not memory_pairs:
             raise
     if memory_pairs:
-        raise _CreationMemorySubmissionError(
+        raise CreationMemorySubmissionError(
             "Native creation memory outcome requires scoped identity reconciliation",
             remote_refusal_code=code,
         )
     if layout_error is not None:
-        raise _LayoutCreateSubmissionError(layout_error, remote_refusal_code=code)
+        raise LayoutCreateSubmissionError(layout_error, remote_refusal_code=code)
     raise HMCCLIError(
         f"{'Affinity group' if affinity_group_id is not None else 'Hardware memory'} creation outcome unknown. Inspect whether the partition exists before retrying; ownership stamping has not run.",
         remote_refusal_code=code,

@@ -24,7 +24,7 @@ from live_connection import offline_hmc_config
 from typer.main import get_command
 
 from hmcpctl import cli
-from hmcpctl.client.client_parse import _parse_feed
+from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 
 SCRIPTS_ROOT = Path(__file__).parents[2] / "scripts"
@@ -1218,7 +1218,7 @@ async def test_the_captured_unmapped_adapter_is_reported_by_slot():
     """
     listing = live_fixture("cli-vios-scsi-unmapped-adapter")
     capture = live_fixture("rest-vios-scsi-mapping-unmapped-adapter")
-    resource = _parse_feed(capture["body"], capture["path"])[0]["Resource"]
+    resource = parse_hmc_feed(capture["body"], capture["path"])[0]["Resource"]
     linked = [
         {"id": storage_mapping_id(mapping)}
         for mapping in resource["VirtualSCSIMappings"]["VirtualSCSIMapping"]

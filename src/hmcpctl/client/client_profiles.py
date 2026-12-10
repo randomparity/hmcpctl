@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl.client.client_parse import parse_hmc_feed
+
 from ..documents.partition_profile import (
     ATOM,
     UOM,
@@ -21,7 +23,6 @@ from ..documents.partition_profile import (
 from ..errors import HMCError
 from ..resource_identity import is_uuid
 from .client_contracts import _reject_non_uuid_path_argument
-from .client_parse import _parse_feed
 from .core import HMCClient
 
 PartitionKind = Literal["LogicalPartition", "VirtualIOServer"]
@@ -116,7 +117,7 @@ async def read_native_profile(
         if not isinstance(exc.__cause__, (DET.ParseError, DefusedXmlException)):
             raise
         raise HMCError(f"Failed to parse GET {path} response: {exc}") from exc
-    entries = _parse_feed(response.text, path)
+    entries = parse_hmc_feed(response.text, path)
     observed_uuid = entries[0].get("UUID") if len(entries) == 1 else None
     if (
         not isinstance(observed_uuid, str)
