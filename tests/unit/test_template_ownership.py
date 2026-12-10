@@ -254,8 +254,10 @@ async def test_non_completed_waited_deploy_does_not_post_list_or_stamp(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_non_waited_deploy_does_not_list_or_stamp(monkeypatch):
+@pytest.mark.parametrize("job", [RUNNING_JOB, None])
+async def test_non_waited_deploy_does_not_list_or_stamp(monkeypatch, job):
     hmc = _client()
+    hmc.deploy_partition_template.return_value = job
     stamp = AsyncMock()
     monkeypatch.setattr(
         operations_templates, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID)
@@ -269,6 +271,7 @@ async def test_non_waited_deploy_does_not_list_or_stamp(monkeypatch):
     )
 
     hmc.list_logical_partitions.assert_not_awaited()
+    assert result["job"] is job
     assert result["ownership_stamped"] is None
     stamp.assert_not_awaited()
 

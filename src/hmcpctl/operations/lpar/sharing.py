@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET  # nosec B405 - client supplies defused XML
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal, TypedDict, cast
 from uuid import UUID
 
 from hmcpctl.client.core import HMCClient
@@ -34,6 +34,31 @@ from hmcpctl.xmlutil import element_to_dict
 _PPC = "PartitionProcessorConfiguration"
 _EXACT_PATHS = {f"{_PPC}/SharingMode", f"{_PPC}/HasDedicatedProcessors"}
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
+
+
+class _OptionalSharingEvidence(TypedDict, total=False):
+    pool_assignment: dict[str, object]
+
+
+class _PartitionResourceWithLocation(TypedDict):
+    UUID: str
+    Resource: dict[str, Any]
+    change_location: dict[str, object]
+
+
+class SharingChangeResult(_PartitionResourceWithLocation, _OptionalSharingEvidence):
+    completion_scope: Literal["current-configuration"]
+    outcome: str
+    workflow_completed: bool
+    submission_status: str
+    configuration_verification: str
+    runtime_verification: str
+    before: dict[str, object]
+    after: dict[str, object] | None
+    expected: dict[str, Any]
+    submission_error: str | None
+    read_error: str | None
+    warnings: list[str]
 
 
 async def prevalidate_sharing_change(
@@ -227,7 +252,7 @@ async def apply_sharing_change(
     subject: str,
     *,
     pool: PoolAssignment | None = None,
-) -> dict[str, Any]:
+) -> SharingChangeResult:
     """Submit once and verify configured and current state independently of its echo.
 
     The caller owns containment, ownership and any workflow preflight. Ordinary
@@ -342,21 +367,24 @@ async def apply_sharing_change(
         warnings.append(
             "Sharing configuration completion is not verified; later workflow steps must be skipped."
         )
-    result = resource_with_change_location(entry, location)
-    result.update(
-        completion_scope="current-configuration",
-        outcome=outcome,
-        workflow_completed=configuration == "matched",
-        submission_status=submission,
-        configuration_verification=configuration,
-        runtime_verification=runtime,
-        before=_bounded(before, warnings),
-        after=_bounded(after, warnings),
-        expected=expected,
-        submission_error=_bounded(submission_error, warnings),
-        read_error=_bounded(read_error, warnings),
-        warnings=warnings,
-    )
+    result: SharingChangeResult = {
+        **cast(
+            _PartitionResourceWithLocation,
+            resource_with_change_location(entry, location),
+        ),
+        "completion_scope": "current-configuration",
+        "outcome": outcome,
+        "workflow_completed": configuration == "matched",
+        "submission_status": submission,
+        "configuration_verification": configuration,
+        "runtime_verification": runtime,
+        "before": _bounded(before, warnings),
+        "after": _bounded(after, warnings),
+        "expected": expected,
+        "submission_error": _bounded(submission_error, warnings),
+        "read_error": _bounded(read_error, warnings),
+        "warnings": warnings,
+    }
     if pool_evidence is not None:
         result["pool_assignment"] = pool_evidence
     result["warnings"] = [_bounded(warning, warnings) for warning in warnings]

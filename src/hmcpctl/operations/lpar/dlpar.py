@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.memory.bounds import require_memory_within_selected_system
@@ -117,8 +117,11 @@ async def modify_lpar(
     if resources != LparResources():
         try:
             if has_sharing_change(resources):
-                resource = await apply_sharing_change(
-                    hmc, lpar_uuid, resources, "the partition resources", pool=pool
+                resource = cast(
+                    dict[str, Any],
+                    await apply_sharing_change(
+                        hmc, lpar_uuid, resources, "the partition resources", pool=pool
+                    ),
                 )
             else:
                 resource = await hmc.update_logical_partition(
@@ -233,7 +236,10 @@ async def _apply_dlpar_change(
         resources = replace(resources, shared_processor_pool=pool.target.pool_id)
     if has_sharing_change(resources):
         await prevalidate_sharing_change(hmc, lpar_uuid, resources)
-        return await apply_sharing_change(hmc, lpar_uuid, resources, subject, pool=pool)
+        return cast(
+            dict[str, Any],
+            await apply_sharing_change(hmc, lpar_uuid, resources, subject, pool=pool),
+        )
     try:
         updated = await hmc.update_logical_partition(
             lpar_uuid,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal, TypedDict
+from typing import Literal, TypedDict
 
 import asyncssh
 
@@ -35,6 +35,18 @@ class _MemoryTargets(TypedDict):
     reset: bool
     deferred: bool
     noop: bool
+
+
+class MemoryChangeResult(TypedDict):
+    UUID: str
+    outcome: str
+    workflow_completed: bool
+    before: dict[str, object]
+    after: dict[str, object] | None
+    expected: _MemoryTargets
+    submission_error: str | None
+    change_location: dict[str, object]
+    warnings: list[str]
 
 
 def _require_cpu_vector(vector: dict[str, str | None]) -> list[Decimal]:
@@ -268,7 +280,7 @@ def _result(
     outcome: str,
     submission_error: str | None = None,
     read_error: str | None = None,
-) -> dict[str, Any]:
+) -> MemoryChangeResult:
     location = (after or before)["change_location"]
     warnings = (
         []
@@ -312,7 +324,7 @@ async def change_lpar_memory(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-) -> dict[str, Any]:
+) -> MemoryChangeResult:
     """Authorize, admit and submit one native quantity change, then independently read it.
 
     The existing absolute resources setter is a separate If-Match contract. This

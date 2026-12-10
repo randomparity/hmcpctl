@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypedDict
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
@@ -23,6 +23,14 @@ _CLEAR_REFUSAL = (
     "activation consumed the pending boot order when observed on V10R3; other activation "
     "paths are unverified. Replace it with set-boot-order."
 )
+
+
+class BootOrderResult(TypedDict):
+    lpar_uuid: str
+    lpar_name: str | None
+    pending_boot_string: str | None
+    boot_device_list: str | None
+    last_booted_device_string: str | None
 
 
 def _boot_text(value: object) -> str | None:
@@ -46,7 +54,7 @@ async def _write_pending_boot_string(
 
 async def read_lpar_boot_order(
     hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str
-) -> dict[str, Any]:
+) -> BootOrderResult:
     """Read current, pending, and last-used boot-device state for an LPAR."""
     selector = optional_system_selector(system_name_or_uuid)
     if selector is None:
