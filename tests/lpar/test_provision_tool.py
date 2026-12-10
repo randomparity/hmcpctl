@@ -612,6 +612,19 @@ def test_provision_affinity_power_on_waits_for_terminal_result():
     )
 
 
+def test_provision_power_on_without_assessment_is_submit_only():
+    hmc = object()
+    with patch(
+        "hmcpctl.operations.lpar.provisioning.core.submit_power_on_lpar",
+        new=AsyncMock(return_value=LparPowerResult(LPAR_UUID, {"Resource": {}})),
+    ) as power:
+        result = asyncio.run(_power_on(hmc, SYSTEM_UUID, LPAR_UUID, None))  # type: ignore[arg-type]
+    assert result == {"Resource": {}}
+    kwargs = power.await_args.kwargs
+    assert kwargs["wait"] is False
+    assert kwargs["polling"] is None
+
+
 def test_provision_affinity_dry_run_never_powers_on_or_assesses(monkeypatch, mock_hmc):
     _hmc_env(monkeypatch)
     _mock_preconditions(mock_hmc)

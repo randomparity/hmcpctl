@@ -430,8 +430,7 @@ async def submit_power_on_lpar(
             lpar_uuid,
             partition_profile_uuid,
             netboot,
-            timeout_seconds=schedule.timeout_seconds,
-            poll_interval=schedule.poll_interval,
+            polling=schedule,
         )
     else:
         job = await hmc.submit_job(

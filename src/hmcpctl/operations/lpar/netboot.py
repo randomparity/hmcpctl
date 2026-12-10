@@ -14,6 +14,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
     Netboot,
+    PollSchedule,
     PowerOnActivation,
     build_job_request,
     job_outcome,
@@ -86,8 +87,7 @@ async def _verified_boot_location(
     profile_uuid: str,
     adapter_mac: str,
     *,
-    timeout_seconds: int,
-    poll_interval: int,
+    polling: PollSchedule,
 ) -> str:
     """Return the location the HMC reports for exactly one matching profile MAC."""
     operation = "GetNetworkBootDevices"
@@ -107,7 +107,10 @@ async def _verified_boot_location(
         raise HMCError(f"{operation} returned no discovery job")
     identifier = submitted["Resource"]["JobID"]
     job = await hmc.wait_for_job_entry(
-        identifier, timeout_seconds, poll_interval, discovery=discovery
+        identifier,
+        polling.timeout_seconds,
+        polling.poll_interval,
+        discovery=discovery,
     )
     if job is None:
         raise HMCError(
@@ -146,8 +149,7 @@ async def _submit_netboot(
     profile_uuid: str,
     netboot: Netboot,
     *,
-    timeout_seconds: int,
-    poll_interval: int,
+    polling: PollSchedule,
 ) -> dict[str, Any] | None:
     """Select the profile's adapter and submit the request-scoped boot envelope."""
     location = await _verified_boot_location(
@@ -155,8 +157,7 @@ async def _submit_netboot(
         lpar_uuid,
         profile_uuid,
         netboot.adapter_mac,
-        timeout_seconds=timeout_seconds,
-        poll_interval=poll_interval,
+        polling=polling,
     )
     document = power_on_lpar_job(
         PowerOnActivation(
