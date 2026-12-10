@@ -18,7 +18,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 from hmcpctl.client.core import HMCClient
-from hmcpctl.errors import HMCError
+from hmcpctl.errors import HMCError, HMCValidationError
 from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
 from hmcpctl.xmlutil import leaf_text
 
@@ -285,7 +285,7 @@ UNVERIFIED: tuple[str, ...] = (
 )
 
 
-class MediaMismatch(ValueError):
+class MediaMismatch(HMCValidationError):
     """A producer result does not bind the request; names the field, never its value."""
 
 

@@ -12,6 +12,8 @@ import time
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from hmcpctl.operations.partition_state import PARTITION_STATES
+
 from ...client.client_factory import open_client
 from ...client.core import HMCClient
 from ...errors import HMCError
@@ -231,9 +233,10 @@ async def _finish(
             return BodyResult("needs_attention", result)
         if outcome.status not in SUCCESSFUL_JOB_STATUSES:
             state = await _state(hmc, lpar_uuid)
+            known_state = state if state in PARTITION_STATES else "unknown"
             raise OperationFailed(
-                f"{EFFECT_KINDS[action]} job {job_id} ended {outcome.status}: "
-                f"{outcome.error}; LPAR {lpar_uuid} is {state!r}"
+                f"{EFFECT_KINDS[action]} job {job_id} ended {outcome.status}. "
+                f"LPAR {lpar_uuid} is {known_state!r}"
             )
     state = await _settle(hmc, action, lpar_uuid)
     result["observed_state"] = state

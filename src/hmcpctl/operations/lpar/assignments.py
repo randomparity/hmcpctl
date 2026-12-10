@@ -14,10 +14,6 @@ from hmcpctl.documents.lpar_io import (
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.virtualization.pcie import (
     InventorySelector,
-    PcieAssignmentPartialError,
-    PcieAssignmentUnavailableError,
-    SriovLogicalPortCapabilityError,
-    SriovLogicalPortPartialError,
     assign_dedicated_pcie_slot,
     assign_sriov_logical_port,
     list_sriov_adapters,
@@ -30,8 +26,6 @@ from hmcpctl.operations.virtualization.pcie import (
 )
 from hmcpctl.operations.virtualization.vnic import (
     VnicBackingSelector,
-    VnicCapabilityError,
-    VnicPartialError,
     add_vnic,
 )
 from hmcpctl.ssh.commands import require_command_safe_text
@@ -384,17 +378,7 @@ async def apply_validated_lpar_pcie_assignments(
     for index, (name, operation) in enumerate(operations):
         try:
             steps.append(WorkflowStep(name, "ok", await operation()))
-        except (
-            ValueError,
-            PermissionError,
-            HMCError,
-            PcieAssignmentUnavailableError,
-            PcieAssignmentPartialError,
-            SriovLogicalPortCapabilityError,
-            SriovLogicalPortPartialError,
-            VnicCapabilityError,
-            VnicPartialError,
-        ) as error:
+        except (ValueError, PermissionError, HMCError) as error:
             result = getattr(error, "result", str(error))
             steps.append(WorkflowStep(name, "error", result))
             steps.extend(

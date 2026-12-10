@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from hmcpctl.errors import HMCError, HMCTLSFingerprintError
+from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import BodyResult, OperationRequest
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
@@ -167,6 +167,18 @@ def test_only_a_ledgered_disk_is_deleted_and_its_entry_removed(hmc):
 
 def test_without_a_store_nothing_is_owned(hmc):
     assert cleanup.owned_items(SYSTEM, LPAR) == ((), ())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", [None, ""])
+async def test_assess_refuses_disk_with_missing_volume_group(hmc, group):
+    item = OwnedItem("virtual_disk", VIOS, "disk0", group)
+
+    with pytest.raises(HMCValidationError, match="volume-group UUID"):
+        await cleanup.assess(hmc, SYSTEM, LPAR, (item,))
+
+    hmc.get_volume_group.assert_not_awaited()
+    hmc.delete_virtual_disk.assert_not_awaited()
 
 
 @pytest.mark.parametrize("group", [None, "", 0])

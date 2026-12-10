@@ -559,3 +559,30 @@ def test_connection_drift_is_refused_before_client_creation(monkeypatch, stage):
     assert any("admitted host" in warning for warning in record.warnings)
     constructed.assert_not_called()
     assert fake.listings == 0 and fake.submits == []
+
+
+def test_failed_job_warning_omits_remote_diagnostic_and_unknown_state(hmc, monkeypatch):
+    hmc.state = "running"
+
+    async def failed_job(job_id, timeout, poll):
+        hmc.state = "private unrecognized state"
+        return {
+            "Resource": {
+                "JobID": job_id,
+                "Status": "FAILED_BEFORE_COMPLETION",
+                "Results": {
+                    "JobParameter": {
+                        "ParameterName": "ErrorData",
+                        "ParameterValue": "private remote diagnostic",
+                    }
+                },
+            }
+        }
+
+    monkeypatch.setattr(hmc, "wait_for_job_entry", failed_job)
+    record = _run("stop", "immediate")
+    assert _end(record) == ("terminal", "failed")
+    assert record.warnings == (
+        f"OperationFailed: lpar.power_off job J1 ended FAILED_BEFORE_COMPLETION. LPAR {LPAR} is 'unknown'",
+    )
+    assert len(hmc.submits) == 1

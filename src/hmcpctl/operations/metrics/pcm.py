@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError, HMCValidationError
 
 from ...client.pcm_payloads import newest_metric_link
-from ...errors import HMCError
 from ...resource_identity import (
     optional_system_selector,
     resolve_lpar_uuid,
@@ -48,23 +48,21 @@ async def resolve_pcm_resource(
                 "system_name_or_uuid is valid only for LogicalPartition metrics."
             )
         return PcmResource(await resolve_system_uuid(hmc, resource_name_or_uuid))
-    if category == "LogicalPartition":
-        if system_name_or_uuid is None:
-            raise ValueError(
-                "LogicalPartition metrics require the owning system_name_or_uuid."
-            )
-        system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
-        resource_uuid = await resolve_lpar_uuid(
-            hmc, resource_name_or_uuid, system_name_or_uuid=system_uuid
+    if system_name_or_uuid is None:
+        raise ValueError(
+            "LogicalPartition metrics require the owning system_name_or_uuid."
         )
-        return PcmResource(resource_uuid, system_uuid)
-    raise AssertionError("unreachable PCM category")
+    system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
+    resource_uuid = await resolve_lpar_uuid(
+        hmc, resource_name_or_uuid, system_name_or_uuid=system_uuid
+    )
+    return PcmResource(resource_uuid, system_uuid)
 
 
 def _validate_category(category: str) -> None:
     if category not in PCM_CATEGORIES:
         allowed = ", ".join(sorted(PCM_CATEGORIES))
-        raise ValueError(f"category must be one of: {allowed}")
+        raise HMCValidationError(f"category must be one of: {allowed}")
 
 
 def _validate_kind(kind: str) -> None:

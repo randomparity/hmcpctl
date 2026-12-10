@@ -478,7 +478,9 @@ async def test_unconfigured_logical_port_requires_unique_physical_parent() -> No
             "hmcpctl.operations.virtualization.pcie.list_sriov_physical_port_rows",
             AsyncMock(return_value=[]),
         ),
-        pytest.raises(RuntimeError, match="ambiguous physical-port parent"),
+        pytest.raises(
+            SriovLogicalPortCapabilityError, match="ambiguous physical-port parent"
+        ),
     ):
         await list_sriov_logical_ports(_hmc(), "system-uuid", "a1")
 

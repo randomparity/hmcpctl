@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from hmcpctl import errors
 from hmcpctl.errors import HMCError, HMCTransportError
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import (
@@ -359,7 +360,9 @@ def test_effect_with_unknown_outcome_needs_attention():
     assert record.next_actions == ("resume", "abandon")
 
 
-@pytest.mark.parametrize("error_type", [HMCError, HMCTransportError])
+@pytest.mark.parametrize(
+    "error_type", [HMCError, HMCTransportError, errors.HMCOperationError]
+)
 @pytest.mark.parametrize("status_code", [503, None])
 @pytest.mark.parametrize("source", ["body", "classifier"])
 def test_hmc_failure_warning_persists_only_type_and_status(
@@ -943,3 +946,12 @@ def test_an_oversize_carried_result_still_ends_the_operation():
     assert (record.state, record.outcome) == ("terminal", "failed")
     assert "refused" in record.warnings[0]
     assert "exceeds" in record.warnings[1]
+
+
+def test_unresolved_effect_requires_reconciliation_before_writing():
+    _crashed()
+    ctx = engine.OperationContext.load("0" * 32, "resume", {})
+    write = Writer()
+    with pytest.raises(errors.HMCValidationError, match="must be reconciled first"):
+        asyncio.run(ctx.effect("step0", "test.k0", "lpar:x", write))
+    assert write.calls == 0

@@ -16,7 +16,7 @@ from pydantic import TypeAdapter
 
 from hmcpctl.client.client_factory import open_client
 from hmcpctl.client.core import HMCClient
-from hmcpctl.errors import HMCError
+from hmcpctl.errors import HMCError, HMCOperationError
 from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.logical import engine
 from hmcpctl.operations.logical.engine import (
@@ -63,7 +63,6 @@ STORAGE_CLEANUP = ("retain", "delete_owned")
 _REQUIRED = ("system_name_or_uuid", "lpar_name_or_uuid")
 # The four ADR 0027 steps, in order, and the effects each one reports (ADR 0320 D7).
 _STEPS = ("power_off", "detach_storage_mappings", "detach_adapters", "delete_lpar")
-_BODY_ERRORS = (HMCError, ValueError, LookupError, PermissionError)
 _RESULT = TypeAdapter(DecommissionResult)
 _NO_INVENTORY = (
     "the partition's inventory is unavailable; the operation's effects record what was "
@@ -234,9 +233,9 @@ def decommission_body(
         async with client_factory(ctx.connection, ctx.host) as hmc:
             try:
                 return await run(ctx, hmc, gone)
-            except _BODY_ERRORS as exc:
+            except (ValueError, LookupError, PermissionError) as exc:
                 lpar = ctx.partition[1] if ctx.partition else "unresolved"
-                raise RuntimeError(
+                raise HMCOperationError(
                     f"decommission of LPAR {lpar} stopped ({type(exc).__name__}); "
                     "inspect it, then resume or abandon"
                 ) from exc

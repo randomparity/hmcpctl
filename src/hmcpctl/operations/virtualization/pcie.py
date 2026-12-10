@@ -15,6 +15,7 @@ from hmcpctl.documents.lpar_io import (
     ProfileIoSlot,
     validate_capacity_percent,
 )
+from hmcpctl.errors import HMCOperationError, HMCValidationError
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_names
 from hmcpctl.ssh.commands import require_command_safe_text
 from hmcpctl.ssh.io_inventory import list_dedicated_pcie_slot_rows
@@ -177,11 +178,11 @@ class _SriovAssignmentPreflight:
     idempotent_result: SriovLogicalPortChangeResult | None = None
 
 
-class SriovLogicalPortCapabilityError(RuntimeError):
+class SriovLogicalPortCapabilityError(HMCValidationError):
     """Raised for an uncharacterized state/mutation matrix cell."""
 
 
-class SriovLogicalPortPartialError(RuntimeError):
+class SriovLogicalPortPartialError(HMCOperationError):
     """Raised when a dispatched mutation cannot be fully reconciled."""
 
     def __init__(self, message: str, result: SriovLogicalPortChangeResult):
@@ -189,11 +190,11 @@ class SriovLogicalPortPartialError(RuntimeError):
         self.result = result
 
 
-class PcieAssignmentUnavailableError(RuntimeError):
+class PcieAssignmentUnavailableError(HMCValidationError):
     """Raised outside the ADR 0165 envelope for dedicated profile assignment."""
 
 
-class PcieAssignmentPartialError(RuntimeError):
+class PcieAssignmentPartialError(HMCOperationError):
     """Raised when a dispatched dedicated-slot change cannot be verified by readback."""
 
 

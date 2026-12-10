@@ -212,6 +212,10 @@ def _sanitized(body: str) -> tuple[str, str]:
     return _canonical(fields, body), shown
 
 
+class HMCValidationError(ValueError):
+    """A local input, policy, or precondition refusal before mutation."""
+
+
 class HMCError(Exception):
     """Error returned by the HMC REST API or an HMC CLI command.
 
@@ -233,6 +237,10 @@ class HMCError(Exception):
             detail = f"{detail}: {shown}"
         self.body = body
         super().__init__(detail)
+
+
+class HMCOperationError(HMCError):
+    """Execution failed during or after submission, including partial reconciliation."""
 
 
 class HMCCLIError(HMCError):

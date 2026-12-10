@@ -13,6 +13,7 @@ from typing import get_args
 
 import pytest
 
+from hmcpctl import errors
 from hmcpctl.operations.logical import models, store
 from hmcpctl.operations.logical.store import OperationRefused
 
@@ -1016,3 +1017,15 @@ def test_ledger_ownership_query_excludes_self_and_matches_resource_scope(
         )
         is expected
     )
+
+
+def test_reclamation_requires_a_transaction_before_removing_rows():
+    with store.session() as conn:
+        operation, result = _decommission_ledger(conn)
+        before = list(conn.execute("SELECT * FROM ledger"))
+        with pytest.raises(errors.HMCValidationError, match="write transaction"):
+            store.set_state(
+                conn, operation, "terminal", "completed", result_json=result
+            )
+        assert list(conn.execute("SELECT * FROM ledger")) == before
+        assert store.read_record(conn, operation).state == "running"

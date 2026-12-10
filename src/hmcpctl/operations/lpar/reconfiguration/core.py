@@ -21,6 +21,12 @@ from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
+from hmcpctl.errors import (
+    HMCError,
+    HMCTLSFingerprintError,
+    HMCValidationError,
+    LparUpdateError,
+)
 from hmcpctl.operations.lpar.memory.bounds import require_memory_within_selected_system
 from hmcpctl.operations.lpar.profiles import persist as profile_persist
 from hmcpctl.operations.lpar.profiles.core import (
@@ -39,7 +45,6 @@ from ....client.core import HMCClient
 from ....documents.lpar import LparResources, partition_updates
 from ....documents.partition_profile import ProfilePatch
 from ....documents.storage import validate_virtual_disk
-from ....errors import HMCError, HMCTLSFingerprintError, LparUpdateError
 from ....resource_identity import resolve_system_uuid, resolve_vios_uuid
 from ....xmlutil import console_version, escape_xml, leaf_text
 from ...logical import engine, store
@@ -646,7 +651,10 @@ def plan_changes(
         value = getattr(patch, _FIELD[resource])
         if value is None:
             continue
-        assert profile is not None
+        if profile is None:
+            raise HMCValidationError(
+                "Planning a resource change requires the partition profile"
+            )
         if value == profile[resource][1] == view[resource][1] and (
             profile[resource][0] <= value <= profile[resource][2]
         ):
@@ -788,6 +796,8 @@ async def _disk_plan(
             await _planned_detach(hmc, item, index, lpar_uuid)
             for index, item in enumerate(disks.detach)
         ]
+    except OperationFailed:
+        raise
     except (HMCError, ValueError, TypeError) as exc:
         raise OperationFailed(
             f"the VIOS storage a disk change names could not be read "
@@ -1877,8 +1887,11 @@ async def _classify_rename(
 def _planned(
     ctx: OperationContext, effect: EffectRecord, part: Literal["add", "detach"]
 ) -> dict[str, Any]:
-    disks = _plan_of(ctx)["disks"]
-    assert disks is not None
+    disks = _plan_of(ctx).get("disks")
+    if disks is None:
+        raise HMCValidationError(
+            "classifying a disk effect requires a recorded disk leg"
+        )
     items = disks["add"] if part == "add" else disks["detach"]
     return dict(items[_index(effect.key)])
 
