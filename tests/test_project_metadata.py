@@ -177,7 +177,7 @@ def test_readme_repository_links_resolve_outside_github() -> None:
     assert links
     for url in links:
         assert url.startswith("https://"), url
-        if url.startswith((f"{REPOSITORY}/blob/", f"{REPOSITORY}/tree/")):
+        if url.startswith(f"{REPOSITORY}/") and url != f"{REPOSITORY}/releases":
             assert url.startswith(REPOSITORY_FILE), url
     paths = [
         url.removeprefix(REPOSITORY_FILE)
