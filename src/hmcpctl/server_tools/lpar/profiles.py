@@ -27,6 +27,7 @@ from ..._app import (
     with_client,
 )
 from ...documents.partition_profile import ProfilePatch
+from ...jobs import PollSchedule
 from ...operations.lpar.profiles.sync import synchronize_lpar_profile
 from ...operations.virtualization.pcie import (
     assign_dedicated_pcie_slot,
@@ -501,8 +502,7 @@ def hmc_save_current_partition_profile(
             ),
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -543,8 +543,7 @@ def hmc_set_default_partition_profile(
             partition_type="LogicalPartition",
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -727,8 +726,7 @@ def hmc_save_current_vios_partition_profile(
             ),
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -768,8 +766,7 @@ def hmc_set_default_vios_partition_profile(
             partition_type="VirtualIOServer",
             exclusive_writer_window=exclusive_writer_window,
             ownership_override=ownership_override,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling_factory=lambda: PollSchedule(timeout_seconds, poll_interval),
         ),
         profile=profile,
     )

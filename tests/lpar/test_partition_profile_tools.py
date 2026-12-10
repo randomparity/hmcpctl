@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from hmcpctl.documents.partition_profile import ProfilePatch
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.server_tools.lpar import profiles as tools
 
 CASES = [
@@ -86,6 +87,9 @@ def test_profile_tool_delegation_and_security(
         "VirtualIOServer" if vios else "LogicalPartition"
     )
     assert "partition_type" not in inspect.signature(handler).parameters
+    if operation in ("save_current_partition_profile", "set_default_partition_profile"):
+        assert call.kwargs["polling_factory"]() == PollSchedule(300, 5)
+        assert "timeout_seconds" not in call.kwargs
     metadata = tools.tool_security()[name]
     assert metadata.effect == effect and metadata.target_kind == (
         "vios" if vios else "lpar"
