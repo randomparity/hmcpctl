@@ -296,7 +296,7 @@ async def test_ssh_lookups_send_only_hmc_cli_attributes(lookup):
 async def test_resolve_system_name_passes_names_through():
     """A plain name is returned untouched — no REST session, no SSH command."""
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient") as mock_client,
+        patch("hmcpctl.client.core.HMCClient") as mock_client,
         patch("hmcpctl.ssh.transport.asyncssh.connect") as mock_connect,
     ):
         name = await resolve_system_name(make_config(), SYSTEM_NAME)
@@ -310,7 +310,7 @@ async def test_resolve_system_name_passes_names_through():
 async def test_resolve_lpar_name_passes_names_through():
     """A plain LPAR name is returned untouched."""
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient") as mock_client,
+        patch("hmcpctl.client.core.HMCClient") as mock_client,
         patch("hmcpctl.ssh.transport.asyncssh.connect") as mock_connect,
     ):
         name = await resolve_lpar_name(make_config(), LPAR_NAME, SYSTEM_NAME)
@@ -419,7 +419,7 @@ async def test_pair_uses_one_owned_or_existing_session(borrowed):
     hmc.get_logical_partition = AsyncMock(
         return_value={"Resource": {"PartitionName": LPAR_NAME}}
     )
-    with patch("hmcpctl.ssh.selectors.HMCClient", return_value=hmc) as factory:
+    with patch("hmcpctl.client.core.HMCClient", return_value=hmc) as factory:
         hmc.__aenter__.return_value = hmc
         assert await resolve_ssh_names(
             hmc if borrowed else config, SYSTEM_UUID, LPAR_UUID
@@ -434,7 +434,7 @@ async def test_pair_uses_one_owned_or_existing_session(borrowed):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("system,lpar", [(None, None), (SYSTEM_NAME, LPAR_NAME)])
 async def test_pair_names_need_no_session(system, lpar):
-    with patch("hmcpctl.ssh.selectors.HMCClient") as factory:
+    with patch("hmcpctl.client.core.HMCClient") as factory:
         assert await resolve_ssh_names(make_config(), system, lpar) == (system, lpar)
     factory.assert_not_called()
 
@@ -456,7 +456,7 @@ def _resolver_client():
 @pytest.mark.parametrize("system_uuid", [False, True])
 async def test_pair_one_uuid_uses_only_required_lookup(system_uuid):
     hmc = _resolver_client()
-    with patch("hmcpctl.ssh.selectors.HMCClient", return_value=hmc) as factory:
+    with patch("hmcpctl.client.core.HMCClient", return_value=hmc) as factory:
         assert await resolve_ssh_names(
             hmc.config,
             SYSTEM_UUID if system_uuid else SYSTEM_NAME,
@@ -479,7 +479,7 @@ async def test_pair_transport_fallback_does_not_repeat_lookups(stage):
     }[stage]
     lookup.side_effect = HMCTransportError("unreachable")
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient", return_value=hmc) as factory,
+        patch("hmcpctl.client.core.HMCClient", return_value=hmc) as factory,
         patch(
             "hmcpctl.ssh.selectors.resolve_system_cli_name",
             new_callable=AsyncMock,
@@ -523,7 +523,7 @@ async def test_pair_nontransport_errors_propagate_and_close(stage, error):
     }[stage]
     lookup.side_effect = error
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient", return_value=hmc),
+        patch("hmcpctl.client.core.HMCClient", return_value=hmc),
         patch(
             "hmcpctl.ssh.transport.asyncssh.connect",
             side_effect=AssertionError("unexpected SSH fallback"),
@@ -542,7 +542,7 @@ async def test_borrowed_fallback_uses_client_destination_without_closing():
     hmc.config = hmc.config.model_copy(update={"host": "other.example.test"})
     hmc.get_logical_partition.side_effect = HMCTransportError("unreachable")
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient") as factory,
+        patch("hmcpctl.client.core.HMCClient") as factory,
         patch(
             "hmcpctl.ssh.selectors.resolve_lpar_cli_name",
             new_callable=AsyncMock,
@@ -565,7 +565,7 @@ async def test_borrowed_error_does_not_close_client(error):
     hmc = _resolver_client()
     hmc.get_logical_partition.side_effect = error
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient") as factory,
+        patch("hmcpctl.client.core.HMCClient") as factory,
         patch("hmcpctl.ssh.transport.asyncssh.connect") as ssh,
         pytest.raises(type(error)) as raised,
     ):
@@ -583,7 +583,7 @@ async def test_lookup_fallback_failure_is_not_retried_as_acquisition():
     hmc.get_logical_partition.side_effect = HMCTransportError("REST unavailable")
     error = HMCTransportError("fallback failed")
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient", return_value=hmc) as factory,
+        patch("hmcpctl.client.core.HMCClient", return_value=hmc) as factory,
         patch(
             "hmcpctl.ssh.selectors.resolve_system_cli_name", new_callable=AsyncMock
         ) as system_cli,
@@ -610,7 +610,7 @@ async def test_single_lpar_preserves_literal_system_scope(lpar):
     hmc = _resolver_client()
     hmc.get_logical_partition.side_effect = HMCTransportError("unreachable")
     with (
-        patch("hmcpctl.ssh.selectors.HMCClient", return_value=hmc) as factory,
+        patch("hmcpctl.client.core.HMCClient", return_value=hmc) as factory,
         patch(
             "hmcpctl.ssh.selectors.resolve_lpar_cli_name",
             new_callable=AsyncMock,
