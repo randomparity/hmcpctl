@@ -13,6 +13,12 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
+from hmcpctl.errors import (
+    HMCError,
+    HMCTLSFingerprintError,
+    HMCValidationError,
+    LparUpdateError,
+)
 from hmcpctl.operations.lpar.provisioning.media import device_path
 from hmcpctl.operations.lpar.workflow_contract import (
     DISK_LEDGER,
@@ -25,7 +31,6 @@ from hmcpctl.resource_identity import is_uuid, resolve_vios_uuid
 from hmcpctl.ssh.vios_optical import require_media_name
 
 from ....client.core import HMCClient
-from ....errors import HMCError, HMCTLSFingerprintError, LparUpdateError
 from ....xmlutil import leaf_text
 from ...logical import engine, store
 from ...logical.engine import (
@@ -340,7 +345,8 @@ def boot_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
 
     async def write() -> Mapping[str, Any]:
         boot = plan.get("boot")
-        assert boot is not None  # The engine schedules only planned legs.
+        if boot is None:
+            raise HMCValidationError("The reconfiguration plan requires a boot leg")
         after = boot["after"]
         try:
             await set_lpar_boot_order(
@@ -368,7 +374,8 @@ def boot_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
 def media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
     """Remove the installer media's mapping; a refusal is classified by one listing."""
     media, lpar_uuid = plan.get("media"), plan["lpar_uuid"]
-    assert media is not None  # The engine schedules only planned legs.
+    if media is None:
+        raise HMCValidationError("The reconfiguration plan requires a media leg")
     identity = {"vios_uuid": media["vios_uuid"], "media_name": media["media_name"]}
 
     async def write() -> Mapping[str, Any]:
@@ -417,7 +424,8 @@ def boot_classifier(plan_of: PlanOf, opener: Opener) -> engine.Classifier:
     async def classify(ctx: OperationContext, _effect: EffectRecord) -> Classification:
         plan = plan_of(ctx)
         boot = plan.get("boot")
-        assert boot is not None  # Classifiers are registered for planned legs.
+        if boot is None:
+            raise HMCValidationError("The reconfiguration plan requires a boot leg")
         async with opener(ctx.connection, ctx.host) as hmc:
             pending = await _pending(hmc, plan["lpar_uuid"], plan["system_uuid"])
         if pending == boot["after"]:
@@ -439,7 +447,8 @@ def media_classifier(plan_of: PlanOf, opener: Opener) -> engine.Classifier:
     async def classify(ctx: OperationContext, _effect: EffectRecord) -> Classification:
         plan = plan_of(ctx)
         media = plan.get("media")
-        assert media is not None  # Classifiers are registered for planned legs.
+        if media is None:
+            raise HMCValidationError("The reconfiguration plan requires a media leg")
         async with opener(ctx.connection, ctx.host) as hmc:
             left = await _media_paths(
                 hmc, media["vios_uuid"], plan["lpar_uuid"], media["media_name"]

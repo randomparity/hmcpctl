@@ -7,14 +7,19 @@ the optical mappings, the root disk mapping and the pending boot string.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import live_fixture
 from unit.test_lpar_reconfigure import LPAR, OTHER, SYS, FakeHMC, _effects, _run
 from unit.test_lpar_reconfigure import hmc as hmc  # noqa: PLC0414 - fixture import
 
-from hmcpctl.errors import HMCError, HMCTLSFingerprintError, LparUpdateError
+from hmcpctl.errors import (
+    HMCError,
+    HMCTLSFingerprintError,
+    HMCValidationError,
+    LparUpdateError,
+)
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import EffectNotApplied, OperationFailed
 from hmcpctl.operations.lpar.reconfiguration import core as reconfigure
@@ -738,3 +743,34 @@ def test_admission_and_initial_evidence_roll_back_together(media):
         )
     with store.read_session() as conn:
         assert conn is not None and store.find_operation(conn, "agent-a", "r1") is None
+
+
+@pytest.mark.parametrize(
+    ("write", "leg"),
+    [
+        (reconfigure_media.boot_write, "boot"),
+        (reconfigure_media.media_write, "media"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_write_requires_its_planned_leg(write, leg):
+    hmc = Mock()
+    with pytest.raises(HMCValidationError, match=leg):
+        await write(hmc, {"lpar_uuid": LPAR, "system_uuid": SYS})()
+    assert hmc.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    ("classifier", "leg"),
+    [
+        (reconfigure_media.boot_classifier, "boot"),
+        (reconfigure_media.media_classifier, "media"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_classifier_requires_its_planned_leg_before_opening(classifier, leg):
+    opener = Mock()
+    classify = classifier(lambda _ctx: {"lpar_uuid": LPAR, "system_uuid": SYS}, opener)
+    with pytest.raises(HMCValidationError, match=leg):
+        await classify(Mock(), Mock())
+    opener.assert_not_called()

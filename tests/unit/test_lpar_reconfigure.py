@@ -16,7 +16,7 @@ from lpar.test_partition_profiles import profile as profile_document
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.partition_profile import ProfilePatch, apply_profile_patch, one
-from hmcpctl.errors import HMCError, LparUpdateError
+from hmcpctl.errors import HMCError, HMCValidationError, LparUpdateError
 from hmcpctl.operations.logical import engine
 from hmcpctl.operations.logical.engine import OperationFailed, OperationRequest
 from hmcpctl.operations.lpar.profiles import write as profile_write
@@ -1129,3 +1129,8 @@ def test_missing_recorded_profile_identity_refuses_before_profile_reads(
             ctx = SimpleNamespace(recorded=lambda _key: None)
             _await(reconfigure._apply(ctx, hmc, plan))
     assert calls == (["partition"] if phase == "verify" else [])
+
+
+def test_resource_planning_requires_a_profile():
+    with pytest.raises(HMCValidationError, match="profile"):
+        plan_changes(ReconfigurePatch(memory_mib=1024), _view(), None, False)
