@@ -14,6 +14,8 @@ from typing import Literal
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+
 from ..._app import with_client
 from ...call_context import HOLD_EXEMPT_TOOLS
 from ...config import build_config
@@ -25,9 +27,6 @@ from ...operations.lpar.handoff import (
     release_handoff,
 )
 from ...tool_registry import (
-    Authorize,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     hold_guarded,

@@ -29,11 +29,11 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import Tool, ToolResult
 from mcp.types import TextContent
 
+from hmcpctl.tool_security import Authorize, ToolSecurity
+
 from ..documents.storage import check_volume_names
 from ..operation_maturity import operation_maturity_meta
 from ..tool_registry import (
-    Authorize,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

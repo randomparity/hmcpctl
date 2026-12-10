@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from fastmcp import FastMCP
 from pydantic import ValidationError
 
+from hmcpctl.tool_security import Authorize, ToolSecurity
+
 from ..authorization.access_policy import (
     DEFAULT_CONNECTION_TOKEN,
     AccessPolicy,
@@ -38,8 +40,6 @@ from ..config import (
     load_config_document,
 )
 from ..tool_registry import (
-    Authorize,
-    ToolSecurity,
     annotations_for,
     authorized,
     is_authorized_wrapper,

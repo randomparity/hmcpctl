@@ -12,6 +12,8 @@ from collections.abc import Callable, Mapping
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_security import Authorize, ToolSecurity
+
 from ..._app import with_client
 from ...authorization.connection_scope import ConnectionScopeError
 from ...authorization.target_scope import TargetScopeError
@@ -24,8 +26,6 @@ from ...operations.inventory.logical import (
 from ...operations.logical.store import connection_label
 from ...operations.partition_state import PartitionState
 from ...tool_registry import (
-    Authorize,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

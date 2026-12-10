@@ -6,13 +6,13 @@ from collections.abc import Callable
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_security import Authorize, ToolSecurity
+
 from .._app import run_sync
 from ..config import build_config
 from ..ssh import _direct
 from ..ssh.transport import run_hmc_command
 from ..tool_registry import (
-    Authorize,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

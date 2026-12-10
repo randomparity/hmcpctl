@@ -1,6 +1,6 @@
 """Local MCP tool collection for explicit application composition.
 
-Every collected tool carries a :class:`ToolSecurity` record — effect class,
+Every collected tool carries a :class:`hmcpctl.tool_security.ToolSecurity` record — effect class,
 operation identity, target kind, and the public arguments from which connection
 and target selectors are read. It is the single authoritative classification:
 the MCP ``ToolAnnotations`` shipped to clients are derived from ``effect``, and
@@ -20,7 +20,6 @@ from types import MappingProxyType
 from typing import (
     Annotated,
     Any,
-    Literal,
     TypeVar,
     get_args,
     get_origin,
@@ -33,27 +32,9 @@ from fastmcp.tools.function_tool import FunctionTool
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from hmcpctl import tool_security as metadata
+
 from .call_context import HOLD_EXEMPT_TOOLS, CallContext, calling
-
-Effect = Literal["read", "mutate", "destructive", "arbitrary-command"]
-
-TargetKind = Literal[
-    "none",
-    "console",
-    "managed_system",
-    "lpar",
-    "vios",
-    "cluster",
-    "shared_storage_pool",
-    "user",
-    "password_policy",
-    "job",
-    "template",
-    "metric_resource",
-]
-
-EFFECTS: frozenset[str] = frozenset(get_args(Effect))
-TARGET_KINDS: frozenset[str] = frozenset(get_args(TargetKind))
 
 _OPERATION = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
@@ -62,7 +43,7 @@ _OPERATION = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 # a tool cannot omit a target it accepts an identity for. Deliberately excludes
 # `name` (a user on hmc_create_user, a new partition on hmc_create_lpar) and
 # sub-resource arguments, which are addressed through their owning resource.
-REQUIRED_TARGET_ARGUMENTS: Mapping[str, TargetKind] = MappingProxyType(
+REQUIRED_TARGET_ARGUMENTS: Mapping[str, metadata.TargetKind] = MappingProxyType(
     {
         "lpar_name_or_uuid": "lpar",
         "lpar_uuid": "lpar",
@@ -167,61 +148,10 @@ _HOLD_ID_ANNOTATION = Annotated[
 
 
 @dataclass(frozen=True)
-class TargetSelector:
-    """A public handler argument carrying the identity of one target resource.
-
-    *argument* is the handler parameter the identity arrives through, except
-    when *container* names a structured (dataclass / pydantic-model) parameter:
-    then it is a field of that object and the identity arrives one level below
-    the signature (#260). ``path`` is the location as denial messages and audit
-    records render it — unambiguous for the nested case, where a bare field
-    name would not say which argument carries it.
-    """
-
-    kind: TargetKind
-    argument: str
-    required: bool
-    container: str | None = None
-
-    @property
-    def path(self) -> str:
-        """The selector's location, dotted when nested."""
-        if self.container is None:
-            return self.argument
-        return f"{self.container}.{self.argument}"
-
-
-@dataclass(frozen=True)
-class ToolSecurity:
-    """The authoritative security classification of one MCP tool.
-
-    ``exhaustive_targets`` answers one question for the access policy: do the
-    declared selectors name every resource this tool acts on, so a ``targets``
-    table can bound the call? When false, only the ``all-targets`` sentinel can
-    grant the tool — a table has either nothing to bind on (no selectors) or
-    something it cannot see (a composite reaching an identity nested below the
-    signature). See docs/adr/0039-dispatch-time-target-scope.md.
-
-    Its default is the fail-closed value, so a record built by hand — as
-    ``server_tools.command`` and ``server_tools.permissions`` build theirs — is safe without
-    naming the field. Only :func:`tool_module`'s decorator, which has inspected a
-    signature and found selectors, raises it.
-    """
-
-    effect: Effect
-    operation: str
-    target_kind: TargetKind
-    targets: tuple[TargetSelector, ...] = ()
-    connection_argument: str | None = "profile"
-    exhaustive_targets: bool = False
-    system_partition_write: bool = False
-
-
-@dataclass(frozen=True)
 class ToolDefinition:
     name: str
     handler: Callable[..., Any]
-    security: ToolSecurity
+    security: metadata.ToolSecurity
 
     @functools.cached_property
     def _schema_template(self) -> FunctionTool:
@@ -245,7 +175,7 @@ class ToolDefinition:
             metadata_handler, annotations=annotations_for(self.security.effect)
         )
 
-    def _bind(self, authorize: Authorize) -> FunctionTool:
+    def _bind(self, authorize: metadata.Authorize) -> FunctionTool:
         return self._schema_template.model_copy(
             deep=True,
             update={
@@ -256,18 +186,12 @@ class ToolDefinition:
         )
 
 
-# The access policy's dispatch-time question, taken as a callable for the reason
-# ADR 0037 takes the ceiling as one: `access_policy` imports this module, so the
-# dependency must not run back the other way. It is given the tool name, its
-# authoritative classification, and the call's bound arguments; it returns None
-# to permit and raises to deny. See ADR 0038.
-Authorize = Callable[[str, ToolSecurity, Mapping[str, Any]], None]
 ToolHandler = Callable[..., Any]
 ToolHandlerT = TypeVar("ToolHandlerT", bound=ToolHandler)
 HandlerDecorator = Callable[[ToolHandlerT], ToolHandlerT]
 ToolDecoratorFactory = Callable[..., HandlerDecorator]
 RegisterTools = Callable[..., None]
-ToolSecurityProvider = Callable[[], Mapping[str, ToolSecurity]]
+ToolSecurityProvider = Callable[[], Mapping[str, metadata.ToolSecurity]]
 ToolModule = tuple[ToolDecoratorFactory, RegisterTools, ToolSecurityProvider]
 
 # Set on the wrapper `authorized` builds, and read by `is_authorized_wrapper`.
@@ -292,7 +216,7 @@ def is_authorized_wrapper(handler: object) -> bool:
     return getattr(handler, _AUTHORIZED_MARKER, False) is True
 
 
-def hold_guarded(name: str, security: ToolSecurity) -> bool:
+def hold_guarded(name: str, security: metadata.ToolSecurity) -> bool:
     """Whether the ADR 0193 hold hook can refuse *name*, so it must accept ``hold_id``.
 
     A non-``read``, non-exempt tool that selects a partition, nested selectors included, or
@@ -306,7 +230,7 @@ def hold_guarded(name: str, security: ToolSecurity) -> bool:
 
 
 def _injects_hold_id(
-    name: str, security: ToolSecurity, handler: Callable[..., Any]
+    name: str, security: metadata.ToolSecurity, handler: Callable[..., Any]
 ) -> bool:
     """True when the registry, not *handler*, supplies a hold-guarded tool's ``hold_id``."""
     declared = inspect.signature(inspect.unwrap(handler)).parameters
@@ -347,8 +271,8 @@ def _add_hold_id(fn: Callable[..., Any]) -> None:
 def _authorize_call(
     signature: inspect.Signature,
     name: str,
-    security: ToolSecurity,
-    authorize: Authorize,
+    security: metadata.ToolSecurity,
+    authorize: metadata.Authorize,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> Mapping[str, Any]:
@@ -358,7 +282,9 @@ def _authorize_call(
     return bound.arguments
 
 
-def _call_context(name: str, security: ToolSecurity, hold_id: object) -> CallContext:
+def _call_context(
+    name: str, security: metadata.ToolSecurity, hold_id: object
+) -> CallContext:
     return CallContext(
         tool=name,
         read=security.effect == "read",
@@ -375,9 +301,9 @@ def _mark_authorized(wrapper: Callable[..., Any]) -> Callable[..., Any]:
 
 def authorized(
     name: str,
-    security: ToolSecurity,
+    security: metadata.ToolSecurity,
     handler: Callable[..., Any],
-    authorize: Authorize,
+    authorize: metadata.Authorize,
 ) -> Callable[..., Any]:
     """Return a wrapper that authorizes the call before running *handler*.
 
@@ -444,7 +370,7 @@ def authorized(
     return _mark_authorized(guarded)
 
 
-def annotations_for(effect: Effect) -> ToolAnnotations:
+def annotations_for(effect: metadata.Effect) -> ToolAnnotations:
     """Return the MCP annotations for an effect class, as a fresh object."""
     read_only, destructive = _ANNOTATIONS[effect]
     return ToolAnnotations(read_only_hint=read_only, destructive_hint=destructive)
@@ -452,8 +378,8 @@ def annotations_for(effect: Effect) -> ToolAnnotations:
 
 def build_targets(
     handler: Callable[..., Any],
-    extra_targets: Iterable[tuple[TargetKind, str]],
-) -> tuple[TargetSelector, ...]:
+    extra_targets: Iterable[tuple[metadata.TargetKind, str]],
+) -> tuple[metadata.TargetSelector, ...]:
     """Build target selectors from the argument table plus explicit extras.
 
     An extra written ``"argument"`` names a parameter, as before. An extra
@@ -467,7 +393,9 @@ def build_targets(
     """
     parameters = inspect.signature(handler).parameters
     selectors = [
-        TargetSelector(kind, name, parameter.default is inspect.Parameter.empty)
+        metadata.TargetSelector(
+            kind, name, parameter.default is inspect.Parameter.empty
+        )
         for name, parameter in parameters.items()
         if (kind := REQUIRED_TARGET_ARGUMENTS.get(name)) is not None
     ]
@@ -479,7 +407,7 @@ def build_targets(
             required = (
                 parameter is not None and parameter.default is inspect.Parameter.empty
             )
-            selectors.append(TargetSelector(kind, argument, required))
+            selectors.append(metadata.TargetSelector(kind, argument, required))
             continue
         if hints is None:
             hints = get_type_hints(handler)
@@ -506,12 +434,12 @@ def _structured_fields(annotation: object) -> Mapping[str, bool] | None:
 
 
 def _nested_selector(
-    kind: TargetKind,
+    kind: metadata.TargetKind,
     container: str,
     field: str,
     parameters: Mapping[str, inspect.Parameter],
     hints: Mapping[str, object],
-) -> TargetSelector:
+) -> metadata.TargetSelector:
     """One validated nested selector, or the ValueError that refuses it."""
     where = f"{container}.{field}"
     parameter = parameters.get(container)
@@ -536,7 +464,7 @@ def _nested_selector(
     if field not in fields:
         raise ValueError(f"{where}: no such field; {container} has {sorted(fields)}")
     required = parameter.default is inspect.Parameter.empty and fields[field]
-    return TargetSelector(kind, field, required, container=container)
+    return metadata.TargetSelector(kind, field, required, container=container)
 
 
 def _is_optional(annotation: object) -> bool:
@@ -545,7 +473,7 @@ def _is_optional(annotation: object) -> bool:
 
 
 def _validate_arguments(
-    security: ToolSecurity,
+    security: metadata.ToolSecurity,
     parameters: Mapping[str, inspect.Parameter],
     name: str,
 ) -> None:
@@ -576,17 +504,19 @@ def _validate_arguments(
         raise ValueError(f"{name}: duplicate target argument in {sorted(paths)}")
 
 
-def validate_security(security: ToolSecurity, handler: Callable[..., Any]) -> None:
+def validate_security(
+    security: metadata.ToolSecurity, handler: Callable[..., Any]
+) -> None:
     """Reject a declaration that is malformed or contradicts its handler."""
     name = getattr(handler, "__name__", "<handler>")
-    if security.effect not in EFFECTS:
+    if security.effect not in metadata.EFFECTS:
         raise ValueError(f"{name}: unknown effect {security.effect!r}")
     if not _OPERATION.match(security.operation):
         raise ValueError(
             f"{name}: operation {security.operation!r} must be '<domain>.<verb>'"
         )
     kinds = {security.target_kind, *(target.kind for target in security.targets)}
-    if unknown := sorted(kinds - TARGET_KINDS):
+    if unknown := sorted(kinds - metadata.TARGET_KINDS):
         raise ValueError(f"{name}: unknown target_kind {unknown}")
     if security.exhaustive_targets and not security.targets:
         raise ValueError(
@@ -622,11 +552,11 @@ def validate_security(security: ToolSecurity, handler: Callable[..., Any]) -> No
 
 
 def build_tool_security(
-    module_mappings: Iterable[Mapping[str, ToolSecurity]],
-    extra: Mapping[str, ToolSecurity],
-) -> Mapping[str, ToolSecurity]:
+    module_mappings: Iterable[Mapping[str, metadata.ToolSecurity]],
+    extra: Mapping[str, metadata.ToolSecurity],
+) -> Mapping[str, metadata.ToolSecurity]:
     """Merge per-module classifications, rejecting name and identity collisions."""
-    index: dict[str, ToolSecurity] = {}
+    index: dict[str, metadata.ToolSecurity] = {}
     operations: dict[str, str] = {}
     for mapping in [*module_mappings, extra]:
         for name, security in mapping.items():
@@ -648,10 +578,10 @@ class _ToolCollector:
         self,
         definitions: list[ToolDefinition],
         *,
-        effect: Effect,
+        effect: metadata.Effect,
         operation: str,
-        target_kind: TargetKind,
-        extra_targets: Iterable[tuple[TargetKind, str]],
+        target_kind: metadata.TargetKind,
+        extra_targets: Iterable[tuple[metadata.TargetKind, str]],
         connection_argument: str | None,
         exhaustive_targets: bool,
         system_partition_write: bool,
@@ -667,7 +597,7 @@ class _ToolCollector:
 
     def __call__(self, fn: ToolHandlerT) -> ToolHandlerT:
         name = getattr(fn, "__name__", "<handler>")
-        security = ToolSecurity(
+        security = metadata.ToolSecurity(
             effect=self._effect,
             operation=self._operation,
             target_kind=self._target_kind,
@@ -697,10 +627,10 @@ class _ToolModuleBuilder:
     def tool(
         self,
         *,
-        effect: Effect,
+        effect: metadata.Effect,
         operation: str,
-        target_kind: TargetKind,
-        extra_targets: Iterable[tuple[TargetKind, str]] = (),
+        target_kind: metadata.TargetKind,
+        extra_targets: Iterable[tuple[metadata.TargetKind, str]] = (),
         connection_argument: str | None = "profile",
         exhaustive_targets: bool = True,
         system_partition_write: bool = False,
@@ -721,7 +651,7 @@ class _ToolModuleBuilder:
         mcp: FastMCP,
         *,
         permits: Callable[[str], bool],
-        authorize: Authorize,
+        authorize: metadata.Authorize,
     ) -> None:
         """Register this module's tools, skipping any the ceiling withholds.
 
@@ -738,7 +668,7 @@ class _ToolModuleBuilder:
                 continue
             mcp.add_tool(definition._bind(authorize))
 
-    def tool_security(self) -> Mapping[str, ToolSecurity]:
+    def tool_security(self) -> Mapping[str, metadata.ToolSecurity]:
         return MappingProxyType(
             {definition.name: definition.security for definition in self.definitions}
         )

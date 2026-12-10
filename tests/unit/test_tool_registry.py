@@ -11,15 +11,13 @@ from pydantic import BaseModel
 
 from hmcpctl._app import create_mcp
 from hmcpctl.tool_registry import (
-    EFFECTS,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     build_tool_security,
     tool_module,
     validate_security,
 )
+from hmcpctl.tool_security import EFFECTS, TargetSelector, ToolSecurity
 
 # Both gates are required since ADR 0041: `register_tools` is the bulk registration
 # site, and while they defaulted to None a caller that omitted them registered a
@@ -120,7 +118,10 @@ def test_targets_are_built_from_the_argument_table():
     ) -> str:
         return "ok"
 
-    targets = security()["migrate"].targets
+    record = security()["migrate"]
+    assert type(record) is ToolSecurity
+    targets = record.targets
+    assert all(type(selector) is TargetSelector for selector in targets)
     assert [(t.kind, t.argument, t.required) for t in targets] == [
         ("lpar", "lpar_name_or_uuid", True),
         ("managed_system", "target_system_name_or_uuid", True),

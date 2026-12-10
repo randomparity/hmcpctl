@@ -17,7 +17,7 @@ from hmcpctl.authorization.connection_scope import (
 from hmcpctl.authorization.dispatch_scope import dispatch_authorizer
 from hmcpctl.authorization.target_scope import TargetScopeError
 from hmcpctl.config import UNRESOLVED_CONNECTION, config_dir
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 # `prod` is both a profile key and a nickname targeting `lab`; `load_profile`
 # resolves it to the profile, and a nicknames-first normalizer would answer

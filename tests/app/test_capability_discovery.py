@@ -21,7 +21,7 @@ from hmcpctl.cli_commands import capabilities as capability_commands
 from hmcpctl.cli_commands import runtime
 from hmcpctl.operation_maturity import OperationMaturity, operation_maturity_meta
 from hmcpctl.server import TOOL_SECURITY, create_mcp
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 MATURITY_META_KEY = "io.github.randomparity.hmcpctl/operation-maturity"
 _SOURCE = "test-capability-discovery.toml"

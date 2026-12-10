@@ -30,6 +30,7 @@ from hmcpctl.operations.lpar.decommission.operation import (
     preview_target,
     result_from_record,
 )
+from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
 
 from ..._app import with_client
 from ...authorization.target_scope import TargetScopeError
@@ -37,9 +38,6 @@ from ...config import build_config
 from ...operations.logical import engine, store
 from ...operations.logical.engine import OperationRequest
 from ...tool_registry import (
-    Authorize,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

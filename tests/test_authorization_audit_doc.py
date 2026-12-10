@@ -1,6 +1,6 @@
 """The audit documents must agree with the vocabularies they mirror.
 
-#486. `audit.REASONS`, `audit.EVENTS`, `audit.State`, `tool_registry.EFFECTS` and
+#486. `audit.REASONS`, `audit.EVENTS`, `audit.State`, `tool_security.EFFECTS` and
 `client.VERIFY_SSL_SOURCES` are closed vocabularies, each derived from a `Literal` so
 "a checker and a test can consult" it. `docs/authorization-audit.md` restates all five —
 as a reason-code table, as one `### event:` section apiece, as the `effect` row of the
@@ -108,7 +108,7 @@ What this does not reach, so a green run is not read as more coverage than it is
   first is held to covering every `Literal` parameter it has — but a fourth restatement
   written somewhere else entirely is reached by nothing here;
 - a closed vocabulary the builder carries as a plain `str`. `effect` is one today: the
-  values are `tool_registry.EFFECTS`, but `audit` imports nothing from `hmcpctl` — the
+  values are `tool_security.EFFECTS`, but `audit` imports nothing from `hmcpctl` — the
   module docstring's own rule, since `target_scope` imports back — so there is no alias
   for its signature to name and no `Literal` for the parameter check above to see. The
   next closed vocabulary reaching this builder from another module will look the same.
@@ -127,7 +127,7 @@ What this does not reach, so a green run is not read as more coverage than it is
   `source` is a seventh held by hand below — that is the set as of this commit, and nothing
   enforces that an eighth gets added: a new closed vocabulary on a record, or a `Literal`
   swapped in for one of the plain `str` fields above, joins the samples unread. Enforcing
-  it means scanning `audit`, `client` and `tool_registry` for `Literal`s and holding the
+  it means scanning `audit`, `client` and `tool_security` for `Literal`s and holding the
   leftovers against a named exclusion list, which is a second unenforced list in place of
   this sentence;
 - a record written outside a `json` fence — fenced as ```text, or in prose. The fence rule
@@ -203,7 +203,7 @@ from typing import Literal, get_args, get_origin, get_type_hints
 
 import pytest
 
-from hmcpctl import tool_registry
+from hmcpctl import tool_security
 from hmcpctl.audit import records as audit
 from hmcpctl.client import core as client
 
@@ -228,7 +228,7 @@ EVENT_HEADING = re.compile(r'^### `event: "([^"]+)"`\s*$', re.MULTILINE)
 #: scans the whole document and `_field_row_cell` requires exactly one match, so a field
 #: name reused as a row in a second table would fail loud rather than pick one.
 FIELD_ROW_VOCABULARIES: tuple[tuple[str, frozenset[str]], ...] = (
-    ("effect", tool_registry.EFFECTS),
+    ("effect", tool_security.EFFECTS),
     ("decision", audit.DECISIONS),
     ("operation", audit.OWNERSHIP_OPERATIONS),
     ("denial", audit.OWNERSHIP_DENIALS),
@@ -303,9 +303,9 @@ BUILDER_PARAMETERS = [parameter for parameter, _ in BUILDER_VOCABULARIES]
 SAMPLE_VOCABULARIES: tuple[tuple[str, frozenset[str]], ...] = (
     ("event", audit.EVENTS),
     ("reason", audit.REASONS),
-    ("effect", tool_registry.EFFECTS),
+    ("effect", tool_security.EFFECTS),
     ("state", frozenset(get_args(audit.State))),
-    ("kind", tool_registry.TARGET_KINDS),
+    ("kind", tool_security.TARGET_KINDS),
     ("decision", audit.DECISIONS),
 )
 SAMPLE_KEYS = [key for key, _ in SAMPLE_VOCABULARIES]

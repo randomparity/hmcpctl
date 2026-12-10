@@ -29,7 +29,7 @@ from pydantic import (
 )
 
 from hmcpctl.config import config_dir
-from hmcpctl.tool_registry import TARGET_KINDS, TargetKind, ToolSecurity
+from hmcpctl.tool_security import TARGET_KINDS, TargetKind, ToolSecurity
 
 ACCESS_POLICY_FILENAME = "access-policy.toml"
 

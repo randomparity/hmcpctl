@@ -29,14 +29,12 @@ from hmcpctl.server_tools import command as server_command
 from hmcpctl.server_tools import permissions as server_permissions
 from hmcpctl.server_tools.vios import core as server_vios
 from hmcpctl.tool_registry import (
-    EFFECTS,
     REQUIRED_TARGET_ARGUMENTS,
     UNBOUNDED_ARGUMENTS,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     validate_security,
 )
+from hmcpctl.tool_security import EFFECTS, TargetSelector, ToolSecurity
 
 # Composed here rather than imported: ADR 0041 removed the module-level application, so
 # every consumer builds its own. The legacy-equivalent policy registers exactly the
