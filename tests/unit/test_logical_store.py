@@ -138,6 +138,53 @@ def test_busy_explicit_store_reports_selected_database(monkeypatch, tmp_path):
         assert str(root / store.DB_NAME) in str(caught.value)
 
 
+def test_nested_caller_query_does_not_blame_inner_database(monkeypatch, tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setattr(store, "BUSY_TIMEOUT_SECONDS", 0.01)
+    with (
+        store.session(state_dir=first) as locker,
+        store.read_session(state_dir=first) as reader,
+    ):
+        assert type(reader) is sqlite3.Connection
+        assert type(reader.cursor()) is sqlite3.Cursor
+        with pytest.raises(OperationRefused) as caught, store.session(state_dir=second):
+            locker.execute("BEGIN EXCLUSIVE")
+            store.find_operation(reader, "agent-a", "r1")
+    assert caught.value.reason == "store_unreadable"
+    assert str(first) not in str(caught.value) and str(second) not in str(caught.value)
+
+
+def test_native_caller_corruption_is_source_neutral(tmp_path):
+    root = tmp_path / "open"
+    error = sqlite3.DatabaseError("damaged database")
+    with pytest.raises(OperationRefused) as caught, store.read_session(state_dir=root):
+        raise error
+    assert caught.value.reason == "store_corrupt"
+    assert caught.value.__cause__ is error
+    assert str(root) not in str(caught.value)
+
+
+def test_recovery_integrity_check_names_its_database(monkeypatch):
+    _open_write()
+    connect = store._connect
+
+    def deny_check(action, argument, *_):
+        if action == sqlite3.SQLITE_PRAGMA and argument == "quick_check":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def connect_without_check(db):
+        conn = connect(db)
+        conn.set_authorizer(deny_check)
+        return conn
+
+    monkeypatch.setattr(store, "_connect", connect_without_check)
+    with pytest.raises(OperationRefused) as caught:
+        store.acquire_execution_lock()
+    assert caught.value.reason == "store_corrupt"
+    assert str(store.state_dir() / store.DB_NAME) in str(caught.value)
+
+
 def test_state_dir_linux_xdg(monkeypatch, tmp_path):
     monkeypatch.delenv(store.STATE_DIR_ENV)
     monkeypatch.setattr(store.sys, "platform", "linux")

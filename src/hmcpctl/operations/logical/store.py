@@ -295,22 +295,30 @@ def _open(root: Path, *, create: bool) -> sqlite3.Connection | None:
 
 
 @contextmanager
-def _translated(root: Path) -> Generator[None]:
+def _translated(root: Path | None = None) -> Generator[None]:
     try:
         yield
     except sqlite3.IntegrityError:
         raise
     except sqlite3.OperationalError as exc:
+        database = root / DB_NAME if root is not None else "the database"
         raise OperationRefused(
             "store_unreadable",
-            f"{root / DB_NAME} could not be used ({exc}); check the database and retry",
+            f"{database} could not be used ({exc}); check the database and retry",
         ) from exc
     except sqlite3.DatabaseError as exc:
-        raise _corrupt(root / DB_NAME, str(exc)) from exc
+        if root is not None:
+            raise _corrupt(root / DB_NAME, str(exc)) from exc
+        raise OperationRefused(
+            "store_corrupt",
+            f"SQLite reported a database error ({exc}); identify the database used by the "
+            "failing statement before restoring a backup",
+        ) from exc
     except OSError as exc:
+        directory = root if root is not None else "the state directory"
         raise OperationRefused(
             "store_unreadable",
-            f"{root} could not be used ({exc.strerror}); check the state directory",
+            f"{directory} could not be used ({exc.strerror}); check the state directory",
         ) from exc
 
 
@@ -325,7 +333,8 @@ def session(*, state_dir: Path | None = None) -> Generator[sqlite3.Connection]:
                 "store_unreadable", f"no store was created; check {root}"
             )
         try:
-            yield conn
+            with _translated():
+                yield conn
         finally:
             conn.close()
 
@@ -339,7 +348,8 @@ def read_session(
     with _translated(root):
         conn = _open(root, create=False)
         try:
-            yield conn
+            with _translated():
+                yield conn
         finally:
             if conn is not None:
                 conn.close()
@@ -434,7 +444,7 @@ def acquire_execution_lock(live_operation_ids: Collection[str] = ()) -> None:
                 "state_dir_unresolved",
                 "logical operations need an fcntl lock (Linux or macOS)",
             ) from exc
-        with session(state_dir=root) as conn:
+        with session(state_dir=root) as conn, _translated(root):
             fd = _open_lock_file(root / LOCK_NAME)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
