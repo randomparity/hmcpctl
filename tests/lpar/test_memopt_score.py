@@ -446,7 +446,7 @@ async def test_operation_uuid_selectors_reuse_borrowed_client():
     conn = _make_ssh_mock(SCORE_ROW)
     with (
         patch(
-            "hmcpctl.ssh.selectors.HMCClient",
+            "hmcpctl.client.core.HMCClient",
             side_effect=AssertionError("unexpected extra REST session"),
         ) as factory,
         patch("hmcpctl.ssh.transport.asyncssh.connect", return_value=conn),
