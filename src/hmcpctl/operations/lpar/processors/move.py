@@ -28,6 +28,8 @@ from hmcpctl.ssh.processors import (
 
 from ..ownership import authorize_lpar_mutation
 
+__all__ = ["ProcessorMoveEndpoint", "ProcessorMoveResult", "move_lpar_processors"]
+
 _Peer = tuple[str, processors._ProcessorSnapshot]
 
 _QUANTITIES: tuple[Literal["processors", "processing_units"], ...] = (

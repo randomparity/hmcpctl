@@ -23,6 +23,8 @@ from .ownership import (
     resolve_and_authorize_lpar_names,
 )
 
+__all__ = ["VtpmResult", "configure_lpar_vtpm", "read_lpar_vtpm"]
+
 
 @dataclass(frozen=True)
 class VtpmCapabilities:

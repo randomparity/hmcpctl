@@ -10,6 +10,27 @@ from typing_extensions import TypedDict
 
 from ...jobs import build_job_request
 
+__all__ = [
+    "ConsoleUpdateMediaType",
+    "ConsoleUpdateSource",
+    "IOAdapterUpdateModel",
+    "PlatformUpdateParameter",
+    "SriovAdapterUpdate",
+    "SystemFirmwareUpdateModel",
+    "VIOSPlatformUpdate",
+    "VIOSUpdateHMCSource",
+    "VIOSUpdateIBMWebsiteSource",
+    "VIOSUpdateNFSSource",
+    "VIOSUpdateSFTPSource",
+    "VIOSUpdateSource",
+    "VIOSUpdateUSBSource",
+    "VIOSUpgradeHMCSource",
+    "VIOSUpgradeNFSSource",
+    "VIOSUpgradeSFTPSource",
+    "VIOSUpgradeSource",
+    "VIOSUpgradeUSBSource",
+]
+
 ConsoleUpdateMediaType = Literal[
     "USB", "NFS", "SFTP", "FTP", "IBMWebsite", "Disk", "VirtualMedia", "CDDVD"
 ]

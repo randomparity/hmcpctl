@@ -62,6 +62,20 @@ from ...xmlutil import render_mtms
 from ..lpar.creation.start import recheck_start_controllers
 from ..lpar.ownership import _resolve_system_name
 
+__all__ = [
+    "BackupType",
+    "RestoreBackupType",
+    "ViosCreation",
+    "backup_vios",
+    "create_vios",
+    "delete_vios",
+    "get_vios_storage_detail",
+    "list_vios",
+    "list_vios_backups",
+    "power_vios",
+    "restore_vios",
+]
+
 
 async def list_vios(
     hmc: HMCClient,

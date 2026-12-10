@@ -22,6 +22,8 @@ from ..resource_reading import resource_container
 from .observation import contained_partition
 from .ownership import authorize_lpar_mutation
 
+__all__ = ["AcceleratorQosResult", "set_lpar_accelerator_qos"]
+
 
 class AcceleratorQosResult(TypedDict):
     UUID: str

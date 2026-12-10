@@ -81,6 +81,8 @@ from .media import (
     require_detachable,
 )
 
+__all__ = ["DiskAdd", "DiskDetach", "DiskPatch", "ReconfigurePatch"]
+
 Resource = Literal["memory", "processors"]
 ResourceTriple = tuple[int, int, int]
 UnitsTriple = tuple[float, float, float]

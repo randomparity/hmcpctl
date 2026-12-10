@@ -21,6 +21,12 @@ from hmcpctl.ssh.memory import (
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import leaf_text
 
+__all__ = [
+    "MemoryStatistics",
+    "MemoryStatisticsResetResult",
+    "reset_lpar_memory_statistics",
+]
+
 _COUNTERS = (
     "min_io_entitled_mem",
     "optimal_io_entitled_mem",

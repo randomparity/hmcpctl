@@ -14,6 +14,8 @@ from ...jobs import (
     wait_for_submitted_job,
 )
 
+__all__ = ["create_logical_unit", "delete_logical_unit"]
+
 
 async def create_logical_unit(
     hmc: HMCClient,

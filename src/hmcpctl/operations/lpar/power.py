@@ -36,6 +36,8 @@ from ..logical.models import EffectRecord
 from .activation import ACTIVATED_STATES, submit_power_off
 from .ownership import resolve_and_authorize_lpar_mutation
 
+__all__ = ["PowerAction", "PowerMode"]
+
 PowerAction = Literal["start", "stop", "restart"]
 PowerMode = Literal["graceful", "immediate"]
 ACTIONS: tuple[PowerAction, ...] = ("start", "stop", "restart")

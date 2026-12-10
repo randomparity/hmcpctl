@@ -73,5 +73,8 @@ from hmcpctl.operations.inventory.capacity import fetch_capacity_report
 report = await fetch_capacity_report(hmc)
 ```
 
+The consumer-facing domain leaves declare their exports in `__all__`. A star import
+selects those names. Existing explicit imports continue to resolve.
+
 This distinction keeps the stable facade small while allowing the operation
 modules to evolve independently. See [ADR 0118](adr/0118-core-library-facade.md).

@@ -32,6 +32,8 @@ from hmcpctl.resource_identity import (
 )
 from hmcpctl.ssh.memory import move_lpar_memory_quantity
 
+__all__ = ["MemoryMoveEndpoint", "MemoryMoveResult", "move_lpar_memory"]
+
 
 class MemoryMoveEndpoint(MemoryChangeResult):
     read_error: str | None

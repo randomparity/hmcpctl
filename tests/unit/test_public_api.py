@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import subprocess
 import sys
+from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+
+import pytest
 
 from hmcpctl import api
 from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
@@ -102,3 +106,33 @@ loaded = sorted(
 assert loaded == [], loaded
 """
     subprocess.run([sys.executable, "-c", script], check=True)
+
+
+_DOMAIN_LEAF_EXPORTS: dict[str, list[str]] = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "fixtures" / "domain_leaf_exports.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("module_name", sorted(_DOMAIN_LEAF_EXPORTS))
+def test_consumer_leaf_exports_exact_domain_bindings(module_name: str) -> None:
+    module = import_module(module_name)
+    expected = _DOMAIN_LEAF_EXPORTS[module_name]
+    assert isinstance(module.__all__, list)
+    assert sorted(module.__all__) == sorted(expected)
+
+    imported: dict[str, object] = {}
+    # The fixture names installed modules. Execute Python's actual star-import statement.
+    exec(f"from {module.__name__} import *", {}, imported)  # noqa: S102
+    assert imported.keys() == set(expected)
+    for name in expected:
+        assert imported[name] is getattr(module, name)
+
+
+def test_explicit_capacity_import_keeps_its_original_binding() -> None:
+    from hmcpctl.operations.inventory import capacity
+    from hmcpctl.operations.inventory.capacity import HMCClient as capacity_client
+
+    assert capacity_client is HMCClient
+    assert "HMCClient" not in capacity.__all__

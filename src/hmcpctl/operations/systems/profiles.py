@@ -28,6 +28,22 @@ from ...ssh.profiles import list_system_profile_records
 from ...ssh.transport import run_hmc_command
 from ...xmlutil import console_version, leaf_text, render_mtms
 
+__all__ = [
+    "Action",
+    "CommandStatus",
+    "MemberObservation",
+    "SystemProfileInventory",
+    "SystemProfileMember",
+    "SystemProfileOutcome",
+    "SystemProfilePair",
+    "SystemProfileRecord",
+    "activate_system_profile",
+    "create_system_profile",
+    "delete_system_profile",
+    "list_system_profiles",
+    "update_system_profile",
+]
+
 LIMIT = 5 * 1024 * 1024
 CommandStatus = Literal["completed", "failed", "uncertain"]
 Action = Literal["validate", "activate", "validate-and-activate"]

@@ -29,6 +29,8 @@ from .ownership import (
     resolve_and_authorize_lpar_names,
 )
 
+__all__ = ["configure_lpar_security_policy", "read_lpar_security_policy"]
+
 
 @dataclass(frozen=True, slots=True)
 class SecurityPolicyCapabilities:

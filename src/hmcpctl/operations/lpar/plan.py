@@ -57,6 +57,24 @@ from .assignments import LparPcieAssignments
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
 
+__all__ = [
+    "BlockerCode",
+    "ChangeKind",
+    "IntendedChange",
+    "LparPlan",
+    "Placement",
+    "PlanAdapters",
+    "PlanAdmit",
+    "PlanBlocker",
+    "PlanCandidate",
+    "PlanRequest",
+    "PlanResource",
+    "PlanStorage",
+    "PlanSystem",
+    "PlanTargets",
+    "plan_lpar",
+]
+
 
 MAX_SELECTORS = 16
 

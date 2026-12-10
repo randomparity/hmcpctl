@@ -22,6 +22,8 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import resolve_vios_uuid
 from hmcpctl.xmlutil import leaf_text
 
+__all__ = ["PhysicalVolume", "PhysicalVolumeState", "list_physical_volumes"]
+
 PhysicalVolumeState = Literal["free", "volume_group", "mapped", "unknown"]
 
 _STALE = (

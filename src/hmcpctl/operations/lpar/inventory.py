@@ -16,6 +16,8 @@ from ...resource_identity import (
     resolve_system_uuid,
 )
 
+__all__ = ["get_lpar", "get_lpar_state", "list_lpars"]
+
 
 async def list_lpars(
     hmc: HMCClient,

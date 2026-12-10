@@ -20,6 +20,15 @@ from hmcpctl.operations.lpar.ownership import _authorize_system_lpar_profile_res
 from hmcpctl.resource_identity import resolve_system_uuid
 from hmcpctl.ssh.profiles import ProfileRestoreType, restore_lpar_profiles
 
+__all__ = [
+    "BackupProfileArtifact",
+    "BackupProfileDeletion",
+    "BackupProfileInventory",
+    "delete_backup_profile_artifact",
+    "list_backup_profile_artifacts",
+    "restore_system_lpar_profiles",
+]
+
 
 async def restore_system_lpar_profiles(
     hmc: HMCClient,

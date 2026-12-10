@@ -27,6 +27,8 @@ from ...ssh.vios_optical import (
 )
 from .resources import StorageMutationResult, resolve_volume_group_uuid
 
+__all__ = ["StorageUploadResult", "upload_iso"]
+
 logger = logging.getLogger("hmcpctl.operations.storage.resources")
 
 

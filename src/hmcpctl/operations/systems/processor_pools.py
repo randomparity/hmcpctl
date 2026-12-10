@@ -21,6 +21,14 @@ from ...errors import HMCError
 from ...resource_identity import ResourceNotFoundError, is_uuid, resolve_system_uuid
 from ...xmlutil import leaf_text
 
+__all__ = [
+    "SharedProcessorPool",
+    "SharedProcessorPoolListing",
+    "SharedProcessorPoolResult",
+    "get_shared_processor_pool",
+    "list_shared_processor_pools",
+]
+
 #: ADR 0375: the default pool, a pool with nonzero units, or a renamed slot.
 CONFIGURED_RULE = "default-or-nonzero-units-or-renamed"
 

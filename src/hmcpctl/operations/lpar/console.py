@@ -19,6 +19,8 @@ from hmcpctl.resource_identity import (
 from hmcpctl.ssh.console import ConsoleCapture, capture_lpar_console
 from hmcpctl.ssh.lpar import resolve_lpar_cli_name
 
+__all__ = ["capture_lpar_console_by_selector"]
+
 
 async def capture_lpar_console_by_selector(
     hmc: HMCClient,

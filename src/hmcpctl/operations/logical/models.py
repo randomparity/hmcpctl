@@ -5,6 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+__all__ = [
+    "EffectRecord",
+    "EffectStatus",
+    "EventKind",
+    "OperationEvent",
+    "OperationOutcome",
+    "OperationPage",
+    "OperationRecord",
+    "OperationState",
+]
+
 OperationState = Literal["running", "interrupted", "paused", "terminal"]
 OperationOutcome = Literal[
     "completed",

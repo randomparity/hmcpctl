@@ -26,6 +26,8 @@ from hmcpctl.resource_identity import (
 )
 from hmcpctl.ssh.memory import change_lpar_memory_quantity
 
+__all__ = ["MemoryChangeResult", "change_lpar_memory"]
+
 _AIX_TYPES = frozenset({"AIX/Linux", "Virtual IO Server"})
 
 

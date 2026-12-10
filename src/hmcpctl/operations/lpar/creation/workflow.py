@@ -24,6 +24,8 @@ from .core import (
     validate_lpar_creation,
 )
 
+__all__ = ["create_lpar"]
+
 
 async def create_lpar(
     hmc: HMCClient,

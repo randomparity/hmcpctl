@@ -55,6 +55,24 @@ from .vnic_policy import (
     verify_policy,
 )
 
+__all__ = [
+    "VnicBackingSelector",
+    "VnicBackingSnapshot",
+    "VnicCapabilityError",
+    "VnicChangeResult",
+    "VnicPartialError",
+    "VnicPolicyChange",
+    "VnicPolicyField",
+    "VnicPolicyUpdateResult",
+    "VnicSnapshot",
+    "add_vnic",
+    "list_fc_ports",
+    "list_sea_adapters",
+    "list_vnics",
+    "remove_vnic",
+    "update_vnic_policy",
+]
+
 
 @dataclass(frozen=True)
 class VnicBackingSelector:

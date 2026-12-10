@@ -11,6 +11,8 @@ from hmcpctl.client.core import HMCClient
 
 from ...errors import HMCError, HMCTLSFingerprintError
 
+__all__ = ["FleetHealthResult", "fetch_fleet_health"]
+
 _SYSTEM_WORKERS = 8
 _MAX_SYSTEMS = 256
 _MAX_RESOURCES_PER_SYSTEM = 10_000

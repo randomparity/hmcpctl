@@ -21,6 +21,8 @@ from ...resource_identity import PartitionGuard, is_uuid
 from . import store
 from .store import OperationRefused
 
+__all__ = ["Hold", "HoldRefused", "list_holds", "operator_release"]
+
 MAX_CONSUMER_LABEL = 64
 
 

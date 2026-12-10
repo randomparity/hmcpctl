@@ -38,6 +38,13 @@ from hmcpctl.ssh.vnic import (
 
 from .workflow_contract import WorkflowStep
 
+__all__ = [
+    "DedicatedPcieAssignment",
+    "LparPcieAssignments",
+    "LparPcieWorkflowResult",
+    "VnicAssignment",
+]
+
 
 @dataclass(frozen=True)
 class DedicatedPcieAssignment:

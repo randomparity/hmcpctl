@@ -24,6 +24,25 @@ from ...jobs import (
 )
 from ...resource_identity import is_uuid, resolve_lpar_uuid, resolve_system_name
 
+__all__ = [
+    "LpmAffinityMigrationResult",
+    "LpmAffinityPreflightOutcome",
+    "LpmAffinityPreflightRequest",
+    "LpmCapability",
+    "LpmDestinationCheckBasis",
+    "LpmMigrationRequest",
+    "LpmPreflightStatus",
+    "LpmResponse",
+    "LpmResult",
+    "RemoteRestartRequest",
+    "abort_lpar_migration",
+    "migrate_lpar",
+    "migrate_lpar_with_affinity_preflight",
+    "recover_lpar_migration",
+    "remote_restart_lpar",
+    "validate_lpar_migration",
+]
+
 LpmDestinationCheckBasis = Literal["calculated", "migration-check"]
 LpmCapability = Literal["available", "unavailable"]
 LpmResponse = Literal["warn", "fail"]

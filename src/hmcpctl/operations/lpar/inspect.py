@@ -32,6 +32,19 @@ from ..resource_reading import resource_container
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
 
+__all__ = [
+    "Admit",
+    "LparInspection",
+    "Refcodes",
+    "Resources",
+    "Rmc",
+    "Section",
+    "SectionSource",
+    "SourceState",
+    "ViosRead",
+    "inspect_lpar",
+]
+
 
 Section = Literal["resources", "rmc", "profile_drift", "refcodes"]
 DEFAULT_INCLUDE: tuple[Section, ...] = ("rmc", "refcodes")

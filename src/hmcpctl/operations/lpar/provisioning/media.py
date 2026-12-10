@@ -22,6 +22,16 @@ from hmcpctl.errors import HMCError, HMCValidationError
 from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
 from hmcpctl.xmlutil import leaf_text
 
+__all__ = [
+    "Boot",
+    "InstallMedia",
+    "InstallNetwork",
+    "InstallProfile",
+    "InstallRoute",
+    "LparInstall",
+    "MediaMismatch",
+]
+
 InstallProfile = Literal["ubuntu-26.04.1", "rocky-9.8"]
 INSTALL_PROFILES: tuple[str, ...] = ("ubuntu-26.04.1", "rocky-9.8")
 Boot = Literal["immediate", "deferred"]

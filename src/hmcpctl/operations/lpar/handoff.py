@@ -31,6 +31,22 @@ from .reconfiguration.network import current_adapters
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
 
+__all__ = [
+    "Adapters",
+    "Declared",
+    "DeclaredSource",
+    "HandoffDocument",
+    "HandoffResult",
+    "HoldView",
+    "Identity",
+    "Observed",
+    "Ownership",
+    "References",
+    "Unverified",
+    "prepare_handoff",
+    "release_handoff",
+]
+
 
 ADAPTERS_TOOL = "hmc_list_adapters"
 _MAX_DETAIL = 500

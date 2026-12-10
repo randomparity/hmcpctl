@@ -31,6 +31,8 @@ from hmcpctl.xmlutil import leaf_text
 
 from ..ownership import authorize_lpar_mutation
 
+__all__ = ["ProcessorChangeResult", "change_lpar_processors"]
+
 _OS = {
     "AIX/Linux": "AIXOrLinux",
     "OS400": "IBMi",

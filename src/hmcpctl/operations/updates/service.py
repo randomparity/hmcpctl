@@ -30,6 +30,14 @@ from .models import (
     upgrade_vios_job,
 )
 
+__all__ = [
+    "submit_available_hmc_ptfs_query",
+    "update_console_software",
+    "update_firmware",
+    "update_vios",
+    "upgrade_vios",
+]
+
 _MINIMUM_PLATFORM_UPDATE_VERSION = (11, 1, 1111)
 
 

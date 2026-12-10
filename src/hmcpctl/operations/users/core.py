@@ -19,6 +19,8 @@ from ...documents.access import (
 from ...errors import HMCError
 from ...xmlutil import leaf_text
 
+__all__ = ["CreateUserRequest", "ModifyUserPatch", "create_user", "modify_user"]
+
 #: The tool parameter type. FastMCP validates arguments in lax mode, overriding even a
 #: field-level ``strict``, so JSON ``true`` would become 1 without the validator.
 TimeoutMinutes = Annotated[int, Field(ge=0), BeforeValidator(require_timeout_minutes)]

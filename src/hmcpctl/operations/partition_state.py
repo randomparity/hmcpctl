@@ -7,6 +7,8 @@ The values are ``LogicalPartitionState.Enum`` from the HMC's own schema
 
 from typing import Literal, get_args
 
+__all__ = ["PartitionState"]
+
 PartitionState = Literal[
     "error",
     "not activated",

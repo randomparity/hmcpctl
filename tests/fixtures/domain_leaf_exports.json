@@ -1,0 +1,643 @@
+{
+  "hmcpctl.config": [
+    "ConfigDocument",
+    "ConfigError",
+    "ConfigFileNotFoundError",
+    "HMCConfig",
+    "NoProfileSelectedError",
+    "UNRESOLVED_CONNECTION",
+    "build_config",
+    "config_dir",
+    "config_inventory",
+    "list_nicknames",
+    "list_profiles",
+    "list_profiles_and_nicknames",
+    "list_profiles_with_default",
+    "load_config_document",
+    "load_profile",
+    "resolve_config_path",
+    "resolve_connection_profile"
+  ],
+  "hmcpctl.errors": [
+    "HMCCLIError",
+    "HMCError",
+    "HMCOperationError",
+    "HMCTLSFingerprintError",
+    "HMCTransportError",
+    "HMCValidationError",
+    "LparUpdateError"
+  ],
+  "hmcpctl.jobs.core": [
+    "DEFAULT_JOB_POLL_INTERVAL",
+    "DEFAULT_JOB_TIMEOUT_SECONDS",
+    "DEFAULT_POLLING",
+    "FAILED_JOB_STATUSES",
+    "JobOutcome",
+    "JobWaitClient",
+    "PollSchedule",
+    "SUCCESSFUL_JOB_STATUSES",
+    "TERMINAL_JOB_STATUSES",
+    "canonical_job_href",
+    "canonical_job_path",
+    "job_identifier",
+    "job_outcome",
+    "validate_wait_timing",
+    "vios_stdout",
+    "wait_for_submitted_job"
+  ],
+  "hmcpctl.operations.affinity.rest": [
+    "AffinityAssessmentResult",
+    "AffinityClassification",
+    "AffinityEvidence",
+    "CapturedPolicyState",
+    "LparAffinityAssessmentOutcome",
+    "PolicyState",
+    "PostActivationAffinityAssessment",
+    "ProvisionAffinityAssessment"
+  ],
+  "hmcpctl.operations.affinity.ssh": [
+    "MinimumAffinityPolicyResult",
+    "ResourceGroupAffinityResult",
+    "get_lpar_memopt_score",
+    "get_minimum_affinity_policy",
+    "get_system_memopt_score",
+    "list_lpar_memopt_scores",
+    "list_resource_group_memopt_scores",
+    "plan_lpar_memopt_scores",
+    "plan_resource_group_memopt_scores",
+    "plan_system_memopt_score",
+    "set_minimum_affinity_policy"
+  ],
+  "hmcpctl.operations.inventory.capacity": [
+    "CapacitySummary",
+    "fetch_capacity_report",
+    "find_placement"
+  ],
+  "hmcpctl.operations.inventory.composite": [
+    "LparSummary",
+    "SystemSummary",
+    "fetch_lpar_summary",
+    "fetch_system_summary"
+  ],
+  "hmcpctl.operations.inventory.logical": [
+    "Admit",
+    "InventoryPage",
+    "InventoryPartition",
+    "InventorySystem",
+    "SourceState",
+    "SourceStatus",
+    "SystemSources",
+    "read_inventory"
+  ],
+  "hmcpctl.operations.inventory.utilization": [
+    "AdapterFigures",
+    "CpuFigures",
+    "DiskFigures",
+    "FleetSurvey",
+    "MemoryFigures",
+    "PartitionFigures",
+    "ProfileFailure",
+    "SurveyClient",
+    "SystemReading",
+    "survey_fleet"
+  ],
+  "hmcpctl.operations.jobs": [
+    "get_job",
+    "wait_for_job"
+  ],
+  "hmcpctl.operations.logical.holds": [
+    "Hold",
+    "HoldRefused",
+    "list_holds",
+    "operator_release"
+  ],
+  "hmcpctl.operations.logical.models": [
+    "EffectRecord",
+    "EffectStatus",
+    "EventKind",
+    "OperationEvent",
+    "OperationOutcome",
+    "OperationPage",
+    "OperationRecord",
+    "OperationState"
+  ],
+  "hmcpctl.operations.logical.store": [
+    "OperationRefused",
+    "operation_status",
+    "operator_abandon",
+    "operator_status"
+  ],
+  "hmcpctl.operations.lpar.accelerator": [
+    "AcceleratorQosResult",
+    "set_lpar_accelerator_qos"
+  ],
+  "hmcpctl.operations.lpar.activation": [
+    "LparPowerOnOutcome",
+    "LparPowerResult",
+    "power_off_lpar",
+    "power_on_lpar",
+    "submit_power_on_lpar"
+  ],
+  "hmcpctl.operations.lpar.assignments": [
+    "DedicatedPcieAssignment",
+    "LparPcieAssignments",
+    "LparPcieWorkflowResult",
+    "VnicAssignment"
+  ],
+  "hmcpctl.operations.lpar.boot_order": [
+    "BootOrderResult",
+    "clear_lpar_boot_order",
+    "read_lpar_boot_order",
+    "set_lpar_boot_order"
+  ],
+  "hmcpctl.operations.lpar.configuration": [
+    "LparReportingSettingsResult",
+    "LparSettingsResult",
+    "ProcessorCompatibilityMode",
+    "configure_lpar_msp",
+    "configure_lpar_processor_compatibility",
+    "configure_lpar_reporting_settings",
+    "configure_lpar_settings",
+    "read_lpar_reporting_settings",
+    "read_lpar_settings"
+  ],
+  "hmcpctl.operations.lpar.console": [
+    "capture_lpar_console_by_selector"
+  ],
+  "hmcpctl.operations.lpar.core": [
+    "delete_lpar",
+    "rename_lpar"
+  ],
+  "hmcpctl.operations.lpar.creation.core": [
+    "LparCreation",
+    "LparCreationResult"
+  ],
+  "hmcpctl.operations.lpar.creation.workflow": [
+    "create_lpar"
+  ],
+  "hmcpctl.operations.lpar.decommission.core": [
+    "DecommissionAdapterRecord",
+    "DecommissionBlastRadius",
+    "DecommissionResult",
+    "DecommissionStorage"
+  ],
+  "hmcpctl.operations.lpar.dlpar": [
+    "modify_lpar",
+    "set_lpar_memory",
+    "set_lpar_processors"
+  ],
+  "hmcpctl.operations.lpar.handoff": [
+    "Adapters",
+    "Declared",
+    "DeclaredSource",
+    "HandoffDocument",
+    "HandoffResult",
+    "HoldView",
+    "Identity",
+    "Observed",
+    "Ownership",
+    "References",
+    "Unverified",
+    "prepare_handoff",
+    "release_handoff"
+  ],
+  "hmcpctl.operations.lpar.inspect": [
+    "Admit",
+    "LparInspection",
+    "Refcodes",
+    "Resources",
+    "Rmc",
+    "Section",
+    "SectionSource",
+    "SourceState",
+    "ViosRead",
+    "inspect_lpar"
+  ],
+  "hmcpctl.operations.lpar.inventory": [
+    "get_lpar",
+    "get_lpar_state",
+    "list_lpars"
+  ],
+  "hmcpctl.operations.lpar.memory.creation": [
+    "CreationMemoryObservation",
+    "CreationMemoryVerification",
+    "PagingProvider"
+  ],
+  "hmcpctl.operations.lpar.memory.current": [
+    "MemoryChangeResult",
+    "change_lpar_memory"
+  ],
+  "hmcpctl.operations.lpar.memory.move": [
+    "MemoryMoveEndpoint",
+    "MemoryMoveResult",
+    "move_lpar_memory"
+  ],
+  "hmcpctl.operations.lpar.memory.paging": [
+    "PagingSwitchoverResult",
+    "switch_lpar_paging_vios"
+  ],
+  "hmcpctl.operations.lpar.memory.persistent": [
+    "PersistentMemoryVolumeResult",
+    "PmemStatus",
+    "create_persistent_memory_volume",
+    "delete_persistent_memory_volume",
+    "get_persistent_memory_volume",
+    "list_persistent_memory_volumes",
+    "rename_persistent_memory_volume"
+  ],
+  "hmcpctl.operations.lpar.memory.statistics": [
+    "MemoryStatistics",
+    "MemoryStatisticsResetResult",
+    "reset_lpar_memory_statistics"
+  ],
+  "hmcpctl.operations.lpar.migration": [
+    "LpmAffinityMigrationResult",
+    "LpmAffinityPreflightOutcome",
+    "LpmAffinityPreflightRequest",
+    "LpmCapability",
+    "LpmDestinationCheckBasis",
+    "LpmMigrationRequest",
+    "LpmPreflightStatus",
+    "LpmResponse",
+    "LpmResult",
+    "RemoteRestartRequest",
+    "abort_lpar_migration",
+    "migrate_lpar",
+    "migrate_lpar_with_affinity_preflight",
+    "recover_lpar_migration",
+    "remote_restart_lpar",
+    "validate_lpar_migration"
+  ],
+  "hmcpctl.operations.lpar.ownership": [
+    "list_lpar_ownership",
+    "set_lpar_ownership_description"
+  ],
+  "hmcpctl.operations.lpar.plan": [
+    "BlockerCode",
+    "ChangeKind",
+    "IntendedChange",
+    "LparPlan",
+    "Placement",
+    "PlanAdapters",
+    "PlanAdmit",
+    "PlanBlocker",
+    "PlanCandidate",
+    "PlanRequest",
+    "PlanResource",
+    "PlanStorage",
+    "PlanSystem",
+    "PlanTargets",
+    "plan_lpar"
+  ],
+  "hmcpctl.operations.lpar.power": [
+    "PowerAction",
+    "PowerMode"
+  ],
+  "hmcpctl.operations.lpar.processors.current": [
+    "ProcessorChangeResult",
+    "change_lpar_processors"
+  ],
+  "hmcpctl.operations.lpar.processors.move": [
+    "ProcessorMoveEndpoint",
+    "ProcessorMoveResult",
+    "move_lpar_processors"
+  ],
+  "hmcpctl.operations.lpar.profiles.artifacts": [
+    "BackupProfileArtifact",
+    "BackupProfileDeletion",
+    "BackupProfileInventory",
+    "delete_backup_profile_artifact",
+    "list_backup_profile_artifacts",
+    "restore_system_lpar_profiles"
+  ],
+  "hmcpctl.operations.lpar.profiles.core": [
+    "Execution",
+    "PartitionProfileInventory",
+    "PartitionProfileOutcome",
+    "PartitionProfileRecord",
+    "Preservation",
+    "ProfileOverwrite",
+    "RecoveryProfile",
+    "Requested",
+    "delete_partition_profile",
+    "list_partition_profiles",
+    "read_partition_profile",
+    "save_current_partition_profile",
+    "set_default_partition_profile",
+    "update_partition_profile"
+  ],
+  "hmcpctl.operations.lpar.profiles.sync": [
+    "ChangeLivesIn",
+    "ChangeLocation",
+    "synchronize_lpar_profile"
+  ],
+  "hmcpctl.operations.lpar.provisioning.core": [
+    "AttachDiskResult",
+    "ProvisionAdapters",
+    "ProvisionRequest",
+    "ProvisionResult",
+    "ProvisionStorage",
+    "attach_disk_to_lpar",
+    "preview_provision"
+  ],
+  "hmcpctl.operations.lpar.provisioning.media": [
+    "Boot",
+    "InstallMedia",
+    "InstallNetwork",
+    "InstallProfile",
+    "InstallRoute",
+    "LparInstall",
+    "MediaMismatch"
+  ],
+  "hmcpctl.operations.lpar.reconfiguration.core": [
+    "DiskAdd",
+    "DiskDetach",
+    "DiskPatch",
+    "ReconfigurePatch"
+  ],
+  "hmcpctl.operations.lpar.reconfiguration.media": [
+    "InstallerMedia"
+  ],
+  "hmcpctl.operations.lpar.security_policy": [
+    "configure_lpar_security_policy",
+    "read_lpar_security_policy"
+  ],
+  "hmcpctl.operations.lpar.vtpm": [
+    "VtpmResult",
+    "configure_lpar_vtpm",
+    "read_lpar_vtpm"
+  ],
+  "hmcpctl.operations.metrics.pcm": [
+    "MetricKind",
+    "PcmCategory",
+    "PcmMetricDocument",
+    "PcmPreferences",
+    "fetch_metric_data",
+    "fetch_metric_links",
+    "get_pcm_preferences",
+    "set_pcm_preferences"
+  ],
+  "hmcpctl.operations.partition_state": [
+    "PartitionState"
+  ],
+  "hmcpctl.operations.storage.cluster": [
+    "create_logical_unit",
+    "delete_logical_unit"
+  ],
+  "hmcpctl.operations.storage.iso_upload": [
+    "StorageUploadResult",
+    "upload_iso"
+  ],
+  "hmcpctl.operations.storage.optical": [
+    "OpticalMedia",
+    "StorageOpticalResult",
+    "create_media_repository",
+    "create_optical_media",
+    "delete_media_repository",
+    "delete_optical_media",
+    "get_media_repository",
+    "list_optical_mappings",
+    "list_optical_media",
+    "load_optical_media",
+    "mount_optical_media",
+    "resize_media_repository",
+    "unload_optical_media",
+    "unmount_optical_media"
+  ],
+  "hmcpctl.operations.storage.physical_volumes": [
+    "PhysicalVolume",
+    "PhysicalVolumeState",
+    "list_physical_volumes"
+  ],
+  "hmcpctl.operations.storage.resources": [
+    "DiskGrowthResult",
+    "StorageMapping",
+    "StorageMutationResult",
+    "VolumeGroup",
+    "create_virtual_disk",
+    "create_volume_group",
+    "delete_virtual_disk",
+    "detach_storage_mapping",
+    "extend_virtual_disk",
+    "list_storage_mappings",
+    "list_volume_groups",
+    "map_storage"
+  ],
+  "hmcpctl.operations.storage.volume_groups": [
+    "delete_volume_group",
+    "extend_volume_group",
+    "reduce_volume_group"
+  ],
+  "hmcpctl.operations.systems.core": [
+    "get_system",
+    "list_systems",
+    "modify_system",
+    "power_system"
+  ],
+  "hmcpctl.operations.systems.fleet": [
+    "FleetListing",
+    "UnreadableSystem"
+  ],
+  "hmcpctl.operations.systems.health": [
+    "FleetHealthResult",
+    "fetch_fleet_health"
+  ],
+  "hmcpctl.operations.systems.processor_pool_update": [
+    "PoolUpdateResult",
+    "update_shared_processor_pool"
+  ],
+  "hmcpctl.operations.systems.processor_pools": [
+    "SharedProcessorPool",
+    "SharedProcessorPoolListing",
+    "SharedProcessorPoolResult",
+    "get_shared_processor_pool",
+    "list_shared_processor_pools"
+  ],
+  "hmcpctl.operations.systems.profiles": [
+    "Action",
+    "CommandStatus",
+    "MemberObservation",
+    "SystemProfileInventory",
+    "SystemProfileMember",
+    "SystemProfileOutcome",
+    "SystemProfilePair",
+    "SystemProfileRecord",
+    "activate_system_profile",
+    "create_system_profile",
+    "delete_system_profile",
+    "list_system_profiles",
+    "update_system_profile"
+  ],
+  "hmcpctl.operations.templates.core": [
+    "TemplateDeploymentResult",
+    "deploy_partition_template",
+    "get_partition_template",
+    "list_partition_templates"
+  ],
+  "hmcpctl.operations.updates.models": [
+    "ConsoleUpdateMediaType",
+    "ConsoleUpdateSource",
+    "IOAdapterUpdateModel",
+    "PlatformUpdateParameter",
+    "SriovAdapterUpdate",
+    "SystemFirmwareUpdateModel",
+    "VIOSPlatformUpdate",
+    "VIOSUpdateHMCSource",
+    "VIOSUpdateIBMWebsiteSource",
+    "VIOSUpdateNFSSource",
+    "VIOSUpdateSFTPSource",
+    "VIOSUpdateSource",
+    "VIOSUpdateUSBSource",
+    "VIOSUpgradeHMCSource",
+    "VIOSUpgradeNFSSource",
+    "VIOSUpgradeSFTPSource",
+    "VIOSUpgradeSource",
+    "VIOSUpgradeUSBSource"
+  ],
+  "hmcpctl.operations.updates.service": [
+    "submit_available_hmc_ptfs_query",
+    "update_console_software",
+    "update_firmware",
+    "update_vios",
+    "upgrade_vios"
+  ],
+  "hmcpctl.operations.users.core": [
+    "CreateUserRequest",
+    "ModifyUserPatch",
+    "create_user",
+    "modify_user"
+  ],
+  "hmcpctl.operations.vios.boot_order": [
+    "ViosBootOrderResult",
+    "read_vios_boot_order",
+    "set_vios_boot_order"
+  ],
+  "hmcpctl.operations.vios.core": [
+    "BackupType",
+    "RestoreBackupType",
+    "ViosCreation",
+    "backup_vios",
+    "create_vios",
+    "delete_vios",
+    "get_vios_storage_detail",
+    "list_vios",
+    "list_vios_backups",
+    "power_vios",
+    "restore_vios"
+  ],
+  "hmcpctl.operations.vios.install": [
+    "InstallHandle",
+    "install_vios"
+  ],
+  "hmcpctl.operations.vios.labels": [
+    "create_vios_vfc_group_label",
+    "list_vios_fc_port_labels",
+    "list_vios_vfc_group_labels",
+    "remove_vios_fc_port_label",
+    "remove_vios_vfc_group_label",
+    "set_vios_fc_port_label",
+    "update_vios_vfc_group_label"
+  ],
+  "hmcpctl.operations.virtualization.adapters": [
+    "AdapterResult",
+    "NetworkCreationVerification",
+    "NetworkUpdatePreservation",
+    "NetworkUpdateResult",
+    "NetworkUpdateVerification",
+    "add_network_adapter",
+    "add_vfc_adapter",
+    "add_vscsi_adapter",
+    "delete_adapter",
+    "get_adapter",
+    "list_adapters",
+    "update_network_adapter"
+  ],
+  "hmcpctl.operations.virtualization.network": [
+    "VirtualNetworkResult",
+    "create_virtual_network",
+    "delete_virtual_network",
+    "list_network_bridges",
+    "list_virtual_networks",
+    "list_virtual_switches"
+  ],
+  "hmcpctl.operations.virtualization.pcie": [
+    "CapabilityState",
+    "DedicatedSlot",
+    "InventoryResult",
+    "InventorySelector",
+    "PcieAssignmentPartialError",
+    "PcieAssignmentUnavailableError",
+    "ResourceKind",
+    "SriovAdapter",
+    "SriovLogicalPort",
+    "SriovLogicalPortCapabilityError",
+    "SriovLogicalPortChangeResult",
+    "SriovLogicalPortPartialError",
+    "SriovLogicalPortSnapshot",
+    "SriovPhysicalPort",
+    "assign_dedicated_pcie_slot",
+    "assign_sriov_logical_port",
+    "list_dedicated_slots",
+    "list_sriov_adapters",
+    "list_sriov_logical_ports",
+    "list_sriov_physical_ports",
+    "set_sriov_adapter_mode",
+    "unassign_dedicated_pcie_slot",
+    "unassign_sriov_logical_port"
+  ],
+  "hmcpctl.operations.virtualization.vnic": [
+    "VnicBackingSelector",
+    "VnicBackingSnapshot",
+    "VnicCapabilityError",
+    "VnicChangeResult",
+    "VnicPartialError",
+    "VnicPolicyChange",
+    "VnicPolicyField",
+    "VnicPolicyUpdateResult",
+    "VnicSnapshot",
+    "add_vnic",
+    "list_fc_ports",
+    "list_sea_adapters",
+    "list_vnics",
+    "remove_vnic",
+    "update_vnic_policy"
+  ],
+  "hmcpctl.operations.virtualization.vnic_policy": [
+    "VnicPolicy",
+    "VnicPolicyVerification"
+  ],
+  "hmcpctl.snapshots.models": [
+    "FORMAT",
+    "HMCIdentity",
+    "LparIdentity",
+    "LparSnapshot",
+    "MINIMUM_AFFINITY_POLICY_MEDIA_TYPE",
+    "MemoryProjection",
+    "NativeProfile",
+    "NormalizedConfiguration",
+    "ObservationEnvelope",
+    "PLACEMENT_MEDIA_TYPE",
+    "PROFILE_MEDIA_TYPE",
+    "ProcessorProjection",
+    "SCORES_MEDIA_TYPE",
+    "SnapshotCapability",
+    "SnapshotConfiguration",
+    "SnapshotInspection",
+    "SnapshotObservations",
+    "SnapshotSource",
+    "SnapshotValidationError",
+    "SystemIdentity",
+    "VERSION",
+    "inspect_snapshot",
+    "parse_snapshot",
+    "read_snapshot",
+    "read_snapshot_text",
+    "serialize_snapshot"
+  ],
+  "hmcpctl.snapshots.operations": [
+    "assess_snapshot_affinity",
+    "capture_lpar_snapshot",
+    "inspect_lpar_snapshot",
+    "validate_lpar_snapshot"
+  ]
+}

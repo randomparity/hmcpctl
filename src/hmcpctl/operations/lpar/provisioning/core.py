@@ -68,6 +68,16 @@ from hmcpctl.ssh.selectors import resolve_ssh_names
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import console_version, leaf_text
 
+__all__ = [
+    "AttachDiskResult",
+    "ProvisionAdapters",
+    "ProvisionRequest",
+    "ProvisionResult",
+    "ProvisionStorage",
+    "attach_disk_to_lpar",
+    "preview_provision",
+]
+
 _HEX12 = re.compile(r"[0-9a-f]{12}")
 
 
