@@ -21,7 +21,8 @@ the same catalog records and call-context exemptions in both applications.
 This supersedes the declaration and index ownership in
 [ADR 0035](0035-enforceable-tool-security-metadata.md). The adapter checks the declared
 selectors against the handler signature, including automatically recognized argument names,
-requiredness and explicitly named nested fields. It compares shapes independently of
+requiredness and explicitly named nested fields, using the identity-name table for
+recognized identifiers. The catalog checks connection and selector identifier syntax. It compares shapes independently of
 ordering and uses the original tuple for authorization. A missing classification or
 contradictory binding stops composition. The neutral index checks the record itself and
 rejects duplicate tool names and operation identities. MCP checks duplicate handler claims

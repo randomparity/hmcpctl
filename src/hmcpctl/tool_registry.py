@@ -494,7 +494,7 @@ def validate_security(
     _validate_arguments(security, parameters, name)
 
     extras = (
-        (selector.kind, selector.path)
+        (REQUIRED_TARGET_ARGUMENTS.get(selector.argument, selector.kind), selector.path)
         for selector in security.targets
         if selector.container is not None
         or selector.argument not in REQUIRED_TARGET_ARGUMENTS

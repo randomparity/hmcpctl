@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from keyword import iskeyword
 from types import MappingProxyType
 
 from hmcpctl.call_context import HOLD_EXEMPT_TOOLS
@@ -62,6 +63,7 @@ def validate_security_record(name: str, security: ToolSecurity) -> None:
     if len(paths) != len(set(paths)):
         raise ValueError(f"{name}: duplicate target argument in {sorted(paths)}")
     _validate_target_kind(name, security)
+    _validate_selector_identifiers(name, security)
 
 
 def _validate_target_kind(name: str, security: ToolSecurity) -> None:
@@ -77,6 +79,27 @@ def _validate_target_kind(name: str, security: ToolSecurity) -> None:
         raise ValueError(
             f"{name}: target_kind {security.target_kind!r} has no matching target selector"
         )
+
+
+def _validate_selector_identifiers(name: str, security: ToolSecurity) -> None:
+    connection = security.connection_argument
+    if connection is not None and (
+        not connection.isidentifier() or iskeyword(connection)
+    ):
+        raise ValueError(
+            f"{name}: connection argument {connection!r} must be a Python parameter name"
+        )
+
+    for selector in security.targets:
+        components = (
+            (selector.argument,)
+            if selector.container is None
+            else (selector.container, selector.argument)
+        )
+        if any(not part.isidentifier() or iskeyword(part) for part in components):
+            raise ValueError(
+                f"{name}: target selector {selector.path!r} must use Python identifiers"
+            )
 
 
 def build_tool_security(

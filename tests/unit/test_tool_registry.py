@@ -468,6 +468,67 @@ def test_tool_security_index_rejects_invalid_records_without_a_handler():
         build_tool_security([("probe", invalid)])
 
 
+@pytest.mark.parametrize(
+    "record, message",
+    [
+        (
+            ToolSecurity("read", "a.b", "console", connection_argument=""),
+            "connection argument",
+        ),
+        (
+            ToolSecurity("read", "a.b", "console", connection_argument="class"),
+            "connection argument",
+        ),
+        (
+            ToolSecurity(
+                "read",
+                "a.b",
+                "console",
+                (TargetSelector("vios", "", True, container="storage"),),
+            ),
+            "target selector",
+        ),
+        (
+            ToolSecurity(
+                "read",
+                "a.b",
+                "console",
+                (TargetSelector("vios", "vios_uuid", True, container=""),),
+            ),
+            "target selector",
+        ),
+        (
+            ToolSecurity(
+                "read",
+                "a.b",
+                "console",
+                (TargetSelector("vios", "storage.vios_uuid", True),),
+            ),
+            "target selector",
+        ),
+    ],
+)
+def test_catalog_rejects_invalid_selector_and_connection_identifiers(record, message):
+    with pytest.raises(ValueError, match=f"probe: {message}"):
+        build_tool_security([("probe", record)])
+
+
+def test_catalog_binding_checks_the_kind_of_a_known_nested_selector():
+    record = ToolSecurity(
+        "read",
+        "a.b",
+        "console",
+        (TargetSelector("user", "vios_uuid", True, container="storage"),),
+    )
+    tool, _, _ = tool_module({"sample": record})
+
+    with pytest.raises(ValueError, match="sample: target selectors disagree"):
+
+        @tool
+        def sample(storage: _Storage, profile: str | None = None) -> str:
+            return "ok"
+
+
 def test_registration_names_reject_duplicate_claims_before_policy_filtering():
     record = ToolSecurity("read", "a.b", "console")
     with pytest.raises(ValueError, match="duplicate tool registration names.*probe"):
