@@ -892,7 +892,7 @@ async def test_power_operation_reads_no_profile_feed_when_no_profile_is_supplied
 async def test_power_operation_matches_a_profile_uuid_case_insensitively():
     """The HMC renders UUIDs lower-case; ``is_uuid`` admits upper-case hex.
 
-    Mirrors ``_hosts_partition`` in operations/lpar/ownership.py, the other
+    Mirrors ``hosts_partition`` in resource_identity.py, the other
     place a user-supplied UUID is compared against HMC output.
     """
     hmc = _power_client()

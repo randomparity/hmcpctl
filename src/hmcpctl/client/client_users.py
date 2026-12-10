@@ -5,17 +5,18 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
-from ..documents.remote_access import merge_remote_access_document
-from ..errors import HMCError
-from ..xmlutil import leaf_text
-from .client_contracts import (
+from hmcpctl.client.client_contracts import (
     VALID_AUTHENTICATION_FILTERS,
     AuthenticationFilter,
     UsersClient,
-    _reject_over_long_path_value,
     _reject_unknown_uom_type,
+    reject_over_long_path_value,
 )
-from .client_parse import _parse_feed
+from hmcpctl.client.client_parse import parse_hmc_feed
+
+from ..documents.remote_access import merge_remote_access_document
+from ..errors import HMCError
+from ..xmlutil import leaf_text
 
 
 def _text(value: object) -> str:
@@ -28,7 +29,7 @@ class UsersMixin:
 
     @staticmethod
     def _entries(xml_text: str, path: str) -> list[dict[str, Any]]:
-        return _parse_feed(xml_text, path) if (xml_text or "").strip() else []
+        return parse_hmc_feed(xml_text, path) if (xml_text or "").strip() else []
 
     @classmethod
     def _first_entry(cls, xml_text: str, path: str) -> dict[str, Any] | None:
@@ -46,7 +47,7 @@ class UsersMixin:
         call-site census, with the date and evidence that make it checkable.
         """
         _reject_unknown_uom_type("child_type", child_type)
-        _reject_over_long_path_value("console_uuid", console_uuid)
+        reject_over_long_path_value("console_uuid", console_uuid)
         console_path_id = quote(console_uuid, safe="")
         return f"/rest/api/uom/ManagementConsole/{console_path_id}/{child_type}"
 
@@ -77,7 +78,7 @@ class UsersMixin:
     async def get_hmc_user(
         self: UsersClient, console_uuid: str, user_profile_uuid: str
     ) -> dict[str, Any] | None:
-        _reject_over_long_path_value("user_profile_uuid", user_profile_uuid)
+        reject_over_long_path_value("user_profile_uuid", user_profile_uuid)
         profile_path_id = quote(user_profile_uuid, safe="")
         path = f"{self._child_path(console_uuid, 'UserProfile')}/{profile_path_id}"
         return self._first_entry(await self._get(path, "UserProfile"), path)
@@ -91,7 +92,7 @@ class UsersMixin:
     async def modify_hmc_user(
         self: UsersClient, console_uuid: str, user_profile_uuid: str, user_xml: str
     ) -> dict[str, Any] | None:
-        _reject_over_long_path_value("user_profile_uuid", user_profile_uuid)
+        reject_over_long_path_value("user_profile_uuid", user_profile_uuid)
         profile_path_id = quote(user_profile_uuid, safe="")
         path = f"{self._child_path(console_uuid, 'UserProfile')}/{profile_path_id}"
         return self._first_entry(await self._post(path, user_xml, "UserProfile"), path)
@@ -99,7 +100,7 @@ class UsersMixin:
     async def delete_hmc_user(
         self: UsersClient, console_uuid: str, user_profile_uuid: str
     ) -> None:
-        _reject_over_long_path_value("user_profile_uuid", user_profile_uuid)
+        reject_over_long_path_value("user_profile_uuid", user_profile_uuid)
         profile_path_id = quote(user_profile_uuid, safe="")
         path = f"{self._child_path(console_uuid, 'UserProfile')}/{profile_path_id}"
         await self._delete(path)
@@ -119,7 +120,7 @@ class UsersMixin:
     async def get_remote_access(
         self: UsersClient, console_uuid: str
     ) -> dict[str, Any] | None:
-        _reject_over_long_path_value("console_uuid", console_uuid)
+        reject_over_long_path_value("console_uuid", console_uuid)
         console_path_id = quote(console_uuid, safe="")
         path = f"/rest/api/uom/ManagementConsole/{console_path_id}?group=RemoteAccess"
         return self._first_entry(await self._get(path, "ManagementConsole"), path)
@@ -130,7 +131,7 @@ class UsersMixin:
         values: dict[str, str | int | bool] | None,
         clear_fields: list[str] | None,
     ) -> dict[str, Any] | None:
-        _reject_over_long_path_value("console_uuid", console_uuid)
+        reject_over_long_path_value("console_uuid", console_uuid)
         console_path_id = quote(console_uuid, safe="")
         path = f"/rest/api/uom/ManagementConsole/{console_path_id}?group=RemoteAccess"
         current_xml = await self._get(path, "ManagementConsole")

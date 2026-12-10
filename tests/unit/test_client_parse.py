@@ -16,7 +16,7 @@ from hmcpctl.client.client_parse import (
     _discovery_names,
     _find_text,
     _metric_links,
-    _parse_feed,
+    parse_hmc_feed,
 )
 from hmcpctl.errors import HMCError
 
@@ -89,7 +89,7 @@ def test_parse_feed_recursion_error_tags_context():
         nested = "<a>" * 500 + "leaf" + "</a>" * 500
         body = f"<feed><entry><content><Resource>{nested}</Resource></content></entry></feed>"
         with pytest.raises(HMCError) as exc_info:
-            _parse_feed(body, "test context")
+            parse_hmc_feed(body, "test context")
     finally:
         sys.setrecursionlimit(old_limit)
     assert "Failed to parse test context response" in str(exc_info.value)

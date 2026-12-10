@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from hmcpctl._operator_acl import access_checks
-from hmcpctl._operator_file import _parents
+from hmcpctl._operator_file import open_checked_parent
 from hmcpctl.resource_identity import is_uuid
 
 from . import private_files
@@ -86,7 +86,7 @@ def directory():
         raise ValueError("ST42 could not resolve its operator account directory")
     home = home.resolve()
     with ExitStack() as stack:
-        _parents(stack, home / _JOURNAL_DIRECTORY, access_checks())
+        open_checked_parent(stack, home / _JOURNAL_DIRECTORY, access_checks())
     return home / _JOURNAL_DIRECTORY
 
 
@@ -139,7 +139,7 @@ def _open_journal(*, create=False):
     root = directory()
     check = access_checks()
     with ExitStack() as stack:
-        parent = _parents(stack, root, check)
+        parent = open_checked_parent(stack, root, check)
         if create:
             try:
                 os.mkdir(root.name, mode=0o700, dir_fd=parent)

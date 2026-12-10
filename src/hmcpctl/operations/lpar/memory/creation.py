@@ -24,7 +24,7 @@ from hmcpctl.xmlutil import ATOM_NS, leaf_text, parse_feed
 
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
-    from hmcpctl.ssh.lpar import _CreationMemorySubmissionError
+    from hmcpctl.ssh.lpar import CreationMemorySubmissionError
 
 _LIMIT = 5 * 1024 * 1024
 Environment = Literal["AIX/Linux", "OS400", "Virtual IO Server"]
@@ -611,7 +611,7 @@ async def creation_memory_step(
 async def _raise_creation_memory_failure(
     hmc: HMCClient,
     admission: CreationMemoryAdmission,
-    error: _CreationMemorySubmissionError,
+    error: CreationMemorySubmissionError,
 ) -> NoReturn:
     """Reconcile one uncertain submission without stamping, replay or deletion."""
     outcome = "unknown"

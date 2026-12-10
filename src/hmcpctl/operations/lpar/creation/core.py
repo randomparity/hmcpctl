@@ -27,6 +27,19 @@ from hmcpctl.operations.partition_creation import (
     _CreationObservations,
     _CreationObservationSnapshot,
 )
+from hmcpctl.ssh.lpar import (
+    DEFAULT_PROFILE_NAME,
+    CreationMemorySubmissionError,
+    LayoutCreateSubmissionError,
+    apply_lpar_profile_via_cli,
+    complete_create_resources,
+    create_lpar_via_cli,
+    get_lpar_reporting_settings,
+    get_lpar_settings,
+    require_ibmi_console,
+    resolve_system_cli_name,
+    validate_caller_token,
+)
 
 from ....documents.lpar import (
     Keylock,
@@ -59,19 +72,6 @@ from ....documents.lpar_vscsi import (
 from ....documents.lpar_vtpm import LparVtpmSettings
 from ....errors import HMCError, HMCTLSFingerprintError
 from ....resource_identity import is_uuid, resolve_system_uuid
-from ....ssh.lpar import (
-    DEFAULT_PROFILE_NAME,
-    _CreationMemorySubmissionError,
-    _LayoutCreateSubmissionError,
-    apply_lpar_profile_via_cli,
-    complete_create_resources,
-    create_lpar_via_cli,
-    get_lpar_reporting_settings,
-    get_lpar_settings,
-    require_ibmi_console,
-    resolve_system_cli_name,
-    validate_caller_token,
-)
 from ....ssh.lpar_memory_layout import admit_memory_layout
 from ....ssh.profiles import get_lpar_proc_compat
 from ....ssh.transport import HMCCLIError
@@ -246,10 +246,10 @@ async def _create_via_cli(
         spec = replace(spec, start_settings=start_admission.settings)
     try:
         await create_lpar_via_cli(hmc.config, system_name, spec)
-    except _CreationMemorySubmissionError as error:
+    except CreationMemorySubmissionError as error:
         assert memory_admission is not None
         await _raise_creation_memory_failure(hmc, memory_admission, error)
-    except _LayoutCreateSubmissionError as error:
+    except LayoutCreateSubmissionError as error:
         if not creation.virtual_serial_adapters:
             await _raise_layout_create_failure(hmc, system_uuid, creation, error)
     except Exception:

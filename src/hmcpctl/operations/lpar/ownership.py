@@ -19,7 +19,7 @@ from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.systems.fleet import FleetListing, read_fleet
 from hmcpctl.resource_identity import (
     ResourceNotFoundError,
-    _hosts_partition,
+    hosts_partition,
     is_uuid,
     lpar_name_from_uuid,
     optional_system_selector,
@@ -145,7 +145,7 @@ async def _search_fleet_for_partition(
                 )
                 skipped.unreadable.append(f"{system_uuid} in State {state_text!r}")
             continue
-        if _hosts_partition(partitions, lpar_uuid):
+        if hosts_partition(partitions, lpar_uuid):
             _logger.info(
                 "LPAR %s authorized against discovered managed system %s (%s)",
                 lpar_uuid,
@@ -737,7 +737,7 @@ async def _resolve_and_authorize_vios_names(
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     entries = await hmc.list_vios(system_uuid)
     if is_uuid(vios_name_or_uuid):
-        matches = [e for e in entries if _hosts_partition([e], vios_name_or_uuid)]
+        matches = [e for e in entries if hosts_partition([e], vios_name_or_uuid)]
     else:
         matches = [
             e

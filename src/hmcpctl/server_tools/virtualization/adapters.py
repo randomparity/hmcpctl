@@ -8,16 +8,7 @@ from typing import Any, Literal
 from pydantic import StrictBool, StrictInt, StrictStr
 
 from hmcpctl.operations.lpar.profiles.sync import resource_with_change_location
-
-from ..._app import run_limited_collection, with_client
-from ...client.client_contracts import AdapterType, StorageAdapterType
-from ...client.core import HMCClient
-from ...documents.adapters import (
-    ClientNetworkAdapterPatch,
-    ClientNetworkAdapterSpec,
-)
-from ...operations.virtualization.adapters import (
-    _validate_network_update_target,
+from hmcpctl.operations.virtualization.adapters import (
     add_network_adapter,
     add_vfc_adapter,
     add_vscsi_adapter,
@@ -25,6 +16,15 @@ from ...operations.virtualization.adapters import (
     get_adapter,
     list_adapters,
     update_network_adapter,
+    validate_network_update_target,
+)
+
+from ..._app import run_limited_collection, with_client
+from ...client.client_contracts import AdapterType, StorageAdapterType
+from ...client.core import HMCClient
+from ...documents.adapters import (
+    ClientNetworkAdapterPatch,
+    ClientNetworkAdapterSpec,
 )
 from ...tool_registry import tool_module
 
@@ -235,9 +235,7 @@ def hmc_update_network_adapter(
     """
     if exclusive_writer_window is not True:
         raise ValueError("exclusive_writer_window=True is required")
-    _validate_network_update_target(
-        lpar_name_or_uuid, adapter_uuid, system_name_or_uuid
-    )
+    validate_network_update_target(lpar_name_or_uuid, adapter_uuid, system_name_or_uuid)
     patch = ClientNetworkAdapterPatch(
         tagged=tagged,
         addl_vlan_ids=addl_vlan_ids,

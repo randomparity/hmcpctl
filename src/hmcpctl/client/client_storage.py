@@ -24,6 +24,8 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl.client.client_parse import parse_hmc_feed
+
 from ..documents.storage import (
     STORAGE_KINDS,
     StorageKind,
@@ -44,7 +46,6 @@ from ..resource_identity import is_uuid
 from ..xmlutil import WEB_NS, element_to_dict, localname
 from . import volume_group_lifecycle
 from .client_contracts import StorageClient, _reject_non_uuid_path_argument
-from .client_parse import _parse_feed
 from .volume_group_inventory import parsed_inventory, read_inventory
 from .volume_group_lifecycle import VolumeGroupPreparationError
 
@@ -891,7 +892,7 @@ class StorageMixin:
             include_schema_version=False,
             uuid_path_arguments={"vios_uuid": vios_uuid},
         )
-        return _parse_feed(xml, path) if xml else []
+        return parse_hmc_feed(xml, path) if xml else []
 
     async def get_volume_group(
         self: StorageClient, vios_uuid: str, vg_uuid: str
@@ -905,7 +906,7 @@ class StorageMixin:
         )
         if not xml:
             return None
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         return entries[0] if entries else None
 
     async def create_volume_group(
@@ -937,7 +938,7 @@ class StorageMixin:
                 uuid_path_arguments={"vios_uuid": vios_uuid},
             ),
         )
-        entries = _parse_feed(resp, path) if resp else []
+        entries = parse_hmc_feed(resp, path) if resp else []
         return entries[0] if entries else None
 
     async def create_virtual_disk(
@@ -1310,7 +1311,7 @@ class StorageMixin:
             _append_mapping("map_storage_to_lpar", _document),
             _ADAPTER_SIDE_EFFECT,
         )
-        entries = _parse_feed(resp, path) if resp else []
+        entries = parse_hmc_feed(resp, path) if resp else []
         return entries[0] if entries else None
 
     # Storage Mapping Inventory and Detach
@@ -1333,7 +1334,7 @@ class StorageMixin:
         if not xml:
             return []
 
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         if not entries:
             return []
 
@@ -1535,7 +1536,7 @@ class StorageMixin:
             resp = await dispatch()
         if not resp.content:
             return None
-        entries = _parse_feed(
+        entries = parse_hmc_feed(
             resp.content, path, encoding=_acknowledgement_encoding(resp)
         )
         return entries[0] if entries else None
@@ -1642,7 +1643,7 @@ class StorageMixin:
                 f"{{{_UOM_NS}}}RepositorySize"
             ) or existing.findtext("RepositorySize")
             if _same_gib(size, size_gib):
-                return _parse_feed(
+                return parse_hmc_feed(
                     _raw, "create_media_repository VolumeGroup readback"
                 )[0]
             observed = f"{size} GiB" if size else "an unknown size"
@@ -1848,7 +1849,7 @@ class StorageMixin:
             raise
         if not xml:
             return None
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         if not entries:
             return None
         entry = entries[0]
@@ -1887,7 +1888,7 @@ class StorageMixin:
         if not xml:
             return []
 
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         if not entries:
             return []
 
@@ -1913,7 +1914,7 @@ class StorageMixin:
         if not xml:
             return []
 
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         if not entries:
             return []
 
@@ -1974,5 +1975,5 @@ class StorageMixin:
             _mutate,
             _note,
         )
-        entries = _parse_feed(response, path) if response else []
+        entries = parse_hmc_feed(response, path) if response else []
         return entries[0] if entries else None

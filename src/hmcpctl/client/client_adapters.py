@@ -10,6 +10,8 @@ from typing import Any
 
 from defusedxml import ElementTree as DET
 
+from hmcpctl.client.client_parse import parse_hmc_feed
+
 from ..documents.adapters import (
     ClientNetworkAdapterSpec,
     build_client_network_adapter_document,
@@ -25,7 +27,6 @@ from .client_contracts import (
     validate_adapter_type,
     validate_storage_adapter_type,
 )
-from .client_parse import _parse_feed
 
 
 class AdaptersMixin:
@@ -101,7 +102,7 @@ class AdaptersMixin:
             adapter_type,
             uuid_path_arguments={"lpar_uuid": lpar_uuid, "adapter_uuid": adapter_uuid},
         )
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     async def add_vscsi_adapter(
@@ -169,7 +170,7 @@ async def _complete_network_adapter_feed(
     xml = response.text
     if not xml.strip():
         raise HMCError("Client network adapter inventory is unavailable")
-    entries = _parse_feed(xml, path)
+    entries = parse_hmc_feed(xml, path)
     root = DET.fromstring(xml.encode("utf-8"))
     if root.tag != f"{{{ATOM_NS}}}feed" or any(
         node.get("rel", "").casefold() == "next"

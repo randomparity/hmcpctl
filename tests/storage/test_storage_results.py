@@ -6,7 +6,7 @@ from typing import cast
 
 import pytest
 
-from hmcpctl.client.client_parse import _parse_feed
+from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage.optical import list_optical_media
@@ -49,7 +49,7 @@ _OBSERVED_FEED = (
 
 def _observed_mappings() -> list[dict]:
     """The observed V10R3 mapping (#940): no UUID, absolute system-scoped LPAR link."""
-    resource = _parse_feed(_OBSERVED_FEED, "observed")[0]["Resource"]
+    resource = parse_hmc_feed(_OBSERVED_FEED, "observed")[0]["Resource"]
     return [resource["VirtualSCSIMappings"]["VirtualSCSIMapping"]]
 
 

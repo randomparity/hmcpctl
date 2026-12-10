@@ -23,6 +23,12 @@ from hmcpctl.operations.systems.fleet import (
     operating_system_entry,
     read_fleet,
 )
+from hmcpctl.ssh.lpar import (
+    CreationMemorySubmissionError,
+    complete_create_resources,
+    create_lpar_via_cli,
+    resolve_system_cli_name,
+)
 
 from ...documents.lpar import (
     LparResources,
@@ -51,12 +57,6 @@ from ...resource_identity import (
     resolve_vios_uuid,
 )
 from ...ssh.commands import HMC_NO_RESULTS
-from ...ssh.lpar import (
-    _CreationMemorySubmissionError,
-    complete_create_resources,
-    create_lpar_via_cli,
-    resolve_system_cli_name,
-)
 from ...ssh.transport import run_hmc_cli
 from ...xmlutil import render_mtms
 from ..lpar.creation.start import recheck_start_controllers
@@ -270,7 +270,7 @@ async def create_vios(
     )
     try:
         await create_lpar_via_cli(hmc.config, system, spec)
-    except _CreationMemorySubmissionError as error:
+    except CreationMemorySubmissionError as error:
         assert memory_admission is not None
         await _raise_creation_memory_failure(hmc, memory_admission, error)
     except Exception as error:

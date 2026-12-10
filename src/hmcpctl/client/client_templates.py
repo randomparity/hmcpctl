@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from hmcpctl.client.client_parse import parse_hmc_feed
+
 from ..errors import HMCError
 from ..jobs import deploy_partition_template_job
 from .client_contracts import TemplatesClient
-from .client_parse import _parse_feed
 
 
 class TemplatesMixin:
@@ -33,7 +34,9 @@ class TemplatesMixin:
     async def list_partition_templates(self: TemplatesClient) -> list[dict[str, Any]]:
         """List all partition templates in the template library."""
         xml = await self._templates_get("/rest/api/templates/PartitionTemplate")
-        return _parse_feed(xml, "/rest/api/templates/PartitionTemplate") if xml else []
+        return (
+            parse_hmc_feed(xml, "/rest/api/templates/PartitionTemplate") if xml else []
+        )
 
     async def get_partition_template(
         self: TemplatesClient, template_uuid: str
@@ -48,7 +51,7 @@ class TemplatesMixin:
         )
         if not xml:
             return None
-        entries = _parse_feed(
+        entries = parse_hmc_feed(
             xml, f"/rest/api/templates/PartitionTemplate/{template_uuid}"
         )
         return entries[0] if entries else None

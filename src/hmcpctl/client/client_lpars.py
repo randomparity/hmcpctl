@@ -13,11 +13,12 @@ from typing import Any
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl.client.client_parse import parse_hmc_feed
+
 from ..documents.lpar import exact_partition_path, sharing_observation
 from ..errors import HMCError, HMCTLSFingerprintError, LparUpdateError
 from ..xmlutil import localname
 from .client_contracts import LparsClient, _reject_non_uuid_path_argument
-from .client_parse import _parse_feed
 from .client_resolution import (
     ambiguity_candidate_ids,
     ambiguous_parent_details,
@@ -105,7 +106,7 @@ class LparsMixin:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/LogicalPartition"
         xml = await self._get(path, "LogicalPartition")
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         if not entries:
             await require_operating_system(
                 self.list_system_summaries, system_uuid, "LPARs"
@@ -200,7 +201,7 @@ class LparsMixin:
             resource_type="LogicalPartition",
             include_schema_version=False,
         )
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     async def set_pending_boot_string(
@@ -327,7 +328,7 @@ class LparsMixin:
                 f"POST {path} failed", "unknown", response.status_code, response.text
             )
         try:
-            entries = _parse_feed(response.text, path) if response.text else []
+            entries = parse_hmc_feed(response.text, path) if response.text else []
         except HMCError as exc:
             raise LparUpdateError(
                 str(exc), "acknowledged", response.status_code, response.text

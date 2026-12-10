@@ -27,8 +27,8 @@ from hmcpctl.client.client_contracts import (
     _MAX_UOM_PATH_VALUE_LENGTH,
     _MAX_UOM_TYPE_LENGTH,
     ADAPTER_TYPES,
-    _reject_over_long_path_value,
     _reject_unknown_uom_type,
+    reject_over_long_path_value,
 )
 from hmcpctl.client.core import (
     MEDIA_UOM,
@@ -1608,7 +1608,7 @@ def test_every_governed_uom_segment_has_policy_evidence():
                             for node in nodes
                         ) and any(
                             _matching_argument_check(
-                                node, "_reject_over_long_path_value", "console_uuid"
+                                node, "reject_over_long_path_value", "console_uuid"
                             )
                             for node in nodes
                         )
@@ -1682,7 +1682,7 @@ def test_console_inventory_requires_its_own_bound_and_quote(
 
     source = tmp_path / "core.py"
     evidence = {
-        "bound": '    _reject_over_long_path_value("console_uuid", console_uuid)\n',
+        "bound": '    reject_over_long_path_value("console_uuid", console_uuid)\n',
         "quote": '    console_path_id = quote(console_uuid, safe="")\n',
     }
     prefix = "def example(console_uuid, console_path_id):\n"
@@ -2312,7 +2312,7 @@ def test_the_refusal_names_the_argument_and_both_lengths_but_not_the_value():
     assert len(value) > _MAX_UOM_PATH_VALUE_LENGTH
 
     with pytest.raises(ValueError) as error:
-        _reject_over_long_path_value("property_value", value)
+        reject_over_long_path_value("property_value", value)
 
     message = str(error.value)
     assert message == (
@@ -2330,12 +2330,12 @@ def test_the_bound_caps_the_encoded_contribution_whatever_was_passed():
     twelvefold with the caller's characters (ADR 0150).
     """
     worst_case = "\U0001f600" * _MAX_UOM_PATH_VALUE_LENGTH
-    assert _reject_over_long_path_value("property_value", worst_case) is None
+    assert reject_over_long_path_value("property_value", worst_case) is None
     assert len(quote(worst_case, safe="")) == 12 * _MAX_UOM_PATH_VALUE_LENGTH
 
     over = "\U0001f600" * (_MAX_UOM_PATH_VALUE_LENGTH + 1)
     with pytest.raises(ValueError):
-        _reject_over_long_path_value("property_value", over)
+        reject_over_long_path_value("property_value", over)
 
 
 def test_the_bound_is_its_wire_budget_divided_by_the_worst_case_expansion():
