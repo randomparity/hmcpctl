@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
-from hmcpctl.errors import HMCError, HMCTLSFingerprintError
+from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import (
     Classification,
@@ -271,7 +271,10 @@ async def _locate(hmc: HMCClient, item: OwnedItem) -> tuple[str | None, int]:
     """The item's group and how many entries carry its name there (group None:
     no single repository). Raises HMCError when the group cannot be read."""
     if item.kind == DISK_LEDGER:
-        assert item.vg_uuid is not None
+        if not item.vg_uuid:
+            raise HMCValidationError(
+                "assessing a virtual disk requires its volume-group UUID"
+            )
         group = await hmc.get_volume_group(item.vios_uuid, item.vg_uuid)
         if group is None:
             raise HMCError(f"volume group {item.vg_uuid} returned nothing")

@@ -15,7 +15,7 @@ import pytest
 from unit.test_lpar_reconfigure import ARGS, LPAR, OTHER, SYS, FakeHMC, _effects
 from unit.test_lpar_reconfigure import hmc as base_hmc  # noqa: F401 - a fixture
 
-from hmcpctl.errors import HMCError
+from hmcpctl.errors import HMCError, HMCValidationError
 from hmcpctl.jobs import job_outcome
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import OperationRequest
@@ -484,6 +484,27 @@ def _disk_plan(**extra):
         },
         **extra,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disk_leg", [{}, {"disks": None}])
+@pytest.mark.parametrize(
+    ("kind", "key"),
+    [
+        ("vios.virtual_disk", "disk:0"),
+        ("vios.storage_map", "map:0"),
+        ("vios.storage_unmap", "unmap:0"),
+    ],
+)
+async def test_disk_classifiers_refuse_plan_without_disk_leg(
+    monkeypatch, disk_leg, kind, key
+):
+    def unexpected_client(*args):
+        pytest.fail("disk classifier opened an HMC client before validating its plan")
+
+    monkeypatch.setattr(reconfigure, "open_client", unexpected_client)
+    with pytest.raises(HMCValidationError, match="disk leg"):
+        await _classify(kind, key, {"lpar_uuid": LPAR, **disk_leg})
 
 
 @pytest.mark.asyncio

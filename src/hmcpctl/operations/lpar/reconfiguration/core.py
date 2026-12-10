@@ -1887,8 +1887,11 @@ async def _classify_rename(
 def _planned(
     ctx: OperationContext, effect: EffectRecord, part: Literal["add", "detach"]
 ) -> dict[str, Any]:
-    disks = _plan_of(ctx)["disks"]
-    assert disks is not None
+    disks = _plan_of(ctx).get("disks")
+    if disks is None:
+        raise HMCValidationError(
+            "classifying a disk effect requires a recorded disk leg"
+        )
     items = disks["add"] if part == "add" else disks["detach"]
     return dict(items[_index(effect.key)])
 
