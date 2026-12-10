@@ -174,7 +174,7 @@ def test_ssh_with_client_profile_none_uses_env(monkeypatch, mock_hmc):
 @pytest.mark.asyncio
 async def test_resolve_system_name_uses_supplied_config():
     """System resolution builds its REST client from the supplied config."""
-    with patch("hmcpctl.ssh.selectors.HMCClient") as mock_client_type:
+    with patch("hmcpctl.client.core.HMCClient") as mock_client_type:
         mock_client = AsyncMock()
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
@@ -194,7 +194,7 @@ async def test_resolve_system_name_uses_supplied_config():
 @pytest.mark.asyncio
 async def test_resolve_system_name_uses_one_rest_client():
     """System resolution opens exactly one REST client."""
-    with patch("hmcpctl.ssh.selectors.HMCClient") as mock_client_type:
+    with patch("hmcpctl.client.core.HMCClient") as mock_client_type:
         mock_client = AsyncMock()
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
@@ -213,7 +213,7 @@ async def test_resolve_system_name_uses_one_rest_client():
 @pytest.mark.asyncio
 async def test_resolve_lpar_name_uses_supplied_config():
     """LPAR resolution builds its REST client from the supplied config."""
-    with patch("hmcpctl.ssh.selectors.HMCClient") as mock_client_type:
+    with patch("hmcpctl.client.core.HMCClient") as mock_client_type:
         mock_client = AsyncMock()
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
@@ -246,7 +246,7 @@ async def test_resolve_system_name_ssh_fallback_uses_supplied_config():
 
     fallback_output = f"{SYSTEM_UUID},{SYSTEM_NAME}\n"
 
-    with patch("hmcpctl.ssh.selectors.HMCClient") as mock_client_type:
+    with patch("hmcpctl.client.core.HMCClient") as mock_client_type:
         # REST leg raises a transport error → SSH fallback runs
         mock_client = AsyncMock()
         mock_client.config = DEV_CONFIG

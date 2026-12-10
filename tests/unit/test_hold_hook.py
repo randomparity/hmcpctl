@@ -286,26 +286,31 @@ def test_ssh_uuid_selector_runs_the_guard_before_any_read(hold_guard):
     assert hmc.reads == []
 
 
-def test_ssh_name_selector_resolves_the_name_while_holds_exist(hold_guard, monkeypatch):
+@pytest.mark.parametrize("borrowed", [False, True])
+def test_ssh_name_selector_resolves_the_name_while_holds_exist(
+    hold_guard, monkeypatch, borrowed
+):
     _held()
     hmc = FakeHMC()
-    monkeypatch.setattr(selectors, "HMCClient", lambda _config: hmc)
-    config = HMCConfig.from_mapping({"host": "hmc.test", "user": "u"})
+    monkeypatch.setattr("hmcpctl.client.core.HMCClient", lambda _config: hmc)
+    client = hmc if borrowed else hmc.config
     with calling(MUTATION), pytest.raises(HoldRefused) as info:
-        asyncio.run(selectors.resolve_ssh_names(config, "sys-R1", NAME))
+        asyncio.run(selectors.resolve_ssh_names(client, "sys-R1", NAME))
     assert info.value.reason == "partition_held"
     assert f"find:{NAME}" in hmc.reads
 
 
+@pytest.mark.parametrize("borrowed", [False, True])
 def test_ssh_name_selector_refuses_when_rest_cannot_identify_it(
-    hold_guard, monkeypatch
+    hold_guard, monkeypatch, borrowed
 ):
     _held()
-    monkeypatch.setattr(selectors, "HMCClient", lambda _c: FakeHMC(transport_down=True))
-    config = HMCConfig.from_mapping({"host": "hmc.test", "user": "u"})
+    hmc = FakeHMC(transport_down=True)
+    monkeypatch.setattr("hmcpctl.client.core.HMCClient", lambda _config: hmc)
+    client = hmc if borrowed else hmc.config
     for name in (NAME, "lpar-unknown"):
         with calling(MUTATION), pytest.raises(HoldRefused) as info:
-            asyncio.run(selectors.resolve_ssh_names(config, "sys-R1", name))
+            asyncio.run(selectors.resolve_ssh_names(client, "sys-R1", name))
         assert info.value.reason == "partition_hold_unverified"
 
 

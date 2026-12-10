@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import overload
-
-from hmcpctl.client.core import HMCClient
+from typing import TYPE_CHECKING, overload
 
 from ..config import HMCConfig
 from ..errors import HMCError, HMCTransportError
@@ -18,6 +16,9 @@ from ..resource_identity import (
     system_name_from_uuid,
 )
 from .lpar import resolve_lpar_cli_name, resolve_system_cli_name
+
+if TYPE_CHECKING:
+    from hmcpctl.client.core import HMCClient
 
 
 async def _system_name_from_rest(hmc: HMCClient, system_uuid: str) -> str:
@@ -112,6 +113,8 @@ async def _guard_named_partition(
     """
     try:
         if isinstance(config, HMCConfig):
+            from hmcpctl.client.core import HMCClient
+
             async with HMCClient(config) as hmc:
                 await resolve_lpar_uuid(hmc, lpar_name, system_name_or_uuid=system)
         else:
@@ -143,6 +146,8 @@ async def _resolve_ssh_names(
             lpar_name_or_uuid,
             system_is_name=system_is_name,
         )
+    from hmcpctl.client.core import HMCClient
+
     entered = False
     try:
         async with HMCClient(config) as hmc:

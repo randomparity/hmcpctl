@@ -59,16 +59,18 @@ import shlex
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, Literal, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar
 
 import asyncssh
 
-from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCValidationError
 
 from ..audit import records as audit
 from ..config import HMCConfig
 from .transport import HMCCLIError, open_hmc_connection, run_hmc_command
+
+if TYPE_CHECKING:
+    from hmcpctl.client.core import HMCClient
 
 logger = logging.getLogger(__name__)
 
