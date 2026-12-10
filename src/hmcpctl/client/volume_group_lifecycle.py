@@ -13,11 +13,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlsplit
-
-if TYPE_CHECKING:
-    from .core import HMCClient
 
 from ..documents.storage import (
     VolumeGroupState,
@@ -31,6 +28,7 @@ from ..documents.storage import (
     require_empty_group,
     select_volume_group,
     storage_items,
+    storage_mapping_id,
     unlisted_root_disk,
     verify_physical_disk_identities,
     volume_group_state,
@@ -38,6 +36,7 @@ from ..documents.storage import (
 from ..errors import HMCError, HMCTLSFingerprintError
 from ..resource_identity import is_uuid
 from ..xmlutil import leaf_text
+from .client_contracts import VolumeGroupLifecycleClient
 
 
 class VolumeGroupPreparationError(HMCError):
@@ -84,8 +83,6 @@ def _record_mapping(
     target: Mapping[str, Any],
     vios: str,
 ) -> dict[str, object]:
-    from .client_storage import storage_mapping_id
-
     mapping_id = storage_mapping_id(mapping)
     if mapping_id is None:
         raise HMCError("storage mapping has no valid adapter and target identity")
@@ -577,7 +574,7 @@ def _inspect_consumers(
 
 
 async def _verify_devices(
-    hmc: HMCClient,
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
     target: VerifiedVIOS,
     vg_uuid: str,
     groups: list[dict[str, Any]],
@@ -711,7 +708,9 @@ def _refuse_mapped(
 
 
 async def check_create_disks(
-    hmc: HMCClient, vios_uuid: str, physical_volumes: list[str]
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
+    vios_uuid: str,
+    physical_volumes: list[str],
 ) -> None:
     """Refuse, before the create write, a disk the selected VIOS shows in use (ADR 0405).
 
@@ -783,7 +782,7 @@ def _describe(state: VolumeGroupState) -> str:
 
 
 async def _membership_change(
-    hmc: HMCClient,
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
     vios_uuid: str,
     vg_uuid: str,
     operation: str,
@@ -897,7 +896,11 @@ def _check_other_backings(
 
 
 async def _resolve(
-    hmc: HMCClient, vios_uuid: str, vg: str, operation: str, vios: Mapping[str, Any]
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
+    vios_uuid: str,
+    vg: str,
+    operation: str,
+    vios: Mapping[str, Any],
 ) -> tuple[str, VolumeGroupState, list[dict[str, Any]]]:
     listing = await hmc._guarded_groups(vios_uuid)
     _group_members(listing)
@@ -923,7 +926,7 @@ async def _resolve(
 
 
 async def extend_volume_group(
-    hmc: HMCClient,
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
     vios_uuid: str,
     vg: str,
     physical_volumes: list[str],
@@ -964,7 +967,7 @@ async def extend_volume_group(
 
 
 async def reduce_volume_group(
-    hmc: HMCClient,
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
     vios_uuid: str,
     vg: str,
     physical_volume: str,
@@ -1015,7 +1018,7 @@ async def reduce_volume_group(
 
 
 async def delete_volume_group(
-    hmc: HMCClient,
+    hmc: VolumeGroupLifecycleClient[VolumeGroupState],
     vios_uuid: str,
     vg: str,
     *,

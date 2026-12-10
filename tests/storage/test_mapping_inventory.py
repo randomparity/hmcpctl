@@ -283,6 +283,41 @@ def _observed_mapping() -> dict:
     return entries[0]["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
 
 
+def test_lifecycle_records_a_mapping_without_loading_the_storage_mixin():
+    script = """
+        import sys
+
+        sys.modules["hmcpctl.client.client_storage"] = None
+        from hmcpctl.client.volume_group_lifecycle import _backings
+
+        mapping = {
+            "ServerAdapter": {"AdapterName": "vhost0"},
+            "TargetDevice": {"VirtualOpticalTargetDevice": {"TargetName": "vopt0"}},
+        }
+        observations = {}
+        assert list(_backings([mapping], observations, "vios")) == []
+        assert observations == {"vhost0/vopt0": {"kind": "empty optical", "name": ""}}
+    """
+    subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(script)], check=True)
+
+
+def test_volume_group_annotations_resolve_for_runtime_callers():
+    from typing import get_type_hints
+
+    from hmcpctl.client import volume_group_lifecycle
+    from hmcpctl.client.client_contracts import VolumeGroupLifecycleClient
+    from hmcpctl.client.client_storage import StorageMixin
+    from hmcpctl.documents.storage import VolumeGroupState
+
+    assert (
+        get_type_hints(volume_group_lifecycle.extend_volume_group)["hmc"]
+        == (VolumeGroupLifecycleClient[VolumeGroupState])
+    )
+    assert get_type_hints(StorageMixin._extend_volume_group)["expected"] == (
+        VolumeGroupState | None
+    )
+
+
 def test_observed_mapping_has_no_uuid_but_an_adapter_target_identity():
     mapping = _observed_mapping()
 
