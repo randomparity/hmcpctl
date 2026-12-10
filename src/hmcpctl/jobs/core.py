@@ -96,6 +96,9 @@ class PollSchedule:
         return cls(timeout_seconds, poll_interval) if wait else None
 
 
+DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
+
+
 def canonical_job_path(path: str) -> str:
     """Reduce a read-side job SELF-link path to the stable JobID path it extends."""
     read_link = _READ_SELF_LINK.fullmatch(path)

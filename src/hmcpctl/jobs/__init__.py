@@ -9,6 +9,7 @@ collects the names consumed by client, operation, and presentation modules.
 from .core import (
     DEFAULT_JOB_POLL_INTERVAL,
     DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     FAILED_JOB_STATUSES,
     SUCCESSFUL_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,

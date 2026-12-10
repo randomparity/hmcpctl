@@ -18,8 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from ...client.core import HMCClient
 from ...errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
 from ...jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     JobOutcome,
     PollSchedule,
 )
@@ -68,9 +67,6 @@ class SystemProfilePair(BaseModel):
     @classmethod
     def encodable(cls, value: str) -> str:
         return _name(value)
-
-
-_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 
 @dataclass(frozen=True)
@@ -394,7 +390,7 @@ async def list_system_profiles(
     system_name_or_uuid: str,
     *,
     name: str | None = None,
-    polling: PollSchedule = _DEFAULT_POLLING,
+    polling: PollSchedule = DEFAULT_POLLING,
 ) -> SystemProfileInventory:
     """Read whole bound inventory before any requested-name lookup; never hide invalid rows."""
     system = None
@@ -832,7 +828,7 @@ async def _metadata(
     new_name=None,
     exclusive_writer_window=False,
     ownership_override=False,
-    polling=_DEFAULT_POLLING,
+    polling=DEFAULT_POLLING,
 ):
     from ...jobs import create_system_profile_job, update_system_profile_job
     from ...ssh.profiles import delete_system_profile_record
@@ -962,7 +958,7 @@ async def create_system_profile(
     *,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    polling: PollSchedule = _DEFAULT_POLLING,
+    polling: PollSchedule = DEFAULT_POLLING,
 ) -> SystemProfileOutcome:
     """Create one bound system profile after every new member is authorized.
 
@@ -1005,7 +1001,7 @@ async def update_system_profile(
     members: Sequence[SystemProfilePair] | None = None,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    polling: PollSchedule = _DEFAULT_POLLING,
+    polling: PollSchedule = DEFAULT_POLLING,
 ) -> SystemProfileOutcome:
     """Rename, replace paired members, or both; authorize the old/new union.
 
@@ -1261,7 +1257,7 @@ async def activate_system_profile(
         raise TypeError("continue_on_error must be boolean")
     if action == "validate" and continue_on_error:
         raise ValueError("validation-only cannot continue activation")
-    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    polling = polling_factory() if polling_factory else DEFAULT_POLLING
     system = system_name_or_uuid
     state, command_status, job, code, warnings, error = (
         "uncertain",
