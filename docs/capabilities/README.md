@@ -55,7 +55,7 @@ contains that word, fails validation; cite the Accepted successor instead. Super
 recorded in other wording, or outside `## Status`, is not detected, so check the record
 before citing it. A `proposed-exclusion` needs only a reason and an owner and still blocks
 completeness. A valid approved exclusion does not, so "capability coverage: complete"
-can include approved exclusions, which the summary line does not count separately.
+can include approved exclusions; both summary lines report how many there are.
 
 The [existing-code baseline](baseline.md) reconciles the supported operation set and links
 native procedures, prerequisites and remaining obligations. The inventory gate requires
