@@ -32,19 +32,10 @@ Scope, from ADR 0128 and issue #725:
 
 * the module form only. The console script is not exposed -- it puts its own `bin`
   directory at `sys.path[0]` -- so it has no case here.
-* the package half and the version-stable subset of the dependency half. A shadowed
-  dependency is reachable
-  because `hmcpctl/__init__.py`'s module-scope `from importlib.metadata import version`
-  resolves `csv`, `email`, `zipfile`, `textwrap` -- and `json` on 3.13+ -- against the
-  launch directory. Which of those names is reachable *is* version-dependent, but not
-  uniformly: measured on 3.11.15, 3.12.13, 3.13.14 and 3.14.7 by launching
-  `from importlib.metadata import version` from a directory holding one stub module,
-  `email`, `zipfile` and `textwrap` are reached on all four while `csv` stops at 3.12
-  and `json` starts at 3.13. The dependency cases therefore cover the stable `email`,
-  `zipfile`, and `textwrap` subset; version-variable targets remain outside this module.
-* no `sys.path[0]` guard in `src/hmcpctl/__main__.py` is proposed or implied. ADR 0128
-  rejects that logic in that file: it would arrive after the module-scope imports above
-  had already resolved against the launch directory.
+* both package resolution and the dependencies used during CLI startup. The package
+  loads distribution metadata only when a caller requests its version. The documented
+  safe-path setting applies throughout the launch.
+* ADR 0128 keeps the module entry point as a single delegation to the package launcher.
 """
 
 from __future__ import annotations

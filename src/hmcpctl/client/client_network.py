@@ -10,7 +10,6 @@ from typing import Any
 
 from hmcpctl.client.client_parse import parse_hmc_feed
 
-from ..documents.storage import build_virtual_network_document
 from .client_contracts import NetworkClient, _reject_non_uuid_path_argument
 
 
@@ -80,6 +79,8 @@ class NetworkMixin:
                 f"{self._rest_base_url}/rest/api/uom/ManagedSystem/"
                 f"{system_uuid}/VirtualSwitch/{switch_uuid}"
             )
+        from hmcpctl.documents.storage import build_virtual_network_document
+
         xml = build_virtual_network_document(
             name, vlan_id, virtual_switch_id, switch_link, tagged
         )
