@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from fastmcp import FastMCP
 
 from hmcpctl.operations.lpar.provisioning.media import Boot, LparInstall
+from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
 
 from ..._app import with_client
 from ...authorization.connection_scope import ConnectionScopeError
@@ -35,9 +36,6 @@ from ...operations.lpar.plan import (
 )
 from ...ssh.affinity import MinimumAffinityPolicy
 from ...tool_registry import (
-    Authorize,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

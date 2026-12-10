@@ -61,7 +61,8 @@ from hmcpctl.server_tools.users import core as users
 from hmcpctl.server_tools.vios import core as vios
 from hmcpctl.server_tools.vios import labels as vios_labels
 from hmcpctl.server_tools.virtualization import adapters, network, pcie, vnic
-from hmcpctl.tool_registry import ToolSecurity, build_tool_security
+from hmcpctl.tool_registry import build_tool_security
+from hmcpctl.tool_security import ToolSecurity
 
 TOOL_MODULES = (
     systems,

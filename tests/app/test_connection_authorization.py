@@ -28,7 +28,8 @@ from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
 from hmcpctl.server import TOOL_SECURITY, create_mcp
 from hmcpctl.server_tools import command as server_command
 from hmcpctl.server_tools.lpar import lifecycle as server_lpars
-from hmcpctl.tool_registry import ToolSecurity, authorized
+from hmcpctl.tool_registry import authorized
+from hmcpctl.tool_security import ToolSecurity
 
 SOURCE = "test-access-policy.toml"
 

@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import Any
 
 from hmcpctl.server import TOOL_SECURITY
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 from .observation import OPERATION_ID
 

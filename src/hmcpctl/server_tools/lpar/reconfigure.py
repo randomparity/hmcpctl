@@ -15,6 +15,8 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+
 from ..._app import run_sync
 from ...authorization.access_policy import AccessPolicy
 from ...authorization.dispatch_scope import dispatch_authorizer
@@ -36,9 +38,6 @@ from ...operations.lpar.reconfiguration.core import (
 )
 from ...operations.lpar.reconfiguration.media import InstallerMedia
 from ...tool_registry import (
-    Authorize,
-    TargetSelector,
-    ToolSecurity,
     annotations_for,
     authorized,
     validate_security,

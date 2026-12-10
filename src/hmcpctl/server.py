@@ -57,6 +57,8 @@ from fastmcp import FastMCP
 # import instead of quietly restoring the traceback panel #267 is about.
 from fastmcp.server.server import logger as _fastmcp_logger
 
+from hmcpctl.tool_security import Authorize
+
 from ._app import (
     ceiling_aware_instructions,
 )
@@ -104,7 +106,6 @@ from .server_tools.permissions import (
     register_permissions_tool,
     resolve_power_guards,
 )
-from .tool_registry import Authorize
 
 
 def _gates(policy: AccessPolicy) -> tuple[Callable[[str], bool], Authorize]:

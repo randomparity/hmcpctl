@@ -118,7 +118,8 @@ src/hmcpctl/
                      # vios, and virtualization
   snapshots/         # portable LPAR snapshots and affinity assessment
   ssh/*.py           # asyncssh transport and resource-specific HMC CLI commands
-  tool_registry.py   # local MCP tool collection and ToolSecurity metadata
+  tool_registry.py   # local MCP tool collection and registration
+  tool_security.py   # shared tool security records and vocabulary
   _app.py            # FastMCP factory and shared execution helpers
   server.py          # MCP composition, startup validation, and serving bootstrap
   cli.py             # CLI registration aggregator
