@@ -24,9 +24,10 @@ its status/body attributes.
   are reachable by callers through those named methods and use the validation base.
 - The decommission body currently wraps HMC and local input/permission exceptions
   with a bare RuntimeError. Preserve original HMC exceptions, including the
-  concrete OperationFailed and its result. Wrap local validation/lookup/policy
-  refusals with safe validation advice containing the cause type only. The
-  engine continues to pause an unexpected execution failure. Keep OperationFailed
+  concrete OperationFailed and its result. A submitted body can encounter a
+  local refusal after a write. Report it as HMCOperationError with safe cause
+  type and recovery advice for its direct caller. The worker persists the
+  generic type/status warning and pauses before any further write. Keep OperationFailed
   ahead of the HMC fallbacks around journal effects in decommission power-off,
   mapping detach, adapter detach and delete, and in the provisioning leg. A full
   journal with settled effects remains terminal/failed without another HMC write.
