@@ -26,6 +26,7 @@ from hmcpctl.operations.lpar.profiles.sync import (
     change_location_of,
     read_change_location,
 )
+from hmcpctl.ssh.ethernet import set_ethernet_adapter
 
 from ...client.client_contracts import (
     STORAGE_ADAPTER_TYPES,
@@ -40,7 +41,6 @@ from ...resource_identity import (
     resolve_lpar_uuid,
     resolve_system_uuid,
 )
-from ...ssh.ethernet import _set_ethernet_adapter
 from ...ssh.transport import HMCCLIError
 from ...xmlutil import leaf_text
 from .network import require_vlan_id
@@ -418,9 +418,10 @@ async def add_network_adapter(
     return AdapterResult(lpar_uuid, resource, location, verification)
 
 
-def _validate_network_update_target(
+def validate_network_update_target(
     lpar_name_or_uuid: str, adapter_uuid: str, system_name_or_uuid: str
 ) -> None:
+    """Require system and partition selectors and a valid adapter UUID."""
     if (
         not isinstance(adapter_uuid, str)
         or not is_uuid(adapter_uuid)
@@ -480,9 +481,7 @@ async def update_network_adapter(
         raise ValueError(
             "network update requires exclusive_writer_window=true and boolean override"
         )
-    _validate_network_update_target(
-        lpar_name_or_uuid, adapter_uuid, system_name_or_uuid
-    )
+    validate_network_update_target(lpar_name_or_uuid, adapter_uuid, system_name_or_uuid)
     if not math.isfinite(hmc.config.ssh_timeout) or hmc.config.ssh_timeout <= 0:
         raise ValueError("network update requires a finite positive ssh_timeout")
     # Re-validates: the frozen patch still holds a mutable list a caller may have edited.
@@ -859,7 +858,7 @@ async def _network_update_submission(
     attributes: list[tuple[str, object]],
 ) -> tuple[Literal["completed", "rejected", "unknown"], str | None, tuple[str, ...]]:
     try:
-        await _set_ethernet_adapter(
+        await set_ethernet_adapter(
             hmc.config, system_name, partition_id, slot, attributes
         )
     except HMCCLIError as error:

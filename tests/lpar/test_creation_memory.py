@@ -355,7 +355,7 @@ async def test_submission_error_sanitizes_only_transport(monkeypatch, error):
             ),
         )
     command.assert_awaited_once()
-    assert type(caught.value).__name__ == "_CreationMemorySubmissionError"
+    assert type(caught.value) is native.CreationMemorySubmissionError
     assert caught.value.remote_refusal_code == getattr(
         error, "remote_refusal_code", None
     )

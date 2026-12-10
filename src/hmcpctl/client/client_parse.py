@@ -72,7 +72,7 @@ def _parse_discovery_names(
 
 _discovery_names = _tag_parse_errors(_parse_discovery_names)
 
-_parse_feed = _tag_parse_errors(parse_feed)
+parse_hmc_feed = _tag_parse_errors(parse_feed)
 _parse_complete_feed = _tag_parse_errors(parse_complete_feed)
 _find_text = _tag_parse_errors(find_text)
 _metric_links = _tag_parse_errors(metric_links)

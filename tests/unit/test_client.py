@@ -2876,7 +2876,7 @@ async def test_list_operations_empty_200_body_raises_hmc_error(mock_hmc):
     This method carries no empty-body guard, unlike its sibling uom reads: they
     need one because ``_get`` collapses 204 to "" and cannot tell the two apart,
     while this method returns on 204 before parsing. That makes the guard
-    unreachable here, so an empty 200 reaches ``_parse_feed`` and is reported.
+    unreachable here, so an empty 200 reaches ``parse_hmc_feed`` and is reported.
     Without this case the decision lives only in a source comment.
     """
     mock_hmc.get("/rest/api/uom/ManagedSystem/operations").mock(
@@ -3080,7 +3080,7 @@ async def test_list_quick_properties_returns_a_single_name_as_a_one_element_list
 ):
     """A type defining one quick property yields a one-element list.
 
-    This is why the parse does not go through _parse_feed: element_to_dict
+    This is why the parse does not go through parse_hmc_feed: element_to_dict
     collapses a repeated element to a bare value when the HMC sends exactly one,
     the hazard ADR 0139 recorded for OperationSet. Reading Nickname elements
     directly has no such arity dependence.
@@ -3999,7 +3999,7 @@ async def test_list_search_parameters_returns_a_single_name_as_a_one_element_lis
     """One defined parameter is a list of one, not a bare string.
 
     element_to_dict keys children by tag and promotes to a list only on the
-    second sibling, so a _parse_feed-based parse collapses the single case
+    second sibling, so a parse_hmc_feed-based parse collapses the single case
     (ADR 0139). Reading element texts directly is what avoids it. The type and
     name here are the captured ones: Cluster really does define exactly one, so
     this is a reachable body rather than a constructed edge case.

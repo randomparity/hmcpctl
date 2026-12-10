@@ -13,7 +13,7 @@ from typing_extensions import TypedDict
 
 from hmcpctl.audit import records as audit
 from hmcpctl.client.client_contracts import AdapterType
-from hmcpctl.client.client_parse import _parse_feed
+from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
@@ -592,7 +592,7 @@ def _complete_adapter_feed(xml: str, adapter_type: AdapterType) -> list[dict[str
         )
     if any(link.get("rel") == "next" for link in root.iter(_ATOM + "link")):
         raise ValueError(f"Incomplete {adapter_type} inventory: paginated feed")
-    return _parse_feed(xml, f"{adapter_type} inventory")
+    return parse_hmc_feed(xml, f"{adapter_type} inventory")
 
 
 async def _inventory_adapters(

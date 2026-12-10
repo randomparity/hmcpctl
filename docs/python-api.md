@@ -44,6 +44,23 @@ and `logoff` are stable client lifecycle members. Inherited REST methods are
 callable but unsupported. The distribution ships a PEP 561 `py.typed` marker,
 so type checkers read this contract's annotations.
 
+## TLS default warning
+
+When `HMCClient(HMCConfig())` takes `HMC_VERIFY_SSL=false` from the field default,
+client construction emits `HMCVerifySSLDefaultWarning` to flag the change to
+`true` planned for 1.0. See
+[ADR 0224](adr/0224-cert-fingerprint-and-verify-ssl-default-migration.md).
+
+To suppress this category, install the filter before constructing the client.
+
+```python
+import warnings
+
+from hmcpctl.client.core import HMCVerifySSLDefaultWarning
+
+warnings.filterwarnings("ignore", category=HMCVerifySSLDefaultWarning)
+```
+
 ## Domain operations
 
 Operations and operation-specific models live in their owning domain modules.

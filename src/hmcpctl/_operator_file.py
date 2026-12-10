@@ -32,7 +32,8 @@ def _directory(stack, path, parent, check):
     return fd
 
 
-def _link_target(parent, name, check):
+def read_checked_link_target(parent, name, check):
+    """Read a trusted symlink relative to an open, checked directory."""
     original = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if not stat.S_ISLNK(original.st_mode) or original.st_uid not in (0, os.geteuid()):
         raise ValueError("untrusted live directory link")
@@ -59,7 +60,8 @@ def _link_target(parent, name, check):
     return target
 
 
-def _parents(stack, path: Path, check):
+def open_checked_parent(stack, path: Path, check):
+    """Open the checked parent of an absolute file path, owned by the exit stack."""
     root = _directory(stack, "/", None, check)
     chain = [root]
     pending = deque((part, False) for part in path.parent.parts[1:])
@@ -85,7 +87,7 @@ def _parents(stack, path: Path, check):
             links += 1
             if links > 40:
                 raise ValueError("too many live directory links") from None
-            target = _link_target(parent, name, check)
+            target = read_checked_link_target(parent, name, check)
             if target.is_absolute():
                 chain = [root]
             parts = target.parts[1:] if target.is_absolute() else target.parts
@@ -100,7 +102,7 @@ def read_operator_bytes(path: Path, *, limit: int) -> tuple[bytes, bool]:
     check = access_checks()
     path = path.absolute()
     with ExitStack() as stack:
-        parent = _parents(stack, path, check)
+        parent = open_checked_parent(stack, path, check)
         if os.fstat(parent).st_mode & 0o022:
             raise ValueError(
                 "live file requires an operator-controlled immediate directory"

@@ -116,7 +116,7 @@ def _reject_unknown_uom_type(argument: str, value: str) -> None:
 _MAX_UOM_PATH_VALUE_LENGTH = 256
 
 
-def _reject_over_long_path_value(argument: str, value: str) -> None:
+def reject_over_long_path_value(argument: str, value: str) -> None:
     """Refuse a caller-supplied uom path value longer than the bound.
 
     ``ValueError`` because it reports a malformed caller argument, the family

@@ -25,6 +25,13 @@ from urllib.parse import quote, unquote, urlparse
 import httpx
 import truststore
 
+from hmcpctl.client.client_contracts import (
+    _reject_non_uuid_path_argument,
+    _reject_unknown_uom_type,
+    reject_over_long_path_value,
+)
+from hmcpctl.client.client_parse import _discovery_names, _find_text, parse_hmc_feed
+
 from ..audit import records as audit
 from ..config import HMCConfig, env_var_value
 from ..documents.logon import build_logon_request_document
@@ -32,15 +39,9 @@ from ..errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from ..jobs import TERMINAL_JOB_STATUSES, canonical_job_path
 from .client_adapters import AdaptersMixin
 from .client_cluster import ClusterMixin
-from .client_contracts import (
-    _reject_non_uuid_path_argument,
-    _reject_over_long_path_value,
-    _reject_unknown_uom_type,
-)
 from .client_lpars import LparsMixin
 from .client_lpm import LpmMixin
 from .client_network import NetworkMixin
-from .client_parse import _discovery_names, _find_text, _parse_feed
 from .client_pcm import PcmMixin
 from .client_storage import StorageMixin
 from .client_systems import SystemsMixin
@@ -1019,7 +1020,7 @@ class HMCClient(
         xml = await self._get(path, resource_type)
         if not xml:
             return []
-        return _parse_feed(xml, path)
+        return parse_hmc_feed(xml, path)
 
     async def get_uom(
         self, resource_type: str, uuid: str, group: str | None = None
@@ -1040,7 +1041,7 @@ class HMCClient(
         xml = await self._get(path, resource_type, uuid_path_arguments={"uuid": uuid})
         if not xml:
             return None
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         return entries[0] if entries else None
 
     async def get_verified_logical_partition(self, lpar_uuid: str) -> dict[str, Any]:
@@ -1203,7 +1204,7 @@ class HMCClient(
         ``QuickProperty_Collection``; each ``QuickProperty`` carries its name in a
         ``Nickname`` child, beside ``RESTElement`` and a prose ``Description``, and
         the ``Nickname`` texts are the result. They are read document-wide rather
-        than through ``_parse_feed``, which flattens an entry to a dict and
+        than through ``parse_hmc_feed``, which flattens an entry to a dict and
         collapses a repeated element to a bare value when the HMC sends exactly
         one -- the hazard ADR 0139 recorded for ``OperationSet``, and reachable
         here because ``VirtualNetwork`` defines exactly one quick property
@@ -1357,8 +1358,8 @@ class HMCClient(
         # Ahead of the `validate` read, not beside the encoding below it: an
         # over-long value would otherwise pay a discovery request before being
         # refused. Cheap local argument checks go together (ADR 0150).
-        _reject_over_long_path_value("property_value", property_value)
-        _reject_over_long_path_value("property_name", property_name)
+        reject_over_long_path_value("property_value", property_value)
+        reject_over_long_path_value("property_name", property_name)
         if validate:
             defined = await self._defined_search_parameter_names(resource_type)
             if defined is not None and property_name not in defined:
@@ -1380,7 +1381,7 @@ class HMCClient(
         xml = await self._get(path, resource_type)
         if not xml:
             return []
-        return _parse_feed(xml, path)
+        return parse_hmc_feed(xml, path)
 
     async def list_search_parameters(
         self, resource_type: str
@@ -1412,7 +1413,7 @@ class HMCClient(
         corpus documents the path and never the body, so this shape comes from
         the capture on PR #807 and nowhere else.
 
-        They are read document-wide rather than through ``_parse_feed``, which
+        They are read document-wide rather than through ``parse_hmc_feed``, which
         flattens an entry to a dict and collapses a repeated element to a bare
         value when the HMC sends exactly one -- the hazard ADR 0139 recorded
         for ``OperationSet``, and reachable here for any type defining a single
@@ -1626,8 +1627,8 @@ class HMCClient(
         # No empty-body guard: the sibling reads carry one because ``_get``
         # collapses 204 to "", so they cannot tell the two apart. This method
         # returns on 204 above, and an empty 200 body is a malformed feed --
-        # ``_parse_feed`` reporting it as HMCError is the honest answer.
-        return _parse_feed(resp.text, path), schema_version
+        # ``parse_hmc_feed`` reporting it as HMCError is the honest answer.
+        return parse_hmc_feed(resp.text, path), schema_version
 
     # Virtual adapters (children of LogicalPartition)
 
@@ -1643,7 +1644,7 @@ class HMCClient(
             child_type,
             uuid_path_arguments={"parent_uuid": parent_uuid},
         )
-        return _parse_feed(xml, path) if xml else []
+        return parse_hmc_feed(xml, path) if xml else []
 
     async def create_child(
         self, parent_type: str, parent_uuid: str, child_type: str, child_xml: str
@@ -1662,7 +1663,7 @@ class HMCClient(
             include_schema_version=False,
             uuid_path_arguments={"parent_uuid": parent_uuid},
         )
-        entries = _parse_feed(xml, path) if xml else []
+        entries = parse_hmc_feed(xml, path) if xml else []
         return entries[0] if entries else None
 
     async def delete_child(
@@ -1685,7 +1686,7 @@ class HMCClient(
         xml = await self._get(path, resource_type)
         if not xml:
             return None
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         return entries[0] if entries else None
 
     # Jobs (long-running operations)
@@ -1723,7 +1724,7 @@ class HMCClient(
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
         if discovery is not None:
             return discovery.parse(resp.content, job_path)
-        entries = _parse_feed(resp.text, job_path) if resp.text else []
+        entries = parse_hmc_feed(resp.text, job_path) if resp.text else []
         return entries[0] if entries else None
 
     async def get_job_entry(
@@ -1767,7 +1768,7 @@ class HMCClient(
             xml = await self._web_get(path)
         if not xml:
             return None
-        entries = _parse_feed(xml, path)
+        entries = parse_hmc_feed(xml, path)
         return entries[0] if entries else None
 
     async def wait_for_job_entry(

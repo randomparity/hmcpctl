@@ -1132,8 +1132,8 @@ async def test_layout_mixed_native_error_retains_code_without_provider_chain(
 
     import asyncssh
 
-    from hmcpctl.ssh.lpar import create_lpar_via_cli
-    from hmcpctl.ssh.transport import HMCCLIError, _process_error
+    from hmcpctl.ssh.lpar import LayoutCreateSubmissionError, create_lpar_via_cli
+    from hmcpctl.ssh.transport import _process_error
 
     target = layout_creation_target
     target.write.side_effect = _process_error(
@@ -1149,7 +1149,7 @@ async def test_layout_mixed_native_error_retains_code_without_provider_chain(
             stderr="HSCLA4A0: private-provider-detail",
         ),
     )
-    with pytest.raises(HMCCLIError, match="HSCLA4A0") as caught:
+    with pytest.raises(LayoutCreateSubmissionError, match="HSCLA4A0") as caught:
         await create_lpar_via_cli(
             target.hmc.config,
             "sys-R1",

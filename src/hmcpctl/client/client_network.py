@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from hmcpctl.client.client_parse import parse_hmc_feed
+
 from ..documents.storage import build_virtual_network_document
 from .client_contracts import NetworkClient, _reject_non_uuid_path_argument
-from .client_parse import _parse_feed
 
 
 class NetworkMixin:
@@ -26,7 +27,7 @@ class NetworkMixin:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualSwitch"
         xml = await self._get(path, "VirtualSwitch")
-        return _parse_feed(xml, path) if xml else []
+        return parse_hmc_feed(xml, path) if xml else []
 
     async def list_virtual_networks(
         self: NetworkClient, system_uuid: str
@@ -39,7 +40,7 @@ class NetworkMixin:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork"
         xml = await self._get(path, "VirtualNetwork")
-        return _parse_feed(xml, path) if xml else []
+        return parse_hmc_feed(xml, path) if xml else []
 
     async def list_network_bridges(
         self: NetworkClient, system_uuid: str
@@ -52,7 +53,7 @@ class NetworkMixin:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/NetworkBridge"
         xml = await self._get(path, "NetworkBridge")
-        return _parse_feed(xml, path) if xml else []
+        return parse_hmc_feed(xml, path) if xml else []
 
     async def create_virtual_network(
         self: NetworkClient,
@@ -86,7 +87,7 @@ class NetworkMixin:
         resp = await self._put(
             path, xml, resource_type="VirtualNetwork", include_schema_version=False
         )
-        entries = _parse_feed(resp, path) if resp else []
+        entries = parse_hmc_feed(resp, path) if resp else []
         return entries[0] if entries else None
 
     async def delete_virtual_network(

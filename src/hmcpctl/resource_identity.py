@@ -191,7 +191,7 @@ async def resolve_system_name(hmc: HMCClient, value: str) -> str:
     return name
 
 
-def _hosts_partition(partitions: list[dict[str, Any]], partition_uuid: str) -> bool:
+def hosts_partition(partitions: list[dict[str, Any]], partition_uuid: str) -> bool:
     """Compare caller UUIDs with HMC feed identities without changing URL casing."""
     wanted = partition_uuid.casefold()
     return any(
@@ -208,7 +208,7 @@ async def _verify_partition_on_system(
         if kind == "LPAR"
         else await hmc.list_vios(system_uuid)
     )
-    if not _hosts_partition(partitions, partition_uuid):
+    if not hosts_partition(partitions, partition_uuid):
         raise ValueError(
             f"{kind} {partition_uuid!r} does not belong to managed system "
             f"{system_uuid}; name the managed system that hosts it"
