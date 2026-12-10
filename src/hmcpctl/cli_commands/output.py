@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import unicodedata
 from collections.abc import Iterable, Sequence
 from contextlib import redirect_stdout
 from enum import Enum
@@ -248,11 +249,27 @@ def _inventory_cell(value: Any) -> str:
     )
 
 
-# C0, DEL and C1 become reversible escapes on every destination (ADR 0404).
+# C0, DEL and C1 become reversible \xHH escapes on every destination (ADR 0404);
+# Unicode format characters (category Cf) become \uHHHH or \UHHHHHHHH (ADR 0417).
 _TSV_CONTROLS = (*range(0x20), *range(0x7F, 0xA0))
-_TSV_ESCAPES = str.maketrans(
-    {chr(code): f"\\x{code:02x}" for code in _TSV_CONTROLS}
-    | {"\\": "\\\\", "\t": r"\t", "\n": r"\n", "\r": r"\r"}
+
+
+class _TsvEscapes(dict[int, str]):
+    """`str.translate` table: fixed escapes plus Cf characters, looked up lazily."""
+
+    def __missing__(self, code: int) -> str:
+        char = chr(code)
+        if unicodedata.category(char) == "Cf":
+            char = f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+        self[code] = char  # memoize, so each distinct character is classified once
+        return char
+
+
+_TSV_ESCAPES = _TsvEscapes(
+    str.maketrans(
+        {chr(code): f"\\x{code:02x}" for code in _TSV_CONTROLS}
+        | {"\\": "\\\\", "\t": r"\t", "\n": r"\n", "\r": r"\r"}
+    )
 )
 
 
