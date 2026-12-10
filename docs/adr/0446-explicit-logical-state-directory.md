@@ -16,6 +16,10 @@ Accept a keyword-only `state_dir: Path | None = None` on the store's `state_dir`
 `session` and `read_session`, and on `find_hold` and `holds_present`.
 An absolute argument selects that directory for the call. A relative argument
 raises `state_dir_unresolved`. With `None`, use the existing ADR 0190 defaults.
+Sessions yield standard SQLite connections. Store-owned failures can identify their
+database. A native error escaping caller code can come from a different connection,
+so a translated refusal omits the database path. A native `sqlite3.IntegrityError`
+continues to propagate.
 
 ## Consequences
 
