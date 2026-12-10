@@ -48,6 +48,7 @@ class Report:
     unknown_ids: tuple[str, ...]
     proposed_exclusion_ids: tuple[str, ...]
     pending_ids: tuple[str, ...]
+    approved_exclusion_ids: tuple[str, ...]
     topic_count: int
     source_unit_count: int
     row_count: int
@@ -277,11 +278,12 @@ def _validate_rows(
     units: Mapping[str, dict[str, object]],
     adr_dir: Path,
     errors: list[str],
-) -> tuple[list[str], list[str], list[str]]:
+) -> tuple[list[str], list[str], list[str], list[str]]:
     accounted: Counter[str] = Counter()
     unknown: list[str] = []
     proposed: list[str] = []
     pending: list[str] = []
+    approved: list[str] = []
     for identity, row in rows.items():
         refs = row.get("source_units")
         if not isinstance(refs, list) or not refs:
@@ -320,6 +322,7 @@ def _validate_rows(
             proposed.append(identity)
         elif kind == "approved-exclusion":
             errors.extend(_approved_exclusion_errors(identity, disposition, adr_dir))
+            approved.append(identity)
     for identity, unit in units.items():
         accounting = unit.get("accounting")
         if not isinstance(accounting, dict):
@@ -346,7 +349,7 @@ def _validate_rows(
             errors.append(f"source unit {identity}: invalid accounting")
         if accounted[identity] > 1:
             errors.append(f"source unit {identity}: accounted by more than one row")
-    return unknown, proposed, pending
+    return unknown, proposed, pending, approved
 
 
 def _validate_operations(
@@ -381,8 +384,13 @@ def _validate_operations(
         if not isinstance(row_ids, list):
             errors.append(f"operation evidence {tool}: row_ids must be an array")
         else:
-            for row_id in row_ids:
-                if row_id not in rows:
+            for index, row_id in enumerate(row_ids):
+                if not isinstance(row_id, str):
+                    errors.append(
+                        f"operation evidence {tool}: row_ids[{index}] must be a "
+                        f"string, not {type(row_id).__name__}"
+                    )
+                elif row_id not in rows:
                     errors.append(f"operation evidence {tool}: unknown row {row_id!r}")
         if not row_ids and not str(record.get("composite_reason", "")).strip():
             errors.append(
@@ -419,6 +427,7 @@ def _unbacked_supported_row_errors(
         for record in records
         if isinstance(row_ids := record.get("row_ids"), list)
         for row_id in row_ids
+        if isinstance(row_id, str)
     }
     return [
         f"row {identity}: supported row has no operation listing it in row_ids"
@@ -591,7 +600,7 @@ def validate_inventory(
             )
         }
     except InventoryError as error:
-        return Report((str(error),), (), (), (), 0, 0, 0, 0, 0)
+        return Report((str(error),), (), (), (), (), 0, 0, 0, 0, 0)
     _validate_versions(documents, errors)
     maturity_document = documents["maturity.json"]
     capability_schema.exact_keys(
@@ -651,7 +660,7 @@ def validate_inventory(
             )
         if not HEX_256.fullmatch(str(unit.get("sha256", ""))):
             errors.append(f"source unit {identity}: invalid sha256")
-    unknown, proposed, pending = _validate_rows(
+    unknown, proposed, pending, approved = _validate_rows(
         rows, units, repo_root / "docs" / "adr", errors
     )
     _validate_operations(operation_records, rows, registry, repo_root, errors)
@@ -675,6 +684,7 @@ def validate_inventory(
         tuple(sorted(unknown)),
         tuple(sorted(proposed)),
         tuple(sorted(pending)),
+        tuple(sorted(approved)),
         len(topics),
         len(units),
         len(rows),
@@ -859,13 +869,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{report.maturity_operation_count} maturity operations"
     )
     if report.complete:
-        print("capability coverage: complete")
+        print(
+            "capability coverage: complete; "
+            f"{len(report.approved_exclusion_ids)} approved exclusions"
+        )
     else:
         print(
             "capability coverage: incomplete; "
             f"{len(report.pending_ids)} coverage children, "
             f"{len(report.unknown_ids)} unknowns, "
-            f"{len(report.proposed_exclusion_ids)} proposed exclusions"
+            f"{len(report.proposed_exclusion_ids)} proposed exclusions, "
+            f"{len(report.approved_exclusion_ids)} approved exclusions"
         )
     return 0
 

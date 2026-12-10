@@ -9,6 +9,7 @@ import pytest
 
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
+    DEFAULT_POLLING,
     FAILED_JOB_STATUSES,
     SUCCESSFUL_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
@@ -149,3 +150,7 @@ def test_job_outcome_does_not_treat_undocumented_statuses_as_terminal(status) ->
 
     assert outcome.timed_out is True
     assert outcome.error is None
+
+
+def test_default_polling_keeps_the_documented_schedule() -> None:
+    assert DEFAULT_POLLING == PollSchedule(300, 5)
