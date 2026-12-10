@@ -99,16 +99,25 @@ def _clock() -> float:
     return time.time()
 
 
-def state_dir() -> Path:
-    """Return the ADR 0190 state directory without creating it."""
-    override = os.environ.get(STATE_DIR_ENV, "")
+def state_dir(*, state_dir: Path | None = None) -> Path:
+    """Return the explicit or configured operation state directory without creating it."""
+    return _resolve_state_dir(state_dir)
+
+
+def _resolve_state_dir(explicit: Path | None) -> Path:
+    override = (
+        os.fspath(explicit)
+        if explicit is not None
+        else os.environ.get(STATE_DIR_ENV, "")
+    )
     if override:
         # A relative path would resolve against each process's cwd, so the server and the
         # CLI could each get a private store and lock without noticing.
         if not Path(override).is_absolute():
+            source = "state_dir" if explicit is not None else STATE_DIR_ENV
             raise OperationRefused(
                 "state_dir_unresolved",
-                f"{STATE_DIR_ENV} must be an absolute path (got {override!r}); "
+                f"{source} must be an absolute path (got {override!r}); "
                 "expand ~ and give the full path",
             )
         return Path(override)
@@ -131,10 +140,10 @@ def state_dir() -> Path:
     )
 
 
-def _corrupt(detail: str) -> OperationRefused:
+def _corrupt(db: Path, detail: str) -> OperationRefused:
     return OperationRefused(
         "store_corrupt",
-        f"{state_dir() / DB_NAME} is not a usable operation store ({detail}); restore the "
+        f"{db} is not a usable operation store ({detail}); restore the "
         "newest backup (docs/mcp-server.md, Logical operation state), or stop every hmcpctl "
         "process and delete the whole state directory to discard every record",
     )
@@ -162,7 +171,7 @@ def _connect(db: Path) -> sqlite3.Connection:
     return conn
 
 
-def _read_meta(conn: sqlite3.Connection) -> dict[str, str]:
+def _read_meta(conn: sqlite3.Connection, db: Path) -> dict[str, str]:
     try:
         return {
             row["key"]: row["value"]
@@ -171,22 +180,22 @@ def _read_meta(conn: sqlite3.Connection) -> dict[str, str]:
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc):
             raise
-        raise _corrupt("no meta table") from exc
+        raise _corrupt(db, "no meta table") from exc
     except sqlite3.DatabaseError as exc:
-        raise _corrupt(type(exc).__name__) from exc
+        raise _corrupt(db, type(exc).__name__) from exc
 
 
-def _upgrade_schema_one(conn: sqlite3.Connection) -> None:
+def _upgrade_schema_one(conn: sqlite3.Connection, db: Path) -> None:
     """Add the holds table to a schema-1 store (ADR 0327 Decision 1).
 
     The version is re-read inside the write transaction, so of two processes upgrading at
     once the second finds schema 2 and changes nothing. A schema-2 store is read without a
     write lock, so hold checks never queue behind writers.
     """
-    if _read_meta(conn).get("schema_version") != "1":
+    if _read_meta(conn, db).get("schema_version") != "1":
         return
     with write_transaction(conn):
-        if _read_meta(conn).get("schema_version") != "1":
+        if _read_meta(conn, db).get("schema_version") != "1":
             return
         conn.execute(_HOLDS_TABLE)
         conn.execute(
@@ -194,13 +203,13 @@ def _upgrade_schema_one(conn: sqlite3.Connection) -> None:
         )
 
 
-def _read_store_id(conn: sqlite3.Connection) -> str:
+def _read_store_id(conn: sqlite3.Connection, db: Path) -> str:
     """Return the store id of a schema-1 or schema-2 store; upgrade only after the sentinel."""
-    meta = _read_meta(conn)
+    meta = _read_meta(conn, db)
     if meta.get("schema_version") not in ("1", SCHEMA_VERSION) or not meta.get(
         "store_id"
     ):
-        raise _corrupt("unknown schema version")
+        raise _corrupt(db, "unknown schema version")
     return meta["store_id"]
 
 
@@ -244,7 +253,7 @@ def _read_sentinel(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8").strip()
     except UnicodeDecodeError as exc:
-        raise _corrupt(f"{SENTINEL_NAME} is not text") from exc
+        raise _corrupt(path.with_name(DB_NAME), f"{SENTINEL_NAME} is not text") from exc
 
 
 def _open_existing(root: Path, *, create: bool) -> sqlite3.Connection:
@@ -252,22 +261,21 @@ def _open_existing(root: Path, *, create: bool) -> sqlite3.Connection:
     _check_private(db, directory=False)
     conn = _connect(db)
     try:
-        store_id = _read_store_id(conn)
+        store_id = _read_store_id(conn, db)
         if os.path.lexists(sentinel):
             _check_private(sentinel, directory=False)
             if _read_sentinel(sentinel) != store_id:
-                raise _corrupt(f"{SENTINEL_NAME} names another store")
+                raise _corrupt(db, f"{SENTINEL_NAME} names another store")
         elif create:
             _write_private_file(sentinel, store_id)
-        _upgrade_schema_one(conn)
+        _upgrade_schema_one(conn, db)
     except BaseException:
         conn.close()
         raise
     return conn
 
 
-def _open(*, create: bool) -> sqlite3.Connection | None:
-    root = state_dir()
+def _open(root: Path, *, create: bool) -> sqlite3.Connection | None:
     if not os.path.lexists(root):
         if not create:
             return None
@@ -287,7 +295,7 @@ def _open(*, create: bool) -> sqlite3.Connection | None:
 
 
 @contextmanager
-def _translated() -> Generator[None]:
+def _translated(root: Path) -> Generator[None]:
     try:
         yield
     except sqlite3.IntegrityError:
@@ -295,25 +303,26 @@ def _translated() -> Generator[None]:
     except sqlite3.OperationalError as exc:
         raise OperationRefused(
             "store_unreadable",
-            f"the operation store could not be used ({exc}); retry, and check {STATE_DIR_ENV}",
+            f"{root / DB_NAME} could not be used ({exc}); check the database and retry",
         ) from exc
     except sqlite3.DatabaseError as exc:
-        raise _corrupt(str(exc)) from exc
+        raise _corrupt(root / DB_NAME, str(exc)) from exc
     except OSError as exc:
         raise OperationRefused(
             "store_unreadable",
-            f"the state directory could not be used ({exc.strerror}); check {STATE_DIR_ENV}",
+            f"{root} could not be used ({exc.strerror}); check the state directory",
         ) from exc
 
 
 @contextmanager
-def session() -> Generator[sqlite3.Connection]:
+def session(*, state_dir: Path | None = None) -> Generator[sqlite3.Connection]:
     """Open (creating if needed) the store for one unit of work."""
-    with _translated():
-        conn = _open(create=True)
+    root = _resolve_state_dir(state_dir)
+    with _translated(root):
+        conn = _open(root, create=True)
         if conn is None:
             raise OperationRefused(
-                "store_unreadable", f"no store was created; check {STATE_DIR_ENV}"
+                "store_unreadable", f"no store was created; check {root}"
             )
         try:
             yield conn
@@ -322,10 +331,13 @@ def session() -> Generator[sqlite3.Connection]:
 
 
 @contextmanager
-def read_session() -> Generator[sqlite3.Connection | None]:
+def read_session(
+    *, state_dir: Path | None = None
+) -> Generator[sqlite3.Connection | None]:
     """Open the store for reading; yield None when none has been created."""
-    with _translated():
-        conn = _open(create=False)
+    root = _resolve_state_dir(state_dir)
+    with _translated(root):
+        conn = _open(root, create=False)
         try:
             yield conn
         finally:
@@ -384,9 +396,11 @@ def _still_locked(root: Path, fd: int) -> bool:
     return (held.st_dev, held.st_ino) == (on_disk.st_dev, on_disk.st_ino)
 
 
-def _recover_interrupted(conn: sqlite3.Connection, live: Collection[str]) -> None:
+def _recover_interrupted(
+    conn: sqlite3.Connection, live: Collection[str], db: Path
+) -> None:
     if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-        raise _corrupt("integrity check failed")
+        raise _corrupt(db, "integrity check failed")
     keep = tuple(live)
     skip = f" AND operation_id NOT IN ({', '.join('?' * len(keep))})" if keep else ""
     with write_transaction(conn):
@@ -420,7 +434,7 @@ def acquire_execution_lock(live_operation_ids: Collection[str] = ()) -> None:
                 "state_dir_unresolved",
                 "logical operations need an fcntl lock (Linux or macOS)",
             ) from exc
-        with session() as conn, _translated():
+        with session(state_dir=root) as conn:
             fd = _open_lock_file(root / LOCK_NAME)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -434,7 +448,7 @@ def acquire_execution_lock(live_operation_ids: Collection[str] = ()) -> None:
             try:
                 os.ftruncate(fd, 0)
                 os.pwrite(fd, f"{os.getpid()}\n".encode("ascii"), 0)
-                _recover_interrupted(conn, live_operation_ids)
+                _recover_interrupted(conn, live_operation_ids, root / DB_NAME)
             except BaseException:
                 os.close(fd)
                 raise
@@ -461,21 +475,27 @@ def _require_vocabulary(
     choices: tuple[object, ...],
     field: str,
     *,
-    persisted: bool = False,
+    persisted_in: sqlite3.Connection | None = None,
 ) -> None:
     if value not in choices:
         detail = (
             f"{field} must be one of {', '.join(repr(choice) for choice in choices)}"
         )
-        if persisted:
-            raise _corrupt(detail)
+        if persisted_in is not None:
+            db = persisted_in.execute("PRAGMA database_list").fetchone()[2]
+            raise _corrupt(Path(db), detail)
         raise OperationRefused(f"invalid_{field}", detail)
 
 
-def _validated_operation_row(row: sqlite3.Row) -> sqlite3.Row:
-    _require_vocabulary(row["state"], get_args(OperationState), "state", persisted=True)
+def _validated_operation_row(conn: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row:
     _require_vocabulary(
-        row["outcome"], (*get_args(OperationOutcome), None), "outcome", persisted=True
+        row["state"], get_args(OperationState), "state", persisted_in=conn
+    )
+    _require_vocabulary(
+        row["outcome"],
+        (*get_args(OperationOutcome), None),
+        "outcome",
+        persisted_in=conn,
     )
     return row
 
@@ -498,7 +518,7 @@ def find_operation(
         "SELECT * FROM operations WHERE agent_id = ? AND request_id = ?",
         (agent_id, request_id),
     ).fetchone()
-    return None if row is None else _validated_operation_row(row)
+    return None if row is None else _validated_operation_row(conn, row)
 
 
 def get_operation(conn: sqlite3.Connection, operation_id: str) -> sqlite3.Row:
@@ -511,7 +531,7 @@ def get_operation(conn: sqlite3.Connection, operation_id: str) -> sqlite3.Row:
             f"operation {operation_id} is not in the store; terminal operations are pruned "
             f"after {RETENTION_SECONDS // 86_400} days",
         )
-    return _validated_operation_row(row)
+    return _validated_operation_row(conn, row)
 
 
 def insert_operation(
@@ -759,9 +779,9 @@ def set_partition(
     )
 
 
-def _effect(row: sqlite3.Row) -> EffectRecord:
+def _effect(conn: sqlite3.Connection, row: sqlite3.Row) -> EffectRecord:
     _require_vocabulary(
-        row["status"], get_args(EffectStatus), "effect_status", persisted=True
+        row["status"], get_args(EffectStatus), "effect_status", persisted_in=conn
     )
     identity = (
         None if row["identity_json"] is None else json.loads(row["identity_json"])
@@ -781,7 +801,7 @@ def load_effects(
     rows = conn.execute(
         "SELECT * FROM effects WHERE operation_id = ? ORDER BY seq", (operation_id,)
     )
-    return {row["key"]: _effect(row) for row in rows}
+    return {row["key"]: _effect(conn, row) for row in rows}
 
 
 def record_intent(
@@ -966,7 +986,7 @@ def read_record(conn: sqlite3.Connection, operation_id: str) -> OperationRecord:
     ).fetchall()
     for event in newest[:STATUS_EVENTS]:
         _require_vocabulary(
-            event["kind"], get_args(EventKind), "event_kind", persisted=True
+            event["kind"], get_args(EventKind), "event_kind", persisted_in=conn
         )
     events = tuple(
         OperationEvent(
