@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404 # Call sites document execution authority.
 import sys
 import tempfile
@@ -25,7 +26,7 @@ expected = {
 }
 assert set(api.__all__) == expected, api.__all__
 assert find_spec("hmc_mcp") is None
-for package in ("fastmcp", "mcp", "rich", "typer"):
+for package in ("fastmcp", "mcp", "mcp_types", "rich", "typer", "uvicorn"):
     assert find_spec(package) is None, package
 package_path = Path(hmcpctl.__file__).resolve()
 environment = Path(sys.prefix).resolve()
@@ -78,6 +79,37 @@ def _create_environment(path: Path, wheel: Path, *, app: bool) -> Path:
     return python
 
 
+def _check_library_cli(environment: Path, python: Path, cwd: Path) -> None:
+    command = environment_command(environment, "hmcpctl")
+    child_env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("PYTHON")
+    }
+    expected_hint = 'The CLI requires the app extra. Run pip install "hmcpctl[app]"'
+    for launcher in ([str(command)], [str(python), "-m", "hmcpctl"]):
+        # The smoke test deliberately executes this isolated local installation.
+        result = subprocess.run(  # nosec B603
+            [*launcher, "--help"],
+            cwd=cwd,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if (result.returncode, result.stdout, result.stderr.splitlines()) != (
+            2,
+            "",
+            [expected_hint],
+        ):
+            raise RuntimeError(
+                f"expected app install hint from {launcher}: exit={result.returncode}, "
+                f"stdout={result.stdout!r}, stderr={result.stderr!r}"
+            )
+
+
 def smoke(artifact_dir: Path) -> None:
     """Install and exercise the sole wheel without importing checkout source."""
     wheel = select_wheel(artifact_dir)
@@ -88,6 +120,7 @@ def smoke(artifact_dir: Path) -> None:
         library_python = _create_environment(library_environment, wheel, app=False)
         # Isolated mode keeps packaging assertions active under PYTHONOPTIMIZE.
         _run(library_python, "-I", "-c", LIBRARY_PROBE, cwd=root)
+        _check_library_cli(library_environment, library_python, root)
 
         app_environment = root / "app"
         app_python = _create_environment(app_environment, wheel, app=True)
@@ -108,7 +141,7 @@ def main(arguments: list[str] | None = None) -> int:
         return 2
     try:
         smoke(Path(args[0]))
-    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"wheel smoke failed: {error}", file=sys.stderr)
         return 1
     print("wheel smoke: library and app environments passed")

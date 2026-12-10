@@ -6,7 +6,7 @@ form on that premise. This module is that standing test: if the two ever stop be
 one program, L5 keeps passing while proving its property about a program no operator
 runs.
 
-Two arms, because they fail on different regressions:
+The app-installed subprocess checks cover two distinct regressions:
 
 * the command tree, which catches a divergence in what the two forms dispatch to;
 * the exit status, which catches a divergence in how that program's status is
@@ -63,9 +63,13 @@ import re
 import shutil
 import subprocess
 import sys
+from importlib.abc import MetaPathFinder
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from hmcpctl import main
 
 REPO_ROOT = Path(__file__).parents[2]
 
@@ -255,3 +259,51 @@ def test_both_forms_reject_a_bad_argument_with_the_same_status(tmp_path, args):
         f"{console.returncode}; both forms agreeing on some other status would not "
         "prove they reached the program"
     )
+
+
+def _fail_cli_import(monkeypatch, name):
+    missing = ModuleNotFoundError(name=name)
+
+    class MissingCLIImport(MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "hmcpctl.cli":
+                raise missing
+
+    monkeypatch.delitem(sys.modules, "hmcpctl.cli", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [MissingCLIImport(), *sys.meta_path])
+    return missing
+
+
+@pytest.mark.parametrize(
+    "name", ["typer", "rich", "fastmcp", "mcp", "mcp_types", "uvicorn"]
+)
+def test_main_exits_with_install_hint_for_missing_app_import(monkeypatch, capsys, name):
+    _fail_cli_import(monkeypatch, name)
+    with pytest.raises(SystemExit) as raised:
+        main()
+    assert raised.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.splitlines() == [
+        'The CLI requires the app extra. Run pip install "hmcpctl[app]"'
+    ]
+
+
+@pytest.mark.parametrize("name", [None, "hmcpctl.cli", "unrelated", "typer.internal"])
+def test_main_reraises_unrelated_missing_import(monkeypatch, name):
+    missing = _fail_cli_import(monkeypatch, name)
+    with pytest.raises(ModuleNotFoundError) as raised:
+        main()
+    assert raised.value is missing
+
+
+def test_main_reraises_missing_module_from_app_execution(monkeypatch):
+    missing = ModuleNotFoundError(name="typer")
+
+    def fail_app():
+        raise missing
+
+    monkeypatch.setitem(sys.modules, "hmcpctl.cli", SimpleNamespace(app=fail_app))
+    with pytest.raises(ModuleNotFoundError) as raised:
+        main()
+    assert raised.value is missing
