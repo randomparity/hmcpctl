@@ -653,6 +653,85 @@ def test_supported_rows_require_a_backing_operation(
     assert not [error for error in report.errors if error != UNBACKED_ALPHA]
 
 
+@pytest.mark.parametrize(
+    ("entry", "type_name"),
+    [(["cli:alpha"], "list"), ({"id": "cli:alpha"}, "dict"), (7, "int")],
+    ids=["list", "object", "int"],
+)
+def test_non_string_row_ids_entry_is_a_row_error(
+    tmp_path: Path,
+    registered_inventory: tuple[capability_registry.RegistryTool, ...],
+    entry: object,
+    type_name: str,
+) -> None:
+    rows = json.loads((tmp_path / "rows.json").read_text())
+    rows["rows"][0]["disposition"] = {"kind": "supported"}
+    _write_json(tmp_path / "rows.json", rows)
+    operations = json.loads((tmp_path / "operations.json").read_text())
+    operations["operations"][0]["row_ids"] = [entry]
+    _write_json(tmp_path / "operations.json", operations)
+
+    report = inventory.validate_inventory(
+        tmp_path, registered_inventory, repo_root=tmp_path
+    )
+
+    assert (
+        f"operation evidence hmc_list_systems: row_ids[0] must be a string, not {type_name}"
+        in report.errors
+    )
+    assert UNBACKED_ALPHA in report.errors
+
+
+def _run_main_summary(root: Path, monkeypatch, capsys) -> str:
+    monkeypatch.setattr(capability_registry, "discover_registry", tuple)
+    monkeypatch.setattr(inventory, "DEFAULT_RUNTIME_PROJECTION", root / "p.json")
+    assert (
+        inventory.main(
+            [
+                "--inventory",
+                str(root),
+                "--write-runtime-projection",
+                str(root / "p.json"),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert inventory.main(["--inventory", str(root)]) == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("disposition", "expected"),
+    [
+        (
+            {"kind": "approved-exclusion", "reason": "Not needed.", "adr": 42},
+            "capability coverage: complete; 1 approved exclusions\n",
+        ),
+        (
+            {"kind": "unknown", "question": "Which?"},
+            (
+                "capability coverage: incomplete; 0 coverage children, 1 unknowns, "
+                "0 proposed exclusions, 0 approved exclusions\n"
+            ),
+        ),
+    ],
+    ids=["complete", "incomplete"],
+)
+def test_summary_reports_approved_exclusion_count(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    disposition: dict[str, object],
+    expected: str,
+) -> None:
+    _minimal_inventory(tmp_path)
+    _write_adr(tmp_path, "0042-skip-fixture-job.md", "Accepted (2026-12-08).")
+    _set_disposition(tmp_path, disposition)
+
+    assert _run_main_summary(tmp_path, monkeypatch, capsys).endswith(expected)
+
+
 def test_verify_corpora_detects_changed_and_extra_files(tmp_path: Path) -> None:
     data = tmp_path / "data"
     source = tmp_path / "source"
