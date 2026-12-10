@@ -8,9 +8,10 @@ places both in a leaf module under `hmcpctl.documents`.
 
 The literal lists `norm`, `dd`, `ds`, `of` and `sms` in that order.
 Creation accepts omission and emits a supplied mode as the native
-`boot_mode` value. PowerOn defaults to `norm` and serializes the selected
-mode as the `bootmode` job parameter. Existing invalid-input, OS400 creation
-and netboot checks continue to run in their present owners. The CLI and MCP
+`boot_mode` value. Ordinary PowerOn defaults to `norm` and serializes the
+selected mode as the `bootmode` job parameter. Network boot requires `norm`
+and omits `bootmode` from its job parameters. Existing invalid-input, OS400
+creation and netboot checks continue to run in their present owners. The CLI and MCP
 PowerOn inputs retain the five choices and their default.
 
 Job requests import the boot module and qualify its two names. The jobs package
