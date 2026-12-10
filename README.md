@@ -12,6 +12,9 @@ MCP access policies control which tools, connections, and targets an assistant c
 Requires **Python ≥3.11**.
 The project supports every stable, non-EOL CPython release at or above that floor.
 
+If you are upgrading from the former `hmc-mcp` package, first follow the
+[clean-cutover procedure](https://github.com/randomparity/hmcpctl/blob/main/docs/configuration.md#clean-cutover-from-the-former-name).
+
 ### Until the first project release on PyPI
 
 Install from a [release tag](https://github.com/randomparity/hmcpctl/releases).
@@ -53,8 +56,7 @@ pip install 'hmcpctl[app]'       # in your virtual environment
 uv tool install 'hmcpctl[app]'   # as an isolated command-line tool
 ```
 
-Existing pre-release installations must use the one-time
-[clean-cutover procedure](https://github.com/randomparity/hmcpctl/blob/main/docs/configuration.md#clean-cutover-from-the-former-name).
+## Configure
 
 You need network access to an HMC and an HMC account with permissions for your
 intended operations. The project targets HMC V8–V11; individual operations have
@@ -62,8 +64,6 @@ intended operations. The project targets HMC V8–V11; individual operations hav
 Release 0.2.0 claims nine operations of the logical LPAR workflow, which its MCP server
 lists as primary tools; the [compatibility page](https://github.com/randomparity/hmcpctl/blob/main/docs/compatibility.md#what-020-claims) names them
 and shows how to check whether each, or any other operation, is live-verified.
-
-## Configure
 
 For one HMC, set the connection environment in your shell:
 
