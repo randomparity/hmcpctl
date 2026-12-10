@@ -10,6 +10,7 @@ import stat
 import struct
 import subprocess
 import tarfile
+import tomllib
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -94,6 +95,25 @@ def test_validates_clean_wheel_and_sdist(built_project: tuple[Path, Path]) -> No
     artifacts, project = built_project
 
     assert main([str(artifacts), str(project)]) == 0
+
+
+def test_built_wheel_pypi_metadata(built_project: tuple[Path, Path]) -> None:
+    artifacts, project = built_project
+    wheel = validator._read_wheel(next(artifacts.glob("*.whl")))
+    (member,) = (name for name in wheel if name.endswith(".dist-info/METADATA"))
+    metadata = validator._metadata(wheel[member], "built wheel", member)
+    with (project / "pyproject.toml").open("rb") as source:
+        declared = tomllib.load(source)["project"]
+
+    assert metadata["Summary"] == declared["description"]
+    assert metadata["Author"] == declared["authors"][0]["name"]
+    assert set(metadata["Keywords"].split(",")) == set(declared["keywords"])
+    assert sorted(metadata.get_all("Classifier")) == sorted(declared["classifiers"])
+    assert sorted(metadata.get_all("Project-URL")) == sorted(
+        f"{name}, {url}" for name, url in declared["urls"].items()
+    )
+    assert metadata["Description-Content-Type"] == "text/markdown"
+    assert metadata.get_payload(decode=True) == (project / "README.md").read_bytes()
 
 
 def test_built_artifacts_ship_the_pep_561_marker(

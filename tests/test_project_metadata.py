@@ -1,25 +1,38 @@
 import ast
+import os
 import re
+import subprocess
+import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
+REPOSITORY = "https://github.com/randomparity/hmcpctl"
+REPOSITORY_FILE = f"{REPOSITORY}/blob/main/"
 POLICY_LINKS = {
-    "LICENSE": "[License](LICENSE)",
-    "CONTRIBUTING.md": "[Contributing](CONTRIBUTING.md)",
-    "SECURITY.md": "[Security policy](SECURITY.md)",
+    "LICENSE": f"[License]({REPOSITORY_FILE}LICENSE)",
+    "CONTRIBUTING.md": f"[Contributing]({REPOSITORY_FILE}CONTRIBUTING.md)",
+    "SECURITY.md": f"[Security policy]({REPOSITORY_FILE}SECURITY.md)",
 }
 PROJECT_URLS = {
-    "Repository": "https://github.com/randomparity/hmcpctl",
+    "Repository": REPOSITORY,
+    "Documentation": f"{REPOSITORY_FILE}docs/index.md",
+    "Changelog": f"{REPOSITORY_FILE}CHANGELOG.md",
+    "Issues": f"{REPOSITORY}/issues",
     "Contributing": "https://github.com/randomparity/hmcpctl/blob/main/CONTRIBUTING.md",
     "Security": "https://github.com/randomparity/hmcpctl/security/policy",
 }
 PRIVATE_ADVISORY_URL = "https://github.com/randomparity/hmcpctl/security/advisories/new"
-SELF_FILE_URLS = (
-    "github.com/randomparity/hmcpctl/blob/",
-    "github.com/randomparity/hmcpctl/tree/",
+SECTION_LINKS = Counter(
+    {
+        "docs/configuration.md#clean-cutover-from-the-former-name": 1,
+        "docs/compatibility.md#what-020-claims": 1,
+        "docs/configuration.md#tls-trust": 2,
+        "docs/mcp-server.md#what-the-policy-does-not-bound": 1,
+        "docs/mcp-server.md#logical-lpar-workflow": 1,
+    }
 )
-INLINE_LINK_TARGET = re.compile(r"\]\(([^)\s]+)\)")
 GOVERNANCE_HEADING = "## Contributing, security, and license"
 GOVERNANCE_NEXT = None
 CONTRIBUTING_HEADING = "# Contributing"
@@ -104,13 +117,28 @@ def test_architecture_documents_name_current_adapter_and_selector_modules() -> N
     assert "every ``server_*`` domain module" not in app_doc
 
 
-def test_project_declares_mit_license_and_policy_urls() -> None:
+def test_project_declares_pypi_metadata_and_governance() -> None:
     project = _project_metadata()
 
+    assert "Python library" in project["description"]
+    assert project["authors"] == [{"name": "hmcpctl contributors"}]
+    assert set(project["keywords"]) == {
+        "ibm-power",
+        "hmc",
+        "lpar",
+        "mcp",
+        "systems-administration",
+    }
+    assert {
+        "Development Status :: 3 - Alpha",
+        "Programming Language :: Python :: 3",
+        *(f"Programming Language :: Python :: 3.{minor}" for minor in range(11, 16)),
+        "Topic :: System :: Systems Administration",
+        "Typing :: Typed",
+    } <= set(project["classifiers"])
     assert project["license"] == "MIT"
     assert project["license-files"] == ["LICENSE"]
-    classifiers = project.get("classifiers", [])
-    assert "License :: OSI Approved :: MIT License" not in classifiers
+    assert "License :: OSI Approved :: MIT License" not in project["classifiers"]
     assert project["urls"] == PROJECT_URLS
 
 
@@ -135,18 +163,39 @@ def test_governance_links_relocated_out_of_their_section_are_caught() -> None:
     assert [link for link in POLICY_LINKS.values() if link in moved] == []
 
 
-def test_readme_links_repository_files_relatively() -> None:
-    """ADR 0251: a relative link resolves at the ref the reader is viewing."""
-    readme = (ROOT / "README.md").read_text()
-
-    assert [url for url in SELF_FILE_URLS if url in readme] == []
-    relative = [
-        target.split("#", 1)[0]
-        for target in INLINE_LINK_TARGET.findall(readme)
-        if "://" not in target and not target.startswith("#")
+def test_readme_repository_links_resolve_outside_github() -> None:
+    lychee = [str(Path(sys.executable).with_name("lychee")), "--config", os.devnull]
+    result = subprocess.run(
+        [*lychee, "--dump", "--", "README.md"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    links = result.stdout.splitlines()
+    assert links
+    for url in links:
+        assert url.startswith("https://"), url
+        if url.startswith(f"{REPOSITORY}/") and url != f"{REPOSITORY}/releases":
+            assert url.startswith(REPOSITORY_FILE), url
+    paths = [
+        url.removeprefix(REPOSITORY_FILE)
+        for url in links
+        if url.startswith(REPOSITORY_FILE)
     ]
-    assert relative
-    assert [path for path in relative if not (ROOT / path).exists()] == []
+    assert Counter(paths) >= SECTION_LINKS
+
+    # Check GitHub destinations against this revision without a network request.
+    targets = [f"<{ROOT.as_uri()}/{path}>" for path in paths]
+    subprocess.run(
+        [*lychee, "--offline", "--scheme", "file", "--include-fragments", "--", "-"],
+        input="\n".join(targets),
+        text=True,
+        check=True,
+        timeout=30,
+        cwd=ROOT,
+    )
 
 
 def test_library_guide_documents_the_typed_facade_and_its_covered_surface() -> None:
