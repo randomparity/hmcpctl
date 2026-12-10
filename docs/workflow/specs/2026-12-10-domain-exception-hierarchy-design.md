@@ -42,6 +42,12 @@ its status/body attributes.
   profile. Boot and media writes and classifiers require their corresponding
   planned leg. Reject missing prerequisites with HMCValidationError before any
   write or classifier read. Rename-only planning still accepts an absent profile.
+- A directly assessed virtual disk requires its volume-group UUID when locating it.
+  Use HMCValidationError before reading the group and preserve the earlier inventory
+  reads and handling of unreadable inventory. Optical media may omit their group.
+- The disk, map and unmap classifiers require a disk leg in the recorded plan.
+  Reject a missing leg with HMCValidationError before any HMC read. A disk-free
+  plan remains valid when no disk classifier is invoked.
 - Failed power jobs retain their known terminal status and a recognized
   partition state or a fixed unknown-state marker. Free-form job diagnostics
   and unrecognized state text stay out of the persisted warning.
@@ -59,7 +65,7 @@ its status/body attributes.
 
 Remote HMC bodies cross a disclosure boundary when a logical worker persists
 warnings. In both reconciliation and execution, ordinary HMC errors expose
-only type and HTTP status. OperationFailed contains curated advice. Catch the
+only type and HTTP status. Preserve the operation-specific advice from OperationFailed. Catch the
 concrete operation result before generic HMC processing.
 
 ## Success
