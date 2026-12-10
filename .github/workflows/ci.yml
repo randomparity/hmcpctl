@@ -225,6 +225,10 @@ jobs:
           from pathlib import Path
           import sys
 
+          import hmcpctl.authorization.access_policy
+          import hmcpctl.authorization.connection_scope
+          import hmcpctl.authorization.dispatch_scope
+          import hmcpctl.authorization.target_scope
           from hmcpctl.operations.inventory.capacity import CapacitySummary, fetch_capacity_report
 
           package_path = Path(sys.modules["hmcpctl"].__file__).resolve()

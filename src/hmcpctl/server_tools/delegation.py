@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ..tool_registry import Authorize, ToolSecurity
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 
 def authorize_as(

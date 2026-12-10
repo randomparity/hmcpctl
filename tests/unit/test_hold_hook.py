@@ -198,7 +198,8 @@ def test_concurrent_partition_guard_scopes_are_independent(spy):
 def test_authorized_call_scopes_guard_through_authorization_and_failure(
     spy, monkeypatch, asynchronous, failure
 ):
-    from hmcpctl.tool_registry import ToolSecurity, authorized
+    from hmcpctl.tool_registry import authorized
+    from hmcpctl.tool_security import ToolSecurity
 
     front = []
     monkeypatch.setattr(
@@ -345,7 +346,8 @@ def test_logical_worker_runs_in_the_submitting_call():
 
 
 def test_a_handler_declaring_hold_id_keeps_it_and_sets_the_call_context():
-    from hmcpctl.tool_registry import TargetSelector, ToolSecurity, authorized
+    from hmcpctl.tool_registry import authorized
+    from hmcpctl.tool_security import TargetSelector, ToolSecurity
 
     security = ToolSecurity(
         effect="mutate",
