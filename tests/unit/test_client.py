@@ -28,6 +28,7 @@ from conftest import (
 from defusedxml import ElementTree as DET
 
 from hmcpctl.audit import sink as audit_sink
+from hmcpctl.client import _tls
 from hmcpctl.client import core as client_core
 from hmcpctl.client.core import (
     HMCClient,
@@ -459,14 +460,19 @@ async def test_logon_with_test_config_is_silent_by_default(mock_hmc):
 
 
 @pytest.mark.asyncio
-async def test_logon_warns_when_verify_ssl_disabled(mock_hmc):
+async def test_logon_warns_when_verify_ssl_disabled(mock_hmc, monkeypatch):
     """Logon with verify_ssl=False emits an explicit MITM warning."""
-    with pytest.warns(
-        TLSVerificationDisabledWarning,
-        match="certificate verification is disabled",
-    ):
-        async with HMCClient(make_config(verify_ssl=False)):
-            pass
+    monkeypatch.setattr(client_core, "_reported_tls_warning_keys", set())
+    client = HMCClient(make_config(verify_ssl=False))
+    async with client._http:
+        caller_line = inspect.currentframe().f_lineno + 2
+        with pytest.warns(TLSVerificationDisabledWarning) as caught:
+            await client.logon()
+        await client.logoff()
+    assert [(warning.filename, warning.lineno) for warning in caught] == [
+        (__file__, caller_line)
+    ]
+    assert "certificate verification is disabled" in str(caught[0].message)
 
 
 @pytest.mark.asyncio
@@ -600,6 +606,7 @@ def test_startup_warning_fires_when_verify_ssl_defaults_to_false(monkeypatch):
     monkeypatch.delenv("HMC_VERIFY_SSL", raising=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", HMCVerifySSLDefaultWarning)
+        caller_line = inspect.currentframe().f_lineno + 1
         HMCClient(
             HMCConfig(
                 host="hmc.test",
@@ -607,10 +614,13 @@ def test_startup_warning_fires_when_verify_ssl_defaults_to_false(monkeypatch):
                 password="abc123",  # pragma: allowlist secret
             )
         )
-    assert any(
-        warning.category is HMCVerifySSLDefaultWarning and "1.0" in str(warning.message)
-        for warning in caught
-    )
+    startup = [
+        warning for warning in caught if warning.category is HMCVerifySSLDefaultWarning
+    ]
+    assert [(warning.filename, warning.lineno) for warning in startup] == [
+        (__file__, caller_line)
+    ]
+    assert "1.0" in str(startup[0].message)
 
 
 def test_startup_warning_silent_when_verify_ssl_explicitly_false():
@@ -677,6 +687,7 @@ def _capture_audit() -> list[dict]:
 @pytest.mark.asyncio
 async def test_tls_disabled_audit_event_is_once_per_construction_not_per_request(
     mock_hmc,
+    monkeypatch,
 ):
     """#379. N constructions emit N records; M requests on one client add none.
 
@@ -685,14 +696,18 @@ async def test_tls_disabled_audit_event_is_once_per_construction_not_per_request
     HMC credentials ever sent over an unverified channel", so it must exist once
     per client and never scale with traffic.
     """
+    monkeypatch.setattr(client_core, "_reported_tls_warning_keys", set())
     mock_hmc.get("/rest/api/hmc").mock(return_value=httpx.Response(200, text="<feed/>"))
     caught = _capture_audit()
 
-    for _ in range(3):
-        async with HMCClient(make_config(verify_ssl=False)) as client:
-            for _ in range(5):
-                await client._get("/rest/api/hmc")
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always", TLSVerificationDisabledWarning)
+        for _ in range(3):
+            async with HMCClient(make_config(verify_ssl=False)) as client:
+                for _ in range(5):
+                    await client._get("/rest/api/hmc")
 
+    assert sum(w.category is TLSVerificationDisabledWarning for w in emitted) == 1
     assert len(caught) == 3
     assert {record["event"] for record in caught} == {"tls-verification-disabled"}
 
@@ -4673,14 +4688,12 @@ def test_trust_system_store_on_with_verify_ssl_uses_ssl_context(monkeypatch):
 
 def test_trust_system_store_off_with_verify_ssl_does_not_use_ssl_context(monkeypatch):
     """verify_ssl=True + trust_system_store=False passes True (certifi roots)."""
-    import truststore
-
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     captured = _patch_async_client(monkeypatch)
     HMCClient(make_config(verify_ssl=True, trust_system_store=False))
     assert len(captured) >= 1
-    assert not isinstance(captured[0], truststore.SSLContext)
+    assert captured[0] is True
 
 
 def test_trust_system_store_ssl_cert_file_wins_over_system_store(monkeypatch):
@@ -5061,7 +5074,7 @@ _PRESENTED = ":".join(["CD"] * 32)
 def _pinned_connect_error() -> httpx.ConnectError:
     """The shape httpx raises when the pinned handshake refuses the peer."""
     error = httpx.ConnectError("handshake failed")
-    error.__cause__ = client_core._FingerprintMismatch(_PRESENTED)
+    error.__cause__ = _tls._FingerprintMismatch(_PRESENTED)
     return error
 
 
@@ -5105,6 +5118,10 @@ def _pinned_transport(monkeypatch, *, refuse_logon: bool) -> list[int]:
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/rest/api/refused":
             raise httpx.ConnectError("connection refused")
+        if request.url.path == "/rest/api/untrusted":
+            raise httpx.ConnectError(
+                "certificate refused"
+            ) from ssl.SSLCertVerificationError("untrusted certificate")
         if request.url.path == "/rest/api/pinned" or (
             refuse_logon and request.method == "PUT"
         ):
@@ -5132,10 +5149,14 @@ async def test_fingerprint_mismatch_maps_to_fingerprint_error(monkeypatch):
             await client._get("/rest/api/pinned")
         with pytest.raises(HMCTransportError):
             await client._get("/rest/api/refused")
+        with pytest.raises(HMCTransportError) as untrusted:
+            await client._get("/rest/api/untrusted")
 
     assert not isinstance(caught.value, HMCTransportError)
     assert _PRESENTED in str(caught.value)
     assert _PIN in str(caught.value)
+    assert isinstance(untrusted.value.__cause__, httpx.ConnectError)
+    assert type(untrusted.value.__cause__.__cause__) is ssl.SSLCertVerificationError
 
 
 @pytest.mark.asyncio
