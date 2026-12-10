@@ -35,10 +35,10 @@ Part of epic 2139 (child of 2161). Internal refactor; no wire, CLI, or MCP chang
 
 ## Validation
 
-- Unit: netboot functions take `polling` and no triple (signature test); the schedule's
-  values reach `wait_for_job_entry`.
+- Unit: the given schedule's values reach `wait_for_job_entry`.
 - Netboot discovery still polls with the default schedule when the PowerOn job is not
   awaited (`polling=None`).
-- Provisioning's schedule, ordering and `wait=False` behavior are covered by the issue
-  2160 power-on tests and `tests/lpar/test_provision_tool.py`.
+- Provisioning `_power_on`: an assessment yields `wait=True` with its `PollSchedule`;
+  none yields `wait=False` and `polling=None` (`tests/lpar/test_provision_tool.py`).
+  Power-on ordering is covered by the issue 2160 tests.
 - `just verify` and prek.
