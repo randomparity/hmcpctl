@@ -38,6 +38,14 @@ its status/body attributes.
   two-way dispatch, remove the redundant assertion, and classify an unsupported
   category as a validation refusal before HMC access.
 
+- A resource change passed directly to the reconfiguration planner requires its
+  profile. Boot and media writes and classifiers require their corresponding
+  planned leg. Reject missing prerequisites with HMCValidationError before any
+  write or classifier read. Rename-only planning still accepts an absent profile.
+- Failed power jobs retain their known terminal status and a recognized
+  partition state or a fixed unknown-state marker. Free-form job diagnostics
+  and unrecognized state text stay out of the persisted warning.
+
 ## Failure model
 
 - Actors and deployments: third-party library callers, local CLI, MCP service
