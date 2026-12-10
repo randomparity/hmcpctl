@@ -448,11 +448,14 @@ and `\r`; every other C0 character (U+0000–U+001F), DEL (U+007F) and C1 charac
 so ESC is `\x1b`. Every Unicode format character (general category Cf: bidi
 controls such as U+202E, zero-width joiners, soft hyphen U+00AD, byte-order mark,
 language tags) becomes `\u` and four lowercase hex digits, or `\U` and eight for code
-points above U+FFFF, so U+202E is `\u202e` ([ADR 0414](adr/0414-escape-unicode-format-characters-in-tsv-inventory-output.md)).
-Other Unicode, such as no-break space, is retained. Thus a literal `\N` value is encoded as `\\N`, distinct from null.
+points above U+FFFF, so U+202E is `\u202e`
+([ADR 0414](adr/0414-escape-unicode-format-characters-in-tsv-inventory-output.md)).
+Other Unicode, such as no-break space, is retained. Thus a literal `\N` value is
+encoded as `\\N`, distinct from null.
 Decode `\N` as null first, then scan other cells once left-to-right, replacing
 `\\`, `\t`, `\n`, `\r` with their single-character values and `\xHH` with code
-point U+00HH, `\uHHHH` and `\UHHHHHHHH` with the code point of that hex value. Do not repeatedly apply replacements: a literal backslash followed by
+point U+00HH, `\uHHHH` and `\UHHHHHHHH` with the code point of that hex value.
+Do not repeatedly apply replacements: a literal backslash followed by
 `n` is not a newline.
 Zero and false are values, not missing; Unicode and brackets are retained.
 

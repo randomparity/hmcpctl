@@ -11,7 +11,7 @@ they reach terminals and can reorder how a row displays.
 ## Design
 
 - `_TSV_ESCAPES` becomes a `dict` subclass whose `__missing__` returns `\uHHHH` or
-  `\UHHHHHHHH` for any code point at or above U+00A0 with category Cf, and raises
+  `\UHHHHHHHH` for any code point with category Cf, and raises
   `KeyError` otherwise. `str.translate` consults it per character; the C0/DEL/C1
   and backslash/tab/LF/CR entries are unchanged. No import-time scan of the code space.
 - Table output, JSON, and `escape_controls` are unchanged (charter exclusions).

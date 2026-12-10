@@ -35,7 +35,7 @@ unknown escapes fails on such cells until it adds the three hex forms.
 The Unicode database differs across supported Python versions: a character assigned
 to Cf only in a newer release passes raw on an older interpreter. This narrows the
 protection on older legs without affecting decoding, and the tests pin characters
-that have been Cf since Unicode 4. Redirected JSON still carries bidi characters raw
+that have been Cf since Unicode 6.3 or earlier. Redirected JSON still carries bidi characters raw
 under ADR 0229.
 
 ## Considered & rejected
