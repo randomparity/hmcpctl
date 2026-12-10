@@ -1,12 +1,13 @@
 """hmcpctl: MCP server and CLI for the IBM HMC REST API."""
 
 import sys
-from importlib.metadata import version
 
 
 def __getattr__(name: str) -> str:
     """Resolve package metadata only when a caller requests the version."""
     if name == "__version__":
+        from importlib.metadata import version
+
         return version("hmcpctl")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

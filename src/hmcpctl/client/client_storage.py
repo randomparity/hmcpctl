@@ -38,6 +38,7 @@ from ..documents.storage import (
     refuse_system_group,
     require_empty_group,
     storage_items,
+    storage_mapping_id,
     storage_quantity,
     volume_group_state,
 )
@@ -191,38 +192,6 @@ def _system_uuid_from_vios(vios_elem: ET.Element) -> str | None:
         return None
     _, marker, tail = urlparse(href).path.rpartition("/ManagedSystem/")
     return tail if marker and tail and "/" not in tail else None
-
-
-def _device_name(value: object) -> str | None:
-    # element_to_dict yields {"@attrs": ..., "text": ...} for a leaf carrying
-    # attributes it does not ignore; the name is its text either way.
-    text = value.get("text") if isinstance(value, Mapping) else value
-    return text if isinstance(text, str) and text and "/" not in text else None
-
-
-def storage_mapping_id(mapping: Mapping[str, Any]) -> str | None:
-    """Return a VirtualSCSIMapping's ``<server adapter>/<target device>`` identity.
-
-    The HMC sends no mapping UUID; the VIOS device names ``vhost0/vtscsi0`` identify
-    it (ADR 0168). Returns None unless both names exist and ``TargetDevice`` holds
-    exactly one device element.
-    """
-    adapter = mapping.get("ServerAdapter")
-    target = mapping.get("TargetDevice")
-    devices = (
-        [value for key, value in target.items() if not key.startswith("@")]
-        if isinstance(target, Mapping)
-        else []
-    )
-    if (
-        not isinstance(adapter, Mapping)
-        or len(devices) != 1
-        or not isinstance(devices[0], Mapping)
-    ):
-        return None
-    adapter_name = _device_name(adapter.get("AdapterName"))
-    target_name = _device_name(devices[0].get("TargetName"))
-    return f"{adapter_name}/{target_name}" if adapter_name and target_name else None
 
 
 def _filter_optical_mappings(
