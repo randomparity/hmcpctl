@@ -2,13 +2,17 @@
 
 [Documentation index](index.md)
 
-A project that depends on the library pins a release tag, in the form the
-[README](../README.md#install) shows. To install from a local checkout into your
-application's virtual environment instead:
+Until the first project release on PyPI, pin a [release tag](../README.md#install) in
+your project's dependencies. To install from a local checkout into your application's
+virtual environment:
 
 ```bash
 uv pip install /path/to/hmcpctl
 ```
+
+From the first project release on PyPI, install the library into a virtual environment with
+`pip install hmcpctl`. For the CLI and MCP server in that environment, use
+`pip install 'hmcpctl[app]'`. For a standalone command, use `uv tool install 'hmcpctl[app]'`.
 
 The bare package includes the connection boundary. The `app` extra is needed
 only for the CLI and MCP server. Configure the
