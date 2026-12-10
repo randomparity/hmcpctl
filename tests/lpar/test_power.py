@@ -12,9 +12,9 @@ from conftest import JOB_ENTRY, make_config
 from hmcpctl.audit import sink as audit_sink
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
+from hmcpctl.documents.boot import BOOT_MODES
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
-    BOOT_MODES,
     POWER_OFF_OPERATIONS,
     POWER_ON_KEYLOCKS,
     POWER_ON_OPERATION_TYPES,

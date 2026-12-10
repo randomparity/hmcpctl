@@ -13,12 +13,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from hmcpctl.documents import boot
+
 from ..xmlutil import WEB_NS, escapes_string_arguments
 
 LuType = Literal["THIN", "THICK"]
 DeviceType = Literal["VirtualIO_Disk", "VirtualIO_Image"]
 RemoteRestartOperation = Literal["validate", "recover", "restart", "cleanup", "cancel"]
-BootMode = Literal["norm", "dd", "ds", "of", "sms"]
 PowerOnOperationType = Literal["activate", "netboot"]
 # The PowerOn job's own keylock spelling, not the creation-time ``Keylock``
 # vocabulary in ``documents/lpar.py`` (``normal``/``manual``/``auto``).
@@ -27,7 +28,6 @@ PowerOffOperation = Literal["shutdown", "osshutdown", "dumprestart"]
 REMOTE_RESTART_OPERATIONS = frozenset(get_args(RemoteRestartOperation))
 LU_TYPES = frozenset(get_args(LuType))
 DEVICE_TYPES = frozenset(get_args(DeviceType))
-BOOT_MODES = frozenset(get_args(BootMode))
 POWER_ON_OPERATION_TYPES = frozenset(get_args(PowerOnOperationType))
 POWER_ON_KEYLOCKS = frozenset(get_args(PowerOnKeylock))
 POWER_OFF_OPERATIONS = frozenset(get_args(PowerOffOperation))
@@ -118,7 +118,7 @@ class Netboot(BaseModel):
 
 
 def validate_power_on_activation(
-    bootmode: BootMode,
+    bootmode: boot.BootMode,
     operation_type: PowerOnOperationType | None,
     keylock: PowerOnKeylock | None,
     *,
@@ -133,8 +133,8 @@ def validate_power_on_activation(
     partition that never builds a document. The permitted sets and the wording
     live here.
     """
-    if bootmode not in BOOT_MODES:
-        allowed = ", ".join(sorted(BOOT_MODES))
+    if bootmode not in boot.BOOT_MODES:
+        allowed = ", ".join(sorted(boot.BOOT_MODES))
         raise ValueError(f"PowerOn boot mode must be one of: {allowed}")
     if operation_type is not None and operation_type not in POWER_ON_OPERATION_TYPES:
         allowed = ", ".join(sorted(POWER_ON_OPERATION_TYPES))
@@ -147,7 +147,7 @@ def validate_power_on_activation(
 
 
 def _validate_netboot_options(
-    bootmode: BootMode,
+    bootmode: boot.BootMode,
     operation_type: PowerOnOperationType | None,
     keylock: PowerOnKeylock | None,
     profile_uuid: str | None,
@@ -184,7 +184,7 @@ class PowerOnActivation:
     instance cannot exist in an invalid combination.
     """
 
-    boot_mode: BootMode = "norm"
+    boot_mode: boot.BootMode = "norm"
     partition_profile_uuid: str | None = None
     operation_type: PowerOnOperationType | None = None
     keylock: PowerOnKeylock | None = None

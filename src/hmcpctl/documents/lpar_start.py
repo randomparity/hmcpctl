@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 
-from ..jobs.requests import BOOT_MODES, BootMode
+from hmcpctl.documents import boot
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,7 @@ class LparStartSettings:
             "description": "Automatic-start policy; false is explicit, omission preserves the native default. Does not activate the partition."
         },
     )
-    boot_mode: BootMode | None = field(
+    boot_mode: boot.BootMode | None = field(
         default=None,
         metadata={
             "description": "Firmware boot mode: norm, dd, ds, of or sms; AIX/Linux or VIOS only. Configures policy without activation."
@@ -49,7 +49,7 @@ class LparStartSettings:
             if value is not None and type(value) is not bool:
                 raise ValueError(f"{name} must be a Boolean or omitted")
         if self.boot_mode is not None and (
-            type(self.boot_mode) is not str or self.boot_mode not in BOOT_MODES
+            type(self.boot_mode) is not str or self.boot_mode not in boot.BOOT_MODES
         ):
             raise ValueError("boot_mode must be norm, dd, ds, of or sms")
         if (
