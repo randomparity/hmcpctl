@@ -7,6 +7,7 @@ import httpx
 import pytest
 from conftest import make_config
 
+from hmcpctl import errors
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.metrics.pcm import (
     fetch_metric_links,
@@ -138,7 +139,7 @@ async def test_lpar_metrics_require_owning_system():
 async def test_pcm_rejects_unknown_category_before_resolution():
     hmc = AsyncMock()
 
-    with pytest.raises(ValueError, match="category must be one of"):
+    with pytest.raises(errors.HMCValidationError, match="category must be one of"):
         await resolve_pcm_resource(hmc, "TypoCategory", LPAR_UUID)
 
     hmc.list_system_summaries.assert_not_awaited()

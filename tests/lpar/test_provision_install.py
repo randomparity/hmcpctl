@@ -1125,3 +1125,13 @@ def test_provision_change_location_tls_stops_after_recorded_network(
     assert result.lpar_uuid == LPAR and result.workflow_completed is False
     assert "private-provider-detail" not in str(result)
     assert any("HMCTLSFingerprintError" in warning for warning in result.warnings)
+
+
+def test_full_effect_journal_fails_before_provisioning_the_network(writes, monkeypatch):
+    monkeypatch.setattr(store, "MAX_EFFECTS", 2)
+    record = _submit(writes)
+    assert (record.state, record.outcome) == ("terminal", "failed")
+    assert record.warnings == (
+        "OperationFailed: effect_limit: an operation records at most 2 effects",
+    )
+    assert writes.calls == ["create"]

@@ -64,10 +64,10 @@ from typing import Any, Literal, Self, TypeVar
 import asyncssh
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError, HMCValidationError
 
 from ..audit import records as audit
 from ..config import HMCConfig
-from ..errors import HMCError
 from .transport import HMCCLIError, open_hmc_connection, run_hmc_command
 
 logger = logging.getLogger(__name__)
@@ -743,12 +743,12 @@ class ConsoleHandover:
         Raises:
 
             ConsoleHoldLostError: Another client's ``rmvterm`` ended the hold.
-            RuntimeError: The handover has ended, including a read still
+            HMCValidationError: The handover has ended, including a read still
                 pending when the ``hand_over()`` block exits.
         """
         chunk = await self._session._read_for(self)
         if chunk is None:
-            raise RuntimeError("the console handover has ended")
+            raise HMCValidationError("the console handover has ended")
         return chunk
 
 
@@ -774,7 +774,7 @@ class ConsoleRawChannel(ConsoleHandover):
 
         Raises:
 
-            RuntimeError: Raw mode has ended, or the session cannot write.
+            HMCValidationError: Raw mode has ended, or the session cannot write.
         """
         await self._writable._write_for(self, data, mode="exclusive", input_kind="raw")
 
@@ -878,10 +878,12 @@ class ConsoleSession:
             ConsoleHeldError: Another session holds the vterm (P1); the message
                 quotes the HMC output.
             HMCCLIError: ``mkvterm`` could not start or never confirmed acquisition.
-            RuntimeError: The session was already opened or closed.
+            HMCValidationError: The session was already opened or closed.
         """
         if self._state != "new" or self._close_task is not None:
-            raise RuntimeError("a console session opens once and never after close()")
+            raise HMCValidationError(
+                "a console session opens once and never after close()"
+            )
         await self._finish_acquire(
             await self._acquire("unheld", take_over=self._take_over)
         )
@@ -1017,7 +1019,7 @@ class ConsoleSession:
                 the read before returned the HMC's report, and :meth:`close`
                 issues no ``rmvterm``. The session never reconnects after it.
             HMCCLIError: A reconnect could not connect or acquire.
-            RuntimeError: The session is not open, or it was dropped.
+            HMCValidationError: The session is not open, or it was dropped.
         """
         if self._reconnect_task is not None:
             return await self._reconnect_outcome(self._reconnect_task)
@@ -1025,7 +1027,7 @@ class ConsoleSession:
             self._state in ("new", "opening", "unheld", "dropped")
             or self._close_task is not None
         ):
-            raise RuntimeError("the console session is not open")
+            raise HMCValidationError("the console session is not open")
         while True:
             await self._collecting.wait()
             if self._close_task is not None:
@@ -1136,7 +1138,7 @@ class ConsoleSession:
 
         Raises:
 
-            RuntimeError: The session is not held, or a handover or suspension
+            HMCValidationError: The session is not held, or a handover or suspension
                 is already active.
         """
         async with self._handed_over(ConsoleHandover(self), "hand_over()") as handover:
@@ -1171,7 +1173,7 @@ class ConsoleSession:
 
         Raises:
 
-            RuntimeError: The session is not held, or a handover or suspension
+            HMCValidationError: The session is not held, or a handover or suspension
                 is already active.
         """
         self._require_collecting("suspend()")
@@ -1196,11 +1198,11 @@ class ConsoleSession:
             ConsoleHeldError: The slot was taken meanwhile; the session stays
                 suspended and :meth:`resume` may be retried.
             HMCCLIError: ``mkvterm`` could not start or never confirmed acquisition.
-            RuntimeError: The session is not suspended, or :meth:`close` began
+            HMCValidationError: The session is not suspended, or :meth:`close` began
                 while this call ran (the new hold is then released).
         """
         if self._state != "suspended" or self._close_task is not None:
-            raise RuntimeError("resume() needs a suspended console session")
+            raise HMCValidationError("resume() needs a suspended console session")
         self._settled.clear()
         try:
             cancelled = await self._acquire("suspended")
@@ -1208,7 +1210,7 @@ class ConsoleSession:
             self._settled.set()
         if not cancelled and self._close_task is not None:
             await self.close()  # the teardown releases the hold this call acquired
-            raise RuntimeError("the console session was closed during resume()")
+            raise HMCValidationError("the console session was closed during resume()")
         await self._finish_acquire(cancelled)
 
     def _require_collecting(self, name: str) -> None:
@@ -1218,7 +1220,7 @@ class ConsoleSession:
             or self._owner is not self
             or self._reconnect_task is not None  # the consumer reads the gap first
         ):
-            raise RuntimeError(
+            raise HMCValidationError(
                 f"{name} needs an open console session with no pause active"
             )
 
@@ -1242,7 +1244,7 @@ class ConsoleSession:
         by a read or by scanning bytes received but not yet read.
         """
         if self._state == "opening":
-            raise RuntimeError(
+            raise HMCValidationError(
                 "close() cannot run while open() is in flight; cancel the opening task"
             )
         if self._close_task is None:
@@ -1379,7 +1381,7 @@ class WritableConsoleSession(ConsoleSession):
     and :meth:`send_sysrq` while the collector owns it, the
     :class:`ConsoleRawChannel` inside :meth:`raw_mode`. Otherwise, including
     while suspended, dropped, reconnecting, or closing, it raises
-    ``RuntimeError``. Writes never start or wait for a reconnect; a transport
+    ``HMCValidationError``. Writes never start or wait for a reconnect; a transport
     error on a write propagates, and the collector's read detects the drop.
     asyncssh queues a write's whole buffer before draining, so a returned write
     proves only that it was queued, and cancelling one does not withdraw it:
@@ -1404,7 +1406,7 @@ class WritableConsoleSession(ConsoleSession):
 
             TypeError: *data* is not ``bytes``.
             ValueError: *data* is empty.
-            RuntimeError: The session cannot write now (see the class docstring).
+            HMCValidationError: The session cannot write now (see the class docstring).
         """
         await self._write_for(self, data, mode="shared", input_kind="raw")
 
@@ -1423,7 +1425,7 @@ class WritableConsoleSession(ConsoleSession):
             TypeError: *prefix* is not ``bytes``.
             ValueError: *key* is not one printable ASCII character, or
                 *prefix* is empty.
-            RuntimeError: The session cannot write now (see the class docstring).
+            HMCValidationError: The session cannot write now (see the class docstring).
         """
         if not (isinstance(key, str) and len(key) == 1 and "!" <= key <= "~"):
             raise ValueError(
@@ -1448,7 +1450,7 @@ class WritableConsoleSession(ConsoleSession):
 
         Raises:
 
-            RuntimeError: The session is not held, or a pause is already active.
+            HMCValidationError: The session is not held, or a pause is already active.
         """
         async with self._handed_over(ConsoleRawChannel(self), "raw_mode()") as channel:
             yield channel
@@ -1474,7 +1476,7 @@ class WritableConsoleSession(ConsoleSession):
             or self._owner is not owner
             or not isinstance(stdin, _ConsoleStdin)
         ):
-            raise RuntimeError(
+            raise HMCValidationError(
                 "console write needs a held session whose channel this writer owns"
             )
         audit.record_console_write(

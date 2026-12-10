@@ -1,8 +1,8 @@
 """Run logical operations against the durable store (ADR 0190, ADR 0195).
 
 A warning keeps at most 512 characters and ``hmc_operation_status`` returns it to the
-agent. HMCError warnings contain only type and HTTP status; other exception messages and
-classifier reasons must carry no request arguments.
+agent. OperationFailed carries curated advice. Other HMC errors expose only their type
+and HTTP status. Exception messages and classifier reasons must carry no request arguments.
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ...errors import HMCError
+from hmcpctl.errors import HMCError, HMCOperationError, HMCValidationError
+
 from . import store
 from .holds import HoldRefused
 from .models import (
@@ -49,7 +50,7 @@ _ABSENT = object()
 _LOG = logging.getLogger(__name__)
 
 
-class OperationFailed(Exception):
+class OperationFailed(HMCOperationError):
     """The operation cannot proceed; every effect it recorded is accounted for.
 
     *result*, when given, is stored as the operation's result, as a returned body's is.
@@ -495,6 +496,8 @@ def _warning(detail: str, prefix: str = "", suffix: str = "") -> str:
 
 
 def _failure(exc: BaseException) -> str:
+    if isinstance(exc, OperationFailed):
+        return f"{type(exc).__name__}: {exc}"
     if isinstance(exc, HMCError):
         status = (
             f"HTTP {exc.status_code}"
@@ -710,7 +713,7 @@ class OperationContext:
         if recorded is not None and recorded.status == "applied":
             return recorded.identity or {}
         if recorded is not None and recorded.status != "not_applied":
-            raise RuntimeError(
+            raise HMCValidationError(
                 f"effect {key} is {recorded.status}; it must be reconciled first"
             )
         if recorded is None and len(self._effects) >= store.MAX_EFFECTS:

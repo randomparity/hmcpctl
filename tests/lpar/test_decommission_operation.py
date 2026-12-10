@@ -265,7 +265,7 @@ def test_a_resumed_ownership_refusal_names_no_selector(hmc, monkeypatch):
     resumed = _submit(hmc, "resume")
 
     assert (resumed.state, resumed.outcome) == ("paused", "needs_attention")
-    assert "PermissionError" in resumed.warnings[0]
+    assert resumed.warnings == ("HMCOperationError: HTTP status unavailable",)
     assert "aix-prod" not in " ".join(resumed.warnings)
 
 
@@ -881,3 +881,31 @@ def test_oversized_terminal_provenance_keeps_ledger(hmc, monkeypatch, failed):
     assert _statuses(record)["delete_lpar"] == "applied"
     with store.session() as conn:
         assert conn.execute("SELECT count(*) FROM ledger").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2, 2 + len(ADAPTERS)])
+def test_full_effect_journal_fails_before_another_decommission_write(
+    hmc, monkeypatch, limit
+):
+    monkeypatch.setattr(store, "MAX_EFFECTS", limit)
+    record = _submit(hmc)
+    assert (record.state, record.outcome) == ("terminal", "failed")
+    assert record.warnings == (
+        f"OperationFailed: effect_limit: an operation records at most {limit} effects",
+    )
+    assert len(record.effects) == limit
+    hmc.delete_logical_partition.assert_not_awaited()
+
+
+def test_ownership_refusal_after_power_off_pauses_without_another_write(
+    hmc, monkeypatch
+):
+    authorize = AsyncMock(side_effect=[None, None, PermissionError("private selector")])
+    monkeypatch.setattr(
+        ops, "authorize_decommission_lpar_ownership_snapshot", authorize
+    )
+    record = _submit(hmc)
+    assert (record.state, record.outcome) == ("paused", "needs_attention")
+    assert record.warnings == ("HMCOperationError: HTTP status unavailable",)
+    hmc.submit_job.assert_awaited_once()
+    hmc.delete_storage_mapping.assert_not_awaited()

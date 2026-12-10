@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from hmcpctl.client.client_resolution import summary_for
+from hmcpctl.errors import HMCValidationError
 
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
@@ -80,7 +81,7 @@ def guard_unresolved_partition_name(name: str, error: Exception) -> NoReturn:
     raise error
 
 
-class ResourceNotFoundError(ValueError):
+class ResourceNotFoundError(HMCValidationError):
     """A named resource selector did not resolve to an HMC resource."""
 
     def __init__(self, resource_kind: str, selector: str, message: str) -> None:

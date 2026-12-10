@@ -10,6 +10,7 @@ from typing import Any, Literal, cast, get_args
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar_io import validate_capacity_percent
+from hmcpctl.errors import HMCOperationError, HMCValidationError
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_names
 from hmcpctl.operations.virtualization.pcie import (
     eth_capacity_granularity,
@@ -150,11 +151,11 @@ class _VnicReadback:
     cause: Exception | None
 
 
-class VnicCapabilityError(RuntimeError):
+class VnicCapabilityError(HMCValidationError):
     """Raised when evidence does not admit a requested mutation."""
 
 
-class VnicPartialError(RuntimeError):
+class VnicPartialError(HMCOperationError):
     """Raised when a dispatched mutation cannot be fully reconciled."""
 
     def __init__(self, message: str, result: VnicChangeResult | VnicPolicyUpdateResult):

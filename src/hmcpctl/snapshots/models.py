@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from hmcpctl.errors import HMCValidationError
+
 FORMAT = "hmcpctl.lpar-snapshot"
 VERSION = 1
 MAX_SNAPSHOT_BYTES = 1024 * 1024
@@ -37,7 +39,7 @@ _RFC3339 = re.compile(
 )
 
 
-class SnapshotValidationError(ValueError):
+class SnapshotValidationError(HMCValidationError):
     """A safe, actionable snapshot validation diagnostic."""
 
     def __init__(

@@ -27,6 +27,7 @@ from hmcpctl.jobs import (
     power_off_lpar_job,
     wait_for_submitted_job,
 )
+from hmcpctl.operations.logical.engine import OperationFailed
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
 from hmcpctl.operations.lpar.ownership import (
     authorize_decommission_lpar_ownership_snapshot,
@@ -1011,6 +1012,8 @@ async def _detach_storage_mappings(
                 f"vios:{vios_uuid}/mapping:{mapping['mapping_id']}",
                 unmap,
             )
+        except OperationFailed:
+            raise
         except HMCError as exc:
             return WorkflowStep(
                 "detach_storage_mappings",
@@ -1052,6 +1055,8 @@ async def _detach_adapters(
                 f"lpar:{lpar_uuid}/{adapter['type']}:{adapter['uuid'].lower()}",
                 delete,
             )
+        except OperationFailed:
+            raise
         except HMCError as exc:
             return WorkflowStep(
                 "detach_adapters",
@@ -1213,6 +1218,8 @@ async def _power_step_with_errors(
         )
     except _StepFailed as exc:
         return exc.step
+    except OperationFailed:
+        raise
     except HMCError as exc:
         return WorkflowStep("power_off", "error", str(exc))
     if ran:
@@ -1237,6 +1244,8 @@ async def _delete_lpar_step(
             f"lpar:{lpar_uuid.lower()}",
             delete,
         )
+    except OperationFailed:
+        raise
     except HMCError as exc:
         return WorkflowStep("delete_lpar", "error", str(exc))
     return WorkflowStep("delete_lpar", "ok", {"lpar_uuid": lpar_uuid})

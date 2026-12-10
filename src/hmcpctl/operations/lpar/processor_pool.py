@@ -16,7 +16,7 @@ from hmcpctl.documents.lpar import (
 )
 from hmcpctl.documents.lpar_processors import bounded_processor_number
 from hmcpctl.documents.partition_profile import one
-from hmcpctl.errors import HMCError, HMCTLSFingerprintError
+from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.lpar.profiles.core import read_selected_native_profile
 from hmcpctl.operations.systems.processor_pool_update import (
     assignment_limit,
@@ -36,7 +36,7 @@ _UNITS = f"{_CURRENT}/CurrentProcessingUnits"
 _DESIRED = f"{_CONFIG}/DesiredProcessingUnits"
 
 
-class InsufficientPoolCapacityError(ValueError):
+class InsufficientPoolCapacityError(HMCValidationError):
     """The observed capacity of one configured target cannot admit this partition."""
 
 

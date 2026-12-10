@@ -5,8 +5,23 @@ from __future__ import annotations
 import pytest
 from conftest import live_fixture
 
+from hmcpctl import errors
 from hmcpctl.errors import MAX_ERROR_BODY_BYTES, HMCError
+from hmcpctl.operations.logical.engine import OperationFailed
+from hmcpctl.operations.logical.store import OperationRefused
+from hmcpctl.operations.lpar.processor_pool import InsufficientPoolCapacityError
+from hmcpctl.operations.lpar.provisioning.build import BuildFailed
+from hmcpctl.operations.lpar.provisioning.media import MediaMismatch
 from hmcpctl.operations.virtualization.adapters import classified_add_refusal
+from hmcpctl.operations.virtualization.pcie import (
+    PcieAssignmentPartialError,
+    PcieAssignmentUnavailableError,
+    SriovLogicalPortCapabilityError,
+    SriovLogicalPortPartialError,
+)
+from hmcpctl.operations.virtualization.vnic import VnicCapabilityError, VnicPartialError
+from hmcpctl.resource_identity import ResourceNotFoundError
+from hmcpctl.snapshots.models import SnapshotValidationError
 
 COOKIE = "tok-cookie-A1b2C3d4"
 SESSION = "tok-session-E5f6G7h8"
@@ -435,3 +450,38 @@ def test_names_the_closed_spelling_matched_stay_sources(
     error = HMCError("op", 500, body)
 
     assert str(error) == "op (HTTP 500): see <redacted> here"
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        ResourceNotFoundError,
+        OperationRefused,
+        InsufficientPoolCapacityError,
+        MediaMismatch,
+        SnapshotValidationError,
+        SriovLogicalPortCapabilityError,
+        VnicCapabilityError,
+        PcieAssignmentUnavailableError,
+    ],
+)
+def test_named_refusals_are_validation_errors(leaf):
+    assert issubclass(leaf, errors.HMCValidationError)
+    assert issubclass(errors.HMCValidationError, ValueError)
+    assert not issubclass(leaf, HMCError)
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        OperationFailed,
+        PcieAssignmentPartialError,
+        SriovLogicalPortPartialError,
+        VnicPartialError,
+        BuildFailed,
+    ],
+)
+def test_named_failures_are_operation_errors(leaf):
+    assert issubclass(leaf, errors.HMCOperationError)
+    assert issubclass(errors.HMCOperationError, HMCError)
+    assert not issubclass(leaf, ValueError)

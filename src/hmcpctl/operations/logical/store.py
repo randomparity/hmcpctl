@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast, get_args
 
+from hmcpctl.errors import HMCValidationError
+
 from ...config import UNRESOLVED_CONNECTION, ConfigError, resolve_connection_profile
 from .models import (
     EffectRecord,
@@ -85,7 +87,7 @@ _HOLDS_TABLE = """CREATE TABLE holds (
         created_at REAL NOT NULL, PRIMARY KEY (system_uuid, partition_uuid))"""
 
 
-class OperationRefused(ValueError):
+class OperationRefused(HMCValidationError):
     """A logical operation or status read refused before acting (ADR 0190)."""
 
     def __init__(self, reason: str, action: str) -> None:
@@ -687,7 +689,7 @@ def _reclaim_decommission_ledger(
     ):
         return
     if not conn.in_transaction:
-        raise RuntimeError(
+        raise HMCValidationError(
             "terminal decommission reclamation requires a write transaction"
         )
     conn.executemany(

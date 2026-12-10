@@ -20,6 +20,7 @@ import asyncssh
 import pytest
 from conftest import make_config
 
+from hmcpctl import errors
 from hmcpctl.client.core import HMCClient
 from hmcpctl.server_tools import console as server_console
 from hmcpctl.ssh.console import (
@@ -1177,18 +1178,18 @@ async def test_session_rejects_reopen_and_read_when_not_open():
     connect, run_command, probe_seconds = _session_patches(stream, probe)
     with connect as connect_mock, run_command, probe_seconds:
         session = ConsoleSession(_client(), "sys1", "lp1")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.read()
         await session.open()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.open()
         await session.close()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.read()
 
         closed_first = ConsoleSession(_client(), "sys1", "lp1")
         await closed_first.close()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await closed_first.open()
 
     assert connect_mock.await_count == 2  # the session and its probe only
@@ -1226,7 +1227,7 @@ async def test_session_close_during_open_is_refused():
         session = ConsoleSession(_client(), "sys1", "lp1")
         opening = asyncio.create_task(session.open())
         await asyncio.wait_for(entered.wait(), timeout=5)
-        with pytest.raises(RuntimeError, match="in flight"):
+        with pytest.raises(errors.HMCValidationError, match="in flight"):
             await session.close()
         finish.set()
         await opening
@@ -1405,7 +1406,7 @@ async def test_hand_over_keeps_the_hold_and_moves_the_channel():
                 assert not collector.done()
             assert await asyncio.wait_for(collector, timeout=5) == b"after"
             assert release.await_count == 0
-            with pytest.raises(RuntimeError, match="handover has ended"):
+            with pytest.raises(errors.HMCValidationError, match="handover has ended"):
                 await handover.read()
 
     assert release.await_count == 2  # close() only: rmvterm plus the probe's teardown
@@ -1438,20 +1439,20 @@ async def test_suspension_state_errors():
     connect, run_command, probe_seconds = _session_patches(stream, probe)
     with connect, run_command, probe_seconds:
         session = ConsoleSession(_client(), "sys1", "lp1")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.suspend()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.resume()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             async with session.hand_over():
                 pass
         async with session:
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await session.resume()
             async with session.hand_over():
-                with pytest.raises(RuntimeError):
+                with pytest.raises(errors.HMCValidationError):
                     await session.suspend()
-                with pytest.raises(RuntimeError):
+                with pytest.raises(errors.HMCValidationError):
                     async with session.hand_over():
                         pass
 
@@ -1622,7 +1623,7 @@ async def test_close_during_resume_releases_new_hold():
         await asyncio.sleep(0)
         assert not closing.done()
         finish.set()
-        with pytest.raises(RuntimeError, match="closed during resume"):
+        with pytest.raises(errors.HMCValidationError, match="closed during resume"):
             await resuming
         assert await closing is True
 
@@ -1751,9 +1752,9 @@ async def test_reconnect_into_held_vterm_raises_typed_error_without_rmvterm():
         with pytest.raises(ConsoleHeldAfterDropError, match="take_over=True") as caught:
             await session.read()
         assert isinstance(caught.value, ConsoleHeldError)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.read()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.suspend()
         assert await session.close() is False
 
@@ -1806,7 +1807,7 @@ async def test_read_timeout_during_reconnect_keeps_the_gap():
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(session.read(), 0.05)
             assert entered.is_set()
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 async with session.hand_over():
                     pass
             finish.set()
@@ -1815,7 +1816,7 @@ async def test_read_timeout_during_reconnect_keeps_the_gap():
             async with asyncio.timeout(5):
                 while not reconnect.done():
                     await asyncio.sleep(0)
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await session.suspend()  # the unread gap comes first
             assert await asyncio.wait_for(session.read(), 5) == KEEPALIVE_GAP
             assert await session.read() == BANNER
@@ -2018,7 +2019,7 @@ async def test_reconnect_pipe_failure_leaves_session_dropped():
         assert await session.read() == BANNER
         with pytest.raises(OSError, match="Too many open files"):
             await session.read()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await asyncio.wait_for(session.read(), timeout=5)
         assert await session.close() is False
 
@@ -2196,15 +2197,15 @@ async def test_raw_mode_is_exclusive_and_returns_to_collection():
                 collector = asyncio.create_task(session.read())
                 assert await channel.read() == b"$OK#9a"
                 await channel.write(b"$g#67")
-                with pytest.raises(RuntimeError):
+                with pytest.raises(errors.HMCValidationError):
                     await session.write(b"x")
-                with pytest.raises(RuntimeError):
+                with pytest.raises(errors.HMCValidationError):
                     await session.send_sysrq("c", prefix=b"\x0f")
                 await asyncio.sleep(0)
                 assert not collector.done()
                 assert release.await_count == 0
             assert await asyncio.wait_for(collector, 5) == b"after"
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await channel.write(b"late")
             await session.write(b"y")
         assert opener.await_count == 2  # the stream and the release probe only
@@ -2222,7 +2223,7 @@ async def test_raw_mode_refuses_while_another_pause_is_active():
     )
     with connect, run_command, probe_seconds, _audited():
         async with _writable() as session, session.hand_over():
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 async with session.raw_mode():
                     pass
 
@@ -2241,15 +2242,15 @@ async def test_writes_are_refused_inside_hand_over_while_suspended_and_after_clo
         session = _writable()
         await session.open()
         async with session.hand_over():
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await session.write(b"x")
         assert await session.suspend() is True
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.write(b"x")
         await session.resume()
         await session.write(b"z")  # a resumed session writes to its new stream
         assert await session.close() is True
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.write(b"x")
 
     assert record.call_count == 1
@@ -2280,13 +2281,13 @@ async def test_writes_are_refused_while_dropped_and_follow_a_reconnect():
                 TimeoutError
             ):  # the reconnect keeps running for the next read
                 await asyncio.wait_for(session.read(), 0.05)
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await session.write(b"x")  # the reconnect is in flight
             gate.set()
             async with asyncio.timeout(5):
                 while session._state != "held":
                     await asyncio.sleep(0)
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await session.write(b"x")  # held again, but the gap is still unread
             assert await session.read() == KEEPALIVE_GAP
             await session.write(b"y")
@@ -2307,7 +2308,7 @@ async def test_writes_are_refused_after_a_reconnect_meets_a_held_console():
         assert await session.read() == BANNER
         with pytest.raises(ConsoleHeldAfterDropError):
             await session.read()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(errors.HMCValidationError):
             await session.write(b"x")
         assert await session.close() is False
 
@@ -2341,7 +2342,7 @@ async def test_a_drop_in_raw_mode_reaches_the_raw_holder_and_reconnects_after_th
                 "the SSH connection closed", False
             )
             await session.write(b"y")
-            with pytest.raises(RuntimeError):
+            with pytest.raises(errors.HMCValidationError):
                 await channel.write(b"late")
             assert release.await_count == 0
 

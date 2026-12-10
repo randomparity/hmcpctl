@@ -969,6 +969,8 @@ class _Run:
         self.assignment_steps = ()
         try:
             identity = await self.ctx.effect(key, EFFECT_KINDS[key], target, write)
+        except OperationFailed:
+            raise
         except _LEG_ERRORS as exc:
             if definite and isinstance(exc, EffectNotApplied):
                 raise

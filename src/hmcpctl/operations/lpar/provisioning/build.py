@@ -16,6 +16,7 @@ import tempfile
 from collections.abc import Generator
 
 from hmcpctl.config import BUILD_TARGET
+from hmcpctl.errors import HMCOperationError
 from hmcpctl.operations.lpar.provisioning.media import MAX_PRODUCER_RESULT_BYTES
 
 BUILD_TIMEOUT_SECONDS = 3600.0
@@ -23,7 +24,7 @@ _CHUNK = 8192
 _DRAIN_SECONDS = 5.0
 
 
-class BuildFailed(Exception):
+class BuildFailed(HMCOperationError):
     """The build entry produced no usable output; names the cause, never the output."""
 
 
