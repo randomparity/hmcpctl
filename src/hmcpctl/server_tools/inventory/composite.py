@@ -14,7 +14,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="lpar.summary", target_kind="lpar")
+@tool
 def hmc_lpar_summary(
     lpar_name_or_uuid: str,
     *,
@@ -45,7 +45,7 @@ def hmc_lpar_summary(
     return with_client(summary, profile=profile)
 
 
-@tool(effect="read", operation="system.summary", target_kind="managed_system")
+@tool
 def hmc_system_summary(
     system_name_or_uuid: str,
     profile: str | None = None,

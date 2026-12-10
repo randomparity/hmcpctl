@@ -28,13 +28,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-# vNIC assignments name a nested VIOS that target extraction cannot authorize.
-@tool(
-    effect="mutate",
-    operation="lpar.create",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_create_lpar(
     system_name_or_uuid: str,
     name: str,

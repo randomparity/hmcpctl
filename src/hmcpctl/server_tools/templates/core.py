@@ -18,7 +18,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="template.list", target_kind="console")
+@tool
 def hmc_list_partition_templates(profile: str | None = None) -> list[dict[str, Any]]:
     """List all partition templates in the HMC template library.
 
@@ -29,7 +29,7 @@ def hmc_list_partition_templates(profile: str | None = None) -> list[dict[str, A
     return with_client(list_partition_templates, profile=profile)
 
 
-@tool(effect="read", operation="template.get", target_kind="template")
+@tool
 def hmc_get_partition_template(
     template_uuid: str, profile: str | None = None
 ) -> dict[str, Any] | None:
@@ -48,7 +48,7 @@ def hmc_get_partition_template(
     )
 
 
-@tool(effect="mutate", operation="template.deploy", target_kind="managed_system")
+@tool
 def hmc_deploy_partition_template(
     draft_template_uuid: str,
     target_system_name_or_uuid: str,

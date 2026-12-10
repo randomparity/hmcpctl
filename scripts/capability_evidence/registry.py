@@ -30,7 +30,6 @@ def _bound_handlers() -> dict[str, Callable[..., object]]:
     from fastmcp import FastMCP
 
     from hmcpctl.authorization.access_policy import AccessPolicy
-    from hmcpctl.server_tools.catalog import TOOL_SECURITY
     from hmcpctl.server_tools.gateway import gateway_handlers
     from hmcpctl.server_tools.inventory.logical import (
         INVENTORY_TOOL_NAME,
@@ -52,6 +51,7 @@ def _bound_handlers() -> dict[str, Callable[..., object]]:
         RECONFIGURE_TOOL_NAME,
         reconfigure_handler,
     )
+    from hmcpctl.tool_catalog import TOOL_SECURITY
 
     bound = gateway_handlers(FastMCP(name="capability-inventory"), TOOL_SECURITY)
     handlers = {name: handler for name, (handler, _security) in bound.items()}
@@ -78,7 +78,8 @@ def _bound_handlers() -> dict[str, Callable[..., object]]:
 
 def discover_registry() -> tuple[RegistryTool, ...]:
     from hmcpctl.server_tools import command, permissions
-    from hmcpctl.server_tools.catalog import TOOL_MODULES, TOOL_SECURITY
+    from hmcpctl.server_tools.catalog import TOOL_MODULES
+    from hmcpctl.tool_catalog import TOOL_SECURITY
 
     modules = (*TOOL_MODULES, command, permissions)
     composed = _bound_handlers()

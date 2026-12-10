@@ -12,11 +12,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(
-    effect="read",
-    operation="system.get_proc_compat_modes",
-    target_kind="managed_system",
-)
+@tool
 def hmc_get_proc_compat_modes(
     system_name_or_uuid: str, profile: str | None = None
 ) -> list[str]:
@@ -34,7 +30,7 @@ def hmc_get_proc_compat_modes(
     )
 
 
-@tool(effect="read", operation="memory_pool.list", target_kind="managed_system")
+@tool
 def hmc_list_memory_pools(
     system_name_or_uuid: str, profile: str | None = None
 ) -> list[dict[str, Any]]:
@@ -55,9 +51,7 @@ def hmc_list_memory_pools(
     )
 
 
-@tool(
-    effect="destructive", operation="memory_pool.remove", target_kind="managed_system"
-)
+@tool
 def hmc_remove_memory_pool(system_name_or_uuid: str, profile: str | None = None) -> str:
     """Remove the system's shared memory pool after server-side validation.
 

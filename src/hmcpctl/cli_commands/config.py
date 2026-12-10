@@ -352,7 +352,8 @@ GENERATION_FAILED: Final = 4
 
 def _render_validated_legacy_policy() -> str:
     """Render and validate the generated legacy-equivalent policy once."""
-    from ..server_tools.catalog import TOOL_SECURITY
+    from hmcpctl.tool_catalog import TOOL_SECURITY
+
     from .legacy_policy import (
         compile_rendered_policy,
         legacy_connections,

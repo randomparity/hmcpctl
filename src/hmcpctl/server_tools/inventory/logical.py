@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 
 from fastmcp import FastMCP
 
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..._app import with_client
@@ -33,11 +34,7 @@ from ...tool_registry import (
 from ..delegation import authorize_as
 
 INVENTORY_TOOL_NAME = "hmc_inventory"
-# "console" and not exhaustive, as hmc_operation_status: a list of selectors has no
-# selector shape, so the delegated tools carry the target bound (ADR 0196 Decision 4).
-INVENTORY_SECURITY = ToolSecurity(
-    effect="read", operation="inventory.logical", target_kind="console"
-)
+INVENTORY_SECURITY = TOOL_SECURITY[INVENTORY_TOOL_NAME]
 
 
 def _admitter(

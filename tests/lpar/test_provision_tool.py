@@ -68,10 +68,10 @@ from hmcpctl.operations.lpar.provisioning.core import (
     preview_provision,
     validate_provision_assignments,
 )
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar.provision import delegated_tools, provision_handler
 from hmcpctl.ssh.affinity import MinimumAffinityPolicy
 from hmcpctl.ssh.transport import HMCCLIError
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 
 @pytest.fixture(autouse=True)

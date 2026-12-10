@@ -6,7 +6,8 @@ from collections.abc import Callable
 
 from fastmcp import FastMCP
 
-from hmcpctl.tool_security import Authorize, ToolSecurity
+from hmcpctl.tool_catalog import TOOL_SECURITY
+from hmcpctl.tool_security import Authorize
 
 from .._app import run_sync
 from ..config import build_config
@@ -39,11 +40,7 @@ def hmc_run_command(cmd: str, profile: str | None = None) -> str:
     )
 
 
-HMC_RUN_COMMAND_SECURITY = ToolSecurity(
-    effect="arbitrary-command",
-    operation="command.run",
-    target_kind="console",
-)
+HMC_RUN_COMMAND_SECURITY = TOOL_SECURITY["hmc_run_command"]
 validate_security(HMC_RUN_COMMAND_SECURITY, hmc_run_command)
 
 

@@ -20,7 +20,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="system_profile.list", target_kind="managed_system")
+@tool
 def hmc_list_system_profiles(
     system_name_or_uuid: str,
     name: str | None = None,
@@ -52,12 +52,7 @@ def hmc_list_system_profiles(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="system_profile.create",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_create_system_profile(
     system_name_or_uuid: str,
     name: str,
@@ -98,12 +93,7 @@ def hmc_create_system_profile(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="system_profile.update",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_update_system_profile(
     system_name_or_uuid: str,
     name: str,
@@ -146,12 +136,7 @@ def hmc_update_system_profile(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="system_profile.delete",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_delete_system_profile(
     system_name_or_uuid: str,
     name: str,
@@ -183,13 +168,7 @@ def hmc_delete_system_profile(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="system_profile.activate",
-    system_partition_write=True,
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_activate_system_profile(
     system_name_or_uuid: str,
     name: str,

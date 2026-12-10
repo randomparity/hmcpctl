@@ -66,7 +66,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="lpar.get_minimum_affinity_policy", target_kind="lpar")
+@tool
 def hmc_get_minimum_affinity_policy(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> MinimumAffinityPolicyResult:
@@ -86,7 +86,7 @@ def hmc_get_minimum_affinity_policy(
     )
 
 
-@tool(effect="mutate", operation="lpar.set_minimum_affinity_policy", target_kind="lpar")
+@tool
 def hmc_set_minimum_affinity_policy(
     lpar_name_or_uuid: str,
     policy: MinimumAffinityPolicy,
@@ -120,7 +120,7 @@ def hmc_set_minimum_affinity_policy(
     )
 
 
-@tool(effect="read", operation="lpar.get_memopt_score", target_kind="lpar")
+@tool
 def hmc_get_lpar_memopt_score(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> dict[str, object]:
@@ -140,7 +140,7 @@ def hmc_get_lpar_memopt_score(
     )
 
 
-@tool(effect="read", operation="lpar.list_memopt_scores", target_kind="managed_system")
+@tool
 def hmc_list_lpar_memopt_scores(
     lpar_name_or_uuid: str | None = None,
     *,
@@ -163,7 +163,7 @@ def hmc_list_lpar_memopt_scores(
     )
 
 
-@tool(effect="read", operation="system.get_memopt_score", target_kind="managed_system")
+@tool
 def hmc_get_system_memopt_score(
     system_name_or_uuid: str, profile: str | None = None
 ) -> dict[str, object]:
@@ -180,7 +180,7 @@ def hmc_get_system_memopt_score(
     )
 
 
-@tool(effect="read", operation="lpar.plan_memopt_scores", target_kind="managed_system")
+@tool
 def hmc_plan_lpar_memopt_scores(
     system_name_or_uuid: str,
     prioritized: MemoptLparSelector | None = None,
@@ -205,7 +205,7 @@ def hmc_plan_lpar_memopt_scores(
     )
 
 
-@tool(effect="read", operation="system.plan_memopt_score", target_kind="managed_system")
+@tool
 def hmc_plan_system_memopt_score(
     system_name_or_uuid: str,
     prioritized: MemoptLparSelector | None = None,
@@ -230,11 +230,7 @@ def hmc_plan_system_memopt_score(
     )
 
 
-@tool(
-    effect="read",
-    operation="resource_group.list_memopt_scores",
-    target_kind="managed_system",
-)
+@tool
 def hmc_list_resource_group_memopt_scores(
     system_name_or_uuid: str,
     selector: MemoptResourceGroupSelector | None = None,
@@ -256,11 +252,7 @@ def hmc_list_resource_group_memopt_scores(
     )
 
 
-@tool(
-    effect="read",
-    operation="resource_group.plan_memopt_scores",
-    target_kind="managed_system",
-)
+@tool
 def hmc_plan_resource_group_memopt_scores(
     system_name_or_uuid: str,
     selector: MemoptResourceGroupSelector | None = None,
@@ -282,7 +274,7 @@ def hmc_plan_resource_group_memopt_scores(
     )
 
 
-@tool(effect="read", operation="lpar.get_description", target_kind="lpar")
+@tool
 def hmc_get_lpar_description(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> str:
@@ -303,7 +295,7 @@ def hmc_get_lpar_description(
     )
 
 
-@tool(effect="mutate", operation="lpar.set_description", target_kind="lpar")
+@tool
 def hmc_set_lpar_description(
     lpar_name_or_uuid: str,
     description: str,
@@ -357,7 +349,7 @@ def hmc_set_lpar_description(
     )
 
 
-@tool(effect="read", operation="lpar.get_msp", target_kind="lpar")
+@tool
 def hmc_get_lpar_msp(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> bool:
@@ -378,7 +370,7 @@ def hmc_get_lpar_msp(
     )
 
 
-@tool(effect="mutate", operation="lpar.set_msp", target_kind="lpar")
+@tool
 def hmc_set_lpar_msp(
     lpar_name_or_uuid: str,
     enabled: bool,
@@ -412,7 +404,7 @@ def hmc_set_lpar_msp(
     )
 
 
-@tool(effect="read", operation="lpar.get_proc_compat", target_kind="lpar")
+@tool
 def hmc_get_lpar_proc_compat(
     lpar_name_or_uuid: str,
     profile_name: str | None = None,
@@ -442,7 +434,7 @@ def hmc_get_lpar_proc_compat(
     )
 
 
-@tool(effect="mutate", operation="lpar.set_proc_compat", target_kind="lpar")
+@tool
 def hmc_set_lpar_proc_compat(
     lpar_name_or_uuid: str,
     mode: ProcessorCompatibilityMode,
@@ -484,7 +476,7 @@ def hmc_set_lpar_proc_compat(
     )
 
 
-@tool(effect="mutate", operation="lpar.configure", target_kind="lpar")
+@tool
 def hmc_configure_lpar(
     lpar_name_or_uuid: str,
     settings: LparSettings,
@@ -526,7 +518,7 @@ def hmc_configure_lpar(
     )
 
 
-@tool(effect="read", operation="lpar.get_settings", target_kind="lpar")
+@tool
 def hmc_get_lpar_settings(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> LparSettings:
@@ -545,7 +537,7 @@ def hmc_get_lpar_settings(
     )
 
 
-@tool(effect="mutate", operation="lpar.configure_reporting", target_kind="lpar")
+@tool
 def hmc_configure_lpar_reporting(
     lpar_name_or_uuid: str,
     settings: LparReportingSettings,
@@ -580,7 +572,7 @@ def hmc_configure_lpar_reporting(
     )
 
 
-@tool(effect="read", operation="lpar.get_reporting_settings", target_kind="lpar")
+@tool
 def hmc_get_lpar_reporting_settings(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> LparReportingSettings:
@@ -602,7 +594,7 @@ def hmc_get_lpar_reporting_settings(
     )
 
 
-@tool(effect="read", operation="lpar.get_vtpm_settings", target_kind="lpar")
+@tool
 def hmc_get_lpar_vtpm_settings(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> VtpmState:
@@ -621,7 +613,7 @@ def hmc_get_lpar_vtpm_settings(
     )
 
 
-@tool(effect="destructive", operation="lpar.configure_vtpm", target_kind="lpar")
+@tool
 def hmc_configure_lpar_vtpm(
     lpar_name_or_uuid: str,
     settings: LparVtpmSettings,
@@ -658,7 +650,7 @@ def hmc_configure_lpar_vtpm(
     )
 
 
-@tool(effect="read", operation="lpar.get_security_policy", target_kind="lpar")
+@tool
 def hmc_get_lpar_security_policy(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> SecurityPolicyState:
@@ -679,9 +671,7 @@ def hmc_get_lpar_security_policy(
     )
 
 
-@tool(
-    effect="destructive", operation="lpar.configure_security_policy", target_kind="lpar"
-)
+@tool
 def hmc_configure_lpar_security_policy(
     lpar_name_or_uuid: str,
     settings: LparSecurityPolicy,
@@ -718,7 +708,7 @@ def hmc_configure_lpar_security_policy(
     )
 
 
-@tool(effect="mutate", operation="lpar.set_accelerator_qos", target_kind="lpar")
+@tool
 def hmc_set_lpar_accelerator_qos(
     lpar_name_or_uuid: str,
     change: LparAcceleratorQos,

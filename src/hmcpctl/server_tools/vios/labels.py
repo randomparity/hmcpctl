@@ -12,7 +12,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="vios_label.list_fc_ports", target_kind="managed_system")
+@tool
 def hmc_list_vios_fc_port_labels(
     system_name_or_uuid: str,
     vios_name: str | None = None,
@@ -35,7 +35,7 @@ def hmc_list_vios_fc_port_labels(
     )
 
 
-@tool(effect="mutate", operation="vios_label.set_fc_port", target_kind="managed_system")
+@tool
 def hmc_set_vios_fc_port_label(
     system_name_or_uuid: str,
     label: str,
@@ -67,11 +67,7 @@ def hmc_set_vios_fc_port_label(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="vios_label.remove_fc_port",
-    target_kind="managed_system",
-)
+@tool
 def hmc_remove_vios_fc_port_label(
     system_name_or_uuid: str,
     port_name: str,
@@ -100,9 +96,7 @@ def hmc_remove_vios_fc_port_label(
     )
 
 
-@tool(
-    effect="read", operation="vios_label.list_vfc_groups", target_kind="managed_system"
-)
+@tool
 def hmc_list_vios_vfc_group_labels(
     system_name_or_uuid: str, profile: str | None = None
 ) -> list[dict[str, str]]:
@@ -120,11 +114,7 @@ def hmc_list_vios_vfc_group_labels(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="vios_label.create_vfc_group",
-    target_kind="managed_system",
-)
+@tool
 def hmc_create_vios_vfc_group_label(
     system_name_or_uuid: str,
     label: str,
@@ -153,11 +143,7 @@ def hmc_create_vios_vfc_group_label(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="vios_label.update_vfc_group",
-    target_kind="managed_system",
-)
+@tool
 def hmc_update_vios_vfc_group_label(
     system_name_or_uuid: str,
     label: str,
@@ -192,11 +178,7 @@ def hmc_update_vios_vfc_group_label(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="vios_label.remove_vfc_group",
-    target_kind="managed_system",
-)
+@tool
 def hmc_remove_vios_vfc_group_label(
     system_name_or_uuid: str, label: str, profile: str | None = None
 ) -> dict[str, object]:

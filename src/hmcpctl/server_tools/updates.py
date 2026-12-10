@@ -26,7 +26,7 @@ from ..tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="destructive", operation="update.console", target_kind="console")
+@tool
 def hmc_update_console_software(
     console_uuid: str,
     repository: ConsoleUpdateSource,
@@ -71,7 +71,7 @@ def hmc_update_console_software(
     )
 
 
-@tool(effect="mutate", operation="update.list_ptfs", target_kind="console")
+@tool
 def hmc_submit_available_hmc_ptfs_query(
     console_uuid: str,
     profile: str | None = None,
@@ -108,7 +108,7 @@ def hmc_submit_available_hmc_ptfs_query(
     )
 
 
-@tool(effect="destructive", operation="update.vios", target_kind="vios")
+@tool
 def hmc_vios_update(
     vios_name_or_uuid: str,
     repository: VIOSUpdateSource,
@@ -147,7 +147,7 @@ def hmc_vios_update(
     )
 
 
-@tool(effect="destructive", operation="upgrade.vios", target_kind="vios")
+@tool
 def hmc_vios_upgrade(
     vios_name_or_uuid: str,
     repository: VIOSUpgradeSource,
@@ -186,12 +186,7 @@ def hmc_vios_upgrade(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="update.firmware",
-    system_partition_write=True,
-    target_kind="managed_system",
-)
+@tool
 def hmc_update_firmware(
     system_name_or_uuid: str,
     platform_update: PlatformUpdateParameter,

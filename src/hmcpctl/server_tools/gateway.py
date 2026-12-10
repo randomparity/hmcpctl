@@ -29,6 +29,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import Tool, ToolResult
 from mcp.types import TextContent
 
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..documents.storage import check_volume_names
@@ -97,20 +98,8 @@ MAX_SEARCH_RESULTS = 20
 MAX_ARGUMENT_BYTES = 64 * 1024
 _MAX_SUMMARY_CHARACTERS = 200
 
-SEARCH_SECURITY = ToolSecurity(
-    effect="read",
-    operation="tools.search",
-    target_kind="none",
-    connection_argument=None,
-)
-# `destructive` because it reaches every registered tool of that class, so a
-# client's approval prompt is never milder than the tool it ends up running.
-INVOKE_SECURITY = ToolSecurity(
-    effect="destructive",
-    operation="tools.invoke",
-    target_kind="none",
-    connection_argument=None,
-)
+SEARCH_SECURITY = TOOL_SECURITY[SEARCH_TOOL_NAME]
+INVOKE_SECURITY = TOOL_SECURITY[INVOKE_TOOL_NAME]
 
 # One message for an unknown, policy-withheld and disabled name, so the reply
 # cannot be used to probe what the policy hides.

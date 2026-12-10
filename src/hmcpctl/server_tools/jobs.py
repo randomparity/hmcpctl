@@ -10,18 +10,7 @@ from ..tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-# Not exhaustive: `job_href` is a caller-supplied URI whose path replaces the
-# `job_id` selector outright — `client.get_job_entry` fetches `urlparse(job_href).path`
-# and never looks at `job_id`. A `targets` table would therefore authorize one
-# job identity while the server reads another, so ADR 0039 grants this tool only
-# under `targets = "all-targets"`. ADR 0036 already noted that a job identifier
-# is minted by the HMC at runtime and so cannot usefully appear in an allowlist.
-@tool(
-    effect="read",
-    operation="job.get",
-    target_kind="job",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_get_job(
     job_id: str,
     job_href: str | None = None,
@@ -71,18 +60,7 @@ def hmc_get_job(
     return with_client(operation, profile=profile)
 
 
-# Not exhaustive: `job_href` is a caller-supplied URI whose path replaces the
-# `job_id` selector outright — `client.get_job_entry` fetches `urlparse(job_href).path`
-# and never looks at `job_id`. A `targets` table would therefore authorize one
-# job identity while the server reads another, so ADR 0039 grants this tool only
-# under `targets = "all-targets"`. ADR 0036 already noted that a job identifier
-# is minted by the HMC at runtime and so cannot usefully appear in an allowlist.
-@tool(
-    effect="read",
-    operation="job.wait",
-    target_kind="job",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_wait_for_job(
     job_id: str,
     timeout_seconds: int = 300,

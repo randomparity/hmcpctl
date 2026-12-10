@@ -19,7 +19,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="pmem.list_volumes", target_kind="managed_system")
+@tool
 def hmc_list_persistent_memory_volumes(
     lpar_name_or_uuid: str | None = None,
     limit: int | None = None,
@@ -46,7 +46,7 @@ def hmc_list_persistent_memory_volumes(
     )
 
 
-@tool(effect="read", operation="pmem.get_volume", target_kind="managed_system")
+@tool
 def hmc_get_persistent_memory_volume(
     system_name_or_uuid: str, volume: str, profile: str | None = None
 ) -> PersistentMemoryVolume:
@@ -63,7 +63,7 @@ def hmc_get_persistent_memory_volume(
     )
 
 
-@tool(effect="mutate", operation="pmem.create_volume", target_kind="lpar")
+@tool
 def hmc_create_persistent_memory_volume(
     lpar_name_or_uuid: str,
     name: str,
@@ -105,7 +105,7 @@ def hmc_create_persistent_memory_volume(
     )
 
 
-@tool(effect="mutate", operation="pmem.rename_volume", target_kind="lpar")
+@tool
 def hmc_rename_persistent_memory_volume(
     lpar_name_or_uuid: str,
     volume: str,
@@ -139,7 +139,7 @@ def hmc_rename_persistent_memory_volume(
     )
 
 
-@tool(effect="destructive", operation="pmem.delete_volume", target_kind="lpar")
+@tool
 def hmc_delete_persistent_memory_volume(
     lpar_name_or_uuid: str,
     volume: str,

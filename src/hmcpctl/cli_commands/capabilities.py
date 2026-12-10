@@ -9,7 +9,7 @@ from typing import cast
 import typer
 
 from hmcpctl.operation_maturity import operation_maturity
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.tool_security import ToolSecurity
 
 from .output import VerbatimTable, console, print_json

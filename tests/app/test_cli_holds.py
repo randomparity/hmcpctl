@@ -17,8 +17,7 @@ from hmcpctl.cli import app
 from hmcpctl.cli_commands import holds as hold_commands
 from hmcpctl.cli_commands.tool_mirrors import CLI_TOOL_MIRRORS
 from hmcpctl.operations.logical import holds, store
-from hmcpctl.server_tools.catalog import TOOL_SECURITY
-from hmcpctl.tool_registry import hold_guarded
+from hmcpctl.tool_catalog import TOOL_SECURITY, hold_guarded
 
 RUNNER = CliRunner()
 SYS = "0b3f9a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"

@@ -16,7 +16,7 @@ from hmcpctl.authorization.access_policy import compile_access_policy
 from hmcpctl.call_context import HOLD_EXEMPT_TOOLS
 from hmcpctl.operations.logical import holds
 from hmcpctl.server import PRIMARY_TOOLS, TOOL_SECURITY, create_mcp
-from hmcpctl.tool_registry import hold_guarded
+from hmcpctl.tool_catalog import hold_guarded
 
 HANDOFF = "hmc_prepare_host_handoff"
 SYS = "0000000a-0000-4000-8000-000000000000"

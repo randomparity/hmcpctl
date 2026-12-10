@@ -36,7 +36,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="console.info", target_kind="console")
+@tool
 def hmc_get_console_info(profile: str | None = None) -> dict[str, Any] | None:
     """Get HMC version, network configuration and links to managed systems.
 
@@ -49,12 +49,7 @@ def hmc_get_console_info(profile: str | None = None) -> dict[str, Any] | None:
     return with_client(lambda hmc: hmc.get_console_info(), profile=profile)
 
 
-@tool(
-    effect="read",
-    operation="config.list_hosts",
-    target_kind="none",
-    connection_argument=None,
-)
+@tool
 def hmc_list_configured_hosts() -> dict[str, Any]:
     """List all configured HMC profiles from the platform-native TOML config.
 
@@ -69,7 +64,7 @@ def hmc_list_configured_hosts() -> dict[str, Any]:
     return config_inventory()
 
 
-@tool(effect="read", operation="system.list", target_kind="console")
+@tool
 def hmc_list_systems(
     state: str | None = None,
     profile: str | None = None,
@@ -100,7 +95,7 @@ def hmc_list_systems(
     )
 
 
-@tool(effect="read", operation="lpar.list", target_kind="managed_system")
+@tool
 def hmc_list_lpars(
     system_name_or_uuid: str | None = None,
     state: PartitionState | None = None,
@@ -139,7 +134,7 @@ def hmc_list_lpars(
     )
 
 
-@tool(effect="read", operation="lpar.get", target_kind="lpar")
+@tool
 def hmc_get_lpar(
     lpar_name_or_uuid: str,
     *,
@@ -165,7 +160,7 @@ def hmc_get_lpar(
     )
 
 
-@tool(effect="read", operation="lpar.get_state", target_kind="lpar")
+@tool
 def hmc_get_lpar_state(
     lpar_name_or_uuid: str,
     *,
@@ -191,7 +186,7 @@ def hmc_get_lpar_state(
     )
 
 
-@tool(effect="read", operation="vios.list", target_kind="managed_system")
+@tool
 def hmc_list_vios(
     system_name_or_uuid: str | None = None,
     state: PartitionState | None = None,
@@ -224,7 +219,7 @@ def hmc_list_vios(
     )
 
 
-@tool(effect="read", operation="vios.get", target_kind="vios")
+@tool
 def hmc_get_vios_storage_detail(
     vios_name_or_uuid: str,
     profile: str | None = None,
@@ -248,7 +243,7 @@ def hmc_get_vios_storage_detail(
     )
 
 
-@tool(effect="read", operation="console.list_resources", target_kind="console")
+@tool
 def hmc_list_resources(
     resource_type: str,
     profile: str | None = None,
@@ -275,7 +270,7 @@ def hmc_list_resources(
     )
 
 
-@tool(effect="read", operation="system.get", target_kind="managed_system")
+@tool
 def hmc_get_system(
     system_name_or_uuid: str, profile: str | None = None
 ) -> dict[str, Any] | None:
@@ -295,12 +290,7 @@ def hmc_get_system(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="system.modify",
-    system_partition_write=True,
-    target_kind="managed_system",
-)
+@tool
 def hmc_modify_system(
     system_name_or_uuid: str,
     new_name: str | None = None,
@@ -341,12 +331,7 @@ def hmc_modify_system(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="system.power_on",
-    system_partition_write=True,
-    target_kind="managed_system",
-)
+@tool
 def hmc_power_on_system(
     system_name_or_uuid: str,
     wait: bool = False,
@@ -378,12 +363,7 @@ def hmc_power_on_system(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="system.power_off",
-    system_partition_write=True,
-    target_kind="managed_system",
-)
+@tool
 def hmc_power_off_system(
     system_name_or_uuid: str,
     immediate: bool = False,

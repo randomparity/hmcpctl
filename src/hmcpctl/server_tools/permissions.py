@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from fastmcp import FastMCP
 from pydantic import ValidationError
 
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..authorization.access_policy import (
@@ -166,12 +167,7 @@ class EffectivePermissions:
     power_ownership_guards: tuple[PowerOwnershipGuard, ...]
 
 
-EFFECTIVE_PERMISSIONS_SECURITY = ToolSecurity(
-    effect="read",
-    operation="permissions.describe",
-    target_kind="none",
-    connection_argument=None,
-)
+EFFECTIVE_PERMISSIONS_SECURITY = TOOL_SECURITY[TOOL_NAME]
 
 
 def _permission(name: str, tool_security: Mapping[str, ToolSecurity]) -> ToolPermission:

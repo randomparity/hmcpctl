@@ -28,6 +28,7 @@ from hmcpctl.tool_registry import (
     authorized,
     tool_module,
 )
+from hmcpctl.tool_security import ToolSecurity
 
 
 class Receiver:
@@ -56,13 +57,14 @@ def probe(asynchronous=False, default=1):
 
 
 def collect(handler, effect="read"):
-    decorate, register, _security = tool_module()
-    decorate(
-        effect=effect,
-        operation=f"probe.{effect}",
-        target_kind="none",
-        connection_argument=None,
-    )(handler)
+    decorate, register, _security = tool_module(
+        {
+            handler.__name__: ToolSecurity(
+                effect, f"probe.{effect}", "none", connection_argument=None
+            )
+        }
+    )
+    decorate(handler)
     return register
 
 
@@ -203,7 +205,7 @@ def test_copy_failure_does_not_register_or_execute(monkeypatch, preparations):
 def test_definition_lifetime_is_not_process_global():
     handler, _hits = probe()
     register = collect(handler)
-    definition = weakref.ref(register.__self__.definitions[0])
+    definition = weakref.ref(register.__self__.definitions[handler.__name__])
     receiver = bind(register)
     del register
     gc.collect()

@@ -11,12 +11,7 @@ from hmcpctl.tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(
-    effect="read",
-    operation="snapshot.assess_affinity",
-    target_kind="none",
-    connection_argument=None,
-)
+@tool
 def hmc_snapshot_assess_affinity(
     document: str,
     current_score: int,
@@ -54,7 +49,7 @@ def hmc_snapshot_assess_affinity(
     return serialize_tool_result(result)
 
 
-@tool(effect="read", operation="snapshot.capture", target_kind="lpar")
+@tool
 def hmc_snapshot_capture(
     lpar_name_or_uuid: str,
     profile_name: str,
@@ -83,12 +78,7 @@ def hmc_snapshot_capture(
     return with_client(_go, profile=profile)
 
 
-@tool(
-    effect="read",
-    operation="snapshot.validate",
-    target_kind="none",
-    connection_argument=None,
-)
+@tool
 def hmc_snapshot_validate(document: str) -> dict[str, object]:
     """Validate bounded snapshot JSON locally without HMC I/O.
 
@@ -99,12 +89,7 @@ def hmc_snapshot_validate(document: str) -> dict[str, object]:
     return {"valid": True, "format": snapshot.format, "version": snapshot.version}
 
 
-@tool(
-    effect="read",
-    operation="snapshot.inspect",
-    target_kind="none",
-    connection_argument=None,
-)
+@tool
 def hmc_snapshot_inspect(document: str) -> dict[str, object]:
     """Inspect a snapshot format and version locally without accepting it.
 

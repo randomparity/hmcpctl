@@ -52,13 +52,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(
-    effect="mutate",
-    operation="lpar.switch_paging_vios",
-    target_kind="lpar",
-    extra_targets=(("vios", "expected_current_paging_vios_name_or_uuid"),),
-    exhaustive_targets=False,
-)
+@tool
 def hmc_switch_lpar_paging_vios(
     lpar_name_or_uuid: str,
     expected_current_paging_vios_name_or_uuid: str,
@@ -106,12 +100,7 @@ def hmc_switch_lpar_paging_vios(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="lpar.reset_memory_statistics",
-    target_kind="lpar",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_reset_lpar_memory_statistics(
     lpar_name_or_uuid: str,
     reset: LparMemoryStatisticsReset | None = None,
@@ -164,13 +153,7 @@ def hmc_reset_lpar_memory_statistics(
 PowerOffToolOperation = Literal["shutdown", "osshutdown"]
 
 
-# Assignment collections can name both a managed system and a nested VIOS.
-@tool(
-    effect="mutate",
-    operation="lpar.modify",
-    target_kind="lpar",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_modify_lpar(
     lpar_name_or_uuid: str,
     resources: LparResources = LparResources(),
@@ -227,7 +210,7 @@ def hmc_modify_lpar(
     )
 
 
-@tool(effect="mutate", operation="lpar.rename", target_kind="lpar")
+@tool
 def hmc_rename_lpar(
     lpar_name_or_uuid: str,
     new_name: str,
@@ -263,7 +246,7 @@ def hmc_rename_lpar(
     return with_client(renamed, profile=profile)
 
 
-@tool(effect="mutate", operation="lpar.dlpar_proc", target_kind="lpar")
+@tool
 def hmc_dlpar_proc(
     lpar_name_or_uuid: str,
     resources: LparResources = LparResources(),
@@ -350,7 +333,7 @@ def hmc_dlpar_proc(
     )
 
 
-@tool(effect="mutate", operation="lpar.dlpar_mem", target_kind="lpar")
+@tool
 def hmc_dlpar_mem(
     lpar_name_or_uuid: str,
     resources: LparResources = LparResources(),
@@ -421,7 +404,7 @@ def hmc_dlpar_mem(
     )
 
 
-@tool(effect="destructive", operation="lpar.delete", target_kind="lpar")
+@tool
 def hmc_delete_lpar(
     lpar_name_or_uuid: str,
     ownership_override: bool = False,
@@ -468,7 +451,7 @@ def hmc_delete_lpar(
     return with_client(delete_lpar_and_confirm, profile=profile)
 
 
-@tool(effect="mutate", operation="lpar.power_on", target_kind="lpar")
+@tool
 def hmc_power_on_lpar(
     lpar_name_or_uuid: str,
     wait: bool = False,
@@ -589,7 +572,7 @@ def hmc_power_on_lpar(
     )
 
 
-@tool(effect="destructive", operation="lpar.power_off", target_kind="lpar")
+@tool
 def hmc_power_off_lpar(
     lpar_name_or_uuid: str,
     immediate: bool = False,
@@ -666,7 +649,7 @@ def hmc_power_off_lpar(
     return with_client(power_off_job, profile=profile)
 
 
-@tool(effect="destructive", operation="lpar.dump_restart", target_kind="lpar")
+@tool
 def hmc_dump_restart_lpar(
     lpar_name_or_uuid: str,
     allow_dump_restart: bool = False,
@@ -715,12 +698,7 @@ def hmc_dump_restart_lpar(
     return with_client(dump_restart_job, profile=profile)
 
 
-@tool(
-    effect="mutate",
-    operation="lpar.move_memory",
-    target_kind="lpar",
-    extra_targets=(("lpar", "target_lpar_name_or_uuid"),),
-)
+@tool
 def hmc_move_lpar_memory(
     lpar_name_or_uuid: str,
     target_lpar_name_or_uuid: str,
@@ -764,12 +742,7 @@ def hmc_move_lpar_memory(
     return cast(dict[str, Any], result)
 
 
-@tool(
-    effect="mutate",
-    operation="lpar.move_processors",
-    target_kind="lpar",
-    extra_targets=(("lpar", "target_lpar_name_or_uuid"),),
-)
+@tool
 def hmc_move_lpar_processors(
     lpar_name_or_uuid: str,
     target_lpar_name_or_uuid: str,
