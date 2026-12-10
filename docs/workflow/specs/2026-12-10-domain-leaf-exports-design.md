@@ -112,9 +112,10 @@ The implementation keeps the full manifest adjacent to its owning definitions.
 
 - A manifest can disappear, omit a documented action, include a helper or name
   a missing binding. Exercise Python star imports on all inventoried modules.
-  Check the audited module set, representative actions and types, and that the
-  names resolve to their explicit-import objects. Validate declaration
-  ownership and cover documented kdive and capacity imports individually.
+  Use independent expected names from the audited callers, documentation and
+  model fields for each leaf. Compare every imported name and object with those
+  expectations. Removing a sibling action such as `reduce_volume_group` must
+  fail even when the leaf still exports its example `extend_volume_group`.
 - An incidental import can remain accessible intentionally. Explicitly import
   a previously accessible dependency and verify star import excludes it.
 - The existing facade and initializer tests detect additions to either boundary.
