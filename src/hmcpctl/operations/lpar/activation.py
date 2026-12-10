@@ -24,8 +24,7 @@ from hmcpctl.operations.partition_state import PartitionState
 from ...audit import records as audit
 from ...errors import HMCError
 from ...jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     SUCCESSFUL_JOB_STATUSES,
     PollSchedule,
     PowerOffOperation,
@@ -41,8 +40,6 @@ from ...resource_identity import (
     resolve_lpar_uuid,
 )
 from ...ssh.transport import HMCCLIError
-
-_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 # The HMC accepts PowerOn only from ``not activated`` (otherwise the REST job fails
 # with HSCL3681, and ``chsysstate -o on`` with HSCL05EA). In these
@@ -376,7 +373,7 @@ async def submit_power_on_lpar(
     activation = activation or PowerOnActivation()
     netboot = activation.netboot
     # Netboot polls adapter discovery even when the PowerOn job is not awaited.
-    schedule = polling or _DEFAULT_POLLING
+    schedule = polling or DEFAULT_POLLING
     if netboot is not None and netboot.server_ip_address not in filter(
         None, hmc.config.netboot_server_allowlist.split(",")
     ):

@@ -13,8 +13,7 @@ from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutatio
 
 from ...errors import HMCError
 from ...jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     SUCCESSFUL_JOB_STATUSES,
     JobOutcome,
     PollSchedule,
@@ -30,7 +29,6 @@ LpmCapability = Literal["available", "unavailable"]
 LpmResponse = Literal["warn", "fail"]
 LpmPreflightStatus = Literal["passed", "warned", "failed", "unavailable"]
 
-_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 _MAX_CAPABILITY_LIMITS = 8
 _MAX_CAPABILITY_LIMIT_LENGTH = 200
 
@@ -367,7 +365,7 @@ async def migrate_lpar(
     ``polling`` times the validation and, when ``wait``, the migration job; ``None``
     uses the default schedule.
     """
-    schedule = polling or _DEFAULT_POLLING
+    schedule = polling or DEFAULT_POLLING
     lpar_uuid = await resolve_lpar_uuid(
         hmc, lpar_name_or_uuid, system_name_or_uuid=system_name_or_uuid
     )

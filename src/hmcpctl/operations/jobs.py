@@ -20,8 +20,7 @@ from hmcpctl.client.core import HMCClient
 
 from ..errors import HMCError
 from ..jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
+    DEFAULT_POLLING,
     TERMINAL_JOB_STATUSES,
     JobOutcome,
     PollSchedule,
@@ -32,7 +31,6 @@ from ..jobs import (
 
 _logger = logging.getLogger(__name__)
 
-_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 #: The one HTTP status that means "this HMC does not have that job" rather than
 #: "this request failed" (V10R3 answers ``404 REST0005 No such Job``). Every other
@@ -349,7 +347,7 @@ async def wait_for_job(
     """
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
-    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
+    polling = polling_factory() if polling_factory else DEFAULT_POLLING
     timeout_seconds, poll_interval = polling.timeout_seconds, polling.poll_interval
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
