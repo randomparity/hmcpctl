@@ -989,7 +989,56 @@ def test_create_logical_unit_rejects_invalid_types_before_resource_request(
             lu_type=lu_type,
             device_type=device_type,
         )
-    assert {call.request.url.path for call in mock_hmc.calls} == {"/rest/api/web/Logon"}
+    assert mock_hmc.calls == []
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"timeout_seconds": -1}, "timeout_seconds must be greater than or equal to 0"),
+        ({"poll_interval": 0}, "poll_interval must be greater than 0"),
+    ],
+)
+@pytest.mark.parametrize("tool", ["create", "delete"])
+def test_logical_unit_wait_rejects_invalid_timing_before_resource_request(
+    monkeypatch, mock_hmc, tool, kwargs, match
+):
+    _hmc_env(monkeypatch)
+    with pytest.raises(ValueError, match=match):
+        if tool == "create":
+            hmc_create_logical_unit(CLUSTER_UUID, "lu_data", 100, wait=True, **kwargs)
+        else:
+            hmc_delete_logical_unit(CLUSTER_UUID, "udid-1234", wait=True, **kwargs)
+    assert {call.request.url.path for call in mock_hmc.calls} <= {"/rest/api/web/Logon"}
+
+
+def test_create_logical_unit_type_error_precedes_timing_error(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+    with pytest.raises(ValueError, match="lu_type"):
+        hmc_create_logical_unit(
+            CLUSTER_UUID,
+            "lu_data",
+            100,
+            lu_type="SPARSE",
+            wait=True,
+            timeout_seconds=-1,
+        )
+
+
+@pytest.mark.parametrize("tool", ["create", "delete"])
+def test_logical_unit_submit_only_skips_timing_validation(monkeypatch, mock_hmc, tool):
+    _hmc_env(monkeypatch)
+    action = "CreateLogicalUnit" if tool == "create" else "DeleteLogicalUnit"
+    route = mock_hmc.put(f"/rest/api/uom/Cluster/{CLUSTER_UUID}/do/{action}").mock(
+        return_value=httpx.Response(202, text=JOB_ENTRY)
+    )
+    bad = {"timeout_seconds": -1, "poll_interval": 0}
+    if tool == "create":
+        result = hmc_create_logical_unit(CLUSTER_UUID, "lu_data", 100, **bad)
+    else:
+        result = hmc_delete_logical_unit(CLUSTER_UUID, "udid-1234", **bad)
+    assert route.called
+    assert result["Resource"]["JobID"] == JOB_ID
 
 
 def test_create_logical_unit_with_clone(monkeypatch, mock_hmc):

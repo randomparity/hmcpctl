@@ -20,6 +20,7 @@ from ...documents.system import (
     PowerOffPolicy,
     PowerOnLparStartPolicy,
 )
+from ...jobs import PollSchedule
 from ...operations.lpar.inventory import get_lpar, get_lpar_state, list_lpars
 from ...operations.partition_state import PartitionState
 from ...operations.systems.core import (
@@ -371,9 +372,7 @@ def hmc_power_on_system(
             hmc,
             system_name_or_uuid,
             power_on=True,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -413,9 +412,7 @@ def hmc_power_off_system(
             system_name_or_uuid,
             power_on=False,
             immediate=immediate,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )

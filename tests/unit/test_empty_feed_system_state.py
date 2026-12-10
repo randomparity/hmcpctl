@@ -25,6 +25,7 @@ from conftest import captured_lpar_entry, make_config
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.inventory.capacity import fetch_capacity_report
 from hmcpctl.operations.inventory.composite import fetch_system_summary
 from hmcpctl.operations.inventory.utilization import read_system
@@ -564,9 +565,7 @@ async def test_template_deployment_warns_for_a_non_operating_system(
             hmc,
             "draft-uuid",
             SYSTEM_UUID,
-            wait=True,
-            timeout_seconds=60,
-            poll_interval=1,
+            polling=PollSchedule(60, 1),
         )
 
     assert result["job"] == completed

@@ -25,6 +25,7 @@ from conftest import (
 
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.systems.core import power_system
 from hmcpctl.server_tools.lpar.lifecycle import (
     hmc_dlpar_mem,
@@ -42,13 +43,26 @@ from hmcpctl.server_tools.vios.core import (
 
 
 @pytest.mark.asyncio
-async def test_power_system_operation_rejects_invalid_wait_timing():
+async def test_power_system_operation_waits_with_the_given_schedule():
     hmc = AsyncMock()
-    with pytest.raises(ValueError, match="timeout_seconds"):
-        await power_system(
-            hmc, SYSTEM_UUID, power_on=False, wait=True, timeout_seconds=-1
-        )
-    hmc.power_off_system.assert_not_awaited()
+    schedule = PollSchedule(timeout_seconds=30, poll_interval=2)
+    with patch(
+        "hmcpctl.operations.systems.core.wait_for_submitted_job",
+        new=AsyncMock(return_value={"state": "done"}),
+    ) as wait:
+        result = await power_system(hmc, SYSTEM_UUID, power_on=True, polling=schedule)
+    hmc.power_on_system.assert_awaited_once_with(SYSTEM_UUID)
+    wait.assert_awaited_once_with(hmc, hmc.power_on_system.return_value, schedule)
+    assert result == {"state": "done"}
+
+
+@pytest.mark.asyncio
+async def test_power_system_operation_without_schedule_is_submit_only():
+    hmc = AsyncMock()
+    hmc.power_off_system.return_value = {"Resource": {"JobID": "1"}}
+    result = await power_system(hmc, SYSTEM_UUID, power_on=False, immediate=True)
+    hmc.power_off_system.assert_awaited_once_with(SYSTEM_UUID, immediate=True)
+    assert result == {"Resource": {"JobID": "1"}}
 
 
 SYSTEM_UUID = "00000000-0000-0000-0000-000000000001"
@@ -346,6 +360,35 @@ def test_power_off_system_submits_job(monkeypatch, mock_hmc):
     assert "PowerOff</OperationName>" in body
     assert '<ParameterName kb="ROR" kxe="false">immediate</ParameterName>' in body
     assert '<ParameterValue kb="CUR" kxe="false">true</ParameterValue>' in body
+
+
+@pytest.mark.parametrize("tool", [hmc_power_on_system, hmc_power_off_system])
+def test_power_system_tools_reject_invalid_wait_timing_without_http(
+    monkeypatch, mock_hmc, tool
+):
+    _hmc_env(monkeypatch)
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        tool(SYSTEM_UUID, wait=True, timeout_seconds=-1)
+    assert not [c for c in mock_hmc.calls if "ManagedSystem" in str(c.request.url)]
+
+
+@pytest.mark.parametrize("tool", [hmc_power_on_system, hmc_power_off_system])
+def test_power_system_tools_report_client_errors_before_invalid_timing(
+    monkeypatch, tool
+):
+    for name in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError, match="Missing HMC configuration"):
+        tool(SYSTEM_UUID, wait=True, timeout_seconds=-1)
+
+
+def test_power_on_system_without_wait_skips_timing_validation(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+    mock_hmc.put(f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/do/PowerOn").mock(
+        return_value=httpx.Response(202, text=JOB_ENTRY)
+    )
+    result = hmc_power_on_system(SYSTEM_UUID, timeout_seconds=-1, poll_interval=0)
+    assert result["Resource"]["JobID"] == JOB_ID
 
 
 def test_power_on_vios_submits_job(monkeypatch, mock_hmc):

@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import typer
 
-from ...jobs import DeviceType, LuType
-from ...operations.storage.cluster import (
-    create_logical_unit,
-    delete_logical_unit,
-    validate_logical_unit_create,
-    validate_logical_unit_wait,
-)
+from ...jobs import DeviceType, LuType, PollSchedule, validate_logical_unit_types
+from ...operations.storage.cluster import create_logical_unit, delete_logical_unit
 from ..output import (
     VerbatimTable,
     console,
@@ -84,9 +79,8 @@ def cluster_create_lu(
     yes: bool = typer.Option(False, "--yes", "-y"),
 ) -> None:
     """Create a Logical Unit in a Cluster/SSP (submits a job)."""
-    validate_logical_unit_create(
-        lu_type, device_type, wait, timeout_seconds, poll_interval
-    )
+    validate_logical_unit_types(lu_type, device_type)
+    polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     if not yes and not typer.confirm(
         f"Create {terminal_field(lu_size_gib)} GiB {terminal_field(lu_type)} LU '"
         f"{terminal_field(name)}' in cluster {terminal_field(cluster)}?"
@@ -102,9 +96,7 @@ def cluster_create_lu(
             lu_type,
             device_type,
             cloned_from=cloned_from,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         )
     )
 
@@ -129,7 +121,7 @@ def cluster_delete_lu(
     yes: bool = typer.Option(False, "--yes", "-y"),
 ) -> None:
     """Delete a Logical Unit from a Cluster/SSP (submits a job)."""
-    validate_logical_unit_wait(wait, timeout_seconds, poll_interval)
+    polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     if not yes and not typer.confirm(
         f"Delete LU {terminal_field(udid)} from cluster {terminal_field(cluster)}"
         f"? This is irreversible."
@@ -141,9 +133,7 @@ def cluster_delete_lu(
             hmc,
             cluster,
             udid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         )
     )
 

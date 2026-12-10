@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from typer.testing import CliRunner
 
 from hmcpctl.cli import app
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.systems.profiles import SystemProfileOutcome
 
 
@@ -45,6 +46,7 @@ def test_profiles_cli(monkeypatch):
     result = CliRunner().invoke(app, argv)
     assert result.exit_code == 0, result.output
     assert call.await_args.args[3][0].profile == "contained"
+    assert call.await_args.kwargs["polling"] == PollSchedule(300, 5)
     call.return_value = replace(outcome, state="failed")
     assert CliRunner().invoke(app, argv).exit_code == 1
     call.return_value = replace(outcome, state="uncertain")

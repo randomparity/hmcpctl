@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.server_tools.systems import profiles
 
 
@@ -21,6 +22,7 @@ def test_profiles_tool_contract(monkeypatch):
     )
     assert call.await_args.args == ("hmc", "system", "name", [pair])
     assert call.await_args.kwargs["exclusive_writer_window"] is True
+    assert call.await_args.kwargs["polling"] == PollSchedule(300, 5)
 
 
 def test_profiles_all_targets():

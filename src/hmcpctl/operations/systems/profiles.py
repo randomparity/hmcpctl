@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, NamedTuple
@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from ...client.core import HMCClient
 from ...errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
-from ...jobs import JobOutcome, validate_wait_timing
+from ...jobs import (
+    DEFAULT_JOB_POLL_INTERVAL,
+    DEFAULT_JOB_TIMEOUT_SECONDS,
+    JobOutcome,
+    PollSchedule,
+)
 from ...resource_identity import is_uuid, resolve_system_uuid
 from ...ssh.commands import parse_hmc_delimited_rows
 from ...ssh.profiles import list_system_profile_records
@@ -63,6 +68,9 @@ class SystemProfilePair(BaseModel):
     @classmethod
     def encodable(cls, value: str) -> str:
         return _name(value)
+
+
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 
 @dataclass(frozen=True)
@@ -386,14 +394,12 @@ async def list_system_profiles(
     system_name_or_uuid: str,
     *,
     name: str | None = None,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule = _DEFAULT_POLLING,
 ) -> SystemProfileInventory:
     """Read whole bound inventory before any requested-name lookup; never hide invalid rows."""
-    validate_wait_timing(True, timeout_seconds, poll_interval)
     system = None
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with asyncio.timeout(polling.timeout_seconds):
             system = await resolve_system_uuid(hmc, system_name_or_uuid)
             _, records = await _inventory(hmc, system)
     except (HMCError, ValueError, KeyError, TypeError, TimeoutError) as exc:
@@ -719,10 +725,9 @@ class _RestJobResult:
     error: str | None
 
 
-async def _rest(hmc, system, operation, document, timeout, poll) -> _RestJobResult:
+async def _rest(hmc, system, operation, document, polling) -> _RestJobResult:
     from ...jobs import (
         FAILED_JOB_STATUSES,
-        PollSchedule,
         job_outcome,
         wait_for_submitted_job,
     )
@@ -752,9 +757,7 @@ async def _rest(hmc, system, operation, document, timeout, poll) -> _RestJobResu
             job=None,
             job_href=f"/rest/api/uom/jobs/{ident}",
         )
-        terminal = await wait_for_submitted_job(
-            hmc, submission, PollSchedule(timeout, poll)
-        )
+        terminal = await wait_for_submitted_job(hmc, submission, polling)
         _job_identity(hmc, terminal, ident)
         _bounded(json.dumps(terminal))
         outcome = job_outcome(ident, terminal)
@@ -829,19 +832,17 @@ async def _metadata(
     new_name=None,
     exclusive_writer_window=False,
     ownership_override=False,
-    timeout_seconds=300,
-    poll_interval=5,
+    polling=_DEFAULT_POLLING,
 ):
     from ...jobs import create_system_profile_job, update_system_profile_job
     from ...ssh.profiles import delete_system_profile_record
 
-    validate_wait_timing(True, timeout_seconds, poll_interval)
     system = selector
     state, job, code, warnings, error = "uncertain", None, None, (), None
     attempted = False
     command_status = None
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with asyncio.timeout(polling.timeout_seconds):
             system = await resolve_system_uuid(hmc, selector)
             phase, _old, desired = await _admit(
                 hmc,
@@ -887,8 +888,7 @@ async def _metadata(
                     if action == "create"
                     else "UpdateSystemProfile",
                     document,
-                    timeout_seconds,
-                    poll_interval,
+                    polling,
                 )
                 state, job, code, warnings, error = (
                     rest.state,
@@ -962,8 +962,7 @@ async def create_system_profile(
     *,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule = _DEFAULT_POLLING,
 ) -> SystemProfileOutcome:
     """Create one bound system profile after every new member is authorized.
 
@@ -993,8 +992,7 @@ async def create_system_profile(
         members=members,
         exclusive_writer_window=exclusive_writer_window,
         ownership_override=ownership_override,
-        timeout_seconds=timeout_seconds,
-        poll_interval=poll_interval,
+        polling=polling,
     )
 
 
@@ -1007,8 +1005,7 @@ async def update_system_profile(
     members: Sequence[SystemProfilePair] | None = None,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule = _DEFAULT_POLLING,
 ) -> SystemProfileOutcome:
     """Rename, replace paired members, or both; authorize the old/new union.
 
@@ -1039,8 +1036,7 @@ async def update_system_profile(
         new_name=new_name,
         exclusive_writer_window=exclusive_writer_window,
         ownership_override=ownership_override,
-        timeout_seconds=timeout_seconds,
-        poll_interval=poll_interval,
+        polling=polling,
     )
 
 
@@ -1231,8 +1227,7 @@ async def activate_system_profile(
     continue_on_error: bool = False,
     exclusive_writer_window: bool = False,
     ownership_override: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling_factory: Callable[[], PollSchedule] | None = None,
 ) -> SystemProfileOutcome:
     """Validate or activate once, reporting backend facts separately from bounded witnesses.
 
@@ -1266,7 +1261,7 @@ async def activate_system_profile(
         raise TypeError("continue_on_error must be boolean")
     if action == "validate" and continue_on_error:
         raise ValueError("validation-only cannot continue activation")
-    validate_wait_timing(True, timeout_seconds, poll_interval)
+    polling = polling_factory() if polling_factory else _DEFAULT_POLLING
     system = system_name_or_uuid
     state, command_status, job, code, warnings, error = (
         "uncertain",
@@ -1285,7 +1280,7 @@ async def activate_system_profile(
     )
     attempted = False
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with asyncio.timeout(polling.timeout_seconds):
             system = await resolve_system_uuid(hmc, system_name_or_uuid)
             phase, record, _ = await _admit(
                 hmc,
@@ -1305,8 +1300,7 @@ async def activate_system_profile(
                     system,
                     "ActivateSystemProfile",
                     activate_system_profile_job(name, continue_on_error),
-                    timeout_seconds,
-                    poll_interval,
+                    polling,
                 )
                 state, job, code, warnings, error = (
                     rest.state,
