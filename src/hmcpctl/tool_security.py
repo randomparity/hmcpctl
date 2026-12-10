@@ -63,10 +63,8 @@ class ToolSecurity:
     something it cannot see (a composite reaching an identity nested below the
     signature). See docs/adr/0039-dispatch-time-target-scope.md.
 
-    Its default is the fail-closed value, so a record built by hand — as
-    ``server_tools.command`` and ``server_tools.permissions`` build theirs — is safe without
-    naming the field. Only ``tool_registry.tool_module``'s decorator, which has inspected a
-    signature and found selectors, raises it.
+    Hand-built records default to non-exhaustive targets. Set the field to true
+    only when the declared selectors cover every resource the tool acts on.
     """
 
     effect: Effect
