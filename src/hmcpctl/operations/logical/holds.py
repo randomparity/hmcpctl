@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from ...call_context import HOLD_EXEMPT_TOOLS, current_call
 from ...resource_identity import PartitionGuard, is_uuid
@@ -199,20 +200,20 @@ def _locatable() -> bool:
     )
 
 
-def find_hold(partition_uuid: str) -> Hold | None:
+def find_hold(partition_uuid: str, *, state_dir: Path | None = None) -> Hold | None:
     """Return the hold on *partition_uuid* on any system; never creates a store."""
-    if not _locatable():
+    if state_dir is None and not _locatable():
         return None
-    with store.read_session() as conn:
+    with store.read_session(state_dir=state_dir) as conn:
         row = None if conn is None else _row(conn, partition_uuid)
     return None if row is None else _hold(row)
 
 
-def holds_present() -> bool:
+def holds_present(*, state_dir: Path | None = None) -> bool:
     """Whether any partition is held; False when no store exists."""
-    if not _locatable():
+    if state_dir is None and not _locatable():
         return False
-    with store.read_session() as conn:
+    with store.read_session(state_dir=state_dir) as conn:
         return conn is not None and (
             conn.execute("SELECT 1 FROM holds LIMIT 1").fetchone() is not None
         )

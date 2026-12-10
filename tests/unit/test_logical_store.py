@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from typing import get_args
 
 import pytest
@@ -71,6 +72,132 @@ def test_record_fields_are_described():
 def test_state_dir_prefers_env(monkeypatch, tmp_path):
     monkeypatch.setenv(store.STATE_DIR_ENV, str(tmp_path / "s"))
     assert store.state_dir() == tmp_path / "s"
+
+
+def test_explicit_state_dir_precedes_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv(store.STATE_DIR_ENV, "relative")
+    assert store.state_dir(state_dir=tmp_path) == tmp_path
+    assert (
+        _reason(store.state_dir, state_dir=Path("relative")) == "state_dir_unresolved"
+    )
+    assert _reason(store.state_dir, state_dir=None) == "state_dir_unresolved"
+
+
+def test_interleaved_sessions_use_their_own_root_and_corruption_path(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    ambient = store.state_dir()
+    with store.session(state_dir=first) as a, store.session(state_dir=second) as b:
+        _seed(a, _oid(1))
+        _seed(b, _oid(2))
+        assert store.find_operation(a, "agent-a", "r2") is None
+        assert store.find_operation(b, "agent-a", "r1") is None
+        a.execute("UPDATE operations SET state = 'invalid'")
+        with pytest.raises(OperationRefused) as caught:
+            store.get_operation(a, _oid(1))
+        assert caught.value.reason == "store_corrupt"
+        assert str(first / store.DB_NAME) in str(caught.value)
+    with store.read_session(state_dir=second) as reader:
+        assert store.get_operation(reader, _oid(2))["request_id"] == "r2"
+    assert not ambient.exists()
+
+
+def test_explicit_missing_private_and_corrupt_reads(tmp_path):
+    root = tmp_path / "chosen"
+    with store.read_session(state_dir=root) as conn:
+        assert conn is None
+    assert not root.exists()
+    with store.session(state_dir=root):
+        pass
+    assert root.stat().st_mode & 0o777 == 0o700
+    db = root / store.DB_NAME
+    assert db.stat().st_mode & 0o777 == 0o600
+    sentinel = root / store.SENTINEL_NAME
+    sentinel.chmod(0o644)
+    with pytest.raises(OperationRefused) as private, store.read_session(state_dir=root):
+        pass
+    assert private.value.reason == "store_not_private"
+    assert str(db) in str(private.value)
+    assert str(sentinel) in str(private.value)
+    sentinel.chmod(0o600)
+    sentinel.write_text("another-store")
+    with pytest.raises(OperationRefused) as corrupt, store.read_session(state_dir=root):
+        pass
+    assert corrupt.value.reason == "store_corrupt"
+    assert str(db) in str(corrupt.value)
+
+
+def test_busy_explicit_store_reports_selected_database(monkeypatch, tmp_path):
+    root = tmp_path / "busy"
+    monkeypatch.setattr(store, "BUSY_TIMEOUT_SECONDS", 0.01)
+    with store.session(state_dir=root) as blocker:
+        blocker.execute("BEGIN EXCLUSIVE")
+        with (
+            pytest.raises(OperationRefused) as caught,
+            store.read_session(state_dir=root),
+        ):
+            pass
+        assert caught.value.reason == "store_unreadable"
+        assert str(root / store.DB_NAME) in str(caught.value)
+
+
+def test_nested_caller_query_does_not_blame_inner_database(monkeypatch, tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setattr(store, "BUSY_TIMEOUT_SECONDS", 0.01)
+    with (
+        store.session(state_dir=first) as locker,
+        store.read_session(state_dir=first) as reader,
+    ):
+        assert type(reader) is sqlite3.Connection
+        assert type(reader.cursor()) is sqlite3.Cursor
+        with pytest.raises(OperationRefused) as caught, store.session(state_dir=second):
+            locker.execute("BEGIN EXCLUSIVE")
+            store.find_operation(reader, "agent-a", "r1")
+    assert caught.value.reason == "store_unreadable"
+    assert str(first) not in str(caught.value) and str(second) not in str(caught.value)
+
+
+def test_open_filesystem_failure_names_selected_database(monkeypatch, tmp_path):
+    root = tmp_path / "chosen"
+
+    def denied(directory, **_):
+        raise PermissionError(13, "Permission denied", directory)
+
+    monkeypatch.setattr(Path, "mkdir", denied)
+    with pytest.raises(OperationRefused) as caught, store.session(state_dir=root):
+        pass
+    assert caught.value.reason == "store_unreadable"
+    assert str(root / store.DB_NAME) in str(caught.value)
+
+
+def test_native_caller_corruption_is_source_neutral(tmp_path):
+    root = tmp_path / "open"
+    error = sqlite3.DatabaseError("damaged database")
+    with pytest.raises(OperationRefused) as caught, store.read_session(state_dir=root):
+        raise error
+    assert caught.value.reason == "store_corrupt"
+    assert caught.value.__cause__ is error
+    assert str(root) not in str(caught.value)
+
+
+def test_recovery_integrity_check_names_its_database(monkeypatch):
+    _open_write()
+    connect = store._connect
+
+    def deny_check(action, argument, *_):
+        if action == sqlite3.SQLITE_PRAGMA and argument == "quick_check":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def connect_without_check(db):
+        conn = connect(db)
+        conn.set_authorizer(deny_check)
+        return conn
+
+    monkeypatch.setattr(store, "_connect", connect_without_check)
+    with pytest.raises(OperationRefused) as caught:
+        store.acquire_execution_lock()
+    assert caught.value.reason == "store_corrupt"
+    assert str(store.state_dir() / store.DB_NAME) in str(caught.value)
 
 
 def test_state_dir_linux_xdg(monkeypatch, tmp_path):
