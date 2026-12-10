@@ -6,6 +6,7 @@ from typing import Any, Literal, cast
 
 from pydantic import StrictBool
 
+from hmcpctl.documents.boot import BootMode
 from hmcpctl.operations.lpar.memory.current import change_lpar_memory
 from hmcpctl.operations.lpar.memory.move import move_lpar_memory
 from hmcpctl.operations.lpar.memory.paging import (
@@ -26,7 +27,6 @@ from ...documents.lpar_memory import (
 )
 from ...documents.lpar_processors import LparProcessorChange, LparProcessorMove
 from ...jobs import (
-    BootMode,
     Netboot,
     PollSchedule,
     PowerOnActivation,

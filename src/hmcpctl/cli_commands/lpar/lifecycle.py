@@ -8,8 +8,9 @@ import typer
 from pydantic import ValidationError
 from rich.text import Text
 
+from hmcpctl.documents.boot import BootMode
+
 from ...jobs import (
-    BootMode,
     Netboot,
     PollSchedule,
     PowerOffOperation,

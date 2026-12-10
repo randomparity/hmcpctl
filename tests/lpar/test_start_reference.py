@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from hmcpctl.documents.boot import BOOT_MODES
 from hmcpctl.documents.lpar_start import LparStartSettings
-from hmcpctl.jobs.requests import BOOT_MODES
 from hmcpctl.operations.lpar.boot_order import set_lpar_boot_order
 from hmcpctl.operations.vios.boot_order import set_vios_boot_order
 
