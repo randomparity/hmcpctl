@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from ..jobs import validate_wait_timing
+from ..jobs import PollSchedule
 from ..operations.templates.core import (
     deploy_partition_template,
     get_partition_template,
@@ -57,7 +57,7 @@ def templates_deploy(
 ) -> None:
     """Deploy a partition from a draft template (submits a job)."""
     try:
-        validate_wait_timing(wait, timeout_seconds, poll_interval)
+        polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     except ValueError as exc:
         usage_error(str(exc))
     if not yes and not typer.confirm(
@@ -70,9 +70,7 @@ def templates_deploy(
             hmc,
             draft_uuid,
             system,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         )
     )
 

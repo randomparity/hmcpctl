@@ -7,6 +7,7 @@ from typing import Any
 from ..._app import (
     with_client,
 )
+from ...jobs import PollSchedule
 from ...operations.templates.core import (
     deploy_partition_template,
     get_partition_template,
@@ -85,9 +86,7 @@ def hmc_deploy_partition_template(
             hmc,
             draft_template_uuid,
             target_system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
