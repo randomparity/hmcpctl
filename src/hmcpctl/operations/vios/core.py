@@ -41,10 +41,7 @@ from ...documents.lpar_vtpm import LparVtpmSettings
 from ...documents.native_records import build_filter
 from ...errors import HMCError
 from ...jobs import (
-    DEFAULT_JOB_POLL_INTERVAL,
-    DEFAULT_JOB_TIMEOUT_SECONDS,
     PollSchedule,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from ...resource_identity import (
@@ -355,16 +352,9 @@ async def power_vios(
     system_name_or_uuid: str | None = None,
     power_on: bool,
     immediate: bool = False,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
 ) -> dict[str, Any] | None:
-    """Submit a VIOS power job and optionally wait for completion.
-
-    Raises:
-        ValueError: If the polling controls are invalid.
-    """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
+    """Submit a VIOS power job; with ``polling``, wait for completion."""
     vios_uuid = await resolve_vios_uuid(
         hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
     )
@@ -372,9 +362,7 @@ async def power_vios(
         job = await hmc.power_on_vios(vios_uuid)
     else:
         job = await hmc.power_off_vios(vios_uuid, immediate=immediate)
-    return await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    return await wait_for_submitted_job(hmc, job, polling)
 
 
 async def _resolve_vios_backup_system_name(

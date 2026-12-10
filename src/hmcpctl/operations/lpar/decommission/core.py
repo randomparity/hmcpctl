@@ -25,7 +25,6 @@ from hmcpctl.jobs import (
     job_identifier,
     job_outcome,
     power_off_lpar_job,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
@@ -37,6 +36,7 @@ from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.resource_identity import guard_partition, is_uuid, resolve_system_uuid
 from hmcpctl.xmlutil import leaf_text
 
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 _ADAPTER_ORDER: tuple[AdapterType, ...] = (
     "ClientNetworkAdapter",
     "VirtualSCSIClientAdapter",
@@ -934,8 +934,7 @@ async def _power_off(
     inventory: _Inventory,
     *,
     immediate: bool,
-    timeout_seconds: int,
-    poll_interval: int,
+    polling: PollSchedule,
 ) -> WorkflowStep:
     if inventory.state == "not activated":
         return WorkflowStep(
@@ -957,9 +956,7 @@ async def _power_off(
         f"/rest/api/uom/LogicalPartition/{inventory.lpar_uuid}/do/PowerOff",
         power_off_lpar_job(immediate=immediate),
     )
-    completed_job = await wait_for_submitted_job(
-        hmc, submitted_job, PollSchedule(timeout_seconds, poll_interval)
-    )
+    completed_job = await wait_for_submitted_job(hmc, submitted_job, polling)
     submitted_id = job_identifier(submitted_job) if submitted_job is not None else None
     outcome = job_outcome(submitted_id or "", completed_job)
     if outcome.timed_out:
@@ -1183,16 +1180,14 @@ async def _power_step_with_errors(
     journal: DecommissionJournal,
     *,
     immediate: bool,
-    timeout_seconds: int,
-    poll_interval: int,
+    polling: PollSchedule,
 ) -> WorkflowStep:
     async def power_off() -> WorkflowStep:
         return await _power_off(
             hmc,
             inventory,
             immediate=immediate,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         )
 
     ran: list[WorkflowStep] = []
@@ -1255,8 +1250,7 @@ async def decommission_lpar(
     dry_run: bool = False,
     ownership_override: bool = False,
     immediate: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule = _DEFAULT_POLLING,
     journal: DecommissionJournal | None = None,
 ) -> DecommissionResult:
     """Inventory, authorize, and optionally decommission one LPAR.
@@ -1264,7 +1258,6 @@ async def decommission_lpar(
     With *journal*, every write is recorded through it (ADR 0320): a repeat skips an
     applied write, and a write that ends in error is left for the journal to classify.
     """
-    validate_wait_timing(True, timeout_seconds, poll_interval)
     journal = journal or _Direct()
     journal.set_phase("validating")
     inventory = await _inventory(
@@ -1316,8 +1309,7 @@ async def decommission_lpar(
         inventory,
         journal,
         immediate=immediate,
-        timeout_seconds=timeout_seconds,
-        poll_interval=poll_interval,
+        polling=polling,
     )
     steps.append(power_step)
     if power_step.status != "ok":

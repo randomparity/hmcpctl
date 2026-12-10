@@ -34,7 +34,6 @@ from ...jobs import (
     power_off_lpar_job,
     power_on_lpar_job,
     validate_power_off_operation,
-    validate_wait_timing,
     wait_for_submitted_job,
 )
 from ...resource_identity import (
@@ -42,6 +41,8 @@ from ...resource_identity import (
     resolve_lpar_uuid,
 )
 from ...ssh.transport import HMCCLIError
+
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 # The HMC accepts PowerOn only from ``not activated`` (otherwise the REST job fails
 # with HSCL3681, and ``chsysstate -o on`` with HSCL05EA). In these
@@ -149,14 +150,17 @@ async def power_on_lpar(
     *,
     system_name_or_uuid: str | None = None,
     wait: bool = False,
-    timeout_seconds: int = 300,
-    poll_interval: int = 5,
+    polling: PollSchedule | None = None,
     force: bool = False,
     affinity_assessment: ProvisionAffinityAssessment | None = None,
     ownership_override: bool = False,
     activation: PowerOnActivation | None = None,
 ) -> LparPowerOnOutcome:
     """Activate an LPAR and optionally assess its resulting affinity.
+
+    ``polling`` is the schedule for awaiting the PowerOn job when ``wait`` is set
+    and for netboot adapter discovery, which polls even without ``wait``; the
+    module default applies when it is ``None``.
 
     ``activation`` carries the boot mode, partition profile, operation type,
     keylock and netboot options passed through to the PowerOn job document; its
@@ -175,7 +179,7 @@ async def power_on_lpar(
     job completion before treating the assessment as successful.
 
     Raises:
-        ValueError: Timing, activation options, target or assessment inputs are invalid.
+        ValueError: Activation options, target or assessment inputs are invalid.
         PermissionError: The enabled ownership guard refuses the mutation.
         HMCError: A target read, submission, poll or activation readback fails,
             including a successful job leaving the partition in a failed state.
@@ -202,8 +206,7 @@ async def power_on_lpar(
         system_name_or_uuid=system_name_or_uuid,
         force=force,
         wait=wait,
-        timeout_seconds=timeout_seconds,
-        poll_interval=poll_interval,
+        polling=polling,
         ownership_override=ownership_override,
         activation=activation,
     )
@@ -351,8 +354,7 @@ async def submit_power_on_lpar(
     system_name_or_uuid: str | None = None,
     force: bool = False,
     wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
     ownership_override: bool = False,
     activation: PowerOnActivation | None = None,
 ) -> LparPowerResult:
@@ -366,14 +368,15 @@ async def submit_power_on_lpar(
     remote failures into an affinity outcome.
 
     Raises:
-        ValueError: Timing, activation options or target/profile selection is invalid.
+        ValueError: Activation options or target/profile selection is invalid.
         PermissionError: The enabled ownership guard refuses the mutation.
         HMCError: Target/profile reads, submission or polling fail, or the current
             partition state does not admit activation without ``force``.
     """
     activation = activation or PowerOnActivation()
     netboot = activation.netboot
-    validate_wait_timing(wait or netboot is not None, timeout_seconds, poll_interval)
+    # Netboot polls adapter discovery even when the PowerOn job is not awaited.
+    schedule = polling or _DEFAULT_POLLING
     if netboot is not None and netboot.server_ip_address not in filter(
         None, hmc.config.netboot_server_allowlist.split(",")
     ):
@@ -427,17 +430,15 @@ async def submit_power_on_lpar(
             lpar_uuid,
             partition_profile_uuid,
             netboot,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            timeout_seconds=schedule.timeout_seconds,
+            poll_interval=schedule.poll_interval,
         )
     else:
         job = await hmc.submit_job(
             f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOn",
             power_on_lpar_job(activation),
         )
-    selected_job = await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    selected_job = await wait_for_submitted_job(hmc, job, schedule if wait else None)
     return LparPowerResult(lpar_uuid, selected_job, warnings)
 
 
@@ -447,9 +448,7 @@ async def power_off_lpar(
     *,
     system_name_or_uuid: str | None = None,
     immediate: bool = False,
-    wait: bool = False,
-    timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
-    poll_interval: int = DEFAULT_JOB_POLL_INTERVAL,
+    polling: PollSchedule | None = None,
     ownership_override: bool = False,
     restart: bool = False,
     operation: PowerOffOperation = "shutdown",
@@ -460,15 +459,15 @@ async def power_off_lpar(
     Ownership is advisory unless authorize_power_operations is enabled. An
     ownership override bypasses rejection for this call and records an audit.
     Validation precedes ownership reads, audited overrides and job submission.
+    ``polling`` awaits the job; ``None`` submits only.
     Returned jobs retain their reported status; lookup, authorization and remote
     failures propagate as exceptions.
 
     Raises:
-        ValueError: Timing, shutdown options or target selection is invalid.
+        ValueError: Shutdown options or target selection is invalid.
         PermissionError: The enabled ownership guard refuses the mutation.
         HMCError: Target reads, submission or polling fail.
     """
-    validate_wait_timing(wait, timeout_seconds, poll_interval)
     validate_power_off_operation(
         operation, allow_dump_restart, immediate=immediate, restart=restart
     )
@@ -483,9 +482,7 @@ async def power_off_lpar(
         restart=restart,
         allow_dump_restart=allow_dump_restart,
     )
-    selected_job = await wait_for_submitted_job(
-        hmc, job, PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
-    )
+    selected_job = await wait_for_submitted_job(hmc, job, polling)
     return LparPowerResult(lpar_uuid, selected_job)
 
 

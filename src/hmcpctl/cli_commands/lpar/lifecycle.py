@@ -11,11 +11,11 @@ from rich.text import Text
 from ...jobs import (
     BootMode,
     Netboot,
+    PollSchedule,
     PowerOffOperation,
     PowerOnActivation,
     PowerOnKeylock,
     PowerOnOperationType,
-    validate_wait_timing,
 )
 from ...operations.lpar.activation import (
     LparPowerOnOutcome,
@@ -102,8 +102,11 @@ def lpars_power_on(
     ),
 ) -> None:
     """Power on an LPAR (submits a PowerOn job)."""
-    if operation_type != "netboot":
-        validate_wait_timing(wait, timeout, interval)
+    polling = (
+        None
+        if operation_type == "netboot"
+        else PollSchedule.from_wait(wait, timeout, interval)
+    )
     coordinates = {
         "adapter_mac": adapter_mac,
         "ip_address": ip_address,
@@ -119,7 +122,7 @@ def lpars_power_on(
             else None
         )
         if netboot is not None:
-            validate_wait_timing(True, timeout, interval)
+            polling = PollSchedule(timeout, interval)
         activation = PowerOnActivation(
             boot_mode=boot_mode,
             partition_profile_uuid=partition_profile,
@@ -149,8 +152,7 @@ def lpars_power_on(
             system_name_or_uuid=system,
             force=force,
             wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
             ownership_override=ownership_override,
             activation=activation,
         )
@@ -199,7 +201,7 @@ def lpars_power_off(
     ),
 ) -> None:
     """Power off an LPAR (submits a PowerOff job)."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
     op = "Immediate PowerOff" if immediate else "PowerOff"
     if restart:
         op = f"{op} with restart"
@@ -212,9 +214,7 @@ def lpars_power_off(
             name_or_uuid,
             system_name_or_uuid=system,
             immediate=immediate,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
             ownership_override=ownership_override,
             restart=restart,
             operation=operation,

@@ -23,7 +23,7 @@ from hmcpctl.documents.lpar import (
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.storage import StorageKind, validate_virtual_disk
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
-from hmcpctl.jobs import JobOutcome, PowerOnActivation, job_outcome
+from hmcpctl.jobs import JobOutcome, PollSchedule, PowerOnActivation, job_outcome
 from hmcpctl.operations.affinity.rest import (
     ProvisionAffinityAssessment,
     assess_post_activation_affinity,
@@ -379,8 +379,11 @@ async def _power_on(
         force=partition_profile_uuid is None,
         activation=PowerOnActivation(partition_profile_uuid=partition_profile_uuid),
         wait=assessment is not None,
-        timeout_seconds=assessment.timeout_seconds if assessment else 300,
-        poll_interval=assessment.poll_interval if assessment else 5,
+        polling=(
+            PollSchedule(assessment.timeout_seconds, assessment.poll_interval)
+            if assessment
+            else None
+        ),
         ownership_override=True,
     )
     if (result.job or {}).get("already_activated"):

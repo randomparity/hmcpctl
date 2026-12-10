@@ -28,7 +28,7 @@ from ...documents.lpar_memory_layout import LparMemoryLayout
 from ...documents.lpar_serial import validate_serial_input
 from ...documents.lpar_start import LparStartSettings
 from ...documents.lpar_vtpm import LparVtpmSettings
-from ...jobs import validate_wait_timing
+from ...jobs import PollSchedule
 from ...operations.lpar.vtpm import configure_lpar_vtpm, read_lpar_vtpm
 from ...operations.partition_state import PartitionState
 from ...operations.vios.boot_order import read_vios_boot_order, set_vios_boot_order
@@ -104,7 +104,7 @@ def vios_power_on(
     ),
 ) -> None:
     """Power on a VIOS (submits a PowerOn job)."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
     if not yes and not typer.confirm(
         f"Really PowerOn VIOS {terminal_field(name_or_uuid)}?"
     ):
@@ -116,9 +116,7 @@ def vios_power_on(
             name_or_uuid,
             system_name_or_uuid=system,
             power_on=True,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
         )
     )
 
@@ -146,7 +144,7 @@ def vios_power_off(
     ),
 ) -> None:
     """Power off a VIOS (submits a PowerOff job)."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
     op = "Immediate PowerOff" if immediate else "PowerOff"
     if not yes and not typer.confirm(
         f"Really {terminal_field(op)} VIOS {terminal_field(name_or_uuid)}?"
@@ -160,9 +158,7 @@ def vios_power_off(
             system_name_or_uuid=system,
             power_on=False,
             immediate=immediate,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
         )
     )
 

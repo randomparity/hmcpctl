@@ -17,6 +17,7 @@ from pydantic import TypeAdapter
 from hmcpctl.client.client_factory import open_client
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.logical import engine
 from hmcpctl.operations.logical.engine import (
     BodyResult,
@@ -122,6 +123,10 @@ class _Target(_Direct):
         self.target = (system_uuid, partition_uuid)
 
 
+def _polling(arguments: Mapping[str, Any]) -> PollSchedule:
+    return PollSchedule(arguments["timeout_seconds"], arguments["poll_interval"])
+
+
 async def preview_target(
     hmc: HMCClient, arguments: Mapping[str, Any]
 ) -> tuple[DecommissionResult, tuple[str, str] | None]:
@@ -138,8 +143,7 @@ async def preview_target(
         dry_run=True,
         ownership_override=arguments["ownership_override"],
         immediate=arguments["immediate"],
-        timeout_seconds=arguments["timeout_seconds"],
-        poll_interval=arguments["poll_interval"],
+        polling=_polling(arguments),
         journal=journal,
     )
     if journal is None or journal.target is None:
@@ -183,8 +187,7 @@ def decommission_body(
                 system_name_or_uuid=arguments["system_name_or_uuid"],
                 ownership_override=arguments["ownership_override"],
                 immediate=arguments["immediate"],
-                timeout_seconds=arguments["timeout_seconds"],
-                poll_interval=arguments["poll_interval"],
+                polling=_polling(arguments),
                 journal=ctx,
             )
             if not (cleanup and result.resource_deleted):

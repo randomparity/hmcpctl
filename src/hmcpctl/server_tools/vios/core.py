@@ -23,6 +23,7 @@ from ...documents.lpar_security_policy import (
 from ...documents.lpar_serial import VirtualSerialAdapter, validate_serial_input
 from ...documents.lpar_start import LparStartSettings
 from ...documents.lpar_vtpm import LparVtpmSettings, VtpmState
+from ...jobs import PollSchedule
 from ...operations.lpar.security_policy import (
     configure_lpar_security_policy,
     read_lpar_security_policy,
@@ -459,9 +460,7 @@ def hmc_power_on_vios(
             vios_name_or_uuid,
             system_name_or_uuid=system_name_or_uuid,
             power_on=True,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
@@ -497,9 +496,7 @@ def hmc_power_off_vios(
             system_name_or_uuid=system_name_or_uuid,
             power_on=False,
             immediate=immediate,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
         ),
         profile=profile,
     )
