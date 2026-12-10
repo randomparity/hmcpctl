@@ -336,7 +336,7 @@ class VolumeGroupLifecycleClient(Protocol[_GroupState_contra]):
 
 
 class StorageClient(Protocol):
-    """Host state and operations required by :class:`client_storage.StorageMixin`."""
+    """Host state and operations shared by the storage and optical media mixins."""
 
     config: HMCConfig
     _rest_base_url: str

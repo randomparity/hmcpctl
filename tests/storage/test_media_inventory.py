@@ -4,7 +4,7 @@ import httpx
 import pytest
 from conftest import live_fixture, make_config, volume_group_with_repository
 
-from hmcpctl.client import client_storage
+from hmcpctl.client import client_optical_media
 from hmcpctl.client.core import HMCClient
 
 VG_ENTRY_WITH_REPO = volume_group_with_repository()
@@ -140,7 +140,7 @@ async def test_list_optical_media_discards_malformed_response_elements(
         "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222220001"
     ).mock(return_value=httpx.Response(200, text="<feed/>"))
     monkeypatch.setattr(
-        client_storage,
+        client_optical_media,
         "parse_hmc_feed",
         lambda _xml, _path: [
             {"Resource": "not-a-mapping"},

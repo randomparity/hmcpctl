@@ -516,6 +516,8 @@ _UUID_PATH_BUILDERS = {
         "_get_vg_raw_xml": ("vios_uuid", "vg_uuid"),
         "_post_vg_xml": ("vios_uuid", "vg_uuid"),
         "get_media_repository": ("vios_uuid", "vg_uuid"),
+    },
+    "OpticalMediaMixin": {
         "list_optical_media": ("vios_uuid", "vg_uuid"),
         "list_optical_mappings": ("vios_uuid",),
         "create_optical_mapping": ("vios_uuid",),
@@ -540,6 +542,7 @@ def test_uuid_path_builders_reject_invalid_identity_before_transport(
 ):
     from xml.etree.ElementTree import Element
 
+    from hmcpctl.client.client_optical_media import OpticalMediaMixin
     from hmcpctl.client.client_storage import StorageMixin
     from hmcpctl.client.client_updates import UpdatesMixin
 
@@ -577,6 +580,7 @@ def test_uuid_path_builders_reject_invalid_identity_before_transport(
     owner_type = {
         "HMCClient": HMCClient,
         "StorageMixin": StorageMixin,
+        "OpticalMediaMixin": OpticalMediaMixin,
         "UpdatesMixin": UpdatesMixin,
     }[owner]
     operation = getattr(owner_type, method)
@@ -1213,7 +1217,7 @@ _UUID_UOM_REQUEST_SITES = {
     "client_storage.StorageMixin._guarded_peers": "system_uuid",
     "client_storage.StorageMixin._get_vg_raw_xml": "vios_uuid vg_uuid",
     "client_storage.StorageMixin._post_vg_xml": "vios_uuid vg_uuid",
-    "client_storage.StorageMixin.create_optical_mapping": "vios_uuid",
+    "client_optical_media.OpticalMediaMixin.create_optical_mapping": "vios_uuid",
     "client_storage.StorageMixin.create_volume_group": "vios_uuid",
     "client_storage.StorageMixin._delete_volume_group": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.delete_volume_group": "vios_uuid vg_uuid",
@@ -1222,8 +1226,8 @@ _UUID_UOM_REQUEST_SITES = {
     "client_storage.StorageMixin.delete_storage_mapping": "system_uuid vios_uuid",
     "client_storage.StorageMixin.get_media_repository": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.get_volume_group": "vios_uuid vg_uuid",
-    "client_storage.StorageMixin.list_optical_mappings": "vios_uuid",
-    "client_storage.StorageMixin.list_optical_media": "vios_uuid vg_uuid",
+    "client_optical_media.OpticalMediaMixin.list_optical_mappings": "vios_uuid",
+    "client_optical_media.OpticalMediaMixin.list_optical_media": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.list_storage_mappings": "vios_uuid",
     "client_storage.StorageMixin.list_volume_groups": "vios_uuid",
     "client_storage.StorageMixin.map_storage_to_lpar": "vios_uuid",
@@ -1290,7 +1294,7 @@ _CLASSIFIED_UOM_SITES = (
             "lpar_uuid",
             "comparison",
         ),
-        ("client_storage", "_filter_optical_mappings", "lpar_uuid", "comparison"),
+        ("client_optical_media", "_filter_optical_mappings", "lpar_uuid", "comparison"),
         # ADR 0379: these local values compare advertised links to verified identities.
         ("volume_group_inventory", "parsed_inventory", "identity", "comparison"),
         # Discovery checks a fixed operation and its validated partition against the
@@ -1428,8 +1432,12 @@ def _uom_path_sites() -> tuple[
                 ):
                     targets = {ast.unparse(target) for target in node.targets}
                     if (
-                        module in {"client_storage", "discovery"}
-                        and "expected_link" in targets
+                        "expected_link" in targets
+                        and (
+                            module in {"client_storage", "discovery"}
+                            or owner
+                            == ("client_optical_media", "_filter_optical_mappings")
+                        )
                         or (
                             owner == ("volume_group_inventory", "parsed_inventory")
                             and targets == {"direct"}
@@ -1824,7 +1832,7 @@ def test_uom_inventory_keeps_prefixed_composed_and_inline_segments(
         "        return f\"{self._child_path(console_uuid, 'UserProfile')}/{profile_path_id}\"\n",
         encoding="utf-8",
     )
-    (tmp_path / "client_storage.py").write_text(
+    (tmp_path / "client_optical_media.py").write_text(
         "def _filter_optical_mappings(lpar_uuid):\n"
         '    expected_link = f"/rest/api/uom/LogicalPartition/{lpar_uuid}"\n',
         encoding="utf-8",
@@ -1852,7 +1860,7 @@ def test_uom_inventory_keeps_prefixed_composed_and_inline_segments(
             "document-link",
         ),
         ("client_users", "UsersMixin.get_hmc_user", "profile_path_id", "request"),
-        ("client_storage", "_filter_optical_mappings", "lpar_uuid", "comparison"),
+        ("client_optical_media", "_filter_optical_mappings", "lpar_uuid", "comparison"),
         ("nested/inline", "example", "system_uuid", "request"),
         ("nested/inline", "example", "data.id", "request"),
     }

@@ -4,11 +4,11 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from hmcpctl.client.client_storage import (
-    StorageMixin,
+from hmcpctl.client.client_optical_media import (
     _extract_optical_media,
     _filter_optical_mappings,
 )
+from hmcpctl.client.client_storage import StorageMixin
 
 
 def test_extract_optical_media_reads_only_the_documented_nesting():
