@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import shlex
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from hmcpctl.client.core import HMCClient
@@ -123,22 +123,44 @@ async def get_vios_storage_detail(
     return await hmc.get_vios_storage_detail(vios_uuid)
 
 
+@dataclass(frozen=True, slots=True)
+class ViosCreation:
+    """Inputs for creating a VIOS; LPAR-only creation fields are not accepted."""
+
+    name: str
+    resources: LparResources
+    vtpm_settings: LparVtpmSettings | None = None
+    security_policy: LparSecurityPolicy | None = None
+    hardware_mem_encryption: bool | None = None
+    hardware_mem_expansion: bool | None = None
+    memory_layout: LparMemoryLayout | None = None
+    max_virtual_slots: int | None = None
+    virtual_serial_adapters: tuple[VirtualSerialAdapter, ...] = ()
+    creation_memory: LparCreationMemory | None = None
+    affinity_group_id: AffinityGroupID | None = None
+    start_settings: LparStartSettings | None = None
+
+    def to_native_spec(self) -> PartitionCreationSpec:
+        """Return the native creation fields for the Virtual IO Server environment."""
+        return PartitionCreationSpec(
+            self.name,
+            "Virtual IO Server",
+            self.resources,
+            max_virtual_slots=self.max_virtual_slots,
+            virtual_serial_adapters=self.virtual_serial_adapters,
+            creation_memory=self.creation_memory or LparCreationMemory(),
+            start_settings=self.start_settings or LparStartSettings(),
+            memory_layout=self.memory_layout or LparMemoryLayout(),
+            vtpm_settings=self.vtpm_settings or LparVtpmSettings(),
+            security_policy=self.security_policy or LparSecurityPolicy(),
+            hardware_mem_encryption=self.hardware_mem_encryption,
+            hardware_mem_expansion=self.hardware_mem_expansion,
+            affinity_group_id=self.affinity_group_id,
+        )
+
+
 async def create_vios(
-    hmc: HMCClient,
-    system_name_or_uuid: str,
-    name: str,
-    resources: LparResources,
-    *,
-    vtpm_settings: LparVtpmSettings | None = None,
-    security_policy: LparSecurityPolicy | None = None,
-    hardware_mem_encryption: bool | None = None,
-    hardware_mem_expansion: bool | None = None,
-    memory_layout: LparMemoryLayout | None = None,
-    max_virtual_slots: int | None = None,
-    virtual_serial_adapters: tuple[VirtualSerialAdapter, ...] = (),
-    creation_memory: LparCreationMemory | None = None,
-    affinity_group_id: AffinityGroupID | None = None,
-    start_settings: LparStartSettings | None = None,
+    hmc: HMCClient, system_name_or_uuid: str, creation: ViosCreation
 ) -> dict[str, Any] | None:
     """Create a VIOS partition on a managed system and return its entry.
 
@@ -146,6 +168,14 @@ async def create_vios(
     VirtualIOServer document; V10R3 refuses one sent as a LogicalPartition
     (#1214).
     """
+    name = creation.name
+    resources = creation.resources
+    vtpm_settings = creation.vtpm_settings
+    security_policy = creation.security_policy
+    memory_layout = creation.memory_layout
+    max_virtual_slots = creation.max_virtual_slots
+    creation_memory = creation.creation_memory
+    start_settings = creation.start_settings
     if start_settings is not None and not isinstance(start_settings, LparStartSettings):
         raise TypeError("start_settings must be LparStartSettings")
     if start_settings is not None:
@@ -160,13 +190,15 @@ async def create_vios(
         if completed is None or completed.dedicated is not False:
             raise ValueError("Shared memory requires known shared processor resources")
     reject_update_only_processor_fields(resources)
-    validate_serial_input(virtual_serial_adapters, max_virtual_slots)
+    validate_serial_input(creation.virtual_serial_adapters, max_virtual_slots)
     if memory_layout is not None:
         if not isinstance(memory_layout, LparMemoryLayout):
             raise TypeError("memory_layout must be LparMemoryLayout")
         memory_layout.validate_creation("Virtual IO Server")
-    validate_affinity_group_id(affinity_group_id)
-    hardware_memory_pairs(hardware_mem_encryption, hardware_mem_expansion)
+    validate_affinity_group_id(creation.affinity_group_id)
+    hardware_memory_pairs(
+        creation.hardware_mem_encryption, creation.hardware_mem_expansion
+    )
     if security_policy is not None and not isinstance(
         security_policy, LparSecurityPolicy
     ):
@@ -175,23 +207,7 @@ async def create_vios(
         security_policy.validate_creation("Virtual IO Server")
     if vtpm_settings is not None and not isinstance(vtpm_settings, LparVtpmSettings):
         raise TypeError("vtpm_settings must be LparVtpmSettings")
-    inputs = _CreationFeatureInputs(
-        PartitionCreationSpec(
-            name,
-            "Virtual IO Server",
-            resources,
-            max_virtual_slots=max_virtual_slots,
-            virtual_serial_adapters=virtual_serial_adapters,
-            creation_memory=creation_memory or LparCreationMemory(),
-            start_settings=start_settings or LparStartSettings(),
-            memory_layout=memory_layout or LparMemoryLayout(),
-            vtpm_settings=vtpm_settings or LparVtpmSettings(),
-            security_policy=security_policy or LparSecurityPolicy(),
-            hardware_mem_encryption=hardware_mem_encryption,
-            hardware_mem_expansion=hardware_mem_expansion,
-            affinity_group_id=affinity_group_id,
-        )
-    )
+    inputs = _CreationFeatureInputs(creation.to_native_spec())
     strict_cli_name_required = (
         inputs.layout_requested
         or inputs.serial_requested

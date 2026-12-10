@@ -10,8 +10,8 @@ import typer
 from ...jobs import (
     REMOTE_RESTART_OPERATIONS,
     JobOutcome,
+    PollSchedule,
     RemoteRestartOperation,
-    validate_wait_timing,
 )
 from ...operations.lpar.migration import (
     LpmAffinityMigrationResult,
@@ -85,7 +85,7 @@ def lpars_migrate(
 ) -> None:
     """Live-migrate (LPM) an LPAR to another managed system."""
 
-    validate_wait_timing(wait or validate_first, timeout, interval)
+    polling = PollSchedule.from_wait(wait or validate_first, timeout, interval)
 
     async def _fn(hmc):
         return await migrate_lpar(
@@ -95,8 +95,7 @@ def lpars_migrate(
             system_name_or_uuid=system,
             validate_first=validate_first,
             wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
             ownership_override=ownership_override,
         )
 
@@ -125,7 +124,7 @@ def lpars_migrate_affinity(
     ),
 ) -> None:
     """Run explicit affinity preflight before validation-first LPM."""
-    validate_wait_timing(True, timeout, interval)
+    polling = PollSchedule(timeout, interval)
     request = LpmAffinityPreflightRequest(
         source_current_score=source_score,
         destination_estimated_score=destination_estimate,
@@ -145,8 +144,7 @@ def lpars_migrate_affinity(
             request,
             system_name_or_uuid=system,
             wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling_factory=lambda: polling,
             ownership_override=ownership_override,
         )
 
@@ -192,16 +190,14 @@ def lpars_migrate_abort(
     ),
 ) -> None:
     """Abort an in-progress LPM migration."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
 
     async def _fn(hmc):
         return await abort_lpar_migration(
             hmc,
             name_or_uuid,
             system_name_or_uuid=system,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
             ownership_override=ownership_override,
         )
 
@@ -224,16 +220,14 @@ def lpars_migrate_recover(
     ),
 ) -> None:
     """Recover an LPAR after a failed LPM migration."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
 
     async def _fn(hmc):
         return await recover_lpar_migration(
             hmc,
             name_or_uuid,
             system_name_or_uuid=system,
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
             ownership_override=ownership_override,
         )
 
@@ -262,7 +256,7 @@ def lpars_remote_restart(
     ownership_override: bool = typer.Option(False, "--ownership-override"),
 ) -> None:
     """Remote-restart a failed LPAR on another managed system."""
-    validate_wait_timing(wait, timeout, interval)
+    polling = PollSchedule.from_wait(wait, timeout, interval)
     if operation not in REMOTE_RESTART_OPERATIONS:
         raise typer.BadParameter(
             f"operation must be one of: "
@@ -280,9 +274,7 @@ def lpars_remote_restart(
                 retain_devices=retain_devices,
                 ownership_override=ownership_override,
             ),
-            wait=wait,
-            timeout_seconds=timeout,
-            poll_interval=interval,
+            polling=polling,
             system_name_or_uuid=system,
         )
 

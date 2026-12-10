@@ -901,10 +901,12 @@ async def execute(
                 return await vios_core.create_vios(
                     hmc,
                     p["system_uuid"],
-                    p["name"],
-                    resources=serial.RESOURCES,
-                    max_virtual_slots=8,
-                    start_settings=settings(p),
+                    vios_core.ViosCreation(
+                        p["name"],
+                        serial.RESOURCES,
+                        max_virtual_slots=8,
+                        start_settings=settings(p),
+                    ),
                 )
             return await core.create_and_stamp_lpar(
                 hmc,

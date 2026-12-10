@@ -64,6 +64,8 @@ from ...documents.storage import StorageKind
 from ...jobs import (
     DeviceType,
     LuType,
+    PollSchedule,
+    validate_logical_unit_types,
 )
 from ...operations.storage.cluster import (
     create_logical_unit,
@@ -1019,6 +1021,8 @@ def hmc_create_logical_unit(
         profile: TOML profile name, or the environment-default HMC when omitted.
     """
 
+    validate_logical_unit_types(lu_type, device_type)
+    polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     return with_client(
         lambda hmc: create_logical_unit(
             hmc,
@@ -1028,9 +1032,7 @@ def hmc_create_logical_unit(
             lu_type,
             device_type,
             cloned_from=cloned_from,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         ),
         profile=profile,
     )
@@ -1063,14 +1065,13 @@ def hmc_delete_logical_unit(
         profile: TOML profile name, or the environment-default HMC when omitted.
     """
 
+    polling = PollSchedule.from_wait(wait, timeout_seconds, poll_interval)
     return with_client(
         lambda hmc: delete_logical_unit(
             hmc,
             cluster_uuid,
             lu_udid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
         ),
         profile=profile,
     )

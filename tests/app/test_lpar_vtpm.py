@@ -122,7 +122,7 @@ def test_mcp_and_cli_creation_forward_all_three_fields_to_existing_owners(monkey
     lifecycle_create.hmc_create_lpar("sys-R1", "p", vtpm_settings=settings)
     assert call.await_args.args[2].vtpm_settings == settings
     vios_tools.hmc_create_vios("sys-R1", "vios-R1", vtpm_settings=settings)
-    assert vios.await_args.kwargs["vtpm_settings"] == settings
+    assert vios.await_args.args[2].vtpm_settings == settings
     args = [
         "lpars",
         "create",
@@ -153,7 +153,7 @@ def test_mcp_and_cli_creation_forward_all_three_fields_to_existing_owners(monkey
         ],
     )
     assert result.exit_code == 0, result.output
-    assert vios.await_args.kwargs["vtpm_settings"] == settings
+    assert vios.await_args.args[2].vtpm_settings == settings
 
 
 def test_vios_create_bad_typed_json_and_declined_confirmation_have_no_call(monkeypatch):

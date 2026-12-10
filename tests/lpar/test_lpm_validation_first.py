@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, call
 import pytest
 
 from hmcpctl.errors import HMCError
-from hmcpctl.jobs import JobOutcome
+from hmcpctl.jobs import JobOutcome, PollSchedule
 from hmcpctl.operations.lpar.migration import LpmMigrationRequest, migrate_lpar
 
 
@@ -154,15 +154,17 @@ async def test_validate_first_false_preserves_direct_submission() -> None:
 
 
 @pytest.mark.asyncio
-async def test_effective_validation_timing_fails_before_resolution() -> None:
+async def test_validation_polls_with_supplied_schedule() -> None:
     client = _client(_job("COMPLETED_OK"))
 
-    with pytest.raises(ValueError, match="poll_interval"):
-        await migrate_lpar(
-            client, "lpar", LpmMigrationRequest("target"), poll_interval=0
-        )
+    await migrate_lpar(
+        client,
+        "lpar",
+        LpmMigrationRequest("target"),
+        polling=PollSchedule(60, 2),
+    )
 
-    client.find_partition_by_name.assert_not_awaited()
+    client.wait_for_job_entry.assert_awaited_once_with("running", 60, 2, job_href=None)
 
 
 @pytest.mark.asyncio

@@ -924,9 +924,11 @@ async def test_vios_creation_uses_contained_immutable_policy_readback(
             await core.create_vios(
                 hmc,
                 SYSTEM,
-                "part-R1",
-                LparResources(desired_memory=1024),
-                security_policy=LparSecurityPolicy(secure_boot=0),
+                core.ViosCreation(
+                    "part-R1",
+                    LparResources(desired_memory=1024),
+                    security_policy=LparSecurityPolicy(secure_boot=0),
+                ),
             )
         assert "secret-host" not in str(error.value)
     else:
@@ -934,9 +936,11 @@ async def test_vios_creation_uses_contained_immutable_policy_readback(
             await core.create_vios(
                 hmc,
                 SYSTEM,
-                "part-R1",
-                LparResources(desired_memory=1024),
-                security_policy=LparSecurityPolicy(secure_boot=0),
+                core.ViosCreation(
+                    "part-R1",
+                    LparResources(desired_memory=1024),
+                    security_policy=LparSecurityPolicy(secure_boot=0),
+                ),
             )
             == entry
         )

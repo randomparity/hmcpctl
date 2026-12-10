@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.adapters import (
     ClientNetworkAdapterPatch,
+    ClientNetworkAdapterSpec,
     validate_network_adapter_creation_fields,
 )
 from hmcpctl.errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
@@ -332,49 +333,53 @@ async def _require_remote_vios(
     return str(matches[0].get("UUID"))
 
 
+_CREATION_VERIFIED_FIELDS = (
+    "addl_vlan_ids",
+    "allowed_os_mac_addrs",
+    "qos_priority",
+    "vsi_manager_id",
+    "vsi_type_id",
+    "vsi_type_version",
+)
+
+
+def _snapshot_creation_spec(spec: ClientNetworkAdapterSpec) -> ClientNetworkAdapterSpec:
+    """Copy the spec's list fields so later caller mutation cannot change the write."""
+    return replace(
+        spec,
+        addl_vlan_ids=_copied(spec.addl_vlan_ids),
+        allowed_os_mac_addrs=(
+            list(spec.allowed_os_mac_addrs)
+            if isinstance(spec.allowed_os_mac_addrs, list)
+            else spec.allowed_os_mac_addrs
+        ),
+    )
+
+
 async def add_network_adapter(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
-    port_vlan_id: int,
+    spec: ClientNetworkAdapterSpec,
     *,
     system_name_or_uuid: str | None = None,
-    slot_number: int | None = None,
-    virtual_switch_id: int | None = None,
-    tagged: bool = False,
-    mac_address: str | None = None,
     ownership_override: bool = False,
-    addl_vlan_ids: list[int] | None = None,
-    allowed_os_mac_addrs: list[str] | Literal["all", "none"] | None = None,
-    qos_priority: int | Literal["none"] | None = None,
-    vsi_manager_id: int | None = None,
-    vsi_type_id: int | None = None,
-    vsi_type_version: int | None = None,
 ) -> AdapterResult:
     """Authorize one creation and independently observe selected new stored fields.
 
     Raises:
-        ValueError: Invalid selectors, PVID or selected policy values.
+        ValueError: Invalid selectors or PVID.
         PermissionError: Partition ownership authorization rejects the mutation.
         HMCError: Baseline identity is unavailable, submission fails, or TLS identity
             verification aborts readback. Post-submission TLS errors retain acknowledged
             adapter and partition identities in an exception note.
     """
-    require_vlan_id("port_vlan_id", port_vlan_id)
-    fields: dict[str, Any] = {
-        "addl_vlan_ids": addl_vlan_ids,
-        "allowed_os_mac_addrs": allowed_os_mac_addrs,
-        "qos_priority": qos_priority,
-        "vsi_manager_id": vsi_manager_id,
-        "vsi_type_id": vsi_type_id,
-        "vsi_type_version": vsi_type_version,
-    }
+    require_vlan_id("port_vlan_id", spec.port_vlan_id)
+    spec = _snapshot_creation_spec(spec)
     selected = {
-        name: value.copy() if isinstance(value, list) else value
-        for name, value in fields.items()
-        if value is not None
+        name: getattr(spec, name)
+        for name in _CREATION_VERIFIED_FIELDS
+        if getattr(spec, name) is not None
     }
-    if selected:
-        validate_network_adapter_creation_fields(tagged=tagged, **selected)
     lpar_uuid = await resolve_and_authorize_lpar_mutation(
         hmc,
         lpar_name_or_uuid,
@@ -390,15 +395,7 @@ async def add_network_adapter(
         else set()
     )
     try:
-        resource = await hmc.add_network_adapter(
-            lpar_uuid,
-            port_vlan_id,
-            slot_number=slot_number,
-            virtual_switch_id=virtual_switch_id,
-            tagged=tagged,
-            mac_address=mac_address,
-            **selected,
-        )
+        resource = await hmc.add_network_adapter(lpar_uuid, spec)
     except HMCError as error:
         refusal = classified_add_refusal(
             error, any(name.startswith("vsi_") for name in selected)
