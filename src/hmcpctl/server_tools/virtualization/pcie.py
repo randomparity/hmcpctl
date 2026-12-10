@@ -24,11 +24,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(
-    effect="read",
-    operation="pcie.list_dedicated_slots",
-    target_kind="managed_system",
-)
+@tool
 def hmc_list_dedicated_pcie_slots(
     system_name_or_uuid: str,
     profile: str | None = None,
@@ -48,7 +44,7 @@ def hmc_list_dedicated_pcie_slots(
     return with_client(slots, profile=profile)
 
 
-@tool(effect="read", operation="pcie.list_sriov_adapters", target_kind="managed_system")
+@tool
 def hmc_list_sriov_adapters(
     system_name_or_uuid: str,
     adapter_id: str | None = None,
@@ -75,11 +71,7 @@ def hmc_list_sriov_adapters(
     return with_client(adapters, profile=profile)
 
 
-@tool(
-    effect="read",
-    operation="pcie.list_sriov_physical_ports",
-    target_kind="managed_system",
-)
+@tool
 def hmc_list_sriov_physical_ports(
     system_name_or_uuid: str,
     adapter_id: str | None = None,
@@ -110,11 +102,7 @@ def hmc_list_sriov_physical_ports(
     return with_client(ports, profile=profile)
 
 
-@tool(
-    effect="read",
-    operation="pcie.list_sriov_logical_ports",
-    target_kind="managed_system",
-)
+@tool
 def hmc_list_sriov_logical_ports(
     system_name_or_uuid: str,
     adapter_id: str | None = None,
@@ -150,7 +138,7 @@ def hmc_list_sriov_logical_ports(
     return with_client(ports, profile=profile)
 
 
-@tool(effect="read", operation="io_slot.list", target_kind="managed_system")
+@tool
 def hmc_list_io_slots(
     system_name_or_uuid: str,
     pci_class: PciClass = "all",
@@ -171,7 +159,7 @@ def hmc_list_io_slots(
     )
 
 
-@tool(effect="mutate", operation="sriov.set_mode", target_kind="managed_system")
+@tool
 def hmc_set_sriov_adapter_mode(
     system_name_or_uuid: str,
     adapter_id: str,
@@ -211,7 +199,7 @@ def hmc_set_sriov_adapter_mode(
     )
 
 
-@tool(effect="mutate", operation="sriov.assign_logical_port", target_kind="lpar")
+@tool
 def hmc_assign_sriov_logical_port(
     lpar_name_or_uuid: str,
     adapter_id: str,
@@ -255,7 +243,7 @@ def hmc_assign_sriov_logical_port(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="mutate", operation="sriov.unassign_logical_port", target_kind="lpar")
+@tool
 def hmc_unassign_sriov_logical_port(
     lpar_name_or_uuid: str,
     adapter_id: str,

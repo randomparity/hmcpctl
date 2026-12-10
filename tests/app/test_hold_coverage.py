@@ -32,7 +32,7 @@ from hmcpctl.operations.storage import resources as storage_resources
 from hmcpctl.resource_identity import PartitionGuard
 from hmcpctl.server import TOOL_SECURITY, create_mcp
 from hmcpctl.ssh import transport
-from hmcpctl.tool_registry import RUNTIME_PARTITION_TOOLS, hold_guarded
+from hmcpctl.tool_catalog import RUNTIME_PARTITION_TOOLS, hold_guarded
 
 SYS = "0b3f9a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 LPAR = "7d1e2f3a-4b5c-4d6e-8f70-819a2b3c4d5e"

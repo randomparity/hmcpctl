@@ -40,9 +40,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(
-    effect="read", operation="lpar_profile.list_backups", target_kind="managed_system"
-)
+@tool
 def hmc_list_backup_lpar_profiles(
     system_name_or_uuid: str, profile: str | None = None
 ) -> BackupProfileInventory:
@@ -63,12 +61,7 @@ def hmc_list_backup_lpar_profiles(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="lpar_profile.delete_backup",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_delete_backup_lpar_profile(
     system_name_or_uuid: str, file_name: str, profile: str | None = None
 ) -> BackupProfileDeletion:
@@ -92,16 +85,7 @@ def hmc_delete_backup_lpar_profile(
     )
 
 
-# Not exhaustive: `file_path` names a file on the HMC's own filesystem, which no
-# TargetKind can express, and `force=True` overwrites whatever is already there.
-# ADR 0036 placed `file_path` outside every grant; ADR 0039 makes that
-# enforceable by granting this tool only under `targets = "all-targets"`.
-@tool(
-    effect="destructive",
-    operation="lpar_profile.backup",
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_backup_lpar_profiles(
     system_name_or_uuid: str,
     file_path: str,
@@ -144,16 +128,7 @@ def hmc_backup_lpar_profiles(
     )
 
 
-# Not exhaustive, for the same reason as its backup sibling: `file_path` is an
-# HMC-side path no TargetKind names, and the restore rewrites the profiles of
-# every partition on the system from whatever that file contains.
-@tool(
-    effect="destructive",
-    operation="lpar_profile.restore",
-    system_partition_write=True,
-    target_kind="managed_system",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_restore_lpar_profiles(
     system_name_or_uuid: str,
     file_path: str,
@@ -225,7 +200,7 @@ def hmc_restore_lpar_profiles(
     )
 
 
-@tool(effect="destructive", operation="lpar_profile.sync", target_kind="lpar")
+@tool
 def hmc_sync_lpar_profile(
     lpar_name_or_uuid: str,
     ownership_override: bool = False,
@@ -279,7 +254,7 @@ def hmc_sync_lpar_profile(
     )
 
 
-@tool(effect="mutate", operation="pcie.assign_dedicated_slot", target_kind="lpar")
+@tool
 def hmc_assign_dedicated_pcie_slot(
     lpar_name_or_uuid: str,
     profile_name: str,
@@ -321,7 +296,7 @@ def hmc_assign_dedicated_pcie_slot(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="mutate", operation="pcie.unassign_dedicated_slot", target_kind="lpar")
+@tool
 def hmc_unassign_dedicated_pcie_slot(
     lpar_name_or_uuid: str,
     profile_name: str,
@@ -364,7 +339,7 @@ def hmc_unassign_dedicated_pcie_slot(
 
 
 # Saved-profile lifecycle; VIOS tools retain their own policy target kind.
-@tool(effect="read", operation="lpar_profile.list", target_kind="lpar")
+@tool
 def hmc_list_partition_profiles(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> PartitionProfileInventory:
@@ -386,7 +361,7 @@ def hmc_list_partition_profiles(
     )
 
 
-@tool(effect="read", operation="lpar_profile.read", target_kind="lpar")
+@tool
 def hmc_read_partition_profile(
     lpar_name_or_uuid: str,
     profile_selector: str,
@@ -414,7 +389,7 @@ def hmc_read_partition_profile(
     )
 
 
-@tool(effect="mutate", operation="lpar_profile.update", target_kind="lpar")
+@tool
 def hmc_update_partition_profile(
     lpar_name_or_uuid: str,
     profile_selector: str,
@@ -457,7 +432,7 @@ def hmc_update_partition_profile(
     )
 
 
-@tool(effect="destructive", operation="lpar_profile.save_current", target_kind="lpar")
+@tool
 def hmc_save_current_partition_profile(
     lpar_name_or_uuid: str,
     name: str,
@@ -508,7 +483,7 @@ def hmc_save_current_partition_profile(
     )
 
 
-@tool(effect="mutate", operation="lpar_profile.set_default", target_kind="lpar")
+@tool
 def hmc_set_default_partition_profile(
     lpar_name_or_uuid: str,
     profile_selector: str,
@@ -549,7 +524,7 @@ def hmc_set_default_partition_profile(
     )
 
 
-@tool(effect="destructive", operation="lpar_profile.delete", target_kind="lpar")
+@tool
 def hmc_delete_partition_profile(
     lpar_name_or_uuid: str,
     profile_selector: str,
@@ -589,7 +564,7 @@ def hmc_delete_partition_profile(
     )
 
 
-@tool(effect="read", operation="vios_profile.list", target_kind="vios")
+@tool
 def hmc_list_vios_partition_profiles(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -613,7 +588,7 @@ def hmc_list_vios_partition_profiles(
     )
 
 
-@tool(effect="read", operation="vios_profile.read", target_kind="vios")
+@tool
 def hmc_read_vios_partition_profile(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -640,7 +615,7 @@ def hmc_read_vios_partition_profile(
     )
 
 
-@tool(effect="mutate", operation="vios_profile.update", target_kind="vios")
+@tool
 def hmc_update_vios_partition_profile(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -682,7 +657,7 @@ def hmc_update_vios_partition_profile(
     )
 
 
-@tool(effect="destructive", operation="vios_profile.save_current", target_kind="vios")
+@tool
 def hmc_save_current_vios_partition_profile(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -732,7 +707,7 @@ def hmc_save_current_vios_partition_profile(
     )
 
 
-@tool(effect="mutate", operation="vios_profile.set_default", target_kind="vios")
+@tool
 def hmc_set_default_vios_partition_profile(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,
@@ -772,7 +747,7 @@ def hmc_set_default_vios_partition_profile(
     )
 
 
-@tool(effect="destructive", operation="vios_profile.delete", target_kind="vios")
+@tool
 def hmc_delete_vios_partition_profile(
     system_name_or_uuid: str,
     vios_name_or_uuid: str,

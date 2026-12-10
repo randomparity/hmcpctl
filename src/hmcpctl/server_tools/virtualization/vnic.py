@@ -29,7 +29,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="network.list_fc_ports", target_kind="managed_system")
+@tool
 def hmc_list_fc_ports(
     lpar_name_or_uuid: str | None = None,
     *,
@@ -63,7 +63,7 @@ def hmc_list_fc_ports(
     )
 
 
-@tool(effect="read", operation="network.list_sea", target_kind="managed_system")
+@tool
 def hmc_list_sea_adapters(
     lpar_name_or_uuid: str | None = None,
     *,
@@ -97,7 +97,7 @@ def hmc_list_sea_adapters(
     )
 
 
-@tool(effect="read", operation="vnic.list", target_kind="lpar")
+@tool
 def hmc_list_vnics(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> list[dict[str, Any]]:
@@ -126,12 +126,7 @@ def hmc_list_vnics(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="vnic.add",
-    target_kind="lpar",
-    extra_targets=(("vios", "vios_name"),),
-)
+@tool
 def hmc_add_vnic(
     lpar_name_or_uuid: str,
     vios_name: str,
@@ -211,7 +206,7 @@ def hmc_add_vnic(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="destructive", operation="vnic.remove", target_kind="lpar")
+@tool
 def hmc_remove_vnic(
     lpar_name_or_uuid: str,
     slot_num: str,
@@ -250,7 +245,7 @@ def hmc_remove_vnic(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="mutate", operation="vnic.update_policy", target_kind="lpar")
+@tool
 def hmc_update_vnic_policy(
     lpar_name_or_uuid: str,
     slot_num: str,

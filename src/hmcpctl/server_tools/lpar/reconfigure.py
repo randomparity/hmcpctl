@@ -15,7 +15,8 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 
-from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+from hmcpctl.tool_catalog import TOOL_SECURITY
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..._app import run_sync
 from ...authorization.access_policy import AccessPolicy
@@ -47,17 +48,7 @@ from .continuation import continuation_arguments
 
 RECONFIGURE_TOOL_NAME = "hmc_reconfigure_lpar"
 UNMOUNT_TOOL_NAME = "hmc_unmount_optical_media"
-# "console" and not exhaustive, as hmc_power_lpar: a continuation names no target, so the
-# delegated specialists carry the target bound (ADR 0189 Decision 2).
-RECONFIGURE_SECURITY = ToolSecurity(
-    effect="destructive",
-    operation="lpar.reconfigure",
-    target_kind="console",
-    targets=(
-        TargetSelector("lpar", "lpar_name_or_uuid", False),
-        TargetSelector("managed_system", "system_name_or_uuid", False),
-    ),
-)
+RECONFIGURE_SECURITY = TOOL_SECURITY[RECONFIGURE_TOOL_NAME]
 Continuation = Literal["none", "resume", "abandon"]
 _REQUIRED = ("lpar_name_or_uuid", "system_name_or_uuid", "patch")
 

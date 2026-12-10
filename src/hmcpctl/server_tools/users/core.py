@@ -19,7 +19,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="user.list", target_kind="console")
+@tool
 def hmc_list_users(
     console_uuid: str,
     authentication_type: AuthenticationFilter = "all",
@@ -42,12 +42,7 @@ def hmc_list_users(
     )
 
 
-@tool(
-    effect="read",
-    operation="user.get",
-    target_kind="user",
-    extra_targets=(("user", "user_profile_uuid"),),
-)
+@tool
 def hmc_get_user(
     console_uuid: str,
     user_profile_uuid: str,
@@ -67,12 +62,7 @@ def hmc_get_user(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="user.create",
-    target_kind="user",
-    extra_targets=(("user", "user_id"),),
-)
+@tool
 def hmc_create_user(
     console_uuid: str,
     user_id: str,
@@ -150,12 +140,7 @@ def hmc_create_user(
     )
 
 
-@tool(
-    effect="mutate",
-    operation="user.modify",
-    target_kind="user",
-    extra_targets=(("user", "user_profile_uuid"),),
-)
+@tool
 def hmc_modify_user(
     console_uuid: str,
     user_profile_uuid: str,
@@ -228,12 +213,7 @@ def hmc_modify_user(
     )
 
 
-@tool(
-    effect="destructive",
-    operation="user.delete",
-    target_kind="user",
-    extra_targets=(("user", "user_profile_uuid"),),
-)
+@tool
 def hmc_delete_user(
     console_uuid: str, user_profile_uuid: str, profile: str | None = None
 ) -> str:
@@ -252,7 +232,7 @@ def hmc_delete_user(
     return with_client(_go, profile=profile)
 
 
-@tool(effect="read", operation="task_role.list", target_kind="console")
+@tool
 def hmc_list_task_roles(
     console_uuid: str, profile: str | None = None
 ) -> list[dict[str, Any]]:
@@ -269,7 +249,7 @@ def hmc_list_task_roles(
     )
 
 
-@tool(effect="read", operation="resource_role.list", target_kind="console")
+@tool
 def hmc_list_resource_roles(
     console_uuid: str, profile: str | None = None
 ) -> list[dict[str, Any]]:
@@ -286,7 +266,7 @@ def hmc_list_resource_roles(
     )
 
 
-@tool(effect="read", operation="remote_access.get", target_kind="console")
+@tool
 def hmc_get_remote_access(
     console_uuid: str, profile: str | None = None
 ) -> dict[str, Any] | None:
@@ -303,7 +283,7 @@ def hmc_get_remote_access(
     )
 
 
-@tool(effect="mutate", operation="remote_access.configure", target_kind="console")
+@tool
 def hmc_configure_remote_access(
     console_uuid: str,
     values: dict[str, str | int | bool] | None = None,

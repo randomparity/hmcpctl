@@ -44,7 +44,7 @@ def test_profiles_target_table_cannot_grant_mutations():
         AccessPolicyError,
         compile_access_policy,
     )
-    from hmcpctl.server_tools.catalog import TOOL_SECURITY
+    from hmcpctl.tool_catalog import TOOL_SECURITY
 
     for tool in (
         "hmc_create_system_profile",

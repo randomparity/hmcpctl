@@ -13,7 +13,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="capacity.report", target_kind="console")
+@tool
 def hmc_capacity_report(profile: str | None = None) -> list[CapacitySummary]:
     """Report assigned and available memory and processors by system.
 
@@ -34,7 +34,7 @@ def hmc_capacity_report(profile: str | None = None) -> list[CapacitySummary]:
     return with_client(report, profile=profile)
 
 
-@tool(effect="read", operation="placement.find", target_kind="console")
+@tool
 def hmc_find_placement(
     desired_memory_mib: int,
     desired_proc_units: float = 0.5,

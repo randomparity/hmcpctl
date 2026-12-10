@@ -17,7 +17,7 @@ from hmcpctl.config import HMCConfig
 from hmcpctl.jobs.requests import POWER_OFF_OPERATIONS
 from hmcpctl.operations.lpar.activation import power_off_lpar, submit_power_on_lpar
 from hmcpctl.server import TOOL_SECURITY
-from hmcpctl.tool_registry import hold_guarded
+from hmcpctl.tool_catalog import hold_guarded
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "kdive-tier-a-contract.md"

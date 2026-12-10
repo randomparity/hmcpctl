@@ -28,7 +28,8 @@ from hmcpctl.operations.lpar.provisioning.operation import (
     request_from_arguments,
     result_from_record,
 )
-from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+from hmcpctl.tool_catalog import TOOL_SECURITY
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..._app import with_client
 from ...config import build_config
@@ -58,16 +59,7 @@ from .continuation import continuation_arguments
 from .plan import PLAN_TOOL_NAME, _admitter
 
 PROVISION_TOOL_NAME = "hmc_provision_lpar"
-# "console" and not exhaustive, as hmc_power_lpar: a continuation names no target, so
-# the delegated specialists carry the target bound (ADR 0189 Decision 2), the VIOS
-# included. No nested storage.vios_uuid selector: a continuation omits storage, and a
-# selector in a None container is unreadable, which denies even under all-targets.
-PROVISION_SECURITY = ToolSecurity(
-    effect="destructive",
-    operation="provision.lpar",
-    target_kind="console",
-    targets=(TargetSelector("managed_system", "system_name_or_uuid", False),),
-)
+PROVISION_SECURITY = TOOL_SECURITY[PROVISION_TOOL_NAME]
 Continuation = Literal["none", "resume", "abandon", "boot"]
 _REQUIRED = ("system_name_or_uuid", "name", "adapters", "storage")
 

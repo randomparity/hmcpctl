@@ -14,15 +14,7 @@ from ..tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-# "console", as hmc_get_console_info: no target selector, but `profile` stays under the
-# policy's connection scope, because it chooses whose operations are read. Not exhaustive:
-# there is no selector for a targets table to bind on.
-@tool(
-    effect="read",
-    operation="operation.status",
-    target_kind="console",
-    exhaustive_targets=False,
-)
+@tool
 def hmc_operation_status(
     operation_id: str | None = None,
     request_id: str | None = None,

@@ -57,6 +57,7 @@ from fastmcp import FastMCP
 # import instead of quietly restoring the traceback panel #267 is about.
 from fastmcp.server.server import logger as _fastmcp_logger
 
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.tool_security import Authorize
 
 from ._app import (
@@ -78,7 +79,7 @@ from .authorization.connection_scope import ConnectionScopeError
 from .authorization.dispatch_scope import dispatch_authorizer
 from .authorization.target_scope import TargetScopeError
 from .operation_maturity_middleware import OperationMaturityMiddleware
-from .server_tools.catalog import PRIMARY_TOOLS, TOOL_MODULES, TOOL_SECURITY
+from .server_tools.catalog import PRIMARY_TOOLS, TOOL_MODULES
 from .server_tools.command import (
     configure_arbitrary_command_tool,
 )

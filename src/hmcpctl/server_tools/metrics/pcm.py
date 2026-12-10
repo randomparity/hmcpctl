@@ -23,7 +23,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="pcm.get_preferences", target_kind="metric_resource")
+@tool
 def hmc_get_pcm_preferences(
     category: PcmCategory, resource_name_or_uuid: str, profile: str | None = None
 ) -> dict[str, Any]:
@@ -47,7 +47,7 @@ def hmc_get_pcm_preferences(
     return cast(dict[str, Any], result)
 
 
-@tool(effect="mutate", operation="pcm.set_preferences", target_kind="metric_resource")
+@tool
 def hmc_set_pcm_preferences(
     category: PcmCategory,
     resource_name_or_uuid: str,
@@ -97,7 +97,7 @@ def hmc_set_pcm_preferences(
     return cast(dict[str, Any], result)
 
 
-@tool(effect="read", operation="metrics.processed", target_kind="metric_resource")
+@tool
 def hmc_processed_metrics(
     category: PcmCategory,
     resource_name_or_uuid: str,
@@ -139,7 +139,7 @@ def hmc_processed_metrics(
     )
 
 
-@tool(effect="read", operation="metrics.processed_links", target_kind="metric_resource")
+@tool
 def hmc_processed_metric_links(
     category: PcmCategory,
     resource_name_or_uuid: str,
@@ -172,7 +172,7 @@ def hmc_processed_metric_links(
     )
 
 
-@tool(effect="read", operation="metrics.aggregated", target_kind="metric_resource")
+@tool
 def hmc_aggregated_metrics(
     category: PcmCategory,
     resource_name_or_uuid: str,
@@ -215,9 +215,7 @@ def hmc_aggregated_metrics(
     )
 
 
-@tool(
-    effect="read", operation="metrics.aggregated_links", target_kind="metric_resource"
-)
+@tool
 def hmc_aggregated_metric_links(
     category: PcmCategory,
     resource_name_or_uuid: str,

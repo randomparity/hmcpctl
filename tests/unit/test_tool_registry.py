@@ -10,10 +10,12 @@ import pytest
 from pydantic import BaseModel
 
 from hmcpctl._app import create_mcp
+from hmcpctl.server_tools.catalog import validate_registration_names
+from hmcpctl.tool_catalog import build_tool_security
 from hmcpctl.tool_registry import (
     annotations_for,
     authorized,
-    build_tool_security,
+    build_targets,
     tool_module,
     validate_security,
 )
@@ -32,24 +34,26 @@ def _tool_names(application) -> set[str]:
 
 
 def test_tool_modules_collect_definitions_in_isolation():
-    first_tool, first_register, _ = tool_module()
-    second_tool, second_register, _ = tool_module()
-
-    @first_tool(
-        effect="read",
-        operation="first.read",
-        target_kind="console",
-        connection_argument=None,
+    first_tool, first_register, _ = tool_module(
+        {
+            "first_handler": ToolSecurity(
+                "read", "first.read", "console", connection_argument=None
+            )
+        }
     )
+    second_tool, second_register, _ = tool_module(
+        {
+            "second_handler": ToolSecurity(
+                "read", "second.read", "console", connection_argument=None
+            )
+        }
+    )
+
+    @first_tool
     def first_handler() -> str:
         return "first"
 
-    @second_tool(
-        effect="read",
-        operation="second.read",
-        target_kind="console",
-        connection_argument=None,
-    )
+    @second_tool
     def second_handler() -> str:
         return "second"
 
@@ -63,14 +67,15 @@ def test_tool_modules_collect_definitions_in_isolation():
 
 
 def test_tool_module_derives_annotations_and_preserves_handler():
-    tool, register_tools, security = tool_module()
-
-    @tool(
-        effect="read",
-        operation="status.read",
-        target_kind="console",
-        connection_argument=None,
+    tool, register_tools, security = tool_module(
+        {
+            "status": ToolSecurity(
+                "read", "status.read", "console", connection_argument=None
+            )
+        }
     )
+
+    @tool
     def status() -> str:
         return "ok"
 
@@ -86,14 +91,11 @@ def test_tool_module_derives_annotations_and_preserves_handler():
 
 
 def test_same_definitions_register_on_independent_applications():
-    tool, register_tools, _ = tool_module()
-
-    @tool(
-        effect="read",
-        operation="ping.read",
-        target_kind="console",
-        connection_argument=None,
+    tool, register_tools, _ = tool_module(
+        {"ping": ToolSecurity("read", "ping.read", "console", connection_argument=None)}
     )
+
+    @tool
     def ping() -> str:
         return "pong"
 
@@ -107,9 +109,7 @@ def test_same_definitions_register_on_independent_applications():
 
 
 def test_targets_are_built_from_the_argument_table():
-    tool, _register, security = tool_module()
 
-    @tool(effect="mutate", operation="lpar.migrate", target_kind="lpar")
     def migrate(
         lpar_name_or_uuid: str,
         target_system_name_or_uuid: str,
@@ -118,9 +118,8 @@ def test_targets_are_built_from_the_argument_table():
     ) -> str:
         return "ok"
 
-    record = security()["migrate"]
-    assert type(record) is ToolSecurity
-    targets = record.targets
+    targets = build_targets(migrate, ())
+
     assert all(type(selector) is TargetSelector for selector in targets)
     assert [(t.kind, t.argument, t.required) for t in targets] == [
         ("lpar", "lpar_name_or_uuid", True),
@@ -130,18 +129,12 @@ def test_targets_are_built_from_the_argument_table():
 
 
 def test_extra_targets_supply_a_kind_the_table_cannot_name():
-    tool, _register, security = tool_module()
 
-    @tool(
-        effect="destructive",
-        operation="user.delete",
-        target_kind="user",
-        extra_targets=(("user", "name"),),
-    )
     def remove_user(name: str, profile: str | None = None) -> str:
         return "ok"
 
-    targets = security()["remove_user"].targets
+    targets = build_targets(remove_user, (("user", "name"),))
+
     assert [(t.kind, t.argument, t.required) for t in targets] == [
         ("user", "name", True)
     ]
@@ -198,42 +191,25 @@ class _PydanticModel(BaseModel):
 
 
 def test_a_dotted_extra_declares_a_nested_selector():
-    tool, _register, security = tool_module()
 
-    @tool(
-        effect="mutate",
-        operation="provision.lpar",
-        target_kind="managed_system",
-        extra_targets=(("vios", "storage.vios_uuid"),),
-    )
     def provision(
         system_name_or_uuid: str, storage: _Storage, profile: str | None = None
     ) -> str:
         return "ok"
 
-    assert [
-        (t.kind, t.argument, t.required) for t in security()["provision"].targets
-    ] == [
+    targets = build_targets(provision, (("vios", "storage.vios_uuid"),))
+
+    assert [(t.kind, t.argument, t.required) for t in targets] == [
         ("managed_system", "system_name_or_uuid", True),
         ("vios", "vios_uuid", True),
     ]
-    selector = security()["provision"].targets[1]
+    selector = targets[1]
     assert selector.container == "storage"
     assert selector.path == "storage.vios_uuid"
 
 
 def test_a_nested_field_with_a_default_is_optional():
-    tool, _register, security = tool_module()
 
-    @tool(
-        effect="mutate",
-        operation="provision.lpar",
-        target_kind="managed_system",
-        extra_targets=(
-            ("vios", "adapters.vios_partition_id"),
-            ("vios", "storage.vios_uuid"),
-        ),
-    )
     def provision(
         system_name_or_uuid: str,
         adapters: _Network,
@@ -242,7 +218,12 @@ def test_a_nested_field_with_a_default_is_optional():
     ) -> str:
         return "ok"
 
-    assert [(t.argument, t.required) for t in security()["provision"].targets] == [
+    targets = build_targets(
+        provision,
+        (("vios", "adapters.vios_partition_id"), ("vios", "storage.vios_uuid")),
+    )
+
+    assert [(t.argument, t.required) for t in targets] == [
         ("system_name_or_uuid", True),
         ("vios_partition_id", False),
         ("vios_uuid", True),
@@ -250,30 +231,25 @@ def test_a_nested_field_with_a_default_is_optional():
 
 
 def test_a_nested_selector_on_a_pydantic_model_is_declared():
-    tool, _register, security = tool_module()
 
-    @tool(
-        effect="mutate",
-        operation="provision.lpar",
-        target_kind="managed_system",
-        extra_targets=(("vios", "model.vios_uuid"),),
-    )
     def provision(
         system_name_or_uuid: str, model: _PydanticModel, profile: str | None = None
     ) -> str:
         return "ok"
 
-    selector = security()["provision"].targets[1]
+    targets = build_targets(provision, (("vios", "model.vios_uuid"),))
+
+    selector = targets[1]
     assert (selector.container, selector.argument) == ("model", "vios_uuid")
 
 
 @pytest.mark.parametrize(
-    "extra, message",
+    "path, message",
     [
-        ((("vios", "absent.vios_uuid"),), "absent"),
-        ((("vios", "storage.nothing"),), "nothing"),
-        ((("vios", "name.vios_uuid"),), "structured"),
-        ((("vios", "spare.vios_uuid"),), "optional"),
+        ("absent.vios_uuid", "absent"),
+        ("storage.nothing", "nothing"),
+        ("name.vios_uuid", "structured"),
+        ("spare.vios_uuid", "optional"),
     ],
     ids=[
         "absent-container",
@@ -282,17 +258,16 @@ def test_a_nested_selector_on_a_pydantic_model_is_declared():
         "optional-container",
     ],
 )
-def test_tool_rejects_impossible_nested_declarations(extra, message):
-    tool, _register, _security = tool_module()
+def test_tool_rejects_impossible_nested_declarations(path, message):
+    container, field = path.split(".")
+    selector = TargetSelector("vios", field, True, container=container)
+    tool, _, _ = tool_module(
+        {"sample": ToolSecurity("read", "a.b", "console", (selector,))}
+    )
 
     with pytest.raises(ValueError, match=message):
 
-        @tool(
-            effect="read",
-            operation="a.b",
-            target_kind="console",
-            extra_targets=extra,
-        )
+        @tool
         def sample(
             name: str,
             storage: _Storage,
@@ -303,19 +278,13 @@ def test_tool_rejects_impossible_nested_declarations(extra, message):
 
 
 def test_two_identical_dotted_extras_are_rejected():
-    tool, _register, _security = tool_module()
+    extra = TargetSelector("vios", "vios_uuid", True, container="storage")
+    security = ToolSecurity("read", "a.b", "console", (extra, extra))
+    tool, _, _ = tool_module({"sample": security})
 
     with pytest.raises(ValueError, match="duplicate"):
 
-        @tool(
-            effect="read",
-            operation="a.b",
-            target_kind="lpar",
-            extra_targets=(
-                ("vios", "storage.vios_uuid"),
-                ("vios", "storage.vios_uuid"),
-            ),
-        )
+        @tool
         def sample(
             vios_uuid: str, storage: _Storage, profile: str | None = None
         ) -> str:
@@ -329,7 +298,7 @@ def test_validate_security_rejects_a_nested_container_that_is_not_a_parameter():
     security = ToolSecurity(
         effect="mutate",
         operation="a.b",
-        target_kind="lpar",
+        target_kind="vios",
         targets=(TargetSelector("vios", "vios_uuid", True, container="elsewhere"),),
     )
     with pytest.raises(ValueError, match="elsewhere"):
@@ -356,7 +325,7 @@ def test_validate_security_rejects_a_nested_container_that_is_not_a_parameter():
                 "effect": "read",
                 "operation": "a.b",
                 "target_kind": "console",
-                "extra_targets": (("lpar", "absent_argument"),),
+                "targets": (TargetSelector("lpar", "absent_argument", True),),
             },
             "absent_argument",
         ),
@@ -376,7 +345,10 @@ def test_validate_security_rejects_a_nested_container_that_is_not_a_parameter():
                 "effect": "read",
                 "operation": "a.b",
                 "target_kind": "console",
-                "extra_targets": (("lpar", "lpar_name_or_uuid"),),
+                "targets": (
+                    TargetSelector("lpar", "lpar_name_or_uuid", True),
+                    TargetSelector("lpar", "lpar_name_or_uuid", True),
+                ),
             },
             "lpar_name_or_uuid",
         ),
@@ -393,22 +365,56 @@ def test_validate_security_rejects_a_nested_container_that_is_not_a_parameter():
     ],
 )
 def test_tool_rejects_contradictory_declarations(kwargs, message):
-    tool, _register, _security = tool_module()
+    tool, _, _ = tool_module({"sample": ToolSecurity(**kwargs)})
 
     with pytest.raises(ValueError, match=message):
 
-        @tool(**kwargs)
+        @tool
         def sample(lpar_name_or_uuid: str, profile: str | None = None) -> str:
             return "ok"
 
 
-def test_tool_requires_the_three_mandatory_fields():
-    tool, _register, _security = tool_module()
+def test_tool_requires_a_catalog_record():
+    tool, _, _ = tool_module({})
 
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="sample: tool is missing a security record"):
 
-        @tool(effect="read")
+        @tool
         def sample(profile: str | None = None) -> str:
+            return "ok"
+
+
+def test_module_rejects_two_handlers_claiming_the_same_record():
+    record = ToolSecurity("read", "a.b", "console")
+    tool, _, _ = tool_module({"sample": record})
+
+    @tool
+    def sample(profile: str | None = None) -> str:
+        return "first"
+
+    def replacement(profile: str | None = None) -> str:
+        return "second"
+
+    replacement.__name__ = sample.__name__
+    with pytest.raises(ValueError, match="duplicate tool handler 'sample'"):
+        tool(replacement)
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        (),
+        (TargetSelector("managed_system", "system_name_or_uuid", False),),
+    ],
+)
+def test_catalog_binding_rejects_missing_or_optional_named_targets(targets):
+    record = ToolSecurity("read", "a.b", "console", targets)
+    tool, _, _ = tool_module({"sample": record})
+
+    with pytest.raises(ValueError, match="sample: target selectors disagree"):
+
+        @tool
+        def sample(system_name_or_uuid: str, profile: str | None = None) -> str:
             return "ok"
 
 
@@ -429,15 +435,15 @@ def test_annotations_cover_exactly_the_effect_vocabulary():
 
 
 def test_required_uses_absence_of_a_default_not_a_none_default():
-    tool, _register, security = tool_module()
 
-    @tool(effect="read", operation="pinned.read", target_kind="managed_system")
     def pinned(
         system_name_or_uuid: str = "Server-1", profile: str | None = None
     ) -> str:
         return "ok"
 
-    selector = security()["pinned"].targets[0]
+    targets = build_targets(pinned, ())
+
+    selector = targets[0]
     assert selector.required is False
     assert (
         inspect.signature(pinned).parameters["system_name_or_uuid"].default
@@ -450,33 +456,53 @@ def test_build_tool_security_rejects_duplicate_names_and_operations():
     other = ToolSecurity(effect="read", operation="b.read", target_kind="console")
 
     with pytest.raises(ValueError, match="duplicate tool name"):
-        build_tool_security([{"one": console}, {"one": other}], {})
+        build_tool_security([("one", console), ("one", other)])
 
     with pytest.raises(ValueError, match="duplicate operation"):
-        build_tool_security([{"one": console}, {"two": console}], {})
-
-    with pytest.raises(ValueError, match="duplicate tool name"):
-        build_tool_security([{"one": console}], {"one": other})
+        build_tool_security([("one", console), ("two", console)])
 
 
-def test_build_tool_security_merges_modules_and_extras():
+def test_tool_security_index_rejects_invalid_records_without_a_handler():
+    invalid = ToolSecurity("read", "missing-domain", "console")
+    with pytest.raises(ValueError, match="probe: operation 'missing-domain'"):
+        build_tool_security([("probe", invalid)])
+
+
+def test_registration_names_reject_duplicate_claims_before_policy_filtering():
+    record = ToolSecurity("read", "a.b", "console")
+    with pytest.raises(ValueError, match="duplicate tool registration names.*probe"):
+        validate_registration_names(("probe", "probe"), {"probe": record})
+
+
+def test_registration_names_require_exact_catalog_membership():
+    record = ToolSecurity("read", "a.b", "console")
+    with pytest.raises(
+        ValueError, match="unclassified:.*uncategorized.*unregistered:.*orphan"
+    ):
+        validate_registration_names(("uncategorized",), {"orphan": record})
+
+
+def test_build_tool_security_preserves_record_identity_and_order():
     first = ToolSecurity(effect="read", operation="a.read", target_kind="console")
     second = ToolSecurity(effect="mutate", operation="b.write", target_kind="console")
 
-    index = build_tool_security([{"one": first}], {"two": second})
+    index = build_tool_security([("first", first), ("second", second)])
 
-    assert index == {"one": first, "two": second}
+    assert list(index) == ["first", "second"]
+    assert index["first"] is first
+    assert index["second"] is second
 
 
 def test_module_classifications_are_read_only():
-    tool, _register, security = tool_module()
-
-    @tool(
-        effect="read",
-        operation="probe.read",
-        target_kind="console",
-        connection_argument=None,
+    tool, _register, security = tool_module(
+        {
+            "probe": ToolSecurity(
+                "read", "probe.read", "console", connection_argument=None
+            )
+        }
     )
+
+    @tool
     def probe() -> str:
         return "ok"
 
@@ -487,7 +513,8 @@ def test_module_classifications_are_read_only():
 
 
 def test_a_handler_whose_signature_cannot_be_read_is_named_in_the_error():
-    tool, _register, _security = tool_module()
+    record = ToolSecurity("read", "a.b", "console")
+    tool, _, _ = tool_module({"hmc_unreadable_tool": record})
 
     class Unreadable:
         __name__ = "hmc_unreadable_tool"
@@ -500,7 +527,7 @@ def test_a_handler_whose_signature_cannot_be_read_is_named_in_the_error():
             return "ok"
 
     with pytest.raises(ValueError, match="hmc_unreadable_tool"):
-        tool(effect="read", operation="a.b", target_kind="console")(Unreadable())
+        tool(Unreadable())
 
 
 def test_validate_security_accepts_a_console_declaration_with_no_targets():
@@ -518,55 +545,57 @@ def test_validate_security_accepts_a_console_declaration_with_no_targets():
 # ---------------------------------------------------------------------------
 
 
-def test_a_decorated_tool_with_selectors_is_exhaustive_by_default():
-    tool, _register, security = tool_module()
+def test_a_decorated_tool_keeps_its_catalog_record():
+    record = ToolSecurity(
+        "destructive",
+        "lpar.delete",
+        "lpar",
+        (TargetSelector("lpar", "lpar_name_or_uuid", True),),
+        exhaustive_targets=True,
+    )
+    tool, _, security = tool_module({"delete_lpar": record})
 
-    @tool(effect="destructive", operation="lpar.delete", target_kind="lpar")
+    @tool
     def delete_lpar(lpar_name_or_uuid: str, profile: str | None = None) -> str:
         return "ok"
 
-    assert security()["delete_lpar"].exhaustive_targets is True
+    assert security()["delete_lpar"] is record
 
 
-def test_a_selector_less_tool_is_never_exhaustive():
-    """A `targets` table has nothing to bind on, so no default can make it True.
+def test_a_selector_less_tool_is_non_exhaustive():
+    record = ToolSecurity("destructive", "ldap.remove", "console")
+    tool, _, security = tool_module({"remove_ldap": record})
 
-    This is the fail-open ADR 0039 refuses: without it, a grant reading
-    `targets = {lpar = ["scratch-01"]}` would still authorize a console-wide
-    destructive tool because the table never gets to say no.
-    """
-    tool, _register, security = tool_module()
-
-    @tool(effect="destructive", operation="ldap.remove", target_kind="console")
+    @tool
     def remove_ldap(resource: str, profile: str | None = None) -> str:
         return "ok"
 
     assert security()["remove_ldap"].targets == ()
-    assert security()["remove_ldap"].exhaustive_targets is False
+    assert not security()["remove_ldap"].exhaustive_targets
 
 
 def test_a_composite_may_declare_itself_unbounded_despite_having_selectors():
-    tool, _register, security = tool_module()
-
-    @tool(
-        effect="mutate",
-        operation="provision.lpar",
-        target_kind="managed_system",
-        exhaustive_targets=False,
+    record = ToolSecurity(
+        "mutate",
+        "provision.lpar",
+        "managed_system",
+        (TargetSelector("managed_system", "system_name_or_uuid", True),),
     )
+    tool, _, security = tool_module({"provision": record})
+
+    @tool
     def provision(system_name_or_uuid: str, profile: str | None = None) -> str:
         return "ok"
 
     assert security()["provision"].targets != ()
-    assert security()["provision"].exhaustive_targets is False
+    assert not security()["provision"].exhaustive_targets
 
 
 def test_a_directly_constructed_record_is_not_exhaustive():
     """The stored default is the fail-closed one, for records built by hand.
 
-    `HMC_RUN_COMMAND_SECURITY` and `EFFECTIVE_PERMISSIONS_SECURITY` are built
-    this way; so is every record a test writes. Only the decorator, which has
-    inspected a signature, may raise it.
+    The neutral catalog opts specific records into exhaustive targets when
+    their declared selectors cover all resources the handler acts upon.
     """
     assert (
         ToolSecurity(
@@ -653,12 +682,19 @@ def test_system_write_marker_requires_mutation_and_required_system_selector(
             )
         ]
     )
-    tool, _, _ = tool_module()
+    targets = (
+        (TargetSelector("managed_system", argument, True),)
+        if argument == "system_name_or_uuid"
+        else ()
+    )
+    record = ToolSecurity(
+        effect,
+        "system.write",
+        kind,
+        targets,
+        connection_argument=None,
+        system_partition_write=True,
+    )
+    tool, _, _ = tool_module({"handler": record})
     with pytest.raises(ValueError, match="system_partition_write"):
-        tool(
-            effect=effect,
-            operation="system.write",
-            target_kind=kind,
-            connection_argument=None,
-            system_partition_write=True,
-        )(handler)
+        tool(handler)

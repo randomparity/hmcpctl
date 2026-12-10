@@ -550,9 +550,7 @@ def test_arbitrary_command_is_absent_by_default_and_maximally_classified():
     assert [n for n in enabled if TOOL_SECURITY[n].effect == "arbitrary-command"] == [
         "hmc_run_command"
     ]
-    validate_security(
-        server_command.HMC_RUN_COMMAND_SECURITY, server_command.hmc_run_command
-    )
+    validate_security(TOOL_SECURITY["hmc_run_command"], server_command.hmc_run_command)
 
 
 def test_only_local_tools_open_no_hmc_connection():

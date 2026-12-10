@@ -22,7 +22,7 @@ tool, register_tools, tool_security = tool_module()
 # LPAR Boot Order Tools
 
 
-@tool(effect="read", operation="boot_order.read", target_kind="lpar")
+@tool
 def hmc_read_lpar_boot_order(
     lpar_name_or_uuid: str, *, system_name_or_uuid: str, profile: str | None = None
 ) -> dict[str, Any]:
@@ -45,7 +45,7 @@ def hmc_read_lpar_boot_order(
     return with_client(read_boot_order, profile=profile)
 
 
-@tool(effect="read", operation="lpar.list_refcodes", target_kind="lpar")
+@tool
 def hmc_read_lpar_refcodes(
     lpar_name_or_uuid: str,
     count: int = 1,
@@ -91,7 +91,7 @@ def hmc_read_lpar_refcodes(
     )
 
 
-@tool(effect="mutate", operation="boot_order.set", target_kind="lpar")
+@tool
 def hmc_set_lpar_boot_order(
     lpar_name_or_uuid: str,
     devices: list[str] | None = None,
@@ -140,7 +140,7 @@ def hmc_set_lpar_boot_order(
     return with_client(set_boot_order, profile=profile)
 
 
-@tool(effect="mutate", operation="boot_order.clear", target_kind="lpar")
+@tool
 def hmc_clear_lpar_boot_order(
     lpar_name_or_uuid: str,
     *,
@@ -174,7 +174,7 @@ def hmc_clear_lpar_boot_order(
     return with_client(clear_boot_order, profile=profile)
 
 
-@tool(effect="read", operation="lpar.list_ownership", target_kind="managed_system")
+@tool
 def hmc_list_lpar_ownership(
     system_name_or_uuid: str | None = None,
     profile: str | None = None,

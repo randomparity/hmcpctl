@@ -13,7 +13,8 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 
-from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+from hmcpctl.tool_catalog import TOOL_SECURITY
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ...config import build_config
 from ...operations.logical import engine
@@ -37,18 +38,7 @@ from ..delegation import authorize_as
 from .continuation import continuation_arguments
 
 POWER_TOOL_NAME = "hmc_power_lpar"
-# "console" and not exhaustive, as hmc_plan_lpar: a continuation names no target, so the
-# delegated specialist carries the target bound (ADR 0189 Decision 2). The selectors are
-# declared so the audit record and denials name them.
-POWER_SECURITY = ToolSecurity(
-    effect="destructive",
-    operation="lpar.power",
-    target_kind="console",
-    targets=(
-        TargetSelector("lpar", "lpar_name_or_uuid", False),
-        TargetSelector("managed_system", "system_name_or_uuid", False),
-    ),
-)
+POWER_SECURITY = TOOL_SECURITY[POWER_TOOL_NAME]
 Continuation = Literal["none", "resume", "abandon"]
 
 

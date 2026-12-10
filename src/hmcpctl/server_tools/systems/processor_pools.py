@@ -20,7 +20,7 @@ from ...tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="read", operation="processor_pool.list", target_kind="managed_system")
+@tool
 def hmc_list_shared_processor_pools(
     system_name_or_uuid: str,
     include_unconfigured: bool = False,
@@ -53,7 +53,7 @@ def hmc_list_shared_processor_pools(
     return with_client(read, profile=profile)
 
 
-@tool(effect="read", operation="processor_pool.get", target_kind="managed_system")
+@tool
 def hmc_get_shared_processor_pool(
     system_name_or_uuid: str, pool: int | str, profile: str | None = None
 ) -> dict[str, Any]:
@@ -76,7 +76,7 @@ def hmc_get_shared_processor_pool(
     return with_client(read, profile=profile)
 
 
-@tool(effect="mutate", operation="processor_pool.update", target_kind="managed_system")
+@tool
 def hmc_update_shared_processor_pool(
     system_name_or_uuid: str,
     pool: StrictInt | StrictStr,

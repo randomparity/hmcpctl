@@ -14,7 +14,8 @@ from typing import Literal
 
 from fastmcp import FastMCP
 
-from hmcpctl.tool_security import Authorize, TargetSelector, ToolSecurity
+from hmcpctl.tool_catalog import TOOL_SECURITY, hold_guarded
+from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..._app import with_client
 from ...call_context import HOLD_EXEMPT_TOOLS
@@ -29,7 +30,6 @@ from ...operations.lpar.handoff import (
 from ...tool_registry import (
     annotations_for,
     authorized,
-    hold_guarded,
     validate_security,
 )
 from ..delegation import authorize_as
@@ -37,17 +37,7 @@ from ..gateway import INVOKE_TOOL_NAME
 from .inspect import admitter
 
 HANDOFF_TOOL_NAME = "hmc_prepare_host_handoff"
-# Not exhaustive, as hmc_inspect_lpar: the VIOS and adapter reads sit below the
-# signature, so the delegated tools carry the target bound (ADR 0329 Decision 1).
-HANDOFF_SECURITY = ToolSecurity(
-    effect="mutate",
-    operation="lpar.prepare_host_handoff",
-    target_kind="lpar",
-    targets=(
-        TargetSelector("lpar", "lpar_name_or_uuid", True),
-        TargetSelector("managed_system", "system_name_or_uuid", True),
-    ),
-)
+HANDOFF_SECURITY = TOOL_SECURITY[HANDOFF_TOOL_NAME]
 # Admitted for the partition before any read; the VIOS detail tool is then admitted per VIOS.
 REQUIRED = ("hmc_get_lpar", "hmc_list_lpar_ownership")
 PERMITTED = (*REQUIRED, "hmc_get_vios_storage_detail")

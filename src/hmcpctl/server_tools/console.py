@@ -12,7 +12,7 @@ from ..tool_registry import tool_module
 tool, register_tools, tool_security = tool_module()
 
 
-@tool(effect="mutate", operation="lpar.capture_console", target_kind="lpar")
+@tool
 def hmc_capture_lpar_console(
     lpar_name_or_uuid: str,
     duration_seconds: float = 30.0,
