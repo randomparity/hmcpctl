@@ -296,6 +296,45 @@ class UpdatesClient(Protocol):
     ) -> httpx.Response: ...
 
 
+_GroupState_contra = TypeVar("_GroupState_contra", contravariant=True)
+
+
+class VolumeGroupLifecycleClient(Protocol[_GroupState_contra]):
+    """Guarded inventory and writes used by volume-group lifecycle operations."""
+
+    async def _guarded_vios(self, vios_uuid: str) -> dict[str, Any]: ...
+
+    async def _guarded_peers(self, system_uuid: str) -> list[dict[str, Any]]: ...
+
+    async def _guarded_groups(self, vios_uuid: str) -> list[dict[str, Any]]: ...
+
+    async def _guarded_group(self, vios_uuid: str, vg_uuid: str) -> dict[str, Any]: ...
+
+    async def _guarded_mapping_view(
+        self, vios_uuid: str, expected: tuple[str, str, str]
+    ) -> dict[str, Any]: ...
+
+    async def _extend_volume_group(
+        self,
+        vios_uuid: str,
+        vg_uuid: str,
+        physical_volumes: list[str],
+        *,
+        expected: _GroupState_contra,
+    ) -> object: ...
+
+    async def _reduce_volume_group(
+        self,
+        vios_uuid: str,
+        vg_uuid: str,
+        physical_volume: str,
+        *,
+        expected: _GroupState_contra,
+    ) -> object: ...
+
+    async def _delete_volume_group(self, vios_uuid: str, vg_uuid: str) -> object: ...
+
+
 class StorageClient(Protocol):
     """Host state and operations required by :class:`client_storage.StorageMixin`."""
 
