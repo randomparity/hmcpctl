@@ -1,9 +1,48 @@
 """Creation-only boot/start values preserve omission and reject ambiguous input."""
 
+import subprocess
+import sys
+from typing import get_args
+
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from hmcpctl.documents.lpar_start import LparStartSettings
+
+EXPECTED_BOOT_MODES = ("norm", "dd", "ds", "of", "sms")
+
+
+def test_start_settings_import_does_not_load_job_requests():
+    script = """
+import sys
+from hmcpctl.documents.lpar_start import LparStartSettings
+
+assert "hmcpctl.jobs.requests" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-I", "-c", script], check=True)
+
+
+def test_boot_mode_vocabulary_is_owned_by_documents():
+    from hmcpctl import jobs
+    from hmcpctl.documents.boot import BOOT_MODES, BootMode
+    from hmcpctl.jobs import requests
+
+    assert get_args(BootMode) == EXPECTED_BOOT_MODES
+    assert isinstance(BOOT_MODES, frozenset)
+    assert BOOT_MODES == frozenset(EXPECTED_BOOT_MODES)
+    for module in (jobs, requests):
+        assert not hasattr(module, "BootMode")
+        assert not hasattr(module, "BOOT_MODES")
+
+
+def test_creation_boot_mode_schema_preserves_optional_enum():
+    field = TypeAdapter(LparStartSettings).json_schema()["properties"]["boot_mode"]
+    assert field["anyOf"] == [
+        {"type": "string", "enum": list(EXPECTED_BOOT_MODES)},
+        {"type": "null"},
+    ]
+    assert field["default"] is None
+    assert LparStartSettings().pairs() == []
 
 
 @pytest.mark.parametrize("value", [None, False, True])
@@ -20,9 +59,10 @@ def test_strict_create_values(value):
     ) == LparStartSettings(auto_start=value)
 
 
-@pytest.mark.parametrize("mode", ["norm", "dd", "ds", "of", "sms"])
+@pytest.mark.parametrize("mode", EXPECTED_BOOT_MODES)
 def test_strict_create_values_modes(mode):
     settings = LparStartSettings(boot_mode=mode)
+    assert settings.pairs() == [("boot_mode", mode)]
     settings.validate_creation("AIX/Linux")
     settings.validate_creation("Virtual IO Server")
     with pytest.raises(ValueError, match="OS400"):
