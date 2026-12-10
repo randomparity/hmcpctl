@@ -14,10 +14,11 @@ raises AttributeError without loading metadata. Keep the ADR 0128 module launche
 
 The client LPAR and boot-order modules expose the same exact partition-path callable from
 documents.lpar under ADR 0367. Keep that binding. The other LPAR helper has the same owner.
-The network builder and storage methods import documents.storage, which supplies the concrete
-VolumeGroupState and StorageKind annotations and storage constants. Keep those callable paths
-and types available. Deferring an individual builder cannot remove documents.storage from
-the API import graph. Existing launcher test documentation should describe the package's
+Network creation alone calls its document builder. Callers of the builder import its document
+owner directly, so put the client import inside network creation. A separate network client
+import can then avoid storage documents. The storage client itself needs the concrete
+VolumeGroupState and StorageKind annotations and storage constants. Defer no storage
+builders solely to shift work between already-loaded names. Existing launcher test documentation should describe the package's
 new import behavior and keep its safe-path guidance.
 
 Move the parsed mapping ID function and its private leaf reader beside the parsed storage
@@ -25,7 +26,9 @@ identity helpers in documents.storage. The storage client and volume-group lifec
 consume that implementation directly. The storage client uses the imported function in its
 own deletion path, which preserves the import path existing callers use. The lifecycle has
 no reason to import the storage client. Its client parameter needs only its guarded reads
-and three mutation methods. Express these methods in a structural protocol in client_contracts.
+and three mutation methods. Express these methods in a structural protocol in client_contracts. Parameterize its input
+state so the contracts module can describe the operations without loading storage documents.
+The lifecycle binds that input to its concrete VolumeGroupState.
 Callers continue passing the same client instance.
 
 ## Global constraints
