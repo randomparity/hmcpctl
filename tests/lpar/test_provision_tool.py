@@ -28,7 +28,7 @@ from conftest import (
 
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import SriovLogicalPortAssignment
-from hmcpctl.jobs import JobOutcome, PowerOnActivation
+from hmcpctl.jobs import JobOutcome, PollSchedule, PowerOnActivation
 from hmcpctl.operations.affinity.rest import (
     AffinityAssessmentResult,
     AffinityEvidence,
@@ -606,8 +606,7 @@ def test_provision_affinity_power_on_waits_for_terminal_result():
         system_name_or_uuid=SYSTEM_UUID,
         force=True,
         wait=True,
-        timeout_seconds=30,
-        poll_interval=1,
+        polling=PollSchedule(30, 1),
         ownership_override=True,
         activation=PowerOnActivation(),
     )

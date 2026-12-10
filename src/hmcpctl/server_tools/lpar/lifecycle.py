@@ -28,10 +28,10 @@ from ...documents.lpar_processors import LparProcessorChange, LparProcessorMove
 from ...jobs import (
     BootMode,
     Netboot,
+    PollSchedule,
     PowerOnActivation,
     PowerOnKeylock,
     PowerOnOperationType,
-    validate_wait_timing,
 )
 from ...operations.affinity.rest import ProvisionAffinityAssessment
 from ...operations.lpar.activation import (
@@ -558,7 +558,7 @@ def hmc_power_on_lpar(
             Omit it to send no keylock parameter and leave the position to the HMC.
     """
 
-    validate_wait_timing(
+    polling = PollSchedule.from_wait(
         wait or operation_type == "netboot" or netboot is not None,
         timeout_seconds,
         poll_interval,
@@ -576,8 +576,7 @@ def hmc_power_on_lpar(
             lpar_name_or_uuid,
             system_name_or_uuid=system_name_or_uuid,
             wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=polling,
             force=force,
             affinity_assessment=affinity_assessment,
             ownership_override=ownership_override,
@@ -654,9 +653,7 @@ def hmc_power_off_lpar(
             lpar_name_or_uuid,
             system_name_or_uuid=system_name_or_uuid,
             immediate=immediate,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
             ownership_override=ownership_override,
             restart=restart,
             operation=operation,
@@ -705,9 +702,7 @@ def hmc_dump_restart_lpar(
             hmc,
             lpar_name_or_uuid,
             system_name_or_uuid=system_name_or_uuid,
-            wait=wait,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
+            polling=PollSchedule.from_wait(wait, timeout_seconds, poll_interval),
             ownership_override=ownership_override,
             operation="dumprestart",
             allow_dump_restart=allow_dump_restart,

@@ -19,7 +19,7 @@ from conftest import assert_only_these_client_methods_used
 from hmcpctl.audit import sink as audit_sink
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
-from hmcpctl.jobs import job_outcome, power_off_lpar_job
+from hmcpctl.jobs import PollSchedule, job_outcome, power_off_lpar_job
 from hmcpctl.operations.lpar.assignments import WorkflowStep
 from hmcpctl.operations.lpar.decommission.core import (
     DecommissionAdapterRecord,
@@ -334,8 +334,7 @@ def test_hmc_decommission_lpar_delegates_with_one_configured_client() -> None:
         dry_run=True,
         ownership_override=True,
         immediate=True,
-        timeout_seconds=123,
-        poll_interval=7,
+        polling=PollSchedule(123, 7),
         system_name_or_uuid="system-a",
         journal=None,
     )
@@ -817,8 +816,7 @@ async def test_decommission_runs_power_off_adapter_delete_and_lpar_delete_in_ord
         hmc,
         "aix-prod",
         immediate=True,
-        timeout_seconds=90,
-        poll_interval=3,
+        polling=PollSchedule(90, 3),
         system_name_or_uuid="system-a",
     )
 

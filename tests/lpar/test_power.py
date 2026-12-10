@@ -18,6 +18,7 @@ from hmcpctl.jobs import (
     POWER_OFF_OPERATIONS,
     POWER_ON_KEYLOCKS,
     POWER_ON_OPERATION_TYPES,
+    PollSchedule,
     PowerOnActivation,
     power_off_lpar_job,
     power_off_system_job,
@@ -587,8 +588,7 @@ async def test_decommission_power_off_document_is_unchanged(immediate):
             hmc,
             inventory,
             immediate=immediate,
-            timeout_seconds=30,
-            poll_interval=1,
+            polling=PollSchedule(30, 1),
         )
 
     path, document = hmc.submit_job.await_args.args

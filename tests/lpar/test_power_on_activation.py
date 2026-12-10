@@ -1,4 +1,4 @@
-"""PowerOnActivation validates at construction; wait timing still comes first."""
+"""PowerOnActivation validates at construction; the wait schedule is validated before submission."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from hmcpctl.jobs import Netboot, PowerOnActivation, power_on_lpar_job
+from hmcpctl.jobs import Netboot, PollSchedule, PowerOnActivation, power_on_lpar_job
 from hmcpctl.operations.lpar.activation import submit_power_on_lpar
 
+LPAR_UUID = "00000000-0000-0000-0000-000000000002"
 PROFILE_UUID = "00000000-0000-0000-0000-0000000000aa"
 NETBOOT = Netboot(
     adapter_mac="aa:bb:cc:dd:ee:ff",
@@ -76,11 +77,35 @@ def test_replace_revalidates():
         replace(activation, partition_profile_uuid="not-a-uuid")
 
 
-@pytest.mark.asyncio
-async def test_wait_timing_precedes_activation_checks_in_submit():
-    hmc = AsyncMock()
+def _target(monkeypatch):
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.activation._resolve_power_target",
+        AsyncMock(return_value=LPAR_UUID),
+    )
+
+
+def test_invalid_wait_timing_never_builds_a_schedule():
     with pytest.raises(ValueError, match="timeout_seconds"):
-        await submit_power_on_lpar(
-            hmc, "lpar", wait=True, timeout_seconds=-1, activation=PowerOnActivation()
-        )
-    hmc.submit_job.assert_not_awaited()
+        PollSchedule(-1, 5)
+    assert PollSchedule.from_wait(False, -1, 0) is None
+
+
+@pytest.mark.asyncio
+async def test_submit_waits_with_the_supplied_schedule(monkeypatch):
+    _target(monkeypatch)
+    hmc = AsyncMock()
+    hmc.get_quick_property.return_value = "not activated"
+    hmc.submit_job.return_value = {"Resource": {"JobID": "job-1"}}
+    hmc.wait_for_job_entry.return_value = {"Resource": {"Status": "COMPLETED_OK"}}
+    await submit_power_on_lpar(hmc, LPAR_UUID, wait=True, polling=PollSchedule(30, 2))
+    assert hmc.wait_for_job_entry.await_args.args[1:] == (30, 2)
+
+
+@pytest.mark.asyncio
+async def test_submit_without_wait_does_not_poll(monkeypatch):
+    _target(monkeypatch)
+    hmc = AsyncMock()
+    hmc.get_quick_property.return_value = "not activated"
+    hmc.submit_job.return_value = {"Resource": {"JobID": "job-1"}}
+    await submit_power_on_lpar(hmc, LPAR_UUID, polling=PollSchedule(30, 2))
+    hmc.wait_for_job_entry.assert_not_awaited()
