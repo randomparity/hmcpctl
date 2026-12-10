@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from conftest import live_response, make_config
+from conftest import live_response, make_config, poll_factory
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
+from hmcpctl.jobs import PollSchedule
 from hmcpctl.operations.jobs import get_job, wait_for_job
 
 _JOB_ID = "job-uuid-999"
@@ -138,8 +139,7 @@ async def test_wait_for_job_warns_about_a_substituted_job_once_not_per_poll(
                 hmc,
                 _JOB_ID,
                 job_href=_SELF_HREF,
-                timeout_seconds=3600,
-                poll_interval=1,
+                polling_factory=poll_factory(3600, 1),
             )
 
     assert outcome.job_id == "some-other-job"
@@ -162,7 +162,9 @@ async def test_wait_for_job_logs_the_last_status_when_a_job_vanishes_mid_wait(
     with caplog.at_level(logging.WARNING, logger="hmcpctl.operations.jobs"):
         async with HMCClient(make_config()) as hmc:
             outcome = await wait_for_job(
-                hmc, _JOB_ID, timeout_seconds=3600, poll_interval=1
+                hmc,
+                _JOB_ID,
+                polling_factory=poll_factory(3600, 1),
             )
 
     assert outcome.found is False
@@ -256,7 +258,11 @@ async def test_cancelling_the_waiter_leaves_the_session_usable(mock_hmc) -> None
 
     async with HMCClient(make_config()) as hmc:
         waiter = asyncio.create_task(
-            wait_for_job(hmc, _JOB_ID, timeout_seconds=3600, poll_interval=600)
+            wait_for_job(
+                hmc,
+                _JOB_ID,
+                polling_factory=poll_factory(3600, 600),
+            )
         )
         try:
             async with asyncio.timeout(5):
@@ -300,9 +306,40 @@ async def test_wait_for_job_rejects_invalid_polling_settings(
             await wait_for_job(
                 hmc,
                 _JOB_ID,
-                timeout_seconds=timeout_seconds,
-                poll_interval=poll_interval,
+                polling_factory=poll_factory(timeout_seconds, poll_interval),
             )
+
+
+@pytest.mark.asyncio
+async def test_wait_for_job_validates_the_identifier_before_the_schedule(
+    mock_hmc,
+) -> None:
+    """Building the schedule must not move its error ahead of the job_id error."""
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(ValueError, match="job_id"):
+            await wait_for_job(hmc, "", polling_factory=poll_factory(-1, 0))
+
+
+@pytest.mark.asyncio
+async def test_wait_for_job_builds_the_schedule_once_and_only_when_called(
+    mock_hmc,
+) -> None:
+    """The factory is the sole source of timing; no schedule means defaults."""
+    calls: list[int] = []
+
+    def factory():
+        calls.append(1)
+        return PollSchedule(0, 1)
+
+    mock_hmc.get(_GLOBAL_PATH).mock(
+        return_value=httpx.Response(200, text=_job_entry("COMPLETED_OK"))
+    )
+    async with HMCClient(make_config()) as hmc:
+        await wait_for_job(hmc, _JOB_ID, polling_factory=factory)
+        assert calls == [1]
+        outcome = await wait_for_job(hmc, _JOB_ID)
+    assert outcome.status == "COMPLETED_OK"
+    assert calls == [1]
 
 
 @pytest.mark.asyncio
@@ -324,7 +361,11 @@ async def test_wait_for_job_confirms_a_disappearance_that_lands_on_the_deadline(
     )
 
     async with HMCClient(make_config()) as hmc:
-        outcome = await wait_for_job(hmc, _JOB_ID, timeout_seconds=1, poll_interval=1)
+        outcome = await wait_for_job(
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(1, 1),
+        )
 
     assert route.call_count == 3
     assert (outcome.found, outcome.status) == (True, "COMPLETED_OK")
@@ -358,7 +399,11 @@ async def test_wait_for_job_does_not_compress_the_confirmation_interval(
     monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=advance))
 
     async with HMCClient(make_config()) as hmc:
-        outcome = await wait_for_job(hmc, _JOB_ID, timeout_seconds=3, poll_interval=2)
+        outcome = await wait_for_job(
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(3, 2),
+        )
 
     assert outcome.found is False
     assert read_times == [0.0, 2.0, 4.0]
@@ -392,7 +437,11 @@ async def test_wait_for_job_caps_an_oversized_confirmation_interval(
     monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=advance))
 
     async with HMCClient(make_config()) as hmc:
-        outcome = await wait_for_job(hmc, _JOB_ID, timeout_seconds=2, poll_interval=5)
+        outcome = await wait_for_job(
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(2, 5),
+        )
 
     assert outcome.found is False
     assert read_times == [0.0, 2.0, 4.0]
@@ -417,8 +466,7 @@ async def test_wait_for_job_warns_about_a_substituted_job_on_the_first_poll(
                     hmc,
                     _JOB_ID,
                     job_href=_SELF_HREF,
-                    timeout_seconds=3600,
-                    poll_interval=600,
+                    polling_factory=poll_factory(3600, 600),
                 )
             )
             try:
@@ -515,7 +563,7 @@ async def test_wait_for_job_does_not_report_an_invalid_job_url_as_absence(
 
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError) as raised:
-            await wait_for_job(hmc, _JOB_ID, timeout_seconds=0)
+            await wait_for_job(hmc, _JOB_ID, polling_factory=poll_factory(0, 5))
 
     assert raised.value.status_code == 400
 

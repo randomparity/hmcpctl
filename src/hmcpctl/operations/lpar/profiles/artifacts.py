@@ -9,6 +9,8 @@ from typing import Any, Literal
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
+    DEFAULT_JOB_POLL_INTERVAL,
+    DEFAULT_JOB_TIMEOUT_SECONDS,
     SUCCESSFUL_JOB_STATUSES,
     JobOutcome,
     PollSchedule,
@@ -19,6 +21,8 @@ from hmcpctl.jobs import (
 from hmcpctl.operations.lpar.ownership import _authorize_system_lpar_profile_restore
 from hmcpctl.resource_identity import resolve_system_uuid
 from hmcpctl.ssh.profiles import ProfileRestoreType, restore_lpar_profiles
+
+_DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INTERVAL)
 
 
 async def restore_system_lpar_profiles(
@@ -169,7 +173,7 @@ async def list_backup_profile_artifacts(
         build_job_request("ListBackupProfileData", "ManagedSystem"),
     )
     handle = _project(job_outcome("", submitted))
-    terminal = await wait_for_submitted_job(hmc, submitted, PollSchedule(300, 5))
+    terminal = await wait_for_submitted_job(hmc, submitted, _DEFAULT_POLLING)
     outcome = job_outcome(handle.job_id, terminal)
     if terminal is None:
         outcome = replace(outcome, job_href=handle.job_href)
@@ -203,7 +207,7 @@ async def delete_backup_profile_artifact(
         ),
     )
     handle = _project(job_outcome("", submitted))
-    terminal = await wait_for_submitted_job(hmc, submitted, PollSchedule(300, 5))
+    terminal = await wait_for_submitted_job(hmc, submitted, _DEFAULT_POLLING)
     outcome = job_outcome(handle.job_id, terminal)
     if terminal is None:
         outcome = replace(outcome, job_href=handle.job_href)

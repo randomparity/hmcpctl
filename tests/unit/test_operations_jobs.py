@@ -13,7 +13,7 @@ import re
 
 import httpx
 import pytest
-from conftest import live_response, make_config
+from conftest import live_response, make_config, poll_factory
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -88,8 +88,7 @@ async def test_wait_for_job_polls_an_identifier_persisted_across_a_process_resta
             polling,
             handle["job_id"],
             job_href=handle["job_href"],
-            timeout_seconds=30,
-            poll_interval=1,
+            polling_factory=poll_factory(30, 1),
         )
 
     assert poll.called
@@ -110,7 +109,9 @@ async def test_wait_for_job_returns_a_terminal_job_after_one_poll(mock_hmc) -> N
 
     async with HMCClient(make_config()) as hmc:
         outcome = await wait_for_job(
-            hmc, _JOB_ID, timeout_seconds=300, poll_interval=60
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(300, 60),
         )
 
     assert route.call_count == 1
@@ -195,7 +196,9 @@ async def test_wait_for_job_confirms_a_disappearance_then_stops(mock_hmc) -> Non
 
     async with HMCClient(make_config()) as hmc:
         outcome = await wait_for_job(
-            hmc, _JOB_ID, timeout_seconds=3600, poll_interval=1
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(3600, 1),
         )
 
     assert route.call_count == 3
@@ -222,7 +225,9 @@ async def test_wait_for_job_does_not_report_a_momentary_404_as_a_vanished_job(
 
     async with HMCClient(make_config()) as hmc:
         outcome = await wait_for_job(
-            hmc, _JOB_ID, timeout_seconds=3600, poll_interval=1
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(3600, 1),
         )
 
     assert route.call_count == 3
@@ -236,7 +241,9 @@ async def test_wait_for_job_reports_a_first_read_miss_immediately(mock_hmc) -> N
 
     async with HMCClient(make_config()) as hmc:
         outcome = await wait_for_job(
-            hmc, _JOB_ID, timeout_seconds=3600, poll_interval=1
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(3600, 1),
         )
 
     assert route.call_count == 1
@@ -253,7 +260,11 @@ async def test_wait_for_job_reports_a_still_running_job_at_the_deadline(
     )
 
     async with HMCClient(make_config()) as hmc:
-        outcome = await wait_for_job(hmc, _JOB_ID, timeout_seconds=0, poll_interval=5)
+        outcome = await wait_for_job(
+            hmc,
+            _JOB_ID,
+            polling_factory=poll_factory(0, 5),
+        )
 
     assert route.call_count == 1
     assert outcome.found is True
@@ -407,8 +418,7 @@ async def test_wait_for_job_drops_a_stale_link_after_confirming_it_once(
                 hmc,
                 _JOB_ID,
                 job_href=_SELF_HREF,
-                timeout_seconds=3600,
-                poll_interval=1,
+                polling_factory=poll_factory(3600, 1),
             )
 
     assert stale.call_count == 1, "the stale link must not be retried every poll"
@@ -557,7 +567,9 @@ async def test_a_read_reports_the_stable_job_href_not_the_per_read_link(
     )
 
     async with HMCClient(make_config()) as hmc:
-        outcome = await wait_for_job(hmc, _REAL_JOB_ID, timeout_seconds=0)
+        outcome = await wait_for_job(
+            hmc, _REAL_JOB_ID, polling_factory=poll_factory(0, 5)
+        )
 
     assert (outcome.found, outcome.status, outcome.timed_out) == (
         True,
@@ -643,7 +655,9 @@ async def test_captured_no_such_job_reads_as_found_false(mock_hmc) -> None:
 
     async with HMCClient(make_config()) as hmc:
         outcome = await wait_for_job(
-            hmc, path.rsplit("/", 1)[-1], timeout_seconds=300, poll_interval=5
+            hmc,
+            path.rsplit("/", 1)[-1],
+            polling_factory=poll_factory(300, 5),
         )
 
     assert (outcome.found, outcome.job, outcome.status) == (False, None, None)

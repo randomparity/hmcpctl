@@ -14,6 +14,8 @@ V10R3 only the JobID resolves on the global jobs path; entry UUIDs answer HTTP 4
 REST000B/REST000E` (live evidence, issue #1161 P2–P4).
 Amended 2026-09-30 by issue #1174 — see *Amendment (#1174)* below: an HTTP 400 REST000E is no
 longer read as a missing job on either read; only a 404 means missing.
+Amended 2026-12-09 by issue #2168: `wait_for_job` takes `polling_factory` in place of the loose
+timing pair (see the note under the signatures in *Decision* 1).
 
 ## Context
 
@@ -53,6 +55,12 @@ both exported from `hmc_mcp.api`:
 async def get_job(hmc, job_id, *, job_href=None) -> JobOutcome
 async def wait_for_job(hmc, job_id, *, job_href=None, timeout_seconds=300, poll_interval=5) -> JobOutcome
 ```
+
+> **Amended by #2168** (2026-12-09). `wait_for_job` now takes
+> `polling_factory: Callable[[], PollSchedule] | None = None` instead of `timeout_seconds` and
+> `poll_interval`; omitted, the schedule is the same 300 s / 5 s. The factory is called after the
+> identifier and link checks, so those errors still outrank a timing error, whose wording is
+> unchanged. The MCP tool and CLI keep flat `timeout_seconds` / `poll_interval` parameters.
 
 They take an injected `HMCClient` like every other operation, and they are ordinary coroutines: an
 in-process consumer awaits them from inside its own running event loop. Neither routes through
