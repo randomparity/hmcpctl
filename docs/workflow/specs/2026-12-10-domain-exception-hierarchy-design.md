@@ -19,9 +19,9 @@ its status/body attributes.
 - Eight console raises guard the ownership, lifecycle, or availability required
   by a public read, write, pause, resume, open or close. Use the validation
   base and preserve cleanup on a close concurrent with resume.
-- OperationContext.effect refuses to replay an unresolved effect. Store.set_state
+- OperationContext.effect refuses to replay an unresolved effect. store.set_state
   refuses ledger reclamation without a write transaction. Both preconditions
-  are reachable by callers through those named methods and use the validation base.
+  are reachable by callers through those entry points and use the validation base.
 - The decommission body currently wraps HMC and local input/permission exceptions
   with a bare RuntimeError. Preserve original HMC exceptions, including the
   concrete OperationFailed and its result. A submitted body can encounter a
