@@ -35,7 +35,8 @@ unknown escapes fails on such cells until it adds the three hex forms.
 The Unicode database differs across supported Python versions: a character assigned
 to Cf only in a newer release passes raw on an older interpreter. This narrows the
 protection on older legs without affecting decoding, and the tests pin characters
-that have been Cf since Unicode 6.3 or earlier. Redirected JSON still carries bidi characters raw
+that are Cf in the oldest supported interpreter (Python 3.11,
+Unicode 14.0: checked with `unicodedata.category`). Redirected JSON still carries bidi characters raw
 under ADR 0229.
 
 ## Considered & rejected
@@ -47,5 +48,5 @@ under ADR 0229.
   formatting such as U+2060 able to hide or spoof text in a name.
 - **Keep ZWJ, ZWNJ and the soft hyphen literal.** judgment: they are Cf and invisible;
   an allow-list adds a rule to document and still lets invisible text through.
-- **Reuse `escape_controls` for TSV.** verified: rejected by ADR 0404, which also
-  records that `isprintable` rejects U+00A0.
+- **Reuse `escape_controls` for TSV.** verified: `str.isprintable` returns False for
+  U+00A0 (Python 3.11.15, the check ADR 0404 records), so TSV would stop retaining it.
