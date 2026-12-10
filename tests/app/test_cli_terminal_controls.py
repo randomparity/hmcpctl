@@ -284,28 +284,31 @@ def test_raw_confirmation_encodes_argument_before_prompt():
     assert f"POST {VISIBLE} to the HMC?" in stdout
 
 
-def test_machine_tsv_retains_existing_escape_grammar_on_terminal():
+@pytest.mark.parametrize("stdout_tty", [True, False])
+def test_machine_tsv_escapes_format_characters_on_every_destination(stdout_tty):
     code, stdout, stderr = _child(
         "from hmcpctl.cli_commands.output import *\n"
-        "print_inventory({}, InventoryFormat.tsv, ('Name',), [('a\\t\\u202eb',)])",
-        stdout_tty=True,
+        "print_inventory({}, InventoryFormat.tsv, ('Name',), "
+        "[('a\\t\\u202eb\\u2066\\u00a0\\U000e0001',)])",
+        stdout_tty=stdout_tty,
     )
     assert code == 0, stderr
-    assert stdout == "Name\na\\t\u202eb\n"
+    assert stdout == "Name\na\\t\\u202eb\\u2066\u00a0\\U000e0001\n"
 
 
 # The payload's control characters, other than the LF that ends each record (ADR 0404).
 PAYLOAD_CONTROLS = ("\x00", "\x07", "\x08", "\t", "\r", "\x1b", "\x7f", "\x85", "\x9b")
 JSON_PIPE_CONTROLS = PAYLOAD_CONTROLS[:6]  # DEL and C1 in redirected JSON: ADR 0404
 TSV_CONTROLS = tuple(char for char in PAYLOAD_CONTROLS if char != "\t")  # the delimiter
-TSV_PAYLOAD = "雪[bold]:smile:\\\\\\x00\\x07\\x08\\t\\n\\r\\x1b]0;title\\x7f\\x85\\x9b\u202e\u2066"
+TSV_FORMATS = ("\u202e", "\u2066")  # Cf: escaped by TSV (ADR 0414)
+TSV_PAYLOAD = "雪[bold]:smile:\\\\\\x00\\x07\\x08\\t\\n\\r\\x1b]0;title\\x7f\\x85\\x9b\\u202e\\u2066"
 
 
 @pytest.mark.parametrize(
     "format,stdout_tty,controls",
     [
-        ("tsv", True, TSV_CONTROLS),
-        ("tsv", False, TSV_CONTROLS),
+        ("tsv", True, TSV_CONTROLS + TSV_FORMATS),
+        ("tsv", False, TSV_CONTROLS + TSV_FORMATS),
         ("table", True, PAYLOAD_CONTROLS),
         ("table", False, PAYLOAD_CONTROLS),
         ("json", True, PAYLOAD_CONTROLS),

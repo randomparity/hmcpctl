@@ -3,7 +3,8 @@
 ## Status
 
 Accepted for #2119. Amends ADR 0228's TSV escape grammar and ADR 0229's TSV
-carve-out; both records otherwise stand.
+carve-out; both records otherwise stand. [ADR 0414](0414-escape-unicode-format-characters-in-tsv-inventory-output.md)
+amends the retention of format characters below.
 
 ## Context
 
