@@ -316,6 +316,8 @@ async def plan_boot(
     try:
         path = await root_disk_path(hmc, lpar_uuid, disk)
         before = await _pending(hmc, lpar_uuid, system_uuid)
+    except OperationFailed:
+        raise
     except (HMCError, ValueError, LookupError) as exc:
         raise OperationFailed(
             f"the root disk mapping or pending boot order of LPAR {lpar_uuid} could not "

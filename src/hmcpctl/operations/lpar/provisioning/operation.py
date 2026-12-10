@@ -99,6 +99,10 @@ from hmcpctl.operations.lpar.workflow_contract import (
 from hmcpctl.operations.storage.iso_upload import upload_iso
 from hmcpctl.operations.storage.optical import mount_optical_media
 from hmcpctl.operations.storage.resources import storage_mapping
+from hmcpctl.operations.virtualization.pcie import (
+    PcieAssignmentUnavailableError,
+    SriovLogicalPortCapabilityError,
+)
 from hmcpctl.resource_identity import resolve_system_uuid
 from hmcpctl.ssh.affinity import MinimumAffinityPolicy
 from hmcpctl.ssh.lpar import apply_lpar_profile_via_cli
@@ -576,6 +580,8 @@ class _Run:
         ):
             try:
                 await _preflight_provision_request(self.hmc, self.system, self.request)
+            except (PcieAssignmentUnavailableError, SriovLogicalPortCapabilityError):
+                raise
             except (HMCError, HMCCLIError, ValueError, LookupError) as exc:
                 raise OperationFailed(
                     f"a precondition no longer holds ({type(exc).__name__}); run "

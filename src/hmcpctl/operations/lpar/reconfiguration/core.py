@@ -788,6 +788,8 @@ async def _disk_plan(
             await _planned_detach(hmc, item, index, lpar_uuid)
             for index, item in enumerate(disks.detach)
         ]
+    except OperationFailed:
+        raise
     except (HMCError, ValueError, TypeError) as exc:
         raise OperationFailed(
             f"the VIOS storage a disk change names could not be read "

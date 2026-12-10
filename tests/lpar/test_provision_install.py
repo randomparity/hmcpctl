@@ -61,6 +61,10 @@ from hmcpctl.operations.lpar.workflow_contract import (
     MEDIA_LEDGER,
     WorkflowStep,
 )
+from hmcpctl.operations.virtualization.pcie import (
+    PcieAssignmentUnavailableError,
+    SriovLogicalPortCapabilityError,
+)
 from hmcpctl.server_tools.catalog import TOOL_SECURITY
 from hmcpctl.server_tools.lpar.provision import delegated_tools, provision_handler
 
@@ -1135,3 +1139,27 @@ def test_full_effect_journal_fails_before_provisioning_the_network(writes, monke
         "OperationFailed: effect_limit: an operation records at most 2 effects",
     )
     assert writes.calls == ["create"]
+
+
+@pytest.mark.parametrize(
+    "capability_error",
+    [PcieAssignmentUnavailableError, SriovLogicalPortCapabilityError],
+)
+def test_capability_refusal_during_continuation_stays_paused(
+    writes, monkeypatch, capability_error
+):
+    provision_operation.resolve_system_uuid.side_effect = RuntimeError(
+        "interrupted before creation"
+    )
+    before = _submit(writes, rid="capability-preflight")
+    assert before.state == "paused" and not before.effects
+    monkeypatch.setattr(
+        provision_operation,
+        "_preflight_provision_request",
+        AsyncMock(side_effect=capability_error("unsupported environment")),
+    )
+    after = _submit(writes, continuation="resume", rid="capability-preflight")
+    assert (after.state, after.outcome) == ("paused", "needs_attention")
+    assert after.warnings == (f"{capability_error.__name__}: unsupported environment",)
+    assert not after.effects
+    assert writes.calls == []
