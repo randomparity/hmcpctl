@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, TypedDict
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import stamp_created_lpar_ownership
@@ -29,6 +29,12 @@ BASELINE_SNAPSHOT_WARNING = (
 POST_SNAPSHOT_WARNING = (
     "ownership stamp not attempted: post-deployment LPAR snapshot is unavailable"
 )
+
+
+class TemplateDeploymentResult(TypedDict):
+    job: dict[str, Any] | None
+    ownership_stamped: bool | None
+    warnings: list[str]
 
 
 def _snapshot_uuids(entries: list[dict[str, Any]]) -> set[str] | None:
@@ -100,7 +106,7 @@ async def deploy_partition_template(
     target_system_name_or_uuid: str,
     *,
     polling: PollSchedule | None = None,
-) -> dict[str, Any]:
+) -> TemplateDeploymentResult:
     """Submit a template deployment; wait for its terminal job when *polling* is set."""
     target_system_uuid = await resolve_system_uuid(hmc, target_system_name_or_uuid)
     baseline: list[dict[str, Any]] | None = None

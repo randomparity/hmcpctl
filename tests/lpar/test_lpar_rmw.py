@@ -1386,6 +1386,7 @@ async def test_sharing_outcome_independent_configuration(
     mock_hmc, authorized, weight, runtime
 ):
     after = _sharing_snapshot(str(weight if weight is not None else 73))
+    ET.SubElement(after, f"{{{UOM}}}FirmwareExtension").text = "preserved"
     if runtime == "mismatched":
         _find(after, f"{CURRENT_SHARED}/RuntimeUncappedWeight").text = "19"
     elif runtime == "unavailable":
@@ -1401,6 +1402,7 @@ async def test_sharing_outcome_independent_configuration(
     assert result["runtime_verification"] == runtime
     assert result["UUID"] == LPAR
     assert result["Resource"][PPC]
+    assert result["Resource"]["FirmwareExtension"] == "preserved"
     assert result["completion_scope"] == "current-configuration"
     assert result["expected"] == {
         "configured": {

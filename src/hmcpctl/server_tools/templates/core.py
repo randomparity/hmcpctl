@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from ..._app import (
     with_client,
@@ -81,7 +81,7 @@ def hmc_deploy_partition_template(
         profile: TOML profile name, or the environment-default HMC when omitted.
     """
 
-    return with_client(
+    result = with_client(
         lambda hmc: deploy_partition_template(
             hmc,
             draft_template_uuid,
@@ -90,3 +90,4 @@ def hmc_deploy_partition_template(
         ),
         profile=profile,
     )
+    return cast(dict[str, Any], result)

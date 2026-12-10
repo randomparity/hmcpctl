@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TypedDict
 
 import asyncssh
 
@@ -10,6 +10,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_memory import LparMemoryChange, LparMemoryMove
 from hmcpctl.errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.memory.current import (
+    MemoryChangeResult,
     _admit_state,
     _MemoryTargets,
     _postconditions,
@@ -30,6 +31,19 @@ from hmcpctl.resource_identity import (
     system_name_from_uuid,
 )
 from hmcpctl.ssh.memory import move_lpar_memory_quantity
+
+
+class MemoryMoveEndpoint(MemoryChangeResult):
+    read_error: str | None
+
+
+class MemoryMoveResult(TypedDict):
+    outcome: str
+    workflow_completed: bool
+    quantity_mib: int
+    submission_error: str | None
+    source: MemoryMoveEndpoint
+    destination: MemoryMoveEndpoint
 
 
 async def _read_endpoint(
@@ -135,7 +149,7 @@ async def _observe_endpoint(
     targets: _MemoryTargets,
     submission_error: str | None,
     native_rejection: bool,
-) -> dict[str, Any]:
+) -> MemoryMoveEndpoint:
     after = None
     try:
         observed_kind, after = await _read_endpoint(hmc, system_uuid, before["uuid"])
@@ -177,11 +191,11 @@ async def _observe_endpoint(
 
 def _aggregate(
     move: LparMemoryMove,
-    source: dict[str, Any],
-    destination: dict[str, Any],
+    source: MemoryMoveEndpoint,
+    destination: MemoryMoveEndpoint,
     error: str | None,
     native_rejection: bool,
-) -> dict[str, Any]:
+) -> MemoryMoveResult:
     peers = (source, destination)
     if all(peer["outcome"] == "noop" for peer in peers):
         outcome = "noop"
@@ -211,7 +225,7 @@ async def move_lpar_memory(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-) -> dict[str, Any]:
+) -> MemoryMoveResult:
     """Authorize both peers, submit once, and independently retain both observations.
 
     Raises:
@@ -273,11 +287,11 @@ async def move_lpar_memory(
             hmc, system_name, before["name"], ownership_override=ownership_override
         )
     if move.quantity_mib == 0:
-        results = [
+        noop_results: list[MemoryMoveEndpoint] = [
             {**_result(before, before, target, "noop"), "read_error": None}
             for (_, before), target in zip(peers, targets, strict=True)
         ]
-        return _aggregate(move, results[0], results[1], None, False)
+        return _aggregate(move, noop_results[0], noop_results[1], None, False)
     error = None
     native_rejection = False
     try:
@@ -295,7 +309,7 @@ async def move_lpar_memory(
             and exc.__cause__.exit_status > 0
             and exc.__cause__.exit_signal is None
         )
-    results: list[dict[str, Any]] = []
+    results: list[MemoryMoveEndpoint] = []
     tls_failed = False
     for (kind, before), target in zip(peers, targets, strict=True):
         if not tls_failed:

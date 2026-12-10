@@ -99,6 +99,7 @@ OUT_OF_ORDER_FEED = """<?xml version="1.0"?>
 METRICS_JSON = {
     "systemUtil": {"utilization": 0.5},
     "sampleTime": "2026-08-07T12:00:30Z",
+    "vendorExtension": [None, {"mixed": [True, "unknown", 3]}],
 }
 
 
@@ -843,6 +844,36 @@ def test_set_pcm_preferences_no_flags_raises(monkeypatch, mock_hmc):
 # ---------------------------------------------------------------------- #
 # PCM 406 / 403 actionable error messages (issue #98)
 # ---------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize(
+    ("xml", "expected"),
+    [
+        ("<preferences/>", {}),
+        (
+            (
+                "<preferences><EnergyMonitoringCapable>true</EnergyMonitoringCapable>"
+                "<AggregationEnabled/><VendorFlag>true</VendorFlag></preferences>"
+            ),
+            {"EnergyMonitoringCapable": True, "AggregationEnabled": ""},
+        ),
+    ],
+)
+def test_sparse_preference_output(monkeypatch, mock_hmc, write, xml, expected):
+    _hmc_env(monkeypatch)
+    uuid = "00000000-0000-0000-0000-000000000001"
+    path = f"/rest/api/pcm/ManagedSystem/{uuid}/preferences"
+    if write:
+        _route_preferences_read(mock_hmc)
+        mock_hmc.post(path).mock(return_value=httpx.Response(200, text=xml))
+        result = hmc_set_pcm_preferences("ManagedSystem", uuid, long_term_monitor=True)
+    else:
+        mock_hmc.get(path).mock(return_value=httpx.Response(200, text=xml))
+        result = hmc_get_pcm_preferences("ManagedSystem", uuid)
+
+    assert type(result) is dict
+    assert result == expected
 
 
 def test_get_pcm_preferences_406_actionable(monkeypatch, mock_hmc):

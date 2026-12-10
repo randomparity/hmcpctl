@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from ..._app import (
     with_client,
@@ -40,10 +40,11 @@ def hmc_get_pcm_preferences(
     """
 
     validate_pcm_preferences_category(category)
-    return with_client(
+    result = with_client(
         lambda hmc: get_pcm_preferences(hmc, category, resource_name_or_uuid),
         profile=profile,
     )
+    return cast(dict[str, Any], result)
 
 
 @tool(effect="mutate", operation="pcm.set_preferences", target_kind="metric_resource")
@@ -89,10 +90,11 @@ def hmc_set_pcm_preferences(
         raise ValueError("No preference flags supplied; nothing to change.")
     validate_pcm_preferences_category(category)
 
-    return with_client(
+    result = with_client(
         lambda hmc: set_pcm_preferences(hmc, category, resource_name_or_uuid, flags),
         profile=profile,
     )
+    return cast(dict[str, Any], result)
 
 
 @tool(effect="read", operation="metrics.processed", target_kind="metric_resource")

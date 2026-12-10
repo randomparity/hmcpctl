@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.resource_reading import resource_container
@@ -78,7 +78,14 @@ def optional_float(value: object) -> float | None:
         return None
 
 
-def processor_figures(resource: dict[str, Any]) -> dict[str, Any]:
+class ProcessorFigures(TypedDict):
+    current_proc_units: object
+    desired_proc_units: object
+    desired_vcpus: object
+    has_dedicated_processors: bool | None
+
+
+def processor_figures(resource: dict[str, Any]) -> ProcessorFigures:
     """Read processors from the container that ``HasDedicatedProcessors`` selects.
 
     V10R3 nests them in ``PartitionProcessorConfiguration``. A partition whose mode is

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypedDict, cast
 
 import asyncssh
 
@@ -34,6 +34,21 @@ _QUANTITIES: tuple[Literal["processors", "processing_units"], ...] = (
     "processors",
     "processing_units",
 )
+
+
+class ProcessorMoveEndpoint(processors.ProcessorChangeResult):
+    read_error: str | None
+    verified_quantities: list[str]
+    observed_only_quantities: list[str]
+
+
+class ProcessorMoveResult(TypedDict):
+    outcome: str
+    workflow_completed: bool
+    move: dict[str, object]
+    submission_error: str | None
+    source: ProcessorMoveEndpoint
+    destination: ProcessorMoveEndpoint
 
 
 async def _read_endpoint(
@@ -262,7 +277,7 @@ def _endpoint_result(
     outcome: str,
     error: str | None = None,
     read_error: str | None = None,
-) -> dict[str, Any]:
+) -> ProcessorMoveEndpoint:
     result = processors._result(before, after, expected, outcome, error, read_error)
     return {
         **result,
@@ -285,7 +300,7 @@ async def _observe(
     capacity: processors._ProcessorCapacity,
     error: str | None,
     rejected: bool,
-) -> dict[str, Any]:
+) -> ProcessorMoveEndpoint:
     kind, before = peer
     after = None
     try:
@@ -313,10 +328,10 @@ async def _observe(
 
 def _aggregate(
     move: LparProcessorMove,
-    results: list[dict[str, Any]],
+    results: list[ProcessorMoveEndpoint],
     error: str | None,
     rejected: bool,
-) -> dict[str, Any]:
+) -> ProcessorMoveResult:
     if all(r["outcome"] == "noop" for r in results):
         outcome = "noop"
     elif all(r["outcome"] == "applied" for r in results):
@@ -345,7 +360,7 @@ async def move_lpar_processors(
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
-) -> dict[str, Any]:
+) -> ProcessorMoveResult:
     """Authorize both endpoints, submit once and retain two independent observations.
 
     Raises:
@@ -454,7 +469,7 @@ async def move_lpar_processors(
             and cause.exit_status > 0
             and not cause.exit_signal
         )
-    results: list[dict[str, Any]] = []
+    results: list[ProcessorMoveEndpoint] = []
     tls_failed = False
     for peer, target, capacity in zip(peers, targets, capacities, strict=True):
         if not tls_failed:
