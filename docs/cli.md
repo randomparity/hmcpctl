@@ -445,9 +445,9 @@ width. Empty strings are empty cells; absent or null values are the exact token
 `\N`. Literal backslashes are doubled, then tab, LF and CR become `\t`, `\n`
 and `\r`; every other C0 character (U+0000–U+001F), DEL (U+007F) and C1 character
 (U+0080–U+009F) becomes `\x` and two lowercase hex digits naming its code point,
-so ESC is `\x1b`. Every Unicode format character in the running Python's Unicode database (general category Cf: bidi
-controls such as U+202E, zero-width joiners, soft hyphen U+00AD, byte-order mark,
-language tags) becomes `\u` and four lowercase hex digits, or `\U` and eight for code
+so ESC is `\x1b`. Every Unicode format character in the running Python's Unicode
+database (general category Cf: bidi controls such as U+202E, zero-width joiners,
+soft hyphen U+00AD, byte-order mark, language tags) becomes `\u` and four lowercase hex digits, or `\U` and eight for code
 points above U+FFFF, so U+202E is `\u202e`
 ([ADR 0414](adr/0414-escape-unicode-format-characters-in-tsv-inventory-output.md)).
 Other Unicode, such as no-break space, is retained. Thus a literal `\N` value is
