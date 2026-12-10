@@ -27,7 +27,7 @@ MODULE_SPEC.loader.exec_module(generator)
 from live_test import definitions  # noqa: E402
 
 from hmcpctl.server import TOOL_SECURITY  # noqa: E402
-from hmcpctl.tool_registry import TargetSelector, ToolSecurity  # noqa: E402
+from hmcpctl.tool_security import TargetSelector, ToolSecurity  # noqa: E402
 
 LPAR = TargetSelector("lpar", "lpar_name_or_uuid", True)
 SYSTEM = TargetSelector("managed_system", "system_name_or_uuid", False)

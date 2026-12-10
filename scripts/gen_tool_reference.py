@@ -33,7 +33,7 @@ from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
 from hmcpctl.operation_maturity import OperationMaturityError, operation_maturity
 from hmcpctl.server import PRIMARY_TOOLS, TOOL_SECURITY, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 # Resolve the repo root relative to this script so the generator can be run from
 # any working directory, exactly as scripts/check_env_vars.py does.

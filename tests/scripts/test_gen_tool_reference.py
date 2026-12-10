@@ -19,7 +19,7 @@ import pytest
 
 import hmcpctl.operation_maturity as maturity
 from hmcpctl.server import PRIMARY_TOOLS, TOOL_SECURITY
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 ROOT = Path(__file__).parents[2]
 MODULE_PATH = ROOT / "scripts" / "gen_tool_reference.py"

@@ -18,7 +18,7 @@ from live_test import definitions, runner  # noqa: E402
 from live_test.observation import SCENARIO_ID  # noqa: E402
 
 from hmcpctl.server import TOOL_SECURITY  # noqa: E402
-from hmcpctl.tool_registry import TargetSelector, ToolSecurity  # noqa: E402
+from hmcpctl.tool_security import TargetSelector, ToolSecurity  # noqa: E402
 
 SECURITY = {
     "hmc_get_lpar": ToolSecurity(

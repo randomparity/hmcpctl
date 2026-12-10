@@ -3,7 +3,7 @@
 Builds empty :class:`FastMCP` instances for explicit composition and provides
 the small sync-run / SSH-passthrough helpers used by tool bodies. Tool
 capability classification lives on each tool's ``ToolSecurity`` record in
-``tool_registry.py``; see docs/adr/0035-enforceable-tool-security-metadata.md.
+``tool_security.py``; see docs/adr/0035-enforceable-tool-security-metadata.md.
 
 ``server.py`` imports this module and every ``server_tools/`` domain adapter;
 those adapters use the helpers defined here, while this module never imports

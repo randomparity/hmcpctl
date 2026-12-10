@@ -19,7 +19,7 @@ from hmcpctl.authorization.dispatch_scope import dispatch_authorizer
 from hmcpctl.server import TOOL_SECURITY, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from hmcpctl.server_tools.gateway import register_gateway_tools
-from hmcpctl.tool_registry import ToolSecurity
+from hmcpctl.tool_security import ToolSecurity
 
 SEARCH = "hmc_search_tools"
 INVOKE = "hmc_invoke_tool"
