@@ -18,8 +18,8 @@ An absolute argument selects that directory for the call. A relative argument
 raises `state_dir_unresolved`. With `None`, use the existing ADR 0190 defaults.
 Sessions yield standard SQLite connections. Store-owned failures can identify their
 database. A native error escaping caller code can come from a different connection,
-so a translated refusal omits the database path. A native `sqlite3.IntegrityError`
-continues to propagate.
+so the translator adds no enclosing session path. SQLite may include a filename in
+its own message. A native `sqlite3.IntegrityError` continues to propagate.
 
 ## Consequences
 

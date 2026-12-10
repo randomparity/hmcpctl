@@ -17,7 +17,8 @@ it to the existing open, validate and exception-translation paths. A persisted-r
 decoder that detects corruption identifies the database belonging to its connection,
 including when two sessions overlap. Sessions yield standard SQLite connections and
 cursors. When a native database error escapes the caller’s code, it can originate on
-a different connection. For errors the store translates, the refusal therefore identifies no directory.
+a different connection. The translator preserves SQLite’s message, including a filename if SQLite supplied one,
+and adds no inferred session path.
 A native `sqlite3.IntegrityError` continues to propagate. The hold readers bypass their unsupported-host
 shortcut when supplied a path, then delegate to the store. The no-argument hold
 enforcement, lock and engine interfaces continue to use their existing defaults.
