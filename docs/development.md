@@ -377,3 +377,27 @@ and open the next one, or adopt an existing epic for it, naming its claimed oper
 consumer contract as in [scope](#scope). The 0.2.0 release epic is #1836; its content epic
 is #1215. A milestone's content is whatever is still assigned to it when the candidate is
 named; move an unfinished issue to a later milestone rather than holding the release for it.
+
+## Measuring test effectiveness with the local mutation pilot
+
+Use the repository's Python 3.11 development environment. Commit the source and
+tests you want to measure, then run:
+
+```sh
+just setup
+just mutation-pilot
+```
+
+The recipe measures string wrapping and case changes in the target-scope and
+client response-parsing modules using their focused tests and caller tests.
+It runs pytest serially from a temporary snapshot of HEAD. Each module must
+pass with its original source, fail a separately seeded test, and produce a
+test-determined outcome for at least one generated mutation.
+
+The JSON report at `dist/mutation-pilot.json` records the source commit,
+versions, test nodes, control results, per-module elapsed time and each
+mutant outcome. A survivor includes its source diff. The runner updates the
+report atomically after controls and mutants. Inspect each module's
+`complete` field before interpreting an interrupted run. A timeout applies
+to an individual pytest invocation after 120 seconds. Run the same recipe
+at the recorded commit to regenerate the measurement.

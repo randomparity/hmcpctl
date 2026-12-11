@@ -100,6 +100,10 @@ static: lint format-check typecheck secrets workflow-security env-vars nicknames
         capability-inventory tool-docs-check adr-numbering doc-freshness doc-links \
         live-vocabulary scenario-gap
 
+# measure the two-module string mutation pilot on the committed checkout
+mutation-pilot:
+    uv run --no-sync --python 3.11 python scripts/mutation_pilot.py
+
 # run the full pytest suite with one semantic summary
 test:
     uv run --no-sync python scripts/run_tests.py

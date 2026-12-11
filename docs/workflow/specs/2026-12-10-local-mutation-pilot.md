@@ -28,7 +28,9 @@ Infrastructure errors take precedence over assertion failures. The report retain
 both counts if a run observes both.
 Each module needs a generated kill or survivor independently of its controls.
 
-The JSON report records the input commit, tool and interpreter versions, test
+The runner atomically replaces `dist/mutation-pilot.json` as controls and
+mutants finish. Each module starts incomplete so interrupted work remains
+identifiable in the last complete JSON document. The report records the input commit, tool and interpreter versions, test
 nodes, controls, per-module elapsed seconds and the outcome of each generated
 mutant. For a survivor it includes the source diff. Keep the first measured
 report with the developer instructions. The report and command are inputs to
