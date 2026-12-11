@@ -1494,7 +1494,8 @@ No guest, external actor or separate-store fencing is claimed. Replay: same hold
 owner/identity rules; do not treat an old hold ID as authority for a replacement LPAR.
 After lost placement, a current hold can be adopted only with the expected agent,
 unique per-handoff consumer_label and original target/store provenance; persist
-the returned top-level hold_id. Reused labels or untrusted/missing store evidence
+result.hold.hold_id after confirming result.hold exists, belongs to the caller and
+has a usable ID. Reused labels or untrusted/missing store evidence
 require operator reconciliation. After lost release, a trustworthy observation
 of no current hold proves the local desired absence; a different hold is a new
 generation and is not the old release target. A current matching original hold
