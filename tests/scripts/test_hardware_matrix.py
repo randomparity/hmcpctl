@@ -97,7 +97,10 @@ def document(sha):
         "partial": False,
         "group": "round2",
         "finished": "2026-11-19T12:00:01Z",
-        "outcomes": [],
+        "outcomes": [
+            {"operation": "system.list", "subtask": 1, "status": "PASS"},
+            {"operation": "lpar.power_on", "subtask": 77, "status": "PASS"},
+        ],
         "observations": [
             {
                 "operation": "system.list",
@@ -222,6 +225,7 @@ def test_history_append_is_success_only_idempotent_and_attributed(
     root, sha = candidate
     value = document(sha)
     value["observations"][1]["result"] = "failed"
+    value["outcomes"][1]["status"] = "FAIL"
     assert matrix.append_history(root, value, REFERENCE) == 1
     history = json.loads((root / "docs/capabilities/hardware-history.json").read_text())
     assert history["observations"][0]["tested_commit"] == sha
@@ -395,6 +399,8 @@ def test_negative_reclassification_cannot_conflict_with_positive_history(
     before = path.read_bytes()
     for row in value["observations"]:
         row["result"] = "failed"
+    for row in value["outcomes"]:
+        row["status"] = "FAIL"
     with pytest.raises(matrix.MatrixError, match="conflict"):
         matrix.append_history(root, value, REFERENCE)
     assert path.read_bytes() == before
@@ -568,3 +574,91 @@ def test_retained_tag_presentation_uses_version_order(
         value["tag"]
         for value in matrix.release_evidence(root, directory.parent).values()
     } == {expected}
+
+
+@pytest.mark.parametrize("reader", ["append", "qualify", "bind", "replay"])
+@pytest.mark.parametrize("fault", ["missing", "operation", "subtask", "status", "id"])
+def test_every_reader_rejects_observations_without_matching_outcomes(
+    monkeypatch, candidate, reader, fault
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    value["outcomes"] = [
+        {"operation": "system.list", "subtask": 1, "status": "PASS"},
+        {"operation": "lpar.power_on", "subtask": 77, "status": "PASS"},
+    ]
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    if fault == "missing":
+        value["outcomes"] = []
+    elif fault == "id":
+        value["observations"][0]["id"] = "missing-recording-coordinate"
+    else:
+        value["outcomes"][0][fault] = {
+            "operation": "job.wait",
+            "subtask": 2,
+            "status": "SKIP",
+        }[fault]
+    before = (root / "docs/capabilities/hardware-history.json").read_bytes()
+    with pytest.raises(matrix.MatrixError):
+        if reader == "append":
+            matrix.append_history(root, value, REFERENCE)
+        elif reader == "qualify":
+            matrix.qualify(plan(sha), [value], root)
+        elif reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(json.dumps(bound))
+            matrix.release_evidence(root, directory.parent)
+    assert (root / "docs/capabilities/hardware-history.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("scenario", ["st1-system-inventory", "st35-bare-cec-cli"])
+def test_unmapped_outcome_only_matches_the_existing_inline_cli_scenario(
+    monkeypatch, candidate, scenario
+):
+    matrix = _matrix(monkeypatch)
+    _, sha = candidate
+    value = document(sha)
+    row = dict(
+        value["observations"][0],
+        id=scenario.split("-")[0] + "-job-get",
+        operation="job.get",
+        scenario=scenario,
+    )
+    value["observations"] = [row]
+    value["outcomes"] = [
+        {
+            "operation": None,
+            "subtask": int(scenario.split("-")[0][2:]),
+            "status": "PASS",
+        }
+    ]
+    if scenario == "st35-bare-cec-cli":
+        assert matrix.validate_matrix(value) == value
+    else:
+        with pytest.raises(matrix.MatrixError, match="matching"):
+            matrix.validate_matrix(value)
+
+
+def test_outcome_uses_recording_subtask_instead_of_scenario_family(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    _, sha = candidate
+    value = document(sha)
+    value["observations"] = [
+        dict(
+            value["observations"][0],
+            id="st5901-proc",
+            scenario="st59-lpar-dedicated-sharing",
+        )
+    ]
+    value["outcomes"] = [
+        {"operation": "system.list", "subtask": 5901, "status": "PASS"}
+    ]
+    assert matrix.validate_matrix(value) == value

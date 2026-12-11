@@ -131,6 +131,11 @@ just capability-metadata
 just tool-docs
 ```
 
+Stage the evidence and regenerated files, then run `just secrets`. Review new findings
+against the public source IDs and digests; update only those reviewed baseline entries
+and their exact count pins in `tests/test_ci_pipeline.py` as needed. Preserve the scanner's
+scope and filters. Run the baseline tests and all-file prek hook before committing.
+
 The append retains the original tested SHA and canonical JSON matrix digest, validates
 attribution, and rejects conflicting source/event identities. Exact replays change no bytes.
 It writes hardware history only; regeneration updates the presentation separately.

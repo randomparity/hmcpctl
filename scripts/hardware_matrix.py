@@ -204,7 +204,8 @@ def timestamp(value: object) -> datetime:
     return parsed
 
 
-def _validate_outcomes(outcomes: list[Any]) -> None:
+def _validate_outcomes(outcomes: list[Any]) -> set[tuple[str | None, str, str]]:
+    coordinates = set()
     for item in outcomes:
         row = fields(item, {"operation", "subtask", "status"}, "outcome")
         require(
@@ -219,6 +220,26 @@ def _validate_outcomes(outcomes: list[Any]) -> None:
         require(
             schema.one_of(row["status"], {"PASS", "FAIL", "SKIP"}),
             "invalid outcome status",
+        )
+        coordinates.add((row["operation"], f"st{row['subtask']}", row["status"]))
+    return coordinates
+
+
+def _validate_observation_outcomes(value: dict[str, Any]) -> None:
+    from live_test import cli
+
+    coordinates = _validate_outcomes(value["outcomes"])
+    for row in value["observations"]:
+        subtask = row["id"].split("-", 1)[0]
+        status = "PASS" if row["result"] == "passed" else "FAIL"
+        operations = {row["operation"]}
+        if row["scenario"] == cli.SCENARIO and row["operation"] in cli.LABELS:
+            operations.add(None)
+        require(
+            any(
+                (operation, subtask, status) in coordinates for operation in operations
+            ),
+            "observation lacks a matching operation/subtask/status outcome",
         )
 
 
@@ -309,7 +330,7 @@ def validate_matrix(document: object) -> dict[str, Any]:
             or (row["assertions"] and row["cleanup"] in {"passed", "not-required"}),
             "passed observation lacks asserted postconditions or cleanup",
         )
-    _validate_outcomes(value["outcomes"])
+    _validate_observation_outcomes(value)
     return value
 
 

@@ -43,7 +43,11 @@ and st35-bare-cec-cli scenario, retaining that distinct scenario rather than joi
 them to the MCP sidecar. Unasserted outcomes supply no positive coverage. Qualification
 accepts one matrix per selected arm, rejects repeated arms, and vetoes FAIL/SKIP for
 a required operation even without an observation. Unmapped negative outcomes fail
-closed for release qualification; unrelated mapped operations do not block it.
+closed for release qualification; unrelated mapped operations do not block it. Every reader also
+requires each observation to have a filtered outcome with the recording subtask encoded in its
+observation id, matching result status and operation; only the existing inline CLI scenario may use its unmapped null operation.
+Unasserted outcomes remain valid. Missing or contradictory outcomes refuse append, qualification
+and retained replay.
 
 The external plan format 1 contains candidate, arms and requirements. A requirement
 contains operation, scenario and assertions (nonempty required assertion tokens).
