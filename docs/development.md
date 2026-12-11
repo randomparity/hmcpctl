@@ -381,7 +381,7 @@ named; move an unfinished issue to a later milestone rather than holding the rel
 ## Measuring test effectiveness with the local mutation pilot
 
 Use the repository's Python 3.11 development environment. Commit the source and
-tests you want to measure, then run:
+tests you want to measure before running these commands.
 
 ```sh
 just setup
@@ -403,3 +403,7 @@ report atomically after controls and mutants. Inspect each module's
 `complete` field before interpreting an interrupted run. A timeout applies
 to an individual pytest invocation after 120 seconds. Run the same recipe
 at the recorded commit to regenerate the measurement.
+
+The [first measured baseline](workflow/mutation-pilot-baseline.json) records
+57 target-scope mutants in 131.8 seconds and 9 client-parser mutants in
+15.5 seconds on Python 3.11.15 with mutmut 3.10.0.
