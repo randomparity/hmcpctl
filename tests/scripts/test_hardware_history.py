@@ -295,6 +295,10 @@ def test_failed_catalog_evidence_cannot_be_positive(history, context):
         for row in history.catalog_rows(context)
         if row["result"] == "failed"
     )
+    evidence = context.catalog_observations[failed["provenance"]["event"]]
+    failed.update(
+        {key: evidence[key] for key in ("observed_at", "tested_commit", "scenario")}
+    )
     with pytest.raises(history.HistoryError, match="success"):
         history.validate_record(failed, context)
 
@@ -734,3 +738,17 @@ def test_catalog_backfill_is_complete(history):
         if record["provenance"]["kind"] == "legacy-catalog"
     }
     assert actual == expected
+
+
+@pytest.mark.parametrize("field", ["scenario", "tested_commit", "observed_at"])
+def test_negative_source_optional_attribution_is_public(history, context, field):
+    snapshot = history.load_json(
+        ROOT / "docs/capabilities/hardware-history-sources.json"
+    )
+    row = copy.deepcopy(
+        next(row for row in snapshot["records"] if row["result"] == "not-operation")
+    )
+    row["observation"][field] = "private-canary"
+    with pytest.raises(history.HistoryError) as raised:
+        history.project_source_rows([row], context)
+    assert "private-canary" not in str(raised.value)

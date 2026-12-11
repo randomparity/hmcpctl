@@ -529,7 +529,41 @@ def make_gap(
         "id" not in observation or observation["id"] == gap["id"],
         "gap identity conflicts with its source coordinate",
     )
-    return validate_gap(gap, context)
+    validate_gap(gap, context)
+    scenario = validate_coordinate(gap, context, positive=False)
+    if observation.get("scenario") is not None:
+        require(
+            observation["scenario"] == scenario,
+            "gap scenario is not the reviewed public scenario",
+        )
+    if observation.get("tested_commit") is not None:
+        expected_commit = (
+            TESTED_COMMIT
+            if reference in SOURCE_RULES
+            else context.catalog_observations.get(event, {}).get("tested_commit")
+        )
+        require(
+            matches(SHA, observation["tested_commit"])
+            and observation["tested_commit"] == expected_commit,
+            "gap tested commit conflicts with its reviewed source",
+        )
+    if observation.get("observed_at") is not None:
+        observed = observation["observed_at"]
+        date_interval(observed)
+        if reference in SOURCE_RULES:
+            require(
+                observed[:10] == "2026-11-19"
+                and (len(observed) == 10)
+                == (SOURCE_RULES[reference].kind == "legacy-manual"),
+                "gap date or precision conflicts with its reviewed source",
+            )
+        else:
+            require(
+                observed
+                == context.catalog_observations.get(event, {}).get("observed_at"),
+                "gap date conflicts with the pinned source",
+            )
+    return gap
 
 
 def catalog_rows(context: HistoryContext) -> list[dict[str, Any]]:
@@ -562,6 +596,8 @@ def catalog_rows(context: HistoryContext) -> list[dict[str, Any]]:
                     validate_record(record, context)
                 except HistoryError:
                     result = "insufficient"
+            if result != "passed":
+                record = {key: record[key] for key in ("id", "operation", "provenance")}
             rows.append({"result": result, "observation": record})
     return rows
 
