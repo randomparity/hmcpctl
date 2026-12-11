@@ -77,6 +77,8 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
   type at that position instead (#1980).
 - `hmc_add_vscsi_adapter` and `hmc_add_vfc_adapter` refuse, before sending anything, a
   `vios_partition_id` that is not exactly one VIOS on the client partition's managed system.
+- The `app` extra now pins `fastmcp-slim[server]==4.2.6`, up from 4.1.4; `mcp` and `mcp-types`
+  stay at 2.3.0, their newest releases.
 
 ### Fixed
 

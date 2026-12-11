@@ -31,7 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 app = [
-    "fastmcp-slim[server]==4.1.4",
+    "fastmcp-slim[server]==4.2.6",
     "mcp==2.3.0",
     "mcp-types==2.3.0",
     "rich==15.0.0",
@@ -71,7 +71,7 @@ include = [
 dev = [
     "cryptography==50.0.2",
     "detect-secrets==1.5.0",
-    "fastmcp-slim[client]==4.1.4",
+    "fastmcp-slim[client]==4.2.6",
     "hatch-vcs==0.5.0",
     "hatchling==1.33.0",
     "lychee-bin==0.24.2",
