@@ -960,9 +960,12 @@ async def test_pcm_declarations_match_only_authority() -> None:
     assert rows["hmc_processed_metric_links"] == "FAIL"
     assert rows["hmc_aggregated_metric_links"] == "FAIL"
     assert rows["hmc_list_partition_templates"] == "FAIL"
-    assert [
-        (gap["operation"], gap["missing_scope"]["variant"]) for gap in state.gaps
-    ] == [("pcm.get_preferences", "pcm-authority")]
+    assert (
+        next(row for row in state.results if row["tool"] == "hmc_get_pcm_preferences")[
+            "note"
+        ]
+        == metrics._PREFERENCES_AUTHORITY.reason
+    )
     scenario_validation.validate_declared_outcomes(runner._SCENARIO_MODULES)
 
 
@@ -3765,12 +3768,9 @@ async def test_later_invalid_declaration_stops_run_before_client(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("transient", [False, True])
-def test_matching_gap_is_separate_from_evidence(transient):
-    from dataclasses import replace
-
+def test_matching_limitation_is_skipped_without_confirmation_state():
     state = runner.RunState()
-    expected = replace(metrics._PREFERENCES_AUTHORITY, transient=transient)
+    expected = metrics._PREFERENCES_AUTHORITY
     for _ in range(2):
         state.record_with_expected(
             5,
@@ -3781,10 +3781,9 @@ def test_matching_gap_is_separate_from_evidence(transient):
         )
     assert state.observations == []
     assert {row["result"] for row in state.results} == {"skipped"}
-    assert len(state.gaps) == (0 if transient else 1)
-    if not transient:
-        assert state.gaps[0]["operation"] == expected.operation
-        assert state.gaps[0]["missing_scope"]["variant"] == expected.variant
+    assert len(state.results) == 2
+    assert all(row["note"] == expected.reason for row in state.results)
+    assert "gaps" not in runner.RunState.__dataclass_fields__
 
 
 @pytest.mark.asyncio
@@ -3886,7 +3885,7 @@ async def test_invalid_dispatch_precedes_declared_limitation():
     state.record_with_expected(5, "hmc_get_pcm_preferences", status, data, [expected])
     assert state.results[0]["status"] == "FAIL"
     assert data.exception_type == "InvalidDispatch"
-    assert state.observations == state.gaps == []
+    assert state.observations == []
 
 
 def test_classify_failure_reads_the_message_not_the_traceback():
@@ -7123,7 +7122,6 @@ async def test_st1_records_each_scoped_read_as_a_passed_observation(monkeypatch)
     ]
     assert observed["lpar.plan"]["scenario"] == "st1-lpar-plan"
     assert state.artifacts.system_uuid == _ST1_SYSTEM_UUID
-    assert not state.gaps
 
 
 @pytest.mark.parametrize(
@@ -7461,12 +7459,11 @@ async def test_st1_null_property_500_on_a_system_read_fails_closed(monkeypatch):
     assert all(dispatched[tool] == [] for tool in reads)
     rows = {row["tool"]: row["status"] for row in state.results}
     assert {rows[tool] for tool in reads} == {"FAIL"}
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
 async def test_st1_undeclared_failure_is_a_failed_observation(monkeypatch):
-    state, observed = await _run_st1(
+    _state, observed = await _run_st1(
         monkeypatch,
         {
             "hmc_list_systems": ("FAIL", _failure("HMCError: Unauthorized (HTTP 401)")),
@@ -7477,7 +7474,6 @@ async def test_st1_undeclared_failure_is_a_failed_observation(monkeypatch):
     assert observed["system.list"]["result"] == "failed"
     assert observed["system.list"]["assertions"] == []
     assert observed["lpar.plan"]["result"] == "failed"
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -7529,7 +7525,6 @@ async def test_user_inventory_records_a_refusal_as_a_failure(monkeypatch):
     await users.inventory_users(None, state)
 
     assert [row["status"] for row in state.results] == ["FAIL"]
-    assert state.gaps == []
 
 
 @pytest.mark.asyncio
@@ -7935,7 +7930,6 @@ async def test_st14_cleanup_uses_scoped_delete_and_independent_exact_inventory(
         if row["tool"] == "hmc_delete_virtual_disk (fixture)"
     ]
     assert [row["status"] for row in removals] == (["PASS"] if present else [])
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -7989,7 +7983,6 @@ async def test_st14_cleanup_delete_failures_are_fail_and_stop(monkeypatch, failu
         if row["tool"] == "hmc_delete_virtual_disk (fixture)"
     )
     assert removal["status"] == "FAIL"
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -10695,4 +10688,6 @@ def test_live_observations_have_no_currency_cache_interface():
 
     assert "reuse_gaps" not in inspect.signature(runner.RunState.call).parameters
     assert "known_gaps" not in runner.RunState.__dataclass_fields__
+    assert "gaps" not in runner.RunState.__dataclass_fields__
+    assert "transient" not in observation.ExpectedOutcome.__dataclass_fields__
     assert not hasattr(evidence, "load_known_gaps")

@@ -485,7 +485,6 @@ class RunState:
     artifacts: LiveTestArtifacts = field(default_factory=LiveTestArtifacts)
     results: list[dict[str, Any]] = field(default_factory=list)
     observations: list[dict[str, Any]] = field(default_factory=list)
-    gaps: list[dict[str, Any]] = field(default_factory=list)
     schemas: dict[str, dict[str, Any]] = field(default_factory=dict)
     iso_http_server: IsoHttpServer = field(default_factory=IsoHttpServer)
     # The `--group` this run was dispatched with; a system-wide step gates on it.
@@ -609,25 +608,6 @@ class RunState:
             for outcome in expected:
                 if outcome.matches(data):
                     self.skip(subtask, tool, outcome.reason)
-                    if not outcome.transient and not any(
-                        row["operation"] == outcome.operation
-                        and row["missing_scope"]["variant"] == outcome.variant
-                        for row in self.gaps
-                    ):
-                        self.gaps.append(
-                            {
-                                "operation": outcome.operation,
-                                "missing_scope": {
-                                    "variant": outcome.variant,
-                                    "parameters": [],
-                                    "confirmation": {
-                                        "observed_at": datetime.now(UTC).strftime(
-                                            "%Y-%m-%dT%H:%M:%SZ"
-                                        )
-                                    },
-                                },
-                            }
-                        )
                     return
         self.record(subtask, tool, status, data)
 

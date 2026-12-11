@@ -696,7 +696,6 @@ async def test_the_guards_refusal_while_mounted_is_expected_not_failed(arm):
         "refused-while-mounted" in _observations(state)["media.delete"][0]["assertions"]
     )
     assert not [r for r in state.results if r["status"] == "FAIL"]
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -747,7 +746,6 @@ async def test_a_refusal_followed_by_an_unreadable_listing_is_unverified(arm):
     assert "refused-while-mounted" not in _delete_row(state)["note"]
     # The final delete's own listing confirms removal, so nothing is left to recover.
     assert not _manual(state)
-    assert not state.gaps
 
 
 @pytest.mark.asyncio

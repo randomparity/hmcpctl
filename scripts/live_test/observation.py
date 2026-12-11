@@ -72,7 +72,6 @@ class ExpectedOutcome:
     reason: str
     error_codes: frozenset[str] = field(default_factory=frozenset)
     denial: bool = False
-    transient: bool = False
 
     def __post_init__(self) -> None:
         if not OPERATION_ID.fullmatch(self.operation):

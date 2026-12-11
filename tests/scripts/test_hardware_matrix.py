@@ -673,7 +673,7 @@ def test_outcome_uses_recording_subtask_instead_of_scenario_family(
     assert matrix.validate_matrix(value) == value
 
 
-def _generate_recorded_state(matrix, root, sha, state, group):
+def _write_recorded_state(root, sha, state, group):
     from datetime import UTC, datetime
 
     from live_test import runner
@@ -705,7 +705,7 @@ def _generate_recorded_state(matrix, root, sha, state, group):
     path.with_name("recorded-observations.json").write_text(
         json.dumps(state.observations)
     )
-    return matrix.generate_matrix(path, root)
+    return path
 
 
 @pytest.mark.parametrize("ambiguous", [False, True])
@@ -732,9 +732,13 @@ def test_full_generator_joins_st73_assertion_instead_of_plain_calls(
         )
     if ambiguous:
         with pytest.raises(matrix.MatrixError):
-            _generate_recorded_state(matrix, root, sha, state, "logical-workflow")
+            matrix.generate_matrix(
+                _write_recorded_state(root, sha, state, "logical-workflow"), root
+            )
     else:
-        value = _generate_recorded_state(matrix, root, sha, state, "logical-workflow")
+        value = matrix.generate_matrix(
+            _write_recorded_state(root, sha, state, "logical-workflow"), root
+        )
         assert len(value["observations"]) == 1
         assert len(value["outcomes"]) == 3
 
@@ -763,9 +767,13 @@ def test_full_generator_attributes_source_declared_st33_direct_commands(
     )
     if label == "invented-command":
         with pytest.raises(matrix.MatrixError):
-            _generate_recorded_state(matrix, root, sha, state, "dedicated")
+            matrix.generate_matrix(
+                _write_recorded_state(root, sha, state, "dedicated"), root
+            )
     else:
-        value = _generate_recorded_state(matrix, root, sha, state, "dedicated")
+        value = matrix.generate_matrix(
+            _write_recorded_state(root, sha, state, "dedicated"), root
+        )
         assert value["outcomes"] == [
             {"operation": "command.run", "subtask": 33, "status": "PASS"}
         ]
@@ -813,3 +821,47 @@ def test_distinct_cli_observations_cannot_reuse_one_filtered_outcome(
             directory.mkdir()
             (directory / "v0.0.1.json").write_text(json.dumps(bound))
             matrix.release_evidence(root, directory.parent)
+
+
+def test_mixed_assertion_and_pcm_skip_emit_only_assertions_but_keep_outcomes(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import evidence, observation, runner
+    from live_test.arms import metrics
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record_verified(
+        1,
+        "hmc_list_systems",
+        operation="system.list",
+        scenario="st1-system-inventory",
+        assertions=[observation.Assertion("systems-listed", True)],
+        cleanup="not-required",
+        data={},
+    )
+    state.record_with_expected(
+        5,
+        "hmc_get_pcm_preferences",
+        "FAIL",
+        observation.classify_failure(RuntimeError("HTTP 403")),
+        [metrics._PREFERENCES_AUTHORITY],
+    )
+    path = _write_recorded_state(root, sha, state, "round2")
+    monkeypatch.setattr(evidence, "destination_is_ignored", lambda path: True)
+    assert evidence.emit_observations(
+        state,
+        path.with_name("recorded-observations.json"),
+        ("V10R3M1060", "POWER10"),
+        "V1_0",
+        root,
+    )
+    value = matrix.generate_matrix(path, root)
+    assert [row["operation"] for row in value["observations"]] == ["system.list"]
+    assert value["outcomes"][-1] == {
+        "operation": "pcm.get_preferences",
+        "subtask": 5,
+        "status": "SKIP",
+    }
+    assert matrix.append_history(root, value, REFERENCE) == 1

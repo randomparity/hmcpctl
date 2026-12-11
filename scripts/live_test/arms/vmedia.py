@@ -37,28 +37,24 @@ from .storage import configured_vg_uuid, resolve_configured_volume_group
 _MEDIA_NAME_COLLISION = ExpectedOutcome(
     operation="media.upload_iso",
     variant="reupload-same-name",
-    transient=True,
     reason="same-name re-upload refused as expected (upload_iso has no dedup status)",
     error_codes=frozenset({"already exists in repository"}),
 )
 _ALREADY_POWERED_OFF = ExpectedOutcome(
     operation="lpar.power_off",
     variant="pre-boot-power-off",
-    transient=True,
     reason="lp3 already powered off (expected)",
     error_codes=frozenset({"already", "not activated", "powered off", "not running"}),
 )
 _REPOSITORY_ALREADY_GONE = ExpectedOutcome(
     operation="media.delete_repository",
     variant="repository-removal",
-    transient=True,
     reason="repository already gone (expected on re-run)",
     error_codes=frozenset({"not found", "does not exist", "no repository", "no media"}),
 )
 _DELETE_REFUSED_WHILE_MOUNTED = ExpectedOutcome(
     operation="media.delete",
     variant="delete-while-mounted",
-    transient=True,
     reason="delete refused while mounted (expected)",
     error_codes=frozenset({"is mounted on"}),
 )

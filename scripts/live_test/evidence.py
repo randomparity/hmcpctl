@@ -306,8 +306,8 @@ def emit_observations(
             "HMC_SCHEMA_VERSION is not V<n>_<n>[_<n>...] or unset — observations not written"
         )
         return False
-    if not state.observations and not state.gaps:
-        print("no verified observations or confirmed gaps — nothing to write")
+    if not state.observations:
+        print("no verified observations — nothing to write")
         return False
     if not _tree_is_clean(repo_root):
         print("candidate tree is modified — observations not written")
@@ -352,19 +352,6 @@ def emit_observations(
         document.append(
             {"operation": recorded["operation"], "observation": observation}
         )
-    for recorded in state.gaps:
-        handler = handlers.get(recorded["operation"])
-        if handler is None:
-            print(f"unknown operation {recorded['operation']} — gap skipped")
-            continue
-        scope = dict(recorded["missing_scope"])
-        scope["confirmation"] = {
-            **scope["confirmation"],
-            "tested_commit": head.stdout.strip(),
-            "hmc_release": environment[0],
-            "hardware_family": environment[1],
-        }
-        document.append({"operation": recorded["operation"], "missing_scope": scope})
     if not document:
         print("no resolvable observations — nothing written")
         return False
