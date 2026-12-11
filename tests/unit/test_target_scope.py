@@ -335,10 +335,12 @@ def test_a_denied_value_is_echoed_back_to_the_caller():
     message = _message(
         DELETE_LPAR, {"system_name_or_uuid": "sys-b", "lpar_name_or_uuid": "db-01"}
     )
-    assert "hmc_delete_lpar" in message
-    assert "'lab-only'" in message
-    assert "managed_system='sys-b'" in message
-    assert "lpar='db-01'" in message
+    assert message == (
+        "hmc_delete_lpar is not permitted on managed_system='sys-b', lpar='db-01' "
+        "by access policy 'lab-only'. No grant naming hmc_delete_lpar allows that "
+        "combination of targets. Grant them in a policy grant that already names "
+        "hmc_delete_lpar, or call hmc_delete_lpar with targets the policy grants."
+    )
 
 
 def test_a_denial_never_names_the_allowlist():
@@ -353,8 +355,13 @@ def test_an_omitted_selector_is_told_which_argument_to_supply():
     message = _message(
         POWER_OFF_LPAR, {"lpar_name_or_uuid": "db-01", "system_name_or_uuid": None}
     )
-    assert "system_name_or_uuid" in message
-    assert "all-targets" in message
+    assert message == (
+        "hmc_delete_lpar is not permitted by access policy 'lab-only': it declares a "
+        "managed_system target through 'system_name_or_uuid', which this call did not "
+        "supply, and a target-constrained grant cannot bound an omitted target. "
+        "Supply it and grant that managed_system, or grant hmc_delete_lpar under "
+        'targets = "all-targets".'
+    )
 
 
 def test_an_unboundable_tool_is_told_to_use_the_sentinel():
@@ -373,9 +380,11 @@ def test_the_unboundable_message_does_not_claim_the_tool_has_selectors():
     """
     message = _message(LDAP_REMOVE, {"resource": "ldap"})
 
-    assert "all-targets" in message
-    assert "declared target selectors" not in message
-    assert "no targets table can bound" in message
+    assert message == (
+        "hmc_delete_lpar is not permitted by access policy 'lab-only': no targets "
+        "table can bound every resource it acts on. Grant hmc_delete_lpar under "
+        'targets = "all-targets" in a grant that names it.'
+    )
 
 
 def test_an_unreadable_selector_does_not_echo_the_value():
@@ -391,8 +400,10 @@ def test_an_unreadable_selector_does_not_echo_the_value():
         POWER_OFF_LPAR,
         {"lpar_name_or_uuid": Sneaky(), "system_name_or_uuid": "sys-a"},
     )
-    assert "hunter2" not in message
-    assert "lpar_name_or_uuid" in message
+    assert message == (
+        "hmc_delete_lpar is not permitted by access policy 'lab-only': the "
+        "'lpar_name_or_uuid' argument does not carry a readable lpar target."
+    )
 
 
 def test_a_control_character_in_a_value_cannot_forge_a_line():

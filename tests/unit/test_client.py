@@ -4937,6 +4937,7 @@ def test_tls_audit_record_still_names_verify_ssl_source_not_ca_bundle(
     [
         ("empty", []),
         ("blank", None),
+        ("empty-name", None),
         ("member", None),
         ("names", ["B", "A", "B"]),
         ("outside", ["B", "A", "B"]),
@@ -4951,6 +4952,7 @@ async def test_discovery_classifies_with_one_parse(
     names = f"<{name}> B </{name}><{name}>A</{name}><{name}>B</{name}>"
     contents = {
         "blank": f"<{name}>  </{name}>",
+        "empty-name": f"<{name}/>",
         "member": f"<{member}/>",
         "names": names,
     }
