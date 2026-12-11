@@ -18,8 +18,10 @@ Check out the event commit with history and tags for package versioning. Use
 Python 3.11, disable the shared uv cache and run `just setup` with a three-minute
 step limit. Run the unchanged local recipe through GNU `timeout` with an
 eight-minute deadline and a 15-second kill grace. The 15-minute job limit
-leaves time for setup and upload. Serial pilot measurements took about 140 and
-141 seconds. One baseline replay under local contention took about 197 seconds.
+allows three minutes and 45 seconds for checkout, tool installation and upload
+when the other steps use their full budgets. Slow preparation can consume
+that time. Serial pilot measurements took about 140 and 141 seconds. One
+baseline replay under local contention took about 197 seconds.
 [Survivor comparison](../mutation-pilot-survivors.md).
 
 Keep the recipe or deadline exit status visible. Attempt to upload only
