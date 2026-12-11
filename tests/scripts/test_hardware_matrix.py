@@ -468,6 +468,9 @@ def test_filtered_output_refuses_a_case_alias_inside_candidate(monkeypatch, cand
         "legacy-fingerprint",
         "unrecorded-schema",
         "boolean-subtask",
+        "missing-result-time",
+        "missing-observation-id",
+        "invalid-operation-type",
     ],
 )
 def test_generator_rejects_malformed_or_mismatched_sidecar(
@@ -508,6 +511,12 @@ def test_generator_rejects_malformed_or_mismatched_sidecar(
         observation["closure_fingerprint"] = "a" * 64
     if fault == "boolean-subtask":
         selected[1] = True
+    if fault == "missing-result-time":
+        state.results[0].pop("timestamp")
+    if fault == "missing-observation-id":
+        observation.pop("id")
+    if fault == "invalid-operation-type":
+        state.observations[0]["operation"] = {}
     raw = {
         "run": {
             "tested_commit": sha,
@@ -662,3 +671,145 @@ def test_outcome_uses_recording_subtask_instead_of_scenario_family(
         {"operation": "system.list", "subtask": 5901, "status": "PASS"}
     ]
     assert matrix.validate_matrix(value) == value
+
+
+def _generate_recorded_state(matrix, root, sha, state, group):
+    from datetime import UTC, datetime
+
+    from live_test import runner
+
+    for item in state.observations:
+        item["observation"].update(
+            tested_commit=sha,
+            hmc_release="V10R3M1060",
+            hardware_family="POWER10",
+            schema_version="V1_0",
+        )
+    path = root.parent / "recorded.json"
+    path.write_text(
+        json.dumps(
+            {
+                "run": {
+                    "tested_commit": sha,
+                    "tree_clean": True,
+                    "partial": False,
+                    "group": group,
+                    "subtasks": runner.SUBTASK_GROUPS[group],
+                    "schema_version": "V1_0",
+                    "finished": datetime.now(UTC).isoformat(),
+                },
+                "results": state.results,
+            }
+        )
+    )
+    path.with_name("recorded-observations.json").write_text(
+        json.dumps(state.observations)
+    )
+    return matrix.generate_matrix(path, root)
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_full_generator_joins_st73_assertion_instead_of_plain_calls(
+    monkeypatch, candidate, ambiguous
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record(73, "hmc_plan_lpar (partition A)", "PASS", {})
+    state.record(73, "hmc_plan_lpar", "PASS", {})
+    for _ in range(2 if ambiguous else 1):
+        state.record_verified(
+            73,
+            "hmc_plan_lpar",
+            operation="lpar.plan",
+            scenario="st73-logical-workflow",
+            assertions=[Assertion("plan-outcome-consistent", True)],
+            cleanup="not-required",
+            data={},
+        )
+    if ambiguous:
+        with pytest.raises(matrix.MatrixError):
+            _generate_recorded_state(matrix, root, sha, state, "logical-workflow")
+    else:
+        value = _generate_recorded_state(matrix, root, sha, state, "logical-workflow")
+        assert len(value["observations"]) == 1
+        assert len(value["outcomes"]) == 3
+
+
+@pytest.mark.parametrize("label", ["chsyscfg-io-slots-remove", "invented-command"])
+def test_full_generator_attributes_source_declared_st33_direct_commands(
+    monkeypatch, candidate, label
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record_verified(
+        33,
+        label,
+        operation="command.run",
+        scenario="st29-dedicated-pcie",
+        assertions=[
+            Assertion("remove-command-succeeded", True),
+            Assertion("profile-restored-to-baseline", True),
+        ],
+        cleanup="not-required",
+        data={},
+    )
+    if label == "invented-command":
+        with pytest.raises(matrix.MatrixError):
+            _generate_recorded_state(matrix, root, sha, state, "dedicated")
+    else:
+        value = _generate_recorded_state(matrix, root, sha, state, "dedicated")
+        assert value["outcomes"] == [
+            {"operation": "command.run", "subtask": 33, "status": "PASS"}
+        ]
+
+
+@pytest.mark.parametrize("reader", ["append", "qualify", "bind", "replay"])
+def test_distinct_cli_observations_cannot_reuse_one_filtered_outcome(
+    monkeypatch, candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    inventory = root / "docs/capabilities/operations.json"
+    registered = json.loads(inventory.read_text())
+    registered["operations"].extend(
+        {"operation": operation} for operation in ("job.get", "lpar.get_state")
+    )
+    inventory.write_text(json.dumps(registered))
+    value = document(sha)
+    for operation, label in [
+        ("job.get", "jobs-show"),
+        ("lpar.get_state", "lpars-state"),
+    ]:
+        value["observations"].append(
+            dict(
+                value["observations"][0],
+                operation=operation,
+                id="st35-cli-" + label,
+                scenario="st35-bare-cec-cli",
+            )
+        )
+        value["outcomes"].append({"operation": None, "subtask": 35, "status": "PASS"})
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    value["outcomes"].pop()
+    with pytest.raises(matrix.MatrixError, match="matching"):
+        if reader == "append":
+            matrix.append_history(root, value, REFERENCE)
+        elif reader == "qualify":
+            matrix.qualify(plan(sha), [value], root)
+        elif reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(json.dumps(bound))
+            matrix.release_evidence(root, directory.parent)

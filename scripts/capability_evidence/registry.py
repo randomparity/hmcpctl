@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import ModuleType
 from typing import cast
@@ -119,7 +119,17 @@ def discover_registry() -> tuple[RegistryTool, ...]:
     return tuple(result)
 
 
-def _module_observation_sites(module: ModuleType | None) -> set[tuple[str, int, str]]:
+def _source_value(node: ast.AST | None, constants: Mapping[str, object]) -> object:
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return constants.get(node.id)
+    return None
+
+
+def _module_observation_sites(
+    module: ModuleType | None,
+) -> set[tuple[str, int, str, str | None]]:
     if module is None:
         raise InventoryError("cannot resolve observation source module")
     tree = ast.parse(inspect.getsource(module))
@@ -130,7 +140,7 @@ def _module_observation_sites(module: ModuleType | None) -> set[tuple[str, int, 
         for target in node.targets
         if isinstance(target, ast.Name)
     }
-    sites: set[tuple[str, int, str]] = set()
+    sites: set[tuple[str, int, str, str | None]] = set()
     for node in ast.walk(tree):
         if not (
             isinstance(node, ast.Call)
@@ -145,14 +155,14 @@ def _module_observation_sites(module: ModuleType | None) -> set[tuple[str, int, 
         ):
             raise InventoryError("observation operation must be a literal")
         values = []
-        for field in (node.args[0] if node.args else None, keywords.get("scenario")):
-            if isinstance(field, ast.Constant):
-                values.append(field.value)
-            elif isinstance(field, ast.Name):
-                values.append(constants.get(field.id))
-            else:
-                values.append(None)
-        row, scenario = values
+        arguments = [*node.args, None, None]
+        for field in (
+            arguments[0],
+            keywords.get("scenario"),
+            arguments[1],
+        ):
+            values.append(_source_value(field, constants))
+        row, scenario, label = values
         if (
             type(row) is not int
             or row < 0
@@ -161,7 +171,14 @@ def _module_observation_sites(module: ModuleType | None) -> set[tuple[str, int, 
             raise InventoryError(
                 "observation row and scenario must resolve from source constants"
             )
-        sites.add((operation.value, row, cast(str, scenario)))
+        sites.add(
+            (
+                operation.value,
+                row,
+                cast(str, scenario),
+                label if isinstance(label, str) else None,
+            )
+        )
     return sites
 
 
@@ -171,7 +188,7 @@ def discover_observation_sites() -> dict[tuple[str, int], str]:
 
     sites: dict[tuple[str, int], str] = {}
     for module in _SCENARIO_MODULES:
-        for operation, row, scenario in _module_observation_sites(module):
+        for operation, row, scenario, _ in _module_observation_sites(module):
             key = (operation, row)
             if key in sites and sites[key] != scenario:
                 raise InventoryError(
@@ -179,3 +196,15 @@ def discover_observation_sites() -> dict[tuple[str, int], str]:
                 )
             sites[key] = scenario
     return sites
+
+
+def discover_observation_labels() -> dict[tuple[str, int], set[str]]:
+    """Resolve literal recording labels for observations without a registry tool."""
+    from live_test.runner import _SCENARIO_MODULES
+
+    labels: dict[tuple[str, int], set[str]] = {}
+    for module in _SCENARIO_MODULES:
+        for operation, row, _, label in _module_observation_sites(module):
+            if label is not None:
+                labels.setdefault((operation, row), set()).add(label)
+    return labels

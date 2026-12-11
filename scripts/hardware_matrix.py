@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -204,8 +205,8 @@ def timestamp(value: object) -> datetime:
     return parsed
 
 
-def _validate_outcomes(outcomes: list[Any]) -> set[tuple[str | None, str, str]]:
-    coordinates = set()
+def _validate_outcomes(outcomes: list[Any]) -> Counter[tuple[str | None, str, str]]:
+    coordinates: Counter[tuple[str | None, str, str]] = Counter()
     for item in outcomes:
         row = fields(item, {"operation", "subtask", "status"}, "outcome")
         require(
@@ -221,7 +222,7 @@ def _validate_outcomes(outcomes: list[Any]) -> set[tuple[str | None, str, str]]:
             schema.one_of(row["status"], {"PASS", "FAIL", "SKIP"}),
             "invalid outcome status",
         )
-        coordinates.add((row["operation"], f"st{row['subtask']}", row["status"]))
+        coordinates[(row["operation"], f"st{row['subtask']}", row["status"])] += 1
     return coordinates
 
 
@@ -229,18 +230,23 @@ def _validate_observation_outcomes(value: dict[str, Any]) -> None:
     from live_test import cli
 
     coordinates = _validate_outcomes(value["outcomes"])
-    for row in value["observations"]:
+    for row in sorted(
+        value["observations"], key=lambda row: row["scenario"] == cli.SCENARIO
+    ):
         subtask = row["id"].split("-", 1)[0]
         status = "PASS" if row["result"] == "passed" else "FAIL"
-        operations = {row["operation"]}
-        if row["scenario"] == cli.SCENARIO and row["operation"] in cli.LABELS:
-            operations.add(None)
+        coordinate = (row["operation"], subtask, status)
+        if (
+            not coordinates[coordinate]
+            and row["scenario"] == cli.SCENARIO
+            and row["operation"] in cli.LABELS
+        ):
+            coordinate = (None, subtask, status)
         require(
-            any(
-                (operation, subtask, status) in coordinates for operation in operations
-            ),
+            coordinates[coordinate] > 0,
             "observation lacks a matching operation/subtask/status outcome",
         )
+        coordinates[coordinate] -= 1
 
 
 def validate_matrix(document: object) -> dict[str, Any]:
@@ -518,74 +524,101 @@ def source_time(value: object) -> datetime:
         raise MatrixError("invalid source recording timestamp") from error
 
 
+def _recording_tool(
+    record: dict[str, Any],
+    result: dict[str, Any],
+    sites: dict[tuple[str, int], str],
+    labels: dict[tuple[str, int], set[str]],
+    *,
+    is_cli: bool,
+) -> str | None:
+    from live_test import cli, runner
+
+    tool, operation = result["tool"], record["operation"]
+    scenario = record["observation"].get("scenario")
+    if is_cli:
+        if (
+            result["subtask"] != 35
+            or tool != cli.LABELS.get(operation)
+            or scenario != cli.SCENARIO
+        ):
+            return None
+        return tool.lower().replace(" ", "-")
+    security = runner.TOOL_SECURITY.get(tool.split(" (")[0])
+    if security is not None:
+        if security.operation != operation:
+            return None
+    elif tool not in labels.get((operation, result["subtask"]), set()):
+        return None
+    if sites.get((operation, result["subtask"])) != scenario:
+        return None
+    return tool
+
+
 def validate_invocation(
     record: dict[str, Any],
     run: dict[str, Any],
     sites: dict[tuple[str, int], str],
     *,
     is_cli: bool = False,
-) -> None:
+    labels: dict[tuple[str, int], set[str]] | None = None,
+) -> dict[str, Any]:
     """Associate an asserted observation with its actual result and recording site."""
-    from live_test import cli, runner
+    from live_test import runner
 
     results = run["results"]
     require(isinstance(results, list) and results, "invocation lacks recorded results")
     finished = run["finished_time"]
-    times = [source_time(row["timestamp"]) for row in results]
+    times = [source_time(row.get("timestamp")) for row in results]
     require(
         times == sorted(times) and times[-1] <= finished,
         "invocation recording order is invalid",
     )
     observation = record["observation"]
-    observed = source_time(observation["observed_at"])
+    require(
+        isinstance(observation, dict)
+        and schema.matches(
+            re.compile(r"[a-z0-9_]+\.[a-z0-9_]+"), record.get("operation")
+        ),
+        "invalid asserted source coordinate",
+    )
+    observed = source_time(observation.get("observed_at"))
+    if labels is None:
+        labels = registry.discover_observation_labels()
+    matches = []
     for index, result in enumerate(results):
         require(
-            type(result["subtask"]) is int
+            type(result.get("subtask")) is int
             and result["subtask"] >= 0
-            and isinstance(result["tool"], str),
+            and isinstance(result.get("tool"), str),
             "invalid invocation recording coordinate",
         )
         end = times[index + 1] if index + 1 < len(times) else finished
         if not times[index].replace(microsecond=0) <= observed <= end:
             continue
-        tool = result["tool"]
-        if is_cli:
-            expected = cli.LABELS.get(record["operation"])
-            if (
-                result["subtask"] != 35
-                or tool != expected
-                or observation["scenario"] != cli.SCENARIO
-            ):
-                continue
-            tool = tool.lower().replace(" ", "-")
-        else:
-            security = runner.TOOL_SECURITY.get(tool.split(" (")[0])
-            if security is not None and security.operation != record["operation"]:
-                continue
-            if (
-                sites.get((record["operation"], result["subtask"]))
-                != observation["scenario"]
-            ):
-                continue
+        tool = _recording_tool(record, result, sites, labels, is_cli=is_cli)
+        if tool is None:
+            continue
         if (
-            observation["id"] == runner._observation_id(result["subtask"], tool)
-            and result.get("result") == observation["result"]
+            observation.get("id") == runner._observation_id(result["subtask"], tool)
+            and result.get("result") == observation.get("result")
             and result.get("status")
-            == ("PASS" if observation["result"] == "passed" else "FAIL")
+            == ("PASS" if observation.get("result") == "passed" else "FAIL")
         ):
-            return
-    raise MatrixError("observation does not match its actual invocation")
+            matches.append(result)
+    require(
+        len(matches) == 1, "observation does not match exactly one actual invocation"
+    )
+    return matches[0]
 
 
 def _project_observation(
     item: dict[str, Any],
     result: dict[str, Any],
     run: dict[str, Any],
-    rows: list[dict[str, Any]],
     sites: dict[tuple[str, int], str],
     *,
     is_cli: bool,
-    finished_time: datetime,
 ) -> dict[str, Any]:
     from live_test import cli
 
@@ -595,12 +628,6 @@ def _project_observation(
     require(
         observation.get("channel") == "live",
         "only asserted live observations are hardware evidence",
-    )
-    validate_invocation(
-        item,
-        {"results": rows, "finished_time": finished_time},
-        sites,
-        is_cli=is_cli,
     )
     expected_scenario = (
         cli.SCENARIO if is_cli else sites.get((operation, result.get("subtask")))
@@ -655,6 +682,42 @@ def _project_observation(
     }
 
 
+def _project_run_observations(
+    rows: list[dict[str, Any]],
+    observations: list[Any],
+    run: dict[str, Any],
+    finished_time: datetime,
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    require(all(isinstance(row, dict) for row in rows), "malformed result row")
+    sites = registry.discover_observation_sites()
+    labels = registry.discover_observation_labels()
+    pending = [(item, False, None) for item in observations]
+    pending.extend(
+        (row["cli_observation"], True, row) for row in rows if "cli_observation" in row
+    )
+    projected = []
+    recordings: dict[int, str] = {}
+    for item, is_cli, owner in pending:
+        fields(item, {"operation", "observation"}, "asserted source")
+        require(isinstance(item["observation"], dict), "malformed asserted row")
+        result = validate_invocation(
+            item,
+            {"results": rows, "finished_time": finished_time},
+            sites,
+            is_cli=is_cli,
+            labels=labels,
+        )
+        require(
+            owner is None or result is owner,
+            "inline observation belongs to another result",
+        )
+        require(id(result) not in recordings, "assertions share one recorded result")
+        value = _project_observation(item, result, run, sites, is_cli=is_cli)
+        projected.append(value)
+        recordings[id(result)] = value["operation"]
+    return projected, recordings
+
+
 def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     from live_test import runner
 
@@ -686,50 +749,22 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     sidecar = results.with_name(results.stem + "-observations.json")
     observations = load(sidecar) if sidecar.exists() else []
     require(isinstance(observations, list), "sidecar must be an array")
-    sites = registry.discover_observation_sites()
-    projected, outcomes = [], []
+    projected, recordings = _project_run_observations(
+        rows, observations, run, finished_time
+    )
+    outcomes = []
     for result in rows:
-        require(isinstance(result, dict), "malformed result row")
         tool = str(result.get("tool", "")).split(" (")[0]
         security = runner.TOOL_SECURITY.get(tool)
         outcomes.append(
             {
-                "operation": security.operation if security else None,
+                "operation": recordings.get(
+                    id(result), security.operation if security else None
+                ),
                 "subtask": result.get("subtask"),
                 "status": result.get("status"),
             }
         )
-        inline = result.get("cli_observation")
-        candidates = [
-            (item, False)
-            for item in observations
-            if isinstance(item, dict)
-            and isinstance(item.get("observation"), dict)
-            and item["observation"].get("id")
-            == runner._observation_id(result.get("subtask"), result.get("tool"))
-        ]
-        if inline is not None:
-            candidates.append((inline, True))
-        for item, is_cli in candidates:
-            projected.append(
-                _project_observation(
-                    item,
-                    result,
-                    run,
-                    rows,
-                    sites,
-                    is_cli=is_cli,
-                    finished_time=finished_time,
-                )
-            )
-    require(
-        len(projected)
-        == sum(
-            isinstance(item, dict) and "observation" in item for item in observations
-        )
-        + sum("cli_observation" in row for row in rows),
-        "sidecar has unmatched observations",
-    )
     finished = finished_time.strftime("%Y-%m-%dT%H:%M:%SZ")
     return validate_matrix(
         {
