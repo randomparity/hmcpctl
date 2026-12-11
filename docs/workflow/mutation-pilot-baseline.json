@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "tested_commit": "5dc05a269f3d8be7dd0dcdd0c488be851079974c",
+  "tested_commit": "10bd9451ad15af6c64f4cb83674d339d8dd9369c",
   "python": "3.11.15",
   "mutmut": "3.10.0",
   "pytest": "9.2.0",
@@ -42,7 +42,7 @@
         "errors": 0,
         "skipped": 0
       },
-      "elapsed_seconds": 131.842,
+      "elapsed_seconds": 125.309,
       "mutants": [
         {"id": "target_scope-1", "outcome": "error", "exit_code": 80, "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "stage": "module-import"},
         {"id": "target_scope-2", "outcome": "error", "exit_code": 80, "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "stage": "module-import"},
@@ -128,7 +128,7 @@
         "skipped": 0
       },
       "generated": 9,
-      "elapsed_seconds": 15.545,
+      "elapsed_seconds": 14.448,
       "mutants": [
         {"id": "client_parse-1", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -12,7 +12,7 @@\n from ..xmlutil import find_text, localname, parse_complete_feed, parse_feed\n from .pcm_payloads import metric_links, pcm_preferences_to_dict\n \n-_T = TypeVar(\"_T\")\n+_T = TypeVar(\"XX_TXX\")\n _XML = TypeVar(\"_XML\", bound=str | bytes)\n _P = ParamSpec(\"_P\")\n \n"},
         {"id": "client_parse-2", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -12,7 +12,7 @@\n from ..xmlutil import find_text, localname, parse_complete_feed, parse_feed\n from .pcm_payloads import metric_links, pcm_preferences_to_dict\n \n-_T = TypeVar(\"_T\")\n+_T = TypeVar(\"_t\")\n _XML = TypeVar(\"_XML\", bound=str | bytes)\n _P = ParamSpec(\"_P\")\n \n"},

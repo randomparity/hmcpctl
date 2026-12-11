@@ -405,5 +405,5 @@ to an individual pytest invocation after 120 seconds. Run the same recipe
 at the recorded commit to regenerate the measurement.
 
 The [first measured baseline](workflow/mutation-pilot-baseline.json) records
-57 target-scope mutants in 131.8 seconds and 9 client-parser mutants in
-15.5 seconds on Python 3.11.15 with mutmut 3.10.0.
+57 target-scope mutants in 125.3 seconds and 9 client-parser mutants in
+14.4 seconds on Python 3.11.15 with mutmut 3.10.0.
