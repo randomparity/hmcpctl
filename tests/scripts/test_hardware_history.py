@@ -705,3 +705,32 @@ def test_missing_promised_blob_never_contacts_transport(
         path.name: path.read_bytes()
         for path in inventory.glob("hardware-history*.json")
     } == before
+
+
+def test_catalog_backfill_is_complete(history):
+    raw = subprocess.run(
+        ["git", "show", f"{history.CATALOG_COMMIT}:{history.CATALOG_PATH}"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, GIT_ALLOW_PROTOCOL=""),
+        timeout=30,
+    ).stdout
+    source = json.loads(raw)
+    expected = {
+        (operation["operation"], evidence["id"])
+        for operation in source["operations"]
+        for evidence in operation["evidence"]
+        if evidence["channel"] == "live"
+        and evidence["result"] == "passed"
+        and evidence["assertions"]
+        and evidence["cleanup"] in {"passed", "not-required"}
+    }
+    positives, _ = history.backfill(ROOT)
+    actual = {
+        (record["operation"], record["provenance"]["event"])
+        for record in positives
+        if record["provenance"]["kind"] == "legacy-catalog"
+    }
+    assert actual == expected
