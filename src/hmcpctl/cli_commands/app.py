@@ -12,7 +12,9 @@ from typing import Any, NoReturn
 import typer
 from typer import _click
 from typer._click.core import ParameterSource
-from typer.core import TyperCommand, TyperGroup, TyperOption
+from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
+from typer.main import _get_param
+from typer.models import ParamMeta
 
 import hmcpctl
 from hmcpctl.tool_catalog import TOOL_SECURITY, hold_guarded
@@ -57,13 +59,19 @@ class CLICommand(TyperCommand):
         params = super().get_params(ctx)
         if not _takes_hold_id(_mirrored_tool(ctx)):
             return params
-        hold_id = TyperOption(
-            param_decls=["--hold-id", _HOLD_ID_OPTION],
-            default=None,
-            help=(
-                "The hold_id of the external-management hold on the partition, when one "
-                "is placed; a held partition refuses this command without it"
-            ),
+        hold_id = _get_param(
+            ParamMeta(
+                name=_HOLD_ID_OPTION,
+                annotation=str | None,
+                default=typer.Option(
+                    None,
+                    "--hold-id",
+                    help=(
+                        "The hold_id of the external-management hold on the partition, "
+                        "when one is placed; a held partition refuses this command without it"
+                    ),
+                ),
+            )
         )
         return [*params, hold_id]
 
@@ -90,7 +98,9 @@ class CLICommand(TyperCommand):
             opts, _, _ = self.make_parser(ctx).parse_args(original)
             missing = []
             for param in self.get_params(ctx):
-                if not param.required:
+                if not (
+                    param.required and isinstance(param, TyperArgument | TyperOption)
+                ):
                     continue
                 value = opts.get(param.name)
                 if value is None:
@@ -98,7 +108,7 @@ class CLICommand(TyperCommand):
                 if value is None:
                     value = param.get_default(ctx, call=False)
                 if not callable(value) and param.value_is_missing(value):
-                    missing.append(param.get_error_hint(ctx))
+                    missing.append(param.get_error_hint())
             if not missing:
                 raise
             raise _click.exceptions.UsageError(

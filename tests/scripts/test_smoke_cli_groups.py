@@ -133,11 +133,13 @@ def test_a_group_typer_cannot_build_fails_instead_of_reporting_nothing() -> None
     unsupported = typer.Typer()
 
     @unsupported.command("bad")
-    def _bad(value: complex = typer.Option(1j, "--value")) -> None:
+    def _bad(value: list[list[int]] = typer.Option(None, "--value")) -> None:
         """Take a parameter Typer has no converter for."""
 
     root = typer.Typer()
     root.add_typer(unsupported, name="unbuildable")
 
-    with pytest.raises(RuntimeError, match="complex"):
+    with pytest.raises(
+        AssertionError, match="complex sub-types are not currently supported"
+    ):
         smoke_cli_groups.smoke(root)

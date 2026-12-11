@@ -1124,8 +1124,8 @@ def test_rejects_unsupported_core_metadata_version(
         ),
         (
             "Requires-Dist",
-            b"Requires-Dist: asyncssh<3,>=2.24.1",
-            b"Requires-Dist: asyncssh<3,>=2.24.2",
+            b"Requires-Dist: asyncssh",
+            b"Requires-Dist: asyncssh-other",
             "runtime dependencies differ",
         ),
         (
@@ -1387,9 +1387,9 @@ def test_rejects_sdist_dependency_mismatch(
         for index, (member, data) in enumerate(entries):
             if member.name.endswith("/PKG-INFO"):
                 changed = data.replace(
-                    b"Requires-Dist: asyncssh<3,>=2.24.1",
-                    b"Requires-Dist: asyncssh<3,>=2.24.2",
+                    b"Requires-Dist: asyncssh", b"Requires-Dist: asyncssh-other", 1
                 )
+                assert changed != data, "PKG-INFO carries no asyncssh requirement"
                 member.size = len(changed)
                 entries[index] = (member, changed)
 
@@ -1454,9 +1454,10 @@ def test_rejects_malformed_project_configuration_actionably(
             "[project.optional-dependencies]", "optional-dependencies = []"
         )
     else:
-        content = content.replace(
-            '"asyncssh>=2.24.1,<3"', '"not a valid requirement !!!"'
+        content, count = re.subn(
+            r'"asyncssh>=[^"]*"', '"not a valid requirement !!!"', content, count=1
         )
+        assert count == 1, "pyproject.toml carries no asyncssh requirement"
     pyproject.write_text(content)
 
     assert main([str(artifacts), str(malformed)]) == 1
