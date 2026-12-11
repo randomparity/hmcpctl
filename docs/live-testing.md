@@ -191,6 +191,12 @@ VIOS access. A PR or release epic is not a hardware grant. Use a clean non-defau
 candidate worktree at the full SHA. Preserve prior runner results/sidecars outside the
 attempt; the command refuses stale outputs. Never run concurrent arms.
 
+Set both `LIVE_TEST_ENV_HMC_RELEASE` and `LIVE_TEST_ENV_HARDWARE_FAMILY` in the
+supplementary live settings file, and export a valid `HMC_SCHEMA_VERSION`. These
+existing observation settings are required for a release window, including its dry
+run; otherwise MCP evidence cannot be emitted. Preparation refuses before dispatch
+and names the missing setting without printing its value.
+
 The operator supplies an external format-1 JSON verification plan with exactly
 `format_version`, `candidate`, `arms` and `requirements`. Each requirement has an
 `operation`, `scenario` and nonempty `assertions` array. Operations exactly cover the

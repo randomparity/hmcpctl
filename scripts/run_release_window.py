@@ -96,6 +96,25 @@ def read_json(path: Path, limit: int) -> Any:
     return json.loads(content, object_pairs_hook=unique)
 
 
+def require_observation_configuration() -> None:
+    remedy = (
+        "Set both LIVE_TEST_ENV_HMC_RELEASE and LIVE_TEST_ENV_HARDWARE_FAMILY "
+        "to valid observation tokens in the supplementary live settings file"
+    )
+    try:
+        environment = evidence.read_environment()
+    except ValueError as error:
+        raise live_config.LiveInputError(remedy) from error
+    if environment is None:
+        raise live_config.LiveInputError(remedy)
+    if not capability_schema.matches(
+        capability_schema.SCHEMA_VERSION, runner.env_var_value("HMC_SCHEMA_VERSION")
+    ):
+        raise live_config.LiveInputError(
+            "Set HMC_SCHEMA_VERSION to V<n>_<n>[_<n>...] before a release window"
+        )
+
+
 @live_config.startup_inputs()
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     root = Path.cwd().resolve()
@@ -144,6 +163,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     ):
         if not runner._bootstrap_config():
             raise WindowError("configure the normal runner HMC environment first")
+        require_observation_configuration()
         config = live_config.LiveTestConfig.from_env_file()
         hmc = HMCConfig()
         verdicts = [preflight.arm_verdicts(config, arm)[0] for arm in arms]

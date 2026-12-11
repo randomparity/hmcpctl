@@ -238,6 +238,9 @@ History appended after the run names the original SHA and does not qualify its o
 #### Live window
 
 Use the [authorized window procedure](live-testing.md#2-run-the-authorized-window).
+Configure both `LIVE_TEST_ENV_HMC_RELEASE` and `LIVE_TEST_ENV_HARDWARE_FAMILY`
+and export a valid `HMC_SCHEMA_VERSION` before its dry run. Preparation checks
+these existing observation prerequisites before any hardware phase.
 Its external plan binds the candidate, selected existing named arms and each core
 operation's required asserted scenario/postconditions, including network boot.
 The exact plan is part of authorization together with mutation boundaries and VIOS access.

@@ -116,6 +116,10 @@ def window(tmp_path):
         else str(value)
         for key, field in live_config.LiveTestConfig._CONFIG_FIELDS.items()
     }
+    values.update(
+        LIVE_TEST_ENV_HMC_RELEASE="V10R3M1060",
+        LIVE_TEST_ENV_HARDWARE_FAMILY="POWER10",
+    )
     (root / ".env").write_text(
         "".join(f"{key}={value}\n" for key, value in values.items())
     )
@@ -202,6 +206,38 @@ def test_dry_run_derives_arms_without_hardware_or_writes(window):
     assert "hp14" in str(plan["authorization"]["mutation_boundary"])
     assert not list(output.iterdir())
     assert git(root, "rev-parse", "HEAD") == before
+    assert not list(root.glob("test-results-*.json"))
+
+
+@pytest.mark.parametrize(
+    "fault", ["environment", "incomplete-environment", "schema", "schema-malformed"]
+)
+def test_window_requires_observation_prerequisites_before_any_phase(window, fault):
+    root, _, output, env = window
+    if "environment" in fault:
+        path = root / ".env"
+        removed = {"LIVE_TEST_ENV_HARDWARE_FAMILY"}
+        if fault == "environment":
+            removed.add("LIVE_TEST_ENV_HMC_RELEASE")
+        path.write_text(
+            "\n".join(
+                line
+                for line in path.read_text().splitlines()
+                if line.split("=", 1)[0] not in removed
+            )
+            + "\n"
+        )
+        remedy = "LIVE_TEST_ENV_"
+    else:
+        env.pop("HMC_SCHEMA_VERSION", None)
+        if fault == "schema-malformed":
+            env["HMC_SCHEMA_VERSION"] = "private.invalid-value"
+        remedy = "HMC_SCHEMA_VERSION"
+    result = invoke(window, "--dry-run")
+    assert result.returncode == 2
+    assert remedy in result.stderr
+    assert "private.invalid-value" not in result.stderr
+    assert not list(output.iterdir())
     assert not list(root.glob("test-results-*.json"))
 
 
