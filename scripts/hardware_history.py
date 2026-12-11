@@ -235,6 +235,33 @@ class HistoryContext:
         }
 
     @cached_property
+    def matrix_timestamps(self) -> dict[str, str]:
+        snapshot = load_json(
+            self.root / "docs/capabilities/hardware-history-sources.json"
+        )
+        timestamps = {}
+        for item in document_rows(snapshot, "records"):
+            row = exact_fields(item, {"result", "observation"}, "source row")
+            if row["result"] != "passed":
+                continue
+            observation = exact_fields(
+                row["observation"], OBSERVATION_FIELDS, "observation"
+            )
+            provenance = exact_fields(
+                observation["provenance"], PROVENANCE_FIELDS, "provenance"
+            )
+            if provenance["kind"] != "generated-matrix":
+                continue
+            identity, observed = observation["id"], observation["observed_at"]
+            require(
+                matches(r"[0-9a-f]{64}", identity) and matches(TIMESTAMP, observed),
+                "matrix snapshot identity or timestamp is malformed",
+            )
+            require(identity not in timestamps, "matrix snapshot repeats an identity")
+            timestamps[identity] = observed
+        return timestamps
+
+    @cached_property
     def catalog_events(self) -> dict[str, tuple[str, str]]:
         document, _ = self.catalog
         return {
@@ -422,6 +449,11 @@ def validate_record(record: object, context: HistoryContext) -> dict[str, Any]:
             (len(value["observed_at"]) == 10) == (rule.kind == "legacy-manual"),
             "observation precision conflicts with its reviewed source",
         )
+        if rule.kind == "generated-matrix":
+            require(
+                value["observed_at"] == context.matrix_timestamps.get(value["id"]),
+                "matrix timestamp conflicts with its reviewed snapshot",
+            )
     return value
 
 

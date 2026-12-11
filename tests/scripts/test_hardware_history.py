@@ -784,3 +784,58 @@ def test_derived_gap_collision_prevents_all_writes(history, tmp_path, monkeypatc
     assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
     assert {name: (inventory / name).read_bytes() for name in retained} == retained
     assert history.main(["--root", str(tmp_path)]) == 0
+
+
+@pytest.mark.parametrize("arguments", [[], ["--views"]])
+def test_read_commands_reject_changed_matrix_time(history, tmp_path, capsys, arguments):
+    snapshot = history.load_json(
+        ROOT / "docs/capabilities/hardware-history-sources.json"
+    )
+    record = copy.deepcopy(
+        next(
+            row["observation"]
+            for row in snapshot["records"]
+            if row["result"] == "passed"
+            and row["observation"]["provenance"]["kind"] == "generated-matrix"
+        )
+    )
+    record["observed_at"] = "2026-11-19T00:00:00Z"
+    inventory = write_fixture_root(tmp_path, record=record)
+    (inventory / "hardware-history-sources.json").write_text(json.dumps(snapshot))
+    retained = (inventory / "hardware-history.json").read_bytes()
+    assert history.main(["--root", str(tmp_path), *arguments]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "timestamp" in output.err
+    assert (inventory / "hardware-history.json").read_bytes() == retained
+
+
+@pytest.mark.parametrize(
+    "damage", ["duplicate", "missing", "shape", "identity", "timestamp", "provenance"]
+)
+def test_read_commands_reject_bad_matrix_mapping(history, tmp_path, capsys, damage):
+    snapshot = history.load_json(
+        ROOT / "docs/capabilities/hardware-history-sources.json"
+    )
+    row = next(
+        row
+        for row in snapshot["records"]
+        if row["result"] == "passed"
+        and row["observation"]["provenance"]["kind"] == "generated-matrix"
+    )
+    inventory = write_fixture_root(tmp_path, record=copy.deepcopy(row["observation"]))
+    if damage == "duplicate":
+        snapshot["records"].append(copy.deepcopy(row))
+    elif damage == "missing":
+        snapshot["records"].remove(row)
+    elif damage == "shape":
+        row["observation"].pop("scenario")
+    elif damage == "provenance":
+        row["observation"]["provenance"]["data"] = "private-canary"
+    else:
+        field = "id" if damage == "identity" else "observed_at"
+        row["observation"][field] = "private-canary"
+    (inventory / "hardware-history-sources.json").write_text(json.dumps(snapshot))
+    assert history.main(["--root", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "private-canary" not in output.err
