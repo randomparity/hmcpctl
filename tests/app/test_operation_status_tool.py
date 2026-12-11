@@ -74,6 +74,26 @@ def test_returns_only_the_callers_records_without_hmc_traffic(monkeypatch):
     assert "hidden_marker" not in str(page)
 
 
+def test_corrupt_record_is_a_store_refusal_without_hmc_traffic(monkeypatch):
+    monkeypatch.setenv("HMC_AGENT_ID", "agent-a")
+    operation_id = _seed("agent-a", 1)
+    with store.session() as conn, store.write_transaction(conn):
+        conn.execute(
+            "UPDATE operations SET warnings_json = ?", ('{"private-record-marker":',)
+        )
+
+    with (
+        respx.mock(assert_all_called=False) as router,
+        pytest.raises(ToolError, match="store_corrupt") as caught,
+    ):
+        _call({"operation_id": operation_id})
+    assert router.calls.call_count == 0
+    message = str(caught.value)
+    assert str(store.state_dir() / store.DB_NAME) in message
+    assert "restore the newest backup" in message
+    assert "private-record-marker" not in message
+
+
 def test_records_on_another_connection_are_not_listed(monkeypatch):
     monkeypatch.setenv("HMC_AGENT_ID", "agent-a")
     mine = _seed("agent-a", 1)
