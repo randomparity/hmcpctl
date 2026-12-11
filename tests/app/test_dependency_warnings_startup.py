@@ -32,9 +32,19 @@ def test_bare_asyncssh_import_emits_the_dsa_warning() -> None:
     assert DSA_WARNING in result.stderr
 
 
-def test_library_import_leaves_the_dsa_warning_to_the_consumer() -> None:
-    """Importing the package, the helper module and the server installs no filter."""
-    script = "import hmcpctl, hmcpctl._dependency_warnings, hmcpctl.server"
+def test_library_import_and_composition_leave_the_dsa_warning_to_the_consumer() -> None:
+    """Library import and ``create_mcp`` install no filter for the DSA warning."""
+    script = (
+        "import warnings\n"
+        "import hmcpctl, hmcpctl._dependency_warnings\n"
+        "from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN\n"
+        "from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy\n"
+        "from hmcpctl.server import TOOL_SECURITY, create_mcp\n"
+        "create_mcp(compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,)))\n"
+        "dsa = 'DSA is deprecated'\n"
+        "assert not [f for f in warnings.filters if f[1] and f[1].match(dsa)], "
+        "warnings.filters\n"
+    )
     result = _run("-c", script)
 
     assert result.returncode == 0, result.stderr
