@@ -242,13 +242,12 @@ def _parse_operation(value: object, policy: str) -> tuple[str, OperationMaturity
         _history_rows(value["last"], operation),
     )
     release = _release(value["release"])
-    expected = (
-        f"verified-at-{release['tag']}"
-        if release
-        else "hardware-verified"
-        if last
-        else "never-on-hardware"
-    )
+    if release:
+        expected = f"verified-at-{release['tag']}"
+    elif last:
+        expected = "hardware-verified"
+    else:
+        expected = "never-on-hardware"
     _require(
         value["verification"] == expected and bool(first) == bool(last),
         "inconsistent hardware verification evidence",

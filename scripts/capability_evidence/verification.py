@@ -33,13 +33,12 @@ def render_runtime_projection(
         assert isinstance(implementation, dict)
         observed = views.get(operation, {"first": [], "last": []})
         exact = releases.get(operation)
-        state = (
-            f"verified-at-{exact['tag']}"
-            if exact
-            else "hardware-verified"
-            if observed["last"]
-            else "never-on-hardware"
-        )
+        if exact:
+            state = f"verified-at-{exact['tag']}"
+        elif observed["last"]:
+            state = "hardware-verified"
+        else:
+            state = "never-on-hardware"
         operations.append(
             {
                 "operation": operation,
