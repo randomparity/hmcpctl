@@ -201,7 +201,7 @@ def main() -> int:
     ]
     report = {
         "schema_version": 1,
-        "commit": sha,
+        "tested_commit": sha,
         "python": platform.python_version(),
         "mutmut": version("mutmut"),
         "pytest": version("pytest"),

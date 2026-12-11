@@ -394,7 +394,7 @@ It runs pytest serially from a temporary snapshot of HEAD. Each module must
 pass with its original source, fail a separately seeded test, and produce a
 test-determined outcome for at least one generated mutation.
 
-The JSON report at `build/mutation-pilot.json` records the source commit,
+The JSON report at `build/mutation-pilot.json` records the source revision in `tested_commit`,
 versions, test nodes, control results, per-module elapsed time and each
 mutant outcome. A survivor includes its source diff. A mutant that fails
 during module import is recorded as an error, and the runner rechecks the

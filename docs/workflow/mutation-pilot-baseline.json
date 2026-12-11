@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "commit": "5dc05a269f3d8be7dd0dcdd0c488be851079974c",
+  "tested_commit": "5dc05a269f3d8be7dd0dcdd0c488be851079974c",
   "python": "3.11.15",
   "mutmut": "3.10.0",
   "pytest": "9.2.0",
