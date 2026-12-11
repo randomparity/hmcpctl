@@ -244,7 +244,7 @@ def _add_hold_id(fn: Callable[..., Any]) -> None:
             annotation=_HOLD_ID_ANNOTATION,
         ),
     )
-    fn.__signature__ = signature.replace(parameters=parameters)  # ty: ignore[unresolved-attribute]
+    fn.__signature__ = signature.replace(parameters=parameters)  # ty: ignore[missing-attribute]
     fn.__annotations__ = {**fn.__annotations__, HOLD_ID: _HOLD_ID_ANNOTATION}
 
 
