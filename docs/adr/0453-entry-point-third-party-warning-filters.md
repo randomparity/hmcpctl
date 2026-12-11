@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-With `cryptography` 51, importing `asyncssh` 2.24.2 emits six
+With `cryptography` 51, importing `asyncssh` 2.24.2 emits five or six
 `CryptographyDeprecationWarning: DSA is deprecated` warnings from `asyncssh.crypto.misc` and
 `asyncssh.crypto.dsa`. The class subclasses `UserWarning`, so default filters print the
 warnings on every `hmcpctl` invocation and server start. `cryptography` reaches users through
@@ -35,8 +35,9 @@ import-time warning: exact message, emitting module, and a recorded removal cond
 ## Consequences
 
 CLI and smoke stderr carry no DSA deprecation warning. Library consumers see the warnings
-until they filter them; a subprocess test asserts that importing `hmcpctl.server` still emits
-them. Another asserts bare `import asyncssh` still emits the warning; it fails when an `asyncssh` release stops touching the DSA types at import. Then
+until they filter them; a subprocess test asserts that importing `hmcpctl.server` and calling
+`create_mcp` install no matching filter. Another asserts bare `import asyncssh` still emits the
+warning; it fails when an `asyncssh` release stops touching the DSA types at import. Then
 raise the `asyncssh` floor to that release and remove this filter, its call sites, the pytest
 entry and the tests that expect the warning.
 

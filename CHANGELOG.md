@@ -88,7 +88,7 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 
 - `hmc_add_vfc_adapter` sends `kb="CUR"` on its connecting fields. V10R3 refused the old
   `kb="CUD"` document with REST0001, so the add never succeeded.
-- `hmcpctl` and `python -m hmcpctl` no longer print six `CryptographyDeprecationWarning:
+- `hmcpctl` and `python -m hmcpctl` no longer print `CryptographyDeprecationWarning:
   DSA is deprecated` warnings on stderr when `cryptography` 51 is installed (#2252, ADR 0453).
   asyncssh raises them at import. The CLI entry point ignores only that message from
   `asyncssh.crypto`; importing `hmcpctl` as a library leaves warning filters unchanged.
