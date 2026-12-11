@@ -752,3 +752,35 @@ def test_negative_source_optional_attribution_is_public(history, context, field)
     with pytest.raises(history.HistoryError) as raised:
         history.project_source_rows([row], context)
     assert "private-canary" not in str(raised.value)
+
+
+def test_derived_gap_collision_prevents_all_writes(history, tmp_path, monkeypatch):
+    inventory = write_fixture_root(tmp_path)
+    snapshot = history.load_json(
+        ROOT / "docs/capabilities/hardware-history-sources.json"
+    )
+    provenance = copy.deepcopy(manual_record(history)["provenance"])
+    provenance["event"] = "source"
+    snapshot["records"].append(
+        {
+            "result": "insufficient",
+            "observation": {"operation": None, "provenance": provenance},
+        }
+    )
+    (inventory / "hardware-history-sources.json").write_text(json.dumps(snapshot))
+    retained = {
+        name: (inventory / name).read_bytes()
+        for name in ("hardware-history.json", "hardware-history-gaps.json")
+    }
+    raw = subprocess.run(
+        ["git", "show", f"{history.CATALOG_COMMIT}:{history.CATALOG_PATH}"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    monkeypatch.setattr(
+        history.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=raw)
+    )
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
+    assert {name: (inventory / name).read_bytes() for name in retained} == retained
+    assert history.main(["--root", str(tmp_path)]) == 0

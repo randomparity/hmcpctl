@@ -662,6 +662,7 @@ def project_source_rows(
             )
             source_gaps[gap["id"]] = gap
     gaps.extend(source_gaps.values())
+    validate_gaps({"format_version": 1, "gaps": gaps}, context)
     merge_observations([], positives, gaps)
     return positives, gaps
 
