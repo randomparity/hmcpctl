@@ -233,6 +233,8 @@ def test_real_cli_process_tls_then_error(tty):
     import pty
 
     source = """
+from hmcpctl._dependency_warnings import silence_dependency_import_warnings
+silence_dependency_import_warnings()
 from hmcpctl.cli import app
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError

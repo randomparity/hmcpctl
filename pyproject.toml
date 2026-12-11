@@ -69,7 +69,7 @@ include = [
 
 [dependency-groups]
 dev = [
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "detect-secrets==1.5.0",
     "fastmcp-slim[client]==4.2.6",
     "hatch-vcs==0.5.0",
@@ -154,6 +154,9 @@ asyncio_default_fixture_loop_scope = "function"
 # subset with `--no-cov` when package-wide coverage is not meaningful.
 # Async tests use pytest-asyncio; the transitive AnyIO pytest plugin is unused.
 addopts = "--cov=hmcpctl --cov-report= -p no:anyio"
+# The test process owns its warning state like the CLI does (ADR 0453): asyncssh's
+# import-time DSA deprecation under cryptography 51 is ignored and nothing else.
+filterwarnings = ["ignore:DSA is deprecated:UserWarning:asyncssh\\.crypto\\..*"]
 
 [tool.coverage.run]
 branch = true

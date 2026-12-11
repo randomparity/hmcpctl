@@ -226,6 +226,8 @@ def test_upload_failure_renders_ordered_notes_at_stderr_boundary(
         (_ACCEPTED_NOTE, PAYLOAD, "Cleanup failed [bold]:smile:") if with_notes else ()
     )
     source = f"""
+from hmcpctl._dependency_warnings import silence_dependency_import_warnings
+silence_dependency_import_warnings()
 from contextlib import asynccontextmanager
 from hmcpctl import cli
 from hmcpctl.cli_commands import runtime

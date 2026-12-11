@@ -14,6 +14,9 @@ def __getattr__(name: str) -> str:
 
 def main() -> None:
     """Run the CLI through the console script or the module entry point."""
+    from hmcpctl._dependency_warnings import silence_dependency_import_warnings
+
+    silence_dependency_import_warnings()
     try:
         from hmcpctl.cli import app
     except ModuleNotFoundError as error:

@@ -11,12 +11,16 @@ import asyncio
 
 from fastmcp import Client
 
-from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
-from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
-from hmcpctl.server import TOOL_SECURITY, create_mcp
+from hmcpctl._dependency_warnings import silence_dependency_import_warnings
 
 
 async def _run_smoke(verbose: bool) -> None:
+    # Imported here so main() installs the process owner's warning filters before
+    # asyncssh loads (ADR 0453).
+    from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
+    from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
+    from hmcpctl.server import TOOL_SECURITY, create_mcp
+
     # Composed here rather than at module scope: since ADR 0041 nothing in the package
     # holds an application at import, and this script is inside the guard that checks it.
     mcp = create_mcp(compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,)))
@@ -38,6 +42,7 @@ def main(args: list[str] | None = None) -> None:
         help="list the tools tools/list carries (the primary catalog) after the handshake",
     )
     parsed_args = parser.parse_args(args)
+    silence_dependency_import_warnings()
     asyncio.run(_run_smoke(parsed_args.verbose))
 
 

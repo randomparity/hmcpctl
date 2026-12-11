@@ -9,6 +9,8 @@ reported rather than passed over.
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -143,3 +145,20 @@ def test_a_group_typer_cannot_build_fails_instead_of_reporting_nothing() -> None
         AssertionError, match="complex sub-types are not currently supported"
     ):
         smoke_cli_groups.smoke(root)
+
+
+def test_script_run_prints_no_dsa_deprecation_warning() -> None:
+    """The script installs the process owner's filter before asyncssh loads (ADR 0453)."""
+    environment = {
+        key: value for key, value in os.environ.items() if key != "PYTHONWARNINGS"
+    }
+    result = subprocess.run(
+        [sys.executable, str(MODULE_PATH)],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "DSA is deprecated" not in result.stderr
