@@ -1397,8 +1397,8 @@ The SR-IOV and dedicated arms record their verified steps through the same
 observation path as the bare-cec arm. Scenarios are `st23-sriov-logical-port`,
 `st29-dedicated-pcie`, `st29-pcie-inventory` and `st36-io-slots`. A run from a clean committed tree,
 with both `LIVE_TEST_ENV_*` keys set, writes them to
-`test-results-<arm>-observations.json`. Promote them by hand
-(`docs/capabilities/README.md`, "Recording an observation").
+`test-results-<arm>-observations.json`. Keep that sidecar private. After recovery,
+follow the [filtered matrix and reviewed history append procedure](capabilities/README.md#recording-an-observation).
 
 The dedicated arm's create and delete steps (rows 30 and 34) are judged rows,
 not observations: the lpar-power arm owns those operations' evidence (#1389).
