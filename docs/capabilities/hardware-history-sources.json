@@ -1,0 +1,639 @@
+{
+  "format_version": 1,
+  "records": [
+    {
+      "result": "not-operation",
+      "observation": {
+        "id": "c1b99a2312bbb4dde180de7da53028567273ab4104c68c9d489584e611fc8b18",
+        "operation": null,
+        "observed_at": "2026-11-19T16:34:11.802955Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st74-vscsi-client",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+          "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+          "event": "row-1",
+          "limitations": [],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "unasserted",
+      "observation": {
+        "id": "fed13fc8ae1216181dc09188b5f4cc9c6e07f06ac45c7c860c31ea84655b65b8",
+        "operation": "lpar.delete",
+        "observed_at": "2026-11-19T16:34:19.973043Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st74-vscsi-client",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+          "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+          "event": "row-2",
+          "limitations": [],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "not-operation",
+      "observation": {
+        "id": "26520fc186038e04dfe4345000b392cb56760e6967f3ad278230434ca1c41c17",
+        "operation": null,
+        "observed_at": "2026-11-19T16:34:24.343797Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st74-vscsi-client",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+          "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+          "event": "row-3",
+          "limitations": [],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "e810bd323a0838dbac5bd8df8648486f7563c4e57b4f7f7b2be038a8ceabb0c7",
+        "operation": "lpar.create",
+        "observed_at": "2026-11-19T16:34:24.343882Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st74-vscsi-client",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+          "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+          "event": "row-4",
+          "limitations": [],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "00c21a01d84b2ed1c3ff7888cff8770f1da1088a9cd7f53f95cda55521b792d7",
+        "operation": "lpar.get_description",
+        "observed_at": "2026-11-19T16:41:52.126474Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-1",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "3601d52321641fd96fc74cb55aaa859d0911fa0e1fd0c034ba43a7e8fffa7e8e",
+        "operation": "lpar.get_msp",
+        "observed_at": "2026-11-19T16:41:53.168579Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-2",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "da14c3f9d48652bada0aaa0fe7201e11e0a7e8d4ed016704588bdbbd7978de34",
+        "operation": "system.get_proc_compat_modes",
+        "observed_at": "2026-11-19T16:41:54.174460Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-3",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "9e8fd8fd1f52f8937e0d2fc1958176ad3d898df094ba7ebe1671502aac156a7e",
+        "operation": "lpar.get_proc_compat",
+        "observed_at": "2026-11-19T16:41:56.603694Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-4",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "84268b8189992940263e0dd20bd688b4f61b199b7c64aa3a2b1a401e0bbfa8ca",
+        "operation": "memory_pool.list",
+        "observed_at": "2026-11-19T16:41:57.667662Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-5",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "unasserted",
+      "observation": {
+        "id": "496e2869ebdea83b01439d9245aac08c94ad151a421db26f07e90081d3aa5651",
+        "operation": "vnic.list",
+        "observed_at": "2026-11-19T16:41:59.660706Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-6",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "e6753aeb3ff47636a9179486ee27dd453890554b24f07f6d5968bfa56eea4931",
+        "operation": "processor_pool.list",
+        "observed_at": "2026-11-19T16:42:02.078966Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-7",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "c7809b6f0a888a2083abef413cc3b53f7395a13f2aeb02eec0c9c81337407378",
+        "operation": "processor_pool.get",
+        "observed_at": "2026-11-19T16:42:04.675306Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-8",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "5688167479ec1d4366737725eb4d1300e216692c34f7c50d5a46e37a5852daa3",
+        "operation": "lpar.get_memopt_score",
+        "observed_at": "2026-11-19T16:42:09.112640Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-9",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "0331b215c3ec6501fb8ccbcee2f79c8e31f44a2a955ff4588f0c47bc5c885cb6",
+        "operation": "lpar.list_memopt_scores",
+        "observed_at": "2026-11-19T16:42:13.558704Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-10",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "5568a5d87500e1194c56b510b9c4efd74613098081fa9c54de286265949c3c0b",
+        "operation": "system.get_memopt_score",
+        "observed_at": "2026-11-19T16:42:17.906796Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-11",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "3bac903c565e5083fd0ea1be4c9213ae5c9d0fce92b45e56a0c6f676ace35d39",
+        "operation": "lpar.plan_memopt_scores",
+        "observed_at": "2026-11-19T16:42:32.428947Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-12",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "85ddcab73b716d08a743bfd6c795b1a065e061c38db94384a086c70b85c13a87",
+        "operation": "system.plan_memopt_score",
+        "observed_at": "2026-11-19T16:42:46.911452Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-13",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "8afaef23c473b30116b19a518016b085cc1a1e9a37952de894f49932d1efcb48",
+        "operation": "resource_group.list_memopt_scores",
+        "observed_at": "2026-11-19T16:42:48.833215Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-14",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "0f0fe093ac83ded35b1092204d721282836c3a6104520507c49f329cf6e10c0e",
+        "operation": "resource_group.plan_memopt_scores",
+        "observed_at": "2026-11-19T16:42:50.718466Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-15",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "ac046e8ae76ee652776642db0bc506cfec019303d8b056d9ee92737523813322",
+        "operation": "lpar.get_minimum_affinity_policy",
+        "observed_at": "2026-11-19T16:42:52.566049Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": {
+          "kind": "generated-matrix",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+          "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+          "event": "row-16",
+          "limitations": [
+            "st4-manual-recovery-run-specific"
+          ],
+          "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "8d63e741e754fea51f9a5658805f2116a0c9f2f54ea09febd298b31b87adabae",
+        "operation": "pmem.create_volume",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-vpmem-lifecycle",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662",
+          "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+          "event": "pmem-create-volume",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "03eb70a44cb564318c517eacb3c2eec5b334293965e639e276b22f221cac3e3f",
+        "operation": "pmem.rename_volume",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-vpmem-lifecycle",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662",
+          "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+          "event": "pmem-rename-volume",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "b185c1527b5d9d8f44b36f4680ec6fc345aed87c7511f2823e9a219e42da06ca",
+        "operation": "pmem.delete_volume",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-vpmem-lifecycle",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662",
+          "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+          "event": "pmem-delete-volume",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "48d3142ed662509f8963c436560255bc6a0a7a1ef1038c8cd83b76e2428cd885",
+        "operation": "pmem.get_volume",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-vpmem-lifecycle",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662",
+          "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+          "event": "pmem-get-volume",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "1ccfff4ea6ca8b5999255c0eea88d29b3d40efb4ad736496879ff59ecbb97e49",
+        "operation": "pmem.list_volumes",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-vpmem-lifecycle",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662",
+          "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+          "event": "pmem-list-volumes",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "980791a46063223040bb306ea46bab2946dcac119bbf9c525fffe999bdb6c8a7",
+        "operation": "adapter.add_vscsi",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-client-adapters",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+          "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+          "event": "add-vscsi",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "627dd95bdaa01cff47ddced091debf086ff6d6d514e759eb06bea7c9a8424459",
+        "operation": "adapter.add_vfc",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-client-adapters",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+          "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+          "event": "add-vfc",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "f31313eee59882a4194e5055c90c38ac4aa8e8630b85664b13786e6078a62ee3",
+        "operation": "adapter.get",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-client-adapters",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+          "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+          "event": "get-vscsi",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "67b7792a5238edd8f1bc5c85547ab718b74cbd0b30f1931016ee992965d288e7",
+        "operation": "adapter.get",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-client-adapters",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+          "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+          "event": "get-vfc",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "81110844ba2d545b293cb0b25976d661e6189383ebe8416035b75dba64b582b4",
+        "operation": "adapter.delete",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-client-adapters",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+          "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+          "event": "delete-vscsi",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    },
+    {
+      "result": "passed",
+      "observation": {
+        "id": "309554a4ecd4fe8834a6cc7d1837b57584e6ac1abafe49ced4e9f50c46fe8a8f",
+        "operation": "adapter.delete",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-client-adapters",
+        "provenance": {
+          "kind": "legacy-manual",
+          "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+          "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+          "event": "delete-vfc",
+          "limitations": [
+            "date-only",
+            "manual-observation",
+            "matrix-unavailable"
+          ],
+          "recovery_reference": null
+        }
+      }
+    }
+  ]
+}

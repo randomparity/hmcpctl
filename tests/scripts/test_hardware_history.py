@@ -1,0 +1,613 @@
+"""Behavioral contracts for standalone offline hardware history."""
+
+from __future__ import annotations
+
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).parents[2]
+SCRIPT = ROOT / "scripts/hardware_history.py"
+
+
+def test_command_accepts_empty_history(tmp_path: Path) -> None:
+    inventory = tmp_path / "docs/capabilities"
+    inventory.mkdir(parents=True)
+    (inventory / "operations.json").write_text(
+        json.dumps({"format_version": 1, "operations": []}), encoding="utf-8"
+    )
+    (inventory / "hardware-history.json").write_text(
+        json.dumps({"format_version": 1, "observations": []}), encoding="utf-8"
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "hardware history: 0 validated observations\n"
+
+
+@pytest.fixture
+def history():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hardware_history", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def context(history):
+    return history.context_at(ROOT)
+
+
+def manual_record(history):
+    reference = (
+        "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662"
+    )
+    return {
+        "id": history.record_identity(reference, "pmem-create-volume"),
+        "operation": "pmem.create_volume",
+        "observed_at": "2026-11-19",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "manual-vpmem-lifecycle",
+        "provenance": {
+            "kind": "legacy-manual",
+            "reference": reference,
+            "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+            "event": "pmem-create-volume",
+            "limitations": ["date-only", "manual-observation", "matrix-unavailable"],
+            "recovery_reference": None,
+        },
+    }
+
+
+def test_repeat_import_preserves_bytes(history, context):
+    record = manual_record(history)
+    history.validate_record(record, context)
+    assert history.merge_observations([record], [copy.deepcopy(record)], []) == [record]
+
+
+def test_source_conflict(history, context):
+    record = manual_record(history)
+    changed = copy.deepcopy(record)
+    changed["observed_at"] = "2026-11-18"
+    with pytest.raises(history.HistoryError, match="conflict"):
+        history.merge_observations([record], [changed], [])
+    failed = history.make_gap(record, "failed", context)
+    with pytest.raises(history.HistoryError, match="conflict"):
+        history.project_source_rows(
+            [
+                {"result": "passed", "observation": record},
+                {"result": "failed", "observation": record},
+            ],
+            context,
+        )
+    with pytest.raises(history.HistoryError, match="conflict"):
+        history.merge_observations([record], [], [failed])
+
+
+def test_insufficient_row_becomes_gap(history, context):
+    record = manual_record(history)
+    insufficient = copy.deepcopy(record)
+    insufficient.pop("tested_commit")
+    insufficient["provenance"]["event"] = "pmem-get-volume"
+    insufficient["operation"] = "pmem.get_volume"
+    insufficient.pop("id")
+    baseline = {
+        "operation": None,
+        "provenance": {
+            "kind": "generated-matrix",
+            "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+            "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+            "event": "row-3",
+            "limitations": [],
+            "recovery_reference": None,
+        },
+    }
+    positives, gaps = history.project_source_rows(
+        [
+            {"result": "passed", "observation": record},
+            {"result": "insufficient", "observation": insufficient},
+            {"result": "not-operation", "observation": baseline},
+        ],
+        context,
+    )
+    assert positives == [record]
+    gap = next(row for row in gaps if row["reason"] == "insufficient")
+    assert gap["operation"] == "pmem.get_volume"
+    assert "tested_commit" not in gap and "observed_at" not in gap
+    assert (
+        next(row for row in gaps if row["reason"] == "not-operation")["operation"]
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("operation", []),
+        ("operation", "private-canary"),
+        ("tested_commit", "a" * 39),
+        ("tested_commit", "private-canary"),
+        ("observed_at", "2026-02-30"),
+        ("observed_at", "2026-11-19T24:00:00Z"),
+        ("observed_at", "2026-11-19T00:00:00+00:00"),
+        ("observed_at", None),
+        ("scenario", "private-canary"),
+        ("id", "a" * 64),
+        ("note", "private-canary"),
+    ],
+)
+def test_reject_malformed_without_disclosure(history, context, field, value):
+    record = manual_record(history)
+    record[field] = value
+    with pytest.raises(history.HistoryError) as raised:
+        history.validate_record(record, context)
+    assert "private-canary" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("reference", "https://secret.example.test/?token=private-canary"),
+        (
+            "reference",
+            "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662?x=y",
+        ),
+        ("kind", "generated-matrix"),
+        ("kind", []),
+        ("source_sha256", "a" * 64),
+        ("event", "private-canary"),
+        ("event", []),
+        ("limitations", []),
+        ("limitations", ["manual-observation", "manual-observation"]),
+        ("limitations", ["private-canary"]),
+        ("recovery_reference", "private-canary"),
+        ("data", "private-canary"),
+    ],
+)
+def test_provenance_is_source_bound(history, context, field, value):
+    record = manual_record(history)
+    record["provenance"][field] = value
+    with pytest.raises(history.HistoryError) as raised:
+        history.validate_record(record, context)
+    assert "private-canary" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        None,
+        [],
+        {},
+        {"format_version": True, "observations": []},
+        {"format_version": 1, "observations": {}},
+        {"format_version": 1, "observations": [], "data": "private-canary"},
+    ],
+)
+def test_history_root_is_closed(history, context, document):
+    with pytest.raises(history.HistoryError):
+        history.validate_history(document, context)
+
+
+def test_duplicate_records_and_json_keys_rejected(history, context):
+    record = manual_record(history)
+    with pytest.raises(history.HistoryError, match="repeated"):
+        history.validate_history(
+            {"format_version": 1, "observations": [record, record]}, context
+        )
+    with pytest.raises(history.HistoryError) as raised:
+        history.parse_json('{"private-canary":1,"private-canary":2}')
+    assert "private-canary" not in str(raised.value)
+    for value in ("{", "[]"):
+        with pytest.raises(history.HistoryError):
+            history.parse_json(value)
+
+
+def test_gap_source_coordinates_are_closed(history, context):
+    gap = history.make_gap(manual_record(history), "failed", context)
+    history.validate_gaps({"format_version": 1, "gaps": [gap]}, context)
+    gap["provenance"]["event"] = "private-canary"
+    with pytest.raises(history.HistoryError) as raised:
+        history.validate_gap(gap, context)
+    assert "private-canary" not in str(raised.value)
+
+
+def test_views_use_available_precision(history):
+    def row(identity, timestamp):
+        return {"id": identity, "operation": "system.list", "observed_at": timestamp}
+
+    early = row("early", "2026-11-19T01:00:00Z")
+    late = row("late", "2026-11-19T23:00:00Z")
+    unknown = row("unknown", "2026-11-19")
+    equal = row("equal", "2026-11-19T01:00:00.000000Z")
+    result = history.observation_views([late, early])["system.list"]
+    assert result == {"first": [early], "last": [late]}
+    result = history.observation_views([late, unknown, early, equal])["system.list"]
+    assert {row["id"] for row in result["first"]} == {"early", "equal", "unknown"}
+    assert {row["id"] for row in result["last"]} == {"late", "unknown"}
+    tomorrow = row("tomorrow", "2026-11-20")
+    result = history.observation_views([late, unknown, early, tomorrow])["system.list"]
+    assert {row["id"] for row in result["last"]} == {"tomorrow"}
+    assert history.observation_views([]) == {}
+
+
+def test_st4_requires_run_specific_recovery(history, context):
+    provenance = {
+        "kind": "generated-matrix",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+        "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+        "event": "row-7",
+        "limitations": ["st4-manual-recovery-run-specific"],
+        "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030",
+    }
+    record = {
+        "id": history.record_identity(provenance["reference"], "row-7"),
+        "operation": "processor_pool.list",
+        "observed_at": "2026-11-19T16:42:02.078966Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st4-read-only-selection",
+        "provenance": provenance,
+    }
+    history.validate_record(record, context)
+    record["provenance"]["limitations"] = []
+    with pytest.raises(history.HistoryError, match="recovery"):
+        history.validate_record(record, context)
+
+
+def test_unasserted_event_cannot_be_positive(history, context):
+    provenance = {
+        "kind": "generated-matrix",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+        "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+        "event": "row-2",
+        "limitations": [],
+        "recovery_reference": None,
+    }
+    record = {
+        "id": history.record_identity(provenance["reference"], "row-2"),
+        "operation": "lpar.delete",
+        "observed_at": "2026-11-19T16:34:19.973043Z",
+        "tested_commit": "d360978386a91940ae223f467d98219bf8ee9525",
+        "scenario": "st74-vscsi-client",
+        "provenance": provenance,
+    }
+    with pytest.raises(history.HistoryError, match="asserted"):
+        history.validate_record(record, context)
+
+
+def test_failed_catalog_evidence_cannot_be_positive(history, context):
+    failed = next(
+        row["observation"]
+        for row in history.catalog_rows(context)
+        if row["result"] == "failed"
+    )
+    with pytest.raises(history.HistoryError, match="success"):
+        history.validate_record(failed, context)
+
+
+def write_fixture_root(tmp_path, *, record=None):
+    inventory = tmp_path / "docs/capabilities"
+    inventory.mkdir(parents=True)
+    (inventory / "operations.json").write_bytes(
+        (ROOT / "docs/capabilities/operations.json").read_bytes()
+    )
+    for name, key, rows in (
+        ("hardware-history.json", "observations", [] if record is None else [record]),
+        ("hardware-history-gaps.json", "gaps", []),
+        ("hardware-history-sources.json", "records", []),
+    ):
+        (inventory / name).write_text(
+            json.dumps({"format_version": 1, key: rows}), encoding="utf-8"
+        )
+    return inventory
+
+
+def test_repeat_import_preserves_artifact_bytes(history, tmp_path):
+    inventory = write_fixture_root(tmp_path)
+    git_dir = ROOT
+    subprocess.run(
+        ["git", "init", "-q", str(tmp_path)], check=True, capture_output=True
+    )
+    # The object reader is the external boundary, not the import or merge logic.
+    raw = subprocess.run(
+        ["git", "show", f"{history.CATALOG_COMMIT}:{history.CATALOG_PATH}"],
+        cwd=git_dir,
+        check=True,
+        capture_output=True,
+    ).stdout
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            history.subprocess,
+            "run",
+            lambda *args, **kwargs: SimpleNamespace(stdout=raw),
+        )
+        assert history.main(["--root", str(tmp_path), "--backfill"]) == 0
+        before = {path.name: path.read_bytes() for path in inventory.iterdir()}
+        assert history.main(["--root", str(tmp_path), "--backfill"]) == 0
+        assert {path.name: path.read_bytes() for path in inventory.iterdir()} == before
+
+
+def test_malformed_existing_gaps_prevents_write(history, tmp_path, capsys):
+    inventory = write_fixture_root(tmp_path)
+    path = inventory / "hardware-history.json"
+    before = path.read_bytes()
+    (inventory / "hardware-history-gaps.json").write_text(
+        "private-canary", encoding="utf-8"
+    )
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
+    assert path.read_bytes() == before
+    assert "private-canary" not in capsys.readouterr().err
+
+
+def test_failed_replace_preserves_file(history, tmp_path, monkeypatch):
+    path = tmp_path / "history.json"
+    path.write_text("original", encoding="utf-8")
+
+    def fail(*args):
+        raise OSError("private-canary")
+
+    monkeypatch.setattr(history.os, "replace", fail)
+    with pytest.raises(history.HistoryError) as raised:
+        history.atomic_write(path, {"format_version": 1, "observations": []})
+    assert "private-canary" not in str(raised.value)
+    assert path.read_text() == "original"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_replay_repairs_stale_derived_gaps(history, tmp_path, monkeypatch, capsys):
+    inventory = write_fixture_root(tmp_path)
+    raw = subprocess.run(
+        ["git", "show", f"{history.CATALOG_COMMIT}:{history.CATALOG_PATH}"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    monkeypatch.setattr(
+        history.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=raw)
+    )
+    replace = history.os.replace
+    calls = []
+
+    def second_replace_fails(source, destination):
+        calls.append(destination)
+        if len(calls) == 2:
+            raise OSError("private-canary")
+        replace(source, destination)
+
+    monkeypatch.setattr(history.os, "replace", second_replace_fails)
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
+    retained = (inventory / "hardware-history.json").read_bytes()
+    assert json.loads(retained)["observations"]
+    assert (
+        json.loads((inventory / "hardware-history-gaps.json").read_bytes())["gaps"]
+        == []
+    )
+    assert "private-canary" not in capsys.readouterr().err
+    monkeypatch.setattr(history.os, "replace", replace)
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 0
+    assert (inventory / "hardware-history.json").read_bytes() == retained
+    assert json.loads((inventory / "hardware-history-gaps.json").read_bytes())["gaps"]
+    assert not list(inventory.glob(".hardware-history-*"))
+
+
+def test_reclassification_conflicts_with_history(history, context):
+    record = manual_record(history)
+    gap = history.make_gap(record, "insufficient", context)
+    with pytest.raises(history.HistoryError, match="conflict"):
+        history.merge_observations([record], [], [gap])
+    compatible = history.make_gap(record, "matrix-unavailable", context)
+    assert history.merge_observations([record], [], [compatible]) == [record]
+
+
+@pytest.mark.parametrize("field", ["scenario", "event"])
+def test_private_identifiers_blocked_before_views(history, tmp_path, field):
+    record = manual_record(history)
+    if field == "scenario":
+        record[field] = "private-canary"
+    else:
+        record["provenance"][field] = "private-canary"
+        record["id"] = history.record_identity(
+            record["provenance"]["reference"], "private-canary"
+        )
+    inventory = write_fixture_root(tmp_path, record=record)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(tmp_path), "--views"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "private-canary" not in result.stdout + result.stderr
+    assert result.stdout == ""
+    assert "private-canary" in (inventory / "hardware-history.json").read_text()
+
+
+def test_snapshot_cannot_disclose_extra_fields(history, context):
+    record = manual_record(history)
+    record["provenance"]["data"] = "private-canary"
+    with pytest.raises(history.HistoryError) as raised:
+        history.project_source_rows(
+            [{"result": "passed", "observation": record}], context
+        )
+    assert "private-canary" not in str(raised.value)
+
+
+def test_backfill_matches_public_sources(history, context):
+    positives, gaps = history.backfill(ROOT)
+    observed = history.validate_history(
+        history.load_json(ROOT / "docs/capabilities/hardware-history.json"), context
+    )
+    assert history.merge_observations(observed, positives, gaps) == observed
+    assert (
+        history.validate_gaps(
+            history.load_json(ROOT / "docs/capabilities/hardware-history-gaps.json"),
+            context,
+        )
+        == gaps
+    )
+    prefix = "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-"
+    by_source = {}
+    for record in positives:
+        by_source.setdefault(record["provenance"]["reference"], []).append(record)
+    # These expectations are taken from the two public manual procedure records.
+    pmem = by_source[prefix + "7015489662"]
+    assert {(row["provenance"]["event"], row["operation"]) for row in pmem} == {
+        ("pmem-create-volume", "pmem.create_volume"),
+        ("pmem-rename-volume", "pmem.rename_volume"),
+        ("pmem-delete-volume", "pmem.delete_volume"),
+        ("pmem-get-volume", "pmem.get_volume"),
+        ("pmem-list-volumes", "pmem.list_volumes"),
+    }
+    adapters = by_source[prefix + "7015593356"]
+    assert {(row["provenance"]["event"], row["operation"]) for row in adapters} == {
+        ("add-vscsi", "adapter.add_vscsi"),
+        ("add-vfc", "adapter.add_vfc"),
+        ("get-vscsi", "adapter.get"),
+        ("get-vfc", "adapter.get"),
+        ("delete-vscsi", "adapter.delete"),
+        ("delete-vfc", "adapter.delete"),
+    }
+    for record in pmem + adapters:
+        assert record["observed_at"] == "2026-11-19"
+        assert record["tested_commit"] == "d360978386a91940ae223f467d98219bf8ee9525"
+        assert record["provenance"]["kind"] == "legacy-manual"
+        assert set(record["provenance"]["limitations"]) == {
+            "matrix-unavailable",
+            "date-only",
+            "manual-observation",
+        }
+    # ST74's aggregate create is asserted; its delete and descriptive labels are observed.
+    st74 = by_source[prefix + "7015477110"]
+    assert [
+        (row["operation"], row["provenance"]["event"], row["observed_at"])
+        for row in st74
+    ] == [("lpar.create", "row-4", "2026-11-19T16:34:24.343882Z")]
+    st4 = by_source[prefix + "7015638943"]
+    assert {row["operation"] for row in st4} == {
+        "lpar.get_description",
+        "lpar.get_msp",
+        "system.get_proc_compat_modes",
+        "lpar.get_proc_compat",
+        "memory_pool.list",
+        "processor_pool.list",
+        "processor_pool.get",
+        "lpar.get_memopt_score",
+        "lpar.list_memopt_scores",
+        "system.get_memopt_score",
+        "lpar.plan_memopt_scores",
+        "system.plan_memopt_score",
+        "resource_group.list_memopt_scores",
+        "resource_group.plan_memopt_scores",
+        "lpar.get_minimum_affinity_policy",
+    }
+    assert len(st4) == 15
+    for record in st4:
+        assert record["tested_commit"] == "d360978386a91940ae223f467d98219bf8ee9525"
+        assert record["provenance"]["limitations"] == [
+            "st4-manual-recovery-run-specific"
+        ]
+        assert record["provenance"]["recovery_reference"] == prefix + "7016327030"
+        assert record["provenance"]["kind"] == "generated-matrix"
+    negatives = {
+        (gap["provenance"]["reference"], gap["provenance"]["event"]): gap
+        for gap in gaps
+    }
+    assert negatives[prefix + "7015638943", "row-6"]["reason"] == "unasserted"
+    assert negatives[prefix + "7015477110", "row-2"]["reason"] == "unasserted"
+    for event in ("row-1", "row-3"):
+        assert negatives[prefix + "7015477110", event]["operation"] is None
+        assert negatives[prefix + "7015477110", event]["reason"] == "not-operation"
+    assert {gap["operation"] for gap in gaps if gap["reason"] == "failed"} == {
+        "lpar_profile.restore",
+        "lpar.set_msp",
+        "user.modify",
+        "provision.lpar",
+    }
+
+
+def test_missing_artifact_and_git_failures_are_safe(
+    history, tmp_path, monkeypatch, capsys
+):
+    assert history.main(["--root", str(tmp_path)]) == 1
+    assert "cannot read artifact" in capsys.readouterr().err
+    write_fixture_root(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired("private-canary", 30)
+
+    monkeypatch.setattr(history.subprocess, "run", fail)
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
+    error = capsys.readouterr().err
+    assert "pinned catalog" in error and "private-canary" not in error
+
+
+def test_invalid_utf8_is_safe(history, tmp_path):
+    path = tmp_path / "input.json"
+    path.write_bytes(b"\xffprivate-canary")
+    with pytest.raises(history.HistoryError) as raised:
+        history.load_json(path)
+    assert "private-canary" not in str(raised.value)
+
+
+def test_cleanup_error_is_safe_and_fixture_cleans_own_temp(
+    history, tmp_path, monkeypatch
+):
+    path = tmp_path / "history.json"
+    path.write_text("original", encoding="utf-8")
+
+    def fail(*args):
+        raise OSError("private-canary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(history.os, "replace", fail)
+        patch.setattr(history.os, "unlink", fail)
+        with pytest.raises(history.HistoryError) as raised:
+            history.atomic_write(path, {"format_version": 1, "observations": []})
+        assert "private-canary" not in str(raised.value)
+        assert "clean own temporary" in str(raised.value)
+    assert path.read_text() == "original"
+    # Only this invocation's failed temporary file remains; tmp_path owns cleanup.
+    assert len(list(tmp_path.glob(".hardware-history-*"))) == 1
+
+
+def test_temporary_creation_error_preserves_existing_file(
+    history, tmp_path, monkeypatch
+):
+    path = tmp_path / "history.json"
+    path.write_text("original", encoding="utf-8")
+
+    def fail(*args, **kwargs):
+        raise PermissionError("private-canary")
+
+    monkeypatch.setattr(history.tempfile, "NamedTemporaryFile", fail)
+    with pytest.raises(history.HistoryError) as raised:
+        history.atomic_write(path, {"format_version": 1, "observations": []})
+    assert "private-canary" not in str(raised.value)
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_text() == "original"
+
+
+def test_malformed_snapshot_cannot_write_or_disclose(
+    history, tmp_path, monkeypatch, capsys
+):
+    inventory = write_fixture_root(tmp_path)
+    original = (inventory / "hardware-history.json").read_bytes()
+    (inventory / "hardware-history-sources.json").write_text(
+        json.dumps({"format_version": 1, "records": [], "data": "private-canary"}),
+        encoding="utf-8",
+    )
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
+    assert "private-canary" not in capsys.readouterr().err
+    assert (inventory / "hardware-history.json").read_bytes() == original
