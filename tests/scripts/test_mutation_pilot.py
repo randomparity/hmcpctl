@@ -76,3 +76,27 @@ def test_report_checkpoints_replace_complete_documents(pilot, tmp_path):
         pilot.write_report(path, {"modules": [{"complete": True}]})
         assert json.load(retained) == previous
     assert json.loads(path.read_text())["modules"][0]["complete"]
+
+
+def test_import_error_is_distinguished_from_harness_failure(pilot, tmp_path):
+    relative = Path("src/example.py")
+    path = tmp_path / relative
+    path.parent.mkdir()
+    path.write_text("raise AttributeError('intentionally invalid mutant')\n")
+    result = pilot.run_tests(tmp_path, relative, ("test_example.py",))
+    assert result["outcome"] == "error"
+    assert result["stage"] == "module-import"
+    assert result["passed"] == result["failed"] == 0
+
+
+@pytest.mark.parametrize(
+    ("rows", "complete"),
+    [
+        ([{"outcome": "error", "stage": "module-import"}, {"outcome": "killed"}], True),
+        ([{"outcome": "error", "stage": "pytest"}, {"outcome": "survived"}], False),
+        ([{"outcome": "skipped"}, {"outcome": "timeout"}], False),
+        ([], False),
+    ],
+)
+def test_module_needs_a_determined_result_and_a_working_harness(pilot, rows, complete):
+    assert pilot.generated_complete(rows) is complete

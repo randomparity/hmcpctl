@@ -396,7 +396,9 @@ test-determined outcome for at least one generated mutation.
 
 The JSON report at `dist/mutation-pilot.json` records the source commit,
 versions, test nodes, control results, per-module elapsed time and each
-mutant outcome. A survivor includes its source diff. The runner updates the
+mutant outcome. A survivor includes its source diff. A mutant that fails
+during module import is recorded as an error, and the runner rechecks the
+restored original. A pytest infrastructure error makes the module incomplete. The runner updates the
 report atomically after controls and mutants. Inspect each module's
 `complete` field before interpreting an interrupted run. A timeout applies
 to an individual pytest invocation after 120 seconds. Run the same recipe

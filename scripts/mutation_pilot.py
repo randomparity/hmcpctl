@@ -43,12 +43,18 @@ MODULES = {
 # The isolated interpreter has access to installed development dependencies.
 # Give imports from the snapshot precedence over the editable installation.
 PYTEST = """
-import importlib, pathlib, sys
+import importlib.util, pathlib, sys
 root = pathlib.Path.cwd()
 sys.path[:0] = [str(root / 'src'), str(root)]
-module = importlib.import_module(sys.argv.pop(1))
-if pathlib.Path(module.__file__).resolve() != root / 'src' / (module.__name__.replace('.', '/') + '.py'):
+name = sys.argv.pop(1)
+expected = root / 'src' / (name.replace('.', '/') + '.py')
+spec = importlib.util.find_spec(name)
+if spec is None or pathlib.Path(spec.origin).resolve() != expected:
     raise RuntimeError('pytest imported the pilot module outside the snapshot')
+try:
+    importlib.import_module(name)
+except Exception:
+    raise SystemExit(80)
 import pytest
 raise SystemExit(pytest.main(sys.argv[1:]))
 """
@@ -75,7 +81,10 @@ def pytest_result(code: int, report: Path) -> dict:
         outcome = "survived"
     elif code == 5 or (code == 0 and counts["skipped"] == counts.total() > 0):
         outcome = "skipped"
-    return {"outcome": outcome, "exit_code": code, **counts}
+    result = {"outcome": outcome, "exit_code": code, **counts}
+    if outcome == "error":
+        result["stage"] = "module-import" if code == 80 else "pytest"
+    return result
 
 
 def run_tests(root: Path, relative: Path, tests: tuple[str, ...]) -> dict:
@@ -107,6 +116,12 @@ def run_tests(root: Path, relative: Path, tests: tuple[str, ...]) -> dict:
     except subprocess.TimeoutExpired:
         return {"outcome": "timeout"}
     return pytest_result(result.returncode, report)
+
+
+def generated_complete(rows: list[dict]) -> bool:
+    determined = any(row["outcome"] in {"killed", "survived"} for row in rows)
+    harness_failed = any(row.get("stage") == "pytest" for row in rows)
+    return determined and not harness_failed
 
 
 def measure(root: Path, name: str, data: dict, checkpoint: Callable[[], None]) -> None:
@@ -149,11 +164,12 @@ def measure(root: Path, name: str, data: dict, checkpoint: Callable[[], None]) -
             data["mutants"].append(row)
             checkpoint()
     path.write_text(original)
-    data["complete"] = controls_pass and any(
-        row["outcome"] in {"killed", "survived"} for row in data["mutants"]
-    )
-    if any(row["outcome"] == "error" for row in data["mutants"]):
-        data["complete"] = False
+    if any(row.get("stage") == "module-import" for row in data["mutants"]):
+        data["restored_original"] = run_tests(root, relative, tests)
+        controls_pass = (
+            controls_pass and data["restored_original"]["outcome"] == "survived"
+        )
+    data["complete"] = controls_pass and generated_complete(data["mutants"])
 
 
 def write_report(path: Path, report: dict) -> None:
