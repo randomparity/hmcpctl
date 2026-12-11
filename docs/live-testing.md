@@ -1,7 +1,12 @@
 # Running a live test against real HMC hardware
 
-Use the release-window procedure below for a release candidate. Named-arm details
-remain the reference for inspecting an authorized attempt and its recovery.
+For release qualification, follow the exact-tag core policy in
+[Releasing](development.md#core-release-sequence) and
+[ADR 0454](adr/0454-consumer-driven-release-verification.md).
+The release-window commands below still implement ADR 0212 during the staged
+cutover (#2262); their promotion/gate success does not prove the new contract.
+Named-arm details remain the reference for inspecting an authorized attempt and
+its recovery. This documentation authorizes no live run.
 
 A live run **creates, mutates and deletes real partitions and profiles on a
 managed system**. Nothing here runs in CI, and no `just` recipe reaches an HMC:
@@ -181,14 +186,25 @@ RUNNABLE, because it checks preconditions against hardware at dispatch.
 
 ## 2. Run the authorized window
 
-Live verification is a release stage, not a requirement after development merges.
-Ordinary changes do not require a live rerun or a rerun issue. The operator may
-separately authorize an ad-hoc development window; its catalog evidence counts at
-release time only if the candidate closure and age gate still match. Such evidence
-does not change the packaged release snapshot between releases.
+ADR 0454 requires the consumer core to pass at the exact final tag SHA.
+Finish repository preparation before that run, preserve the immutable candidate,
+and publish the final filtered matrix outside its tree. A later history append
+retains the tested SHA and never qualifies its own commit. An authorized ad-hoc
+run supplies historical observations; it qualifies a release only when it covers
+the required core scenarios at that exact tag SHA. No age or fingerprint can
+transfer qualification to another SHA. Ordinary development requires no live rerun.
 
-For a release, name and freeze the candidate as [Releasing](development.md#freeze)
-describes. Create a separate non-default worktree at that commit and run `just setup`.
+**Installed orchestration during cutover:** the following commands still select
+registered claims, generate evidence, promote on a new local branch and read the
+old closure/90-day gate. #2262 owns replacing that behavior and the history writer;
+#2264/operator owns the eventual authorized core release window. These commands
+remain available for authorized attempts under their installed contract, but are
+not a new exact-tag release command. Preserve the preflight, named arm, recovery,
+baseline and authorization controls below during the replacement.
+
+For the installed workflow, name and freeze its candidate as the legacy
+[freeze procedure](development.md#freeze) describes. Create a separate non-default
+worktree at that commit and run `just setup`.
 At its root, use the normal runner configuration above and a clean tracked, staged
 and untracked tree. `origin/HEAD` must identify the default branch. Commit the release's
 claims file under `docs/capabilities/releases/` first; its validated triples determine
@@ -244,7 +260,9 @@ and 2 means configuration/authorization, execution setup or summary handling fai
 Read the private phase summary and logs; never infer clean hardware from process exit alone.
 Review the promotion diff and actual evidence before publishing its PR. See
 [Recording an observation](capabilities/README.md#recording-an-observation) for the
-allowlist and snapshot rules. The tag still requires its own gate read.
+allowlist and snapshot rules. The old tag procedure still requires its own gate
+read; that gate does not
+establish ADR 0454 exact-tag qualification.
 
 ### Named arms
 
@@ -1411,6 +1429,15 @@ leaves the effective port assigned, so the reassign finds it assigned as asked
 and changes nothing.
 
 ## 3. Produce the evidence
+
+For a core release, compare the matrix's full tested SHA to the intended tag SHA.
+Publish only passing, complete consumer-required core coverage as release
+qualification. A later documentation, history or metadata commit has a different
+SHA: retain the original attribution, and authorize a new run if that later commit
+must become the candidate. Keep the final-run matrix outside the immutable tag
+candidate and publish it with the release; append history afterwards without
+claiming the append commit was tested. The tagged package may carry earlier
+history; use the release matrix for its `verified-at-vX.Y.Z` claim.
 
 The release-window command does this only after section 4's recovery checks and
 independent after-baseline comparisons pass. For an authorized manual arm, complete
