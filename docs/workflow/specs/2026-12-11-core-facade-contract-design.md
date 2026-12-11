@@ -679,6 +679,14 @@ requires its domain reconciliation before a later write. The adapter may not
 clear a pending handle merely to manufacture progress. These classifications are
 persisted/reconstructed by #2261; they do not require parsing a curated reason.
 
+A lookup snapshot can be running with no pending handle, terminal outcome or boot
+phase. It returns next_action="operator", the unchanged running record and empty
+pending_jobs; this does not assert that the executor has failed. Lookup cannot
+distinguish a healthy coroutine from a stale running row without forbidden
+execution/orphan recovery. A caller may repeat lookup within its finite budget;
+it may not convert that snapshot into a writing resume or a new start. Execution-
+authorized admission owns liveness/orphan reconciliation under the existing rules.
+
 Each journalled function additionally accepts continuation="lookup" with only
 request_id and the supplied client's owner/origin configuration. This is an
 explicit read-only mode: no request admission, resume, orphan recovery, HMC
@@ -885,13 +893,14 @@ which actor caused the current state. Preserve a disappeared handle for evidence
 | adapter.add_network | Exact observed adapter UUID or uniquely correlated requested MAC/slot/VLAN/switch, using complete supported observations. Insufficient typed fields or absent adapter after unknown submission means operator, not another add. |
 | storage.map / media.mount | Exact client/backing resource and original mapping identity from complete inspect/mapping reads. A missing mapping cannot exclude queued creation. Even with job=None, readback is required. |
 | media.unmount / storage.detach_mapping | Strict complete absence of the original exact mapping; errors or omitted collection are not absence. Do not reuse that identity/name while earlier asynchronous effects remain unresolved. |
-| media.upload_iso | Complete media.list scoped to original VIOS/group/name proves visibility, not digest equality or provenance. Unique owned name and recorded digest are needed to adopt a visible upload; absent/ambiguous image after unknown acceptance means operator. |
+| media.upload_iso | Complete media.list scoped to original VIOS/group/name proves only object visibility. A recorded input digest plus a visible name does not prove remote digest equality, completed transfer or ownership of those bytes. After a lost upload response, adopt for use only with sufficient independent completion/ownership/content evidence; these listing fields do not supply it. Otherwise stop for operator reconciliation, including absent or ambiguous images. |
 | boot_order.set | read_lpar_boot_order matches the normalized requested pending order. This does not prove a subsequent boot used it. |
 | storage.create_disk | Complete VolumeGroup.disks contains one original scoped name/device identity of the requested size under coordinated writers. Missing/unavailable row after unknown submission does not license another create. |
 | storage.delete_disk / media.delete | Complete exact scoped absence, after reference checks and proof of caller ownership; possible replacement name or pending conflicting work means operator. |
 | lpar.delete | Exact original UUID absence as described below. A replacement name is irrelevant; incomplete/failed reads do not prove deletion. |
 | lpar.capture_console | This is observation with an exclusive console resource: inspect the typed release result when returned. Lost return does not prove release; ConsoleHeldError never authorizes takeover. |
 | provision.lpar / lpar.power / lpar.decommission | lookup in the original store, then explicit permitted continuation with live effect reconciliation. Missing store/record or mismatched operation identity stops; never substitute complete none-call admission. |
+| lpar.prepare_host_handoff | After uncertain placement/release, observe with prepare(hold=False, no consumer_label) on the original store, HMC, system, UUID and agent. Use the top-level hold identity and generation evidence below; never retry release as a status probe. |
 
 For an exact UUID without system scope, get_lpar returns None for a successful
 empty/no-entry response and raises HMCError(status_code=404) for an HTTP 404.
@@ -1426,7 +1435,7 @@ request records reuse their original binding and argument-conflict checks rather
 than treating a later planning snapshot as fresh authority. A preview/new request
 with a digest uses the fresh comparison. The facade's trusted in-process caller
 has no new MCP permission gate; the internal plan helper reuses domain validation
-and does not become a 36th facade capability.
+and does not become a separate facade capability.
 
 ### lpar.power
 
@@ -1483,6 +1492,18 @@ same store; it does not fence standalone library mutations under ADR 0193. Relea
 hold state only, not HMC power or attachments.
 No guest, external actor or separate-store fencing is claimed. Replay: same hold
 owner/identity rules; do not treat an old hold ID as authority for a replacement LPAR.
+After lost placement, a current hold can be adopted only with the expected agent,
+unique per-handoff consumer_label and original target/store provenance; persist
+the returned top-level hold_id. Reused labels or untrusted/missing store evidence
+require operator reconciliation. After lost release, a trustworthy observation
+of no current hold proves the local desired absence; a different hold is a new
+generation and is not the old release target. A current matching original hold
+does not license a blind retry: coordinate this agent's handoff generations before
+any further release and compare the observed ID/label/owner. If that coordination
+or original identity cannot be established, stop. Existing ADR0193 permits release
+by the placing agent independently of the presented token: release H1, lose its
+response, then place H2 under that agent; retrying release with H1 can remove H2.
+The facade adds no token-bound compare-and-delete guarantee to that policy.
 
 ### lpar.decommission
 
@@ -1573,7 +1594,8 @@ async def create_virtual_disk(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: s
 ) -> StorageMutationResult
 ```
 
-Guards: contained VIOS/group, existing disk-name/positive-capacity validation,
+Guards: contained VIOS/group, existing disk-name validation and capacity_mib a
+positive multiple of 1024 MiB,
 unique disk name and required ETag for the whole-group edit. The caller serializes
 all writers to that volume group for the edit/readback window: observed firmware
 can ignore If-Match. No LPAR ownership stamp protects an unattached disk. Errors:
@@ -1591,8 +1613,12 @@ async def delete_virtual_disk(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: s
     disk_name: str, *, system_name_or_uuid: str | None = None) -> StorageMutationResult
 ```
 
-Guards: exact contained VIOS/group/disk; current reference checks refuse mapped
-storage; unique matching disk and ETag. Caller must prove its ownership from its
+Guards: exact contained VIOS/group/disk; before submission require a complete,
+correctly scoped grouped VIOS mapping inventory and classify every potentially
+relevant backing reference. Missing group/collection, indeterminate backing or a
+reference to this disk refuses before any group edit. The current permissive
+reference reader alone is insufficient; #2261 must strengthen its facade path.
+Require unique matching disk and ETag. Caller must prove its ownership from its
 durable creation record and serialize all writers to the same volume group;
 If-Match alone is not fencing. Errors: `SELECT`, `REST`, HMCOperationError for
 unidentified asynchronous work or unproven completion. Postcondition: accepted
@@ -1764,6 +1790,11 @@ boundaries rather than mocking orchestration logic:
 - All nine added primitives' typed identity/completeness and deletion reference
   checks, caller-owned seed/disk cleanup, incomplete disk/media/switch collections,
   scoped ownership token/system projection and contained default-profile identity.
+- No disk-delete submission on missing grouped reference inventory, indeterminate
+  backing or a relevant mapping; positive-multiple-of-1024-MiB allocation bounds.
+  Lost hold placement/release, reused labels and same-agent H1/H2 replacement:
+  observation cannot become a blind release retry. Running lookup with no handles
+  returns a conservative snapshot without declaring an orphan or writing resume.
 - Successful 200/202 detach acknowledgement with a real handle, absent handle and
   strict verified absence; unproven/malformed readback must not report completion.
 - Sharing-mode/pool applied/partial/rejected/unverified outcomes and failed
@@ -1776,8 +1807,8 @@ boundaries rather than mocking orchestration logic:
   versions' signature rendering checked by CI. Breaking each new behavior test
   must demonstrate a failing observation before the implementation is accepted.
 
-For #2260 itself, the meaningful structural observation is a one-to-one comparison
-of the 35 inventory headings with the epic's unique IDs and the capability registry;
+For #2260 itself, compare the inventory one-to-one with the operator-amended core
+table in ADR0454 and require registry membership;
 missing/extra/duplicate IDs fail it. Offline doc links and ADR numbering validate
 references and file identity. Prose policy choices require adversarial and consumer
 review, not a test that snapshots their wording. Runtime tests remain unchanged
