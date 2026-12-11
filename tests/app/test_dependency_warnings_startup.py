@@ -53,7 +53,10 @@ def test_library_import_and_composition_leave_the_dsa_warning_to_the_consumer() 
     result = _run("-c", script)
 
     assert result.returncode == 0, result.stderr
-    assert DSA_WARNING in result.stderr
+    assert any(
+        "asyncssh" in line and DSA_WARNING in line
+        for line in result.stderr.splitlines()
+    )
     for name in ("misc", "dsa"):
         assert f"{name}_probe.py:1: {DSA_WARNING}" in result.stderr
 
