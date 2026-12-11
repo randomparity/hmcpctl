@@ -93,7 +93,12 @@ def read_json(path: Path, limit: int) -> Any:
         content = stream.read(limit + 1)
     if len(content) > limit:
         raise WindowError("input exceeds the supported size")
-    return json.loads(content, object_pairs_hook=unique)
+    try:
+        return json.loads(content, object_pairs_hook=unique)
+    except RecursionError as error:
+        raise WindowError(
+            "JSON nesting exceeds the supported depth; select a bounded input"
+        ) from error
 
 
 def require_observation_configuration() -> None:

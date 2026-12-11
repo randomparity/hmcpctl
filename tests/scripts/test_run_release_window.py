@@ -1038,3 +1038,15 @@ def test_private_output_refuses_a_case_alias_inside_candidate(tmp_path):
         pytest.skip("filesystem has no case alias for the candidate")
     with pytest.raises(command.WindowError):
         command.private_directory(alias, root)
+
+
+def test_deep_plan_json_refuses_without_traceback_or_phase_output(window):
+    root, plan, output, _ = window
+    plan.write_text("[" * 3000 + "0" + "]" * 3000)
+    result = invoke(window, "--dry-run")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert str(root) not in result.stderr
+    assert not list(output.iterdir())
+    assert not list(root.glob("test-results-*.json"))
