@@ -75,6 +75,7 @@ dev = [
     "hatch-vcs==0.5.0",
     "hatchling==1.33.0",
     "lychee-bin==0.24.2",
+    "mutmut==3.10.0",
     "prek==0.5.10",
     "pytest==9.2.0",
     "pytest-asyncio==1.4.1.post1",
@@ -130,6 +131,19 @@ extend-immutable-calls = [
 
 [tool.ty.src]
 include = ["src/hmcpctl", "scripts"]
+
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = [
+    "src/hmcpctl/authorization/target_scope.py",
+    "src/hmcpctl/client/client_parse.py",
+]
+# The pilot measures string wrapping and case changes.
+disable_mutation_types = [
+    "number", "name", "assignment", "assignment.augmented", "operator.unary",
+    "argument.keyword", "argument.removal", "string.method.swap", "lambda",
+    "keyword", "operator", "match", "if_expression",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["tests"]
