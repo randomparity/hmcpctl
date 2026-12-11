@@ -4,6 +4,12 @@
 
 Accepted (2026-12-11), issue #2259, under release epic #2258.
 
+Legacy-history clarification (2026-12-11, #2266):
+[ADR 0456](0456-hardware-history-provenance-and-backfill.md) permits attributable
+legacy catalog and manual records as separately typed historical provenance when
+a generated matrix cannot be found. This does not qualify an exact tag, represent
+legacy sources as generated matrices, or authorize new recovery exceptions.
+
 Supersedes in part [ADR 0127](0127-derived-live-verification-staleness.md) and
 [ADR 0212](0212-release-scoped-live-verification.md): closure currency, the age
 ceiling, registered release claims, catalog promotion and release-gate mechanics.
