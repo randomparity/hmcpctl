@@ -17,19 +17,24 @@ live writers and packaged consumers retain their current owners until #2267.
 `docs/capabilities/hardware-history.json` is format 1 with an `observations` array.
 Each observation has `id`, `operation`, `observed_at`, `tested_commit`, `scenario`
 and `provenance`. Provenance has `kind`, `reference`, `source_sha256`, `event`
-and `limitations`. Kinds are `generated-matrix`, `legacy-catalog`, `legacy-manual`.
+and `limitations`, plus `recovery_reference` (null except the accepted ST4 run). Kinds are `generated-matrix`, `legacy-catalog`, `legacy-manual`.
 References are canonical repository blob URLs or #2007 comment URLs, not arbitrary
-URLs. Source digests identify the exact reviewed public source bytes. IDs are
-SHA-256 over the provenance kind/reference/event plus operation: changing content
-under the same identity is a conflict. Operation IDs must exist in operations.json.
-Scenario/event values are bounded machine identifiers, never operational text.
+URLs. Catalog digests hash the exact UTF-8 Git blob bytes. Comment digests hash only the
+REST comment `body` string encoded as UTF-8, with no newline or whitespace
+normalization and no API envelope. IDs hash the JSON array [reference, event]
+(compact separators, UTF-8, SHA-256). Operation and evidence class are immutable
+content under that identity. Operation IDs must exist in operations.json.
+Catalog identifiers come only from the pinned blob; #2007 uses a finite reviewed
+comment-to-kind/digest/scenario/required-limitations map and safe row coordinates
+or bounded manual event identifiers. Shape-valid account/host slugs are rejected.
 
 Dates preserve source precision: canonical UTC timestamps when recorded, otherwise
 an ISO calendar date. Manual #2007 records use their documented run date, without
 inventing an observation time from the comment's publication timestamp. First/last
-views select the earliest/latest calendar date and retain records tied on that date.
-Within each tie records sort by timestamp/date then identity for deterministic output;
-that ordering is presentation, not a claim of chronology within a date-only record.
+views compare UTC instants where available. A date-only observation spans that UTC
+day: retain it as a possible first/last alongside the earliest/latest exact instant
+on that day. Equal instants retain ties. Sort returned records by date/timestamp and
+identity for presentation, without claiming chronology inside an unknown time.
 
 Backfill reads the immutable catalog at commit
 `99fe229a34aee7bfea6bcdb9ff151e4664582c0d` through local Git, and a reviewed
@@ -43,18 +48,27 @@ for unrelated operations. The catalog is legacy evidence without a matrix refere
 Positive import requires known operation, valid date and full tested SHA, source
 reference/digest, scenario, and a passed/asserted result. Catalog successes also
 require assertions and passed/not-required cleanup. Generated #2007 ST4 observations
-retain the run-specific manual recovery acceptance reference as a limitation; it
+retain the run-specific manual recovery acceptance comment as `recovery_reference` and a required limitation; it
 neither asserts automated CLEAN nor grants future recovery authority. Manual #2007
 records remain manual. Evidence gaps are emitted separately to
 `docs/capabilities/hardware-history-gaps.json`, including failed/unasserted rows and
-missing generated matrices. Missing/malformed attribution cannot create a positive.
+missing generated matrices. Gaps have a separate minimal closed shape: source
+provenance/event, nullable registered operation and reason, with the same stable ID.
+No operation, date or commit is invented for a non-operation or insufficient row.
+Malformed positive requests fail; explicitly insufficient evidence becomes a gap.
+Classifications/content are checked across source rows, gaps and retained history
+before splitting outputs. Failed/unasserted/insufficient evidence conflicting with
+a retained positive fails closed; a derived missing-matrix annotation is compatible.
 
 The default command validates history; `--views` prints derived JSON views;
 `--backfill` computes validated candidates and appends unseen identities. Exact
 reimports preserve bytes. Conflicting identities fail before writing. A single
 maintainer owns a local import; no concurrent writer service is introduced. Writes
-use a same-directory temporary file and atomic replace; a failed write cleans up
-its own temporary file. Existing observations retain their order and values.
+read and validate both current documents before either replacement. Each write
+uses a same-directory temporary file and atomic replace, cleaning up its own
+temporary file. A filesystem error between the two replacements may leave the
+derived gaps stale; replay repairs it without changing retained positives. Existing
+observations retain their order and values.
 The gaps file is a derived backfill report, not an append-only observation ledger.
 
 ## Success and validation

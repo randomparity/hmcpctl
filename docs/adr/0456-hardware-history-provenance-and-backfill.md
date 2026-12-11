@@ -20,7 +20,7 @@ Retain successful observations in a format-1 append-only JSON array, validated b
 an offline script. Operation/date/tested SHA/scenario and typed source provenance
 are required. Keep `generated-matrix`, `legacy-catalog`, and `legacy-manual`
 distinct, with source URL, source digest, event identity and explicit limitations.
-A source/event/operation identity is immutable: exact repeats do nothing and
+A source/event identity is immutable (operation and evidence class are content): exact repeats do nothing and
 conflicting content is rejected before writing. First/last views derive from the
 record, retaining ties when source dates cannot establish a finer order.
 
