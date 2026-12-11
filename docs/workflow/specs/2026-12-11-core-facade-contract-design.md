@@ -1831,8 +1831,12 @@ definition or revert other metadata. This risks lost configuration and data
 availability; source does not establish that every omitted definition necessarily
 erases physical bytes. Web File ISO upload
 does not itself POST a stale volume-group document, but a concurrent stale group
-writer can omit newly imported media. Bunson therefore requires exclusive volume
-groups/repositories at deployment, beyond serializing its own Postgres workers.
+writer can omit newly imported media. The required writer window covers all actors
+and unresolved effects through read/write/readback; serializing only Bunson's workers
+is insufficient on an uncoordinated shared group. If that coordination cannot be
+established, stop. Bunson's consumer reviewer chose groups/repositories not written
+by other automation as its deployment option; dedicated topology is not a facade
+requirement.
 
 The proposed hybrid (provision install=None/power_on=False, primitive installation,
 then delete_owned decommission) is optional and not equivalent. Its VLAN/MAC
@@ -1863,10 +1867,15 @@ enumerate the firmware's full accepted namespace:
 
 | Name | Admitted local constraints and maximum | Evidence/limit |
 |---|---|---|
-| LPAR | Existing REST name encoding; any CLI fallback/selector must also exclude comma, equals, double quote, ASCII controls and DEL. SSH names must be nonempty and not start with `-`. No general numeric maximum or complete firmware character grammar is established. | documents/native_records.py, ssh/install.py; firmware may reject other names. Producer-only `[a-z][a-z0-9-]*` length1..32 is not the general LPAR rule. |
+| LPAR | Existing REST name encoding. Native CLI record/filter encoders exclude comma, equals, double quote, ASCII controls and DEL. Standalone SSH selectors retain their own local validation/quoting, not that record grammar. No general numeric maximum or complete firmware character grammar is established. | documents/native_records.py; ssh/refcodes.py uses its filter encoder. Producer-only `[a-z][a-z0-9-]*` length1..32 is not the general LPAR rule; firmware owns remaining acceptance. |
 | Virtual disk | At most 15 characters; the disk constructor establishes no additional complete character grammar. | documents/storage.py; VIOS/firmware owns remaining acceptance. A 15-character alphanumeric generated name is a conservative consumer choice, not a proven full product grammar. |
 | Optical media | Exactly `[A-Za-z0-9_.]{1,79}` under the existing conservative client validator. | ssh/vios_optical.py and operations/storage/iso_upload.py; this admitted facade subset is an assumed portable client restriction, not a hardware-qualified PowerVM maximum. |
 | Fresh saved profile | Nonblank text, no ASCII controls/DEL, bounded to 5 MiB encoded text by the current defensive parser. | documents/partition_profile.py; that parser bound is not a firmware profile-name maximum. |
+
+Standalone validate_hmc_name requires nonempty printable text without a leading
+hyphen (ssh/install.py); console's shell-quoted `-p` argument (ssh/console.py) does
+not inherit the record/filter delimiter restriction. This is local encoding evidence,
+not a firmware acceptance claim.
 
 No unsupported product maximum is fabricated for LPAR/profile names. Consumers
 choose short names and handle firmware validation errors; exact-tag qualification
