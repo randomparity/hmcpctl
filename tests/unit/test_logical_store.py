@@ -765,6 +765,78 @@ def test_corrupt_vocabulary_never_decodes_as_a_typed_record(field, reader):
 
 
 @pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("operations", "warnings_json"),
+        ("operations", "result_json"),
+        ("events", "detail_json"),
+        ("effects", "identity_json"),
+    ],
+)
+@pytest.mark.parametrize("reader", ["record", "status"])
+def test_malformed_record_json_reports_the_owning_store(
+    monkeypatch, tmp_path, table, column, reader
+):
+    ambient = store.state_dir()
+    selected = tmp_path / "selected"
+    operation_id = _oid(1)
+    malformed = '{"private-record-marker":'
+    with store.session() as other, store.session(state_dir=selected) as conn:
+        _seed(other, operation_id)
+        _seed(conn, operation_id)
+        with store.write_transaction(conn):
+            store.record_intent(conn, operation_id, "step", "test.write", "target")
+            conn.execute(f"UPDATE {table} SET {column} = ?", (malformed,))
+
+    with (
+        store.read_session(state_dir=selected) as conn,
+        pytest.raises(OperationRefused) as caught,
+    ):
+        if reader == "record":
+            store.read_record(conn, operation_id)
+        else:
+            monkeypatch.setenv(store.STATE_DIR_ENV, str(selected))
+            store.operation_status(
+                agent_id="agent-a", connection="<default>", host="hmc.test"
+            )
+    diagnostic = str(caught.value)
+    assert caught.value.reason == "store_corrupt"
+    assert str(selected / store.DB_NAME) in diagnostic
+    assert str(ambient / store.DB_NAME) not in diagnostic
+    assert "restore the newest backup" in diagnostic
+    assert "delete the whole state directory" in diagnostic
+    assert "private-record-marker" not in diagnostic
+
+
+def test_valid_record_json_and_nullable_fields_roundtrip():
+    with store.session() as conn:
+        _seed(conn, _oid(1))
+        _seed(conn, _oid(2))
+        with store.write_transaction(conn):
+            store.set_state(
+                conn,
+                _oid(1),
+                "running",
+                None,
+                warnings=("retrying",),
+                result_json='{"value": 1}',
+            )
+            store.record_intent(conn, _oid(1), "present", "test.write", "target")
+            store.record_outcome(conn, _oid(1), "present", "applied", {"id": 1})
+            store.record_intent(conn, _oid(2), "absent", "test.write", "target")
+            store.add_event(conn, _oid(1), "phase", {"phase": "test"})
+        present = store.read_record(conn, _oid(1))
+        absent = store.read_record(conn, _oid(2))
+    assert present.warnings == ("retrying",)
+    assert present.events[-1].detail == {"phase": "test"}
+    assert present.result == {"value": 1}
+    assert present.effects[0].identity == {"id": 1}
+    assert absent.warnings == ()
+    assert absent.result is None
+    assert absent.effects[0].identity is None
+
+
+@pytest.mark.parametrize(
     ("state", "outcome"),
     [(state, None) for state in get_args(models.OperationState)]
     + [("terminal", outcome) for outcome in get_args(models.OperationOutcome)],

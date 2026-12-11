@@ -147,7 +147,12 @@ def _resolve_state_dir(explicit: Path | None) -> Path:
     )
 
 
-def _corrupt(db: Path, detail: str) -> OperationRefused:
+def _corrupt(source: Path | sqlite3.Connection, detail: str) -> OperationRefused:
+    db = (
+        Path(source.execute("PRAGMA database_list").fetchone()[2])
+        if isinstance(source, sqlite3.Connection)
+        else source
+    )
     return OperationRefused(
         "store_corrupt",
         f"{db} is not a usable operation store ({detail}); restore the "
@@ -501,8 +506,7 @@ def _require_vocabulary(
             f"{field} must be one of {', '.join(repr(choice) for choice in choices)}"
         )
         if persisted_in is not None:
-            db = persisted_in.execute("PRAGMA database_list").fetchone()[2]
-            raise _corrupt(Path(db), detail)
+            raise _corrupt(persisted_in, detail)
         raise OperationRefused(f"invalid_{field}", detail)
 
 
@@ -1007,15 +1011,22 @@ def read_record(conn: sqlite3.Connection, operation_id: str) -> OperationRecord:
         _require_vocabulary(
             event["kind"], get_args(EventKind), "event_kind", persisted_in=conn
         )
-    events = tuple(
-        OperationEvent(
-            r["seq"],
-            _iso(r["at"]),
-            cast(EventKind, r["kind"]),
-            json.loads(r["detail_json"]),
+    try:
+        events = tuple(
+            OperationEvent(
+                r["seq"],
+                _iso(r["at"]),
+                cast(EventKind, r["kind"]),
+                json.loads(r["detail_json"]),
+            )
+            for r in reversed(newest[:STATUS_EVENTS])
         )
-        for r in reversed(newest[:STATUS_EVENTS])
-    )
+        effects = tuple(load_effects(conn, operation_id).values())
+        warnings = tuple(json.loads(row["warnings_json"]))
+        result = None if row["result_json"] is None else json.loads(row["result_json"])
+    except json.JSONDecodeError:
+        raise _corrupt(conn, "invalid JSON in operation record") from None
+
     return OperationRecord(
         operation_id=row["operation_id"],
         request_id=row["request_id"],
@@ -1026,12 +1037,12 @@ def read_record(conn: sqlite3.Connection, operation_id: str) -> OperationRecord:
         state=cast(OperationState, row["state"]),
         phase=row["phase"],
         outcome=cast(OperationOutcome | None, row["outcome"]),
-        effects=tuple(load_effects(conn, operation_id).values()),
+        effects=effects,
         events=events,
         events_truncated=len(newest) > STATUS_EVENTS,
-        warnings=tuple(json.loads(row["warnings_json"])),
+        warnings=warnings,
         next_actions=accepted_continuations(row["state"], row["outcome"]),
-        result=None if row["result_json"] is None else json.loads(row["result_json"]),
+        result=result,
         created_at=_iso(row["created_at"]),
         updated_at=_iso(row["updated_at"]),
     )
