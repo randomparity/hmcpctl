@@ -41,14 +41,13 @@ def test_library_import_and_composition_leave_the_dsa_warning_to_the_consumer() 
         "from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy\n"
         "from hmcpctl.server import TOOL_SECURITY, create_mcp\n"
         "create_mcp(compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,)))\n"
-        "dsa = 'DSA is deprecated'\n"
-        "assert not [f for f in warnings.filters if f[1] and f[1].match(dsa)], "
-        "warnings.filters\n"
+        "warnings.warn_explicit('DSA is deprecated', UserWarning, 'composed_probe.py', 1,\n"
+        "    module='asyncssh.crypto.misc')\n"
     )
     result = _run("-c", script)
 
     assert result.returncode == 0, result.stderr
-    assert DSA_WARNING in result.stderr
+    assert "composed_probe.py:1: UserWarning: DSA is deprecated" in result.stderr
 
 
 def test_cli_startup_stderr_carries_no_dsa_warning() -> None:
