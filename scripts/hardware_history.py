@@ -748,7 +748,25 @@ def backfill(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     context = context_at(root)
     snapshot = load_json(root / "docs/capabilities/hardware-history-sources.json")
     rows = document_rows(snapshot, "records")
-    return project_source_rows(catalog_rows(context) + rows, context)
+    projected = project_source_rows(catalog_rows(context) + rows, context)
+    reviewed = {
+        (reference, event)
+        for reference, rule in SOURCE_RULES.items()
+        for event in rule.events
+    }
+    supplied = {
+        (
+            row["observation"]["provenance"]["reference"],
+            row["observation"]["provenance"]["event"],
+        )
+        for row in rows
+    }
+    require(
+        supplied == reviewed,
+        "source snapshot does not match the reviewed source/event set; "
+        "restore the complete reviewed snapshot before backfill",
+    )
+    return projected
 
 
 def atomic_write(path: Path, document: dict[str, Any]) -> None:

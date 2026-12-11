@@ -319,7 +319,13 @@ def write_fixture_root(tmp_path, *, record=None):
     for name, key, rows in (
         ("hardware-history.json", "observations", [] if record is None else [record]),
         ("hardware-history-gaps.json", "gaps", []),
-        ("hardware-history-sources.json", "records", []),
+        (
+            "hardware-history-sources.json",
+            "records",
+            json.loads(
+                (ROOT / "docs/capabilities/hardware-history-sources.json").read_text()
+            )["records"],
+        ),
     ):
         (inventory / name).write_text(
             json.dumps({"format_version": 1, key: rows}), encoding="utf-8"
@@ -1034,3 +1040,43 @@ def test_incomplete_catalog_admission_stays_insufficient(
     gaps[0]["reason"] = "failed"
     with pytest.raises(history.HistoryError, match="source outcome"):
         history.validate_gap(gaps[0], selected)
+
+
+def test_missing_unasserted_snapshot_row_preserves_both_outputs(
+    history, tmp_path, monkeypatch, capsys
+):
+    inventory = write_fixture_root(tmp_path)
+    for name in ("hardware-history.json", "hardware-history-gaps.json"):
+        (inventory / name).write_bytes((ROOT / "docs/capabilities" / name).read_bytes())
+    source = inventory / "hardware-history-sources.json"
+    snapshot = history.load_json(source)
+    retained_rows = [
+        row
+        for row in snapshot["records"]
+        if not (
+            row["observation"]["provenance"]["reference"].endswith("7015477110")
+            and row["observation"]["provenance"]["event"] == "row-2"
+        )
+    ]
+    assert len(retained_rows) == len(snapshot["records"]) - 1
+    snapshot["records"] = retained_rows
+    source.write_text(json.dumps(snapshot))
+    before = {
+        name: (inventory / name).read_bytes()
+        for name in ("hardware-history.json", "hardware-history-gaps.json")
+    }
+    raw = subprocess.run(
+        ["git", "show", f"{history.CATALOG_COMMIT}:{history.CATALOG_PATH}"],
+        cwd=ROOT,
+        env=dict(os.environ, GIT_ALLOW_PROTOCOL=""),
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+    monkeypatch.setattr(
+        history.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=raw)
+    )
+    assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "source snapshot" in output.err
+    assert {name: (inventory / name).read_bytes() for name in before} == before
