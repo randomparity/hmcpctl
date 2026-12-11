@@ -28,6 +28,7 @@ from hmcpctl.client.client_contracts import (
     _reject_unknown_uom_type,
     reject_over_long_path_value,
 )
+from hmcpctl.client.client_optical_media import OpticalMediaMixin
 from hmcpctl.client.client_parse import _discovery_names, _find_text, parse_hmc_feed
 
 from ..audit import records as audit
@@ -399,6 +400,7 @@ class HMCClient(
     LparsMixin,
     AdaptersMixin,
     StorageMixin,
+    OpticalMediaMixin,
     ClusterMixin,
     LpmMixin,
     PcmMixin,

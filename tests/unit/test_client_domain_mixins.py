@@ -12,6 +12,7 @@ import pytest
 from hmcpctl.client.client_lpars import LparsMixin
 from hmcpctl.client.client_lpm import LpmMixin
 from hmcpctl.client.client_network import NetworkMixin
+from hmcpctl.client.client_optical_media import OpticalMediaMixin
 from hmcpctl.client.client_resolution import MAX_PARENT_DISCOVERY_SYSTEMS
 from hmcpctl.client.client_storage import StorageMixin
 from hmcpctl.client.client_systems import SystemsMixin
@@ -28,6 +29,30 @@ UUID_B = "ABCDEFAB-CDEF-CDEF-CDEF-ABCDEFABCDEF"
 def test_platform_update_is_owned_by_updates_mixin() -> None:
     assert "submit_platform_update" in UpdatesMixin.__dict__
     assert issubclass(HMCClient, UpdatesMixin)
+
+
+@pytest.mark.parametrize(
+    ("method", "module"),
+    [
+        ("_web_file_create", "client_optical_media"),
+        ("_web_file_upload", "client_optical_media"),
+        ("_web_file_delete", "client_optical_media"),
+        ("create_optical_media", "client_optical_media"),
+        ("delete_optical_media", "client_optical_media"),
+        ("list_optical_media", "client_optical_media"),
+        ("list_optical_mappings", "client_optical_media"),
+        ("create_optical_mapping", "client_optical_media"),
+        ("create_volume_group", "client_storage"),
+        ("get_media_repository", "client_storage"),
+        ("resize_media_repository", "client_storage"),
+        ("list_storage_mappings", "client_storage"),
+        ("_get_vg_raw_xml", "client_storage"),
+        ("_post_vg_xml", "client_storage"),
+    ],
+)
+def test_storage_method_ownership(method: str, module: str) -> None:
+    owners = [base.__module__ for base in HMCClient.__mro__ if method in vars(base)]
+    assert owners == [f"hmcpctl.client.{module}"]
 
 
 async def _yield_empty(_uuid: str) -> list[dict]:
@@ -68,7 +93,7 @@ class TemplatesHarness(TemplatesMixin):
         self._session_token = "session-token"
 
 
-class StorageHarness(StorageMixin):
+class StorageHarness(StorageMixin, OpticalMediaMixin):
     def __init__(self) -> None:
         self.config = HMCConfig(host="hmc.test", user="user", password="password")
         self._rest_base_url = "https://hmc.test:12443"
