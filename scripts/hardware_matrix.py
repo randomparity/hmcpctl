@@ -562,6 +562,7 @@ def validate_invocation(
     *,
     is_cli: bool = False,
     labels: dict[tuple[str, int], set[str]] | None = None,
+    owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Associate an asserted observation with its actual result and recording site."""
     from live_test import runner
@@ -593,6 +594,8 @@ def validate_invocation(
             and isinstance(result.get("tool"), str),
             "invalid invocation recording coordinate",
         )
+        if owner is not None and result is not owner:
+            continue
         end = times[index + 1] if index + 1 < len(times) else finished
         if not times[index].replace(microsecond=0) <= observed <= end:
             continue
@@ -706,6 +709,7 @@ def _project_run_observations(
             sites,
             is_cli=is_cli,
             labels=labels,
+            owner=owner,
         )
         require(
             owner is None or result is owner,

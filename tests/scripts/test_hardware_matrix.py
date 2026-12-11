@@ -865,3 +865,35 @@ def test_mixed_assertion_and_pcm_skip_emit_only_assertions_but_keep_outcomes(
         "status": "SKIP",
     }
     assert matrix.append_history(root, value, REFERENCE) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_inline_cli_read_keeps_both_negative_results(
+    monkeypatch, candidate
+):
+    from datetime import UTC, datetime
+
+    matrix = _matrix(monkeypatch)
+    from live_test import cli, runner
+
+    fixed = datetime(2026, 11, 19, 12, 0, 0, 123456, tzinfo=UTC)
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return fixed
+
+    monkeypatch.setattr(runner, "datetime", Clock)
+    root, sha = candidate
+    state = runner.RunState()
+    await cli.observe_job(state, "fixture")
+    assert len(state.results) == 2
+    assert {row["timestamp"] for row in state.results} == {fixed.isoformat()}
+    value = matrix.generate_matrix(
+        _write_recorded_state(root, sha, state, "bare-cec"), root
+    )
+    assert [(row["operation"], row["result"]) for row in value["observations"]] == [
+        ("job.get", "failed")
+    ]
+    assert [row["status"] for row in value["outcomes"]] == ["FAIL", "FAIL"]
+    assert matrix.append_history(root, value, REFERENCE) == 0
