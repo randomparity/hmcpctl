@@ -112,7 +112,7 @@ def matches(pattern: re.Pattern[str], value: object) -> bool:
 
 
 def scope_identity(
-    value: object, label: str, errors: list[str], *, missing: bool = False
+    value: object, label: str, errors: list[str]
 ) -> tuple[object, ...] | None:
     keys = {"variant", "parameters"}
     if not exact_keys(value, keys, label, errors):
@@ -156,9 +156,7 @@ def _validate_implementation(
         errors.append(f"{label}: invalid implementation state or scope lists")
         return set()
     implemented_ids = {scope_identity(scope, label, errors) for scope in implemented}
-    missing_ids = {
-        scope_identity(scope, label, errors, missing=True) for scope in missing
-    }
+    missing_ids = {scope_identity(scope, label, errors) for scope in missing}
     implemented_ids = {identity for identity in implemented_ids if identity is not None}
     missing_ids = {identity for identity in missing_ids if identity is not None}
     if len(implemented_ids) != len(implemented) or len(missing_ids) != len(missing):

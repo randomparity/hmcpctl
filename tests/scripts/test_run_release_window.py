@@ -18,11 +18,9 @@ from live_test import runner
 
 ROOT = Path(__file__).parents[2]
 
-# One window run takes about 17 s on an idle host; the real promotion phase
-# (generated-document regeneration and the claimed-set gate) is about 11 s of it,
-# so it cannot be stubbed without ceasing to be the real CLI. A run was observed at
-# about 63 s under load average 70-94, so the bound is roughly 10x idle and 3x worst
-# observed. It separates a hang from load; it is not a performance assertion.
+# The window exercises real offline CLI composition across several subprocesses.
+# A predecessor run took about 63 s under heavy host load. This bound retains
+# room for that load and distinguishes a hang; it is not a performance assertion.
 WINDOW_TIMEOUT_SECONDS = 180
 
 pytestmark = pytest.mark.usefixtures("isolated_git")

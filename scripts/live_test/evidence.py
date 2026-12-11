@@ -86,7 +86,7 @@ def read_environment(path: Path | None = None) -> tuple[str, str] | None:
     # Grammars applied here rather than at copy-in: these two strings are the only
     # free text an observation carries, and a hostname or a serial typed into
     # either would otherwise be written to disk and discovered only when a human
-    # pastes it into `maturity.json`. The message never echoes the value.
+    # shares a raw observation file. The message never echoes the value.
     release, family = values[ENVIRONMENT_KEYS[0]], values[ENVIRONMENT_KEYS[1]]
     invalid = [
         f"{key} does not match its grammar (expected {form})"
