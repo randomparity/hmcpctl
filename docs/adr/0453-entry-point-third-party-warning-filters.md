@@ -6,13 +6,13 @@ Accepted
 
 ## Context
 
-With `cryptography` 51, importing `asyncssh` 2.24.2 emits
-`CryptographyDeprecationWarning: DSA is deprecated` warnings from modules under
-`asyncssh.crypto`; the count varies with the Python version. The class subclasses `UserWarning`, so default filters print the
-warnings on every `hmcpctl` invocation and server start. `cryptography` reaches users through
-`asyncssh`'s range, so a fresh install sees them independently of this repository's lock
-(issue #2252). The warnings fire at import, before ADR 0106's serve bootstrap can route
-them. ADR 0106 and ADR 0040 keep process-global state out of import and `create_mcp`.
+With `cryptography` 51, importing `asyncssh` 2.24.2 emits `CryptographyDeprecationWarning: DSA
+is deprecated` warnings from modules under `asyncssh.crypto`; the count varies with the Python
+version. The class subclasses `UserWarning`, so default filters print the warnings on every
+`hmcpctl` invocation and server start. `cryptography` reaches users through `asyncssh`'s range,
+so a fresh install sees them independently of this repository's lock (issue #2252). The
+warnings fire at import, before ADR 0106's serve bootstrap can route them. ADR 0106 and ADR
+0040 keep process-global state out of import and `create_mcp`.
 
 ## Decision
 
@@ -34,12 +34,12 @@ import-time warning: exact message, emitting module, and a recorded removal cond
 
 ## Consequences
 
-CLI and smoke stderr carry no DSA deprecation warning. Library consumers see the warnings
-until they filter them; a subprocess test asserts that importing `hmcpctl.server` and calling
-`create_mcp` leave a DSA warning raised afterwards visible. Another asserts bare `import asyncssh` still emits the
-warning; it fails when an `asyncssh` release stops touching the DSA types at import. Then
-raise the `asyncssh` floor to that release and remove this filter, its call sites, the pytest
-entry and the tests that expect the warning.
+CLI and smoke stderr carry no DSA deprecation warning. Library consumers see the warnings until
+they filter them; a subprocess test asserts that importing `hmcpctl.server` and calling
+`create_mcp` leave a DSA warning raised afterwards visible. Another asserts bare `import
+asyncssh` still emits the warning; it fails when an `asyncssh` release stops touching the DSA
+types at import. Then raise the `asyncssh` floor to that release and remove this filter, its
+call sites, the pytest entry and the tests that expect the warning.
 
 ## Considered & rejected
 
