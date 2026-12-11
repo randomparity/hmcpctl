@@ -12,14 +12,16 @@ This document specifies its next operation contract; it does not claim those
 operations are installed today. Runtime exports, adapters, and executable contract
 tests belong to [#2261](https://github.com/randomparity/hmcpctl/issues/2261).
 
-The set below has **44 unique operation IDs**; `lpar.power_on` appears once even
+The set below has **45 unique operation IDs**; `lpar.power_on` appears once even
 though the epic uses it for both installation and ordinary power. Non-core domain
 operations remain available on their existing pre-release module paths. The operator
 expanded the original 35-ID selection after Bunson's consumer review with
 `adapter.add_network`, `storage.create_disk`, `storage.delete_disk`, `media.delete`,
 `lpar.list_refcodes`, `vios.list`, `storage.list_volume_groups`, `media.list` and
-`network.list_switches`. [ADR 0454](../../adr/0454-consumer-driven-release-verification.md)
-applies its exact-tag hardware evidence requirement to all 44; this document
+`network.list_switches`, then added `lpar_profile.save_current` for fresh profiles
+after the next consumer review identified missing profile persistence.
+[ADR 0454](../../adr/0454-consumer-driven-release-verification.md)
+applies its exact-tag hardware evidence requirement to all 45; this document
 changes neither the release mechanics nor hardware authorization. Release
 verification/history, MCP/CLI policy and release execution belong to #2259,
 #2262, #2263 and #2264. This change neither accesses hardware nor changes Bunson.
@@ -364,6 +366,23 @@ class LparPcieWorkflowResult:
     steps: tuple[WorkflowStep, ...]
     warnings: tuple[str, ...]
     lpar_uuid: str | None = None
+    default_profile: PartitionProfileIdentity | None = None
+    profile_source: Literal["ok", "unavailable", "not_applicable"] = "not_applicable"
+
+@dataclass(frozen=True)
+class ProfileSaveResult:
+    system_uuid: str
+    lpar_uuid: str
+    profile_name: str
+    profile: PartitionProfileIdentity | None
+    job: JobHandle | None
+    execution: Literal["submitted", "completed", "rejected", "unknown"]
+    verification: Literal["verified", "mismatched", "unavailable", "not_checked"]
+    checked_fields: tuple[str, ...]
+    mismatched_fields: tuple[str, ...]
+    unavailable_fields: tuple[str, ...]
+    return_code: str | None = None
+    diagnostics: tuple[str, ...] = ()
 
 @dataclass(frozen=True)
 class DeletedLpar:
@@ -589,7 +608,12 @@ exception is stated below. Submission success proves acceptance only. A submitti
 extracts a real
 HMC JobID/href rather than an action name or empty placeholder. If a possibly
 accepted HMC job has no recoverable identity, it raises existing `HMCOperationError`
-with the known target and reconciliation guidance; it does not invent a handle. An HTTP 202
+with the known target and reconciliation guidance; it does not invent a handle.
+The named exception is fresh-profile save: its controlled uncertain submission
+returns ProfileSaveResult(execution="unknown", job=None), preserving the existing
+profile outcome channel; no handle is invented and only read-only reconciliation
+is permitted. This includes an acknowledged 202 with malformed/missing job identity.
+For other operations, an HTTP 202
 without a job resource is accepted-only;
 the removal rows permit a no-job result only with their named strict absence
 proof, otherwise they raise for reconciliation. A successful job
@@ -893,27 +917,25 @@ which actor caused the current state. Preserve a disappeared handle for evidence
 | adapter.add_network | Exact observed adapter UUID or uniquely correlated requested MAC/slot/VLAN/switch, using complete supported observations. Insufficient typed fields or absent adapter after unknown submission means operator, not another add. |
 | storage.map / media.mount | Exact client/backing resource and original mapping identity from complete inspect/mapping reads. A missing mapping cannot exclude queued creation. Even with job=None, readback is required. |
 | media.unmount / storage.detach_mapping | Strict complete absence of the original exact mapping; errors or omitted collection are not absence. Do not reuse that identity/name while earlier asynchronous effects remain unresolved. |
-| media.upload_iso | Complete media.list scoped to original VIOS/group/name proves only object visibility. A recorded input digest plus a visible name does not prove remote digest equality, completed transfer or ownership of those bytes. After a lost upload response, adopt for use only with sufficient independent completion/ownership/content evidence; these listing fields do not supply it. Otherwise stop for operator reconciliation, including absent or ambiguous images. |
+| media.upload_iso | Complete media.list proves scoped visibility only. Local digest plus a visible name does not prove remote digest equality, ownership or completion. Without independent sufficient proof, stop for operator reconciliation; the operation row specifies why process exit and delete/absence do not authorize reupload. |
 | boot_order.set | read_lpar_boot_order matches the normalized requested pending order. This does not prove a subsequent boot used it. |
 | storage.create_disk | Complete VolumeGroup.disks contains one original scoped name/device identity of the requested size under coordinated writers. Missing/unavailable row after unknown submission does not license another create. |
 | storage.delete_disk / media.delete | Complete exact scoped absence, after reference checks and proof of caller ownership; possible replacement name or pending conflicting work means operator. |
 | lpar.delete | Exact original UUID absence as described below. A replacement name is irrelevant; incomplete/failed reads do not prove deletion. |
+| lpar_profile.save_current | Call phase="verify" on the original HMC/system/LPAR and fresh intended name, with the original job handle when known, under the maintained exclusive writer window. This performs only reads. Require the contained profile UUID and complete relevant configuration/resource comparison. Missing profile, unavailable job or incomplete evidence is unknown, never permission to submit the save again. |
 | lpar.capture_console | This is observation with an exclusive console resource: inspect the typed release result when returned. Lost return does not prove release; ConsoleHeldError never authorizes takeover. |
 | provision.lpar / lpar.power / lpar.decommission | lookup in the original store, then explicit permitted continuation with live effect reconciliation. Missing store/record or mismatched operation identity stops; never substitute complete none-call admission. |
 | lpar.prepare_host_handoff | After uncertain placement/release, observe with prepare(hold=False, no consumer_label) on the original store, HMC, system, UUID and agent. Use the top-level hold identity and generation evidence below; never retry release as a status probe. |
 
-For an exact UUID without system scope, get_lpar returns None for a successful
-empty/no-entry response and raises HMCError(status_code=404) for an HTTP 404.
-Other HTTP/transport/TLS failures propagate and are not absence. With a valid
-supplied system, resolution first checks that system's complete feed: a missing
-UUID raises ValueError for non-membership before a direct GET. That ValueError is
-not global deletion proof. Use the original HMC's unscoped exact-UUID read to
-disambiguate after the scoped observation; never replace UUID with a name lookup.
-get_lpar_state likewise performs containment first; its None is an empty property
-response (including 204), not proof the partition was deleted. Only named strict
-absence evidence can establish the deletion predicate; a positive state read
-establishes presence. These rules concern current observation, not cancellation
-of an earlier queued job or an atomic cross-source snapshot.
+The deletion predicate is only HMCError(status_code=404) from get_lpar on the
+original HMC with the original exact UUID and no system scope. A successful None
+is inconclusive: the current parser maps bodyless 200/204 and no parsed entries
+to None without preserving feed completeness/paging metadata. Scoped non-membership
+ValueError, get_lpar_state(None) and other HTTP/transport/TLS failures also do not
+prove absence. Preserve those existing return/error behaviors; no new absence
+type or runtime behavior is specified here. Never substitute a same-name lookup.
+This proves current absence, not cancellation of an earlier queued job or an
+atomic cross-source snapshot; unresolved pending work still requires reconciliation.
 
 ## Operation inventory
 
@@ -976,8 +998,9 @@ async def get_lpar(hmc: HMCClient, lpar_name_or_uuid: str, *,
 ```
 
 Guards: exact-name/UUID resolution and supplied-system containment. Errors:
-`SELECT`, `REST`. Postcondition: current entry or existing proven empty/no-match
-result; a stale UUID404 still raises. Replay: read only.
+`SELECT`, `REST`. Postcondition: current entry or None under existing empty/no-entry
+behavior; an HTTP404 still raises HMCError(status_code=404). Use only the canonical
+deletion predicate above; successful None is inconclusive. Replay: read only.
 
 ### lpar.get_state
 
@@ -1175,6 +1198,15 @@ PowerOn is not queued. Wait by handle then read host
 state. A successful job plus `error`/`not activated` is not a successful activation;
 network boot does not establish installation completion or guest readiness.
 
+With activation=None, or an activation without partition_profile_uuid, the request
+omits LogicalPartitionProfile; hmcpctl does not look up/select the default profile.
+The ordinary PowerOn path uses the current configuration, as captured in ADR0314
+and ADR0331. This supports the existing current-configuration ISO path; it does
+not promise that a supplied saved profile contains later Ethernet, vSCSI or
+optical changes, nor that those changes persist through future profile activation.
+The create paths do not guarantee CurrentProfileSync=On. For profile-dependent
+netboot, save and verify the assembled configuration as specified below.
+
 ### media.upload_iso
 
 ```python
@@ -1192,6 +1224,17 @@ bytes, not an independent VIOS content hash. This is a bounded file-transfer/rea
 operation, not an HMC-job submission. Existing web File cleanup and TLS-failure
 notes remain. Replay: inspect same media/repository and known web File identity;
 name collision refuses replacement. A cleanup error may follow a completed upload.
+
+After caller death or a lost PUT response, automatic list/delete/absence/reupload
+is unsupported. HMC can continue importing bytes already accepted into its web
+File; the File can remain unreleased when process death bypasses finally. Releasing
+File is not proven to cancel an import. The client visibility poll is bounded,
+but neither it nor an absent repository row establishes import quiescence. No
+supported HMC/VIOS import-lifetime bound says how long to wait; expiry of a caller
+budget therefore ends at operator reconciliation. A late image can reappear
+after a deletion/absence check. A new name avoids that collision but does not
+prove cleanup of the old secret-bearing image. Local digest plus visible name
+still does not establish remote digest equality or completion/ownership.
 
 ### media.mount
 
@@ -1671,9 +1714,102 @@ offline definitions/provenance. Existing partition with no codes returns ();
 missing partition/failed SSH is not empty. Replay: read only, no console session
 or readiness guarantee. Boot evidence must be compared with a retained baseline.
 
+### lpar_profile.save_current
+
+```python
+async def save_current_partition_profile(hmc: HMCClient, lpar_name_or_uuid: str,
+    name: str, *, system_name_or_uuid: str,
+    exclusive_writer_window: bool = False,
+    phase: Literal["submit", "verify"] = "submit",
+    job: JobHandle | None = None) -> ProfileSaveResult
+```
+
+Guards: LogicalPartition only, proven HMC >=10.3.1060, contained system/LPAR,
+existing `OWN` authorization, validated nonblank profile name and explicit
+exclusive_writer_window=True. The caller establishes ownership of this fresh
+profile in its own intent record before submission and coordinates all partition,
+profile and system-profile writers from assembly through verification/activation.
+The acknowledgement is not a lock or distributed fence. Submit refuses an existing
+name, rechecks absence and target/authorization immediately before SaveCurrentConfig,
+and never sends force. No overwrite argument, default-profile change, automatic
+CurrentProfileSync setting or VIOS-profile mode is exposed. Passing job to submit
+is refused. Errors: `OWN`, `REST`, TypeError for malformed arguments; PermissionError
+also covers a missing writer acknowledgement. Controlled post-submission failures
+return execution="unknown" with any known handle and diagnostics (the named shared
+job-rule exception). A TLS identity failure stops further requests and reports
+unknown with the existing sanitized TLS diagnostic; it never licenses continued
+verification. Cancellation propagates; defects and failures outside the controlled
+boundary propagate and never imply non-application.
+
+Postcondition: submit returns execution="submitted", verification="not_checked"
+and the actual SaveCurrentConfig job handle, without polling it. An acknowledgement
+without a usable handle is unknown, never completed. The current helper internally
+waits; #2261 must split its safe fresh-name/version/containment/submission mechanisms
+from that wait instead of re-exporting the helper unchanged. The caller persists
+origin HMC, exact system/LPAR UUID, name and job, then explicitly calls job.wait
+only when a usable handle is known. Without one, use read-only reconciliation only.
+
+phase="verify" performs only bounded reads: it never saves, initializes state,
+overwrites a profile, changes defaults/sync or waits for job completion. It validates
+the original target and supplied job origin/resource. The supplied handle must be
+the one persisted from this exact SaveCurrentConfig submission for this same
+HMC/system/LPAR/fresh name, not an arbitrary successful job on the same host.
+Any provider-exposed operation, request parameter, target or identity mismatch
+fails closed. JobHandle stays unchanged; caller-persisted submission provenance
+is required where the provider does not expose those bindings. Verification reads
+strict job CLI output
+(COMPLETED_OK, returnCode="0", no detailedStatus/ErrorData failure), and independently
+resolves exactly one contained profile of the intended name to its UUID. A still
+running job returns submitted/not_checked; a missing/disappeared job or unavailable
+strict output returns unknown/unavailable. A failed terminal job is rejected only
+when strict evidence proves rejection; otherwise unknown. No such result permits
+a new save. Without a known handle, reads may expose a candidate profile but keep
+execution="unknown"; name visibility alone cannot prove this attempt completed.
+
+Completed/verified is necessary but not sufficient for selecting result.profile.uuid:
+the caller must also prove its intended assembly as specified below.
+Verification compares the saved configuration with complete independent current
+configuration/resource reads under the maintained writer window. checked_fields
+identifies every compared field; mismatched_fields/unavailable_fields explain a
+typed stop, never success through a partial/empty read. Require relevant processor
+mode/sharing/units/count/ranges, memory/ranges, and all required client adapters.
+For Ethernet require the requested slot, MAC, port VLAN and switch relationship;
+for vSCSI/optical require the client/server adapter/VIOS relationships and complete
+live backing disk/media mapping proof for the observed resources. A saved profile
+captures client adapter configuration, not disk/ISO contents or guest readiness;
+those live backing relationships are checked separately. Unsupported/missing
+profile predicates stop with unavailable, not an inferred persistence promise.
+Re-read relevant current configuration to detect drift during verification. Existing
+slot-only persistence checks and profile-name existence are insufficient to mark
+this result verified. profile stays None until its UUID/name/LPAR relationship is
+independently established; even a populated identity does not bypass verification.
+
+The save operation compares saved and independently observed current configuration;
+it cannot read Bunson's Postgres intent. Before submission and again before activation
+(including after resume), the caller compares its recorded intended identities with
+complete typed primitive observations inside that same continuous writer window:
+AdapterResult.adapter/creation_verification for Ethernet, VolumeGroup.disks and
+LparInspection.resources.mappings for the exact disk/VIOS/client/server relationships,
+and list_optical_mappings for exact media/device bindings. Retained acknowledged
+creation observations require the unchanged window; incomplete or mismatched live
+identity evidence stops. Both caller intent-to-live agreement and save live-to-profile
+agreement are required. A profile/current pair both referencing diskA cannot satisfy
+intent for diskB, even when the save comparison is verified. No new input/model or
+profile-read operation is implied by this caller obligation.
+
+Replay: persist fresh-name intent before submit and never reuse the name while an
+earlier save is uncertain. After interruption use only phase="verify" with the
+original identity/handle. A missing profile, lost handle, mismatched/unavailable
+configuration, expired writer window or uncertain pending job ends at operator
+reconciliation after the caller's bounded observation budget. There is no HMC
+queue bound or implicit resubmission. Saving again, overwriting or synchronizing
+an existing profile is outside this operation. No separate public profile-read or
+sync ID is added. #2261 must test this submission/verification split. Exact-tag
+qualification remains with the authorized release window under unchanged ADR0454.
+
 ## Compatibility and test contract
 
-Bunson uses the 39 primitives for inventory, LPAR/Ethernet/disk creation,
+Bunson uses the 40 primitives for inventory, LPAR/Ethernet/disk creation,
 installation and teardown. It records ownership/undo identities in Postgres,
 unmounts its media, deletes its own seed ISO with media.delete, detaches storage,
 deletes its own disk and finally deletes the original LPAR. Shared installer
@@ -1683,6 +1819,20 @@ an ejected image still exists in the repository. Bunson's serial power queue can
 use power_on_lpar/power_off_lpar without power_lpar or SQLite, while retaining the
 lost-response rules above. Local and HMC ownership are cooperative: a name prefix
 or a partition stamp does not authorize deleting a shared disk/ISO.
+
+For NIM, follow the save_current row's two-proof sequence; ISO's no-profile PowerOn
+uses current configuration. Selecting any profile still requires relevant-resource
+proof. Subsequent profile activation can discard current-only changes.
+
+Disk create/delete and media.delete read/modify/POST the entire volume group.
+If another writer violates the exclusive window and firmware ignores If-Match,
+a stale document can omit another writer's disk/media definition, restore a removed
+definition or revert other metadata. This risks lost configuration and data
+availability; source does not establish that every omitted definition necessarily
+erases physical bytes. Web File ISO upload
+does not itself POST a stale volume-group document, but a concurrent stale group
+writer can omit newly imported media. Bunson therefore requires exclusive volume
+groups/repositories at deployment, beyond serializing its own Postgres workers.
 
 The proposed hybrid (provision install=None/power_on=False, primitive installation,
 then delete_owned decommission) is optional and not equivalent. Its VLAN/MAC
@@ -1708,6 +1858,24 @@ error, not an invented guaranteed maximum. Bulk REST descriptions and fresh SSH
 authorization reads need not be atomic or contemporaneous; refresh/reconcile a
 mismatch and never override based on the cached bulk observation alone.
 
+Naming constraints are operation-specific owned validation rules, not a claim to
+enumerate the firmware's full accepted namespace:
+
+| Name | Admitted local constraints and maximum | Evidence/limit |
+|---|---|---|
+| LPAR | Existing REST name encoding; any CLI fallback/selector must also exclude comma, equals, double quote, ASCII controls and DEL. SSH names must be nonempty and not start with `-`. No general numeric maximum or complete firmware character grammar is established. | documents/native_records.py, ssh/install.py; firmware may reject other names. Producer-only `[a-z][a-z0-9-]*` length1..32 is not the general LPAR rule. |
+| Virtual disk | At most 15 characters; the disk constructor establishes no additional complete character grammar. | documents/storage.py; VIOS/firmware owns remaining acceptance. A 15-character alphanumeric generated name is a conservative consumer choice, not a proven full product grammar. |
+| Optical media | Exactly `[A-Za-z0-9_.]{1,79}` under the existing conservative client validator. | ssh/vios_optical.py and operations/storage/iso_upload.py; this admitted facade subset is an assumed portable client restriction, not a hardware-qualified PowerVM maximum. |
+| Fresh saved profile | Nonblank text, no ASCII controls/DEL, bounded to 5 MiB encoded text by the current defensive parser. | documents/partition_profile.py; that parser bound is not a firmware profile-name maximum. |
+
+No unsupported product maximum is fabricated for LPAR/profile names. Consumers
+choose short names and handle firmware validation errors; exact-tag qualification
+must exercise their selected name form. Shortening a UUID does not preserve its
+uniqueness guarantee: Bunson must allocate/check a unique name in its owned scoped
+namespace and retain the full intent/token in Postgres. A collision is a stop,
+not permission to adopt or overwrite another resource. Spaces/semicolons observed
+on an LPAR do not establish a universal alphanumeric-only product grammar.
+
 For NIM installation, use PowerOn netboot rather than InstallLPAR. Configure
 HMCConfig.netboot_server_allowlist from the caller's selected backend/zone;
 an empty list refuses. Netboot supplies IPv4 coordinates/MAC, no VLAN parameter:
@@ -1715,7 +1883,8 @@ the selected adapter's configured port VLAN is separate, and no InstallLPAR VLAN
 or guest-network equivalence is claimed. Use typed adapter-add identity or
 prepare_host_handoff(action="prepare", hold=False)'s observed adapters, checking
 source status, for MAC observations; inspect_lpar does not expose adapter MACs.
-Use a verified contained default_profile UUID from create/get, not a guessed name.
+The save_current row defines profile selection; create/get's default_profile
+identity alone does not prove later resources persisted. Never guess its UUID.
 Discovery has the documented fixed default schedule in this facade; no shorter
 polling parameter is exposed. A caller may cancel under its own deadline, but
 must follow lost-response reconciliation if the submission phase is unknown.
@@ -1749,7 +1918,7 @@ mapping fields and non-facade domain imports remain outside that promise.
 No compatibility alias for a removed/renamed export is added by this design.
 
 #2261 must extend `tests/unit/test_public_api.py` from the current six names to one
-explicit exact manifest of the 44 functions and their reachable supported types and
+explicit exact manifest of the 45 functions and their reachable supported types and
 errors. It must pin signatures/defaults, async-callability, frozen typed dataclass
 fields/constructors, literal alternatives, exception inheritance and the existing
 client lifecycle allowlist. It must prove import isolation from MCP/CLI modules.
@@ -1791,6 +1960,21 @@ boundaries rather than mocking orchestration logic:
 - All nine added primitives' typed identity/completeness and deletion reference
   checks, caller-owned seed/disk cleanup, incomplete disk/media/switch collections,
   scoped ownership token/system projection and contained default-profile identity.
+- Fresh-profile save refuses existing names and overwrite/default/sync/VIOS modes;
+  no implicit job wait or second session. Verify is read-only after explicit wait;
+  running/failed/disappeared/lost jobs, incomplete CLI output and mismatched or
+  missing profile/resource evidence cannot permit netboot or another save.
+  Independently verify processor/memory, Ethernet MAC/VLAN/switch and client/server
+  storage relationships, including empty/malformed collections and writer drift.
+  Equal current/profile bindings to disk A must fail caller intent for disk B.
+  An acknowledged 202 with malformed/missing job identity returns the named typed
+  unknown outcome; no implicit job.wait or repeat save is possible without a handle.
+  Exercise REST and CLI-created LPARs without assuming CurrentProfileSync=On;
+  ordinary no-profile PowerOn omits profile selection, explicit netboot selects
+  the fresh verified UUID. Test supported name bounds and typed validation errors.
+- LPAR deletion proof accepts only original-HMC unscoped exact-UUID HTTP404;
+  bodyless200/204, no-entry/continued/malformed feeds mapped to None, scoped
+  non-membership and unavailable observations cannot complete cleanup.
 - No disk-delete submission on missing grouped reference inventory, indeterminate
   backing or a relevant mapping; positive-multiple-of-1024-MiB allocation bounds.
   Lost hold placement/release, reused labels and same-agent H1/H2 replacement:
@@ -1804,7 +1988,7 @@ boundaries rather than mocking orchestration logic:
 - Final-state SQLite failure after a remote write, task unregistration in finally,
   subsequent orphan/effect reconciliation; fresh plan-digest mismatch and
   unsupported physical_io refusal before journalling on the supplied client.
-- Representative return/guard/error paths for the 44 IDs with all supported Python
+- Representative return/guard/error paths for the 45 IDs with all supported Python
   versions' signature rendering checked by CI. Breaking each new behavior test
   must demonstrate a failing observation before the implementation is accepted.
 

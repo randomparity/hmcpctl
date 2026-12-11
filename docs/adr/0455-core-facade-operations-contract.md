@@ -15,8 +15,10 @@ Runtime implementation and exports are owned by
 
 Epic [#2258](https://github.com/randomparity/hmcpctl/issues/2258) selected 35 unique
 operation IDs. The later operator decision adds nine Bunson primitives, making
-44 under the refreshed #2260 scope. Bunson keeps durable workflow state in Postgres and uses
-the 39 primitives; the five logical capabilities remain for other consumers.
+44; the next consumer review led the operator to add only `lpar_profile.save_current`
+for fresh named profiles, making 45 under the refreshed #2260 scope.
+Bunson keeps durable workflow state in Postgres and uses
+the 40 primitives; the five logical capabilities remain for other consumers.
 Bunson needs a supported Python facade,
 including ownership, restart-safe jobs and observable retry postconditions.
 The current logical engine starts a background thread and opens its own client;
@@ -25,7 +27,7 @@ re-exporting that entry point cannot provide the selected supplied-client flow.
 ## Decision
 
 The [core facade specification](../workflow/specs/2026-12-11-core-facade-contract-design.md)
-is the normative 44-operation signature, guard, error and postcondition inventory.
+is the normative 45-operation signature, guard, error and postcondition inventory.
 It is a contract for #2261, not a claim that these exports are installed already.
 
 Use module-level async functions on the caller's `HMCClient` and event loop. The
@@ -53,6 +55,11 @@ operator attention; pending handles alone do not authorize a retry. The existing
 SQLite journal, process-held per-directory lock and persistent cleanup ledger remain
 requirements for journalled workflows. They are not a Bunson prerequisite.
 Local cancellation/timeout does not cancel or roll back remote work.
+Fresh-profile save submits SaveCurrentConfig without waiting, then offers a read-only
+verification phase under that same operation ID after explicit job.wait. It requires
+complete contained profile/resource proof before netboot; overwrite, default-profile
+changes and automatic profile sync are excluded. Ordinary no-profile PowerOn omits
+the profile parameter and uses current configuration; create does not guarantee sync.
 
 Use frozen dataclasses with typed package-owned fields. Vendor resource mappings
 remain opaque. Document the existing exception classes per operation rather than
@@ -77,7 +84,7 @@ input/result types and their constructors become compatibility commitments.
 wrappers for current mapping/scalar results; a list of aliases is insufficient.
 Existing MCP background behavior and release mechanics remain with their owners.
 The minimal [ADR 0454](0454-consumer-driven-release-verification.md) core-table
-amendment applies its unchanged exact-tag evidence requirement to all 44 IDs.
+amendment applies its unchanged exact-tag evidence requirement to all 45 IDs.
 
 Ownership remains cooperative, power guarding remains opt-in, and neither a job
 success nor a hold proves guest readiness or distributed fencing. A failed stamp,
@@ -109,5 +116,5 @@ separately validate use from the backend; internal review cannot stand in for it
   continue work; explicit lookup on existing operations provides a read-only path.
 - **Infer completion from pending handle presence or warning text.** judgment:
   typed next_action distinguishes waiting, observation and actual attention.
-- **Keep the six-name facade indefinitely.** judgment: leaves the 44-operation
+- **Keep the six-name facade indefinitely.** judgment: leaves the 45-operation
   consumer contract unsupported and does not satisfy the epic's chosen interface.

@@ -4,11 +4,6 @@
 
 Accepted (2026-12-11), issue #2259, under release epic #2258.
 
-Core-set amendment (2026-12-11, #2260): the operator added nine Bunson primitives
-to the original 35, giving 44 unique IDs. The fixed table below and exact-tag
-evidence obligation cover all 44. The [facade contract](0455-core-facade-operations-contract.md)
-records the consumer API; release mechanics and hardware authorization are unchanged.
-
 Supersedes in part [ADR 0127](0127-derived-live-verification-staleness.md) and
 [ADR 0212](0212-release-scoped-live-verification.md): closure currency, the age
 ceiling, registered release claims, catalog promotion and release-gate mechanics.
@@ -29,10 +24,16 @@ in `docs/capabilities/operations.json`. Repeated uses of `lpar.power_on` in the
 consumer lifecycle refer to one operation; its required scenarios include network
 boot. Other operations ship available but unpromised.
 
+Core-set amendment (2026-12-11, #2260): the operator added nine Bunson primitives
+to the original 35, then added fresh-profile `lpar_profile.save_current`, giving
+45 unique IDs. The fixed table below and exact-tag evidence obligation cover all
+45. The [facade contract](0455-core-facade-operations-contract.md)
+records the consumer API; release mechanics and hardware authorization are unchanged.
+
 | Need | Core operations |
 |---|---|
 | Inventory | `system.list`, `system.get`, `capacity.report`, `lpar.list`, `lpar.get`, `lpar.get_state`, `lpar.list_ownership`, `pcie.list_sriov_adapters`, `pcie.list_sriov_logical_ports`, `vios.list`, `storage.list_volume_groups`, `media.list`, `network.list_switches` |
-| Create and stamp | `lpar.create`, `lpar.set_description`, `lpar.get_description`, `sriov.assign_logical_port`, `storage.map`, `adapter.add_network`, `storage.create_disk` |
+| Create and stamp | `lpar.create`, `lpar.set_description`, `lpar.get_description`, `sriov.assign_logical_port`, `storage.map`, `adapter.add_network`, `storage.create_disk`, `lpar_profile.save_current` |
 | Reshape | `lpar.dlpar_proc`, `lpar.dlpar_mem` |
 | Install | `lpar.power_on` (including network boot), `media.upload_iso`, `media.mount`, `media.unmount`, `media.list_mappings`, `boot_order.read`, `boot_order.set`, `job.get`, `job.wait`, `lpar.list_refcodes` |
 | Power and console | `lpar.power_off`, `lpar.capture_console` |
