@@ -377,3 +377,33 @@ and open the next one, or adopt an existing epic for it, naming its claimed oper
 consumer contract as in [scope](#scope). The 0.2.0 release epic is #1836; its content epic
 is #1215. A milestone's content is whatever is still assigned to it when the candidate is
 named; move an unfinished issue to a later milestone rather than holding the release for it.
+
+## Measuring test effectiveness with the local mutation pilot
+
+Use the repository's Python 3.11 development environment. Commit the source and
+tests you want to measure before running these commands.
+
+```sh
+just setup
+just mutation-pilot
+```
+
+The recipe measures string wrapping and case changes in the target-scope and
+client response-parsing modules using their focused tests and caller tests.
+It runs pytest serially from a temporary snapshot of HEAD. Each module must
+pass with its original source, fail a separately seeded test, and produce a
+test-determined outcome for at least one generated mutation.
+
+The JSON report at `build/mutation-pilot.json` records the source revision in `tested_commit`,
+versions, test nodes, control results, per-module elapsed time and each
+mutant outcome. A survivor includes its source diff. A mutant that fails
+during module import is recorded as an error, and the runner rechecks the
+restored original. A pytest infrastructure error makes the module incomplete. The runner updates the
+report atomically after controls and mutants. Inspect each module's
+`complete` field before interpreting an interrupted run. A timeout applies
+to an individual pytest invocation after 120 seconds. Run the same recipe
+at the recorded commit to regenerate the measurement.
+
+The [first measured baseline](workflow/mutation-pilot-baseline.json) records
+57 target-scope mutants in 125.3 seconds and 9 client-parser mutants in
+14.4 seconds on Python 3.11.15 with mutmut 3.10.0.

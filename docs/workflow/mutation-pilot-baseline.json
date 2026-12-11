@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "tested_commit": "10bd9451ad15af6c64f4cb83674d339d8dd9369c",
+  "python": "3.11.15",
+  "mutmut": "3.10.0",
+  "pytest": "9.2.0",
+  "operators": [
+    "string.wrap",
+    "string.lower",
+    "string.upper"
+  ],
+  "modules": [
+    {
+      "module": "src/hmcpctl/authorization/target_scope.py",
+      "tests": [
+        "tests/unit/test_target_scope.py",
+        "tests/app/test_target_authorization.py::test_any_selector_outside_the_table_denies"
+      ],
+      "complete": true,
+      "original": {
+        "outcome": "survived",
+        "exit_code": 0,
+        "passed": 57,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "known_kill": {
+        "outcome": "killed",
+        "exit_code": 1,
+        "passed": 56,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0
+      },
+      "generated": 57,
+      "restored_original": {
+        "outcome": "survived",
+        "exit_code": 0,
+        "passed": 57,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "elapsed_seconds": 125.309,
+      "mutants": [
+        {"id": "target_scope-1", "outcome": "error", "exit_code": 80, "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "stage": "module-import"},
+        {"id": "target_scope-2", "outcome": "error", "exit_code": 80, "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "stage": "module-import"},
+        {"id": "target_scope-3", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-4", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-5", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-6", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-7", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-8", "outcome": "killed", "exit_code": 1, "passed": 54, "failed": 3, "errors": 0, "skipped": 0},
+        {"id": "target_scope-9", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-10", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -69,7 +69,7 @@\n # whose selectors exist but do not reach everything it touches.\n _UNBOUNDABLE = (\n     \"{tool} is not permitted by access policy {policy}: no targets table can \"\n-    'bound every resource it acts on. Grant {tool} under targets = \"{sentinel}\" '\n+    'bound every resource it acts on. grant {tool} under targets = \"{sentinel}\" '\n     \"in a grant that names it.\"\n )\n _UNREADABLE_VALUE = (\n"},
+        {"id": "target_scope-11", "outcome": "killed", "exit_code": 1, "passed": 54, "failed": 3, "errors": 0, "skipped": 0},
+        {"id": "target_scope-12", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -70,7 +70,7 @@\n _UNBOUNDABLE = (\n     \"{tool} is not permitted by access policy {policy}: no targets table can \"\n     'bound every resource it acts on. Grant {tool} under targets = \"{sentinel}\" '\n-    \"in a grant that names it.\"\n+    \"XXin a grant that names it.XX\"\n )\n _UNREADABLE_VALUE = (\n     \"{tool} is not permitted by access policy {policy}: the {argument} argument \"\n"},
+        {"id": "target_scope-13", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -70,7 +70,7 @@\n _UNBOUNDABLE = (\n     \"{tool} is not permitted by access policy {policy}: no targets table can \"\n     'bound every resource it acts on. Grant {tool} under targets = \"{sentinel}\" '\n-    \"in a grant that names it.\"\n+    \"IN A GRANT THAT NAMES IT.\"\n )\n _UNREADABLE_VALUE = (\n     \"{tool} is not permitted by access policy {policy}: the {argument} argument \"\n"},
+        {"id": "target_scope-14", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -73,7 +73,7 @@\n     \"in a grant that names it.\"\n )\n _UNREADABLE_VALUE = (\n-    \"{tool} is not permitted by access policy {policy}: the {argument} argument \"\n+    \"XX{tool} is not permitted by access policy {policy}: the {argument} argument XX\"\n     \"does not carry a readable {kind} target.\"\n )\n _MISSING = (\n"},
+        {"id": "target_scope-15", "outcome": "killed", "exit_code": 1, "passed": 53, "failed": 4, "errors": 0, "skipped": 0},
+        {"id": "target_scope-16", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -74,7 +74,7 @@\n )\n _UNREADABLE_VALUE = (\n     \"{tool} is not permitted by access policy {policy}: the {argument} argument \"\n-    \"does not carry a readable {kind} target.\"\n+    \"XXdoes not carry a readable {kind} target.XX\"\n )\n _MISSING = (\n     \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n"},
+        {"id": "target_scope-17", "outcome": "killed", "exit_code": 1, "passed": 53, "failed": 4, "errors": 0, "skipped": 0},
+        {"id": "target_scope-18", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -77,7 +77,7 @@\n     \"does not carry a readable {kind} target.\"\n )\n _MISSING = (\n-    \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n+    \"XX{tool} is not permitted by access policy {policy}: it declares a {kind} XX\"\n     \"target through {argument}, which this call did not supply, and a \"\n     \"target-constrained grant cannot bound an omitted target. Supply it and \"\n     'grant that {kind}, or grant {tool} under targets = \"{sentinel}\".'\n"},
+        {"id": "target_scope-19", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-20", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -78,7 +78,7 @@\n )\n _MISSING = (\n     \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n-    \"target through {argument}, which this call did not supply, and a \"\n+    \"XXtarget through {argument}, which this call did not supply, and a XX\"\n     \"target-constrained grant cannot bound an omitted target. Supply it and \"\n     'grant that {kind}, or grant {tool} under targets = \"{sentinel}\".'\n )\n"},
+        {"id": "target_scope-21", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-22", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -79,7 +79,7 @@\n _MISSING = (\n     \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n     \"target through {argument}, which this call did not supply, and a \"\n-    \"target-constrained grant cannot bound an omitted target. Supply it and \"\n+    \"XXtarget-constrained grant cannot bound an omitted target. Supply it and XX\"\n     'grant that {kind}, or grant {tool} under targets = \"{sentinel}\".'\n )\n _DENIED = (\n"},
+        {"id": "target_scope-23", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -79,7 +79,7 @@\n _MISSING = (\n     \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n     \"target through {argument}, which this call did not supply, and a \"\n-    \"target-constrained grant cannot bound an omitted target. Supply it and \"\n+    \"target-constrained grant cannot bound an omitted target. supply it and \"\n     'grant that {kind}, or grant {tool} under targets = \"{sentinel}\".'\n )\n _DENIED = (\n"},
+        {"id": "target_scope-24", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -79,7 +79,7 @@\n _MISSING = (\n     \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n     \"target through {argument}, which this call did not supply, and a \"\n-    \"target-constrained grant cannot bound an omitted target. Supply it and \"\n+    \"TARGET-CONSTRAINED GRANT CANNOT BOUND AN OMITTED TARGET. SUPPLY IT AND \"\n     'grant that {kind}, or grant {tool} under targets = \"{sentinel}\".'\n )\n _DENIED = (\n"},
+        {"id": "target_scope-25", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -80,7 +80,7 @@\n     \"{tool} is not permitted by access policy {policy}: it declares a {kind} \"\n     \"target through {argument}, which this call did not supply, and a \"\n     \"target-constrained grant cannot bound an omitted target. Supply it and \"\n-    'grant that {kind}, or grant {tool} under targets = \"{sentinel}\".'\n+    'XXgrant that {kind}, or grant {tool} under targets = \"{sentinel}\".XX'\n )\n _DENIED = (\n     \"{tool} is not permitted on {targets} by access policy {policy}. No grant \"\n"},
+        {"id": "target_scope-26", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-27", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-28", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-29", "outcome": "killed", "exit_code": 1, "passed": 50, "failed": 7, "errors": 0, "skipped": 0},
+        {"id": "target_scope-30", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-31", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -84,7 +84,7 @@\n )\n _DENIED = (\n     \"{tool} is not permitted on {targets} by access policy {policy}. No grant \"\n-    \"naming {tool} allows that combination of targets. Grant them in a policy \"\n+    \"naming {tool} allows that combination of targets. grant them in a policy \"\n     \"grant that already names {tool}, or call {tool} with targets the policy \"\n     \"grants.\"\n )\n"},
+        {"id": "target_scope-32", "outcome": "killed", "exit_code": 1, "passed": 50, "failed": 7, "errors": 0, "skipped": 0},
+        {"id": "target_scope-33", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -85,7 +85,7 @@\n _DENIED = (\n     \"{tool} is not permitted on {targets} by access policy {policy}. No grant \"\n     \"naming {tool} allows that combination of targets. Grant them in a policy \"\n-    \"grant that already names {tool}, or call {tool} with targets the policy \"\n+    \"XXgrant that already names {tool}, or call {tool} with targets the policy XX\"\n     \"grants.\"\n )\n \n"},
+        {"id": "target_scope-34", "outcome": "killed", "exit_code": 1, "passed": 50, "failed": 7, "errors": 0, "skipped": 0},
+        {"id": "target_scope-35", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -86,7 +86,7 @@\n     \"{tool} is not permitted on {targets} by access policy {policy}. No grant \"\n     \"naming {tool} allows that combination of targets. Grant them in a policy \"\n     \"grant that already names {tool}, or call {tool} with targets the policy \"\n-    \"grants.\"\n+    \"XXgrants.XX\"\n )\n \n \n"},
+        {"id": "target_scope-36", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -86,7 +86,7 @@\n     \"{tool} is not permitted on {targets} by access policy {policy}. No grant \"\n     \"naming {tool} allows that combination of targets. Grant them in a policy \"\n     \"grant that already names {tool}, or call {tool} with targets the policy \"\n-    \"grants.\"\n+    \"GRANTS.\"\n )\n \n \n"},
+        {"id": "target_scope-37", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-38", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-39", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-40", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-41", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-42", "outcome": "killed", "exit_code": 1, "passed": 56, "failed": 1, "errors": 0, "skipped": 0},
+        {"id": "target_scope-43", "outcome": "killed", "exit_code": 1, "passed": 52, "failed": 5, "errors": 0, "skipped": 0},
+        {"id": "target_scope-44", "outcome": "killed", "exit_code": 1, "passed": 52, "failed": 5, "errors": 0, "skipped": 0},
+        {"id": "target_scope-45", "outcome": "killed", "exit_code": 1, "passed": 53, "failed": 4, "errors": 0, "skipped": 0},
+        {"id": "target_scope-46", "outcome": "killed", "exit_code": 1, "passed": 53, "failed": 4, "errors": 0, "skipped": 0},
+        {"id": "target_scope-47", "outcome": "killed", "exit_code": 1, "passed": 54, "failed": 3, "errors": 0, "skipped": 0},
+        {"id": "target_scope-48", "outcome": "killed", "exit_code": 1, "passed": 54, "failed": 3, "errors": 0, "skipped": 0},
+        {"id": "target_scope-49", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-50", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-51", "outcome": "killed", "exit_code": 1, "passed": 53, "failed": 4, "errors": 0, "skipped": 0},
+        {"id": "target_scope-52", "outcome": "killed", "exit_code": 1, "passed": 53, "failed": 4, "errors": 0, "skipped": 0},
+        {"id": "target_scope-53", "outcome": "killed", "exit_code": 1, "passed": 54, "failed": 3, "errors": 0, "skipped": 0},
+        {"id": "target_scope-54", "outcome": "killed", "exit_code": 1, "passed": 54, "failed": 3, "errors": 0, "skipped": 0},
+        {"id": "target_scope-55", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-56", "outcome": "killed", "exit_code": 1, "passed": 55, "failed": 2, "errors": 0, "skipped": 0},
+        {"id": "target_scope-57", "outcome": "survived", "exit_code": 0, "passed": 57, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/authorization/target_scope.py\n+++ src/hmcpctl/authorization/target_scope.py\n@@ -288,7 +288,7 @@\n             # own connection token: the caller already holds them, so echoing\n             # them discloses nothing it did not send. repr() also neutralizes any\n             # control character a caller puts in one.\n-            targets=\", \".join(\n+            targets=\"XX, XX\".join(\n                 f\"{kind}={_bounded_target_for_denial(value)!r}\"\n                 for kind, _argument, value in extracted\n             ),\n"}
+      ]
+    },
+    {
+      "module": "src/hmcpctl/client/client_parse.py",
+      "tests": [
+        "tests/unit/test_client_parse.py",
+        "tests/unit/test_client.py::test_parse_failure_names_failing_call",
+        "tests/unit/test_client.py::test_discovery_classifies_with_one_parse"
+      ],
+      "complete": true,
+      "original": {
+        "outcome": "survived",
+        "exit_code": 0,
+        "passed": 26,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "known_kill": {
+        "outcome": "killed",
+        "exit_code": 1,
+        "passed": 16,
+        "failed": 10,
+        "errors": 0,
+        "skipped": 0
+      },
+      "generated": 9,
+      "elapsed_seconds": 14.448,
+      "mutants": [
+        {"id": "client_parse-1", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -12,7 +12,7 @@\n from ..xmlutil import find_text, localname, parse_complete_feed, parse_feed\n from .pcm_payloads import metric_links, pcm_preferences_to_dict\n \n-_T = TypeVar(\"_T\")\n+_T = TypeVar(\"XX_TXX\")\n _XML = TypeVar(\"_XML\", bound=str | bytes)\n _P = ParamSpec(\"_P\")\n \n"},
+        {"id": "client_parse-2", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -12,7 +12,7 @@\n from ..xmlutil import find_text, localname, parse_complete_feed, parse_feed\n from .pcm_payloads import metric_links, pcm_preferences_to_dict\n \n-_T = TypeVar(\"_T\")\n+_T = TypeVar(\"_t\")\n _XML = TypeVar(\"_XML\", bound=str | bytes)\n _P = ParamSpec(\"_P\")\n \n"},
+        {"id": "client_parse-3", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -13,7 +13,7 @@\n from .pcm_payloads import metric_links, pcm_preferences_to_dict\n \n _T = TypeVar(\"_T\")\n-_XML = TypeVar(\"_XML\", bound=str | bytes)\n+_XML = TypeVar(\"XX_XMLXX\", bound=str | bytes)\n _P = ParamSpec(\"_P\")\n \n \n"},
+        {"id": "client_parse-4", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -13,7 +13,7 @@\n from .pcm_payloads import metric_links, pcm_preferences_to_dict\n \n _T = TypeVar(\"_T\")\n-_XML = TypeVar(\"_XML\", bound=str | bytes)\n+_XML = TypeVar(\"_xml\", bound=str | bytes)\n _P = ParamSpec(\"_P\")\n \n \n"},
+        {"id": "client_parse-5", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -14,7 +14,7 @@\n \n _T = TypeVar(\"_T\")\n _XML = TypeVar(\"_XML\", bound=str | bytes)\n-_P = ParamSpec(\"_P\")\n+_P = ParamSpec(\"XX_PXX\")\n \n \n def _tag_parse_errors(\n"},
+        {"id": "client_parse-6", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -14,7 +14,7 @@\n \n _T = TypeVar(\"_T\")\n _XML = TypeVar(\"_XML\", bound=str | bytes)\n-_P = ParamSpec(\"_P\")\n+_P = ParamSpec(\"_p\")\n \n \n def _tag_parse_errors(\n"},
+        {"id": "client_parse-7", "outcome": "killed", "exit_code": 1, "passed": 9, "failed": 17, "errors": 0, "skipped": 0},
+        {"id": "client_parse-8", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -53,7 +53,7 @@\n     xml_text: str, name_tag: str, container_tag: str, member_tag: str\n ) -> tuple[list[str] | None, bool]:\n     \"\"\"Classify document-wide discovery names without losing empty/unknown facts.\"\"\"\n-    root = DET.fromstring(xml_text.encode(\"utf-8\"))\n+    root = DET.fromstring(xml_text.encode(\"UTF-8\"))\n     names = []\n     container_present = False\n     item_present = False\n"},
+        {"id": "client_parse-9", "outcome": "survived", "exit_code": 0, "passed": 26, "failed": 0, "errors": 0, "skipped": 0, "diff": "--- src/hmcpctl/client/client_parse.py\n+++ src/hmcpctl/client/client_parse.py\n@@ -64,7 +64,7 @@\n         if tag == member_tag or tag == name_tag:\n             item_present = True\n         if tag == name_tag:\n-            text = (element.text or \"\").strip()\n+            text = (element.text or \"XXXX\").strip()\n             if text:\n                 names.append(text)\n     return (names if names or not item_present else None), container_present\n"}
+      ]
+    }
+  ]
+}
