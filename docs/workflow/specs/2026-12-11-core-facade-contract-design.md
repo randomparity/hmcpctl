@@ -41,8 +41,11 @@ facade calls in its own event loop:
 ```python
 from hmcpctl.api import HMCClient, HMCConfig
 
+# The backend supplies these values from its selected connection/credential store.
 config = HMCConfig.from_mapping({
-    "host": "hmc.example.test",
+    "host": hmc_host,
+    "user": hmc_user,
+    "password": hmc_password,
     "agent_id": "bunson",
     "authorize_power_operations": True,
 })
@@ -85,19 +88,34 @@ advisory cooperative protection, not an HMC-account security boundary or atomic
 compare-and-set. The facade adds no MCP access-policy grant requirement to the
 trusted in-process caller.
 
+[ADR 0193](../../adr/0193-host-handoff-external-management-hold.md) deliberately
+leaves the external-management hold hook unset for standalone library callers.
+The facade does not install the MCP/CLI resolver hook or add a hold-token parameter
+to primitive/workflow mutations. Handoff holds therefore fence cooperating
+MCP/CLI paths using that same store, while standalone library calls remain
+unfenced as the handoff document reports. An existing application-installed
+caller context can still enforce its existing hook; the facade does not disable
+it. This differs from the ADR 0190 journal partition guard, which prevents two
+nonterminal logical operations claiming the same partition in the same journal.
+
 ## Public names and types
 
 Operation IDs identify capabilities; the Python function names in the inventory
 are the import names from `hmcpctl.api`. They are ordinary coroutines. The six
 existing connection exports and supported `HMCClient` lifecycle remain unchanged.
 
-Package-owned result models are frozen dataclasses with typed fields. The
+Package-owned result models are frozen dataclasses with typed fields. Supported
+model behavior comprises their declared fields/constructors; incidental domain
+helpers such as dictionary-style access are not added to this facade promise. The
 curated rows defined below are owned contract data even when current source
 represents them as dictionaries; they are not exempted as vendor payloads. Frozen means
 field assignment is prohibited, not deep immutability of nested vendor mappings.
-Collections specified as tuples retain order. A field called `raw`, `resource`,
-`lpar`, `job` or an existing documented vendor payload contains opaque HMC data;
-its firmware-dependent keys are not part of the owned model contract. Consumers
+Collections specified as tuples retain order. Opaque vendor payloads are ResourceSnapshot.raw,
+ResourceChange.resource,
+LparPcieWorkflowResult.lpar, StorageMutationResult.raw/resource and JobOutcome.job.
+Their firmware-dependent keys are not part of the owned model contract. Fields
+containing JobHandle or JobOutcome are typed package-owned models even when
+named job; they are not made opaque by that field name. Consumers
 use the typed identity/status fields for workflow decisions.
 
 The following new facade-owned models make current bare dictionaries/scalars
@@ -143,6 +161,18 @@ class StorageReference:
     target_device: str | None = None
 
 @dataclass(frozen=True)
+class HandoffAdapter:
+    mac: str | None
+    port_vlan_id: str | None
+    slot: str | None
+
+@dataclass(frozen=True)
+class DeclaredNetwork:
+    address: str | None
+    routes: tuple[InstallRoute, ...] | None
+    dns: tuple[str, ...] | None
+
+@dataclass(frozen=True)
 class MappingEvidence:
     vios_uuid: str
     vios_name: str | None
@@ -184,11 +214,49 @@ class LparState:
 class LparDescription:
     value: str
 
+VerificationStatus = Literal["matched", "mismatched", "unavailable"]
+
+@dataclass(frozen=True)
+class ProcessorPoolObservation:
+    target_pool_id: int
+    configured: VerificationStatus
+    current: VerificationStatus
+    membership: VerificationStatus
+    saved_profile: VerificationStatus
+    running: VerificationStatus
+
+@dataclass(frozen=True)
+class ProcessorSharingObservation:
+    completion_scope: Literal["current-configuration"]
+    outcome: Literal["applied", "partial", "rejected", "unverified"]
+    workflow_completed: bool
+    submission_status: Literal["acknowledged", "rejected", "unknown", "not-needed"]
+    configuration_verification: VerificationStatus
+    runtime_verification: VerificationStatus
+    before: Mapping[str, object]
+    after: Mapping[str, object] | None
+    expected: Mapping[str, object]
+    submission_error: str | None
+    read_error: str | None
+    warnings: tuple[str, ...]
+    pool_assignment: ProcessorPoolObservation | None = None
+
 @dataclass(frozen=True)
 class ResourceChange:
     resource: Mapping[str, object] | None
     change_location: ChangeLocation
     warnings: tuple[str, ...]
+    sharing: ProcessorSharingObservation | None = None
+
+@dataclass(frozen=True)
+class LparPcieWorkflowResult:
+    resource_created: bool
+    workflow_completed: bool
+    lpar: Mapping[str, object] | None
+    ownership_stamped: bool | None
+    steps: tuple[WorkflowStep, ...]
+    warnings: tuple[str, ...]
+    lpar_uuid: str | None = None
 
 @dataclass(frozen=True)
 class DeletedLpar:
@@ -235,7 +303,7 @@ standard Python 3.11 typing meanings. `LogicalResult[T]`'s owned
 identity and is never passed to `get_job` or `wait_for_job`.
 For provisioning/decommission previews only, `record=None`, `result` contains
 the typed preview and `pending_jobs=()`. A dry run creates no operation, partition
-guard or resumable identity; it neither reads nor continues an existing request.
+guard or resumable identity; it does not continue an existing request.
 A caller requests a preview with a complete new request and continuation="none";
 a dry-run continuation is refused before journal access. Non-preview workflow
 results carry a non-None durable record.
@@ -243,33 +311,42 @@ results carry a non-None durable record.
 Existing input/result types are promoted with their current declared fields,
 constructor defaults and literal alternatives, including their transitive
 package-owned field types, except the explicitly declared facade normalizations
-for scalar/mapping results and curated nested rows in this section. The authoritative source inventory is the base commit
+for scalar/mapping results and curated nested rows in this section. The authoritative source
+inventory is the base commit
 `49ca10cb3c45ce88fd7033a7154581950d49ba42`:
 
-| Types | Existing owner |
-|---|---|
-| `HMCConfig`, `ConfigError` | `config.py` |
-| `PollSchedule`, `JobOutcome`, `PowerOnActivation`, `PowerOffOperation` | `jobs/` |
-| `CapacitySummary` | `operations/inventory/capacity.py` |
-| `UnreadableSystem` | `operations/systems/fleet.py` |
-| `PartitionState` | `operations/partition_state.py` |
-| `LparCreation`, `LparPcieWorkflowResult`, `LparPcieAssignments` | `operations/lpar/creation/core.py`, `operations/lpar/assignments.py` |
-| `LparResources`, its processor/memory fields | `documents/lpar.py` |
-| `InventorySelector`, `InventoryResult`, `SriovAdapter`, `SriovLogicalPort`, `SriovLogicalPortChangeResult` | `operations/virtualization/pcie.py` |
-| `StorageKind`, `StorageMutationResult`, `StorageUploadResult` | `documents/storage.py`, `operations/storage/resources.py`, `operations/storage/iso_upload.py` |
-| `ChangeLocation` | `operations/lpar/profiles/sync.py` |
-| `ConsoleCapture`, `StopReason`, `ConsoleHeldError`, `ConsoleHoldLostError` | `ssh/console.py` |
-| `ProvisionRequest`, `ProvisionResult` | `operations/lpar/provisioning/core.py` |
-| `PowerAction`, `PowerMode` | `operations/lpar/power.py` |
-| `OperationRecord`, effect/event/state/outcome types | `operations/logical/models.py` |
-| `LparInspection`, `Section` and its nested section models | `operations/lpar/inspect.py` |
-| `HandoffResult` and its nested document/hold models | `operations/lpar/handoff.py` |
-| `DecommissionResult` and nested blast-radius/step models | `operations/lpar/decommission/core.py` |
-| `StorageCleanup` | existing `Literal["retain", "delete_owned"]` from `server_tools/lpar/decommission.py`, moved to a presentation-neutral owner by #2261 |
+Type ownership inventory:
+
+- `HMCConfig`, `ConfigError`: `config.py`.
+- `PollSchedule`, `JobOutcome`, `PowerOnActivation`, `PowerOffOperation`: `jobs/`.
+- `CapacitySummary`: `operations/inventory/capacity.py`.
+- `UnreadableSystem`: `operations/systems/fleet.py`.
+- `PartitionState`: `operations/partition_state.py`.
+- `LparCreation`, `LparPcieWorkflowResult`, `LparPcieAssignments`:
+  `operations/lpar/creation/core.py`, `operations/lpar/assignments.py`.
+- `LparResources`, its processor/memory fields: `documents/lpar.py`.
+- `InventorySelector`, `InventoryResult`, `SriovAdapter`, `SriovLogicalPort`,
+  `SriovLogicalPortChangeResult`: `operations/virtualization/pcie.py`.
+- `StorageKind`, `StorageMutationResult`, `StorageUploadResult`: `documents/storage.py`,
+  `operations/storage/resources.py`, `operations/storage/iso_upload.py`.
+- `ChangeLocation`: `operations/lpar/profiles/sync.py`.
+- `InsufficientPoolCapacityError`; source sharing/pool evidence projected above:
+  `operations/lpar/processor_pool.py`, `operations/lpar/sharing.py`.
+- `ConsoleCapture`, `StopReason`, `ConsoleHeldError`, `ConsoleHoldLostError`: `ssh/console.py`.
+- `ProvisionRequest`, `ProvisionResult`: `operations/lpar/provisioning/core.py`.
+- `PowerAction`, `PowerMode`: `operations/lpar/power.py`.
+- `OperationRecord`, effect/event/state/outcome types: `operations/logical/models.py`.
+- `LparInspection`, `Section` and its nested section models: `operations/lpar/inspect.py`.
+- `HandoffResult` and its nested document/hold models; InstallRoute for declared routes:
+  `operations/lpar/handoff.py`, `operations/lpar/provisioning/media.py`.
+- `DecommissionResult` and nested blast-radius/step models: `operations/lpar/decommission/core.py`.
+- `StorageCleanup`: existing `Literal["retain", "delete_owned"]` from
+  `server_tools/lpar/decommission.py`, moved to a presentation-neutral owner by #2261.
 
 #2261 must turn this finite reachable type graph into an explicit facade export
 manifest and constructor/field/literal assertions; no unrelated type becomes
-supported merely because a module can import it. Package-owned nested TypedDict results (including decommission blast-radius and
+supported merely because a module can import it. Package-owned nested TypedDict results
+(including decommission blast-radius and
 storage records) are promoted as frozen dataclasses with the same named fields,
 nested types. A formerly optional owned mapping key is an explicitly optional
 dataclass field defaulting to None; None means unobserved/not supplied rather than
@@ -285,9 +362,10 @@ order/defaults. There is no warnings field. `ChangeLocation` has
 are diagnostic/vendor data. When job is present, the adapter normalizes its real
 JobID/href and the consumer persists `JobHandle(result.job.job_id,
 result.job.job_href)`. A submission JobOutcome is not the polling-only found/status
-guarantee in ADR0093. A missing job means synchronous acknowledgement, not an
-invented completed job; a returned job means acceptance, not observed completion.
-Known asynchronous acceptance without a valid handle raises HMCOperationError.
+guarantee in ADR 0093. A missing job alone is not completion: map/mount acknowledgement and strict
+removal readback have their operation-specific meanings below. A returned job
+means acceptance, not observed completion. Known outstanding asynchronous work
+without a valid handle or a named strict completion proof raises HMCOperationError.
 These result fields do not prove an exact mapping readback that was not performed.
 `OwnershipEntry` corresponds to lpar_ownership_entry's six owned keys. None
 means absent source text/identity; unparsed=True means a non-None description
@@ -304,6 +382,19 @@ status retains incompleteness; no synthetic ID is constructed from missing data.
 DecommissionBlastRadius.mapping_evidence is `tuple[MappingEvidence, ...] | None`,
 where None means no evidence collection and () means a completed empty collection.
 Existing typed adapter rows retain type/uuid fields.
+Handoff document.observed.adapters.items is `tuple[HandoffAdapter, ...]`. MAC,
+VLAN and slot retain the current nullable text observations; a missing value
+stays None and is not converted to 0 or an empty identity. The surrounding
+SectionSource status distinguishes unavailable collection from a complete empty
+collection. document.declared.network is `DeclaredNetwork | None`; no network
+declaration is None. Within a declaration, missing address/routes/dns stays None,
+while an explicitly empty routes/dns list becomes (). Observed adapter data is
+not proof that the declared guest address/routes/DNS were applied.
+Use existing InstallRoute(destination:str, gateway:str) for complete declared
+route rows. Malformed persisted network fields or incomplete route identities
+make Declared.source="unavailable" with a bounded detail and network=None; they
+are not silently dropped or treated as an empty successful declaration. The
+remaining HandoffResult fields retain their declared source/absence semantics.
 
 `MappingEvidence` preserves the current curated evidence fields; source
 "unknown"/missing identity strings normalize to None. missing_identity=() means
@@ -329,6 +420,8 @@ Their outer declared field/container types remain supported, but their internal
 keys are not a consumer decision interface. Consumers use typed result fields,
 record state/outcome, effect status/target and pending_jobs. They do not parse
 diagnostic maps to obtain retry authority, job identity or cleanup ownership.
+ProcessorSharingObservation.before/after/expected are bounded diagnostic copies;
+its typed completion/submission/verification/pool fields carry consumer decisions.
 Raw refcode entries remain diagnostic observations; boot_started is the typed
 workflow outcome after the domain's baseline comparison, not a caller-parsed row.
 Original domain modules remain the policy owners; the facade delegates and
@@ -342,10 +435,14 @@ A mutation submitting an HMC job returns persistable JobID/href fields by
 default without waiting for terminal status: PowerSubmission.job is JobHandle,
 StorageMutationResult.job is the existing JobOutcome carrying the pair, and
 LogicalResult.pending_jobs contains JobHandles. The netboot discovery prerequisite
-exception is stated below. Submission success proves acceptance only. A submitting adapter extracts a real
+exception is stated below. Submission success proves acceptance only. A submitting adapter
+extracts a real
 HMC JobID/href rather than an action name or empty placeholder. If a possibly
-accepted job has no recoverable identity, it raises existing `HMCOperationError`
-with the known target and reconciliation guidance; it does not invent a handle. A successful job
+accepted HMC job has no recoverable identity, it raises existing `HMCOperationError`
+with the known target and reconciliation guidance; it does not invent a handle. An HTTP 202
+without a job resource is accepted-only;
+the removal rows permit a no-job result only with their named strict absence
+proof, otherwise they raise for reconciliation. A successful job
 also does not by itself establish guest readiness or a mutation's readback
 postcondition. Calls that use synchronous REST/SSH requests or transfer a file
 return after those requests and their documented verification; they do not invent
@@ -362,7 +459,12 @@ submits no PowerOn, although the read-only discovery job may still exist.
 A logical flow delegating netboot uses that same bounded discovery prerequisite;
 it yields the subsequent PowerOn handle before waiting for activation completion.
 
-Bunson persists both job fields and calls `wait_for_job`. The current ADR 0093
+Bunson persists both job fields together with its originating backend connection
+association, then calls `wait_for_job` on an authenticated client for that same
+HMC. A relative or absolute href does not select another HMC: the client
+configuration controls the request destination, and a coincidentally equal JobID
+on another HMC does not prove identity. JobHandle remains the existing two-field
+ID/href pair; caller connection association is separate persistence context. The current ADR 0093
 amendments govern: prefer response `Resource.JobID`; canonicalize supported job
 paths; validate identifier/link before timing; only HTTP 404 or an empty successful
 entry establishes absence. A supplied link's404 is confirmed by identifier through
@@ -384,7 +486,7 @@ The five logical capabilities below include two reads/handoff operations and thr
 journalled workflows. The journalled workflows (`provision_lpar`, `power_lpar`,
 `decommission_lpar`) run on the supplied client in the calling coroutine. They
 retain existing request-ID validation, owner/request binding, canonical-argument
-conflict checks, effect intent-before-write, held-partition checks and live effect
+conflict checks, effect intent-before-write, journal partition guards and live effect
 classifiers. They return a `LogicalResult` when terminal, paused for attention,
 ready for explicit boot, or awaiting an HMC job. Returning stops local execution;
 no facade background worker remains. A nonterminal record does not imply an active
@@ -396,8 +498,21 @@ in the existing effect identity payload and reconstructed after caller restart.
 
 After persisting and explicitly waiting on `pending_jobs`, the consumer calls the
 same function with the same `request_id` and `continuation="resume"`. A repeat with
-`continuation="none"` reads the existing record without replay. Resume rechecks
-identity, ownership, holds, recorded arguments and uncertain effects on the
+`continuation="none"` reads an existing retained record without replay, only in
+the original store under its original owner/connection binding. The existing
+[ADR 0190 journal](../../adr/0190-durable-logical-operation-store.md) is a restart
+prerequisite: reopen the same private persistent HMCPCTL_STATE_DIR, or the same
+platform-default directory, with its matching database/sentinel. An unmounted or
+replaced state volume is not an empty history safe to resubmit. Restore or
+reconcile missing journal evidence before submitting the same work again.
+Terminal records are eligible for pruning after 30 days under the existing
+retention policy. Once a row is gone, a complete continuation="none" call can
+start new work with that request ID, including another restart; it is not a safe
+status query. Explicit resume/boot/abandon on a missing record refuses with
+OperationRefused(reason="not_found") and creates no work. Persisted IDs alone
+provide no indefinite idempotency promise; nonterminal records retain their
+existing retention rules. Resume rechecks
+identity, ownership, journal partition guards, recorded arguments and uncertain effects on the
 supplied client before another write. An operation continues only from a state
 whose existing `next_actions` admits it. Boot remains an explicit `"boot"`
 continuation for provisioning. Writer-window acknowledgements are per attempt,
@@ -405,18 +520,24 @@ not inherited capabilities: provisioning requires fresh
 `exclusive_writer_window=True` on each non-preview, non-abandon call, including
 resume/boot and repeat reads using continuation="none", preserving its existing
 admission guard. Decommission with `storage_cleanup="delete_owned"` requires it
-again on each non-preview, non-abandon call, including resume. Omission or false refuses before writing.
+again on each non-preview, non-abandon call, including resume. Omission or false refuses before
+writing.
 Preview and abandon need no writer-window acknowledgement. A recorded prior True
 does not authorize a later attempt. Abandon records the existing abandonment outcome;
 it neither cancels an HMC job nor promises remote rollback. Conflicting concurrent
-use of a request ID or guarded partition is refused by the existing store/hold
+use of a request ID or journal-guarded partition is refused by the existing store
 rules, not turned into another worker. #2261 must register caller tasks in the
 same execution-ownership accounting as existing background workers: an active
 caller coroutine cannot be mistaken for an orphan by another admission. Returning
-or cancellation releases that local execution ownership only after persisting
-the resumable/uncertain outcome. Existing external-process execution locking is
+or cancellation first attempts to persist the resumable/uncertain outcome. The
+finished caller unregisters its own execution entry in finally even if the final
+SQLite write fails; it never unregisters a successor. Propagate that store error
+rather than leaving a completed coroutine registered as running. Durable intent
+already precedes a remote write; a failed final update can leave that intent
+unsettled. After storage recovers, existing orphan/effect reconciliation must
+classify it before further writes. No completed local task is kept registered
+while waiting for storage to recover. Existing external-process execution locking is
 retained; no new journal database/schema or second effect store is introduced.
-
 
 On a provisioning boot continuation after its PowerOn handle was explicitly
 waited, the facade performs one zero-wait refcode observation window using the
@@ -445,7 +566,8 @@ to these existing classes; no new facade-only error hierarchy is created:
   plus `OWN`, `REST`.
 - `PCIE`: `PcieAssignmentUnavailableError`, `PcieAssignmentPartialError`, plus `SRIOV`.
 - `LOGICAL`: `OperationRefused`, `OperationFailed`, `HMCValidationError`,
-  `HMCOperationError`, `HoldRefused`, plus `OWN`, `REST`.
+  `HMCOperationError`, plus `OWN`, `REST`. An inherited application hold hook
+  can additionally raise existing `HoldRefused`; the standalone library installs none.
 
 `HMCCLIError`, `LparUpdateError`, `HMCOperationError` and
 `HMCTLSFingerprintError` are `HMCError` subclasses. `OperationFailed` subclasses
@@ -454,7 +576,8 @@ capability/unavailable errors subclass `HMCValidationError`. `HoldRefused` retai
 its existing separate class and reason field, rather than being silently wrapped.
 `ValueError` covers local selector/input refusal; `PermissionError` is ownership
 refusal. Local journal/storage I/O failures (`sqlite3.Error`, `OSError`) propagate rather
-than becoming remote failures. Existing exception fields, sanitized remote details and exception notes
+than becoming remote failures. Existing exception fields, sanitized remote details and exception
+notes
 are preserved. Cancellation propagates as `asyncio.CancelledError`, except the
 explicit console stop_on_cancel=True interrupted-result branch below; process-level
 exceptions and defects are not normalized into a success result.
@@ -559,7 +682,8 @@ async def list_lpar_ownership(hmc: HMCClient,
 
 Guards: authenticated bulk read; no mutation authorization. Errors: `SELECT`,
 `REST`. Postcondition: typed OwnershipEntry owned/owner/description/unparsed metadata and
-explicit unreadable-system coverage. Free text without a parsed owner has unparsed=True; only the mutation guard
+explicit unreadable-system coverage. Free text without a parsed owner has unparsed=True; only
+the mutation guard
 classifies stamp-shaped malformed fragments as refusal. No inaccessible curated
 dictionary keys are required for that consumer observation. Replay: read only.
 
@@ -598,9 +722,16 @@ async def create_lpar(hmc: HMCClient, system_name_or_uuid: str,
 Guards: existing resource, role, memory-mode and assignment validation; no prior
 owner check on a not-yet-existing LPAR; stamp after allocation. Errors: `SELECT`,
 `REST`, `SSH`, `PCIE`, `HMCValidationError`, `HMCOperationError`.
-Postcondition: existing allocation/UUID, stamp status, assignment and follow-up
-steps/warnings distinguish partial completion. A failed follow-up does not remove
-the LPAR. Replay: reconcile inventory by original identity and caller stamp before
+Postcondition: the facade LparPcieWorkflowResult projection carries lpar_uuid
+from the observed original create response, retained on successful and partial
+follow-up returns. It is not obtained through a later same-name lookup. The lpar
+payload stays opaque; the next call uses result.lpar_uuid directly. If the
+original identity cannot be verified, lpar_uuid=None, workflow_completed=False
+and warnings identify unresolved creation even if resource_created=True. No
+consumer may infer absence or allocate again from that result. Stamp status and
+ordered steps distinguish failed stamping/assignments from failed allocation.
+A failed follow-up does not remove the LPAR. Replay: reconcile inventory by
+original identity and caller stamp before
 another create; the primitive has no idempotency-key guarantee.
 
 ### lpar.set_description
@@ -671,9 +802,17 @@ async def set_lpar_processors(hmc: HMCClient, lpar_name_or_uuid: str,
 ```
 
 Guards: `OWN`; nonempty processor changes, mode-compatible values and existing
-ETag concurrency check. Errors: `OWN`, `CHANGE`.
-Postcondition: current configuration changed with the domain's configured/current
-readback; runtime/profile-sync limitations remain in change_location/warnings.
+ETag concurrency check. Errors: `OWN`, `CHANGE`, `InsufficientPoolCapacityError` for pool capacity
+refusal. Postcondition: a non-sharing edit has sharing=None and returns the existing
+update acknowledgement and change-location context. Sharing mode, weight or pool
+changes return ProcessorSharingObservation, preserving the independent outcome,
+submission_status, configuration_verification, runtime_verification and optional
+pool evidence. workflow_completed is true only for matched configuration;
+partial/rejected/unverified are explicit incomplete outcomes, not success. An
+unavailable independent read leaves after=None, unavailable verification and
+read_error; do not advance dependent steps. An applied observation after an
+unknown/rejected submission does not prove causality. Runtime/profile persistence
+remain separately observed, not inferred from configuration matching.
 Shared processor units and virtual processor counts retain distinct meanings.
 Replay: compare requested configured/current fields; after an ETag conflict reread
 and rebuild intent, never overwrite from an old document. No reboot is implied.
@@ -763,9 +902,17 @@ async def unmount_optical_media(hmc: HMCClient, vios_name_or_uuid: str,
 ```
 
 Guards: `OWN`; exact selected mapping; existing ambiguity refusal. Errors: `OWN`,
-`REST`. Postcondition: selected mapping detached; backing ISO retained. Replay:
-verify absence from a complete client-scoped mapping read before considering the
-step done; absence of a different same-named mapping is insufficient.
+`REST`, `HMCOperationError`. Postcondition: a returned real job handle means accepted removal
+only; Bunson
+waits explicitly and then checks exact VIOS/client/media/device absence through
+strict list_optical_mappings. A no-job return requires the adapter to have observed
+that exact absence through a complete read, whether the mutation response was
+200/201 or 202. HTTP 202 alone is not removal. #2261 must stop discarding a supplied
+job identity in the grouped mapping write. If asynchronous acceptance has no
+recoverable handle and completion cannot be proven, raise existing
+HMCOperationError, preserving uncertain state; do not invent a completed result
+or resubmit. The backing ISO remains. Replay: verify exact absence before any
+dependent destruction; absence of a different same-named mapping is insufficient.
 
 ### media.list_mappings
 
@@ -852,7 +999,8 @@ async def power_off_lpar(hmc: HMCClient, lpar_name_or_uuid: str, *,
 
 Guards: configured opt-in ownership, shutdown/restart/dump combination validation;
 no timeout-driven escalation to immediate shutdown. Errors: `SELECT`, `REST`,
-`PermissionError`, `HMCCLIError`, `HMCOperationError`. Postcondition: one accepted PowerOff job handle;
+`PermissionError`, `HMCCLIError`, `HMCOperationError`. Postcondition: one accepted PowerOff job
+handle;
 restart/dump is stated by the caller. Replay: wait and inspect original target;
 repeat restart/dump can have another effect and must not be inferred safe merely
 from an activated final state. No remote cancellation occurs when the caller stops.
@@ -868,14 +1016,16 @@ async def capture_lpar_console_by_selector(hmc: HMCClient,
 ```
 
 Guards: contained target and existing finite duration/byte/idle bounds; existing
-console acquisition/release rules. Errors: `SELECT`, `SSH`, `ConsoleHeldError` for acquisition refusal; callback
+console acquisition/release rules. Errors: `SELECT`, `SSH`, `ConsoleHeldError` for acquisition
+refusal; callback
 exceptions propagate unchanged. A returned capture can report a mid-stream read
 error through stop_reason/error rather than raise it. With stop_on_cancel=False,
 cancellation propagates after mandatory release handling. With True, collection
 cancellation becomes a normal ConsoleCapture(stop_reason="interrupted") carrying
 bytes and release evidence. The flag does not suppress arbitrary pre-acquisition
 or cleanup exceptions. Postcondition: bounded bytes, stop reason and independently
-observed released flag. False release is a reconciliation obligation, not success. ConsoleHoldLostError
+observed released flag. False release is a reconciliation obligation, not success.
+ConsoleHoldLostError
 can be named in the bounded error string when another client ended the hold;
 this capture does not forcibly release that client's console. ConsoleHeldError
 does not authorize takeover. The bounded capture never reconnects, so it does
@@ -905,10 +1055,20 @@ async def detach_storage_mapping(hmc: HMCClient, vios_name_or_uuid: str,
 ```
 
 Guards: exact `<server adapter>/<target device>` mapping identity, uniquely bound
-client LPAR, `OWN` on that client. Errors: `OWN`, `REST`.
-Postcondition: selected mapping removed; backing storage is not deleted. Replay:
-verify absence on the original VIOS and client; current missing-mapping input still
-raises ValueError, so absence is established by a read, not a second detach.
+client LPAR, `OWN` on that client. Errors: `OWN`, `REST`, `HMCOperationError`.
+Postcondition: a returned job handle proves accepted removal only; wait explicitly,
+then require a complete exact mapping-ID/client absence observation on the original
+VIOS. A no-job return requires that strict absence readback, including after a
+200/201/202 response; acknowledgement alone is not removal. #2261 must preserve
+any supplied handle currently discarded by delete_storage_mapping. Missing
+asynchronous identity without proven completion raises existing HMCOperationError
+for reconciliation, not a false no-job success. For consumer readback, the facade
+inspection storage section must mark malformed/incomplete grouped inventory
+unavailable, retain unresolved identities, and expose the typed exact mapping ID.
+Require storage_source.status="ok", unresolved_mappings=0 and complete relevant
+VIOS observations before using absence. The backing object is not deleted.
+Replay: current missing-mapping input still raises ValueError; it is not a success
+status query. Never start dependent destruction before exact absence is established.
 
 ### lpar.delete
 
@@ -934,8 +1094,9 @@ async def provision_lpar(hmc: HMCClient, request: ProvisionRequest | None = None
 ```
 
 Guards: a new request requires system and ProvisionRequest; continuation may omit
-them and reuses recorded arguments. Existing complete request validation, resource/stamp/assignment/install
-policy, durable request binding and effect/hold checks; creation stamps, and
+them and reuses recorded arguments. Existing complete request validation,
+resource/stamp/assignment/install
+policy, durable request binding and journal partition/effect checks; creation stamps, and
 existing-LPAR mutations retain their domain ownership guards. Errors: `LOGICAL`,
 `PCIE`, `FileExistsError`, `OSError` where media transfer is requested.
 Postcondition: durable effects and typed result distinguish configured,
@@ -946,6 +1107,17 @@ allocation/stamp/mapping/media effects before another write. A missing/failed st
 cannot license duplicate allocation. Explicit boot continuation retains plan-digest
 and exclusive-writer protections. The expected plan digest remains request-bound; the writer-window
 acknowledgement must be fresh on each writing attempt and is never inherited.
+Under [ADR 0313 Decision 7](../../adr/0313-provision-is-a-journaled-operation.md),
+a new request carrying expected_plan_digest first recomputes the existing
+presentation-neutral plan on the supplied client, before recording an operation
+or writing to the HMC. A differing digest raises
+OperationRefused(reason="plan_digest_mismatch"); physical_io requested with that
+digest raises existing ValueError because the plan does not cover it. Existing
+request records reuse their original binding and argument-conflict checks rather
+than treating a later planning snapshot as fresh authority. A preview/new request
+with a digest uses the fresh comparison. The facade's trusted in-process caller
+has no new MCP permission gate; the internal plan helper reuses domain validation
+and does not become a 36th facade capability.
 
 ### lpar.power
 
@@ -958,7 +1130,8 @@ async def power_lpar(hmc: HMCClient, lpar_name_or_uuid: str | None = None, *,
 ```
 
 Guards: new request requires target/system/action; recorded argument agreement;
-existing hold and opt-in ownership check, no ownership override. Errors: `LOGICAL`.
+existing journal partition guard and opt-in ownership check, no ownership override. Errors:
+`LOGICAL`.
 Postcondition: no-op already-in-state or one journalled power submission; pending
 job yields, and resume verifies existing job/state before terminal completion.
 Host activation is not guest readiness; completed restart proves job success and
@@ -992,10 +1165,12 @@ Guards: contained identity; existing hold grammar, owner and release-token rules
 Use hmc.config.agent_id as owner and existing profile-less connection label plus
 captured host binding; no environment/profile lookup, public admit
 callback or second owner identity parameter. Errors: `SELECT`, `REST`,
-`HMCCLIError`, `HoldRefused`, `OperationRefused` for applicable local state.
+`HMCCLIError`, `OperationRefused` for applicable local state; an inherited
+application-installed hold hook can raise HoldRefused during target resolution.
 Postcondition: prepare returns the existing observed/declared/unverified document;
-requested hold blocks the existing cooperating logical mutation paths within the
-same store. Release changes local hold state only, not HMC power or attachments.
+requested hold fences the existing cooperating MCP/CLI hook paths within the
+same store; it does not fence standalone library mutations under ADR 0193. Release changes local
+hold state only, not HMC power or attachments.
 No guest, external actor or separate-store fencing is claimed. Replay: same hold
 owner/identity rules; do not treat an old hold ID as authority for a replacement LPAR.
 
@@ -1012,8 +1187,9 @@ async def decommission_lpar(hmc: HMCClient, lpar_name_or_uuid: str | None = None
 ```
 
 Guards: new request has contained target/system; recorded-argument consistency,
-existing ownership/hold checks, cleanup ownership ledger and a fresh
-exclusive-writer acknowledgement on each delete_owned writing attempt. Dry-run reports the existing blast radius and performs no HMC
+existing ownership/journal-partition checks, cleanup ownership ledger and a fresh
+exclusive-writer acknowledgement on each delete_owned writing attempt. Dry-run reports the
+existing blast radius and performs no HMC
 mutation; unsafe/incomplete inventories stop deletion. Errors: `LOGICAL`, `SSH`,
 `SRIOV` when such attachments are present.
 Postcondition: typed result/journal distinguishes detached mappings, released ports,
@@ -1063,6 +1239,17 @@ boundaries rather than mocking orchestration logic:
 - ConsoleHeldError without takeover; stop_on_cancel=False propagation versus True
   interrupted result with release evidence. Zero-wait boot observation after explicit
   job wait, preserved baseline, widened bounded history and no repeated PowerOn.
+- Retained versus pruned terminal request IDs, original versus missing state
+  volume, explicit missing-record continuation refusal and complete none-call new
+  admission; originating HMC association for persisted handles.
+- Successful 200/202 detach acknowledgement with a real handle, absent handle and
+  strict verified absence; unproven/malformed readback must not report completion.
+- Sharing-mode/pool applied/partial/rejected/unverified outcomes and failed
+  independent readback; supported original create UUID through success/partial
+  follow-up and unresolved identity. Typed observed/declared handoff field reads.
+- Final-state SQLite failure after a remote write, task unregistration in finally,
+  subsequent orphan/effect reconciliation; fresh plan-digest mismatch and
+  unsupported physical_io refusal before journalling on the supplied client.
 - Representative return/guard/error paths for the 35 IDs with all supported Python
   versions' signature rendering checked by CI. Breaking each new behavior test
   must demonstrate a failing observation before the implementation is accepted.
@@ -1085,31 +1272,46 @@ until #2261, and the current facade must still pass its six-name contract.
    - One HMC REST session per backend flow; durable job/effect identity across caller restart.
    - No false completion from timeout, missing job, unreadable inventory or partial destruction.
 3. **Accepted failure classes**
-   - Concurrent external HMC actors can race advisory ownership/ETags/holds; these do not provide account isolation or distributed fencing.
-   - Hardware can return an uncertain outcome; explicit reconciliation is the promised result, not automatic rollback or completion.
+   - Concurrent external HMC actors can race advisory ownership/ETags/holds; these do not
+     provide account isolation or distributed fencing.
+   - Hardware can return an uncertain outcome; explicit reconciliation is the promised result,
+     not automatic rollback or completion.
    - Opaque firmware payload keys can vary; only declared typed owned fields are promised.
-   - Guest installation/readiness is not established by host power/job completion; consumer owns guest checks.
+   - Guest installation/readiness is not established by host power/job completion; consumer owns
+     guest checks.
 4. **Covered elsewhere**
    - Runtime enforcement, adapters and executable behavior proof: #2261.
-   - Hardware verification/history, MCP/CLI release presentation, release window: #2259/#2262/#2263/#2264.
-   - Bunson integration/code and consumer review: Bunson maintainers, independently from internal review.
-   - Credential secrecy/TLS/network policy and cooperative ownership controls: existing configuration/client/domain contracts.
+   - Hardware verification/history, MCP/CLI release presentation, release window:
+     #2259/#2262/#2263/#2264.
+   - Bunson integration/code and consumer review: Bunson maintainers, independently from
+     internal review.
+   - Credential secrecy/TLS/network policy and cooperative ownership controls: existing
+     configuration/client/domain contracts.
 
 ## Threat model
 
 1. **Boundary inventory**
    - Added supported library boundary: trusted Bunson arguments into existing domain operations.
-   - Widened compatibility promise: owned result/error/job identities crossing back to consumer persistence.
-   - Existing boundaries retained: HMC REST/SSH, ISO source URL/file transfer, console, local journal/hold store.
+   - Widened compatibility promise: owned result/error/job identities crossing back to consumer
+     persistence.
+   - Existing boundaries retained: HMC REST/SSH, ISO source URL/file transfer, console, local
+     journal/hold store.
 2. **Actor model**
    - HMC responses, downloaded media metadata and persisted handles may be malformed or stale.
-   - Cooperating callers may supply another owner's identity, wrong UUID or a mispaired handle by mistake.
-   - The backend caller and its configured HMC credentials are trusted; this is not an anonymous network endpoint.
+   - Cooperating callers may supply another owner's identity, wrong UUID or a mispaired handle
+     by mistake.
+   - The backend caller and its configured HMC credentials are trusted; this is not an anonymous
+     network endpoint.
 3. **Control per boundary**
-   - Existing input/containment/ownership/allowlist/ETag validators precede their protected writes; audited overrides remain explicit.
-   - Handle grammar/path checks, response-derived identity,404-only absence, typed outcomes and journalled intent prevent false retry claims.
-   - Existing URL/size/time bounds and sanitized errors apply; credentials and unsafe raw hardware evidence are not written into this specification.
+   - Existing input/containment/ownership/allowlist/ETag validators precede their protected
+     writes; audited overrides remain explicit.
+   - Handle grammar/path checks, response-derived identity,404-only absence, typed outcomes and
+     journalled intent prevent false retry claims.
+   - Existing URL/size/time bounds and sanitized errors apply; credentials and unsafe raw
+     hardware evidence are not written into this specification.
 4. **Explicitly out of scope**
-   - Malicious code holding the same HMC credentials can bypass the cooperative facade; HMC account isolation is separate.
+   - Malicious code holding the same HMC credentials can bypass the cooperative facade; HMC
+     account isolation is separate.
    - Cross-store/distributed fencing and guest trust/readiness require consumer/deployment controls.
-   - No new server policy, database schema, remote service or Bunson implementation is introduced here.
+   - No new server policy, database schema, remote service or Bunson implementation is
+     introduced here.

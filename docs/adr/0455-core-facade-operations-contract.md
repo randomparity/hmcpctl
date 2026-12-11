@@ -32,7 +32,9 @@ and ISO-transfer transports are separate from that REST session.
 Use existing `HMCConfig.agent_id` ownership identity, stamping and audited override
 rules. Preserve ADR 0092's opt-in primitive/logical power guard; Bunson enables
 `authorize_power_operations=True` for shared ownership. No per-call owner token
-or MCP access-policy grant layer is added to the library contract.
+or MCP access-policy grant layer is added to the library contract. Preserve
+ADR 0193's deliberately unfenced standalone library calls; journal partition
+guards are distinct from external-management holds.
 
 Return persistable HMC job handles by default. Consumers wait explicitly through
 `wait_for_job`, preserving current ADR 0093 handle, absence and polling-factory
