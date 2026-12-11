@@ -69,7 +69,7 @@ include = [
 
 [dependency-groups]
 dev = [
-    "cryptography==51.0.0",
+    "cryptography==50.0.2",
     "detect-secrets==1.5.0",
     "fastmcp-slim[client]==4.1.4",
     "hatch-vcs==0.5.0",
