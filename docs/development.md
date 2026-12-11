@@ -183,6 +183,7 @@ policy decisions pending implementation, not installed behavior in this change.
    selected candidate. Do not tag a newer `main` tip with the earlier SHA's evidence.
 3. Obtain explicit authorization for that candidate's hardware window: named arms,
    mutation boundary, VIOS access when needed and independent read-only baselines.
+   Record the public-safe authorization summary on the release epic.
    Keep the exact authorization and hardware identifiers private. Use a clean,
    separate candidate checkout and `just setup`. Follow
    [live testing](live-testing.md#2-run-the-authorized-window): preflight → named arm
@@ -195,7 +196,8 @@ policy decisions pending implementation, not installed behavior in this change.
    cannot qualify it. Keep this final matrix outside the candidate tree and publish
    it with the release. A run at any other SHA is historical evidence only.
 5. Require green CI and `just verify` on the clean intended tag commit, then check
-   that its full SHA equals the hardware matrix's tested SHA. A new repository edit
+   that its full SHA equals the hardware matrix's tested SHA. Record the candidate
+   SHA, check commands and outcomes on the release epic. A new repository edit
    intended for the tag, even documentation or history, creates a new candidate:
    obtain authorization and complete hardware verification for that SHA. Passing
    old closure/age gates is insufficient. The operator separately authorizes and
