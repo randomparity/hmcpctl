@@ -340,12 +340,52 @@ def validate_matrix(document: object) -> dict[str, Any]:
     return value
 
 
+def _candidate_operations(root: Path, candidate: str) -> set[str]:
+    try:
+        document = json.loads(
+            git(root, "show", f"{candidate}:docs/capabilities/operations.json"),
+            object_pairs_hook=schema.unique_pairs,
+        )
+    except (ValueError, RecursionError) as error:
+        raise MatrixError(
+            "candidate operation inventory is invalid; restore its canonical file"
+        ) from error
+    value = fields(
+        document, {"format_version", "operations"}, "candidate operation inventory"
+    )
+    require(
+        type(value["format_version"]) is int and value["format_version"] == 1,
+        "invalid candidate operation inventory version",
+    )
+    require(
+        isinstance(value["operations"], list),
+        "candidate operation inventory must be an array",
+    )
+    operations = []
+    for row in value["operations"]:
+        require(
+            isinstance(row, dict)
+            and schema.matches(
+                re.compile(r"[a-z0-9_]+\.[a-z0-9_]+"), row.get("operation")
+            ),
+            "invalid candidate inventory operation",
+        )
+        operations.append(row["operation"])
+    require(
+        operations and len(operations) == len(set(operations)),
+        "candidate operation inventory is empty or ambiguous",
+    )
+    return set(operations)
+
+
 def qualify(
     plan: dict[str, Any], matrices: list[dict[str, Any]], root: Path
 ) -> dict[str, Any]:
     validate_plan(plan, root, plan.get("candidate", ""))
     arms: set[str] = set()
     required = {row["operation"] for row in plan["requirements"]}
+    registered = _candidate_operations(root, plan["candidate"])
+    require(required <= registered, "candidate core contains an unregistered operation")
     observations = []
     for document in matrices:
         value = validate_matrix(document)
@@ -360,6 +400,14 @@ def qualify(
             "matrix arm is unselected or repeated",
         )
         arms.add(value["group"])
+        require(
+            all(
+                row["operation"] is None or row["operation"] in registered
+                for row in value["outcomes"]
+            )
+            and all(row["operation"] in registered for row in value["observations"]),
+            "matrix operation is not registered in the tested candidate",
+        )
         require(
             not any(
                 row["status"] != "PASS"

@@ -57,6 +57,8 @@ def candidate(tmp_path):
                 "operations": [
                     {"operation": "system.list"},
                     {"operation": "lpar.power_on"},
+                    {"operation": "job.get"},
+                    {"operation": "lpar.get_state"},
                 ],
             }
         )
@@ -785,12 +787,6 @@ def test_distinct_cli_observations_cannot_reuse_one_filtered_outcome(
 ):
     matrix = _matrix(monkeypatch)
     root, sha = candidate
-    inventory = root / "docs/capabilities/operations.json"
-    registered = json.loads(inventory.read_text())
-    registered["operations"].extend(
-        {"operation": operation} for operation in ("job.get", "lpar.get_state")
-    )
-    inventory.write_text(json.dumps(registered))
     value = document(sha)
     for operation, label in [
         ("job.get", "jobs-show"),
@@ -897,3 +893,104 @@ async def test_failed_inline_cli_read_keeps_both_negative_results(
     ]
     assert [row["status"] for row in value["outcomes"]] == ["FAIL", "FAIL"]
     assert matrix.append_history(root, value, REFERENCE) == 0
+
+
+@pytest.mark.parametrize("reader", ["qualify", "bind", "replay"])
+@pytest.mark.parametrize("operation", ["system.lits", None, "job.get"])
+@pytest.mark.parametrize("status", ["FAIL", "SKIP"])
+def test_negative_outcomes_must_be_registered_or_hold_qualification(
+    monkeypatch, candidate, reader, operation, status
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    value["outcomes"].append({"operation": operation, "subtask": 1, "status": status})
+
+    def inspect():
+        if reader == "qualify":
+            return matrix.qualify(plan(sha), [value], root)
+        if reader == "bind":
+            return matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        directory = root / "docs/capabilities/releases"
+        directory.mkdir()
+        (directory / "v0.0.1.json").write_text(json.dumps(bound))
+        return matrix.release_evidence(root, directory.parent)
+
+    if operation == "job.get":
+        assert inspect()
+    else:
+        with pytest.raises(matrix.MatrixError):
+            inspect()
+
+
+def test_outcome_registration_reads_the_original_candidate_inventory(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    path = root / "docs/capabilities/operations.json"
+    inventory = json.loads(path.read_text())
+    inventory["operations"] = [
+        row for row in inventory["operations"] if row["operation"] != "job.get"
+    ]
+    inventory["operations"].append({"operation": "system.lits"})
+    path.write_text(json.dumps(inventory))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "later inventory")
+    value = document(sha)
+    value["outcomes"].append({"operation": "job.get", "subtask": 1, "status": "FAIL"})
+    assert matrix.qualify(plan(sha), [value], root)
+    value["outcomes"][-1]["operation"] = "system.lits"
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(plan(sha), [value], root)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "json",
+        "nested",
+        "version",
+        "array",
+        "record",
+        "operation",
+        "empty",
+        "duplicate",
+        "extra",
+    ],
+)
+def test_candidate_inventory_must_be_valid_before_qualification(
+    monkeypatch, candidate, fault
+):
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    path = root / "docs/capabilities/operations.json"
+    value = json.loads(path.read_text())
+    if fault == "version":
+        value["format_version"] = True
+    if fault == "array":
+        value["operations"] = {}
+    if fault == "record":
+        value["operations"] = [None]
+    if fault == "operation":
+        value["operations"][0]["operation"] = {}
+    if fault == "empty":
+        value["operations"] = []
+    if fault == "duplicate":
+        value["operations"].append(value["operations"][0])
+    if fault == "extra":
+        value["unknown"] = True
+    text = json.dumps(value)
+    if fault == "json":
+        text = "{"
+    if fault == "nested":
+        text = "[" * 3000 + "0" + "]" * 3000
+    path.write_text(text)
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "invalid inventory")
+    sha = git(root, "rev-parse", "HEAD")
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(plan(sha), [document(sha)], root)
