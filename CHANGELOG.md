@@ -66,6 +66,10 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 
 ### Changed
 
+- Runtime dependency floors rise to `asyncssh>=2.24.2`, `httpx>=0.29.0`, `pydantic>=2.14.4` and
+  `pydantic-settings>=2.16.4`. The `app` extra now pins `typer==0.29.3`, up from 0.28.0, and
+  `uvicorn==0.55.0`, up from 0.54.0 (#2196).
+
 - Native IBM i (OS400) creation without `physical_io.console_slot` is refused before any write,
   instead of failing at the HMC (#1981). No console default is inserted. When a request's
   other inputs (for example serial or vSCSI records) select controller-mode creation on a
