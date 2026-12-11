@@ -100,3 +100,13 @@ def test_import_error_is_distinguished_from_harness_failure(pilot, tmp_path):
 )
 def test_module_needs_a_determined_result_and_a_working_harness(pilot, rows, complete):
     assert pilot.generated_complete(rows) is complete
+
+
+def test_default_checkpoint_preserves_the_release_artifact_pair(pilot, tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    names = {"project.whl", "project.tar.gz"}
+    for name in names:
+        (dist / name).touch()
+    pilot.write_report(tmp_path / pilot.REPORT, {"modules": []})
+    assert {p.name for p in dist.iterdir()} == names

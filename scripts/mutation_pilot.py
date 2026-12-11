@@ -21,6 +21,7 @@ from defusedxml import ElementTree
 from mutmut.mutation.file_mutation import create_mutations
 
 ROOT = Path(__file__).resolve().parents[1]
+REPORT = Path("build/mutation-pilot.json")
 MODULES = {
     "authorization/target_scope.py": (
         'return "present"',
@@ -188,7 +189,7 @@ def main() -> int:
     sha = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
-    output = ROOT / "dist/mutation-pilot.json"
+    output = ROOT / REPORT
     modules: list[dict] = [
         {
             "module": f"src/hmcpctl/{name}",
@@ -241,7 +242,7 @@ def main() -> int:
                 finally:
                     data["elapsed_seconds"] = round(time.monotonic() - started, 3)
                     checkpoint()
-    print("Report written to dist/mutation-pilot.json")
+    print(f"Report written to {REPORT}")
     return int(not all(module["complete"] for module in modules))
 
 
