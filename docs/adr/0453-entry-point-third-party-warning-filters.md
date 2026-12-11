@@ -19,9 +19,10 @@ them. ADR 0106 and ADR 0040 keep process-global state out of import and `create_
 `hmcpctl._dependency_warnings.silence_dependency_import_warnings()` installs one
 `ignore` filter matching the message `DSA is deprecated`, the category `UserWarning` and
 modules matching `asyncssh\.crypto\.`. `hmcpctl.main()` calls it before the deferred CLI
-import, and `scripts/smoke_mcp.py` calls it before importing the server. Library import and
-`create_mcp` do not call it. The pytest configuration carries the same filter because the
-test process owns its warning state.
+import. `scripts/smoke_mcp.py` and `scripts/smoke_cli_groups.py` call it before importing the
+server or CLI, and test children that stand in for the CLI process call it first. Library
+import and `create_mcp` do not call it. The pytest configuration carries the same filter
+because the test process owns its warning state.
 
 The filter names `UserWarning` because `cryptography` is not a direct dependency
 (`tests/test_supply_chain.py`), so package code cannot import its warning class. The message
@@ -34,10 +35,10 @@ import-time warning: exact message, emitting module, and a recorded removal cond
 ## Consequences
 
 CLI and smoke stderr carry no DSA deprecation warning. Library consumers see the warnings
-until they filter them. A subprocess test asserts bare `import asyncssh` still emits the
-warning; it fails when an `asyncssh` release stops touching the DSA types at import. Then
+until they filter them; a subprocess test asserts that importing `hmcpctl.server` still emits
+them. Another asserts bare `import asyncssh` still emits the warning; it fails when an `asyncssh` release stops touching the DSA types at import. Then
 raise the `asyncssh` floor to that release and remove this filter, its call sites, the pytest
-entry and the control test.
+entry and the tests that expect the warning.
 
 ## Considered & rejected
 
