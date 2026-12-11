@@ -2,6 +2,8 @@
 
 ## Status
 
+> **Superseded in part by [0454](0454-consumer-driven-release-verification.md)** (2026-12-11): currency, claims, promotion and release-gate policy; live safeguards remain.
+
 > **Superseded in part by [0212](0212-release-scoped-live-verification.md)** (2026-10-13): currency, catalog promotion, and scheduled-report policy only; evidence safeguards remain.
 
 Accepted

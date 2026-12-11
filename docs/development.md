@@ -155,18 +155,78 @@ reports `X.Y.(Z+1).devN+g<sha>`, with a `.dYYYYMMDD` marker when tracked files a
 modified. The changelog heading stays
 `## [X.Y.Z] - YYYY-MM-DD`, because a commit cannot name its own SHA.
 
-Live verification is a release stage ([ADR 0212](adr/0212-release-scoped-live-verification.md)).
-Between releases, installed CLI/MCP discovery and generated tool documentation retain the last
-release's verification, without runtime age decay. Ordinary development changes do not require
-live reruns or rerun issues. An operator may authorize an ad-hoc window; its catalog evidence
-counts toward a candidate only while the closure matches and the gate's age ceiling holds.
+Release policy is [ADR 0454](adr/0454-consumer-driven-release-verification.md):
+verify the fixed consumer core on hardware at the exact annotated tag commit and
+publish its filtered matrix. History describes past observations without closure
+currency or age decay. Ordinary development does not require live reruns.
 
-A release runs in the order of the subsections below: scope it, name the candidate and freeze
-`main`, verify the candidate live, read the evidence gate, review the docs and cut the
-changelog, tag it, then reopen `main`. Each subsection says who decides what. The operator is
-the maintainer who owns the release.
+### Core release sequence
 
-### Scope
+The operator is the maintainer who owns the release. The core operation IDs are
+fixed in [ADR 0454](adr/0454-consumer-driven-release-verification.md#decision)
+from epic #2258, including the required network-boot scenario. Non-core operations
+ship available but unpromised. The default MCP listing will be the core set and
+non-core CLI commands will warn with their hardware history (#2263); these are
+policy decisions pending implementation, not installed behavior in this change.
+
+1. Finish and review repository preparation before selecting the final candidate:
+   dependency updates, user-facing docs, changelog, README pins and packaged data.
+   Keep the itemized Keep a Changelog categories. The release notes lead with the
+   consumer contract, then **Verified** core coverage linked to the final matrix,
+   **Known issues** including non-core hardware-history states, then the categories.
+   Do not predeclare an unrun candidate qualified. Publish the final verification
+   outcome with the release; the candidate's changelog cannot contain its own
+   future run's results.
+2. Name the full final candidate SHA on the release epic. Freeze core code until
+   the tag is pushed, including shared code affecting core behavior. Non-core-only
+   code and documentation work may continue on `main`; this never advances the
+   selected candidate. Do not tag a newer `main` tip with the earlier SHA's evidence.
+3. Obtain explicit authorization for that candidate's hardware window: named arms,
+   mutation boundary, VIOS access when needed and independent read-only baselines.
+   Keep the exact authorization and hardware identifiers private. Use a clean,
+   separate candidate checkout and `just setup`. Follow
+   [live testing](live-testing.md#2-run-the-authorized-window): preflight → named arm
+   → recovery for each attempted arm, including failures, with independent
+   before/after baseline comparison and asserted `record_verified` postconditions.
+   Failed or unreadable recovery, baseline drift or incomplete coverage holds the release.
+4. Generate the commit-stamped filtered matrix with `scripts/live_test_evidence.py`.
+   Keep raw results private. Require passing coverage of the core's consumer-required
+   scenarios at exactly the tag SHA; missing, failed, skipped and partial coverage
+   cannot qualify it. Keep this final matrix outside the candidate tree and publish
+   it with the release. A run at any other SHA is historical evidence only.
+5. Require green CI and `just verify` on the clean intended tag commit, then check
+   that its full SHA equals the hardware matrix's tested SHA. A new repository edit
+   intended for the tag, even documentation or history, creates a new candidate:
+   obtain authorization and complete hardware verification for that SHA. Passing
+   old closure/age gates is insufficient. The operator separately authorizes and
+   creates the annotated tag and GitHub release. Retain the clean tagged-build,
+   exact version and artifact checks described below as offline checks; the legacy
+   `--release` check is not the new hardware qualification gate.
+6. Append the final run to hardware history in a later reviewed commit, retaining
+   its original tested SHA and filtered matrix reference. Do not tag that new commit
+   using the preceding run. A tagged package's history can predate its own release
+   matrix; the published matrix establishes `verified-at-vX.Y.Z`, not a later
+   projection silently attributed to that package. Pushing the tag ends the core freeze.
+
+History is append-only: first and last successful asserted observations carry
+date, tested commit, scenario and filtered matrix reference. Authorized ad-hoc
+runs can append without registered claim routes or promotion PRs. Hardware states
+are `never-on-hardware`, `hardware-verified (last …)` and `verified-at-vX.Y.Z`;
+failed attempts remain in their matrices rather than becoming positive evidence
+or a fourth state. Implementation-state information remains separate.
+
+### Installed procedure during cutover
+
+The subsections **Scope** through **After the release** below describe the
+installed ADR 0212 workflow, including its command names and old policy assumptions.
+They remain here so operators can inspect existing tooling accurately. They do
+**not** qualify a release under ADR 0454: #2262 replaces history, projection,
+claims, promotion and gates; #2263 changes listing and warnings. #2264/operator
+owns release execution after those changes. There is no replacement release
+command in this documentation-only change. Do not substitute this old flow for
+the exact-SHA sequence above or infer a hardware grant from either procedure.
+
+#### Scope
 
 A release is a GitHub milestone (`0.2.0`, `0.3.0`, …): every open issue carries the
 milestone it ships in, and the milestone's release epic (the 0.1.0 precedent is #871; 0.2.0 is
@@ -189,7 +249,7 @@ Before naming the candidate, run the
 [coupled dependency bump](../CONTRIBUTING.md#coupled-dependency-bumps) for `fastmcp-slim`,
 `mcp` and `mcp-types`, which Dependabot does not update.
 
-### Freeze
+#### Freeze
 
 The candidate is the `main` commit whose claimed operations' code the release ships and the
 live window runs on. The operator names it on the release epic before the first arm runs, and
@@ -213,7 +273,7 @@ to that commit, and run the release-window command for its claims before reading
 again. Never treat a supposedly harmless delta as evidence. This is a release-freeze rule,
 not an instruction to run hardware after ordinary development merges.
 
-### Live window
+#### Live window
 
 The operator authorizes every hardware window explicitly, naming its arms, mutation boundary
 and VIOS access when needed, including the independent read-only baseline. Record the public-safe
@@ -241,7 +301,7 @@ generated tool references belong in that evidence commit. Raw results, authoriza
 and baseline snapshots remain private. Publish only the generated, filtered evidence matrices
 with their actual tested candidate; record the promotion and gate-read commits separately.
 
-### Evidence gate
+#### Evidence gate
 
 Read the gate on the clean commit carrying the reviewed promotion, then again at the intended
 tag commit. Substitute the release's committed claims file for `vX.Y.Z.json`:
@@ -274,7 +334,7 @@ historical release state without age decay; the gate tests candidate eligibility
 freeze can therefore fail the age gate without changing packaged state. Record the actual
 candidate, promotion commit and gate-read commit on the release epic.
 
-### Docs and changelog
+#### Docs and changelog
 
 Before the tag, review the user-facing documentation against the candidate, and cut the
 changelog, which is step 1 of [tag and release](#tag-and-release). Both land on `main`
@@ -301,7 +361,7 @@ carries no itemized changes. Its itemized pre-release history was dropped from t
 after the guidance an operator needs that only the changelog stated moved into the user
 documentation; Git history keeps it.
 
-### Tag and release
+#### Tag and release
 
 The operator authorizes the tag after the gate passes, and authorizes the GitHub release
 separately, after the tag. An agent or automated workflow never creates the tag or the
@@ -370,7 +430,7 @@ release.
      --notes-file <notes.md>
    ```
 
-### After the release
+#### After the release
 
 Pushing the tag ends the freeze, and `main` reopens to every change. Close the release epic
 and open the next one, or adopt an existing epic for it, naming its claimed operations and
