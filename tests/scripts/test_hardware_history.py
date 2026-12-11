@@ -316,14 +316,10 @@ def write_fixture_root(tmp_path, *, record=None):
 
 def test_repeat_import_preserves_artifact_bytes(history, tmp_path):
     inventory = write_fixture_root(tmp_path)
-    git_dir = ROOT
-    subprocess.run(
-        ["git", "init", "-q", str(tmp_path)], check=True, capture_output=True
-    )
     # The object reader is the external boundary, not the import or merge logic.
     raw = subprocess.run(
         ["git", "show", f"{history.CATALOG_COMMIT}:{history.CATALOG_PATH}"],
-        cwd=git_dir,
+        cwd=ROOT,
         check=True,
         capture_output=True,
     ).stdout
@@ -599,9 +595,7 @@ def test_temporary_creation_error_preserves_existing_file(
     assert path.read_text() == "original"
 
 
-def test_malformed_snapshot_cannot_write_or_disclose(
-    history, tmp_path, monkeypatch, capsys
-):
+def test_malformed_snapshot_cannot_write_or_disclose(history, tmp_path, capsys):
     inventory = write_fixture_root(tmp_path)
     original = (inventory / "hardware-history.json").read_bytes()
     (inventory / "hardware-history-sources.json").write_text(

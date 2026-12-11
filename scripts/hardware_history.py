@@ -50,7 +50,6 @@ GAP_REASONS = {
     "matrix-unavailable",
 }
 SHA = r"[0-9a-f]{40}"
-DIGEST = r"[0-9a-f]{64}"
 TIMESTAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z"
 
 
