@@ -97,13 +97,6 @@ class ExpectedOutcome:
         ) or (self.denial and failure.denied)
 
 
-@dataclass(frozen=True)
-class KnownGap:
-    """A previous confirmation skipped dispatch; it is not a fresh observation."""
-
-    outcome: ExpectedOutcome
-
-
 def classify_failure(exc: BaseException) -> CallFailure:
     """Classify a raised tool failure from its message, never from its traceback.
 

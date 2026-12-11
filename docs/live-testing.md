@@ -3,8 +3,8 @@
 For release qualification, follow the exact-tag core policy in
 [Releasing](development.md#core-release-sequence) and
 [ADR 0454](adr/0454-consumer-driven-release-verification.md).
-The release-window commands below still implement ADR 0212 during the staged
-cutover (#2262); their promotion/gate success does not prove the new contract.
+The release-window command produces external exact-candidate coverage under ADR 0454.
+History appends and post-tag binding remain later reviewed offline work.
 Named-arm details remain the reference for inspecting an authorized attempt and
 its recovery. This documentation authorizes no live run.
 
@@ -186,83 +186,59 @@ RUNNABLE, because it checks preconditions against hardware at dispatch.
 
 ## 2. Run the authorized window
 
-ADR 0454 requires the consumer core to pass at the exact final tag SHA.
-Finish repository preparation before that run, preserve the immutable candidate,
-and publish the final filtered matrix outside its tree. A later history append
-retains the tested SHA and never qualifies its own commit. An authorized ad-hoc
-run supplies historical observations; it qualifies a release only when it covers
-the required core scenarios at that exact tag SHA. No age or fingerprint can
-transfer qualification to another SHA. Ordinary development requires no live rerun.
+Each run needs explicit operator authorization for its candidate, arms, mutations and
+VIOS access. A PR or release epic is not a hardware grant. Use a clean non-default
+candidate worktree at the full SHA. Preserve prior runner results/sidecars outside the
+attempt; the command refuses stale outputs. Never run concurrent arms.
 
-**Installed orchestration during cutover:** the following commands still select
-registered claims, generate evidence, promote on a new local branch and read the
-old closure/90-day gate. #2262 owns replacing that behavior and the history writer;
-#2264/operator owns the eventual authorized core release window. These commands
-remain available for authorized attempts under their installed contract, but are
-not a new exact-tag release command. Preserve the preflight, named arm, recovery,
-baseline and authorization controls below during the replacement.
+The operator supplies an external format-1 JSON verification plan with exactly
+`format_version`, `candidate`, `arms` and `requirements`. Each requirement has an
+`operation`, `scenario` and nonempty `assertions` array. Operations exactly cover the
+core table in the tested candidate's ADR 0454, without a hard-coded count; scenarios
+and assertions describe actual required postconditions. Power-on includes the explicit
+`network-boot-started` assertion. Existing scenario templates are inventory, not evidence.
+#2264/operator owns actual plan selection and any missing hardware scenarios.
 
-For the installed workflow, name and freeze its candidate as the legacy
-[freeze procedure](development.md#freeze) describes. Create a separate non-default
-worktree at that commit and run `just setup`.
-At its root, use the normal runner configuration above and a clean tracked, staged
-and untracked tree. `origin/HEAD` must identify the default branch. Commit the release's
-claims file under `docs/capabilities/releases/` first; its validated triples determine
-the arm list. The following uses `vX.Y.Z.json` as a filename placeholder.
-
-Choose a new `promotion/` branch name and an existing physical mode-0700 directory
-outside the checkout for private output. Preserve prior selected-arm results and
-sidecars, and any prior round2/vmedia outputs, outside this attempt: the command
-refuses them rather than risk using stale runner state. Do not run concurrent arms.
+Set `VERIFICATION_PLAN` to this plan file and `WINDOW_PRIVATE` to an existing physical
+mode-0700 directory outside the candidate checkout:
 
 ```sh
 uv run --no-sync python scripts/run_release_window.py \
-  --claims docs/capabilities/releases/vX.Y.Z.json \
-  --branch promotion/release-X-Y-Z --output-dir "$WINDOW_PRIVATE" --dry-run
+  --plan "$VERIFICATION_PLAN" --output-dir "$WINDOW_PRIVATE" --dry-run
 ```
 
-Set `WINDOW_PRIVATE` to that private directory before the command. Dry-run requires
-valid local configuration but contacts no HMC, launches no arm and creates no output.
-Its JSON contains private mutation descriptions: retain it locally. Have the operator
-review the arm details below and the exact candidate, arms and mutation boundary.
-Save only its `authorization` object in a private JSON file, set `authorized` to
-`true`, and explicitly set `vios_access` to `true` when the selection includes round2,
-vmedia, sriov, profiles, vios-backup, network, storage, lpar-power or logical-workflow;
-otherwise keep
-it `false`. Keep the remaining fields unchanged. The file must match the derived
-candidate and boundary exactly; a general approval or dry run is not authorization.
-Set `WINDOW_AUTHORIZATION` to that file's path, then run once per authorized attempt:
+Dry run validates local configuration but launches no hardware phase or output. Its
+JSON contains private mutation descriptions. Save only its `authorization` object in
+a private file; set `authorized` to true and explicitly set `vios_access` to true when
+the listed arms include VIOS baselines. Keep the candidate, entire verification plan,
+arms and mutation boundary unchanged. The authorization must match exactly.
+Set `WINDOW_AUTHORIZATION` to that file, then invoke once for that authorized attempt:
 
 ```sh
 uv run --no-sync python scripts/run_release_window.py \
-  --claims docs/capabilities/releases/vX.Y.Z.json \
-  --branch promotion/release-X-Y-Z --output-dir "$WINDOW_PRIVATE" \
+  --plan "$VERIFICATION_PLAN" --output-dir "$WINDOW_PRIVATE" \
   --authorization "$WINDOW_AUTHORIZATION"
 ```
 
-The command captures independent before-baselines for the selected systems, including
-all discovered VIOS partitions there when a VIOS-bearing arm is selected. It then runs
-each selected arm in named-wrapper order: preflight → arm → recovery. After successful
-arms and clean recovery it captures and compares after-baselines, generates evidence,
-promotes onto the new local branch and reads the claimed-set gate. No push or tag occurs.
+The window captures independent before-baselines, then runs each arm in named-wrapper
+order: preflight → arm → recovery. An attempted arm gets recovery even after failure
+or catchable interruption once its child terminates. Successful recovery precedes
+after-baselines and comparison, filtered Markdown/JSON matrices and exact-candidate
+coverage validation. It snapshots the authorized plan privately, so a mutable external
+plan cannot weaken the final check. It creates no branch, commit, tag or publication.
 
-An attempted arm gets recovery even after failure or catchable interruption, once
-its child has terminated. A failed phase or non-clean recovery stops later arms and
-promotion; drift or an unreadable baseline is not waivable by prose. SIGKILL, host loss
-or an unreaped child cannot guarantee recovery: inspect the retained artifacts and
-perform section 4 before another attempt. There is no automatic resume or rollback.
-A failed promotion or final gate may leave an unpushed promotion branch to inspect.
+Failed phases, unreadable recovery, baseline drift and missing required coverage hold
+the window. SIGKILL, host loss or an unreaped child can prevent automatic recovery;
+inspect retained artifacts and complete section 4 before another authorized attempt.
+There is no automatic resume or rollback. Current arms lack asserted network-boot
+coverage, so their existing output alone cannot qualify the whole core release.
 
-Logs, before/after snapshots, filtered matrices and `summary.json` go in a new private
-`window-` subdirectory beneath `WINDOW_PRIVATE`; raw results and observation sidecars
-remain ignored at checkout root. Exit 0 means the window passed, 1 means a phase failed,
-and 2 means configuration/authorization, execution setup or summary handling failed.
-Read the private phase summary and logs; never infer clean hardware from process exit alone.
-Review the promotion diff and actual evidence before publishing its PR. See
-[Recording an observation](capabilities/README.md#recording-an-observation) for the
-allowlist and snapshot rules. The old tag procedure still requires its own gate
-read; that gate does not
-establish ADR 0454 exact-tag qualification.
+Logs, baselines, filtered matrices, the plan snapshot, coverage and `summary.json` go
+in a private `window-` subdirectory. Raw results/sidecars remain ignored at checkout root.
+Exit 0 means the phases and coverage passed, 1 means a phase failed, and 2 means a
+configuration/authorization/setup/summary failure. Inspect the private evidence; process
+exit alone is not proof of clean hardware. Publish only generated filtered matrices.
+History append and later exact-tag binding follow [release verification](development.md#evidence-gate).
 
 ### Named arms
 
@@ -1459,7 +1435,7 @@ record instead (see [the #1856 outcomes](#recorded-source-outcomes-1856)). A
 refused document cannot support a release claim. After recovery, obtain
 authorization for a new attempt using the current runner before trying to replace that evidence.
 
-If the header says **tree was dirty**, `src/` or `scripts/` had uncommitted
+If the header says **tree was dirty**, the candidate tree had uncommitted
 changes, so the SHA does not name the code that ran. Do not cite it as clean
 candidate evidence. Recover first; a replacement run needs a clean committed candidate
 and explicit operator authorization.
@@ -1480,7 +1456,7 @@ results JSON itself into a pull request, issue, or any public location.**
 The bare-CEC arm also runs the installed CLI's `lpars state`, `lpars refcodes` and
 `jobs show` paths against its existing fixture and activation job. Their asserted
 `record_verified` observations remain separate `cli_observation` raw result rows;
-they do not replace MCP catalog sidecars or acquire MCP closure currency. The private
+they retain distinct CLI scenarios and do not substitute for MCP assertions. The private
 window summary reports `exercised: bare-cec CLI at candidate` or an explicit CLI gap
 for each claim. A dry run reports gaps because no wrapper has run yet. Remaining
 wrappers are unverified; historical v0.1.0's 15 claims remain MCP-only. Cite the
@@ -1489,7 +1465,7 @@ actual candidate and state the CLI gaps in release evidence.
 ## 4. Confirm the system is clean
 
 Run this after every attempted arm, including one that looked fine, before the next
-arm or evidence promotion. The release-window command does so automatically. Pass the arm's
+arm or positive history append. The release-window command does so automatically. Pass the arm's
 own results document:
 
 ```sh

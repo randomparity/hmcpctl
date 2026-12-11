@@ -8,5 +8,5 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_list_memory_pools` | `read` | `memory_pool.list` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List the shared memory pool rows of a managed system. |
-| `hmc_remove_memory_pool` | `destructive` | `memory_pool.remove` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Remove the system's shared memory pool after server-side validation. |
+| `hmc_list_memory_pools` | `read` | `memory_pool.list` | `managed_system` | `implemented` | `hardware-verified (last 2026-11-19T16:41:57.667662Z)` | `existing-runtime-guards` | List the shared memory pool rows of a managed system. |
+| `hmc_remove_memory_pool` | `destructive` | `memory_pool.remove` | `managed_system` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Remove the system's shared memory pool after server-side validation. |

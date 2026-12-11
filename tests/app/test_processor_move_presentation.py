@@ -417,4 +417,4 @@ def test_processor_move_metadata_binding():
         "force",
     }
     assert all(item["constraint"].strip() for item in variants[0]["parameters"])
-    assert entry["evidence"] == []
+    assert set(entry) == {"operation", "implementation"}

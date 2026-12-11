@@ -8,4 +8,4 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_list_resource_roles` | `read` | `resource_role.list` | `console` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List ResourceRole children of a management console. |
+| `hmc_list_resource_roles` | `read` | `resource_role.list` | `console` | `implemented` | `hardware-verified (last 2026-10-07T18:35:02Z)` | `existing-runtime-guards` | List ResourceRole children of a management console. |

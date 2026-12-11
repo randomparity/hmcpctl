@@ -8,6 +8,6 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_assign_sriov_logical_port` | `mutate` | `sriov.assign_logical_port` | `lpar` | `implemented` | `unevidenced` | `existing-runtime-guards` | Assign an evidence-backed Ethernet SR-IOV logical port. |
-| `hmc_set_sriov_adapter_mode` | `mutate` | `sriov.set_mode` | `managed_system` | `partial` | `unevidenced` | `existing-runtime-guards` | Verify that a physical adapter is already in the requested mode. |
-| `hmc_unassign_sriov_logical_port` | `mutate` | `sriov.unassign_logical_port` | `lpar` | `partial` | `unevidenced` | `existing-runtime-guards` | Unassign a profile logical port on a Not Activated LPAR. |
+| `hmc_assign_sriov_logical_port` | `mutate` | `sriov.assign_logical_port` | `lpar` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Assign an evidence-backed Ethernet SR-IOV logical port. |
+| `hmc_set_sriov_adapter_mode` | `mutate` | `sriov.set_mode` | `managed_system` | `partial` | `never-on-hardware` | `existing-runtime-guards` | Verify that a physical adapter is already in the requested mode. |
+| `hmc_unassign_sriov_logical_port` | `mutate` | `sriov.unassign_logical_port` | `lpar` | `partial` | `never-on-hardware` | `existing-runtime-guards` | Unassign a profile logical port on a Not Activated LPAR. |

@@ -82,9 +82,8 @@ def test_cli_capability_rows_group_sorted_tools_and_project_once_per_operation(
         calls.append(operation)
         return OperationMaturity(
             implementation="implemented",
-            verification="stale" if operation == "zeta.read" else "current",
+            verification="never-on-hardware",
             runtime_eligibility="existing-runtime-guards",
-            reason="age-exceeded" if operation == "zeta.read" else None,
         )
 
     monkeypatch.setattr(capability_commands, "operation_maturity", project)
@@ -99,16 +98,21 @@ def test_cli_capability_rows_group_sorted_tools_and_project_once_per_operation(
             "operation": "alpha.read",
             "tools": ["tool_a", "tool_b"],
             "implementation": "implemented",
-            "verification": "current",
+            "verification": "never-on-hardware",
             "runtime_eligibility": "existing-runtime-guards",
+            "first": [],
+            "last": [],
+            "release": None,
         },
         {
             "operation": "zeta.read",
             "tools": ["tool_z"],
             "implementation": "implemented",
-            "verification": "stale",
+            "verification": "never-on-hardware",
             "runtime_eligibility": "existing-runtime-guards",
-            "reason": "age-exceeded",
+            "first": [],
+            "last": [],
+            "release": None,
         },
     ]
     assert calls == ["alpha.read", "zeta.read"]
@@ -248,21 +252,48 @@ def test_mcp_discovery_adds_shared_maturity_after_ceiling_filtering() -> None:
     assert "hmc_delete_lpar" not in discovered
 
 
-@pytest.mark.parametrize("verification", ["current", "failed"])
+@pytest.mark.parametrize(
+    "verification", ["never-on-hardware", "hardware-verified", "verified-at-v0.1.0"]
+)
 def test_cli_and_mcp_keep_historical_verification(tmp_path, monkeypatch, verification):
     document = {
-        "format_version": 1,
+        "format_version": 2,
         "runtime_eligibility": "existing-runtime-guards",
         "operations": [
             {
                 "operation": "system.list",
                 "implementation": "implemented",
                 "verification": verification,
-                "reason": None,
-                "observed_at": "2000-01-01T00:00:00Z",
+                "first": [],
+                "last": [],
+                "release": None,
             }
         ],
     }
+    if verification == "hardware-verified":
+        row = {
+            "id": "a" * 64,
+            "operation": "system.list",
+            "observed_at": "2000-01-01T00:00:00Z",
+            "tested_commit": "b" * 40,
+            "scenario": "st1-system-inventory",
+            "provenance": {
+                "kind": "generated-matrix",
+                "reference": "https://github.com/randomparity/hmcpctl/issues/2264#issuecomment-123",
+                "source_sha256": "c" * 64,
+                "event": "row-system",
+                "limitations": [],
+                "recovery_reference": None,
+            },
+        }
+        document["operations"][0].update(first=[row], last=[row])
+    if verification.startswith("verified-at-"):
+        document["operations"][0]["release"] = {
+            "tag": "v0.1.0",
+            "tested_commit": "b" * 40,
+            "reference": "https://github.com/randomparity/hmcpctl/releases/tag/v0.1.0",
+            "matrix_sha256": ["c" * 64],
+        }
     (tmp_path / "_operation_maturity.json").write_text(json.dumps(document))
     monkeypatch.setattr(operation_maturity.resources, "files", lambda _: tmp_path)
     name = "hmc_list_systems"

@@ -22,7 +22,7 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 The maturity fields come from the [canonical HMC reference capability ledger](../capabilities/README.md). They report evidence, not permission to run an operation.
 
 - **Implementation:** `unrecorded`, `absent`, `partial`, or `implemented`.
-- **Verification:** `unrecorded`, `unevidenced`, `current`, `stale`, or `failed`. A stale value includes `closure-changed` or `age-exceeded` in parentheses.
+- **Verification:** `never-on-hardware`, `hardware-verified` (with its last observation date), or `verified-at-vX.Y.Z`. Historical provenance and exact-tag evidence remain separate.
 - **Runtime eligibility:** `existing-runtime-guards`; authorization, ownership, validation, capability, and safety checks remain authoritative.
 
 ## Domains

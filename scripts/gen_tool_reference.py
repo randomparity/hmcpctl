@@ -98,7 +98,6 @@ class ToolRecord:
     target_kind: str
     implementation: str
     verification: str
-    verification_reason: str | None
     runtime_eligibility: str
     exposed_by_default: bool
     listed_by_default: bool
@@ -162,8 +161,7 @@ def build_records(
                 operation=operation,
                 target_kind=security[name].target_kind,
                 implementation=maturity.implementation,
-                verification=maturity.verification,
-                verification_reason=maturity.reason,
+                verification=maturity.label,
                 runtime_eligibility=maturity.runtime_eligibility,
                 exposed_by_default=exposed,
                 listed_by_default=exposed and name in primary,
@@ -310,10 +308,8 @@ def _enablement_note(members: Iterable[ToolRecord]) -> list[str]:
 
 
 def _verification(record: ToolRecord) -> str:
-    """Render a bounded stale reason without merging maturity dimensions."""
-    if record.verification_reason is None:
-        return record.verification
-    return f"{record.verification} ({record.verification_reason})"
+    """Render the packaged historical or exact-tag hardware state."""
+    return record.verification
 
 
 def _render_index(groups: Mapping[str, list[ToolRecord]]) -> str:
@@ -365,9 +361,9 @@ def _render_index(groups: Mapping[str, list[ToolRecord]]) -> str:
                 "`implemented`."
             ),
             (
-                "- **Verification:** `unrecorded`, `unevidenced`, `current`, `stale`, "
-                "or `failed`. A stale value includes `closure-changed` or "
-                "`age-exceeded` in parentheses."
+                "- **Verification:** `never-on-hardware`, `hardware-verified` "
+                "(with its last observation date), or `verified-at-vX.Y.Z`. "
+                "Historical provenance and exact-tag evidence remain separate."
             ),
             (
                 "- **Runtime eligibility:** `existing-runtime-guards`; authorization, "

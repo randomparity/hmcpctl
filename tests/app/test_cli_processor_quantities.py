@@ -246,10 +246,11 @@ def test_processor_quantity_metadata_binding():
         "force",
     }
     assert all(item["constraint"].strip() for item in parameters)
-    assert {item["scenario"] for item in entry["evidence"]} == {"st39-lpar-config"}
+    assert set(entry) == {"operation", "implementation"}
     projection = json.loads(
         (root / "src/hmcpctl/_operation_maturity.json").read_text()
     )["operations"]
     current = next(row for row in projection if row["operation"] == "lpar.dlpar_proc")
     assert current["implementation"] == "implemented"
-    assert current["verification"] == "stale" and current["reason"] == "closure-changed"
+    assert current["verification"] == "hardware-verified"
+    assert {item["scenario"] for item in current["last"]} == {"st39-lpar-config"}

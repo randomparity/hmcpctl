@@ -29,12 +29,8 @@ def capability_rows(
         row: dict[str, object] = {
             "operation": operation,
             "tools": sorted(tools_by_operation[operation]),
-            "implementation": maturity.implementation,
-            "verification": maturity.verification,
-            "runtime_eligibility": maturity.runtime_eligibility,
+            **maturity.metadata(),
         }
-        if maturity.reason is not None:
-            row["reason"] = maturity.reason
         rows.append(row)
     return rows
 
@@ -59,7 +55,7 @@ def capabilities(
             str(row["operation"]),
             ", ".join(cast(list[str], row["tools"])),
             str(row["implementation"]),
-            str(row["verification"]),
+            operation_maturity(str(row["operation"])).label,
             str(row["runtime_eligibility"]),
         )
     console.print(table)

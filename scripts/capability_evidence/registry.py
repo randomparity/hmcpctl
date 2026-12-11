@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import ast
 import inspect
-import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from types import ModuleType
 from typing import cast
 
@@ -181,69 +179,3 @@ def discover_observation_sites() -> dict[tuple[str, int], str]:
                 )
             sites[key] = scenario
     return sites
-
-
-def release_routes() -> set[tuple[str, str, str]]:
-    from live_test.runner import RELEASE_SCENARIO_SUBTASKS, SUBTASK_GROUPS, SUBTASKS
-
-    routes: set[tuple[str, str, str]] = set()
-    seen: set[str] = set()
-    for subtask in set(RELEASE_SCENARIO_SUBTASKS.values()):
-        module = inspect.getmodule(SUBTASKS[subtask])
-        for operation, _row, scenario in _module_observation_sites(module):
-            if RELEASE_SCENARIO_SUBTASKS.get(scenario) != subtask:
-                continue
-            seen.add(scenario)
-            for arm, tasks in SUBTASK_GROUPS.items():
-                # The dedicated arm precedes bare-CEC in all; its row 29 makes
-                # exercise_bare_cec skip to preserve the first fixture's recovery data.
-                if arm == "all" and scenario == "st35-bare-cec":
-                    continue
-                if subtask in tasks:
-                    routes.add((operation, arm, scenario))
-    if seen != set(RELEASE_SCENARIO_SUBTASKS):
-        raise InventoryError(
-            "release scenario registration has no record_verified declaration"
-        )
-    return routes
-
-
-def load_release_claims(
-    path: Path, operations: Collection[str]
-) -> list[dict[str, str]]:
-    document = capability_schema.load_json(path)
-    if path.suffix != ".json" or not re.fullmatch(
-        r"v[A-Za-z0-9][A-Za-z0-9.+-]*", path.stem
-    ):
-        raise InventoryError(f"{path}: invalid release claims filename")
-    if (
-        set(document) != {"format_version", "operations"}
-        or type(document.get("format_version")) is not int
-        or document["format_version"] != 1
-        or not isinstance(document.get("operations"), list)
-    ):
-        raise InventoryError(f"{path}: invalid release claims format")
-    routes = release_routes()
-    seen: set[str] = set()
-    result: list[dict[str, str]] = []
-    for row in cast(list[object], document["operations"]):
-        if (
-            not isinstance(row, dict)
-            or set(row) != {"operation", "arm", "scenario"}
-            or any(not isinstance(value, str) or not value for value in row.values())
-        ):
-            raise InventoryError(f"{path}: invalid release claim row")
-        operation, arm, scenario = (
-            row[key] for key in ("operation", "arm", "scenario")
-        )
-        if operation not in operations:
-            raise InventoryError(f"{path}: unknown claimed operation {operation!r}")
-        if operation in seen:
-            raise InventoryError(f"{path}: duplicate claimed operation {operation!r}")
-        if (operation, arm, scenario) not in routes:
-            raise InventoryError(
-                f"{path}: unknown release claim route {(operation, arm, scenario)!r}"
-            )
-        seen.add(operation)
-        result.append(row)
-    return result

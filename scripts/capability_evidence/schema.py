@@ -5,21 +5,18 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeGuard
 
 MATURITY_STATES = {"absent", "partial", "implemented"}
-EVIDENCE_CHANNELS = {"contract-review", "automated", "live"}
+EVIDENCE_CHANNELS = {"live"}
 EVIDENCE_RESULTS = {"failed", "passed"}
 SHA_1 = re.compile(r"[0-9a-f]{40}")
-SHA_256 = re.compile(r"[0-9a-f]{64}")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
-#: `maturity.json` alone moves to format 4 (ADR 0186, after ADR 0132's format 3);
-#: the other three catalogs are unchanged and stay at 1.
-MATURITY_FORMAT_VERSION = 4
-#: The exact key set of a format 4 observation. There is one observation shape:
-#: ADR 0126's `not-run` placeholder is dropped rather than carried forward.
+#: Implementation-only catalog; hardware history and live sidecars are separate.
+MATURITY_FORMAT_VERSION = 5
+#: Current live sidecar shape, with asserted postconditions and no closure currency.
 ATTEMPTED_KEYS = {
     "id",
     "channel",
@@ -31,7 +28,6 @@ ATTEMPTED_KEYS = {
     "hardware_family",
     "schema_version",
     "cleanup",
-    "closure_fingerprint",
     "assertions",
 }
 CLEANUP = {"not-run", "not-required", "failed", "passed"}
@@ -39,13 +35,6 @@ OBSERVATION_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 SCENARIO_ID = re.compile(r"st\d+-[a-z0-9-]+")
 ASSERTION_ID = re.compile(r"[a-z][a-z0-9-]{1,62}[a-z0-9]")
 GAP_VARIANT = re.compile(r"[a-z][a-z0-9-]{0,63}")
-CONFIRMATION_KEYS = {
-    "tested_commit",
-    "observed_at",
-    "hmc_release",
-    "hardware_family",
-    "closure_fingerprint",
-}
 #: Narrow grammars, not a permissive character class with an address rejection:
 #: `[A-Za-z0-9 ._-]{0,39}` admits a hostname, a serial and a location code
 #: verbatim while rejecting only a dotted quad.
@@ -54,8 +43,6 @@ HARDWARE_FAMILY = re.compile(r"POWER\d+")
 #: What a run may record for `HMC_SCHEMA_VERSION` (ADR 0186): the header token, or
 #: the run header's own rendering of an unset or empty variable.
 SCHEMA_VERSION = re.compile(r"V\d+(?:_\d+)+|\(not set\)")
-#: Carried by observations stored before format 4; the runner never writes it.
-UNRECORDED_SCHEMA_VERSION = "unrecorded"
 
 
 class InventoryError(ValueError):
@@ -128,15 +115,6 @@ def scope_identity(
     value: object, label: str, errors: list[str], *, missing: bool = False
 ) -> tuple[object, ...] | None:
     keys = {"variant", "parameters"}
-    if missing and isinstance(value, dict) and "confirmation" in value:
-        keys.add("confirmation")
-        validate_confirmation(value["confirmation"], label, errors)
-        if value.get("parameters") != [] or not matches(
-            GAP_VARIANT, value.get("variant")
-        ):
-            errors.append(
-                f"{label}: confirmed gaps require a closed variant and empty parameters"
-            )
     if not exact_keys(value, keys, label, errors):
         return None
     variant = value["variant"]
@@ -208,34 +186,13 @@ def _validate_timestamp(
         return None
 
 
-def validate_confirmation(value: object, label: str, errors: list[str]) -> None:
-    if not exact_keys(value, CONFIRMATION_KEYS, label, errors):
-        return
-    for field, pattern in (
-        ("tested_commit", SHA_1),
-        ("closure_fingerprint", SHA_256),
-        ("hmc_release", HMC_RELEASE),
-        ("hardware_family", HARDWARE_FAMILY),
-    ):
-        if not matches(pattern, value[field]):
-            errors.append(f"{label}: invalid confirmation {field}")
-    observed_at = _validate_timestamp(value["observed_at"], label, errors)
-    if observed_at is not None and observed_at > datetime.now(UTC):
-        errors.append(f"{label}: confirmation observed_at must not be in the future")
-
-
 def validate_observation(
     observation: object,
     operation: str,
     evidence_ids: set[str],
     errors: list[str],
 ) -> None:
-    """Validate one format 4 observation against its single closed shape.
-
-    `maturity.json` can be promoted from runner output or hand-edited, so
-    every bound the runner applies on the way out is applied again here: the
-    validator is the only check a hand-authored record ever meets.
-    """
+    """Validate a live sidecar observation before generating filtered evidence."""
     if not exact_keys(
         observation, ATTEMPTED_KEYS, f"maturity operation {operation} evidence", errors
     ):
@@ -263,20 +220,14 @@ def validate_observation(
         errors.append(f"{label}: scenario must match st<n>-<slug>")
     if not matches(SHA_1, observation["tested_commit"]):
         errors.append(f"{label}: tested_commit must be a full SHA")
-    if not matches(SHA_256, observation["closure_fingerprint"]):
-        errors.append(f"{label}: closure_fingerprint must be a full SHA-256")
     _validate_timestamp(observation["observed_at"], label, errors)
     if not matches(HMC_RELEASE, observation["hmc_release"]) or not matches(
         HARDWARE_FAMILY, observation["hardware_family"]
     ):
         errors.append(f"{label}: environment values do not match their grammar")
     schema_version = observation["schema_version"]
-    if schema_version != UNRECORDED_SCHEMA_VERSION and not matches(
-        SCHEMA_VERSION, schema_version
-    ):
-        errors.append(
-            f"{label}: schema_version must be V<n>_<n>[_<n>...], (not set) or unrecorded"
-        )
+    if not matches(SCHEMA_VERSION, schema_version):
+        errors.append(f"{label}: schema_version must be V<n>_<n>[_<n>...] or (not set)")
     if not one_of(observation["cleanup"], CLEANUP):
         errors.append(f"{label}: invalid cleanup")
     _validate_assertions(observation, label, errors)
@@ -308,13 +259,10 @@ def validate_maturity(
     errors: list[str],
 ) -> None:
     seen: set[str] = set()
-    evidence_ids: set[str] = set()
     for record in records:
         operation = record.get("operation")
         label = f"maturity operation {operation}"
-        if not exact_keys(
-            record, {"operation", "implementation", "evidence"}, label, errors
-        ):
+        if not exact_keys(record, {"operation", "implementation"}, label, errors):
             continue
         if not nonempty(operation):
             errors.append(f"{label}: operation must be a non-empty string")
@@ -325,9 +273,3 @@ def validate_maturity(
             errors.append(f"{label}: unknown operation")
         seen.add(operation)
         _validate_implementation(record, label, errors)
-        evidence = record["evidence"]
-        if not isinstance(evidence, list):
-            errors.append(f"{label}: evidence must be a list")
-            continue
-        for observation in evidence:
-            validate_observation(observation, str(operation), evidence_ids, errors)

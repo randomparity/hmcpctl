@@ -18,10 +18,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import hardware_matrix
 import live_test_preflight as preflight
-from capability_evidence import registry as capability_registry
 from capability_evidence import schema as capability_schema
-from live_test import baseline, cli, runner
+from live_test import baseline, cli, evidence, runner
 from live_test import config as live_config
 
 from hmcpctl.config import HMCConfig
@@ -113,21 +113,19 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         root, "status", "--porcelain", "--untracked-files=all"
     ):
         raise WindowError("use a clean non-default candidate branch")
-    if not args.branch.startswith("promotion/"):
-        raise WindowError("choose a new branch below promotion/")
-    git(root, "check-ref-format", "--branch", args.branch)
-    if git(root, "branch", "--list", args.branch):
-        raise WindowError("promotion branch already exists")
-    claims = args.claims.resolve(strict=True)
-    if claims.parent != root / "docs/capabilities/releases" or args.claims.is_symlink():
-        raise WindowError("claims must be a committed release file in this checkout")
-    git(root, "ls-files", "--error-unmatch", str(claims.relative_to(root)))
-    rows = capability_registry.load_release_claims(
-        claims, {tool.operation for tool in capability_registry.discover_registry()}
+    candidate = git(root, "rev-parse", "HEAD")
+    if args.plan.is_symlink() or not args.plan.is_file():
+        raise WindowError("verification plan must be a regular external file")
+    plan_path = evidence._physical_destination(args.plan)
+    physical_root = evidence._physical_destination(root)
+    if physical_root == plan_path or physical_root in plan_path.parents:
+        raise WindowError(
+            "verification plan must remain outside the candidate checkout"
+        )
+    verification_plan = hardware_matrix.validate_plan(
+        read_json(plan_path, 1024 * 1024), root, candidate
     )
-    selected = {row["arm"] for row in rows}
-    if not selected or not selected <= ARMS.keys():
-        raise WindowError("claims must select supported named arms")
+    selected = set(verification_plan["arms"])
     arms = [arm for arm in ARMS if arm in selected]
     stale = {"round2", "vmedia", *arms}
     if any(
@@ -177,7 +175,8 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
                 "read-only baseline of VIOS partitions on the selected systems, including mappings and volumes"
             )
     authorization = {
-        "candidate": git(root, "rev-parse", "HEAD"),
+        "candidate": candidate,
+        "verification_plan": verification_plan,
         "arms": arms,
         "mutation_boundary": boundary,
         "authorized": False,
@@ -185,9 +184,10 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     }
     return {
         "root": root,
-        "claims": claims,
-        "cli_coverage": cli_coverage([row["operation"] for row in rows], [], ""),
-        "branch": args.branch,
+        "plan_path": plan_path,
+        "cli_coverage": cli_coverage(
+            [row["operation"] for row in verification_plan["requirements"]], [], ""
+        ),
         "systems": systems,
         "authorization": authorization,
     }
@@ -249,17 +249,20 @@ def authorize(plan: Mapping[str, Any], path: Path | None) -> None:
 
 
 def private_directory(path: Path, root: Path) -> Path:
+    message = (
+        "output must be an existing physical mode-0700 directory outside the checkout"
+    )
     if (
         path.is_symlink()
         or not path.is_dir()
-        or path.resolve() == root
-        or root in path.resolve().parents
         or stat.S_IMODE(path.stat().st_mode) != 0o700
     ):
-        raise WindowError(
-            "output must be an existing physical mode-0700 directory outside the checkout"
-        )
-    return Path(tempfile.mkdtemp(prefix="window-", dir=path.resolve()))
+        raise WindowError(message)
+    destination = evidence._physical_destination(path)
+    candidate = evidence._physical_destination(root)
+    if destination == candidate or candidate in destination.parents:
+        raise WindowError(message)
+    return Path(tempfile.mkdtemp(prefix="window-", dir=destination))
 
 
 class Execution:
@@ -479,32 +482,32 @@ def run_window(plan: dict[str, Any], execution: Execution) -> bool:
             f"{arm}-evidence", ["scripts/live_test_evidence.py", result], markdown=True
         ):
             return False
-    if git(plan["root"], "rev-parse", "HEAD") != plan["authorization"]["candidate"]:
-        raise WindowError("candidate changed during the window; promotion refused")
-    if not execution.run(
-        "promotion",
-        [
-            "scripts/promote_live_observations.py",
-            "--claims",
-            plan["claims"],
-            "--branch",
-            plan["branch"],
-            "--window-complete",
-            "--recovery-confirmed",
-            *results,
-        ],
-    ):
-        return False
-    return execution.run(
-        "claimed-set-gate",
-        ["scripts/check_capability_inventory.py", "--require-current", plan["claims"]],
-    )
+        matrix = execution.output / f"{arm}-matrix.json"
+        if not execution.run(
+            f"{arm}-matrix",
+            ["scripts/hardware_matrix.py", "matrix", result, "--output", matrix],
+        ):
+            return False
+    if git(plan["root"], "rev-parse", "HEAD") != plan["authorization"][
+        "candidate"
+    ] or git(plan["root"], "status", "--porcelain", "--untracked-files=all"):
+        raise WindowError("candidate changed during the window; qualification refused")
+    arguments = [
+        "scripts/hardware_matrix.py",
+        "qualify",
+        "--plan",
+        plan["plan_path"],
+        "--output",
+        execution.output / "candidate-coverage.json",
+    ]
+    for arm in arms:
+        arguments.extend(["--matrix", execution.output / f"{arm}-matrix.json"])
+    return execution.run("candidate-coverage", arguments)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--claims", type=Path, required=True)
-    parser.add_argument("--branch", required=True)
+    parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--authorization", type=Path)
@@ -529,8 +532,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                             "preflight/arm/recovery",
                             "compare",
                             "evidence",
-                            "promotion",
-                            "claimed-set-gate",
+                            "filtered-matrices",
+                            "candidate-coverage",
                         ],
                     },
                     indent=2,
@@ -543,6 +546,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.signal(sig, execution.interrupt)
+        snapshot = execution.output / "verification-plan.json"
+        with snapshot.open("x") as stream:
+            json.dump(plan["authorization"]["verification_plan"], stream)
+        plan["plan_path"] = snapshot
         passed = run_window(plan, execution)
         exit_code = 0 if passed else 1
     except live_config.LiveInputError as error:

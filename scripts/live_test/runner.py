@@ -160,7 +160,6 @@ from live_test.observation import (
     Assertion,
     CallFailure,
     ExpectedOutcome,
-    KnownGap,
     classify_failure,
     grade_assertions,
     plain_data,
@@ -487,7 +486,6 @@ class RunState:
     results: list[dict[str, Any]] = field(default_factory=list)
     observations: list[dict[str, Any]] = field(default_factory=list)
     gaps: list[dict[str, Any]] = field(default_factory=list)
-    known_gaps: set[tuple[str, str]] = field(default_factory=set)
     schemas: dict[str, dict[str, Any]] = field(default_factory=dict)
     iso_http_server: IsoHttpServer = field(default_factory=IsoHttpServer)
     # The `--group` this run was dispatched with; a system-wide step gates on it.
@@ -505,7 +503,6 @@ class RunState:
         tool: str,
         *,
         expected: Sequence[ExpectedOutcome] = (),
-        reuse_gaps: bool = True,
         **kwargs: Any,
     ) -> tuple[str, Any]:
         """Call a tool; normalize successful data and retain structured failures."""
@@ -520,13 +517,6 @@ class RunState:
             return "FAIL", CallFailure(
                 "InvalidDispatch", "; ".join(problems), "", None, False
             )
-        if reuse_gaps:
-            for outcome in expected:
-                if (
-                    not outcome.transient
-                    and (outcome.operation, outcome.variant) in self.known_gaps
-                ):
-                    return "SKIP", KnownGap(outcome)
         try:
             result = await client.call_tool(tool, kwargs)
             if hasattr(result, "data") and result.data is not None:
@@ -611,9 +601,6 @@ class RunState:
         recorded before any declaration is consulted — that is the substitution
         the old substring match allowed.
         """
-        if status == "SKIP" and isinstance(data, KnownGap):
-            self.skip(subtask, tool, f"known gap: {data.outcome.reason}")
-            return
         if (
             status == "FAIL"
             and isinstance(data, CallFailure)
@@ -673,7 +660,7 @@ class RunState:
         )
         recorded = {
             "operation": operation,
-            # ``tested_commit``, ``closure_fingerprint``, ``hmc_release``,
+            # ``tested_commit``, ``hmc_release``,
             # ``hardware_family`` and ``schema_version`` are filled at emission;
             # ``channel`` is not derivable there, so it is written here.
             "observation": {
@@ -769,21 +756,6 @@ _SCENARIO_MODULES = frozenset(inspect.getmodule(task) for task in SUBTASKS.value
 
 # New registrations require an explicit decision before joining the default run.
 DEFAULT_SUBTASKS = (*range(26), *range(37, 44), *range(47, 52))
-
-
-# Release-selectable scenarios; numbers are dispatcher subtasks, not result row IDs.
-RELEASE_SCENARIO_SUBTASKS = {
-    "st1-system-inventory": 1,
-    "st1-lpar-inventory": 1,
-    "st29-dedicated-pcie": 24,
-    "st29-pcie-inventory": 24,
-    "st35-bare-cec": 25,
-    "st36-io-slots": 24,
-    "st41-lpar-power": 41,
-    "st1-logical-inventory": 1,
-    "st1-lpar-plan": 1,
-    "st73-logical-workflow": 73,
-}
 
 
 SUBTASK_GROUPS: dict[str, list[int]] = {
@@ -1292,13 +1264,10 @@ async def _execute_run(
         validate_iso_bind_selection(config, subtask_filter, group)
         scenario_validation.validate_declared_outcomes(_SCENARIO_MODULES)
         repo_root = evidence.repository_root()
-        known_gaps = (
-            evidence.load_known_gaps(environment, repo_root) if repo_root else set()
-        )
     except (OSError, ValueError) as exc:
         print(f"❌ {redact_failure_text(str(exc))}")
         return 1
-    state = RunState(config=config, known_gaps=known_gaps, group=group)
+    state = RunState(config=config, group=group)
     state.hmc_config = hmc_config
     print(f"Starting live integration tests at {datetime.now(UTC).isoformat()}")
     schema_version = env_var_value("HMC_SCHEMA_VERSION") or "(not set)"

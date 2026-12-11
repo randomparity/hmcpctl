@@ -12,12 +12,10 @@ import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from capability_evidence import closure as capability_closure
 from capability_evidence import registry as capability_registry
 from capability_evidence import schema as capability_schema
-from capability_evidence import verification as capability_verification
 
 from live_test import config as live_config
 from live_test.capture import destination_is_ignored
@@ -288,7 +286,7 @@ def validate_netboot_destination(
 
 def _tree_is_clean(repo_root: Path) -> bool:
     """Report whether the implementation the observation names is what is committed."""
-    result = _git(repo_root, "status", "--porcelain", "--", "src", "scripts")
+    result = _git(repo_root, "status", "--porcelain", "--untracked-files=all")
     return result.returncode == 0 and not result.stdout.strip()
 
 
@@ -312,7 +310,7 @@ def emit_observations(
         print("no verified observations or confirmed gaps — nothing to write")
         return False
     if not _tree_is_clean(repo_root):
-        print("src/ or scripts/ is modified — observations not written")
+        print("candidate tree is modified — observations not written")
         return False
     # `--results-file` lets an operator name any stem, so no fixed `.gitignore`
     # pattern can establish that the destination is ignored; ask Git instead.
@@ -351,9 +349,6 @@ def emit_observations(
         observation["tested_commit"] = head.stdout.strip()
         observation["hmc_release"], observation["hardware_family"] = environment
         observation["schema_version"] = schema_version
-        observation["closure_fingerprint"] = capability_closure.closure_fingerprint(
-            repo_root, handler.rsplit(".", 1)[0]
-        )
         document.append(
             {"operation": recorded["operation"], "observation": observation}
         )
@@ -368,9 +363,6 @@ def emit_observations(
             "tested_commit": head.stdout.strip(),
             "hmc_release": environment[0],
             "hardware_family": environment[1],
-            "closure_fingerprint": capability_closure.closure_fingerprint(
-                repo_root, handler.rsplit(".", 1)[0]
-            ),
         }
         document.append({"operation": recorded["operation"], "missing_scope": scope})
     if not document:
@@ -382,53 +374,3 @@ def emit_observations(
     )
     print(f"Observations written to {path}")
     return True
-
-
-def load_known_gaps(
-    environment: tuple[str, str] | None,
-    repo_root: Path,
-    catalog_path: Path | None = None,
-) -> set[tuple[str, str]]:
-    document = capability_schema.load_json(
-        catalog_path or repo_root / "docs/capabilities/maturity.json"
-    )
-    errors: list[str] = []
-    capability_schema.exact_keys(
-        document,
-        {"format_version", "admission_policy", "operations"},
-        "maturity.json",
-        errors,
-    )
-    if (
-        type(document.get("format_version")) is not int
-        or document.get("format_version") != capability_schema.MATURITY_FORMAT_VERSION
-        or document.get("admission_policy") != "existing-runtime-guards"
-    ):
-        errors.append("maturity.json: invalid format version or admission policy")
-    records = capability_schema.objects(
-        capability_schema.array(document, "operations", errors),
-        "maturity operations",
-        errors,
-    )
-    handlers = {
-        tool.operation: tool.handler for tool in capability_registry.discover_registry()
-    }
-    capability_schema.validate_maturity(records, set(handlers), errors)
-    if errors:
-        raise ValueError("invalid gap catalog: " + "; ".join(errors))
-    known: set[tuple[str, str]] = set()
-    if environment is not None:
-        for record in records:
-            implementation = cast(dict[str, Any], record["implementation"])
-            operation = cast(str, record["operation"])
-            for scope in implementation["missing_scope"]:
-                if "confirmation" not in scope:
-                    continue
-                fingerprint = capability_closure.closure_fingerprint(
-                    repo_root, handlers[operation].rsplit(".", 1)[0]
-                )
-                if capability_verification.gap_is_current(
-                    scope["confirmation"], environment, fingerprint
-                ):
-                    known.add((operation, scope["variant"]))
-    return known
