@@ -499,14 +499,13 @@ def release_evidence(root: Path, inventory: Path) -> dict[str, Any]:
         records.append(value)
     result: dict[str, Any] = {}
     for value in sorted(records, key=_tag_order):
+        matrix_digests = [digest(item) for item in value["coverage"]["matrices"]]
         for requirement in value["coverage"]["plan"]["requirements"]:
             result[requirement["operation"]] = {
                 "tag": value["tag"],
                 "tested_commit": value["coverage"]["plan"]["candidate"],
                 "reference": value["reference"],
-                "matrix_sha256": [
-                    digest(item) for item in value["coverage"]["matrices"]
-                ],
+                "matrix_sha256": list(matrix_digests),
             }
     return result
 
@@ -526,6 +525,7 @@ def append_history(root: Path, matrix: dict[str, Any], reference: str) -> int:
     existing = history.validate_history(history.load_json(path), context)
     candidates = []
     existing_ids = {row["id"] for row in existing}
+    matrix_digest = digest(value)
     for row in value["observations"]:
         event = "row-" + row["id"]
         if row["result"] != "passed":
@@ -541,7 +541,7 @@ def append_history(root: Path, matrix: dict[str, Any], reference: str) -> int:
             provenance={
                 "kind": "generated-matrix",
                 "reference": reference,
-                "source_sha256": digest(value),
+                "source_sha256": matrix_digest,
                 "event": event,
                 "limitations": [],
                 "recovery_reference": None,

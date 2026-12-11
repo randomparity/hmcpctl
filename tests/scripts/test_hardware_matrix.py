@@ -994,3 +994,35 @@ def test_candidate_inventory_must_be_valid_before_qualification(
     sha = git(root, "rev-parse", "HEAD")
     with pytest.raises(matrix.MatrixError):
         matrix.qualify(plan(sha), [document(sha)], root)
+
+
+@pytest.mark.parametrize("action", ["append", "replay"])
+def test_matrix_digests_are_computed_once_per_document(monkeypatch, candidate, action):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    expected = matrix.digest(value)
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    original = matrix.digest
+    calls = []
+
+    def counted(document):
+        calls.append(document)
+        return original(document)
+
+    monkeypatch.setattr(matrix, "digest", counted)
+    if action == "append":
+        assert matrix.append_history(root, value, REFERENCE) == 2
+        rows = json.loads(
+            (root / "docs/capabilities/hardware-history.json").read_text()
+        )["observations"]
+        assert {row["provenance"]["source_sha256"] for row in rows} == {expected}
+    else:
+        directory = root / "docs/capabilities/releases"
+        directory.mkdir()
+        (directory / "v0.0.1.json").write_text(json.dumps(bound))
+        projected = matrix.release_evidence(root, directory.parent)
+        assert all(row["matrix_sha256"] == [expected] for row in projected.values())
+    assert len(calls) == 1
