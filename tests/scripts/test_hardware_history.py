@@ -409,7 +409,11 @@ def test_reclassification_conflicts_with_history(history, context):
     gap = history.make_gap(record, "insufficient", context)
     with pytest.raises(history.HistoryError, match="conflict"):
         history.merge_observations([record], [], [gap])
-    compatible = history.make_gap(record, "matrix-unavailable", context)
+    source = {
+        "operation": None,
+        "provenance": dict(record["provenance"], event="source"),
+    }
+    compatible = history.make_gap(source, "matrix-unavailable", context)
     assert history.merge_observations([record], [], [compatible]) == [record]
 
 
@@ -839,3 +843,32 @@ def test_read_commands_reject_bad_matrix_mapping(history, tmp_path, capsys, dama
     assert history.main(["--root", str(tmp_path)]) == 1
     output = capsys.readouterr()
     assert output.out == "" and "private-canary" not in output.err
+
+
+@pytest.mark.parametrize(
+    "kind", ["generated-matrix", "legacy-manual", "legacy-catalog"]
+)
+@pytest.mark.parametrize("source_wide", [False, True])
+def test_missing_matrix_gaps_require_source_limitations(
+    history, context, kind, source_wide
+):
+    records = history.load_json(ROOT / "docs/capabilities/hardware-history.json")[
+        "observations"
+    ]
+    observation = copy.deepcopy(
+        next(row for row in records if row["provenance"]["kind"] == kind)
+    )
+    provenance = observation["provenance"]
+    if source_wide:
+        provenance["event"] = "source"
+    gap = {
+        "id": history.record_identity(provenance["reference"], provenance["event"]),
+        "operation": None if source_wide else observation["operation"],
+        "provenance": provenance,
+        "reason": "matrix-unavailable",
+    }
+    if source_wide and kind != "generated-matrix":
+        assert history.validate_gap(gap, context) == gap
+    else:
+        with pytest.raises(history.HistoryError, match="missing.matrix"):
+            history.validate_gap(gap, context)

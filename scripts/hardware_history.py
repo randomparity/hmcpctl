@@ -480,6 +480,15 @@ def validate_gap(record: object, context: HistoryContext) -> dict[str, Any]:
         or value["reason"] in {"matrix-unavailable", "insufficient"},
         "source-wide gap has an incompatible reason",
     )
+    require(
+        value["reason"] != "matrix-unavailable"
+        or (
+            value["provenance"]["event"] == "source"
+            and value["operation"] is None
+            and "matrix-unavailable" in value["provenance"]["limitations"]
+        ),
+        "missing-matrix gap requires a source-wide missing-matrix limitation",
+    )
     return value
 
 
@@ -510,7 +519,7 @@ def merge_observations(
             merged.append(record)
     for gap in negative_gaps:
         require(
-            gap["reason"] == "matrix-unavailable" or gap["id"] not in known,
+            gap["id"] not in known,
             "source outcome conflicts with positive history; inspect the evidence",
         )
     return merged
