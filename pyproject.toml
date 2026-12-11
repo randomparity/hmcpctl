@@ -147,6 +147,8 @@ disable_mutation_types = [
 
 [tool.pytest.ini_options]
 pythonpath = ["tests"]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 asyncio_default_fixture_loop_scope = "function"
 # Package-wide coverage gate lives in [tool.coverage.report]. Run a focused
 # subset with `--no-cov` when package-wide coverage is not meaningful.
