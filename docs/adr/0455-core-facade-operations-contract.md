@@ -36,7 +36,9 @@ or MCP access-policy grant layer is added to the library contract.
 
 Return persistable HMC job handles by default. Consumers wait explicitly through
 `wait_for_job`, preserving current ADR 0093 handle, absence and polling-factory
-semantics. Caller-driven logical workflows retain request/effect journals and
+semantics. Netboot may retain its existing bounded GetNetworkBootDevices
+prerequisite wait before returning the actual PowerOn handle; PowerOn completion
+waiting stays explicit. Caller-driven logical workflows retain request/effect journals and
 return when a job requires explicit waiting; the caller resumes on the supplied
 client. Local cancellation/timeout does not cancel or roll back remote work.
 
