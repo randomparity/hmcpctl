@@ -47,11 +47,3 @@ def test_other_cryptography_deprecations_stay_visible(
 
     assert [str(item.message) for item in caught] == [message]
     assert caught[0].category is CryptographyDeprecationWarning
-
-
-def test_installation_leaves_filters_untouched_until_called() -> None:
-    with warnings.catch_warnings():
-        before = list(warnings.filters)
-        import hmcpctl._dependency_warnings  # noqa: F401
-
-        assert warnings.filters == before

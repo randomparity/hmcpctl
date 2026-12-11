@@ -26,7 +26,7 @@ from collections.abc import Iterator
 import typer
 from typer.testing import CliRunner
 
-from hmcpctl.cli import app
+from hmcpctl._dependency_warnings import silence_dependency_import_warnings
 
 
 def _subgroups(command: object, prefix: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
@@ -88,6 +88,10 @@ def main(args: list[str] | None = None) -> int:
     """Render every registered group's help, reporting the failures."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args(args)
+    silence_dependency_import_warnings()
+    # Imported after the process owner's warning filter, before asyncssh loads (ADR 0453).
+    from hmcpctl.cli import app
+
     paths, problems = smoke(app)
     if problems:
         for problem in problems:

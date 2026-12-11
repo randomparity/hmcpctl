@@ -32,6 +32,15 @@ def test_bare_asyncssh_import_emits_the_dsa_warning() -> None:
     assert DSA_WARNING in result.stderr
 
 
+def test_library_import_leaves_the_dsa_warning_to_the_consumer() -> None:
+    """Importing the package, the helper module and the server installs no filter."""
+    script = "import hmcpctl, hmcpctl._dependency_warnings, hmcpctl.server"
+    result = _run("-c", script)
+
+    assert result.returncode == 0, result.stderr
+    assert DSA_WARNING in result.stderr
+
+
 def test_cli_startup_stderr_carries_no_dsa_warning() -> None:
     result = _run("-m", "hmcpctl", "--help")
 
