@@ -6,8 +6,8 @@ Issue #2243 gives maintainers one local measurement against the existing tests
 for target scope and client response parsing. The pilot uses the repository's
 Python 3.11 minor pin and a locked mutmut development dependency. It exercises
 string literal mutations across both named modules. This operator selection
-covers audit and denial text, XML error context and parser literals. The report
-identifies the selection so its outcomes can be interpreted and reproduced.
+covers audit and denial text and parser literals. A separately seeded control
+checks XML error context. The report identifies the generated operator selection.
 
 ## Execution and evidence
 
