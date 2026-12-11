@@ -252,5 +252,12 @@ def test_processor_quantity_metadata_binding():
     )["operations"]
     current = next(row for row in projection if row["operation"] == "lpar.dlpar_proc")
     assert current["implementation"] == "implemented"
-    assert current["verification"] == "hardware-verified"
-    assert {item["scenario"] for item in current["last"]} == {"st39-lpar-config"}
+    history = json.loads(
+        (root / "docs/capabilities/hardware-history.json").read_text()
+    )["observations"]
+    assert any(
+        row["operation"] == "lpar.dlpar_proc"
+        and row["scenario"] == "st39-lpar-config"
+        and row["provenance"]["kind"] == "legacy-catalog"
+        for row in history
+    )

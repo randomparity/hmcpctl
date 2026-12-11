@@ -1129,6 +1129,7 @@ def test_history_projection_keeps_legacy_class_and_never_promotes_a_tag():
         hardware_history.load_json(ROOT / "docs/capabilities/hardware-history.json"),
         hardware_history.context_at(ROOT),
     )
+    legacy = [row for row in history if row["provenance"]["kind"] == "legacy-catalog"]
     records = [{"operation": "system.list", "implementation": {"state": "implemented"}}]
     tools = [
         tool
@@ -1136,7 +1137,7 @@ def test_history_projection_keeps_legacy_class_and_never_promotes_a_tag():
         if tool.operation == "system.list"
     ]
     value = json.loads(
-        capability_verification.render_runtime_projection(records, tools, history)
+        capability_verification.render_runtime_projection(records, tools, legacy)
     )
     row = value["operations"][0]
     assert value["format_version"] == 2
