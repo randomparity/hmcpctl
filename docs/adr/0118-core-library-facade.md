@@ -5,7 +5,7 @@
 Accepted (2026-09-05)
 
 > Proposed amendment: [ADR 0455](0455-core-facade-operations-contract.md) specifies
-> the 35-operation consumer contract for #2260/#2261; runtime exports remain six
+> the 44-operation consumer contract for #2260/#2261; runtime exports remain six
 > until #2261 implements it. Acceptance also requires Bunson consumer review.
 
 ## Context
