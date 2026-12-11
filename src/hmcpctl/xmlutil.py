@@ -201,7 +201,7 @@ def escapes_string_arguments(func: Callable[_P, str]) -> Callable[_P, str]:
 
     # The marker the escaping harness reads to prove every builder is wrapped;
     # a type checker cannot model an attribute set on a function object.
-    wrapper.__xml_escaped_arguments__ = True  # ty: ignore[unresolved-attribute]
+    wrapper.__xml_escaped_arguments__ = True  # ty: ignore[missing-attribute]
     return wrapper
 
 
