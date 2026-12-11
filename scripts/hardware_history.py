@@ -209,11 +209,13 @@ class HistoryContext:
                 check=True,
                 capture_output=True,
                 timeout=30,
+                env=dict(os.environ, GIT_ALLOW_PROTOCOL=""),
             ).stdout
             document = parse_json(raw.decode("utf-8"))
         except (subprocess.SubprocessError, OSError, UnicodeError) as error:
             raise HistoryError(
-                "cannot read pinned catalog; fetch its commit before offline import"
+                "cannot read pinned catalog; prepare its commit and blob locally "
+                "before offline import"
             ) from error
         require(
             type(document.get("format_version")) is int

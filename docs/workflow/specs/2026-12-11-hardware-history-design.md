@@ -113,7 +113,8 @@ No live writer, packaged consumer, facade, release, old gate retirement or Bunso
 - Controls: exact schemas; operation membership; canonical fixed-origin references;
   identifier/date/hash grammars; duplicate-key rejection; no raw values in errors;
   positive/gap separation; validate and merge before atomic write. Subprocess uses fixed
-  Git arguments and no shell. Tests inject disclosure canaries through rejected fields.
+  Git arguments, no shell and a child-only transport-denying environment. A missing
+  promised blob in a partial clone fails without remote access; prepare it online first. Tests inject disclosure canaries through rejected fields.
 - Out of scope: hostile filesystem races and malicious repository writers, because this
   is a single-maintainer offline import, not a privileged multiuser service. No network,
   raw live-run results, HMC identifiers, account names, locations or recovery actions enter.

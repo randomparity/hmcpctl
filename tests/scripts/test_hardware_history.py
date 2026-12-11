@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -605,3 +607,101 @@ def test_malformed_snapshot_cannot_write_or_disclose(history, tmp_path, capsys):
     assert history.main(["--root", str(tmp_path), "--backfill"]) == 1
     assert "private-canary" not in capsys.readouterr().err
     assert (inventory / "hardware-history.json").read_bytes() == original
+
+
+@pytest.fixture
+def missing_promised_catalog(tmp_path, monkeypatch, history):
+    with tempfile.TemporaryDirectory(dir=tmp_path) as temporary:
+        base = Path(temporary)
+        repository = base / "repository"
+        repository.mkdir()
+        helpers = base / "helpers"
+        helpers.mkdir()
+        marker = base / "transport-marker"
+        local_variables = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout.splitlines()
+        for variable in local_variables:
+            monkeypatch.delenv(variable, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "history-probe")
+        monkeypatch.setenv("GIT_NO_LAZY_FETCH", "0")
+        monkeypatch.setenv("HISTORY_TRANSPORT_MARKER", str(marker))
+        monkeypatch.setenv("PATH", str(helpers) + os.pathsep + os.environ["PATH"])
+        for role in ("AUTHOR", "COMMITTER"):
+            monkeypatch.setenv(f"GIT_{role}_NAME", "HistoryFixture")
+            monkeypatch.setenv(f"GIT_{role}_EMAIL", "history@example.test")
+
+        def git(*arguments):
+            return subprocess.run(
+                ["git", "-C", str(repository), *arguments],
+                check=True,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            ).stdout.strip()
+
+        git("init", "-q")
+        inventory = write_fixture_root(repository)
+        (inventory / "maturity.json").write_text(
+            json.dumps({"format_version": 4, "operations": []}), encoding="utf-8"
+        )
+        git("add", ".")
+        git("-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+        commit = git("rev-parse", "HEAD")
+        blob = git("rev-parse", "HEAD:docs/capabilities/maturity.json")
+        for name, value in (
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", "history-probe::fixture"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+            ("protocol.history-probe.allow", "always"),
+        ):
+            git("config", name, value)
+        helper = helpers / "git-remote-history-probe"
+        helper.write_text(
+            "#!/usr/bin/env python3\nimport os\nfrom pathlib import Path\n"
+            'Path(os.environ["HISTORY_TRANSPORT_MARKER"]).write_text("attempted")\n'
+            "raise SystemExit(1)\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o700)
+        loose = repository / ".git/objects" / blob[:2] / blob[2:]
+        held = base / "held-blob"
+        loose.rename(held)
+        monkeypatch.setattr(history, "CATALOG_COMMIT", commit)
+        try:
+            yield repository, inventory, marker, commit
+        finally:
+            held.rename(loose)
+
+
+def test_missing_promised_blob_never_contacts_transport(
+    history, missing_promised_catalog, capsys
+):
+    repository, inventory, marker, commit = missing_promised_catalog
+    before = {
+        path.name: path.read_bytes()
+        for path in inventory.glob("hardware-history*.json")
+    }
+    control = subprocess.run(
+        ["git", "show", f"{commit}:docs/capabilities/maturity.json"],
+        cwd=repository,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert control.returncode != 0 and marker.is_file()
+    marker.rename(marker.with_name("control-marker"))
+    assert history.main(["--root", str(repository), "--backfill"]) == 1
+    assert "pinned catalog" in capsys.readouterr().err
+    assert not marker.exists()
+    assert {
+        path.name: path.read_bytes()
+        for path in inventory.glob("hardware-history*.json")
+    } == before

@@ -14,8 +14,10 @@ uv run --no-sync python scripts/hardware_history.py --backfill
 ```
 
 The commands do not contact GitHub, an HMC or a VIOS. Backfill needs the local Git
-object for `99fe229a34aee7bfea6bcdb9ff151e4664582c0d`; obtain that commit before
-working offline if it is absent. `--root` selects a development checkout.
+commit `99fe229a34aee7bfea6bcdb9ff151e4664582c0d` and its catalog blob. Prepare
+both while online before working offline, including in a partial clone: the
+importer denies Git transports instead of fetching missing objects. `--root`
+selects a development checkout.
 
 ## Records and views
 
