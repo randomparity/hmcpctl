@@ -4,6 +4,10 @@ import os
 import subprocess
 import sys
 
+DSA_MESSAGE = (
+    "DSA is deprecated and support will be removed in a future release. "
+    "Use a more modern signature algorithm."
+)
 DSA_WARNING = "CryptographyDeprecationWarning: DSA is deprecated"
 
 
@@ -41,13 +45,17 @@ def test_library_import_and_composition_leave_the_dsa_warning_to_the_consumer() 
         "from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy\n"
         "from hmcpctl.server import TOOL_SECURITY, create_mcp\n"
         "create_mcp(compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,)))\n"
-        "warnings.warn_explicit('DSA is deprecated', UserWarning, 'composed_probe.py', 1,\n"
-        "    module='asyncssh.crypto.misc')\n"
+        "from cryptography.utils import CryptographyDeprecationWarning\n"
+        "for name in ('misc', 'dsa'):\n"
+        f"    warnings.warn_explicit({DSA_MESSAGE!r}, CryptographyDeprecationWarning,\n"
+        "        f'{name}_probe.py', 1, module=f'asyncssh.crypto.{name}')\n"
     )
     result = _run("-c", script)
 
     assert result.returncode == 0, result.stderr
-    assert "composed_probe.py:1: UserWarning: DSA is deprecated" in result.stderr
+    assert DSA_WARNING in result.stderr
+    for name in ("misc", "dsa"):
+        assert f"{name}_probe.py:1: {DSA_WARNING}" in result.stderr
 
 
 def test_cli_startup_stderr_carries_no_dsa_warning() -> None:
