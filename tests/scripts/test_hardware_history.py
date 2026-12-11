@@ -86,7 +86,14 @@ def test_source_conflict(history, context):
     changed["observed_at"] = "2026-11-18"
     with pytest.raises(history.HistoryError, match="conflict"):
         history.merge_observations([record], [changed], [])
-    failed = history.make_gap(record, "failed", context)
+    failed = {
+        "id": record["id"],
+        "operation": record["operation"],
+        "provenance": record["provenance"],
+        "reason": "failed",
+    }
+    with pytest.raises(history.HistoryError, match="source outcome"):
+        history.make_gap(record, "failed", context)
     with pytest.raises(history.HistoryError, match="conflict"):
         history.project_source_rows(
             [
@@ -218,7 +225,7 @@ def test_duplicate_records_and_json_keys_rejected(history, context):
 
 
 def test_gap_source_coordinates_are_closed(history, context):
-    gap = history.make_gap(manual_record(history), "failed", context)
+    gap = history.make_gap(manual_record(history), "insufficient", context)
     history.validate_gaps({"format_version": 1, "gaps": [gap]}, context)
     gap["provenance"]["event"] = "private-canary"
     with pytest.raises(history.HistoryError) as raised:
@@ -872,3 +879,158 @@ def test_missing_matrix_gaps_require_source_limitations(
     else:
         with pytest.raises(history.HistoryError, match="missing.matrix"):
             history.validate_gap(gap, context)
+
+
+@pytest.mark.parametrize(
+    "source,reason",
+    [
+        ("not-operation", "unasserted"),
+        ("not-operation", "failed"),
+        ("unasserted", "not-operation"),
+        ("unasserted", "failed"),
+        ("unasserted", "insufficient"),
+        ("manual-passed", "failed"),
+        ("manual-passed", "unasserted"),
+        ("manual-passed", "not-operation"),
+        ("catalog-failed", "unasserted"),
+        ("catalog-failed", "insufficient"),
+        ("catalog-failed", "not-operation"),
+        ("catalog-passed", "failed"),
+        ("catalog-passed", "unasserted"),
+        ("catalog-passed", "not-operation"),
+    ],
+)
+@pytest.mark.parametrize("hide_operation", [False, True])
+def test_negative_reason_matches_reviewed_source(
+    history, context, source, reason, hide_operation
+):
+    if source.startswith("catalog-"):
+        result = source.removeprefix("catalog-")
+        row = next(
+            row for row in history.catalog_rows(context) if row["result"] == result
+        )
+    else:
+        snapshot = history.load_json(
+            ROOT / "docs/capabilities/hardware-history-sources.json"
+        )
+        result = "passed" if source == "manual-passed" else source
+        row = next(
+            row
+            for row in snapshot["records"]
+            if row["result"] == result
+            and (
+                source != "manual-passed"
+                or row["observation"]["provenance"]["kind"] == "legacy-manual"
+            )
+        )
+    observation = copy.deepcopy(row["observation"])
+    if hide_operation:
+        observation["operation"] = None
+    with pytest.raises(history.HistoryError, match="source outcome"):
+        history.project_source_rows(
+            [{"result": reason, "observation": observation}], context
+        )
+    provenance = observation["provenance"]
+    gap = {
+        "id": history.record_identity(provenance["reference"], provenance["event"]),
+        "operation": observation.get("operation"),
+        "provenance": provenance,
+        "reason": reason,
+    }
+    with pytest.raises(history.HistoryError, match="source outcome"):
+        history.validate_gap(gap, context)
+
+
+@pytest.mark.parametrize("hide_operation", [False, True])
+def test_partial_positive_attribution_remains_insufficient(
+    history, context, hide_operation
+):
+    record = manual_record(history)
+    record.pop("tested_commit")
+    if hide_operation:
+        record["operation"] = None
+    positives, gaps = history.project_source_rows(
+        [{"result": "insufficient", "observation": record}], context
+    )
+    assert positives == []
+    assert gaps[0]["reason"] == "insufficient"
+    assert gaps[0]["operation"] == record["operation"]
+
+
+@pytest.mark.parametrize("arguments", [[], ["--views"], ["--backfill"]])
+@pytest.mark.parametrize("hide_operation", [False, True])
+def test_false_non_operation_gap_fails_before_cli_writes(
+    history, tmp_path, capsys, arguments, hide_operation
+):
+    snapshot = history.load_json(
+        ROOT / "docs/capabilities/hardware-history-sources.json"
+    )
+    observation = next(
+        row["observation"]
+        for row in snapshot["records"]
+        if row["result"] == "unasserted"
+    )
+    provenance = observation["provenance"]
+    gap = {
+        "id": history.record_identity(provenance["reference"], provenance["event"]),
+        "operation": None if hide_operation else observation["operation"],
+        "provenance": provenance,
+        "reason": "not-operation",
+    }
+    inventory = write_fixture_root(tmp_path)
+    (inventory / "hardware-history-gaps.json").write_text(
+        json.dumps({"format_version": 1, "gaps": [gap]})
+    )
+    before = {path.name: path.read_bytes() for path in inventory.iterdir()}
+    assert history.main(["--root", str(tmp_path), *arguments]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "source outcome" in output.err
+    assert {path.name: path.read_bytes() for path in inventory.iterdir()} == before
+
+
+@pytest.mark.parametrize("source", ["unasserted", "catalog-failed"])
+def test_established_negative_operations_cannot_be_hidden(history, context, source):
+    if source == "catalog-failed":
+        row = next(
+            row for row in history.catalog_rows(context) if row["result"] == "failed"
+        )
+    else:
+        snapshot = history.load_json(
+            ROOT / "docs/capabilities/hardware-history-sources.json"
+        )
+        row = next(row for row in snapshot["records"] if row["result"] == "unasserted")
+    row = copy.deepcopy(row)
+    row["observation"]["operation"] = None
+    with pytest.raises(history.HistoryError, match="source outcome"):
+        history.project_source_rows([row], context)
+
+
+@pytest.mark.parametrize("field", ["tested_commit", "assertions"])
+def test_incomplete_catalog_admission_stays_insufficient(
+    history, context, monkeypatch, field
+):
+    catalog = copy.deepcopy(context.catalog[0])
+    evidence = next(
+        evidence
+        for operation in catalog["operations"]
+        for evidence in operation["evidence"]
+        if evidence["channel"] == "live" and evidence["result"] == "passed"
+    )
+    event = evidence["id"]
+    evidence.pop(field)
+    raw = json.dumps(catalog).encode()
+    monkeypatch.setattr(
+        history.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=raw)
+    )
+    selected = history.context_at(ROOT)
+    row = next(
+        row
+        for row in history.catalog_rows(selected)
+        if row["observation"]["provenance"]["event"] == event
+    )
+    assert row["result"] == "insufficient"
+    positives, gaps = history.project_source_rows([row], selected)
+    assert positives == [] and gaps[0]["reason"] == "insufficient"
+    gaps[0]["reason"] = "failed"
+    with pytest.raises(history.HistoryError, match="source outcome"):
+        history.validate_gap(gaps[0], selected)

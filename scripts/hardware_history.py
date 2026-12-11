@@ -129,6 +129,12 @@ SOURCE_RULES = {
 }
 
 
+UNASSERTED_EVENTS = {
+    f"{ISSUE_REFERENCE}7015477110": {"row-2"},
+    f"{ISSUE_REFERENCE}7015638943": {"row-6"},
+}
+
+
 class HistoryError(ValueError):
     """An artifact cannot safely become public history."""
 
@@ -232,6 +238,13 @@ class HistoryContext:
             for operation in document["operations"]
             for evidence in operation["evidence"]
             if evidence["channel"] == "live"
+        }
+
+    @cached_property
+    def catalog_classifications(self) -> dict[str, str]:
+        return {
+            row["observation"]["provenance"]["event"]: row["result"]
+            for row in catalog_rows(self)
         }
 
     @cached_property
@@ -431,12 +444,8 @@ def validate_record(record: object, context: HistoryContext) -> dict[str, Any]:
             "catalog observation attribution conflicts with the pinned source",
         )
     if reference in SOURCE_RULES:
-        unasserted = {
-            f"{ISSUE_REFERENCE}7015477110": {"row-1", "row-2", "row-3"},
-            f"{ISSUE_REFERENCE}7015638943": {"row-6"},
-        }
         require(
-            event not in unasserted.get(reference, set()),
+            event not in UNASSERTED_EVENTS.get(reference, set()),
             "source event has no asserted success; retain it as a gap",
         )
         require(
@@ -489,6 +498,33 @@ def validate_gap(record: object, context: HistoryContext) -> dict[str, Any]:
         ),
         "missing-matrix gap requires a source-wide missing-matrix limitation",
     )
+    provenance = value["provenance"]
+    reference, event = provenance["reference"], provenance["event"]
+    if event != "source":
+        if reference == CATALOG_REFERENCE:
+            expected_reason = context.catalog_classifications[event]
+            expected_operation = context.catalog_events[event][0]
+        else:
+            expected_operation = SOURCE_RULES[reference].events[event]
+            if expected_operation is None:
+                expected_reason = "not-operation"
+            elif event in UNASSERTED_EVENTS.get(reference, set()):
+                expected_reason = "unasserted"
+            else:
+                expected_reason = "passed"
+        if expected_reason == "passed":
+            expected_reason = "insufficient"
+        require(
+            value["reason"] == expected_reason,
+            "gap reason conflicts with its reviewed source outcome; "
+            "correct the source classification",
+        )
+        require(
+            expected_reason == "insufficient"
+            or value["operation"] == expected_operation,
+            "gap operation conflicts with its reviewed source outcome; "
+            "preserve the attributable operation",
+        )
     return value
 
 
