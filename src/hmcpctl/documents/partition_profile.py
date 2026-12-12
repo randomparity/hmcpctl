@@ -682,6 +682,11 @@ def parse_profile(raw: str) -> ET.Element:
     one(profile, "ProfileName")
     if len({c.tag for c in profile}) != len(profile):
         raise ValueError("duplicate saved-profile root field")
+    _validate_profile_bounds(profile)
+    return profile
+
+
+def _validate_profile_bounds(profile: ET.Element) -> None:
     stack = [(profile, 0)]
     count = 0
     while stack:
@@ -692,7 +697,6 @@ def parse_profile(raw: str) -> ET.Element:
                 "profile nesting or element count exceeds comparison bounds"
             )
         stack.extend((child, depth + 1) for child in node)
-    return profile
 
 
 def _records(root: ET.Element, recovery: bool) -> dict[str, dict[str, Any]]:

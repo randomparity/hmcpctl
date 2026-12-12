@@ -257,6 +257,8 @@ def secondary_parent(mock_hmc, case):
         "association",
         "nested_content",
         "utf16",
+        "deep",
+        "depth_limit",
         "secondary_duplicate",
         "secondary_wrong",
     ],
@@ -293,6 +295,12 @@ async def test_default_profile_requires_independent_containment(
         "count": "<totalResults>2</totalResults>",
     }
     listed = xml
+    if case in {"deep", "depth_limit"}:
+        depth = 520 if case == "deep" else 129
+        nested = "<n>" * depth + "<q/>" + "</n><n/>" * depth
+        listed = xml.replace(
+            "</LogicalPartitionProfile>", nested + "</LogicalPartitionProfile>"
+        )
     if case == "foreign_parent":
         listed = xml.replace(
             "<AssociatedPartition ", '<AssociatedPartition xmlns="other" '
@@ -1350,3 +1358,15 @@ async def test_refcodes_observe_no_more_than_requested(mock_hmc, monkeypatch, co
                 await call
         else:
             assert [row.time_stamp for row in await call] == ["now", "then"]
+
+
+@pytest.mark.parametrize("attributes", ["", ' ksv="V1"'])
+@pytest.mark.parametrize("value", [None, "", "  ", "  text  ", "  " + STAMP + "  "])
+async def test_preserve_original_ownership_text(mock_hmc, attributes, value):
+    field = "" if value is None else f"<Description{attributes}>{value}</Description>"
+    fleet(mock_hmc, field)
+    async with client() as hmc:
+        (entry,) = (await api.list_lpar_ownership(hmc, SYSTEM)).entries
+        assert entry.description == value
+        assert entry.unparsed == (value is not None and STAMP not in value)
+        assert entry.caller_token == ("a1" if value and STAMP in value else None)

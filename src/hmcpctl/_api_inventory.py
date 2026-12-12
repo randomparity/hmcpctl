@@ -35,6 +35,7 @@ from hmcpctl.client.volume_group_inventory import (
 )
 from hmcpctl.client.volume_group_lifecycle import parent_system
 from hmcpctl.documents.common import UOM_NS
+from hmcpctl.documents.partition_profile import _validate_profile_bounds
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.inventory import capacity
 from hmcpctl.operations.inventory.capacity import CapacitySummary
@@ -618,6 +619,8 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
     )
     tag = _UOM + "LogicalPartitionProfile"
     rows = observed_feed(response, path, tag)
+    for _, node in rows:
+        _validate_profile_bounds(node)
     ids = _profile_ids([flatten(entry, node) for entry, node in rows])
     if len({uuid.casefold() for uuid in ids}) != len(ids):
         raise ValueError("Duplicate profile UUID")
@@ -853,14 +856,16 @@ def _caller(description: str | None) -> str | None:
     return None
 
 
-def _ownership(partition: ResourceSnapshot) -> OwnershipEntry:
-    raw = dict(partition.raw)
-    resource = _resource(raw).copy()
-    resource["PartitionName"] = partition.name
-    if "Description" in resource:
-        # An empty, annotated XML leaf flattens to the attributes alone.
-        resource["Description"] = _text(resource["Description"]) or ""
-    fields = ownership.lpar_ownership_entry({**raw, "Resource": resource})
+def _ownership(partition: ResourceSnapshot, node: Element) -> OwnershipEntry:
+    # XML flattening trims the description and loses the empty annotated value.
+    description = node.find(_UOM + "Description")
+    resource = {
+        "PartitionName": partition.name,
+        "Description": None if description is None else description.text or "",
+    }
+    fields = ownership.lpar_ownership_entry(
+        {"UUID": partition.uuid, "Resource": resource}
+    )
     return OwnershipEntry(
         **fields,
         caller_token=_caller(fields["description"]),
@@ -872,10 +877,12 @@ async def list_lpar_ownership(
     hmc: HMCClient, system_name_or_uuid: str | None = None
 ) -> OwnershipListing:
     """Report advisory ownership and unique caller tokens for observed partitions."""
-    listing = await list_lpars(hmc, system_name_or_uuid)
-    return OwnershipListing(
-        tuple(_ownership(row) for row in listing.entries), listing.unreadable_systems
-    )
+    systems, omitted = await _systems(hmc, system_name_or_uuid)
+    entries = []
+    for uuid in systems:
+        partitions = await _partitions(hmc, uuid, "LogicalPartition")
+        entries.extend(_ownership(row, node) for row, node in partitions)
+    return OwnershipListing(tuple(entries), omitted)
 
 
 async def _contained_names(hmc: HMCClient, system: str, lpar: str) -> tuple[str, str]:
