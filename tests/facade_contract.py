@@ -5,6 +5,9 @@ import inspect
 from typing import get_args
 
 from hmcpctl import api
+from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
+from hmcpctl.config import ConfigError, HMCConfig
+from hmcpctl.errors import HMCError, HMCTransportError
 
 OPERATIONS = {
     "list_systems": (
@@ -200,8 +203,18 @@ def check_errors() -> None:
     assert api.HoldRefused.__bases__ == (Exception,)
 
 
-def check_facade() -> None:
+def check_connection() -> None:
     assert api.__all__ == EXPECTED_EXPORTS
+    assert api.HMCClient is HMCClient
+    assert api.HMCConfig is HMCConfig
+    assert api.ConfigError is ConfigError
+    assert api.HMCError is HMCError
+    assert api.HMCTransportError is HMCTransportError
+    assert api.TLSVerificationDisabledWarning is TLSVerificationDisabledWarning
+
+
+def check_facade() -> None:
+    check_connection()
     for name in OPERATIONS:
         check_operation(name)
     for name in FIELDS:

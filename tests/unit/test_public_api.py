@@ -14,10 +14,10 @@ from typing import get_args
 
 import pytest
 from facade_contract import (
-    EXPECTED_EXPORTS,
     FIELDS,
     LITERALS,
     OPERATIONS,
+    check_connection,
     check_errors,
     check_model,
     check_operation,
@@ -27,10 +27,7 @@ from hmcpctl import api
 from hmcpctl.client.core import (
     HMCClient,
     HMCVerifySSLDefaultWarning,
-    TLSVerificationDisabledWarning,
 )
-from hmcpctl.config import ConfigError, HMCConfig
-from hmcpctl.errors import HMCError, HMCTransportError
 
 _SUPPORTED_CLIENT_LIFECYCLE = frozenset(
     {"__init__", "__aenter__", "__aexit__", "is_logged_on", "logon", "logoff"}
@@ -38,13 +35,7 @@ _SUPPORTED_CLIENT_LIFECYCLE = frozenset(
 
 
 def test_public_api_has_only_the_core_contract() -> None:
-    assert api.__all__ == EXPECTED_EXPORTS
-    assert api.HMCClient is HMCClient
-    assert api.HMCConfig is HMCConfig
-    assert api.ConfigError is ConfigError
-    assert api.HMCError is HMCError
-    assert api.HMCTransportError is HMCTransportError
-    assert api.TLSVerificationDisabledWarning is TLSVerificationDisabledWarning
+    check_connection()
 
 
 def test_public_api_does_not_reexport_later_stages() -> None:
