@@ -1,0 +1,168 @@
+{
+  "format_version": 1,
+  "gaps": [
+    {
+      "id": "933d1d5caf4b59b8c8bf2362ebe8d12d39176b35c315faadf0b3f28b4cc5dc60",
+      "operation": "lpar_profile.restore",
+      "provenance": {
+        "kind": "legacy-catalog",
+        "reference": "https://github.com/randomparity/hmcpctl/blob/99fe229a34aee7bfea6bcdb9ff151e4664582c0d/docs/capabilities/maturity.json",
+        "source_sha256": "103d0eee3b0fdff500fbd29033b88895bc7d1adb0750a7ba03155b619152c219",
+        "event": "st10-hmc-restore-lpar-profiles",
+        "limitations": [
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "failed"
+    },
+    {
+      "id": "cb0ded4a2e08e7ad59333131ff748e85c3a7d4250c591ae20fe930ec93571296",
+      "operation": "lpar.set_msp",
+      "provenance": {
+        "kind": "legacy-catalog",
+        "reference": "https://github.com/randomparity/hmcpctl/blob/99fe229a34aee7bfea6bcdb9ff151e4664582c0d/docs/capabilities/maturity.json",
+        "source_sha256": "103d0eee3b0fdff500fbd29033b88895bc7d1adb0750a7ba03155b619152c219",
+        "event": "st10-hmc-set-lpar-msp",
+        "limitations": [
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "failed"
+    },
+    {
+      "id": "b0ba7f633be89a9ad4f6c07332dccc11c09568474f207f93fca0f7fb45300140",
+      "operation": "user.modify",
+      "provenance": {
+        "kind": "legacy-catalog",
+        "reference": "https://github.com/randomparity/hmcpctl/blob/99fe229a34aee7bfea6bcdb9ff151e4664582c0d/docs/capabilities/maturity.json",
+        "source_sha256": "103d0eee3b0fdff500fbd29033b88895bc7d1adb0750a7ba03155b619152c219",
+        "event": "st11-hmc-modify-user",
+        "limitations": [
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "failed"
+    },
+    {
+      "id": "dcbe5c460fcf22c6654005258cd907e60972779d5d42350e0a53b216f1d41303",
+      "operation": "provision.lpar",
+      "provenance": {
+        "kind": "legacy-catalog",
+        "reference": "https://github.com/randomparity/hmcpctl/blob/99fe229a34aee7bfea6bcdb9ff151e4664582c0d/docs/capabilities/maturity.json",
+        "source_sha256": "103d0eee3b0fdff500fbd29033b88895bc7d1adb0750a7ba03155b619152c219",
+        "event": "st41-hmc-provision-lpar",
+        "limitations": [
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "failed"
+    },
+    {
+      "id": "c1b99a2312bbb4dde180de7da53028567273ab4104c68c9d489584e611fc8b18",
+      "operation": null,
+      "provenance": {
+        "kind": "generated-matrix",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+        "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+        "event": "row-1",
+        "limitations": [],
+        "recovery_reference": null
+      },
+      "reason": "not-operation"
+    },
+    {
+      "id": "fed13fc8ae1216181dc09188b5f4cc9c6e07f06ac45c7c860c31ea84655b65b8",
+      "operation": "lpar.delete",
+      "provenance": {
+        "kind": "generated-matrix",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+        "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+        "event": "row-2",
+        "limitations": [],
+        "recovery_reference": null
+      },
+      "reason": "unasserted"
+    },
+    {
+      "id": "26520fc186038e04dfe4345000b392cb56760e6967f3ad278230434ca1c41c17",
+      "operation": null,
+      "provenance": {
+        "kind": "generated-matrix",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015477110",
+        "source_sha256": "995dc551832928b85cc826d0cab5ded9c7c2a65509fe2610731eff16a6b9448b",
+        "event": "row-3",
+        "limitations": [],
+        "recovery_reference": null
+      },
+      "reason": "not-operation"
+    },
+    {
+      "id": "496e2869ebdea83b01439d9245aac08c94ad151a421db26f07e90081d3aa5651",
+      "operation": "vnic.list",
+      "provenance": {
+        "kind": "generated-matrix",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015638943",
+        "source_sha256": "76b352235189df8a69b157f8b4655d7d9f048da207f3cd89a796d259a377b3f7",
+        "event": "row-6",
+        "limitations": [
+          "st4-manual-recovery-run-specific"
+        ],
+        "recovery_reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7016327030"
+      },
+      "reason": "unasserted"
+    },
+    {
+      "id": "6723647be0319bb8c232c73cf69aebfbc20815044067394a0d1d7eaa6e7e59cf",
+      "operation": null,
+      "provenance": {
+        "kind": "legacy-catalog",
+        "reference": "https://github.com/randomparity/hmcpctl/blob/99fe229a34aee7bfea6bcdb9ff151e4664582c0d/docs/capabilities/maturity.json",
+        "source_sha256": "103d0eee3b0fdff500fbd29033b88895bc7d1adb0750a7ba03155b619152c219",
+        "event": "source",
+        "limitations": [
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "matrix-unavailable"
+    },
+    {
+      "id": "5f7abd9ffa2a3d007c2118a201bdba777e35fc69322c8624d32f4b2e8268fe68",
+      "operation": null,
+      "provenance": {
+        "kind": "legacy-manual",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015489662",
+        "source_sha256": "f0174ad74c1cb2e87f42ebffa032bd589095c328b6099965c778fe5efc87beb5",
+        "event": "source",
+        "limitations": [
+          "date-only",
+          "manual-observation",
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "matrix-unavailable"
+    },
+    {
+      "id": "552700f997ad33e37954d7b754ae4fddebe452a2ec2fac44d282eb35425f509a",
+      "operation": null,
+      "provenance": {
+        "kind": "legacy-manual",
+        "reference": "https://github.com/randomparity/hmcpctl/issues/2007#issuecomment-7015593356",
+        "source_sha256": "7d9244024b36d7396f8b226c40156d7b4d979db2804a7402304bd2d388654dda",
+        "event": "source",
+        "limitations": [
+          "date-only",
+          "manual-observation",
+          "matrix-unavailable"
+        ],
+        "recovery_reference": null
+      },
+      "reason": "matrix-unavailable"
+    }
+  ]
+}

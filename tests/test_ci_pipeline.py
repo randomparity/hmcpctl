@@ -54,6 +54,12 @@ RUFF_PER_FILE_IGNORE_MODULES = {
     "tests/unit/test_ownership.py",
 }
 BASELINED_FINDINGS = {
+    # Reviewed public Git/source hashes and derived observation IDs (#2266).
+    "docs/capabilities/hardware-history-gaps.json": 16,
+    "docs/capabilities/hardware-history-sources.json": 35,
+    "docs/capabilities/hardware-history.json": 149,
+    "scripts/hardware_history.py": 6,
+    "tests/scripts/test_hardware_history.py": 4,
     "justfile": 1,
     # Public PDF checksum and extracted code-inventory checksum (#1690).
     "src/hmcpctl/_progress_codes.json": 2,
