@@ -90,6 +90,18 @@ def _check_handle(hmc: HMCClient, identifier: str, link: str | None) -> None:
         hmc._build_request("GET", _replayable_job_path(link))
 
 
+def _response_id(observed: dict[str, Any], href: str | None) -> str:
+    identity = job_identifier({**observed, "link": None})
+    if identity:
+        return jobs._require_job_id(identity)
+    if not href:
+        raise HMCError("Job has no usable identity or replayable link.")
+    identity = _job_link_key(href).rsplit(b"/", 1)[-1].decode("utf-8")
+    if identity != identity.strip():
+        raise ValueError("Whitespace in job link identity")
+    return jobs._require_job_id(identity)
+
+
 def _job_observation(
     hmc: HMCClient, requested: str, job: dict[str, Any] | None
 ) -> JobOutcome:
@@ -107,9 +119,7 @@ def _job_observation(
     try:
         # An unrelated resource URL can have a syntactically valid last segment.
         outcome = job_outcome(requested, observed)
-        jobs._require_job_id(job_identifier(observed) or "")
-        if not job_identifier({**observed, "link": None}) and not outcome.job_href:
-            raise HMCError("Job has no usable identity or replayable link.")
+        outcome = replace(outcome, job_id=_response_id(observed, outcome.job_href))
         _check_handle(hmc, outcome.job_id, jobs._clean_job_href(outcome.job_href))
     except ValueError as error:
         raise HMCError(

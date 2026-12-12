@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import unquote_to_bytes, urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
 
 import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client.core import MEDIA_UOM, MEDIA_WEB, _typed_get_body
+from hmcpctl.client.core import MEDIA_UOM, MEDIA_WEB, _job_link_key, _typed_get_body
 from hmcpctl.client.discovery import _one as _field
 from hmcpctl.client.discovery import _scalar
 from hmcpctl.client.volume_group_inventory import (
@@ -115,13 +116,32 @@ def _entry(entry: Element, tags: set[str]) -> Element:
     return content[0]
 
 
+def _feed_paths(root: Element, kind: str, path: str) -> set[str]:
+    if kind not in {"Job", "JobResponse"}:
+        return {_path(path.partition("?")[0])}
+    # Admit equivalent spellings only after validating each original job target.
+    # _check_links still verifies origin, projection and pagination for every link.
+    expected = unquote_to_bytes(path)
+    paths = set()
+    for link in root.findall(_ATOM + "link"):
+        if link.get("rel", "").casefold() in {"self", "first", "last"}:
+            href = link.get("href", "")
+            if (
+                any(char in href for char in "\t\r\n")
+                or _job_link_key(href) != expected
+            ):
+                raise ValueError("Job feed refers to another target")
+            paths.add(_path(urlsplit(href).path))
+    return paths
+
+
 def _feed(
     root: Element, tags: set[str], request: str, path: str
 ) -> list[tuple[Element, Element]]:
     pairs = [(entry, _entry(entry, tags)) for entry in root.findall(_ATOM + "entry")]
     kind = localname(pairs[0][1].tag if pairs else min(tags))
     _guarded_feed(root, kind)
-    _check_links(root, {_path(path.partition("?")[0])}, request)
+    _check_links(root, _feed_paths(root, kind, path), request)
     if [node for node in root.iter() if node.tag in tags] != [
         element for _, element in pairs
     ]:

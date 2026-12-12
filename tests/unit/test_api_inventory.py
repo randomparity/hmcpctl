@@ -1553,3 +1553,62 @@ async def test_generic_inline_job_content(mock_hmc, media):
         assert (
             await api.get_job(hmc, path.rsplit("/", 1)[-1])
         ).status == "COMPLETED_OK"
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize(
+    "aliases", [("j-1", "j%2D1"), ("j%2D1", "j-1"), ("ñ", "%C3%B1")]
+)
+@pytest.mark.parametrize("evidence", ["links", "feed", "atom", "resource"])
+async def test_job_id_and_feed_use_one_alias_key(
+    mock_hmc, operation, aliases, evidence
+):
+    prefix = "/rest/api/uom/jobs/"
+    stored = prefix + ("j%2D1" if "j-1" in aliases else "%C3%B1")
+    links = "".join(f'<link rel="SELF" href="{prefix}{part}"/>' for part in aliases)
+    atom = "<id>entry</id>" if evidence in {"atom", "resource"} else ""
+    field = "<JobID>job</JobID>" if evidence == "resource" else ""
+    entry = (
+        f'<entry>{atom}{links}<content><Job xmlns="{UOM}">{field}'
+        "<Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    plain = "j-1" if "j-1" in aliases else "ñ"
+    marker = f'<link rel="SELF" href="{prefix}{plain}"/>' if evidence == "feed" else ""
+    route = mock_hmc.get(stored).respond(200, text=feed(marker, entry))
+    async with client() as hmc:
+        outcome = await operation(hmc, plain, job_href=stored)
+    assert outcome.job_id == {"atom": "entry", "resource": "job"}.get(evidence, plain)
+    assert outcome.job_href == stored and outcome.job["link"] == prefix + aliases[-1]
+    assert route.calls[0].request.url.raw_path == stored.encode()
+
+
+@pytest.mark.parametrize("target", ["%FF", "j%25", "%20job", "job%20"])
+async def test_invalid_decoded_self_identity(mock_hmc, target):
+    path = "/rest/api/uom/jobs/"
+    body = feed(
+        f'<entry><link rel="SELF" href="{path}{target}"/><content>'
+        f'<Job xmlns="{UOM}"><Status>COMPLETED_OK</Status></Job></content></entry>'
+    )
+    mock_hmc.get(path + "job").respond(200, text=body)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_job(hmc, "job")
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "https://other.test/rest/api/uom/jobs/j-1",
+        "/rest/api/uom/jobs/j-1?page=2",
+        "/rest/api/uom/jobs/j-2",
+        "/rest/api/uom/jobs/../jobs/j-1",
+    ],
+)
+@pytest.mark.parametrize("rel", ["SELF", "last", "first"])
+async def test_job_feed_alias_cannot_change_target(mock_hmc, rel, href):
+    path = "/rest/api/uom/jobs/j%2D1"
+    body = feed(f'<link rel="{rel}" href="{href}"/>')
+    mock_hmc.get(path).respond(200, text=body)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_job(hmc, "j-1", job_href=path)
