@@ -5,6 +5,15 @@
 Accepted (2026-11-03), issue #1853. Carries out ADR 0189 Decision 4's listing switch; ADR 0189
 otherwise stands.
 
+Amended 2026-12-12 (#2263). The primary set in Decisions 1–4 now follows the
+operation IDs in [ADR 0454](0454-consumer-driven-release-verification.md).
+The default lists permitted core tools. Instructions distinguish listed tools
+from additional callable names. The gateway tools themselves are outside the
+core, so listing-only clients can no longer use them to reach other tools.
+Named calls, the registered catalog, tier metadata and policy controls remain.
+CLI commands that mirror a non-core tool warn on stderr with its hardware
+history. Commands without a mirror have no associated operation to report.
+
 ## Context
 
 ADR 0189 fixed an eleven-tool primary set (`PRIMARY_TOOLS`) and said a direct `tools/call` of
