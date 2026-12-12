@@ -584,3 +584,49 @@ async def test_get_job_reports_no_such_job_on_both_paths_as_absence(mock_hmc) ->
         outcome = await get_job(hmc, _JOB_ID, job_href=_SELF_HREF)
 
     assert outcome.found is False
+
+
+@pytest.mark.asyncio
+async def test_job_warning_preserves_status_without_forged_lines(mock_hmc, caplog):
+    status = "RUNNING\nextra line\u2028" + "x" * 5000
+    body = _job_entry(status).replace("<Status>", '<Status ksv="V1">')
+    mock_hmc.get(_GLOBAL_PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=body),
+            httpx.Response(200, text=body),
+            _no_such_job(),
+            _no_such_job(),
+        ]
+    )
+    async with HMCClient(make_config()) as hmc:
+        assert (await api.get_job(hmc, _JOB_ID)).status == status
+        outcome = await api.wait_for_job(
+            hmc, _JOB_ID, polling_factory=poll_factory(30, 1)
+        )
+    assert not outcome.found
+    messages = [
+        r.getMessage() for r in caplog.records if "disappeared during" in r.getMessage()
+    ]
+    (message,) = messages
+    assert message.isprintable() and len(message) < 1024
+    assert "RUNNING" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_link", [True, False])
+async def test_job_warning_contains_discarded_diagnostic(mock_hmc, caplog, with_link):
+    body = _no_such_job().text.replace(
+        "REST0005 No such Job", "REST0005\nother line\u0085end"
+    )
+    mock_hmc.get(_GLOBAL_PATH).respond(404, text=body)
+    link = None
+    if with_link:
+        mock_hmc.get(_SELF_HREF).respond(404, text=body)
+        link = f"https://hmc.test{_SELF_HREF}?private=hidden"
+    async with HMCClient(make_config()) as hmc:
+        assert not (await api.get_job(hmc, _JOB_ID, job_href=link)).found
+    (message,) = [
+        r.getMessage() for r in caplog.records if "found=False" in r.getMessage()
+    ]
+    assert "REST0005" in message
+    assert message.isprintable() and "private=hidden" not in message

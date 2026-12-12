@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol
+from urllib.parse import urlparse
 
 from hmcpctl.client.core import HMCClient, _job_link_key
 
@@ -86,6 +87,20 @@ def _clean_job_href(job_href: str | None) -> str | None:
     return job_href.strip() if job_href and job_href.strip() else None
 
 
+def _warning_value(value: object) -> str:
+    """Limit untrusted text before escaping and bound its single-line rendering."""
+    text = str(value)
+    escaped = ascii(text[:512])[1:-1]
+    if len(text) > 512 or len(escaped) > 512:
+        return escaped[:509] + "..."
+    return escaped
+
+
+def _warning_path(link: str) -> str:
+    # Userinfo and query parameters have no part in the requested job path.
+    return _warning_value(urlparse(link).path)
+
+
 class _ReadEntry(Protocol):
     async def __call__(
         self, job_id: str, *, job_href: str | None
@@ -117,19 +132,19 @@ async def _confirm_missing(
         job = None
     if job is not None:
         _logger.warning(
-            "job_href %r no longer resolves for HMC job %s, but the global jobs "
+            "job_href %s no longer resolves for HMC job %s, but the global jobs "
             "path still has it. Re-store the handle without the stale link.",
-            link,
-            identifier,
+            _warning_path(link),
+            _warning_value(identifier),
         )
         return job
     _logger.warning(
-        "HMC job %s not found via job_href %r, and the global jobs path did not "
+        "HMC job %s not found via job_href %s, and the global jobs path did not "
         "have it either: reporting found=False. An HMC that does not serve the "
         "global jobs path produces the same answer. Detail: %s",
-        identifier,
-        link,
-        missing,
+        _warning_value(identifier),
+        _warning_path(link),
+        _warning_value(missing),
     )
     return None
 
@@ -166,8 +181,8 @@ async def _read_job(
                 "HMC job %s not found via the global jobs path: reporting "
                 "found=False. A deployment whose job path this HMC does not "
                 "serve produces the same answer. Detail: %s",
-                identifier,
-                exc,
+                _warning_value(identifier),
+                _warning_value(exc),
             )
             job = None
         else:
@@ -178,8 +193,10 @@ async def _read_job(
             "HMC returned no entry for job %s %s: reporting found=False. An HMC "
             "answering the jobs path with no content gives the same answer for "
             "every identifier.",
-            identifier,
-            f"via job_href {link!r}" if link else "via the global jobs path",
+            _warning_value(identifier),
+            f"via job_href {_warning_path(link)}"
+            if link
+            else "via the global jobs path",
         )
     outcome = project(identifier, job)
     # A link this read just retired is no longer supplied; it is dead.
@@ -233,14 +250,14 @@ def _warn_if_another_job_answered(
     if link is None or not outcome.found or outcome.job_id == identifier:
         return False
     _logger.warning(
-        "HMC job_href %r returned job %s for requested identifier %s. The "
+        "HMC job_href %s returned job %s for requested identifier %s. The "
         "outcome describes the job that was read. This is expected when the "
         "stored handle is the job entry's UUID, which earlier releases handed "
         "out, and the response carries a JobID; it is a mispaired handle "
         "otherwise.",
-        link,
-        outcome.job_id,
-        identifier,
+        _warning_path(link),
+        _warning_value(outcome.job_id),
+        _warning_value(identifier),
     )
     return True
 
@@ -406,8 +423,8 @@ async def _poll_job(
             _logger.warning(
                 "HMC job %s disappeared during the wait; the last status observed "
                 "was %s. Re-reading once before reporting it gone.",
-                identifier,
-                last_status,
+                _warning_value(identifier),
+                _warning_value(last_status),
             )
         remaining = deadline - loop.time()
         if not rereading and remaining <= 0:
