@@ -464,11 +464,19 @@ def test_filtered_output_refuses_a_case_alias_inside_candidate(monkeypatch, cand
 
 @pytest.mark.parametrize("command", ["matrix", "qualify"])
 @pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("suffix", ["", " ", "\t"])
+@pytest.mark.parametrize("symlink", [False, True])
 def test_filtered_output_uses_checkout_boundary_from_nested_root(
-    monkeypatch, candidate, command, external
+    monkeypatch, candidate, command, external, suffix, symlink
 ):
     matrix = _matrix(monkeypatch)
     root, sha = candidate
+    root = root.rename(root.with_name(root.name + suffix))
+    invocation = root / "docs"
+    if symlink:
+        alias = root.parent / "entry"
+        alias.symlink_to(invocation, target_is_directory=True)
+        invocation = alias
     monkeypatch.setattr(matrix, "generate_matrix", lambda *args: document(sha))
     plan_path, matrix_path = root.parent / "plan.json", root.parent / "matrix.json"
     plan_path.write_text(json.dumps(plan(sha)))
@@ -480,7 +488,7 @@ def test_filtered_output_uses_checkout_boundary_from_nested_root(
     )
     output = (root.parent if external else root) / "coverage.json"
     assert matrix.main(
-        ["--root", str(root / "docs"), *arguments, "--output", str(output)]
+        ["--root", str(invocation), *arguments, "--output", str(output)]
     ) == (0 if external else 1)
     assert output.exists() is external
 

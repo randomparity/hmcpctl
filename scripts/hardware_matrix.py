@@ -875,8 +875,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command != "bind-release":
             from live_test.evidence import _physical_destination
 
+            invocation_root = _physical_destination(args.root)
             candidate_root = _physical_destination(
-                Path(git(args.root, "rev-parse", "--show-toplevel"))
+                invocation_root / git(invocation_root, "rev-parse", "--show-cdup")
             )
             destination = _physical_destination(args.output)
             require(
