@@ -1488,3 +1488,68 @@ async def test_full_inventory_at_per_hmc_ceiling(mock_hmc, state):
         else:
             with pytest.raises(api.HMCError, match="No managed system"):
                 await api.fetch_capacity_report(hmc)
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        'src="/rest/api/uom/jobs/other"',
+        'xmlns:x="urn:test" x:src=""',
+        'xmlns:x="urn:test" x:type="application/xml"',
+        'type="application/vnd.ibm.powervm.uom+xml; type=LogicalPartition"',
+        'type="application/vnd.ibm.powervm.uom+xml; type=JobResponse"',
+        'type="application/vnd.ibm.powervm.web+xml; type=LogicalPartition"',
+        'type="application/xml; type=JobResponse; TYPE=JobResponse"',
+        "type=\"application/xml; type*=UTF-8''LogicalPartition\"",
+        'type="text/plain"',
+        'type="application/xml; charset="',
+    ],
+)
+async def test_contradictory_job_content(mock_hmc, operation, fallback, attributes):
+    path, response = live_response("rest-job-completed-ok")
+    body = response.text.replace(
+        'type="application/vnd.ibm.powervm.web+xml; type=JobResponse"', attributes
+    )
+    link = "/rest/api/templates/jobs/abc" if fallback else None
+    if link:
+        mock_hmc.get(link).respond(404)
+    route = mock_hmc.get(path).respond(200, text=body)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, path.rsplit("/", 1)[-1], job_href=link)
+    assert route.call_count == 1
+
+
+async def test_captured_ownership_requires_matching_declared_type(mock_hmc):
+    path, response = live_response("rest-lpar-feed-per-system")
+    system = path.split("/")[-2]
+    route = mock_hmc.get(path).respond(200, text=response.text)
+    async with client() as hmc:
+        assert len((await api.list_lpar_ownership(hmc, system)).entries) == 2
+        body = response.text.replace("type=LogicalPartition", "type=VirtualIOServer", 1)
+        route.respond(200, text=body)
+        with pytest.raises(api.HMCError):
+            await api.list_lpar_ownership(hmc, system)
+
+
+@pytest.mark.parametrize(
+    "media",
+    [
+        "application/xml",
+        "text/xml",
+        "application/vnd.ibm.powervm.web+xml",
+        "application/xml; charset=UTF-8; TYPE=&quot;JobResponse&quot;",
+    ],
+)
+async def test_generic_inline_job_content(mock_hmc, media):
+    path, response = live_response("rest-job-completed-ok")
+    body = response.text.replace(
+        "application/vnd.ibm.powervm.web+xml; type=JobResponse", media
+    )
+    mock_hmc.get(path).respond(200, text=body)
+    async with client() as hmc:
+        assert (
+            await api.get_job(hmc, path.rsplit("/", 1)[-1])
+        ).status == "COMPLETED_OK"

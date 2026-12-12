@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
 
@@ -9,7 +10,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client.core import _typed_get_body
+from hmcpctl.client.core import MEDIA_UOM, MEDIA_WEB, _typed_get_body
 from hmcpctl.client.discovery import _one as _field
 from hmcpctl.client.discovery import _scalar
 from hmcpctl.client.volume_group_inventory import (
@@ -23,6 +24,7 @@ from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError
 from hmcpctl.xmlutil import (
     ATOM_NS,
+    WEB_NS,
     _typed_atom_entry,
     element_to_dict,
     localname,
@@ -69,6 +71,28 @@ def _root(response: httpx.Response, path: str) -> Element | None:
     return root
 
 
+def _inline_type(value: str, resource: str) -> None:
+    """Accept generic XML or a matching PowerVM declaration for the inline element."""
+    media, *parameters = value.split(";", 3)
+    expected = MEDIA_WEB if resource.startswith(f"{{{WEB_NS}}}") else MEDIA_UOM
+    if media.strip().casefold() not in {expected, "application/xml", "text/xml"}:
+        raise ValueError("Unexpected inline media type")
+    seen: set[str] = set()
+    for parameter in parameters:
+        key, _, raw = parameter.partition("=")
+        name = key.strip().casefold()
+        token = raw.strip()
+        if name not in {"type", "charset"} or name in seen:
+            raise ValueError("Ambiguous inline media parameter")
+        seen.add(name)
+        if token.startswith('"') and token.endswith('"'):
+            token = token[1:-1]
+        if not re.fullmatch(r"[a-zA-Z0-9._-]+", token):
+            raise ValueError("Invalid inline media parameter")
+        if name == "type" and token != localname(resource):
+            raise ValueError("Conflicting inline resource type")
+
+
 def _entry(entry: Element, tags: set[str]) -> Element:
     _typed_atom_entry(entry)
     _scalar(entry, ATOM_NS, "id")
@@ -82,6 +106,12 @@ def _entry(entry: Element, tags: set[str]) -> Element:
     require_element_content(content)
     if len(content) != 1 or content[0].tag not in tags:
         raise ValueError("Expected a single typed resource")
+    if any(
+        localname(key) in {"type", "src"} and key != "type" for key in content.attrib
+    ):
+        raise ValueError("Expected unambiguous inline content")
+    if "type" in content.attrib:
+        _inline_type(content.attrib["type"], content[0].tag)
     return content[0]
 
 
