@@ -1,4 +1,4 @@
-"""System hold checks at composed MCP and resolver boundaries (ADR 0339)."""
+"""System hold checks at composed MCP and resolver boundaries (ADR 0343)."""
 
 import asyncio
 from unittest.mock import AsyncMock, Mock

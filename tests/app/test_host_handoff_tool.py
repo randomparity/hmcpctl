@@ -150,6 +150,10 @@ def test_unchecked_tools_match_the_registry():
         and name != "hmc_invoke_tool"
     )
     assert document["unchecked_tools"] == expected
+    assert any(
+        "unchecked_tools (ADR 0327 Decision 5, ADR 0343)" in entry
+        for entry in document["unfenced"]
+    )
     assert "hmc_run_command" in expected
     assert "hmc_restore_lpar_profiles" not in expected
     assert not {"hmc_power_lpar", "hmc_invoke_tool", HANDOFF} & set(expected)

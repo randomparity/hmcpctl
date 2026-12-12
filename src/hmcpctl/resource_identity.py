@@ -30,7 +30,7 @@ class PartitionGuard:
 
     *check* refuses a partition UUID's resolution by raising. *names_need_resolution* says
     whether a partition the caller named only by name must be resolved so *check* can see it.
-    *check_system* optionally checks resolved system UUIDs for system-wide writes (ADR 0339).
+    *check_system* optionally checks resolved system UUIDs for system-wide writes (ADR 0343).
     *unresolved_name* supplies a guard-specific refusal when a name cannot be identified.
     """
 
