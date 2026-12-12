@@ -52,6 +52,7 @@ from hmcpctl.resource_identity import (
     summary_matching,
 )
 from hmcpctl.ssh import profiles, refcodes
+from hmcpctl.ssh.install import validate_hmc_name
 from hmcpctl.xmlutil import leaf_text, require_element_content
 
 _SSH_OUTPUT_BYTES = 1 << 20
@@ -894,6 +895,7 @@ async def get_lpar_description(
 ) -> LparDescription:
     """Read the exact SSH description, including any ownership stamp."""
     names = await _contained_names(hmc, system_name_or_uuid, lpar_name_or_uuid)
+    validate_hmc_name(names[0], "system_name")
     return LparDescription(
         await profiles.get_lpar_description(
             hmc.config, *names, max_output_bytes=_SSH_OUTPUT_BYTES

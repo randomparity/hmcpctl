@@ -1322,3 +1322,31 @@ async def test_job_request_translates_transport_url_refusal(mock_hmc):
         with pytest.raises(api.HMCError) as caught:
             await api.get_job(hmc, "abc")
         assert caught.value.__cause__ is failure
+
+
+@pytest.mark.parametrize(
+    "operation", [api.get_lpar_description, api.list_lpar_refcodes]
+)
+@pytest.mark.parametrize("name", ["-h", "bad\x00name", "bad\nname", "bad\x7fname"])
+async def test_ssh_standalone_system_name(mock_hmc, monkeypatch, operation, name):
+    fleet(mock_hmc)
+    mock_system_summaries(mock_hmc, (SYSTEM, name, "operating"))
+    conn, _ = bounded_connection(monkeypatch, b"", b"")
+    async with client() as hmc:
+        with pytest.raises(ValueError, match="system_name"):
+            await operation(hmc, LPAR, system_name_or_uuid=SYSTEM)
+    conn.create_process.assert_not_called()
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+async def test_refcodes_observe_no_more_than_requested(mock_hmc, monkeypatch, count):
+    fleet(mock_hmc)
+    output = b"lpar_name,time_stamp,refcode\nweb01,now,CA00E105\nweb01,then,ZZZZZZZZ\n"
+    bounded_connection(monkeypatch, output, b"")
+    async with client() as hmc:
+        call = api.list_lpar_refcodes(hmc, LPAR, count, system_name_or_uuid=SYSTEM)
+        if count == 1:
+            with pytest.raises(api.HMCCLIError, match="2 rows"):
+                await call
+        else:
+            assert [row.time_stamp for row in await call] == ["now", "then"]

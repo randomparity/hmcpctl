@@ -89,6 +89,11 @@ async def _list_lpar_refcodes(
         "lsrefcode",
         blank_is_empty=True,
     )
+    # The bounded facade read must enforce both limits before enrichment.
+    if max_output_bytes is not None and len(rows) > count:
+        raise HMCCLIError(
+            f"lsrefcode returned {len(rows)} rows for a request limited to {count}."
+        )
     # The --filter is the HMC's narrowing, not ours; check it landed, the way
     # ssh/affinity.py does for its own filtered lsmemopt read.
     for row in rows:
@@ -97,6 +102,10 @@ async def _list_lpar_refcodes(
                 f"lsrefcode reported partition {row['lpar_name']!r}; "
                 f"expected {lpar_name!r}"
             )
+    return _enrich(rows)
+
+
+def _enrich(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
     enriched = []
     for row in rows:
         definition = lookup_progress_code(row["refcode"])
