@@ -729,3 +729,23 @@ async def test_parameterized_alias_keeps_the_submitted_job_path(mock_hmc, params
     assert first == again and first.job_href == alias
     assert not other.called and selected.call_count == 3
     assert {call.request.url.raw_path for call in selected.calls} == {path.encode()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", [get_job, wait_for_job])
+@pytest.mark.parametrize(
+    "returned", ["/rest/api/uom/jobs/abc", "/rest/api/templates/jobs/abc%3Bscope"]
+)
+async def test_stale_parameterized_alias_uses_actual_request_key(
+    mock_hmc, operation, returned
+):
+    stale = "/rest/api/templates/jobs/abc;scope"
+    alias = f"{stale}/{_READ_ENTRY_UUID};param"
+    body = _job_entry("COMPLETED_OK", self_href=returned).replace(_JOB_ID, "abc")
+    original = mock_hmc.get(stale).respond(404)
+    recovered = mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=body)
+    async with HMCClient(make_config()) as hmc:
+        outcome = await operation(hmc, "abc", job_href=alias)
+    assert original.call_count == recovered.call_count == 1
+    assert outcome.status == "COMPLETED_OK" and outcome.found
+    assert outcome.job_href == (returned if "/uom/" in returned else None)

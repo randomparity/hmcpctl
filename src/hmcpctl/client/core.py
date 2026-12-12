@@ -324,6 +324,15 @@ def _typed_get_body(response: httpx.Response, path: str) -> bytes:
     return response.content
 
 
+def _job_href_path(href: str) -> str:
+    return canonical_job_path(urlparse(href).path)
+
+
+def _requested_job_key(href: str) -> bytes:
+    """Compare polling targets without requiring a retired link to be replayable."""
+    return unquote_to_bytes(_job_href_path(href))
+
+
 def _job_request_path(job_id: str, job_href: str | None) -> str:
     """Return the one path a job read or delete requests, refused unless it is a job.
 
@@ -338,7 +347,7 @@ def _job_request_path(job_id: str, job_href: str | None) -> str:
         path = f"/rest/api/uom/jobs/{job_id}"
         _reject_non_job_path(path, "job_id")
         return path
-    path = canonical_job_path(urlparse(job_href).path)
+    path = _job_href_path(job_href)
     _reject_non_job_path(path, "job_href")
     return path
 

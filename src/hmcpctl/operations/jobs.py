@@ -16,7 +16,7 @@ from dataclasses import replace
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
-from hmcpctl.client.core import HMCClient, _job_link_key
+from hmcpctl.client.core import HMCClient, _requested_job_key
 
 from ..errors import HMCError
 from ..jobs import (
@@ -229,7 +229,7 @@ def _select_persisted_job_href(
     if (
         dead_link
         and outcome.job_href
-        and _job_link_key(outcome.job_href) == _job_link_key(dead_link)
+        and _requested_job_key(outcome.job_href) == _requested_job_key(dead_link)
     ):
         return None
     return outcome.job_href
