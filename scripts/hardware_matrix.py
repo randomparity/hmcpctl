@@ -451,7 +451,19 @@ def bind_release(
         schema.matches(TAG, tag) and schema.matches(PUBLIC_REFERENCE, reference),
         "invalid tag or public matrix reference",
     )
-    tag_object = git(root, "show-ref", "--verify", "--hash", f"refs/tags/{tag}")
+    tag_ref = f"refs/tags/{tag}"
+    tag_objects = []
+    for line in git(
+        root, "for-each-ref", "--format=%(refname)%09%(objectname)", tag_ref
+    ).splitlines():
+        name, separator, object_id = line.partition("\t")
+        if separator and name == tag_ref:
+            tag_objects.append(object_id)
+    require(
+        len(tag_objects) == 1 and schema.matches(schema.SHA_1, tag_objects[0]),
+        "release requires the exact tag ref; fetch its annotated tag locally",
+    )
+    tag_object = tag_objects[0]
     require(
         git(root, "cat-file", "-t", tag_object) == "tag",
         "release requires an annotated tag",

@@ -352,6 +352,48 @@ def test_nested_tag_alias_cannot_replace_the_exact_release_ref(
             matrix.release_evidence(root, directory.parent)
 
 
+@pytest.mark.parametrize("reader", ["bind", "replay"])
+@pytest.mark.parametrize("stored_tag", ["V0.0.1", "v0.0.10"])
+def test_release_binding_requires_the_stored_case_sensitive_full_tag_name(
+    monkeypatch, candidate, reader, stored_tag
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    git(root, "tag", "-a", stored_tag, "-m", "fixture", sha)
+    assert git(root, "for-each-ref", "--format=%(refname)", "refs/tags/") == (
+        "refs/tags/" + stored_tag
+    )
+    with pytest.raises(matrix.MatrixError):
+        if reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
+def test_exact_release_tag_is_selected_among_other_matching_prefixes(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    for tag in ("v0.0.1", "v0.0.10"):
+        git(root, "tag", "-a", tag, "-m", "fixture", sha)
+    assert matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)["tag"] == "v0.0.1"
+
+
 @pytest.mark.parametrize("hostile", [False, True])
 def test_git_fixtures_preserve_foreign_repository_and_ignore_config(
     tmp_path, monkeypatch, request, hostile
