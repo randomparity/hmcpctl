@@ -644,6 +644,10 @@ def validate_invocation(
         )
         if owner is not None and result is not owner:
             continue
+        if observation.get("result") == "failed" and not str(
+            result.get("note", "")
+        ).startswith("unmet:"):
+            continue
         end = times[index + 1] if index + 1 < len(times) else finished
         if not times[index].replace(microsecond=0) <= observed <= end:
             continue

@@ -1026,3 +1026,73 @@ def test_matrix_digests_are_computed_once_per_document(monkeypatch, candidate, a
         projected = matrix.release_evidence(root, directory.parent)
         assert all(row["matrix_sha256"] == [expected] for row in projected.values())
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_st2_mixed_failures_preserve_independent_success(
+    monkeypatch, candidate, ambiguous
+):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.arms import network
+    from live_test.observation import Assertion
+
+    root, _ = candidate
+    inventory_path = root / "docs/capabilities/operations.json"
+    inventory = json.loads(inventory_path.read_text())
+    inventory["operations"].extend(
+        {"operation": operation}
+        for operation in ("network.list_switches", "adapter.list")
+    )
+    inventory_path.write_text(json.dumps(inventory))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "network fixture inventory")
+    sha = git(root, "rev-parse", "HEAD")
+    fixed = datetime(2026, 11, 19, 12, 0, 0, 123456, tzinfo=UTC)
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return fixed
+
+    class Client:
+        async def call_tool(self, tool, arguments):
+            if (
+                tool == "hmc_list_adapters"
+                and arguments["adapter_type"] == "VirtualNICDedicated"
+            ):
+                raise RuntimeError("HTTP 403")
+            return SimpleNamespace(
+                data=[{"SwitchID": 1}] if tool == "hmc_list_virtual_switches" else []
+            )
+
+    monkeypatch.setattr(runner, "datetime", Clock)
+    state = runner.RunState()
+    state.artifacts.system_uuid = "system-uuid"
+    await network.inventory_network(Client(), state)
+    if ambiguous:
+        state.record_verified(
+            2,
+            "hmc_list_adapters (extra)",
+            operation="adapter.list",
+            scenario=network.INVENTORY_SCENARIO,
+            assertions=[Assertion("read-failed", False)],
+            cleanup="not-required",
+            data=[],
+        )
+    path = _write_recorded_state(root, sha, state, "round2")
+    if ambiguous:
+        with pytest.raises(matrix.MatrixError, match="exactly one"):
+            matrix.generate_matrix(path, root)
+    else:
+        value = matrix.generate_matrix(path, root)
+        assert [(row["operation"], row["result"]) for row in value["observations"]] == [
+            ("network.list_switches", "passed"),
+            ("adapter.list", "failed"),
+        ]
+        assert sum(row["status"] == "FAIL" for row in value["outcomes"]) == 2
+        assert matrix.append_history(root, value, REFERENCE) == 1
