@@ -16,7 +16,7 @@ ROOT = Path(__file__).parents[2]
     [
         "live_test.evidence",
         "live_test.runner",
-        "promote_live_observations",
+        "hardware_matrix",
         "run_release_window",
     ],
 )

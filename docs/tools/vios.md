@@ -8,19 +8,19 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_backup_vios` | `mutate` | `vios.backup` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Create a named VIOS backup with the supported ``mkviosbk`` command. |
-| `hmc_configure_vios_security_policy` | `destructive` | `vios.configure_security_policy` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Configure security policy once; verify pending policy separately from current boot. |
-| `hmc_configure_vios_vtpm` | `destructive` | `vios.configure_vtpm` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Configure an inactive VIOS's advertised vTPM settings without implicit reset. |
-| `hmc_create_vios` | `mutate` | `vios.create` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Create a new Virtual IO Server (VIOS) partition on a managed system. |
-| `hmc_delete_vios` | `destructive` | `vios.delete` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Delete (destroy) a VIOS partition by name or UUID. |
-| `hmc_get_vios_security_policy` | `read` | `vios.get_security_policy` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Read contained partition pending policy and separate current secure boot. |
-| `hmc_get_vios_storage_detail` | `read` | `vios.get` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Get storage-detail mappings for one VIOS by partition name or UUID. |
-| `hmc_get_vios_vtpm_settings` | `read` | `vios.get_vtpm_settings` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Read one contained VIOS partition's vTPM configuration. |
-| `hmc_install_vios` | `destructive` | `vios.install` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Install a VIOS onto an existing partition via the HMC ``installios`` CLI. |
-| `hmc_list_vios` | `read` | `vios.list` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List Virtual I/O Servers, optionally filtered by system or state. |
-| `hmc_list_vios_backups` | `read` | `vios.list_backups` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List a VIOS backup catalog with the supported ``lsviosbk`` command. |
-| `hmc_power_off_vios` | `destructive` | `vios.power_off` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Power off a VIOS, optionally scoped by system and waiting for completion. |
-| `hmc_power_on_vios` | `mutate` | `vios.power_on` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Power on a VIOS, optionally waiting for a normalized job outcome. |
-| `hmc_read_vios_boot_order` | `read` | `vios.read_boot_order` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Read exact stored VIOS pending text through contained native identity. |
-| `hmc_restore_vios` | `destructive` | `vios.restore` | `vios` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Restore a catalog entry with the supported ``rstviosbk`` command. |
-| `hmc_set_vios_boot_order` | `mutate` | `vios.set_boot_order` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Set VIOS pending text once and independently verify exact stored text. |
+| `hmc_backup_vios` | `mutate` | `vios.backup` | `vios` | `implemented` | `hardware-verified (last 2026-10-06T15:27:07Z)` | `existing-runtime-guards` | Create a named VIOS backup with the supported ``mkviosbk`` command. |
+| `hmc_configure_vios_security_policy` | `destructive` | `vios.configure_security_policy` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Configure security policy once; verify pending policy separately from current boot. |
+| `hmc_configure_vios_vtpm` | `destructive` | `vios.configure_vtpm` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Configure an inactive VIOS's advertised vTPM settings without implicit reset. |
+| `hmc_create_vios` | `mutate` | `vios.create` | `managed_system` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Create a new Virtual IO Server (VIOS) partition on a managed system. |
+| `hmc_delete_vios` | `destructive` | `vios.delete` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Delete (destroy) a VIOS partition by name or UUID. |
+| `hmc_get_vios_security_policy` | `read` | `vios.get_security_policy` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Read contained partition pending policy and separate current secure boot. |
+| `hmc_get_vios_storage_detail` | `read` | `vios.get` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Get storage-detail mappings for one VIOS by partition name or UUID. |
+| `hmc_get_vios_vtpm_settings` | `read` | `vios.get_vtpm_settings` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Read one contained VIOS partition's vTPM configuration. |
+| `hmc_install_vios` | `destructive` | `vios.install` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Install a VIOS onto an existing partition via the HMC ``installios`` CLI. |
+| `hmc_list_vios` | `read` | `vios.list` | `managed_system` | `implemented` | `hardware-verified (last 2026-10-06T12:33:01Z)` | `existing-runtime-guards` | List Virtual I/O Servers, optionally filtered by system or state. |
+| `hmc_list_vios_backups` | `read` | `vios.list_backups` | `vios` | `implemented` | `hardware-verified (last 2026-10-06T15:24:49Z)` | `existing-runtime-guards` | List a VIOS backup catalog with the supported ``lsviosbk`` command. |
+| `hmc_power_off_vios` | `destructive` | `vios.power_off` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Power off a VIOS, optionally scoped by system and waiting for completion. |
+| `hmc_power_on_vios` | `mutate` | `vios.power_on` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Power on a VIOS, optionally waiting for a normalized job outcome. |
+| `hmc_read_vios_boot_order` | `read` | `vios.read_boot_order` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Read exact stored VIOS pending text through contained native identity. |
+| `hmc_restore_vios` | `destructive` | `vios.restore` | `vios` | `implemented` | `hardware-verified (last 2026-10-06T15:27:07Z)` | `existing-runtime-guards` | Restore a catalog entry with the supported ``rstviosbk`` command. |
+| `hmc_set_vios_boot_order` | `mutate` | `vios.set_boot_order` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Set VIOS pending text once and independently verify exact stored text. |

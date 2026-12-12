@@ -8,6 +8,6 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_get_shared_processor_pool` | `read` | `processor_pool.get` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Get one shared processor pool slot, configured or not. |
-| `hmc_list_shared_processor_pools` | `read` | `processor_pool.list` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | List a managed system's shared processor pools. |
-| `hmc_update_shared_processor_pool` | `mutate` | `processor_pool.update` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Update a non-default shared processor pool and read back its configuration. |
+| `hmc_get_shared_processor_pool` | `read` | `processor_pool.get` | `managed_system` | `implemented` | `hardware-verified (last 2026-11-19T16:42:04.675306Z)` | `existing-runtime-guards` | Get one shared processor pool slot, configured or not. |
+| `hmc_list_shared_processor_pools` | `read` | `processor_pool.list` | `managed_system` | `implemented` | `hardware-verified (last 2026-11-19T16:42:02.078966Z)` | `existing-runtime-guards` | List a managed system's shared processor pools. |
+| `hmc_update_shared_processor_pool` | `mutate` | `processor_pool.update` | `managed_system` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Update a non-default shared processor pool and read back its configuration. |

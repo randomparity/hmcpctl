@@ -8,4 +8,4 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_provision_lpar` | `destructive` | `provision.lpar` | `console` | `partial` | `current` | `existing-runtime-guards` | Provision an LPAR; creating its disk can lose concurrent VolumeGroup changes. |
+| `hmc_provision_lpar` | `destructive` | `provision.lpar` | `console` | `partial` | `hardware-verified (last 2026-11-13T08:21:17Z)` | `existing-runtime-guards` | Provision an LPAR; creating its disk can lose concurrent VolumeGroup changes. |

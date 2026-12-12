@@ -348,7 +348,20 @@ def validate_provenance(
         return validate_catalog_provenance(provenance, context, operation)
     rule = SOURCE_RULES.get(reference)
     if rule is None:
-        raise HistoryError("source reference is not in the reviewed public source set")
+        # New run matrices retain the existing format and source/event identity.
+        # Review establishes source truth; the append command validates the matrix.
+        from hardware_matrix import PUBLIC_REFERENCE
+
+        require(
+            provenance["kind"] == "generated-matrix"
+            and matches(PUBLIC_REFERENCE.pattern, reference)
+            and matches(r"[0-9a-f]{64}", provenance["source_sha256"])
+            and matches(r"row-[a-z0-9][a-z0-9-]*", event)
+            and limitations == []
+            and provenance["recovery_reference"] is None,
+            "source reference is not a reviewed legacy source or generated matrix",
+        )
+        return provenance, None
     require(
         provenance["kind"] == rule.kind and provenance["source_sha256"] == rule.digest,
         "source class/digest conflicts with reviewed provenance",
@@ -421,15 +434,23 @@ def validate_record(record: object, context: HistoryContext) -> dict[str, Any]:
     value = exact_fields(record, OBSERVATION_FIELDS, "observation")
     scenario = validate_coordinate(value, context, positive=True)
     require(
-        value["scenario"] == scenario, "scenario is not the reviewed public scenario"
+        value["scenario"] == scenario
+        if scenario is not None
+        else matches(r"st[0-9]+-[a-z0-9-]+", value["scenario"]),
+        "scenario is not the reviewed public scenario",
     )
     require(
         matches(SHA, value["tested_commit"]),
         "tested commit must be a full lowercase SHA",
     )
-    date_interval(value["observed_at"])
+    observed, _ = date_interval(value["observed_at"])
     reference = value["provenance"]["reference"]
     event = value["provenance"]["event"]
+    if reference != CATALOG_REFERENCE and reference not in SOURCE_RULES:
+        require(
+            matches(TIMESTAMP, value["observed_at"]) and observed <= datetime.now(UTC),
+            "new generated matrix history requires a precise past UTC timestamp",
+        )
     if reference == CATALOG_REFERENCE:
         source = context.catalog_observations[event]
         require(

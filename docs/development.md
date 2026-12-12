@@ -217,228 +217,118 @@ are `never-on-hardware`, `hardware-verified (last …)` and `verified-at-vX.Y.Z`
 failed attempts remain in their matrices rather than becoming positive evidence
 or a fourth state. Implementation-state information remains separate.
 
-### Installed procedure during cutover
-
-The subsections **Scope** through **After the release** below describe the
-installed ADR 0212 workflow, including its command names and old policy assumptions.
-They remain here so operators can inspect existing tooling accurately. They do
-**not** qualify a release under ADR 0454: #2262 replaces history, projection,
-claims, promotion and gates; #2263 changes listing and warnings. #2264/operator
-owns release execution after those changes. There is no replacement release
-command in this documentation-only change. Do not substitute this old flow for
-the exact-SHA sequence above or infer a hardware grant from either procedure.
+### Installed release procedure
 
 #### Scope
 
-A release is a GitHub milestone (`0.2.0`, `0.3.0`, …): every open issue carries the
-milestone it ships in, and the milestone's release epic (the 0.1.0 precedent is #871; 0.2.0 is
-#1836) is the issue that names:
-
-- the consumer contract the release serves, and
-- the committed claimed-set file under `docs/capabilities/releases/vX.Y.Z.json`, whose
-  `operations` rows name each `operation`, evidencing `arm` and `scenario`. The offline
-  `just capability-inventory` guard validates these triples against registered scenarios.
-
-The claimed set is what the release promises; nothing outside it is promised, whatever its
-verification state. The historical `v0.1.0.json` contains 15 MCP claims from #871, the Tier A
-kdive adopt contract and Tier B bare-CEC path. It does not claim CLI wrappers. For a new
-release, commit and review its own versioned claims file before naming the candidate.
-Changing claims after the window requires fresh validation and matching evidence for added
-claims; never infer coverage from a similarly named scenario. Report CLI evidence or gaps
-separately as [live testing](live-testing.md#cli-coverage) describes.
-
-Before naming the candidate, run the
-[coupled dependency bump](../CONTRIBUTING.md#coupled-dependency-bumps) for `fastmcp-slim`,
-`mcp` and `mcp-types`, which Dependabot does not update.
+The accepted core table in [ADR 0454](adr/0454-consumer-driven-release-verification.md)
+at the selected candidate is canonical. There is no second committed claims catalog.
+The release epic names its consumer contract and immutable candidate. #2264/operator
+selects the actual scenario plan and owns hardware execution, changelog, tag and release.
+Before candidate selection, finish the documentation, packaged data and required dependency
+maintenance, including the [coupled dependency bump](../CONTRIBUTING.md#coupled-dependency-bumps).
 
 #### Freeze
 
-The candidate is the `main` commit whose claimed operations' code the release ships and the
-live window runs on. The operator names it on the release epic before the first arm runs, and
-the freeze starts then; it ends when the tag is pushed.
-
-During the freeze, nothing may merge that changes the import closure of a claimed operation:
-the `.py` modules under `src/hmcpctl/` that
-[ADR 0127](adr/0127-derived-live-verification-staleness.md) fingerprints for it. That test is
-the whole rule. Changes that pass it include:
-
-- documentation, including the docs review and changelog cut below;
-- the release-prep commit of [tag and release](#tag-and-release) step 1, which changes
-  the changelog and the README's pinned tag; and
-- evidence commits that promote observations into the catalog, including the
-  `src/hmcpctl/_operation_maturity.json` projection they regenerate, which is data, not a
-  module.
-
-A merge that moves a claimed closure invalidates its candidate evidence, even though the
-packaged historical state stays frozen. Name the new candidate, obtain authorization bound
-to that commit, and run the release-window command for its claims before reading the gate
-again. Never treat a supposedly harmless delta as evidence. This is a release-freeze rule,
-not an instruction to run hardware after ordinary development merges.
+Freeze core code and shared behavior from candidate selection until the tag is pushed.
+Unrelated main-branch work does not move that candidate. A repository edit that must ship
+requires a new candidate and new authorization/evidence, including a documentation edit.
+History appended after the run names the original SHA and does not qualify its own commit.
 
 #### Live window
 
-The operator authorizes every hardware window explicitly, naming its arms, mutation boundary
-and VIOS access when needed, including the independent read-only baseline. Record the public-safe
-authorization on the release epic; keep actual system identifiers and the command's exact
-candidate-bound authorization JSON private. A development or PR approval is not a hardware grant.
-
-Follow [the release-window procedure](live-testing.md#2-run-the-authorized-window) from a clean,
-non-default candidate worktree created at the named commit. Its dry run contacts no HMC and
-prints the authorization template. One authorized invocation then captures independent
-baselines, runs each selected arm as preflight → named arm → recovery, compares after-baselines,
-generates evidence, promotes observations on a new local branch, and reads the claimed-set gate.
-Recovery runs after an attempted arm, even if the arm fails; an unclean or unreadable recovery
-stops the window. Failed phases, baseline drift or unreadable evidence block promotion; a
-written explanation does not turn a failed comparison into a pass.
-
-The independent baseline reads system identity, partitions/states, slot owners, profile
-`io_slots`, SR-IOV resources and, when authorized, VIOS identity, mappings, volume groups and
-volumes. It preserves structural identity, including UUIDs, and compares the same selectors
-before and after the window. Keep other actors quiescent. See the
-[baseline commands and failure exits](live-testing.md#the-inventory-reads) for manual inspection.
-
-The command never pushes, tags or commits to the original candidate branch. Review its
-promotion PR before merging: only the catalog, release snapshot, packaged projection and
-generated tool references belong in that evidence commit. Raw results, authorization, logs
-and baseline snapshots remain private. Publish only the generated, filtered evidence matrices
-with their actual tested candidate; record the promotion and gate-read commits separately.
+Use the [authorized window procedure](live-testing.md#2-run-the-authorized-window).
+Configure both `LIVE_TEST_ENV_HMC_RELEASE` and `LIVE_TEST_ENV_HARDWARE_FAMILY`
+and export a valid `HMC_SCHEMA_VERSION` before its dry run. Preparation checks
+these existing observation prerequisites before any hardware phase.
+Its external plan binds the candidate, selected existing named arms and each core
+operation's required asserted scenario/postconditions, including network boot.
+The exact plan is part of authorization together with mutation boundaries and VIOS access.
+The window keeps independent baseline capture/comparison, preflight, recovery after each
+attempted arm, bounded private logs and signal cleanup. Failed or unreadable recovery or
+baseline drift holds the window. It writes no candidate files or branches.
 
 #### Evidence gate
 
-Read the gate on the clean commit carrying the reviewed promotion, then again at the intended
-tag commit. Substitute the release's committed claims file for `vX.Y.Z.json`:
+The window generates filtered Markdown, JSON matrices and `candidate-coverage.json`
+outside the checkout. Offline qualification rechecks every required scenario/assertion,
+selected arm and exact SHA. Dirty, partial, failed, skipped, missing or repeated-arm inputs
+refuse. A raw PASS or a generated argument-template definition supplies no asserted coverage.
+
+For separately authorized named arms, the same offline check is available after recovery:
 
 ```sh
-uv run --no-sync python scripts/check_capability_inventory.py \
-  --require-current docs/capabilities/releases/vX.Y.Z.json
+uv run --no-sync python scripts/hardware_matrix.py qualify --plan "$VERIFICATION_PLAN" \
+  --matrix "$MATRIX_OUTPUT" --output "$COVERAGE_OUTPUT"
 ```
 
-`--require-current` selects and reports the claimed operations and exits nonzero unless each
-is `current`; it includes closure matching and the 90-day age ceiling at read time. No manual
-row comparison is needed. It cannot be combined with the global `--fail-on-stale` flag.
-An added claim, changed closure, failed/missing observation or expired evidence holds the tag;
-resolve it in an operator-authorized release window and review the resulting promotion.
-
-`just verification-report` remains a global candidate diagnostic. Record its five-state counts
-(current, stale, failed, unevidenced and unrecorded) on the epic and in Known issues, but unclaimed
-non-current operations do not block the claimed-set gate. The optional global diagnostic is:
-
-```sh
-uv run --no-sync python scripts/check_capability_inventory.py \
-  --verification-report --fail-on-stale
-```
-
-Its nonzero stale result is informational for release claims, not a reason to run unclaimed
-arms. CI no longer runs a per-commit verification-report job or a weekly stale-failure job.
-
-The packaged snapshot and the live gate answer different questions. The snapshot preserves
-historical release state without age decay; the gate tests candidate eligibility now. A long
-freeze can therefore fail the age gate without changing packaged state. Record the actual
-candidate, promotion commit and gate-read commit on the release epic.
+Repeat `--matrix` once per selected arm. Both output paths remain outside the candidate.
+The plan must cover the candidate's complete ADR core, without a fixed operation count.
+Current named arms do not establish the required network-boot assertion; missing hardware
+scenario coverage remains a release blocker owned by #2264/operator. Offline fixtures prove
+the qualification engine, not a release's hardware coverage.
 
 #### Docs and changelog
 
-Before the tag, review the user-facing documentation against the candidate, and cut the
-changelog, which is step 1 of [tag and release](#tag-and-release). Both land on `main`
-during the freeze. For 0.1.0 that work is #1468.
-
-Contributors record each user-facing change under `[Unreleased]` in `CHANGELOG.md`, in the
-usual [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) categories, ADR 0118 facade
-changes included. A release's changelog entry keeps those itemized categories, and it is also
-the GitHub release body. From 0.2.0 on, the entry has this order under its
-`## [X.Y.Z] - YYYY-MM-DD` heading:
-
-1. a short statement of the release's scope and the consumer contract it serves;
-2. a **Verified** section naming the claimed operations, each verified `current` at the gate;
-3. a **Known issues** list that names concrete problems, including the global verification
-   counts from the [evidence gate](#evidence-gate). Every release's entry needs one; an entry
-   without it is incomplete; and
-4. the itemized Keep a Changelog categories (`### Added`, `### Changed`, and so on).
-
-The scope statement leads, as in the 0.1.0 entry, so a reader of the release body meets what
-the release is for before the itemized changes.
-
-0.1.0 is the one exception: the first release, with nothing shipped before it, so its entry
-carries no itemized changes. Its itemized pre-release history was dropped from the changelog,
-after the guidance an operator needs that only the changelog stated moved into the user
-documentation; Git history keeps it.
+Finish these before selecting the final candidate. The release changelog states the
+intended consumer core and lists concrete known issues and non-core
+hardware-history states. Keep the itemized Keep a Changelog categories. Existing releases'
+historical notes remain historical. Implementation scope alone grants no hardware claim.
+After successful exact-SHA qualification, the release notes add the **Verified** core
+results and final matrix link. Keep those future results out of the frozen candidate's
+changelog. Publishing release notes does not require changing that candidate.
+No per-PR hardware-evidence or verification update is required.
 
 #### Tag and release
 
-The operator authorizes the tag after the gate passes, and authorizes the GitHub release
-separately, after the tag. An agent or automated workflow never creates the tag or the
-release.
+The operator alone creates the annotated tag at the exact successfully tested candidate
+and separately authorizes publication. Green CI and ordinary `just verify` are offline
+prerequisites. Neither contacts an HMC nor replaces the external exact-SHA matrix.
+Before pushing the local tag, require `git rev-parse 'vX.Y.Z^{commit}'` to equal the
+tested full SHA from the qualified coverage. Use a detached checkout of that tag and
+require `git status --porcelain --untracked-files=all` to print nothing. Run the following
+offline checks.
 
-1. On a branch, cut the changelog: move the `[Unreleased]` entries under a dated
-   `## [X.Y.Z] - YYYY-MM-DD` heading in `CHANGELOG.md`, keeping their categories, and add the
-   scope statement, **Verified** and **Known issues** sections ahead of them, in the order given
-   under [docs and changelog](#docs-and-changelog) (`tests/unit/test_changelog.py` requires the
-   newest release tag to have a heading). Point the changelog's link references at `vX.Y.Z`
-   (the `[unreleased]` compare base and an `[X.Y.Z]` tag link), and update the README's pinned
-   tag. For `0.1.0`, whose changelog already had its heading before it was tagged, step 1
-   instead replaced both that existing section and the `[Unreleased]` entries, itemized
-   pre-release history included, with a one-off minimal entry dated for the release (scope,
-   Verified and Known issues only), leaving an empty `[Unreleased]` heading. Git keeps the
-   history. That applied to 0.1.0 alone; later releases keep their itemized categories.
-   Merge that change to `main`.
-2. Choose the tag commit: the `main` commit that change merged as, or a later `main` commit
-   the freeze admits. Its CI must be green and `just verify` must pass on a clean checkout.
-   Also run the release-mode inventory check; ordinary verification deliberately permits
-   development closures to differ from the last release snapshot:
+```sh
+uv run --no-sync pytest tests/unit/test_changelog.py --no-cov
+just build
+test -f dist/hmcpctl-X.Y.Z-py3-none-any.whl
+test -f dist/hmcpctl-X.Y.Z.tar.gz
+uv run --no-sync python tests/validate_release_artifacts.py dist .
+```
 
-   ```sh
-   uv run --no-sync python scripts/check_capability_inventory.py --release
-   uv run --no-sync python tests/validate_release_artifacts.py dist . --release
-   ```
-
-   `just verify` builds the fresh wheel and sdist consumed by the second command. Release
-   validation recomputes snapshot verification from the catalog and candidate closures;
-   it does not apply the age ceiling. A mismatch holds the tag for reviewed release evidence.
-3. On that exact checkout, require both the claimed-set gate and release-mode validation:
-
-   ```sh
-   uv run --no-sync python scripts/check_capability_inventory.py \
-     --require-current docs/capabilities/releases/vX.Y.Z.json --release
-   ```
-
-   A failed claim holds the tag even when the snapshot matches. Follow the
-   [freeze](#freeze) and [evidence gate](#evidence-gate) rules, then repeat from step 2
-   at the new evidence-bearing commit. Record the passing tag-commit read on the epic.
-   Re-read `just verification-report`; if its global counts differ from Known issues,
-   correct that entry, merge it, and repeat from step 2 on the resulting commit.
-4. Tag that exact commit locally, check the release build on a clean checkout of it, and only
-   then push the tag:
-
-   ```bash
-   git tag -a vX.Y.Z -m "hmcpctl X.Y.Z" <tag-commit-sha>
-   git checkout --detach vX.Y.Z
-   just build
-   uv run --no-sync pytest tests/unit/test_changelog.py --no-cov
-   uv run --no-sync python tests/validate_release_artifacts.py dist . --release
-   git push origin vX.Y.Z
-   ```
-
-   `just build` must produce `dist/hmcpctl-X.Y.Z-py3-none-any.whl`; a `.dev` or `+` version
-   means the checkout is not clean or not at the tag. If any check fails, delete the local
-   tag with `git tag -d vX.Y.Z` instead of pushing it. Check that
-   `git rev-parse vX.Y.Z^{commit}` prints the tag commit.
-5. Create the GitHub release from the pushed tag. Its body is the version's changelog entry:
-   copy the entry, without its `## [X.Y.Z]` heading, into the notes file. The title carries
-   the tag commit's short ID:
-
-   ```bash
-   short_sha=$(git rev-parse --short "vX.Y.Z^{commit}")
-   gh release create vX.Y.Z --verify-tag --title "hmcpctl X.Y.Z ($short_sha)" \
-     --notes-file <notes.md>
-   ```
+Substitute the exact release version for `X.Y.Z`. The named artifacts must exist and
+the validator requires exactly one wheel and sdist with matching filename/metadata
+versions. A `.dev` or local `+` version fails these expected-name checks. The changelog
+test can validate the new release heading only after the local tag exists (ADR 0250).
+Do not push the tag until all offline checks pass.
+Publish the filtered matrices with the release, keeping authorization, raw results,
+baselines and child logs private. Do not move the tag to a later evidence commit.
 
 #### After the release
 
-Pushing the tag ends the freeze, and `main` reopens to every change. Close the release epic
-and open the next one, or adopt an existing epic for it, naming its claimed operations and
-consumer contract as in [scope](#scope). The 0.2.0 release epic is #1836; its content epic
-is #1215. A milestone's content is whatever is still assigned to it when the candidate is
-named; move an unfinished issue to a later milestone rather than holding the release for it.
+A later reviewed branch may append history and retain generated exact-tag evidence.
+Prepare the original candidate Git object and annotated tag locally, and the external
+coverage and public matrix reference. This offline command verifies the binding:
+
+```sh
+mkdir -p docs/capabilities/releases
+uv run --no-sync python scripts/hardware_matrix.py bind-release \
+  --coverage "$COVERAGE_OUTPUT" --tag vX.Y.Z --reference "$MATRIX_REFERENCE" \
+  --output docs/capabilities/releases/vX.Y.Z.json
+just capability-metadata
+just tool-docs
+```
+
+Stage the evidence and regenerated files, then run `just secrets`. Review new findings
+against the public source IDs and digests; update only those reviewed baseline entries
+and their exact count pins in `tests/test_ci_pipeline.py` as needed. Preserve the scanner's
+scope and filters. Run the baseline tests and all-file prek hook before committing.
+
+The retained file contains only the filtered plan/matrices and tag/reference; no private
+authorization or paths. Both regeneration and inventory checking validate it again against
+the original tested candidate and annotated tag. This command creates no tag and publishes
+nothing. The tagged package may precede that history update; cite its published matrix.
 
 ## Measuring test effectiveness with the local mutation pilot
 

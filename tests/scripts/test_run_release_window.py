@@ -18,11 +18,9 @@ from live_test import runner
 
 ROOT = Path(__file__).parents[2]
 
-# One window run takes about 17 s on an idle host; the real promotion phase
-# (generated-document regeneration and the claimed-set gate) is about 11 s of it,
-# so it cannot be stubbed without ceasing to be the real CLI. A run was observed at
-# about 63 s under load average 70-94, so the bound is roughly 10x idle and 3x worst
-# observed. It separates a hang from load; it is not a performance assertion.
+# The window exercises real offline CLI composition across several subprocesses.
+# A predecessor run took about 63 s under heavy host load. This bound retains
+# room for that load and distinguishes a hang; it is not a performance assertion.
 WINDOW_TIMEOUT_SECONDS = 180
 
 pytestmark = pytest.mark.usefixtures("isolated_git")
@@ -60,7 +58,8 @@ def window(tmp_path):
         "run_release_window.py",
         "live_test_baseline.py",
         "check_capability_inventory.py",
-        "promote_live_observations.py",
+        "hardware_matrix.py",
+        "hardware_history.py",
         "live_test_runner.py",
         "live_test_preflight.py",
         "live_test_recovery.py",
@@ -82,23 +81,32 @@ def window(tmp_path):
     for name in ("config.py", "_operator_file.py", "_operator_acl.py"):
         relative = Path("src/hmcpctl") / name
         shutil.copyfile(ROOT / relative, root / relative)
-    claims = root / "docs/capabilities/releases/v0.0.0.json"
+    core = root / "docs/adr/0454-consumer-driven-release-verification.md"
+    core.write_text(
+        "# ADR 0454\n\n## Status\n\nAccepted\n\n## Decision\n\n| Need | Core operations |\n|---|---|\n| Inventory | `system.get` |\n\nEnd.\n"
+    )
+    claims = tmp_path / "verification-plan.json"
     claims.write_text(
         json.dumps(
             {
                 "format_version": 1,
-                "operations": [
+                "candidate": "pending",
+                "arms": ["round2"],
+                "requirements": [
                     {
                         "operation": "system.get",
-                        "arm": "round2",
                         "scenario": "st1-system-inventory",
+                        "assertions": ["response-validated"],
                     }
                 ],
             }
         )
     )
-    git(root, "add", "scripts", "src/hmcpctl", str(claims))
+    git(root, "add", "scripts", "src/hmcpctl", str(core))
     git(root, "commit", "-qm", "Prepare offline window fixture")
+    value = json.loads(claims.read_text())
+    value["candidate"] = git(root, "rev-parse", "HEAD")
+    claims.write_text(json.dumps(value))
     defaults = live_config.LiveTestConfig()
     values = {
         key: ",".join(value)
@@ -106,6 +114,10 @@ def window(tmp_path):
         else str(value)
         for key, field in live_config.LiveTestConfig._CONFIG_FIELDS.items()
     }
+    values.update(
+        LIVE_TEST_ENV_HMC_RELEASE="V10R3M1060",
+        LIVE_TEST_ENV_HARDWARE_FAMILY="POWER10",
+    )
     (root / ".env").write_text(
         "".join(f"{key}={value}\n" for key, value in values.items())
     )
@@ -144,10 +156,8 @@ def invoke(window, *extra):
             [
                 sys.executable,
                 str(root / "scripts/run_release_window.py"),
-                "--claims",
+                "--plan",
                 str(claims),
-                "--branch",
-                "promotion/window",
                 "--output-dir",
                 str(output),
                 *extra,
@@ -186,11 +196,46 @@ def test_dry_run_derives_arms_without_hardware_or_writes(window):
     plan = json.loads(result.stdout)
     assert plan["cli_coverage"]["system.get"].startswith("gap:")
     assert plan["authorization"]["arms"] == ["round2"]
+    assert plan["authorization"]["verification_plan"] == json.loads(
+        window[1].read_text()
+    )
     assert plan["authorization"]["authorized"] is False
     assert plan["authorization"]["vios_access"] is False
     assert "hp14" in str(plan["authorization"]["mutation_boundary"])
     assert not list(output.iterdir())
     assert git(root, "rev-parse", "HEAD") == before
+    assert not list(root.glob("test-results-*.json"))
+
+
+@pytest.mark.parametrize(
+    "fault", ["environment", "incomplete-environment", "schema", "schema-malformed"]
+)
+def test_window_requires_observation_prerequisites_before_any_phase(window, fault):
+    root, _, output, env = window
+    if "environment" in fault:
+        path = root / ".env"
+        removed = {"LIVE_TEST_ENV_HARDWARE_FAMILY"}
+        if fault == "environment":
+            removed.add("LIVE_TEST_ENV_HMC_RELEASE")
+        path.write_text(
+            "\n".join(
+                line
+                for line in path.read_text().splitlines()
+                if line.split("=", 1)[0] not in removed
+            )
+            + "\n"
+        )
+        remedy = "LIVE_TEST_ENV_"
+    else:
+        env.pop("HMC_SCHEMA_VERSION", None)
+        if fault == "schema-malformed":
+            env["HMC_SCHEMA_VERSION"] = "private.invalid-value"
+        remedy = "HMC_SCHEMA_VERSION"
+    result = invoke(window, "--dry-run")
+    assert result.returncode == 2
+    assert remedy in result.stderr
+    assert "private.invalid-value" not in result.stderr
+    assert not list(output.iterdir())
     assert not list(root.glob("test-results-*.json"))
 
 
@@ -212,7 +257,6 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from capability_evidence import registry as capability_registry
-from capability_evidence import closure as capability_closure
 from live_test import baseline
 from live_test import runner
 
@@ -249,7 +293,7 @@ def run(phase):
         now = datetime.now(UTC)
         observed = (now - timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         tool = next(tool for tool in capability_registry.discover_registry() if tool.operation == "system.get")
-        observation = {"id": "st1-hmc-get-system", "channel": "live", "result": "passed", "scenario": "st1-system-inventory", "tested_commit": head, "observed_at": observed, "hmc_release": "V10R3", "hardware_family": "POWER10", "schema_version": "V1_0", "cleanup": "not-required", "closure_fingerprint": capability_closure.closure_fingerprint(root, tool.handler.rsplit(".", 1)[0]), "assertions": ["response-validated"]}
+        observation = {"id": "st1-hmc-get-system", "channel": "live", "result": "passed", "scenario": "st1-system-inventory", "tested_commit": head, "observed_at": observed, "hmc_release": "V10R3", "hardware_family": "POWER10", "schema_version": "V1_0", "cleanup": "not-required", "assertions": ["response-validated"]}
         result = {"run": {"tested_commit": head, "tree_clean": True, "group": "round2", "subtasks": runner.SUBTASK_GROUPS["round2"], "schema_version": "V1_0", "finished": now.isoformat(), "partial": False}, "config": {"private": "PRIVATE-CHILD-MARKER"}, "results": [{"subtask": 1, "tool": "hmc_get_system", "status": "PASS", "result": "passed", "timestamp": observed, "note": "", "data": {}}]}
         Path("test-results-round2.json").write_text(json.dumps(result))
         Path("test-results-round2-observations.json").write_text(json.dumps([{"operation": "system.get", "observation": observation}]))
@@ -277,6 +321,10 @@ def enable_boundaries(window, tmp_path):
         )
     git(root, "add", "scripts", str(helper))
     git(root, "commit", "-qm", "Install offline transport boundaries")
+    plan_file = window[1]
+    value = json.loads(plan_file.read_text())
+    value["candidate"] = git(root, "rev-parse", "HEAD")
+    plan_file.write_text(json.dumps(value))
     events = tmp_path / "events"
     env["STUB_EVENTS"] = str(events)
     return events
@@ -298,7 +346,7 @@ def summary(window):
     return json.loads(paths[0].read_text()), paths[0].parent
 
 
-def test_real_cli_promotes_only_after_complete_window(
+def test_real_cli_qualifies_only_after_complete_window(
     hostile_git_config, window, tmp_path
 ):
     root, _, _, _ = window
@@ -325,10 +373,10 @@ def test_real_cli_promotes_only_after_complete_window(
     ]
     assert [phase["phase"] for phase in report["phases"]][-3:] == [
         "round2-evidence",
-        "promotion",
-        "claimed-set-gate",
+        "round2-matrix",
+        "candidate-coverage",
     ]
-    assert git(root, "branch", "--show-current") == "promotion/window"
+    assert git(root, "branch", "--show-current") == "fixture-window"
     assert git(root, "rev-parse", "fixture-window") == candidate
     assert git(root, "status", "--porcelain") == ""
     assert (
@@ -413,7 +461,11 @@ def test_summary_write_failure_cannot_return_success(tmp_path, monkeypatch):
     output.mkdir(mode=0o700)
     plan = {
         "root": root,
-        "authorization": {"candidate": "candidate", "arms": ["round2"]},
+        "authorization": {
+            "candidate": "candidate",
+            "arms": ["round2"],
+            "verification_plan": {},
+        },
     }
     monkeypatch.setattr(window_command, "prepare", lambda args: plan)
     monkeypatch.setattr(window_command, "authorize", lambda *args: None)
@@ -429,10 +481,8 @@ def test_summary_write_failure_cannot_return_success(tmp_path, monkeypatch):
     assert (
         window_command.main(
             [
-                "--claims",
+                "--plan",
                 "unused",
-                "--branch",
-                "promotion/test",
                 "--output-dir",
                 str(output),
             ]
@@ -568,7 +618,6 @@ def test_descendant_holding_output_open_cannot_report_clean(tmp_path, monkeypatc
         "detached",
         "dirty",
         "stale",
-        "branch-exists",
         "claims-symlink",
         "default-unknown",
     ],
@@ -583,23 +632,21 @@ def test_candidate_refusals_never_start_hardware(window, condition):
         (root / "unexpected").write_text("dirty")
     elif condition == "stale":
         (root / "test-results-vmedia.json").write_text("{}")
-    elif condition == "branch-exists":
-        git(root, "branch", "promotion/window")
     elif condition == "default-unknown":
         git(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
     else:
-        original = root / "docs/capabilities/releases/fixture-original.json"
+        original = claims.with_name("original-plan.json")
         claims.rename(original)
         claims.symlink_to(original.name)
-        git(root, "add", str(claims), str(original))
-        git(root, "commit", "-qm", "Use symlink claims")
     result = invoke(window, "--dry-run")
     assert result.returncode == 2
     assert "offline hardware boundary" not in result.stderr
     assert not list(output.iterdir())
 
 
-@pytest.mark.parametrize("failed", ["round2-evidence", "promotion", "claimed-set-gate"])
+@pytest.mark.parametrize(
+    "failed", ["round2-evidence", "round2-matrix", "candidate-coverage"]
+)
 def test_post_recovery_phase_failure_stops_exactly_at_failed_phase(
     tmp_path, monkeypatch, failed
 ):
@@ -613,12 +660,15 @@ def test_post_recovery_phase_failure_stops_exactly_at_failed_phase(
         return label != failed
 
     monkeypatch.setattr(execution, "run", run)
-    monkeypatch.setattr(command, "git", lambda *args: "candidate")
+    monkeypatch.setattr(
+        command,
+        "git",
+        lambda _root, *args: "candidate" if args[0] == "rev-parse" else "",
+    )
     plan = {
         "root": tmp_path,
         "systems": [],
-        "claims": tmp_path / "claims",
-        "branch": "promotion/test",
+        "plan_path": tmp_path / "verification-plan.json",
         "authorization": {"arms": ["round2"], "candidate": "candidate"},
     }
     assert not command.run_window(plan, execution)
@@ -627,8 +677,8 @@ def test_post_recovery_phase_failure_stops_exactly_at_failed_phase(
         "round2-arm",
         "round2-recovery",
         "round2-evidence",
-        "promotion",
-        "claimed-set-gate",
+        "round2-matrix",
+        "candidate-coverage",
     ]
     assert phases == expected[: expected.index(failed) + 1]
 
@@ -772,18 +822,21 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
         },
     )
     monkeypatch.setattr(window_module, "capture", lambda *args: snapshot)
-    monkeypatch.setattr(window_module, "git", lambda *args: candidate)
+    monkeypatch.setattr(
+        window_module,
+        "git",
+        lambda _root, *args: candidate if args[0] == "rev-parse" else "",
+    )
     phases = []
 
     def child(label, *args, **kwargs):
         phases.append(label)
         return True
 
-    execution = SimpleNamespace(run=child, safe=True, cancelled=False)
+    execution = SimpleNamespace(run=child, safe=True, cancelled=False, output=tmp_path)
     plan = {
         "root": tmp_path,
-        "claims": tmp_path / "claims.json",
-        "branch": "promotion/test",
+        "plan_path": tmp_path / "verification-plan.json",
         "systems": ["system"],
         "authorization": {"arms": ["bare-cec"], "candidate": candidate},
         "cli_coverage": window_module.cli_coverage(
@@ -795,7 +848,7 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
         "job.get": "exercised: bare-cec CLI at candidate",
         "system.get": "gap: CLI not verified in this window",
     }
-    assert phases.index("bare-cec-recovery") < phases.index("promotion")
+    assert phases.index("bare-cec-recovery") < phases.index("candidate-coverage")
 
 
 @pytest.mark.parametrize(
@@ -948,6 +1001,9 @@ def test_dry_run_checks_the_physical_default_branch(window, tmp_path, physical_d
         assert result.returncode == 0, result.stdout + result.stderr
         plan = json.loads(result.stdout)
         assert plan["authorization"]["candidate"] == expected
+        assert plan["authorization"]["verification_plan"] == json.loads(
+            window[1].read_text()
+        )
         assert plan["authorization"]["authorized"] is False
     else:
         assert result.returncode == 2
@@ -970,3 +1026,27 @@ def test_dry_run_reports_a_value_free_file_remedy(window):
     assert str(root) not in result.stderr
     assert "HMC_PASSWORD" not in result.stderr
     assert not list(output.iterdir())
+
+
+def test_private_output_refuses_a_case_alias_inside_candidate(tmp_path):
+    import run_release_window as command
+
+    root = tmp_path / "candidate"
+    root.mkdir(mode=0o700)
+    alias = tmp_path / "CANDIDATE"
+    if not alias.exists() or not alias.samefile(root):
+        pytest.skip("filesystem has no case alias for the candidate")
+    with pytest.raises(command.WindowError):
+        command.private_directory(alias, root)
+
+
+def test_deep_plan_json_refuses_without_traceback_or_phase_output(window):
+    root, plan, output, _ = window
+    plan.write_text("[" * 3000 + "0" + "]" * 3000)
+    result = invoke(window, "--dry-run")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert str(root) not in result.stderr
+    assert not list(output.iterdir())
+    assert not list(root.glob("test-results-*.json"))

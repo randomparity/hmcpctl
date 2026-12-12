@@ -33,7 +33,7 @@ _CAPABILITIES = _REPO_ROOT / "docs" / "capabilities"
 _PACKAGE = "live_test"
 _SCENARIO_PACKAGE = _REPO_ROOT / "scripts" / _PACKAGE
 # Keyword arguments `RunState.call` consumes itself; they never reach the tool.
-_RUNNER_KEYWORDS = frozenset({"expected", "reuse_gaps"})
+_RUNNER_KEYWORDS = frozenset({"expected"})
 _DISPATCH_PREFIXES = (
     "unregistered:",
     "dispatch-mismatch:",

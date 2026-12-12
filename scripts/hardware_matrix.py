@@ -1,0 +1,926 @@
+"""Generate filtered hardware matrices and validate exact-candidate coverage offline."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import hardware_history as history
+from capability_evidence import registry, schema
+
+CORE_SOURCE = "docs/adr/0454-consumer-driven-release-verification.md"
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_REFERENCE = re.compile(
+    r"https://github\.com/randomparity/hmcpctl/(?:issues/\d+#issuecomment-\d+|"
+    r"pull/\d+#issuecomment-\d+|releases/(?:tag|download)/v[0-9A-Za-z.+_-]+(?:/[0-9A-Za-z._-]+)?)"
+)
+TAG = re.compile(r"v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
+
+
+class MatrixError(ValueError):
+    """A filtered artifact cannot support the requested evidence claim."""
+
+
+def require(condition: object, message: str) -> None:
+    if not condition:
+        raise MatrixError(message)
+
+
+def fields(value: object, names: set[str], label: str) -> dict[str, Any]:
+    require(
+        isinstance(value, dict) and set(value) == names,
+        f"{label}: invalid fields; correct the input",
+    )
+    assert isinstance(value, dict)
+    return value
+
+
+def git(root: Path, *arguments: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *arguments],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={
+                **{
+                    key: value
+                    for key, value in os.environ.items()
+                    if not key.startswith("GIT_")
+                },
+                # A partial clone must fail offline instead of fetching missing evidence.
+                "GIT_ALLOW_PROTOCOL": "",
+                "GIT_NO_REPLACE_OBJECTS": "1",
+            },
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MatrixError(
+            "cannot inspect candidate/tag; fetch the tested commit and annotated tag locally"
+        ) from error
+    return result.stdout.strip()
+
+
+def load(path: Path) -> Any:
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(16 * 1024 * 1024 + 1)
+        require(
+            len(raw) <= 16 * 1024 * 1024,
+            "input exceeds 16 MiB; select a bounded artifact",
+        )
+        return json.loads(raw, object_pairs_hook=schema.unique_pairs)
+    except (OSError, UnicodeError, ValueError, RecursionError) as error:
+        raise MatrixError(
+            "cannot parse artifact; correct its JSON, encoding or selected file"
+        ) from error
+
+
+def encoded(document: object) -> bytes:
+    return (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def digest(document: object) -> str:
+    return hashlib.sha256(encoded(document)).hexdigest()
+
+
+def core_operations(root: Path, candidate: str) -> set[str]:
+    require(schema.matches(schema.SHA_1, candidate), "candidate must be a full SHA")
+    source = git(root, "show", f"{candidate}:{CORE_SOURCE}")
+    status = re.search(r"(?ms)^## Status\s*\n(.*?)(?=^## |\Z)", source)
+    require(
+        status
+        and re.match(r"\s*Accepted\b", status[1])
+        and "superseded" not in status[1].lower(),
+        "candidate core ADR must be accepted",
+    )
+    tables = list(
+        re.finditer(
+            r"(?m)^\| Need \| Core operations \|\s*\n\|[^\n]+\|\s*\n((?:\|[^\n]+\|\s*\n)+)",
+            source + "\n",
+        )
+    )
+    require(
+        len(tables) == 1,
+        "candidate core table is missing or ambiguous; restore its canonical ADR",
+    )
+    operations = re.findall(r"`([^`]+)`", tables[0][1])
+    require(
+        all(
+            re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", operation)
+            for operation in operations
+        ),
+        "candidate core table has an invalid operation ID",
+    )
+    require(
+        operations and len(operations) == len(set(operations)),
+        "candidate core table is empty or ambiguous",
+    )
+    return set(operations)
+
+
+def tokens(value: object, pattern: re.Pattern[str], label: str) -> list[str]:
+    require(
+        isinstance(value, list) and value, f"{label} must be a nonempty token array"
+    )
+    assert isinstance(value, list)
+    require(
+        all(schema.matches(pattern, item) for item in value),
+        f"{label} contains an invalid token",
+    )
+    require(len(value) == len(set(value)), f"{label} contains duplicates")
+    return value
+
+
+def validate_plan(document: object, root: Path, candidate: str) -> dict[str, Any]:
+    from run_release_window import ARMS
+
+    value = fields(
+        document, {"format_version", "candidate", "arms", "requirements"}, "plan"
+    )
+    require(
+        type(value["format_version"]) is int and value["format_version"] == 1,
+        "unsupported plan version",
+    )
+    require(
+        value["candidate"] == candidate,
+        "plan candidate differs; obtain candidate-bound authorization",
+    )
+    arms = tokens(value["arms"], re.compile(r"[a-z][a-z0-9-]*"), "arms")
+    require(set(arms) <= ARMS.keys(), "plan selects an unsupported named arm")
+    require(
+        isinstance(value["requirements"], list) and value["requirements"],
+        "plan requirements are empty",
+    )
+    seen: set[tuple[str, str]] = set()
+    for item in value["requirements"]:
+        row = fields(item, {"operation", "scenario", "assertions"}, "requirement")
+        require(
+            schema.matches(re.compile(r"[a-z0-9_]+\.[a-z0-9_]+"), row["operation"]),
+            "invalid required operation",
+        )
+        require(
+            schema.matches(schema.SCENARIO_ID, row["scenario"]),
+            "invalid required scenario",
+        )
+        tokens(row["assertions"], schema.ASSERTION_ID, "required assertions")
+        key = row["operation"], row["scenario"]
+        require(key not in seen, "duplicate requirement")
+        seen.add(key)
+    core = core_operations(root, candidate)
+    require(
+        {operation for operation, _ in seen} == core,
+        "plan must exactly cover candidate core",
+    )
+    require(
+        "lpar.power_on" not in core
+        or any(
+            row["operation"] == "lpar.power_on"
+            and "network-boot-started" in row["assertions"]
+            for row in value["requirements"]
+        ),
+        "plan lacks asserted network boot",
+    )
+    return value
+
+
+def timestamp(value: object) -> datetime:
+    require(
+        schema.matches(schema.TIMESTAMP, value),
+        "matrix timestamp must be canonical UTC",
+    )
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError as error:
+        raise MatrixError("invalid matrix calendar timestamp") from error
+    require(parsed <= datetime.now(UTC), "matrix timestamp is in the future")
+    return parsed
+
+
+def _validate_outcomes(outcomes: list[Any]) -> Counter[tuple[str | None, str, str]]:
+    coordinates: Counter[tuple[str | None, str, str]] = Counter()
+    for item in outcomes:
+        row = fields(item, {"operation", "subtask", "status"}, "outcome")
+        require(
+            row["operation"] is None
+            or schema.matches(re.compile(r"[a-z0-9_]+\.[a-z0-9_]+"), row["operation"]),
+            "invalid outcome operation",
+        )
+        require(
+            type(row["subtask"]) is int and row["subtask"] >= 0,
+            "invalid outcome subtask",
+        )
+        require(
+            schema.one_of(row["status"], {"PASS", "FAIL", "SKIP"}),
+            "invalid outcome status",
+        )
+        coordinates[(row["operation"], f"st{row['subtask']}", row["status"])] += 1
+    return coordinates
+
+
+def _validate_observation_outcomes(value: dict[str, Any]) -> None:
+    from live_test import cli
+
+    coordinates = _validate_outcomes(value["outcomes"])
+    for row in sorted(
+        value["observations"], key=lambda row: row["scenario"] == cli.SCENARIO
+    ):
+        subtask = row["id"].split("-", 1)[0]
+        status = "PASS" if row["result"] == "passed" else "FAIL"
+        coordinate = (row["operation"], subtask, status)
+        if (
+            not coordinates[coordinate]
+            and row["scenario"] == cli.SCENARIO
+            and row["operation"] in cli.LABELS
+        ):
+            coordinate = (None, subtask, status)
+        require(
+            coordinates[coordinate] > 0,
+            "observation lacks a matching operation/subtask/status outcome",
+        )
+        coordinates[coordinate] -= 1
+
+
+def validate_matrix(document: object) -> dict[str, Any]:
+    value = fields(
+        document,
+        {
+            "format_version",
+            "tested_commit",
+            "tree_clean",
+            "partial",
+            "group",
+            "finished",
+            "observations",
+            "outcomes",
+        },
+        "matrix",
+    )
+    require(
+        type(value["format_version"]) is int and value["format_version"] == 1,
+        "unsupported matrix version",
+    )
+    require(
+        schema.matches(schema.SHA_1, value["tested_commit"]),
+        "matrix tested commit must be a full SHA",
+    )
+    require(
+        type(value["tree_clean"]) is bool and type(value["partial"]) is bool,
+        "matrix attribution flags must be booleans",
+    )
+    require(
+        schema.matches(re.compile(r"[a-z][a-z0-9-]*"), value["group"]),
+        "invalid matrix group",
+    )
+    finished = timestamp(value["finished"])
+    require(
+        isinstance(value["observations"], list) and isinstance(value["outcomes"], list),
+        "matrix rows must be arrays",
+    )
+    seen: set[str] = set()
+    for item in value["observations"]:
+        row = fields(
+            item,
+            {
+                "operation",
+                "id",
+                "scenario",
+                "observed_at",
+                "result",
+                "cleanup",
+                "assertions",
+            },
+            "observation",
+        )
+        for key, pattern in (
+            ("operation", re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")),
+            ("id", schema.OBSERVATION_ID),
+            ("scenario", schema.SCENARIO_ID),
+        ):
+            require(schema.matches(pattern, row[key]), f"invalid observation {key}")
+        require(row["id"] not in seen, "duplicate matrix observation identity")
+        seen.add(row["id"])
+        require(
+            timestamp(row["observed_at"]) <= finished,
+            "observation is after run completion",
+        )
+        require(
+            schema.one_of(row["result"], {"passed", "failed"}),
+            "invalid observation result",
+        )
+        require(
+            schema.one_of(row["cleanup"], schema.CLEANUP), "invalid observation cleanup"
+        )
+        require(
+            isinstance(row["assertions"], list)
+            and all(
+                schema.matches(schema.ASSERTION_ID, token)
+                for token in row["assertions"]
+            ),
+            "invalid held assertions",
+        )
+        require(
+            len(row["assertions"]) == len(set(row["assertions"])),
+            "duplicate held assertions",
+        )
+        require(
+            row["result"] != "passed"
+            or (row["assertions"] and row["cleanup"] in {"passed", "not-required"}),
+            "passed observation lacks asserted postconditions or cleanup",
+        )
+    _validate_observation_outcomes(value)
+    return value
+
+
+def _candidate_operations(root: Path, candidate: str) -> set[str]:
+    try:
+        document = json.loads(
+            git(root, "show", f"{candidate}:docs/capabilities/operations.json"),
+            object_pairs_hook=schema.unique_pairs,
+        )
+    except (ValueError, RecursionError) as error:
+        raise MatrixError(
+            "candidate operation inventory is invalid; restore its canonical file"
+        ) from error
+    value = fields(
+        document, {"format_version", "operations"}, "candidate operation inventory"
+    )
+    require(
+        type(value["format_version"]) is int and value["format_version"] == 1,
+        "invalid candidate operation inventory version",
+    )
+    require(
+        isinstance(value["operations"], list),
+        "candidate operation inventory must be an array",
+    )
+    operations = []
+    for row in value["operations"]:
+        require(
+            isinstance(row, dict)
+            and schema.matches(
+                re.compile(r"[a-z0-9_]+\.[a-z0-9_]+"), row.get("operation")
+            ),
+            "invalid candidate inventory operation",
+        )
+        operations.append(row["operation"])
+    require(
+        operations and len(operations) == len(set(operations)),
+        "candidate operation inventory is empty or ambiguous",
+    )
+    return set(operations)
+
+
+def qualify(
+    plan: dict[str, Any], matrices: list[dict[str, Any]], root: Path
+) -> dict[str, Any]:
+    validate_plan(plan, root, plan.get("candidate", ""))
+    arms: set[str] = set()
+    required = {row["operation"] for row in plan["requirements"]}
+    registered = _candidate_operations(root, plan["candidate"])
+    require(required <= registered, "candidate core contains an unregistered operation")
+    observations = []
+    for document in matrices:
+        value = validate_matrix(document)
+        require(
+            value["tested_commit"] == plan["candidate"]
+            and value["tree_clean"] is True
+            and value["partial"] is False,
+            "matrix is not complete clean exact-candidate evidence",
+        )
+        require(
+            value["group"] in plan["arms"] and value["group"] not in arms,
+            "matrix arm is unselected or repeated",
+        )
+        arms.add(value["group"])
+        require(
+            all(
+                row["operation"] is None or row["operation"] in registered
+                for row in value["outcomes"]
+            )
+            and all(row["operation"] in registered for row in value["observations"]),
+            "matrix operation is not registered in the tested candidate",
+        )
+        require(
+            not any(
+                row["status"] != "PASS"
+                and (row["operation"] is None or row["operation"] in required)
+                for row in value["outcomes"]
+            ),
+            "required or unattributed result failed/skipped",
+        )
+        observations.extend(value["observations"])
+    require(arms == set(plan["arms"]), "selected arm matrix is missing")
+    by_scenario: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in observations:
+        by_scenario.setdefault((row["operation"], row["scenario"]), []).append(row)
+    for requirement in plan["requirements"]:
+        matches = by_scenario.get(
+            (requirement["operation"], requirement["scenario"]), []
+        )
+        require(
+            matches and all(row["result"] == "passed" for row in matches),
+            "required scenario is missing or failed",
+        )
+        assertions = set(requirement["assertions"])
+        require(
+            any(assertions <= set(row["assertions"]) for row in matches),
+            "required asserted postconditions are missing",
+        )
+    return {"format_version": 1, "plan": plan, "matrices": matrices}
+
+
+def bind_release(
+    coverage: dict[str, Any], tag: str, reference: str, root: Path
+) -> dict[str, Any]:
+    fields(coverage, {"format_version", "plan", "matrices"}, "coverage")
+    require(
+        type(coverage["format_version"]) is int and coverage["format_version"] == 1,
+        "invalid coverage version",
+    )
+    qualify(coverage["plan"], coverage["matrices"], root)
+    require(
+        schema.matches(TAG, tag) and schema.matches(PUBLIC_REFERENCE, reference),
+        "invalid tag or public matrix reference",
+    )
+    tag_ref = f"refs/tags/{tag}"
+    tag_objects = []
+    for line in git(
+        root, "for-each-ref", "--format=%(refname)%09%(objectname)", tag_ref
+    ).split("\n"):
+        name, separator, object_id = line.partition("\t")
+        if separator and name == tag_ref:
+            tag_objects.append(object_id)
+    require(
+        len(tag_objects) == 1 and schema.matches(schema.SHA_1, tag_objects[0]),
+        "release requires the exact tag ref; fetch its annotated tag locally",
+    )
+    tag_object = tag_objects[0]
+    require(
+        git(root, "cat-file", "-t", tag_object) == "tag",
+        "release requires an annotated tag",
+    )
+    require(
+        git(root, "rev-parse", f"{tag_object}^{{commit}}")
+        == coverage["plan"]["candidate"],
+        "tag targets a different tested commit",
+    )
+    return {
+        "format_version": 1,
+        "tag": tag,
+        "reference": reference,
+        "coverage": coverage,
+    }
+
+
+def _tag_order(value: dict[str, Any]) -> tuple[Any, ...]:
+    version, separator, prerelease = value["tag"][1:].split("+", 1)[0].partition("-")
+    identifiers = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in prerelease.split(".")
+    )
+    return (*map(int, version.split(".")), not separator, identifiers)
+
+
+def release_evidence(root: Path, inventory: Path) -> dict[str, Any]:
+    records = []
+    for path in sorted((inventory / "releases").glob("*.json")):
+        value = fields(
+            load(path),
+            {"format_version", "tag", "reference", "coverage"},
+            "release evidence",
+        )
+        require(
+            type(value["format_version"]) is int
+            and value["format_version"] == 1
+            and path.stem == value["tag"],
+            "invalid retained release identity",
+        )
+        require(
+            value
+            == bind_release(value["coverage"], value["tag"], value["reference"], root),
+            "retained release evidence differs",
+        )
+        records.append(value)
+    result: dict[str, Any] = {}
+    for value in sorted(records, key=_tag_order):
+        matrix_digests = [digest(item) for item in value["coverage"]["matrices"]]
+        for requirement in value["coverage"]["plan"]["requirements"]:
+            result[requirement["operation"]] = {
+                "tag": value["tag"],
+                "tested_commit": value["coverage"]["plan"]["candidate"],
+                "reference": value["reference"],
+                "matrix_sha256": list(matrix_digests),
+            }
+    return result
+
+
+def append_history(root: Path, matrix: dict[str, Any], reference: str) -> int:
+    value = validate_matrix(matrix)
+    require(
+        value["tree_clean"] is True and value["partial"] is False,
+        "history requires complete clean attribution",
+    )
+    require(
+        schema.matches(PUBLIC_REFERENCE, reference),
+        "history requires a public matrix reference",
+    )
+    context = history.context_at(root)
+    path = root / "docs/capabilities/hardware-history.json"
+    existing = history.validate_history(history.load_json(path), context)
+    candidates = []
+    existing_ids = {row["id"] for row in existing}
+    matrix_digest = digest(value)
+    for row in value["observations"]:
+        event = "row-" + row["id"]
+        if row["result"] != "passed":
+            require(
+                history.record_identity(reference, event) not in existing_ids,
+                "source outcome conflicts with positive history",
+            )
+            continue
+        record = {key: row[key] for key in ("operation", "scenario", "observed_at")}
+        record.update(
+            id=history.record_identity(reference, event),
+            tested_commit=value["tested_commit"],
+            provenance={
+                "kind": "generated-matrix",
+                "reference": reference,
+                "source_sha256": matrix_digest,
+                "event": event,
+                "limitations": [],
+                "recovery_reference": None,
+            },
+        )
+        candidates.append(history.validate_record(record, context))
+    try:
+        merged = history.merge_observations(existing, candidates, [])
+    except history.HistoryError as error:
+        raise MatrixError(str(error)) from error
+    if merged != existing:
+        history.atomic_write(path, {"format_version": 1, "observations": merged})
+    return len(merged) - len(existing)
+
+
+def source_time(value: object) -> datetime:
+    try:
+        require(isinstance(value, str), "invalid source timestamp")
+        assert isinstance(value, str)
+        parsed = datetime.fromisoformat(value)
+        offset = parsed.utcoffset()
+        require(
+            offset is not None and offset.total_seconds() == 0,
+            "source timestamp must be UTC",
+        )
+        return parsed
+    except (ValueError, TypeError) as error:
+        raise MatrixError("invalid source recording timestamp") from error
+
+
+def _recording_tool(
+    record: dict[str, Any],
+    result: dict[str, Any],
+    sites: dict[tuple[str, int], str],
+    labels: dict[tuple[str, int], set[str]],
+    *,
+    is_cli: bool,
+) -> str | None:
+    from live_test import cli, runner
+
+    tool, operation = result["tool"], record["operation"]
+    scenario = record["observation"].get("scenario")
+    if is_cli:
+        if (
+            result["subtask"] != 35
+            or tool != cli.LABELS.get(operation)
+            or scenario != cli.SCENARIO
+        ):
+            return None
+        return tool.lower().replace(" ", "-")
+    security = runner.TOOL_SECURITY.get(tool.split(" (")[0])
+    if security is not None:
+        if security.operation != operation:
+            return None
+    elif tool not in labels.get((operation, result["subtask"]), set()):
+        return None
+    if sites.get((operation, result["subtask"])) != scenario:
+        return None
+    return tool
+
+
+def validate_invocation(
+    record: dict[str, Any],
+    run: dict[str, Any],
+    sites: dict[tuple[str, int], str],
+    *,
+    is_cli: bool = False,
+    labels: dict[tuple[str, int], set[str]] | None = None,
+    owner: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Associate an asserted observation with its actual result and recording site."""
+    from live_test import runner
+
+    results = run["results"]
+    require(isinstance(results, list) and results, "invocation lacks recorded results")
+    finished = run["finished_time"]
+    times = [source_time(row.get("timestamp")) for row in results]
+    require(
+        times == sorted(times) and times[-1] <= finished,
+        "invocation recording order is invalid",
+    )
+    observation = record["observation"]
+    require(
+        isinstance(observation, dict)
+        and schema.matches(
+            re.compile(r"[a-z0-9_]+\.[a-z0-9_]+"), record.get("operation")
+        ),
+        "invalid asserted source coordinate",
+    )
+    observed = source_time(observation.get("observed_at"))
+    if labels is None:
+        labels = registry.discover_observation_labels()
+    matches = []
+    for index, result in enumerate(results):
+        require(
+            type(result.get("subtask")) is int
+            and result["subtask"] >= 0
+            and isinstance(result.get("tool"), str),
+            "invalid invocation recording coordinate",
+        )
+        if owner is not None and result is not owner:
+            continue
+        if observation.get("result") == "failed" and not str(
+            result.get("note", "")
+        ).startswith("unmet:"):
+            continue
+        end = times[index + 1] if index + 1 < len(times) else finished
+        if not times[index].replace(microsecond=0) <= observed <= end:
+            continue
+        tool = _recording_tool(record, result, sites, labels, is_cli=is_cli)
+        if tool is None:
+            continue
+        if (
+            observation.get("id") == runner._observation_id(result["subtask"], tool)
+            and result.get("result") == observation.get("result")
+            and result.get("status")
+            == ("PASS" if observation.get("result") == "passed" else "FAIL")
+        ):
+            matches.append(result)
+    require(
+        len(matches) == 1, "observation does not match exactly one actual invocation"
+    )
+    return matches[0]
+
+
+def _project_observation(
+    item: dict[str, Any],
+    result: dict[str, Any],
+    run: dict[str, Any],
+    sites: dict[tuple[str, int], str],
+    *,
+    is_cli: bool,
+) -> dict[str, Any]:
+    from live_test import cli
+
+    operation, observation = item.get("operation"), item.get("observation")
+    require(isinstance(observation, dict), "malformed asserted row")
+    assert isinstance(observation, dict)
+    require(
+        observation.get("channel") == "live",
+        "only asserted live observations are hardware evidence",
+    )
+    expected_scenario = (
+        cli.SCENARIO if is_cli else sites.get((operation, result.get("subtask")))
+    )
+    require(
+        expected_scenario is not None
+        and observation.get("scenario") == expected_scenario,
+        "observation scenario disagrees with its source",
+    )
+    if is_cli:
+        require(
+            result.get("tool") == cli.LABELS.get(operation)
+            and result.get("subtask") == 35,
+            "CLI observation label mismatch",
+        )
+    else:
+        errors: list[str] = []
+        schema.validate_observation(observation, str(operation), set(), errors)
+        require(
+            not errors,
+            "live sidecar schema differs; regenerate from the tested candidate",
+        )
+        require(
+            observation.get("tested_commit") == run["tested_commit"]
+            and observation.get("schema_version") == run.get("schema_version"),
+            "sidecar attribution mismatch",
+        )
+    require(
+        result.get("result") == observation.get("result")
+        and result.get("status")
+        == ("PASS" if observation.get("result") == "passed" else "FAIL"),
+        "result and observation disagree",
+    )
+    require(
+        timestamp(str(result.get("timestamp", ""))[:19] + "Z")
+        <= timestamp(observation.get("observed_at")),
+        "observation precedes its result",
+    )
+    return {
+        "operation": operation,
+        **{
+            key: observation.get(key)
+            for key in (
+                "id",
+                "scenario",
+                "observed_at",
+                "result",
+                "cleanup",
+                "assertions",
+            )
+        },
+    }
+
+
+def _project_run_observations(
+    rows: list[dict[str, Any]],
+    observations: list[Any],
+    run: dict[str, Any],
+    finished_time: datetime,
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    require(all(isinstance(row, dict) for row in rows), "malformed result row")
+    sites = registry.discover_observation_sites()
+    labels = registry.discover_observation_labels()
+    pending = [(item, False, None) for item in observations]
+    pending.extend(
+        (row["cli_observation"], True, row) for row in rows if "cli_observation" in row
+    )
+    projected = []
+    recordings: dict[int, str] = {}
+    for item, is_cli, owner in pending:
+        fields(item, {"operation", "observation"}, "asserted source")
+        require(isinstance(item["observation"], dict), "malformed asserted row")
+        result = validate_invocation(
+            item,
+            {"results": rows, "finished_time": finished_time},
+            sites,
+            is_cli=is_cli,
+            labels=labels,
+            owner=owner,
+        )
+        require(
+            owner is None or result is owner,
+            "inline observation belongs to another result",
+        )
+        require(id(result) not in recordings, "assertions share one recorded result")
+        value = _project_observation(item, result, run, sites, is_cli=is_cli)
+        projected.append(value)
+        recordings[id(result)] = value["operation"]
+    return projected, recordings
+
+
+def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
+    from live_test import runner
+
+    document = load(results)
+    require(
+        isinstance(document, dict) and isinstance(document.get("run"), dict),
+        "results lack run attribution",
+    )
+    run = document["run"]
+    require(
+        run.get("detach_probe", False) is False,
+        "detach probes cannot supply ordinary hardware evidence",
+    )
+    require(
+        run.get("tested_commit") == git(root, "rev-parse", "HEAD")
+        and not git(root, "status", "--porcelain", "--untracked-files=all"),
+        "generate from the clean tested candidate checkout",
+    )
+    require(
+        run.get("group") in runner.SUBTASK_GROUPS
+        and run.get("subtasks") == runner.SUBTASK_GROUPS[run["group"]]
+        and all(type(task) is int for task in run["subtasks"]),
+        "results lack complete named-arm selection",
+    )
+    finished_time = source_time(run.get("finished"))
+    require(finished_time <= datetime.now(UTC), "run completion is in the future")
+    rows = document.get("results")
+    require(isinstance(rows, list), "results rows must be an array")
+    sidecar = results.with_name(results.stem + "-observations.json")
+    observations = load(sidecar) if sidecar.exists() else []
+    require(isinstance(observations, list), "sidecar must be an array")
+    projected, recordings = _project_run_observations(
+        rows, observations, run, finished_time
+    )
+    outcomes = []
+    for result in rows:
+        tool = str(result.get("tool", "")).split(" (")[0]
+        security = runner.TOOL_SECURITY.get(tool)
+        outcomes.append(
+            {
+                "operation": recordings.get(
+                    id(result), security.operation if security else None
+                ),
+                "subtask": result.get("subtask"),
+                "status": result.get("status"),
+            }
+        )
+    finished = finished_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return validate_matrix(
+        {
+            "format_version": 1,
+            "tested_commit": run.get("tested_commit"),
+            "tree_clean": run.get("tree_clean"),
+            "partial": run.get("partial"),
+            "group": run.get("group"),
+            "finished": finished,
+            "observations": projected,
+            "outcomes": outcomes,
+        }
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    commands = parser.add_subparsers(dest="command", required=True)
+    matrix = commands.add_parser("matrix")
+    matrix.add_argument("input", type=Path)
+    matrix.add_argument("--output", type=Path, required=True)
+    qualify_parser = commands.add_parser("qualify")
+    qualify_parser.add_argument("--plan", type=Path, required=True)
+    qualify_parser.add_argument("--matrix", type=Path, action="append", required=True)
+    qualify_parser.add_argument("--output", type=Path, required=True)
+    append = commands.add_parser("append")
+    append.add_argument("--matrix", type=Path, required=True)
+    append.add_argument("--reference", required=True)
+    bind = commands.add_parser("bind-release")
+    bind.add_argument("--coverage", type=Path, required=True)
+    bind.add_argument("--tag", required=True)
+    bind.add_argument("--reference", required=True)
+    bind.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "append":
+            print(
+                f"hardware history: {append_history(args.root, load(args.matrix), args.reference)} appended"
+            )
+            return 0
+        if args.command == "matrix":
+            output = generate_matrix(args.input, args.root)
+        elif args.command == "qualify":
+            output = qualify(
+                load(args.plan), [load(path) for path in args.matrix], args.root
+            )
+        else:
+            output = bind_release(
+                load(args.coverage), args.tag, args.reference, args.root
+            )
+        if args.command != "bind-release":
+            from live_test.evidence import _physical_destination
+
+            invocation_root = _physical_destination(args.root)
+            require(
+                git(invocation_root, "rev-parse", "--is-inside-work-tree") == "true",
+                "filtered output requires a worktree; select the tested checkout",
+            )
+            candidate_root = _physical_destination(
+                invocation_root / git(invocation_root, "rev-parse", "--show-cdup")
+            )
+            destination = _physical_destination(args.output)
+            require(
+                destination != candidate_root
+                and candidate_root not in destination.parents,
+                "filtered output must remain outside the tested checkout",
+            )
+        with args.output.open("xb") as stream:
+            stream.write(encoded(output))
+    except (
+        MatrixError,
+        history.HistoryError,
+        OSError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
+        message = (
+            str(error)
+            if isinstance(error, (MatrixError, history.HistoryError))
+            else "malformed input or unavailable output; correct the selected artifact"
+        )
+        print(f"hardware matrix: {message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

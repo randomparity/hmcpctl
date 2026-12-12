@@ -8,12 +8,12 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_get_proc_compat_modes` | `read` | `system.get_proc_compat_modes` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List processor compatibility modes supported by a managed system. |
-| `hmc_get_system` | `read` | `system.get` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Get a managed system by exact SystemName or UUID. |
-| `hmc_get_system_memopt_score` | `read` | `system.get_memopt_score` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Return a managed system's current memory-optimization affinity score. |
-| `hmc_list_systems` | `read` | `system.list` | `console` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List managed systems, optionally filtered by state. |
-| `hmc_modify_system` | `mutate` | `system.modify` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Modify a managed system's configuration, leaving omitted fields unchanged. |
-| `hmc_plan_system_memopt_score` | `read` | `system.plan_memopt_score` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Return a predicted system affinity score without applying optimization. |
-| `hmc_power_off_system` | `destructive` | `system.power_off` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Power off a managed system, optionally waiting for a terminal job state. |
-| `hmc_power_on_system` | `mutate` | `system.power_on` | `managed_system` | `implemented` | `unevidenced` | `existing-runtime-guards` | Power on a managed system, optionally waiting for a terminal job state. |
-| `hmc_system_summary` | `read` | `system.summary` | `managed_system` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Return state, capacity, partition counts, and VIOS count for one system. |
+| `hmc_get_proc_compat_modes` | `read` | `system.get_proc_compat_modes` | `managed_system` | `implemented` | `hardware-verified (last 2026-11-19T16:41:54.174460Z)` | `existing-runtime-guards` | List processor compatibility modes supported by a managed system. |
+| `hmc_get_system` | `read` | `system.get` | `managed_system` | `implemented` | `hardware-verified (last 2026-10-12T21:28:22Z)` | `existing-runtime-guards` | Get a managed system by exact SystemName or UUID. |
+| `hmc_get_system_memopt_score` | `read` | `system.get_memopt_score` | `managed_system` | `implemented` | `hardware-verified (last 2026-11-19T16:42:17.906796Z)` | `existing-runtime-guards` | Return a managed system's current memory-optimization affinity score. |
+| `hmc_list_systems` | `read` | `system.list` | `console` | `implemented` | `hardware-verified (last 2026-10-06T20:33:07Z)` | `existing-runtime-guards` | List managed systems, optionally filtered by state. |
+| `hmc_modify_system` | `mutate` | `system.modify` | `managed_system` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Modify a managed system's configuration, leaving omitted fields unchanged. |
+| `hmc_plan_system_memopt_score` | `read` | `system.plan_memopt_score` | `managed_system` | `implemented` | `hardware-verified (last 2026-11-19T16:42:46.911452Z)` | `existing-runtime-guards` | Return a predicted system affinity score without applying optimization. |
+| `hmc_power_off_system` | `destructive` | `system.power_off` | `managed_system` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Power off a managed system, optionally waiting for a terminal job state. |
+| `hmc_power_on_system` | `mutate` | `system.power_on` | `managed_system` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Power on a managed system, optionally waiting for a terminal job state. |
+| `hmc_system_summary` | `read` | `system.summary` | `managed_system` | `implemented` | `hardware-verified (last 2026-10-06T12:35:03Z)` | `existing-runtime-guards` | Return state, capacity, partition counts, and VIOS count for one system. |
