@@ -271,18 +271,37 @@ the qualification engine, not a release's hardware coverage.
 #### Docs and changelog
 
 Finish these before selecting the final candidate. The release changelog states the
-consumer core, names the verified core set and lists concrete known issues and non-core
+intended consumer core and lists concrete known issues and non-core
 hardware-history states. Keep the itemized Keep a Changelog categories. Existing releases'
-historical notes remain historical; implementation scope alone grants no hardware claim.
+historical notes remain historical. Implementation scope alone grants no hardware claim.
+After successful exact-SHA qualification, the release notes add the **Verified** core
+results and final matrix link. Keep those future results out of the frozen candidate's
+changelog. Publishing release notes does not require changing that candidate.
 No per-PR hardware-evidence or verification update is required.
 
 #### Tag and release
 
 The operator alone creates the annotated tag at the exact successfully tested candidate
 and separately authorizes publication. Green CI and ordinary `just verify` are offline
-prerequisites; neither contacts an HMC nor replaces the external exact-SHA matrix.
-Build and inspect the wheel/sdist at that tag with `just build` and
-`uv run --no-sync python tests/validate_release_artifacts.py dist .`.
+prerequisites. Neither contacts an HMC nor replaces the external exact-SHA matrix.
+Before pushing the local tag, require `git rev-parse 'vX.Y.Z^{commit}'` to equal the
+tested full SHA from the qualified coverage. Use a detached checkout of that tag and
+require `git status --porcelain --untracked-files=all` to print nothing. Run the following
+offline checks.
+
+```sh
+uv run --no-sync pytest tests/unit/test_changelog.py --no-cov
+just build
+test -f dist/hmcpctl-X.Y.Z-py3-none-any.whl
+test -f dist/hmcpctl-X.Y.Z.tar.gz
+uv run --no-sync python tests/validate_release_artifacts.py dist .
+```
+
+Substitute the exact release version for `X.Y.Z`. The named artifacts must exist and
+the validator requires exactly one wheel and sdist with matching filename/metadata
+versions. A `.dev` or local `+` version fails these expected-name checks. The changelog
+test can validate the new release heading only after the local tag exists (ADR 0250).
+Do not push the tag until all offline checks pass.
 Publish the filtered matrices with the release, keeping authorization, raw results,
 baselines and child logs private. Do not move the tag to a later evidence commit.
 
