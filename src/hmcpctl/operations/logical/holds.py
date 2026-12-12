@@ -276,7 +276,7 @@ def enforce_hold(partition_uuid: str) -> None:
 
 
 def enforce_system_hold(system_uuid: str) -> None:
-    """Refuse marked system writes while a partition on that system is held (ADR 0339)."""
+    """Refuse marked system writes while a partition on that system is held (ADR 0343)."""
     call = current_call()
     if call is None or not call.system_partition_write:
         return

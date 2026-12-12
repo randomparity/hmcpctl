@@ -44,7 +44,7 @@ PERMITTED = (*REQUIRED, "hmc_get_vios_storage_detail")
 
 
 def unchecked_tools(tool_security: Mapping[str, ToolSecurity]) -> list[str]:
-    """The non-read tools the hold hook never checks (ADR 0327 Decision 5, ADR 0339).
+    """The non-read tools the hold hook never checks (ADR 0327 Decision 5, ADR 0343).
 
     The exempt tools are named on their own in the document, and ``hmc_invoke_tool`` is
     left out because the tool it dispatches is checked as if called directly.

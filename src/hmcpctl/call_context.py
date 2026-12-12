@@ -1,7 +1,7 @@
 """The front-end call a partition resolution belongs to (ADR 0193 Decision 2, ADR 0327).
 
 The MCP tool wrapper and each CLI command record which registry tool is running, whether it
-is a read, any presented ``hold_id``, and the system-wide partition-write marker (ADR 0339).
+is a read, any presented ``hold_id``, and the system-wide partition-write marker (ADR 0343).
 The hold hook reads it; nothing else does. A
 resolution with no call context is treated as a mutation presenting no ``hold_id``.
 """
