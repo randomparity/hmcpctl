@@ -419,21 +419,20 @@ def qualify(
         )
         observations.extend(value["observations"])
     require(arms == set(plan["arms"]), "selected arm matrix is missing")
+    by_scenario: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in observations:
+        by_scenario.setdefault((row["operation"], row["scenario"]), []).append(row)
     for requirement in plan["requirements"]:
-        matches = [
-            row
-            for row in observations
-            if all(row[key] == requirement[key] for key in ("operation", "scenario"))
-        ]
+        matches = by_scenario.get(
+            (requirement["operation"], requirement["scenario"]), []
+        )
         require(
             matches and all(row["result"] == "passed" for row in matches),
             "required scenario is missing or failed",
         )
+        assertions = set(requirement["assertions"])
         require(
-            any(
-                set(requirement["assertions"]) <= set(row["assertions"])
-                for row in matches
-            ),
+            any(assertions <= set(row["assertions"]) for row in matches),
             "required asserted postconditions are missing",
         )
     return {"format_version": 1, "plan": plan, "matrices": matrices}

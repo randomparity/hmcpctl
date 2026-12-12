@@ -1246,6 +1246,87 @@ def test_matrix_digests_are_computed_once_per_document(monkeypatch, candidate, a
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("reader", ["qualify", "bind", "replay"])
+def test_qualification_matching_cost_grows_with_input_rows(
+    monkeypatch, candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    reads = 0
+
+    class CountedObservation(dict):
+        def __getitem__(self, key):
+            nonlocal reads
+            if key in {"operation", "scenario"}:
+                reads += 1
+            return super().__getitem__(key)
+
+    selected, observed = plan(sha), document(sha)
+    requirement, observation = (
+        selected["requirements"].pop(0),
+        observed["observations"].pop(0),
+    )
+    outcome = observed["outcomes"].pop(0)
+    for index in range(100):
+        scenario = f"st1-inventory-{index}"
+        selected["requirements"].append(dict(requirement, scenario=scenario))
+        observed["observations"].append(
+            CountedObservation(observation, scenario=scenario, id=f"st1-list-{index}")
+        )
+        observed["outcomes"].append(dict(outcome))
+    coverage = {"format_version": 1, "plan": selected, "matrices": [observed]}
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    directory = root / "docs/capabilities/releases"
+    if reader == "replay":
+        directory.mkdir()
+        (directory / "v0.0.1.json").write_text(
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "tag": "v0.0.1",
+                    "reference": REFERENCE,
+                    "coverage": coverage,
+                }
+            )
+        )
+        original_load = matrix.load
+
+        def counted_load(path):
+            loaded = original_load(path)
+            rows = loaded["coverage"]["matrices"][0]["observations"]
+            loaded["coverage"]["matrices"][0]["observations"] = [
+                CountedObservation(row) for row in rows
+            ]
+            return loaded
+
+        monkeypatch.setattr(matrix, "load", counted_load)
+    reads = 0
+    if reader == "qualify":
+        assert matrix.qualify(selected, [observed], root)
+    elif reader == "bind":
+        assert matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    else:
+        assert matrix.release_evidence(root, directory.parent)
+    assert reads < len(observed["observations"]) * 50
+
+
+def test_required_assertions_must_hold_in_one_observation(monkeypatch, candidate):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    selected, observed = plan(sha), document(sha)
+    selected["requirements"][0]["assertions"].append("systems-consistent")
+    observed["observations"].append(
+        dict(
+            observed["observations"][0],
+            id="st1-consistency",
+            assertions=["systems-consistent"],
+        )
+    )
+    observed["outcomes"].append(dict(observed["outcomes"][0]))
+    with pytest.raises(matrix.MatrixError, match="postconditions"):
+        matrix.qualify(selected, [observed], root)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ambiguous", [False, True])
 async def test_st2_mixed_failures_preserve_independent_success(
