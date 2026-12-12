@@ -1,10 +1,13 @@
-# ADR 0455: Core facade operations contract
+# ADR 0458: Core facade operations contract
 
 ## Status
 
-Proposed (2026-12-11); requires independent internal design review and independently
-recorded external Bunson re-review of the corrected exact draft before acceptance
-and merge. The earlier 35-operation consumer review requested changes.
+Proposed (2026-12-11). Independent internal design reviews and the earlier Bunson
+consumer feedback are recorded for #2260. The first external review requested
+changes; the next resolved B1–B5 and M/Q while raising R1–R5, subsequently addressed
+through operator-approved decisions and source-grounded corrections. The operator
+ended further Bunson review and directed delivery; this records no new consumer
+acceptance. Ordinary independent branch review and delivery gates still apply.
 
 Amends [ADR 0118](0118-core-library-facade.md) for the core operation contract.
 Runtime implementation and exports are owned by
@@ -91,8 +94,9 @@ success nor a hold proves guest readiness or distributed fencing. A failed stamp
 readback or cleanup can leave resources allocated. The spec makes those outcomes
 visible; it does not promise rollback, automatic retries or hardware evidence.
 
-Independent internal review checks design soundness. Bunson consumer review must
-separately validate use from the backend; internal review cannot stand in for it.
+Independent internal review checks design soundness. The recorded Bunson feedback
+addresses consumer use separately; internal review does not substitute for it.
+The operator ended the further-review condition without adding a new acceptance.
 
 ## Considered & rejected
 

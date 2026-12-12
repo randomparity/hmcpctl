@@ -2,7 +2,7 @@
 
 Issue [#2260](https://github.com/randomparity/hmcpctl/issues/2260), epic
 [#2258](https://github.com/randomparity/hmcpctl/issues/2258),
-[ADR 0455](../../adr/0455-core-facade-operations-contract.md).
+[ADR 0458](../../adr/0458-core-facade-operations-contract.md).
 
 ## Problem and delivery boundary
 
@@ -30,8 +30,10 @@ The operator selected module-level async functions, existing opt-in power
 ownership checks, explicit job waiting, frozen typed dataclasses, existing error
 classes, proven replay, minor-release compatibility, and caller-driven workflows.
 The choices were recorded in the issue's campaign scope annotation. Independent
-internal review and independent Bunson consumer review are separate acceptance
-requirements; one cannot substitute for the other.
+internal reviews and the actual Bunson consumer feedback address separate concerns;
+one does not substitute for the other. The operator ended further Bunson review
+after the recorded corrections and directed delivery. No new consumer acceptance
+is claimed by that direction.
 
 Bunson's supported integration is primitive-first: Bunson keeps workflow intent,
 resource ownership, job handles and reconciliation state in its own Postgres store.

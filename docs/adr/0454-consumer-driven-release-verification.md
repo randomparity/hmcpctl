@@ -27,7 +27,7 @@ boot. Other operations ship available but unpromised.
 Core-set amendment (2026-12-11, #2260): the operator added nine Bunson primitives
 to the original 35, then added fresh-profile `lpar_profile.save_current`, giving
 45 unique IDs. The fixed table below and exact-tag evidence obligation cover all
-45. The [facade contract](0455-core-facade-operations-contract.md)
+45. The [facade contract](0458-core-facade-operations-contract.md)
 records the consumer API; release mechanics and hardware authorization are unchanged.
 
 | Need | Core operations |
