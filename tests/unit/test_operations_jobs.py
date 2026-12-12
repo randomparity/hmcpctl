@@ -403,8 +403,9 @@ async def test_get_job_drops_a_stale_link_with_an_equivalent_absolute_spelling(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [_SELF_HREF, _SELF_HREF + ";param"])
 async def test_wait_for_job_drops_a_stale_link_after_confirming_it_once(
-    mock_hmc, caplog
+    mock_hmc, caplog, stored
 ) -> None:
     """The confirming read and its warning happen once, not on every poll."""
     stale = mock_hmc.get(_SELF_HREF).mock(return_value=_no_such_job())
@@ -420,7 +421,7 @@ async def test_wait_for_job_drops_a_stale_link_after_confirming_it_once(
             outcome = await wait_for_job(
                 hmc,
                 _JOB_ID,
-                job_href=_SELF_HREF,
+                job_href=stored,
                 polling_factory=poll_factory(3600, 1),
             )
 

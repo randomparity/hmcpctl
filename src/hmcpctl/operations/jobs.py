@@ -14,7 +14,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urlparse
 
 from hmcpctl.client.core import HMCClient
 
@@ -79,7 +79,7 @@ def _clean_job_href(job_href: str | None) -> str | None:
     ``HMCClient.get_job_entry`` already falls back to the global jobs path for a blank
     href, so echoing one back as if it were a usable link would be a lie.
 
-    ``urlsplit`` deletes TAB, CR, and LF before path validation. Reject them here
+    ``urlparse`` deletes TAB, CR, and LF before path validation. Reject them here
     so the client validates and requests the path derived from the exact cleaned
     spelling returned to the caller.
     """
@@ -212,8 +212,8 @@ def _select_persisted_job_href(
     if link is not None:
         return canonical_job_href(link)
     if dead_link is not None and canonical_job_path(
-        urlsplit(outcome.job_href or "").path
-    ) == canonical_job_path(urlsplit(dead_link).path):
+        urlparse(outcome.job_href or "").path
+    ) == canonical_job_path(urlparse(dead_link).path):
         return None
     return outcome.job_href
 

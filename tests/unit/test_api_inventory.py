@@ -1263,3 +1263,62 @@ async def test_job_diagnostics_use_verified_scalars(mock_hmc, operation, case):
         assert result.error.startswith("HSCL3681")
         detail = result.job["Resource"]["Results"]["JobParameter"][1]
         assert detail["ParameterValue"]["text"] == result.error
+
+
+@pytest.mark.parametrize("case", ["del", "oversize", "identifier", "fallback"])
+async def test_job_url_validated_before_factory(mock_hmc, case):
+    long_id = "x" * 65536
+    href = "/rest/api/uom/jobs/abc"
+    identifier = long_id if case in {"identifier", "fallback"} else "abc"
+    target = {"del": href + "\x7f", "oversize": href + long_id, "fallback": href}.get(
+        case
+    )
+
+    def fail():
+        pytest.fail("a malformed persisted handle reached the schedule factory")
+
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.wait_for_job(
+                hmc, identifier, job_href=target, polling_factory=fail
+            )
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("case", ["del", "oversize", "identifier"])
+async def test_unusable_job_response_handles(mock_hmc, operation, case):
+    suffix = "&#127;" if case == "del" else "x" * 65536
+    path = "/rest/api/uom/jobs/abc"
+    identifier = suffix if case == "identifier" else "abc"
+    link = "" if case == "identifier" else f'<link rel="SELF" href="{path}{suffix}"/>'
+    body = feed(
+        f'<entry>{link}<content><Job xmlns="{UOM}"><JobID>{identifier}</JobID>'
+        "<Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    mock_hmc.get(path).respond(200, text=body)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "abc")
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+async def test_parameterized_href_retires_actual_request(mock_hmc, operation):
+    path = "/rest/api/templates/jobs/abc"
+    xml = feed(
+        f'<entry><link rel="SELF" href="{path}"/><content><Job xmlns="{UOM}">'
+        "<JobID>abc</JobID><Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    mock_hmc.get(path).respond(404)
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=xml)
+    async with client() as hmc:
+        outcome = await operation(hmc, "abc", job_href=path + ";param")
+        assert outcome.found and outcome.job_href is None
+
+
+async def test_job_request_translates_transport_url_refusal(mock_hmc):
+    failure = httpx.InvalidURL("invalid request")
+    mock_hmc.get("/rest/api/uom/jobs/abc").mock(side_effect=failure)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as caught:
+            await api.get_job(hmc, "abc")
+        assert caught.value.__cause__ is failure

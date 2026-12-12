@@ -84,7 +84,16 @@ async def _job_entry(
     return flatten(entry, resource)
 
 
-def _job_observation(requested: str, job: dict[str, Any] | None) -> JobOutcome:
+def _check_handle(hmc: HMCClient, identifier: str, link: str | None) -> None:
+    # A stale link can still require a global lookup using the stored ID.
+    hmc._build_request("GET", _job_request_path(identifier, None))
+    if link:
+        hmc._build_request("GET", _job_request_path(identifier, link))
+
+
+def _job_observation(
+    hmc: HMCClient, requested: str, job: dict[str, Any] | None
+) -> JobOutcome:
     """Classify the checked scalar fields while retaining the original vendor payload."""
     if job is None:
         return job_outcome(requested, None)
@@ -102,9 +111,7 @@ def _job_observation(requested: str, job: dict[str, Any] | None) -> JobOutcome:
         jobs._require_job_id(job_identifier(observed) or "")
         if not job_identifier({**observed, "link": None}) and not outcome.job_href:
             raise HMCError("Job has no usable identity or replayable link.")
-        if outcome.job_href:
-            href = jobs._clean_job_href(outcome.job_href)
-            _reject_dot_segments("GET", _job_request_path(outcome.job_id, href))
+        _check_handle(hmc, outcome.job_id, jobs._clean_job_href(outcome.job_href))
     except ValueError as error:
         raise HMCError(
             "Job response lacks a usable identifier. Reconcile the original handle."
@@ -116,11 +123,11 @@ async def get_job(
     hmc: HMCClient, job_id: str, *, job_href: str | None = None
 ) -> JobOutcome:
     """Read a persisted job on this client. Compare the returned ID with the original."""
+    identifier = jobs._require_job_id(job_id)
+    link = jobs._clean_job_href(job_href)
+    _check_handle(hmc, identifier, link)
     return await jobs._observe_job(
-        partial(_job_entry, hmc),
-        jobs._require_job_id(job_id),
-        jobs._clean_job_href(job_href),
-        _job_observation,
+        partial(_job_entry, hmc), identifier, link, partial(_job_observation, hmc)
     )
 
 
@@ -134,8 +141,12 @@ async def wait_for_job(
     """Poll a persisted job without taking ownership of the session or the HMC job."""
     identifier = jobs._require_job_id(job_id)
     link = jobs._clean_job_href(job_href)
-    _reject_dot_segments("GET", _job_request_path(identifier, link))
+    _check_handle(hmc, identifier, link)
     polling = polling_factory() if polling_factory is not None else jobs.DEFAULT_POLLING
     return await jobs._poll_job(
-        partial(_job_entry, hmc), identifier, link, polling, project=_job_observation
+        partial(_job_entry, hmc),
+        identifier,
+        link,
+        polling,
+        project=partial(_job_observation, hmc),
     )

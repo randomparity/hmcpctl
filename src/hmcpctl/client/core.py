@@ -221,6 +221,14 @@ async def _read_bounded_response(
 _DOT_SEGMENTS: frozenset[str] = frozenset({".", ".."})
 
 
+def _invalid_url(method: str, error: httpx.InvalidURL) -> HMCError:
+    # Never log the path. Only the httpx reason escapes refused characters
+    # with !r (ADR 0148).
+    return HMCError(
+        f"{method.upper()} refused: the request URL could not be built. {error}"
+    )
+
+
 def _reject_dot_segments(method: str, path: str) -> None:
     """Refuse a request path that could resolve away from the resource it names.
 
@@ -660,6 +668,16 @@ class HMCClient(
 
     # Generic request helpers
 
+    def _build_request(self, method: str, path: str, **kwargs: Any) -> httpx.Request:
+        """Prepare the exact client request without sending it."""
+        _reject_dot_segments(method, path)
+        try:
+            headers = httpx.Headers(kwargs.pop("headers", None))
+            headers["Accept-Encoding"] = "identity"
+            return self._http.build_request(method, path, headers=headers, **kwargs)
+        except httpx.InvalidURL as exc:
+            raise _invalid_url(method, exc) from exc
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """Send one REST request and normalize transport failures.
 
@@ -672,22 +690,14 @@ class HMCClient(
         :class:`HMCError`, not :class:`HMCTransportError`: nothing was
         transported, and no other route can build it either (ADR 0148).
         """
-        _reject_dot_segments(method, path)
         try:
-            headers = httpx.Headers(kwargs.pop("headers", None))
-            headers["Accept-Encoding"] = "identity"
-            request = self._http.build_request(method, path, headers=headers, **kwargs)
+            request = self._build_request(method, path, **kwargs)
             response = await self._http.send(request, stream=True)
             return await _read_bounded_response(
                 response, self.config.max_response_bytes
             )
         except httpx.InvalidURL as exc:
-            # Not the path: it holds the character httpx refused and this
-            # message reaches logs. httpx's reason renders that character
-            # through `!r`, so it comes back escaped (ADR 0148).
-            raise HMCError(
-                f"{method.upper()} refused: the request URL could not be built. {exc}"
-            ) from exc
+            raise _invalid_url(method, exc) from exc
         except httpx.TimeoutException as exc:
             timeout = f"{self.config.timeout:g}"
             raise HMCTransportError(
@@ -986,6 +996,23 @@ class HMCClient(
         validated instead (ADR 0143). Encoding changes no byte for any name this
         repository passes, and *validate* above remains the namespace check.
         """
+        return await self._read_quick_property(
+            resource_type,
+            uuid,
+            property_name,
+            require_complete=False,
+            validate=validate,
+        )
+
+    async def _read_quick_property(
+        self,
+        resource_type: str,
+        uuid: str,
+        property_name: str,
+        *,
+        require_complete: bool,
+        validate: bool = False,
+    ) -> str | None:
         _reject_unknown_uom_type("resource_type", resource_type)
         if validate:
             defined = await self._defined_quick_property_names(resource_type)
@@ -999,18 +1026,6 @@ class HMCClient(
                     f"{resource_type} defines no quick property named "
                     f"{property_name!r}. {detail}"
                 )
-        return await self._read_quick_property(
-            resource_type, uuid, property_name, require_complete=False
-        )
-
-    async def _read_quick_property(
-        self,
-        resource_type: str,
-        uuid: str,
-        property_name: str,
-        *,
-        require_complete: bool,
-    ) -> str | None:
         # Before encoding, and as the path the segment occupies rather than as a
         # bare one. Encoding hides a dot segment from the waist guard, and
         # `_reject_dot_segments` parses what it is handed as a path: a value

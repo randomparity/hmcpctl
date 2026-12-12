@@ -734,14 +734,14 @@ def test_no_unsafe_sub_resource_identifier_reaches_transport(method, args):
 def test_the_guard_is_reached_by_every_transport_helper():
     """`_request` is the only place any of them can send from.
 
-    If a future helper bypasses `_request` — calling `self._http` directly — the
-    guard above stops covering it. This asserts the property the placement
-    depends on, rather than trusting that no such helper appears.
+    Only the non-sending builder prepares requests, so preflight and live
+    requests both use the same path guard. No other method sends traffic.
     """
     from hmcpctl.client import core as client_module
 
     source = inspect.getsource(client_module)
     tree = ast.parse(source)
+    expected = {"send": "_request", "build_request": "_build_request"}
     direct: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -753,12 +753,12 @@ def test_the_guard_is_reached_by_every_transport_helper():
             (
                 parent.name
                 for parent in ast.walk(tree)
-                if isinstance(parent, ast.AsyncFunctionDef)
+                if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and any(child is node for child in ast.walk(parent))
             ),
             None,
         )
-        if owner != "_request":
+        if owner is None or expected.get(node.func.attr) != owner:
             direct.append(ast.unparse(node.func))
     assert not direct, f"a transport call bypassing _request: {direct}"
 
