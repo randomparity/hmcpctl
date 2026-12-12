@@ -671,8 +671,13 @@ The five logical capabilities below include two reads/handoff operations and thr
 journalled workflows. The journalled workflows (`provision_lpar`, `power_lpar`,
 `decommission_lpar`) run on the supplied client in the calling coroutine. They
 retain existing request-ID validation, owner/request binding, canonical-argument
-conflict checks, effect intent-before-write, journal partition guards and live effect
-classifiers. They return a `LogicalResult` when terminal, paused for attention,
+conflict checks, effect intent-before-write and journal partition guards. Retain a
+live effect classifier only where its predicate satisfies this specification.
+For possibly submitted create/add/map/upload effects, absence alone cannot exclude
+delayed application: facade reconciliation must keep the effect uncertain and
+forbid another submission. #2261 adapts those predicates without changing the
+existing MCP behavior or journal schema. They return a `LogicalResult` when terminal,
+paused for attention,
 ready for explicit boot, or awaiting an HMC job. Returning stops local execution;
 no facade background worker remains. A nonterminal record does not imply an active
 worker. The adapter records the pending phase; a yielded job uses `state="paused"`,
@@ -1947,6 +1952,9 @@ boundaries rather than mocking orchestration logic:
 - Each mutation's stated completion check, uncertain accepted write, partial result,
   stale ETag, replacement identity and repeat-call behavior. Logical duplicate,
   conflicting and resumed request IDs; no duplicate intended/applied effects.
+  An uncertain create/add/map/upload effect followed by empty inventory on resume
+  stays uncertain and produces no second submission; the old absence-based
+  classifier result must not authorize replay through the facade.
 - Non-operating/unreadable inventory, missing values, unsupported SR-IOV capability,
   profile/runtime mismatch, failed stamp, failed upload cleanup, unreleased console,
   and partial/shared-storage decommission refusal.
