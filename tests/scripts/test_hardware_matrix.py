@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -23,6 +24,10 @@ def _matrix(monkeypatch):
 
 
 def git(root, *args):
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     return subprocess.check_output(
         [
             "git",
@@ -35,6 +40,7 @@ def git(root, *args):
             *args,
         ],
         text=True,
+        env=environment,
     ).strip()
 
 
@@ -344,6 +350,68 @@ def test_nested_tag_alias_cannot_replace_the_exact_release_ref(
                 )
             )
             matrix.release_evidence(root, directory.parent)
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+def test_git_fixtures_preserve_foreign_repository_and_ignore_config(
+    tmp_path, monkeypatch, request, hostile
+):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+    def control_git(*arguments):
+        return subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(foreign),
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=test@example.test",
+                *arguments,
+            ],
+            text=True,
+            env=environment,
+        ).strip()
+
+    control_git("init", "-q")
+    (foreign / "sentinel").write_text("untouched\n")
+    control_git("add", ".")
+    control_git("commit", "-qm", "foreign sentinel")
+    metadata = foreign / ".git"
+    before = (
+        control_git("rev-parse", "HEAD"),
+        (metadata / "HEAD").read_bytes(),
+        (metadata / "index").read_bytes(),
+        control_git("for-each-ref", "--format=%(refname) %(objectname)"),
+    )
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    if hostile:
+        request.getfixturevalue("hostile_git_config")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.environ["GIT_CONFIG_SYSTEM"])
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "0")
+    monkeypatch.setenv("GIT_DIR", str(metadata))
+    try:
+        root, sha = request.getfixturevalue("replaced_candidate")
+        assert git(root, "rev-parse", "--absolute-git-dir") == str(root / ".git")
+        assert git(root, "show-ref", "--verify", "refs/replace/" + sha)
+    finally:
+        after = (
+            control_git("rev-parse", "HEAD"),
+            (metadata / "HEAD").read_bytes(),
+            (metadata / "index").read_bytes(),
+            control_git("for-each-ref", "--format=%(refname) %(objectname)"),
+        )
+        assert after == before
 
 
 def test_candidate_core_and_inventory_reads_ignore_replacement_objects(
