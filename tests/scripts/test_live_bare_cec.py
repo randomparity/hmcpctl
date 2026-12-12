@@ -428,7 +428,7 @@ def test_expected_refusals_arriving_as_failed_jobs_record_skip(schemas):
     assert (no_profile["status"], osshutdown["status"]) == ("SKIP", "SKIP")
     assert "HSCL3680" in no_profile["data"]
     assert "HSCL0DB4" in osshutdown["data"]
-    assert state.gaps == [], "an environment refusal is not a product gap"
+    assert not [row for row in state.results if row["status"] == "FAIL"]
 
 
 def test_no_profile_reason_does_not_claim_the_profile_was_never_applied():
