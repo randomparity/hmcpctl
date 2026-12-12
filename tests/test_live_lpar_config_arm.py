@@ -337,7 +337,6 @@ async def test_modify_refusal_is_a_failed_observation(monkeypatch):
     state = await _run(monkeypatch, FakeHMC(modify_406=True))
 
     assert _results(state)["lpar.modify"] == "failed"
-    assert state.gaps == []
     assert _rows(state, "hmc_modify_lpar (memory and units)")[0]["status"] == "FAIL"
 
 

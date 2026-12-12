@@ -30,14 +30,20 @@ in `docs/capabilities/operations.json`. Repeated uses of `lpar.power_on` in the
 consumer lifecycle refer to one operation; its required scenarios include network
 boot. Other operations ship available but unpromised.
 
+Core-set amendment (2026-12-11, #2260): the operator added nine Bunson primitives
+to the original 35, then added fresh-profile `lpar_profile.save_current`, giving
+45 unique IDs. The fixed table below and exact-tag evidence obligation cover all
+45. The [facade contract](0458-core-facade-operations-contract.md)
+records the consumer API; release mechanics and hardware authorization are unchanged.
+
 | Need | Core operations |
 |---|---|
-| Inventory | `system.list`, `system.get`, `capacity.report`, `lpar.list`, `lpar.get`, `lpar.get_state`, `lpar.list_ownership`, `pcie.list_sriov_adapters`, `pcie.list_sriov_logical_ports` |
-| Create and stamp | `lpar.create`, `lpar.set_description`, `lpar.get_description`, `sriov.assign_logical_port`, `storage.map` |
+| Inventory | `system.list`, `system.get`, `capacity.report`, `lpar.list`, `lpar.get`, `lpar.get_state`, `lpar.list_ownership`, `pcie.list_sriov_adapters`, `pcie.list_sriov_logical_ports`, `vios.list`, `storage.list_volume_groups`, `media.list`, `network.list_switches` |
+| Create and stamp | `lpar.create`, `lpar.set_description`, `lpar.get_description`, `sriov.assign_logical_port`, `storage.map`, `adapter.add_network`, `storage.create_disk`, `lpar_profile.save_current` |
 | Reshape | `lpar.dlpar_proc`, `lpar.dlpar_mem` |
-| Install | `lpar.power_on` (including network boot), `media.upload_iso`, `media.mount`, `media.unmount`, `media.list_mappings`, `boot_order.read`, `boot_order.set`, `job.get`, `job.wait` |
+| Install | `lpar.power_on` (including network boot), `media.upload_iso`, `media.mount`, `media.unmount`, `media.list_mappings`, `boot_order.read`, `boot_order.set`, `job.get`, `job.wait`, `lpar.list_refcodes` |
 | Power and console | `lpar.power_off`, `lpar.capture_console` |
-| Delete | `sriov.unassign_logical_port`, `storage.detach_mapping`, `lpar.delete` |
+| Delete | `sriov.unassign_logical_port`, `storage.detach_mapping`, `storage.delete_disk`, `media.delete`, `lpar.delete` |
 | kdive logical workflow | `provision.lpar`, `lpar.power`, `lpar.inspect`, `lpar.prepare_host_handoff`, `lpar.decommission` |
 
 **Release evidence is exact-commit evidence.** Each core operation must pass its

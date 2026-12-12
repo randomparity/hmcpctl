@@ -16,7 +16,7 @@ from typing import Any
 CLEANUP = frozenset({"not-run", "not-required", "failed", "passed"})
 
 ASSERTION_ID = re.compile(r"\A[a-z][a-z0-9-]{1,62}[a-z0-9]\Z")
-SCENARIO_ID = re.compile(r"\Ast\d+-[a-z0-9-]+\Z")
+SCENARIO_ID = re.compile(r"\Ast[0-9]+-[a-z0-9-]+\Z")
 OPERATION_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 VARIANT_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 
@@ -72,7 +72,6 @@ class ExpectedOutcome:
     reason: str
     error_codes: frozenset[str] = field(default_factory=frozenset)
     denial: bool = False
-    transient: bool = False
 
     def __post_init__(self) -> None:
         if not OPERATION_ID.fullmatch(self.operation):
@@ -95,13 +94,6 @@ class ExpectedOutcome:
             re.search(rf"\b{re.escape(code)}\b", failure.message, re.IGNORECASE)
             for code in self.error_codes
         ) or (self.denial and failure.denied)
-
-
-@dataclass(frozen=True)
-class KnownGap:
-    """A previous confirmation skipped dispatch; it is not a fresh observation."""
-
-    outcome: ExpectedOutcome
 
 
 def classify_failure(exc: BaseException) -> CallFailure:

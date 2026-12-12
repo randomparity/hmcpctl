@@ -2,8 +2,8 @@
 
 [ADR 0456](../adr/0456-hardware-history-provenance-and-backfill.md) defines this
 historical record. It makes no claim about fitness at a later commit and does not
-qualify a release tag. Existing live writers, packaged data and capability commands
-continue using their current machinery until #2267.
+qualify a release tag. [ADR 0457](../adr/0457-cut-over-hardware-history-and-release-verification.md)
+connects authorized generated matrices and the installed historical projection.
 
 From a development checkout prepared with `just setup`:
 
@@ -29,8 +29,10 @@ coordinates is a conflict. Exact reimports preserve the file's bytes; new
 observations append without replacing earlier values.
 
 `generated-matrix`, `legacy-catalog` and `legacy-manual` remain distinct. Source
-references, digests and event/scenario identifiers are bounded to the reviewed
-legacy sources in this importer. Future live ingestion belongs to #2267. The
+references, digests and event/scenario identifiers for legacy imports are bounded to
+the reviewed sources. New generated matrices use public GitHub matrix references,
+canonical JSON digests and row events, validated by `scripts/hardware_matrix.py`.
+See [recording an observation](README.md#recording-an-observation). The
 catalog digest hashes exact Git blob bytes; a comment digest hashes its REST
 `body` string encoded as UTF-8, without newline/whitespace normalization or the
 API envelope. Source truth still requires review against those public records.

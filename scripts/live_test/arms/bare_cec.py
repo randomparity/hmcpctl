@@ -106,7 +106,6 @@ _NO_PROFILE_ACTIVATION_REFUSED = ExpectedOutcome(
     "with an unconfirmed outcome on hardware — #879 records it; a create whose "
     "apply_profile step failed leaves it unapplied, where HSCL3680 still applies",
     error_codes=frozenset({"HSCL3680"}),
-    transient=True,
 )
 #: osshutdown asks the operating system to shut down over RMC; a partition at
 #: SMS has neither, so the HMC refuses it. Observed on a V10R3 HMC (issue #1160)
@@ -118,7 +117,6 @@ _OSSHUTDOWN_WITHOUT_RMC = ExpectedOutcome(
     reason="osshutdown needs an operating system with an active RMC connection; "
     "a partition at SMS has neither — expected refusal",
     error_codes=frozenset({"HSCL0DB4"}),
-    transient=True,
 )
 
 

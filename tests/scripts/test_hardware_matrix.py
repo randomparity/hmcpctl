@@ -1,0 +1,1541 @@
+"""Offline candidate, matrix, history and post-tag binding contracts."""
+
+from __future__ import annotations
+
+import copy
+import importlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[2]
+REFERENCE = "https://github.com/randomparity/hmcpctl/issues/2264#issuecomment-123"
+
+
+def _matrix(monkeypatch):
+    assert (ROOT / "scripts/hardware_matrix.py").exists(), (
+        "offline matrix command is missing"
+    )
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    return importlib.import_module("hardware_matrix")
+
+
+def git(root, *args):
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@example.test",
+            *args,
+        ],
+        text=True,
+        env=environment,
+    ).strip()
+
+
+@pytest.fixture
+def candidate(tmp_path):
+    tmp_path = tmp_path / "candidate"
+    tmp_path.mkdir()
+    git(tmp_path, "init", "-q")
+    adr = tmp_path / "docs/adr/0454-consumer-driven-release-verification.md"
+    adr.parent.mkdir(parents=True)
+    adr.write_text(
+        "# ADR 0454\n\n## Status\n\nAccepted\n\n## Decision\n\n| Need | Core operations |\n|---|---|\n| Inventory | `system.list` |\n| Install | `lpar.power_on` (including network boot) |\n\nEnd.\n"
+    )
+    inventory = tmp_path / "docs/capabilities"
+    inventory.mkdir()
+    (inventory / "operations.json").write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "operations": [
+                    {"operation": "system.list"},
+                    {"operation": "lpar.power_on"},
+                    {"operation": "job.get"},
+                    {"operation": "lpar.get_state"},
+                ],
+            }
+        )
+    )
+    (inventory / "hardware-history.json").write_text(
+        '{"format_version":1,"observations":[]}\n'
+    )
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "candidate")
+    return tmp_path, git(tmp_path, "rev-parse", "HEAD")
+
+
+def plan(sha):
+    return {
+        "format_version": 1,
+        "candidate": sha,
+        "arms": ["round2"],
+        "requirements": [
+            {
+                "operation": "system.list",
+                "scenario": "st1-system-inventory",
+                "assertions": ["systems-listed"],
+            },
+            {
+                "operation": "lpar.power_on",
+                "scenario": "st77-product-netboot",
+                "assertions": ["network-boot-started"],
+            },
+        ],
+    }
+
+
+@pytest.fixture
+def replaced_candidate(candidate):
+    root, sha = candidate
+    adr = root / "docs/adr/0454-consumer-driven-release-verification.md"
+    adr.write_text(
+        adr.read_text().replace(
+            "| Install | `lpar.power_on` (including network boot) |\n", ""
+        )
+    )
+    (root / "docs/capabilities/operations.json").write_text(
+        json.dumps({"format_version": 1, "operations": [{"operation": "system.list"}]})
+    )
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "replacement tree")
+    replacement = git(root, "rev-parse", "HEAD")
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    git(root, "replace", sha, replacement)
+    return root, sha
+
+
+def document(sha):
+    return {
+        "format_version": 1,
+        "tested_commit": sha,
+        "tree_clean": True,
+        "partial": False,
+        "group": "round2",
+        "finished": "2026-11-19T12:00:01Z",
+        "outcomes": [
+            {"operation": "system.list", "subtask": 1, "status": "PASS"},
+            {"operation": "lpar.power_on", "subtask": 77, "status": "PASS"},
+        ],
+        "observations": [
+            {
+                "operation": "system.list",
+                "id": "st1-system-list",
+                "scenario": "st1-system-inventory",
+                "observed_at": "2026-11-19T12:00:00Z",
+                "result": "passed",
+                "cleanup": "not-required",
+                "assertions": ["systems-listed"],
+            },
+            {
+                "operation": "lpar.power_on",
+                "id": "st77-power-on",
+                "scenario": "st77-product-netboot",
+                "observed_at": "2026-11-19T12:00:00Z",
+                "result": "passed",
+                "cleanup": "passed",
+                "assertions": ["network-boot-started"],
+            },
+        ],
+    }
+
+
+def test_candidate_core_is_read_from_original_git_object(monkeypatch, candidate):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    adr = root / "docs/adr/0454-consumer-driven-release-verification.md"
+    adr.write_text("not the candidate core")
+    assert matrix.core_operations(root, sha) == {"system.list", "lpar.power_on"}
+
+
+def test_qualify_requires_every_asserted_scenario(monkeypatch, candidate):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    assert coverage == {
+        "format_version": 1,
+        "plan": plan(sha),
+        "matrices": [document(sha)],
+    }
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "sha",
+        "dirty",
+        "partial",
+        "missing",
+        "failed",
+        "skipped",
+        "assertion",
+        "repeat-arm",
+        "unknown-negative",
+    ],
+)
+def test_bad_evidence_cannot_qualify(monkeypatch, candidate, problem):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    if problem == "sha":
+        value["tested_commit"] = "a" * 40
+    if problem == "dirty":
+        value["tree_clean"] = False
+    if problem == "partial":
+        value["partial"] = True
+    if problem == "missing":
+        value["observations"].pop()
+    if problem == "failed":
+        value["observations"][1]["result"] = "failed"
+    if problem == "skipped":
+        value["outcomes"] = [
+            {"operation": "lpar.power_on", "subtask": 35, "status": "SKIP"}
+        ]
+    if problem == "unknown-negative":
+        value["outcomes"] = [{"operation": None, "subtask": 35, "status": "FAIL"}]
+    if problem == "assertion":
+        value["observations"][1]["assertions"] = ["some-other-postcondition"]
+    inputs = [value, copy.deepcopy(value)] if problem == "repeat-arm" else [value]
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(plan(sha), inputs, root)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "missing-core",
+        "extra-core",
+        "network-boot",
+        "empty",
+        "duplicate",
+        "unknown-field",
+        "wrong-candidate",
+    ],
+)
+def test_plan_refuses_incomplete_or_ambiguous_contract(monkeypatch, candidate, problem):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = plan(sha)
+    if problem == "missing-core":
+        value["requirements"].pop()
+    if problem == "extra-core":
+        value["requirements"][0]["operation"] = "other.read"
+    if problem == "network-boot":
+        value["requirements"][1]["assertions"] = ["power-started"]
+    if problem == "empty":
+        value["arms"] = []
+    if problem == "duplicate":
+        value["requirements"].append(value["requirements"][0])
+    if problem == "unknown-field":
+        value["host"] = "private.invalid"
+    if problem == "wrong-candidate":
+        value["candidate"] = "b" * 40
+    with pytest.raises(matrix.MatrixError):
+        matrix.validate_plan(value, root, sha)
+
+
+def test_history_append_is_success_only_idempotent_and_attributed(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    value["observations"][1]["result"] = "failed"
+    value["outcomes"][1]["status"] = "FAIL"
+    assert matrix.append_history(root, value, REFERENCE) == 1
+    history = json.loads((root / "docs/capabilities/hardware-history.json").read_text())
+    assert history["observations"][0]["tested_commit"] == sha
+    assert history["observations"][0]["provenance"]["kind"] == "generated-matrix"
+    before = (root / "docs/capabilities/hardware-history.json").read_bytes()
+    assert matrix.append_history(root, value, REFERENCE) == 0
+    assert (root / "docs/capabilities/hardware-history.json").read_bytes() == before
+    value["observations"][0]["observed_at"] = "2026-11-19T11:59:00Z"
+    with pytest.raises(matrix.MatrixError, match="conflict"):
+        matrix.append_history(root, value, REFERENCE)
+
+
+def test_later_binding_requires_annotated_exact_tag_and_original_core(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    adr = root / "docs/adr/0454-consumer-driven-release-verification.md"
+    adr.write_text("different future contract")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "later history")
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    release = root / "docs/capabilities/releases/v0.0.1.json"
+    release.parent.mkdir()
+    release.write_text(json.dumps(bound))
+    assert set(matrix.release_evidence(root, release.parent.parent)) == {
+        "system.list",
+        "lpar.power_on",
+    }
+    git(root, "tag", "-a", "v0.0.2", "-m", "wrong target")
+    with pytest.raises(matrix.MatrixError):
+        matrix.bind_release(coverage, "v0.0.2", REFERENCE, root)
+    git(root, "tag", "v0.0.3", sha)
+    with pytest.raises(matrix.MatrixError):
+        matrix.bind_release(coverage, "v0.0.3", REFERENCE, root)
+
+    inventory = importlib.import_module("check_capability_inventory")
+    from capability_evidence.registry import RegistryTool
+
+    monkeypatch.setattr(inventory, "ROOT", root)
+    records = [
+        {"operation": operation, "implementation": {"state": "implemented"}}
+        for operation in ("system.list", "lpar.power_on")
+    ]
+    tools = [
+        RegistryTool("fixture", row["operation"], "fixture.handler", "()", ("mcp",))
+        for row in records
+    ]
+    output = root / "projection.json"
+    assert (
+        inventory._check_or_write_runtime_projection(
+            records, tools, output, release.parent.parent
+        )
+        == []
+    )
+    projected = json.loads(output.read_text())["operations"]
+    assert {row["verification"] for row in projected} == {"verified-at-v0.0.1"}
+    assert {row["release"]["tested_commit"] for row in projected} == {sha}
+    assert git(root, "rev-parse", "HEAD") != sha
+    bad = dict(bound, tag="v0.0.2")
+    release.with_name("v0.0.2.json").write_text(json.dumps(bad))
+    before = output.read_bytes()
+    assert inventory._check_or_write_runtime_projection(
+        records, tools, output, release.parent.parent
+    )
+    assert output.read_bytes() == before
+
+
+@pytest.mark.parametrize("reader", ["bind", "replay"])
+def test_nested_tag_alias_cannot_replace_the_exact_release_ref(
+    monkeypatch, candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    git(root, "tag", "-a", "refs/tags/v0.0.1", "-m", "fixture", sha)
+    assert git(root, "tag", "--list") == "refs/tags/v0.0.1"
+    with pytest.raises(matrix.MatrixError):
+        if reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
+@pytest.mark.parametrize("reader", ["bind", "replay"])
+@pytest.mark.parametrize("stored_tag", ["V0.0.1", "v0.0.10"])
+def test_release_binding_requires_the_stored_case_sensitive_full_tag_name(
+    monkeypatch, candidate, reader, stored_tag
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    git(root, "tag", "-a", stored_tag, "-m", "fixture", sha)
+    assert git(root, "for-each-ref", "--format=%(refname)", "refs/tags/") == (
+        "refs/tags/" + stored_tag
+    )
+    with pytest.raises(matrix.MatrixError):
+        if reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
+def test_exact_release_tag_is_selected_among_other_matching_prefixes(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    for tag in ("v0.0.1", "v0.0.10"):
+        git(root, "tag", "-a", tag, "-m", "fixture", sha)
+    assert matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)["tag"] == "v0.0.1"
+
+
+@pytest.mark.parametrize("reader", ["bind", "replay"])
+@pytest.mark.parametrize(
+    "separator", ["\u2028", "\u2029", "\u0085"], ids=["line", "paragraph", "next-line"]
+)
+def test_release_binding_preserves_git_lf_record_boundaries(
+    monkeypatch, candidate, reader, separator
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    descendant = f"v0.0.1/{separator}refs/tags/v0.0.1"
+    git(root, "tag", "-a", descendant, "-m", "fixture", sha)
+    assert git(root, "for-each-ref", "--format=%(refname)", "refs/tags/v0.0.1") == (
+        "refs/tags/" + descendant
+    )
+    with pytest.raises(matrix.MatrixError):
+        if reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+def test_git_fixtures_preserve_foreign_repository_and_ignore_config(
+    tmp_path, monkeypatch, request, hostile
+):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+    def control_git(*arguments):
+        return subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(foreign),
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=test@example.test",
+                *arguments,
+            ],
+            text=True,
+            env=environment,
+        ).strip()
+
+    control_git("init", "-q")
+    (foreign / "sentinel").write_text("untouched\n")
+    control_git("add", ".")
+    control_git("commit", "-qm", "foreign sentinel")
+    metadata = foreign / ".git"
+    before = (
+        control_git("rev-parse", "HEAD"),
+        (metadata / "HEAD").read_bytes(),
+        (metadata / "index").read_bytes(),
+        control_git("for-each-ref", "--format=%(refname) %(objectname)"),
+    )
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    if hostile:
+        request.getfixturevalue("hostile_git_config")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.environ["GIT_CONFIG_SYSTEM"])
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "0")
+    monkeypatch.setenv("GIT_DIR", str(metadata))
+    try:
+        root, sha = request.getfixturevalue("replaced_candidate")
+        assert git(root, "rev-parse", "--absolute-git-dir") == str(root / ".git")
+        assert git(root, "show-ref", "--verify", "refs/replace/" + sha)
+    finally:
+        after = (
+            control_git("rev-parse", "HEAD"),
+            (metadata / "HEAD").read_bytes(),
+            (metadata / "index").read_bytes(),
+            control_git("for-each-ref", "--format=%(refname) %(objectname)"),
+        )
+        assert after == before
+
+
+def test_candidate_core_and_inventory_reads_ignore_replacement_objects(
+    monkeypatch, replaced_candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = replaced_candidate
+    assert matrix.core_operations(root, sha) == {"system.list", "lpar.power_on"}
+    assert matrix._candidate_operations(root, sha) == {
+        "system.list",
+        "lpar.power_on",
+        "job.get",
+        "lpar.get_state",
+    }
+
+
+@pytest.mark.parametrize("reader", ["qualify", "bind", "replay"])
+def test_replacement_tree_cannot_remove_required_candidate_evidence(
+    monkeypatch, replaced_candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = replaced_candidate
+    selected, observed = plan(sha), document(sha)
+    selected["requirements"].pop()
+    observed["observations"].pop()
+    observed["outcomes"].pop()
+    coverage = {"format_version": 1, "plan": selected, "matrices": [observed]}
+    with pytest.raises(matrix.MatrixError):
+        if reader == "qualify":
+            matrix.qualify(selected, [observed], root)
+        elif reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
+@pytest.mark.parametrize(
+    "probe,channel",
+    [(False, "live"), (True, "live"), (False, "automated"), (False, "contract-review")],
+)
+def test_generated_matrix_keeps_cli_and_mcp_distinct_and_strips_raw_data(
+    monkeypatch, candidate, tmp_path, probe, channel
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import cli, runner
+
+    root, sha = candidate
+    observed = {
+        "id": "st35-hmc-get-job",
+        "channel": channel,
+        "hmc_release": "V10R3M1060",
+        "hardware_family": "POWER10",
+        "schema_version": "V1_0",
+        "result": "passed",
+        "scenario": "st35-bare-cec",
+        "tested_commit": sha,
+        "observed_at": "2026-11-19T12:00:00Z",
+        "cleanup": "not-required",
+        "assertions": ["job-status-successful"],
+    }
+    inline = dict(
+        observed,
+        id="st35-cli-jobs-show",
+        scenario=cli.SCENARIO,
+        assertions=["cli-job-matches-completed-activation"],
+    )
+    raw = {
+        "run": {
+            "tested_commit": sha,
+            "tree_clean": True,
+            "partial": False,
+            "group": "bare-cec",
+            "schema_version": "V1_0",
+            "subtasks": runner.SUBTASK_GROUPS["bare-cec"],
+            "finished": "2026-11-19T12:00:01Z",
+            "detach_probe": probe,
+        },
+        "hmc": {"host": "private.invalid"},
+        "results": [
+            {
+                "subtask": 35,
+                "tool": "hmc_get_job",
+                "timestamp": "2026-11-19T12:00:00Z",
+                "status": "PASS",
+                "result": "passed",
+                "data": {"account": "private-account"},
+            },
+            {
+                "subtask": 35,
+                "tool": cli.LABELS["job.get"],
+                "timestamp": "2026-11-19T12:00:00Z",
+                "status": "PASS",
+                "result": "passed",
+                "cli_observation": {"operation": "job.get", "observation": inline},
+            },
+            {
+                "subtask": 35,
+                "tool": "hmc_wait_for_job",
+                "timestamp": "2026-11-19T12:00:00Z",
+                "status": "SKIP",
+                "result": "skipped",
+                "note": "private reason",
+            },
+        ],
+    }
+    # External raw artifacts must not become untracked candidate inputs.
+    results = root.parent / "raw.json"
+    results.write_text(json.dumps(raw))
+    results.with_name("raw-observations.json").write_text(
+        json.dumps([{"operation": "job.get", "observation": observed}])
+    )
+    if probe or channel != "live":
+        with pytest.raises(matrix.MatrixError):
+            matrix.generate_matrix(results, root)
+        return
+    value = matrix.generate_matrix(results, root)
+    assert {row["scenario"] for row in value["observations"]} == {
+        "st35-bare-cec",
+        "st35-bare-cec-cli",
+    }
+    assert value["outcomes"][-1] == {
+        "operation": "job.wait",
+        "subtask": 35,
+        "status": "SKIP",
+    }
+    assert "private" not in json.dumps(value)
+
+
+def test_negative_reclassification_cannot_conflict_with_positive_history(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    matrix.append_history(root, value, REFERENCE)
+    path = root / "docs/capabilities/hardware-history.json"
+    before = path.read_bytes()
+    for row in value["observations"]:
+        row["result"] = "failed"
+    for row in value["outcomes"]:
+        row["status"] = "FAIL"
+    with pytest.raises(matrix.MatrixError, match="conflict"):
+        matrix.append_history(root, value, REFERENCE)
+    assert path.read_bytes() == before
+
+
+def test_candidate_reads_cannot_lazy_fetch_or_inherit_git_routing(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    observed = []
+
+    def invoke(arguments, **kwargs):
+        observed.append(
+            {
+                key: value
+                for key, value in kwargs["env"].items()
+                if key.startswith("GIT_")
+            }
+        )
+        return subprocess.CompletedProcess(arguments, 0, sha, "")
+
+    monkeypatch.setenv("GIT_DIR", "foreign-checkout")
+    monkeypatch.setattr(matrix.subprocess, "run", invoke)
+    assert matrix.git(root, "rev-parse", "HEAD") == sha
+    assert "GIT_DIR" not in observed[0]
+    assert observed[0].get("GIT_ALLOW_PROTOCOL") == ""
+    assert observed[0].get("GIT_NO_REPLACE_OBJECTS") == "1"
+
+
+@pytest.mark.parametrize("observed", ["2026-11-19", "2999-11-19T12:00:00Z"])
+def test_new_generated_history_requires_precise_run_timestamp(
+    monkeypatch, candidate, observed
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    matrix.append_history(root, document(sha), REFERENCE)
+    value = json.loads((root / "docs/capabilities/hardware-history.json").read_text())
+    value["observations"][0]["observed_at"] = observed
+    with pytest.raises(matrix.history.HistoryError):
+        matrix.history.validate_history(value, matrix.history.context_at(root))
+
+
+def test_filtered_output_refuses_a_case_alias_inside_candidate(monkeypatch, candidate):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    alias = root.parent / root.name.upper()
+    if not alias.exists() or not alias.samefile(root):
+        pytest.skip("filesystem has no case alias for the candidate")
+    monkeypatch.setattr(matrix, "generate_matrix", lambda *args: document(sha))
+    output = alias / "matrix.json"
+    assert (
+        matrix.main(
+            ["--root", str(root), "matrix", "unused.json", "--output", str(output)]
+        )
+        == 1
+    )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("command", ["matrix", "qualify"])
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("suffix", ["", " ", "\t"])
+@pytest.mark.parametrize("symlink", [False, True])
+def test_filtered_output_uses_checkout_boundary_from_nested_root(
+    monkeypatch, candidate, command, external, suffix, symlink
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    root = root.rename(root.with_name(root.name + suffix))
+    invocation = root / "docs"
+    if symlink:
+        alias = root.parent / "entry"
+        alias.symlink_to(invocation, target_is_directory=True)
+        invocation = alias
+    monkeypatch.setattr(matrix, "generate_matrix", lambda *args: document(sha))
+    plan_path, matrix_path = root.parent / "plan.json", root.parent / "matrix.json"
+    plan_path.write_text(json.dumps(plan(sha)))
+    matrix_path.write_text(json.dumps(document(sha)))
+    arguments = (
+        ["matrix", str(matrix_path)]
+        if command == "matrix"
+        else ["qualify", "--plan", str(plan_path), "--matrix", str(matrix_path)]
+    )
+    output = (root.parent if external else root) / "coverage.json"
+    assert matrix.main(
+        ["--root", str(invocation), *arguments, "--output", str(output)]
+    ) == (0 if external else 1)
+    assert output.exists() is external
+
+
+def test_qualification_refuses_a_git_metadata_root(monkeypatch, candidate, capsys):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    metadata = git(root, "rev-parse", "--absolute-git-dir")
+    plan_path, matrix_path = root.parent / "plan.json", root.parent / "matrix.json"
+    plan_path.write_text(json.dumps(plan(sha)))
+    matrix_path.write_text(json.dumps(document(sha)))
+    output = root / "coverage.json"
+    assert not output.exists()
+    assert (
+        matrix.main(
+            [
+                "--root",
+                metadata,
+                "qualify",
+                "--plan",
+                str(plan_path),
+                "--matrix",
+                str(matrix_path),
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert not output.exists()
+    assert "select the tested checkout" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["plan", "matrix", "history", "live"])
+def test_unicode_scenario_digits_are_rejected_before_persistence(
+    monkeypatch, candidate, target
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    path = root / "docs/capabilities/hardware-history.json"
+    before = path.read_bytes()
+    value = document(sha)
+    scenario = "st\uff11-system-inventory"
+    if target == "plan":
+        selected = plan(sha)
+        selected["requirements"][0]["scenario"] = scenario
+        with pytest.raises(matrix.MatrixError):
+            matrix.validate_plan(selected, root, sha)
+    elif target == "matrix":
+        value["observations"][0]["scenario"] = scenario
+        with pytest.raises(matrix.MatrixError):
+            matrix.append_history(root, value, REFERENCE)
+    elif target == "history":
+        matrix.append_history(root, value, REFERENCE)
+        persisted = json.loads(path.read_text())
+        persisted["observations"][0]["scenario"] = scenario
+        with pytest.raises(matrix.history.HistoryError):
+            matrix.history.validate_history(persisted, matrix.history.context_at(root))
+        return
+    else:
+        from live_test.observation import SCENARIO_ID
+
+        assert SCENARIO_ID.fullmatch(scenario) is None
+    assert path.read_bytes() == before
+
+
+def test_appended_scenarios_remain_readable_in_installed_projection(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    from capability_evidence.registry import RegistryTool
+    from capability_evidence.verification import render_runtime_projection
+
+    from hmcpctl.operation_maturity import _parse_projection
+
+    root, sha = candidate
+    assert matrix.append_history(root, document(sha), REFERENCE) == 2
+    records = [
+        {"operation": row["operation"], "implementation": {"state": "implemented"}}
+        for row in document(sha)["observations"]
+    ]
+    tools = [
+        RegistryTool("fixture", row["operation"], "fixture.handler", "()", ("mcp",))
+        for row in records
+    ]
+    observed = matrix.history.validate_history(
+        json.loads((root / "docs/capabilities/hardware-history.json").read_text()),
+        matrix.history.context_at(root),
+    )
+    projected = _parse_projection(
+        json.loads(render_runtime_projection(records, tools, observed))
+    )
+    assert set(projected) == {"system.list", "lpar.power_on"}
+    assert {row.verification for row in projected.values()} == {"hardware-verified"}
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing-schema",
+        "different-schema",
+        "legacy-fingerprint",
+        "unrecorded-schema",
+        "boolean-subtask",
+        "missing-result-time",
+        "missing-observation-id",
+        "invalid-operation-type",
+    ],
+)
+def test_generator_rejects_malformed_or_mismatched_sidecar(
+    monkeypatch, candidate, fault
+):
+    from datetime import UTC, datetime
+
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record_verified(
+        1,
+        "hmc_list_systems",
+        operation="system.list",
+        scenario="st1-system-inventory",
+        assertions=[Assertion("systems-listed", True)],
+        cleanup="not-required",
+        data={},
+    )
+    observation = state.observations[0]["observation"]
+    observation.update(
+        tested_commit=sha,
+        hmc_release="V10R3M1060",
+        hardware_family="POWER10",
+        schema_version="V1_0",
+    )
+    selected = list(runner.SUBTASK_GROUPS["round2"])
+    if fault == "missing-schema":
+        observation.pop("schema_version")
+    if fault == "different-schema":
+        observation["schema_version"] = "V1_17"
+    if fault == "unrecorded-schema":
+        observation["schema_version"] = "unrecorded"
+    if fault == "legacy-fingerprint":
+        observation["closure_fingerprint"] = "a" * 64
+    if fault == "boolean-subtask":
+        selected[1] = True
+    if fault == "missing-result-time":
+        state.results[0].pop("timestamp")
+    if fault == "missing-observation-id":
+        observation.pop("id")
+    if fault == "invalid-operation-type":
+        state.observations[0]["operation"] = {}
+    raw = {
+        "run": {
+            "tested_commit": sha,
+            "tree_clean": True,
+            "partial": False,
+            "group": "round2",
+            "subtasks": selected,
+            "schema_version": "V1_0",
+            "finished": datetime.now(UTC).isoformat(),
+        },
+        "results": state.results,
+    }
+    path = root.parent / "raw.json"
+    path.write_text(json.dumps(raw))
+    path.with_name("raw-observations.json").write_text(json.dumps(state.observations))
+    with pytest.raises(matrix.MatrixError):
+        matrix.generate_matrix(path, root)
+
+
+@pytest.mark.parametrize("fault", ["multiple-tables", "invalid-id", "superseded"])
+def test_core_source_must_be_unambiguous_and_authoritative(
+    monkeypatch, candidate, fault
+):
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    path = root / matrix.CORE_SOURCE
+    text = path.read_text()
+    if fault == "multiple-tables":
+        text += (
+            "\n| Need | Core operations |\n|---|---|\n| Inventory | `system.get` |\n\n"
+        )
+    if fault == "invalid-id":
+        text = text.replace("system.list", "system/list")
+    if fault == "superseded":
+        text = text.replace("Accepted", "Accepted (superseded)")
+    path.write_text(text)
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "malformed core")
+    with pytest.raises(matrix.MatrixError):
+        matrix.core_operations(root, git(root, "rev-parse", "HEAD"))
+
+
+@pytest.mark.parametrize(
+    "tags,expected",
+    [
+        (["v0.9.0", "v0.10.0"], "v0.10.0"),
+        (["v0.10.0-rc.2", "v0.10.0-rc.10"], "v0.10.0-rc.10"),
+        (["v0.10.0", "v0.10.0-rc.1"], "v0.10.0"),
+    ],
+)
+def test_retained_tag_presentation_uses_version_order(
+    monkeypatch, candidate, tags, expected
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    directory = root / "docs/capabilities/releases"
+    directory.mkdir()
+    for tag in tags:
+        git(root, "tag", "-a", tag, "-m", "fixture", sha)
+        value = matrix.bind_release(coverage, tag, REFERENCE, root)
+        (directory / (tag + ".json")).write_text(json.dumps(value))
+    assert {
+        value["tag"]
+        for value in matrix.release_evidence(root, directory.parent).values()
+    } == {expected}
+
+
+@pytest.mark.parametrize("reader", ["append", "qualify", "bind", "replay"])
+@pytest.mark.parametrize("fault", ["missing", "operation", "subtask", "status", "id"])
+def test_every_reader_rejects_observations_without_matching_outcomes(
+    monkeypatch, candidate, reader, fault
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    value["outcomes"] = [
+        {"operation": "system.list", "subtask": 1, "status": "PASS"},
+        {"operation": "lpar.power_on", "subtask": 77, "status": "PASS"},
+    ]
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    if fault == "missing":
+        value["outcomes"] = []
+    elif fault == "id":
+        value["observations"][0]["id"] = "missing-recording-coordinate"
+    else:
+        value["outcomes"][0][fault] = {
+            "operation": "job.wait",
+            "subtask": 2,
+            "status": "SKIP",
+        }[fault]
+    before = (root / "docs/capabilities/hardware-history.json").read_bytes()
+    with pytest.raises(matrix.MatrixError):
+        if reader == "append":
+            matrix.append_history(root, value, REFERENCE)
+        elif reader == "qualify":
+            matrix.qualify(plan(sha), [value], root)
+        elif reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(json.dumps(bound))
+            matrix.release_evidence(root, directory.parent)
+    assert (root / "docs/capabilities/hardware-history.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("scenario", ["st1-system-inventory", "st35-bare-cec-cli"])
+def test_unmapped_outcome_only_matches_the_existing_inline_cli_scenario(
+    monkeypatch, candidate, scenario
+):
+    matrix = _matrix(monkeypatch)
+    _, sha = candidate
+    value = document(sha)
+    row = dict(
+        value["observations"][0],
+        id=scenario.split("-")[0] + "-job-get",
+        operation="job.get",
+        scenario=scenario,
+    )
+    value["observations"] = [row]
+    value["outcomes"] = [
+        {
+            "operation": None,
+            "subtask": int(scenario.split("-")[0][2:]),
+            "status": "PASS",
+        }
+    ]
+    if scenario == "st35-bare-cec-cli":
+        assert matrix.validate_matrix(value) == value
+    else:
+        with pytest.raises(matrix.MatrixError, match="matching"):
+            matrix.validate_matrix(value)
+
+
+def test_outcome_uses_recording_subtask_instead_of_scenario_family(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    _, sha = candidate
+    value = document(sha)
+    value["observations"] = [
+        dict(
+            value["observations"][0],
+            id="st5901-proc",
+            scenario="st59-lpar-dedicated-sharing",
+        )
+    ]
+    value["outcomes"] = [
+        {"operation": "system.list", "subtask": 5901, "status": "PASS"}
+    ]
+    assert matrix.validate_matrix(value) == value
+
+
+def _write_recorded_state(root, sha, state, group):
+    from datetime import UTC, datetime
+
+    from live_test import runner
+
+    for item in state.observations:
+        item["observation"].update(
+            tested_commit=sha,
+            hmc_release="V10R3M1060",
+            hardware_family="POWER10",
+            schema_version="V1_0",
+        )
+    path = root.parent / "recorded.json"
+    path.write_text(
+        json.dumps(
+            {
+                "run": {
+                    "tested_commit": sha,
+                    "tree_clean": True,
+                    "partial": False,
+                    "group": group,
+                    "subtasks": runner.SUBTASK_GROUPS[group],
+                    "schema_version": "V1_0",
+                    "finished": datetime.now(UTC).isoformat(),
+                },
+                "results": state.results,
+            }
+        )
+    )
+    path.with_name("recorded-observations.json").write_text(
+        json.dumps(state.observations)
+    )
+    return path
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_full_generator_joins_st73_assertion_instead_of_plain_calls(
+    monkeypatch, candidate, ambiguous
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record(73, "hmc_plan_lpar (partition A)", "PASS", {})
+    state.record(73, "hmc_plan_lpar", "PASS", {})
+    for _ in range(2 if ambiguous else 1):
+        state.record_verified(
+            73,
+            "hmc_plan_lpar",
+            operation="lpar.plan",
+            scenario="st73-logical-workflow",
+            assertions=[Assertion("plan-outcome-consistent", True)],
+            cleanup="not-required",
+            data={},
+        )
+    if ambiguous:
+        with pytest.raises(matrix.MatrixError):
+            matrix.generate_matrix(
+                _write_recorded_state(root, sha, state, "logical-workflow"), root
+            )
+    else:
+        value = matrix.generate_matrix(
+            _write_recorded_state(root, sha, state, "logical-workflow"), root
+        )
+        assert len(value["observations"]) == 1
+        assert len(value["outcomes"]) == 3
+
+
+@pytest.mark.parametrize("label", ["chsyscfg-io-slots-remove", "invented-command"])
+def test_full_generator_attributes_source_declared_st33_direct_commands(
+    monkeypatch, candidate, label
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record_verified(
+        33,
+        label,
+        operation="command.run",
+        scenario="st29-dedicated-pcie",
+        assertions=[
+            Assertion("remove-command-succeeded", True),
+            Assertion("profile-restored-to-baseline", True),
+        ],
+        cleanup="not-required",
+        data={},
+    )
+    if label == "invented-command":
+        with pytest.raises(matrix.MatrixError):
+            matrix.generate_matrix(
+                _write_recorded_state(root, sha, state, "dedicated"), root
+            )
+    else:
+        value = matrix.generate_matrix(
+            _write_recorded_state(root, sha, state, "dedicated"), root
+        )
+        assert value["outcomes"] == [
+            {"operation": "command.run", "subtask": 33, "status": "PASS"}
+        ]
+
+
+@pytest.mark.parametrize("reader", ["append", "qualify", "bind", "replay"])
+def test_distinct_cli_observations_cannot_reuse_one_filtered_outcome(
+    monkeypatch, candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    for operation, label in [
+        ("job.get", "jobs-show"),
+        ("lpar.get_state", "lpars-state"),
+    ]:
+        value["observations"].append(
+            dict(
+                value["observations"][0],
+                operation=operation,
+                id="st35-cli-" + label,
+                scenario="st35-bare-cec-cli",
+            )
+        )
+        value["outcomes"].append({"operation": None, "subtask": 35, "status": "PASS"})
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    value["outcomes"].pop()
+    with pytest.raises(matrix.MatrixError, match="matching"):
+        if reader == "append":
+            matrix.append_history(root, value, REFERENCE)
+        elif reader == "qualify":
+            matrix.qualify(plan(sha), [value], root)
+        elif reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(json.dumps(bound))
+            matrix.release_evidence(root, directory.parent)
+
+
+def test_mixed_assertion_and_pcm_skip_emit_only_assertions_but_keep_outcomes(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import evidence, observation, runner
+    from live_test.arms import metrics
+
+    root, sha = candidate
+    state = runner.RunState()
+    state.record_verified(
+        1,
+        "hmc_list_systems",
+        operation="system.list",
+        scenario="st1-system-inventory",
+        assertions=[observation.Assertion("systems-listed", True)],
+        cleanup="not-required",
+        data={},
+    )
+    state.record_with_expected(
+        5,
+        "hmc_get_pcm_preferences",
+        "FAIL",
+        observation.classify_failure(RuntimeError("HTTP 403")),
+        [metrics._PREFERENCES_AUTHORITY],
+    )
+    path = _write_recorded_state(root, sha, state, "round2")
+    monkeypatch.setattr(evidence, "destination_is_ignored", lambda path: True)
+    assert evidence.emit_observations(
+        state,
+        path.with_name("recorded-observations.json"),
+        ("V10R3M1060", "POWER10"),
+        "V1_0",
+        root,
+    )
+    value = matrix.generate_matrix(path, root)
+    assert [row["operation"] for row in value["observations"]] == ["system.list"]
+    assert value["outcomes"][-1] == {
+        "operation": "pcm.get_preferences",
+        "subtask": 5,
+        "status": "SKIP",
+    }
+    assert matrix.append_history(root, value, REFERENCE) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_inline_cli_read_keeps_both_negative_results(
+    monkeypatch, candidate
+):
+    from datetime import UTC, datetime
+
+    matrix = _matrix(monkeypatch)
+    from live_test import cli, runner
+
+    fixed = datetime(2026, 11, 19, 12, 0, 0, 123456, tzinfo=UTC)
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return fixed
+
+    monkeypatch.setattr(runner, "datetime", Clock)
+    root, sha = candidate
+    state = runner.RunState()
+    await cli.observe_job(state, "fixture")
+    assert len(state.results) == 2
+    assert {row["timestamp"] for row in state.results} == {fixed.isoformat()}
+    value = matrix.generate_matrix(
+        _write_recorded_state(root, sha, state, "bare-cec"), root
+    )
+    assert [(row["operation"], row["result"]) for row in value["observations"]] == [
+        ("job.get", "failed")
+    ]
+    assert [row["status"] for row in value["outcomes"]] == ["FAIL", "FAIL"]
+    assert matrix.append_history(root, value, REFERENCE) == 0
+
+
+@pytest.mark.parametrize("reader", ["qualify", "bind", "replay"])
+@pytest.mark.parametrize("operation", ["system.lits", None, "job.get"])
+@pytest.mark.parametrize("status", ["FAIL", "SKIP"])
+def test_negative_outcomes_must_be_registered_or_hold_qualification(
+    monkeypatch, candidate, reader, operation, status
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    value["outcomes"].append({"operation": operation, "subtask": 1, "status": status})
+
+    def inspect():
+        if reader == "qualify":
+            return matrix.qualify(plan(sha), [value], root)
+        if reader == "bind":
+            return matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        directory = root / "docs/capabilities/releases"
+        directory.mkdir()
+        (directory / "v0.0.1.json").write_text(json.dumps(bound))
+        return matrix.release_evidence(root, directory.parent)
+
+    if operation == "job.get":
+        assert inspect()
+    else:
+        with pytest.raises(matrix.MatrixError):
+            inspect()
+
+
+def test_outcome_registration_reads_the_original_candidate_inventory(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    path = root / "docs/capabilities/operations.json"
+    inventory = json.loads(path.read_text())
+    inventory["operations"] = [
+        row for row in inventory["operations"] if row["operation"] != "job.get"
+    ]
+    inventory["operations"].append({"operation": "system.lits"})
+    path.write_text(json.dumps(inventory))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "later inventory")
+    value = document(sha)
+    value["outcomes"].append({"operation": "job.get", "subtask": 1, "status": "FAIL"})
+    assert matrix.qualify(plan(sha), [value], root)
+    value["outcomes"][-1]["operation"] = "system.lits"
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(plan(sha), [value], root)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "json",
+        "nested",
+        "version",
+        "array",
+        "record",
+        "operation",
+        "empty",
+        "duplicate",
+        "extra",
+    ],
+)
+def test_candidate_inventory_must_be_valid_before_qualification(
+    monkeypatch, candidate, fault
+):
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    path = root / "docs/capabilities/operations.json"
+    value = json.loads(path.read_text())
+    if fault == "version":
+        value["format_version"] = True
+    if fault == "array":
+        value["operations"] = {}
+    if fault == "record":
+        value["operations"] = [None]
+    if fault == "operation":
+        value["operations"][0]["operation"] = {}
+    if fault == "empty":
+        value["operations"] = []
+    if fault == "duplicate":
+        value["operations"].append(value["operations"][0])
+    if fault == "extra":
+        value["unknown"] = True
+    text = json.dumps(value)
+    if fault == "json":
+        text = "{"
+    if fault == "nested":
+        text = "[" * 3000 + "0" + "]" * 3000
+    path.write_text(text)
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "invalid inventory")
+    sha = git(root, "rev-parse", "HEAD")
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(plan(sha), [document(sha)], root)
+
+
+@pytest.mark.parametrize("action", ["append", "replay"])
+def test_matrix_digests_are_computed_once_per_document(monkeypatch, candidate, action):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    value = document(sha)
+    expected = matrix.digest(value)
+    coverage = matrix.qualify(plan(sha), [value], root)
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    bound = matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    original = matrix.digest
+    calls = []
+
+    def counted(document):
+        calls.append(document)
+        return original(document)
+
+    monkeypatch.setattr(matrix, "digest", counted)
+    if action == "append":
+        assert matrix.append_history(root, value, REFERENCE) == 2
+        rows = json.loads(
+            (root / "docs/capabilities/hardware-history.json").read_text()
+        )["observations"]
+        assert {row["provenance"]["source_sha256"] for row in rows} == {expected}
+    else:
+        directory = root / "docs/capabilities/releases"
+        directory.mkdir()
+        (directory / "v0.0.1.json").write_text(json.dumps(bound))
+        projected = matrix.release_evidence(root, directory.parent)
+        assert all(row["matrix_sha256"] == [expected] for row in projected.values())
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("reader", ["qualify", "bind", "replay"])
+def test_qualification_matching_cost_grows_with_input_rows(
+    monkeypatch, candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    reads = 0
+
+    class CountedObservation(dict):
+        def __getitem__(self, key):
+            nonlocal reads
+            if key in {"operation", "scenario"}:
+                reads += 1
+            return super().__getitem__(key)
+
+    selected, observed = plan(sha), document(sha)
+    requirement, observation = (
+        selected["requirements"].pop(0),
+        observed["observations"].pop(0),
+    )
+    outcome = observed["outcomes"].pop(0)
+    for index in range(100):
+        scenario = f"st1-inventory-{index}"
+        selected["requirements"].append(dict(requirement, scenario=scenario))
+        observed["observations"].append(
+            CountedObservation(observation, scenario=scenario, id=f"st1-list-{index}")
+        )
+        observed["outcomes"].append(dict(outcome))
+    coverage = {"format_version": 1, "plan": selected, "matrices": [observed]}
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    directory = root / "docs/capabilities/releases"
+    if reader == "replay":
+        directory.mkdir()
+        (directory / "v0.0.1.json").write_text(
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "tag": "v0.0.1",
+                    "reference": REFERENCE,
+                    "coverage": coverage,
+                }
+            )
+        )
+        original_load = matrix.load
+
+        def counted_load(path):
+            loaded = original_load(path)
+            rows = loaded["coverage"]["matrices"][0]["observations"]
+            loaded["coverage"]["matrices"][0]["observations"] = [
+                CountedObservation(row) for row in rows
+            ]
+            return loaded
+
+        monkeypatch.setattr(matrix, "load", counted_load)
+    reads = 0
+    if reader == "qualify":
+        assert matrix.qualify(selected, [observed], root)
+    elif reader == "bind":
+        assert matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+    else:
+        assert matrix.release_evidence(root, directory.parent)
+    assert reads < len(observed["observations"]) * 50
+
+
+def test_required_assertions_must_hold_in_one_observation(monkeypatch, candidate):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    selected, observed = plan(sha), document(sha)
+    selected["requirements"][0]["assertions"].append("systems-consistent")
+    observed["observations"].append(
+        dict(
+            observed["observations"][0],
+            id="st1-consistency",
+            assertions=["systems-consistent"],
+        )
+    )
+    observed["outcomes"].append(dict(observed["outcomes"][0]))
+    with pytest.raises(matrix.MatrixError, match="postconditions"):
+        matrix.qualify(selected, [observed], root)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_st2_mixed_failures_preserve_independent_success(
+    monkeypatch, candidate, ambiguous
+):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.arms import network
+    from live_test.observation import Assertion
+
+    root, _ = candidate
+    inventory_path = root / "docs/capabilities/operations.json"
+    inventory = json.loads(inventory_path.read_text())
+    inventory["operations"].extend(
+        {"operation": operation}
+        for operation in ("network.list_switches", "adapter.list")
+    )
+    inventory_path.write_text(json.dumps(inventory))
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "network fixture inventory")
+    sha = git(root, "rev-parse", "HEAD")
+    fixed = datetime(2026, 11, 19, 12, 0, 0, 123456, tzinfo=UTC)
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return fixed
+
+    class Client:
+        async def call_tool(self, tool, arguments):
+            if (
+                tool == "hmc_list_adapters"
+                and arguments["adapter_type"] == "VirtualNICDedicated"
+            ):
+                raise RuntimeError("HTTP 403")
+            return SimpleNamespace(
+                data=[{"SwitchID": 1}] if tool == "hmc_list_virtual_switches" else []
+            )
+
+    monkeypatch.setattr(runner, "datetime", Clock)
+    state = runner.RunState()
+    state.artifacts.system_uuid = "system-uuid"
+    await network.inventory_network(Client(), state)
+    if ambiguous:
+        state.record_verified(
+            2,
+            "hmc_list_adapters (extra)",
+            operation="adapter.list",
+            scenario=network.INVENTORY_SCENARIO,
+            assertions=[Assertion("read-failed", False)],
+            cleanup="not-required",
+            data=[],
+        )
+    path = _write_recorded_state(root, sha, state, "round2")
+    if ambiguous:
+        with pytest.raises(matrix.MatrixError, match="exactly one"):
+            matrix.generate_matrix(path, root)
+    else:
+        value = matrix.generate_matrix(path, root)
+        assert [(row["operation"], row["result"]) for row in value["observations"]] == [
+            ("network.list_switches", "passed"),
+            ("adapter.list", "failed"),
+        ]
+        assert sum(row["status"] == "FAIL" for row in value["outcomes"]) == 2
+        assert matrix.append_history(root, value, REFERENCE) == 1

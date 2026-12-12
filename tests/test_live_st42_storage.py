@@ -771,7 +771,7 @@ async def test_mismatched_reader_source_refuses_without_storage_reads(monkeypatc
 
 
 @pytest.fixture
-def promotion_repo(tmp_path):
+def matrix_repo(tmp_path):
     import subprocess
 
     repo = tmp_path / "candidate"
@@ -794,11 +794,11 @@ def promotion_repo(tmp_path):
 
 @pytest.mark.asyncio
 async def test_native_and_served_evidence_reach_their_actual_consumers(
-    monkeypatch, promotion_repo
+    monkeypatch, matrix_repo
 ):
     from datetime import UTC, datetime
 
-    import promote_live_observations as promotion
+    import hardware_matrix as matrix
     from fastmcp import Client
     from live_test import evidence
     from live_test.arms import storage
@@ -837,7 +837,7 @@ async def test_native_and_served_evidence_reach_their_actual_consumers(
     state.artifacts.vios_partition_id = model.number
     await storage._verify_volume_groups(model, state, groups, True)
 
-    repo, head = promotion_repo
+    repo, head = matrix_repo
     results = repo / "test-results-storage.json"
     sidecar = evidence.observations_path(str(results))
     assert evidence.emit_observations(
@@ -860,22 +860,10 @@ async def test_native_and_served_evidence_reach_their_actual_consumers(
             }
         )
     )
-    run, rows = promotion._read_run(results, head, now)
-    operation = "storage.list_volume_groups"
-    registry = {
-        tool.operation: tool.handler
-        for tool in evidence.capability_registry.discover_registry()
-    }
-    fingerprints = {
-        operation: evidence.capability_closure.closure_fingerprint(
-            repo, registry[operation].rsplit(".", 1)[0]
-        )
-    }
-    accepted = promotion._rows(rows, run, fingerprints, now)
-    assert [
-        (row["operation"], row["observation"]["id"], row["observation"]["result"])
-        for row in accepted
-    ] == [(operation, "st3-hmc-list-volume-groups", "passed")]
+    accepted = matrix.generate_matrix(results, repo)["observations"]
+    assert [(row["operation"], row["id"], row["result"]) for row in accepted] == [
+        ("storage.list_volume_groups", "st3-hmc-list-volume-groups", "passed")
+    ]
     assert not any("cli_observation" in row for row in state.results)
 
 

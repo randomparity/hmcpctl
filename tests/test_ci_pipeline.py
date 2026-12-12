@@ -58,6 +58,8 @@ BASELINED_FINDINGS = {
     "docs/capabilities/hardware-history-gaps.json": 16,
     "docs/capabilities/hardware-history-sources.json": 35,
     "docs/capabilities/hardware-history.json": 149,
+    # Same reviewed history IDs/source digests in the generated first/last projection (#2267).
+    "src/hmcpctl/_operation_maturity.json": 148,
     "scripts/hardware_history.py": 6,
     "tests/scripts/test_hardware_history.py": 4,
     "justfile": 1,
@@ -468,21 +470,6 @@ def test_justfile_exposes_one_composed_verification_graph(just_recipes) -> None:
         "name a group's help here and it is a hand-maintained list again; "
         "scripts/smoke_cli_groups.py derives them from the Typer app"
     )
-
-
-@pytest.mark.parametrize("arguments", [(), ("__first_arg__", "__second_arg__")])
-def test_verification_report_forwards_arguments(just_recipes, arguments) -> None:
-    assert _recipe_commands(just_recipes, "verification-report", *arguments) == [
-        [
-            "uv",
-            "run",
-            "--no-sync",
-            "python",
-            "scripts/check_capability_inventory.py",
-            "--verification-report",
-            *arguments,
-        ]
-    ]
 
 
 def test_collected_verification_forwards_selected_python(just_recipes) -> None:

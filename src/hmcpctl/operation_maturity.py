@@ -6,27 +6,25 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from importlib import resources
 from types import MappingProxyType
 from typing import Any
 
 _RESOURCE = "_operation_maturity.json"
 _MAX_RESOURCE_BYTES = 1_048_576
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 _RUNTIME_ELIGIBILITY = "existing-runtime-guards"
 _OPERATION = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
-_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _IMPLEMENTATION_STATES = {"absent", "partial", "implemented"}
-_VERIFICATION_STATES = {"unevidenced", "current", "stale", "failed"}
-_STALE_REASONS = {"closure-changed", "age-exceeded"}
 _ROOT_KEYS = {"format_version", "runtime_eligibility", "operations"}
 _OPERATION_KEYS = {
     "operation",
     "implementation",
     "verification",
-    "reason",
-    "observed_at",
+    "first",
+    "last",
+    "release",
 }
 
 
@@ -39,7 +37,26 @@ class OperationMaturity:
     implementation: str
     verification: str
     runtime_eligibility: str
-    reason: str | None = None
+    first: tuple[Mapping[str, Any], ...] = ()
+    last: tuple[Mapping[str, Any], ...] = ()
+    release: Mapping[str, Any] | None = None
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "implementation": self.implementation,
+            "verification": self.verification,
+            "runtime_eligibility": self.runtime_eligibility,
+            "first": _plain(self.first),
+            "last": _plain(self.last),
+            "release": _plain(self.release),
+        }
+
+    @property
+    def label(self) -> str:
+        if self.verification != "hardware-verified":
+            return self.verification
+        dates = sorted({str(row["observed_at"]) for row in self.last})
+        return f"hardware-verified (last {', '.join(dates)})"
 
 
 def _unique_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
@@ -51,60 +68,193 @@ def _unique_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _parse_timestamp(value: object, operation: str) -> datetime | None:
+def _require(condition: object, message: str) -> None:
+    if not condition:
+        raise OperationMaturityError(message)
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _history_rows(value: object, operation: str) -> tuple[Mapping[str, Any], ...]:
+    _require(isinstance(value, list), "history views must be arrays")
+    assert isinstance(value, list)
+    for row in value:
+        keys = {
+            "id",
+            "operation",
+            "observed_at",
+            "tested_commit",
+            "scenario",
+            "provenance",
+        }
+        _require(
+            isinstance(row, dict) and set(row) == keys,
+            "invalid historical observation fields",
+        )
+        _require(
+            row["operation"] == operation, "history operation differs from projection"
+        )
+        for key, pattern in (
+            ("id", r"[0-9a-f]{64}"),
+            ("tested_commit", r"[0-9a-f]{40}"),
+            ("scenario", r"[a-z0-9][a-z0-9-]*"),
+            ("observed_at", r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z)?"),
+        ):
+            _require(
+                isinstance(row[key], str) and re.fullmatch(pattern, row[key]),
+                f"invalid history {key}",
+            )
+        try:
+            datetime.fromisoformat(row["observed_at"])
+        except ValueError as error:
+            raise OperationMaturityError("invalid historical calendar date") from error
+        provenance = row["provenance"]
+        _require(
+            isinstance(provenance, dict)
+            and set(provenance)
+            == {
+                "kind",
+                "reference",
+                "source_sha256",
+                "event",
+                "limitations",
+                "recovery_reference",
+            },
+            "invalid historical provenance",
+        )
+        _require(
+            isinstance(provenance["kind"], str)
+            and provenance["kind"]
+            in {"generated-matrix", "legacy-catalog", "legacy-manual"},
+            "invalid history evidence class",
+        )
+        _require(
+            isinstance(provenance["source_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", provenance["source_sha256"]),
+            "invalid history source digest",
+        )
+        _require(
+            isinstance(provenance["event"], str)
+            and re.fullmatch(r"[a-z0-9][a-z0-9-]*", provenance["event"]),
+            "invalid source event",
+        )
+        _require(
+            isinstance(provenance["reference"], str)
+            and provenance["reference"].startswith(
+                "https://github.com/randomparity/hmcpctl/"
+            ),
+            "invalid history source reference",
+        )
+        _require(
+            isinstance(provenance["limitations"], list)
+            and all(
+                isinstance(item, str)
+                and item
+                in {
+                    "matrix-unavailable",
+                    "manual-observation",
+                    "date-only",
+                    "st4-manual-recovery-run-specific",
+                }
+                for item in provenance["limitations"]
+            ),
+            "invalid historical limitations",
+        )
+        _require(
+            provenance["recovery_reference"] is None
+            or isinstance(provenance["recovery_reference"], str)
+            and provenance["recovery_reference"].startswith(
+                "https://github.com/randomparity/hmcpctl/issues/"
+            ),
+            "invalid historical recovery reference",
+        )
+    return tuple(_freeze(row) for row in value)
+
+
+def _release(value: object) -> Mapping[str, Any] | None:
     if value is None:
         return None
-    if not isinstance(value, str) or _TIMESTAMP.fullmatch(value) is None:
-        raise OperationMaturityError(
-            f"operation {operation!r} has invalid observed_at timestamp"
-        )
-    try:
-        return datetime.fromisoformat(value).astimezone(UTC)
-    except ValueError as error:
-        raise OperationMaturityError(
-            f"operation {operation!r} has invalid observed_at timestamp"
-        ) from error
+    _require(
+        isinstance(value, dict)
+        and set(value) == {"tag", "tested_commit", "reference", "matrix_sha256"},
+        "invalid release evidence fields",
+    )
+    assert isinstance(value, dict)
+    _require(
+        isinstance(value["tag"], str)
+        and re.fullmatch(r"v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", value["tag"]),
+        "invalid release tag",
+    )
+    _require(
+        isinstance(value["tested_commit"], str)
+        and re.fullmatch(r"[0-9a-f]{40}", value["tested_commit"]),
+        "invalid release tested commit",
+    )
+    _require(
+        isinstance(value["reference"], str)
+        and value["reference"].startswith("https://github.com/randomparity/hmcpctl/"),
+        "invalid release reference",
+    )
+    _require(
+        isinstance(value["matrix_sha256"], list)
+        and value["matrix_sha256"]
+        and all(
+            isinstance(item, str) and re.fullmatch(r"[0-9a-f]{64}", item)
+            for item in value["matrix_sha256"]
+        ),
+        "invalid release matrix digests",
+    )
+    return _freeze(value)
 
 
 def _parse_operation(value: object, policy: str) -> tuple[str, OperationMaturity]:
-    if not isinstance(value, dict) or set(value) != _OPERATION_KEYS:
-        raise OperationMaturityError(
-            f"projection operation must contain exactly {sorted(_OPERATION_KEYS)}"
-        )
+    _require(
+        isinstance(value, dict) and set(value) == _OPERATION_KEYS,
+        "invalid projection operation fields",
+    )
+    assert isinstance(value, dict)
     operation = value["operation"]
-    if not isinstance(operation, str) or _OPERATION.fullmatch(operation) is None:
-        raise OperationMaturityError(
-            f"invalid operation ID {operation!r} in projection"
-        )
-    implementation = value["implementation"]
-    verification = value["verification"]
-    reason = value["reason"]
-    if (
-        not isinstance(implementation, str)
-        or implementation not in _IMPLEMENTATION_STATES
-    ):
-        raise OperationMaturityError(
-            f"operation {operation!r} has invalid implementation state"
-        )
-    if not isinstance(verification, str) or verification not in _VERIFICATION_STATES:
-        raise OperationMaturityError(
-            f"operation {operation!r} has invalid verification state"
-        )
-    if reason is not None and (
-        not isinstance(reason, str) or reason not in _STALE_REASONS
-    ):
-        raise OperationMaturityError(f"operation {operation!r} has invalid reason")
-    observed_at = _parse_timestamp(value["observed_at"], operation)
-    has_observation = verification in {"current", "stale", "failed"}
-    if has_observation != (observed_at is not None):
-        raise OperationMaturityError(
-            f"operation {operation!r} has inconsistent verification timestamp"
-        )
-    if (verification == "stale") != (reason is not None):
-        raise OperationMaturityError(
-            f"operation {operation!r} has inconsistent verification reason"
-        )
-    return operation, OperationMaturity(implementation, verification, policy, reason)
+    _require(
+        isinstance(operation, str) and _OPERATION.fullmatch(operation),
+        "invalid operation ID in projection",
+    )
+    _require(
+        isinstance(value["implementation"], str)
+        and value["implementation"] in _IMPLEMENTATION_STATES,
+        "invalid implementation state",
+    )
+    first, last = (
+        _history_rows(value["first"], operation),
+        _history_rows(value["last"], operation),
+    )
+    release = _release(value["release"])
+    if release:
+        expected = f"verified-at-{release['tag']}"
+    elif last:
+        expected = "hardware-verified"
+    else:
+        expected = "never-on-hardware"
+    _require(
+        value["verification"] == expected and bool(first) == bool(last),
+        "inconsistent hardware verification evidence",
+    )
+    return operation, OperationMaturity(
+        value["implementation"], expected, policy, first, last, release
+    )
 
 
 def _read_projection_document() -> object:
@@ -166,18 +316,10 @@ def operation_maturity(operation: str) -> OperationMaturity:
     catalog = operation_maturity_catalog()
     return catalog.get(
         operation,
-        OperationMaturity("unrecorded", "unrecorded", _RUNTIME_ELIGIBILITY),
+        OperationMaturity("unrecorded", "never-on-hardware", _RUNTIME_ELIGIBILITY),
     )
 
 
-def operation_maturity_meta(operation: str) -> dict[str, str]:
-    """Return one operation's maturity in the presentation metadata shape."""
-    maturity = operation_maturity(operation)
-    result = {
-        "implementation": maturity.implementation,
-        "verification": maturity.verification,
-        "runtime_eligibility": maturity.runtime_eligibility,
-    }
-    if maturity.reason is not None:
-        result["reason"] = maturity.reason
-    return result
+def operation_maturity_meta(operation: str) -> dict[str, Any]:
+    """Return independent implementation, history and exact-tag presentation."""
+    return operation_maturity(operation).metadata()

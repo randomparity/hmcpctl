@@ -8,9 +8,9 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_delete_vios_partition_profile` | `destructive` | `vios_profile.delete` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Delete only an unprotected saved profile after an empty unfiltered system-profile inventory. |
-| `hmc_list_vios_partition_profiles` | `read` | `vios_profile.list` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | List bounded saved profiles and their contained names,fields and opaque ETags. |
-| `hmc_read_vios_partition_profile` | `read` | `vios_profile.read` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Read one exact saved-profile name or UUID within its owning partition. |
-| `hmc_save_current_vios_partition_profile` | `destructive` | `vios_profile.save_current` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Save current configuration to a new profile,or force-save after a retained recovery copy verifies. |
-| `hmc_set_default_vios_partition_profile` | `mutate` | `vios_profile.set_default` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Select a contained default profile with strict native job results and fresh readback. |
-| `hmc_update_vios_partition_profile` | `mutate` | `vios_profile.update` | `vios` | `implemented` | `unevidenced` | `existing-runtime-guards` | Patch typed saved fields with If-Match while preserving the complete fetched document. |
+| `hmc_delete_vios_partition_profile` | `destructive` | `vios_profile.delete` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Delete only an unprotected saved profile after an empty unfiltered system-profile inventory. |
+| `hmc_list_vios_partition_profiles` | `read` | `vios_profile.list` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | List bounded saved profiles and their contained names,fields and opaque ETags. |
+| `hmc_read_vios_partition_profile` | `read` | `vios_profile.read` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Read one exact saved-profile name or UUID within its owning partition. |
+| `hmc_save_current_vios_partition_profile` | `destructive` | `vios_profile.save_current` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Save current configuration to a new profile,or force-save after a retained recovery copy verifies. |
+| `hmc_set_default_vios_partition_profile` | `mutate` | `vios_profile.set_default` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Select a contained default profile with strict native job results and fresh readback. |
+| `hmc_update_vios_partition_profile` | `mutate` | `vios_profile.update` | `vios` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Patch typed saved fields with If-Match while preserving the complete fetched document. |
