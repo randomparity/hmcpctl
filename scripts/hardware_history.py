@@ -436,7 +436,7 @@ def validate_record(record: object, context: HistoryContext) -> dict[str, Any]:
     require(
         value["scenario"] == scenario
         if scenario is not None
-        else matches(r"st\d+-[a-z0-9-]+", value["scenario"]),
+        else matches(r"st[0-9]+-[a-z0-9-]+", value["scenario"]),
         "scenario is not the reviewed public scenario",
     )
     require(

@@ -32,7 +32,7 @@ ATTEMPTED_KEYS = {
 }
 CLEANUP = {"not-run", "not-required", "failed", "passed"}
 OBSERVATION_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
-SCENARIO_ID = re.compile(r"st\d+-[a-z0-9-]+")
+SCENARIO_ID = re.compile(r"st[0-9]+-[a-z0-9-]+")
 ASSERTION_ID = re.compile(r"[a-z][a-z0-9-]{1,62}[a-z0-9]")
 GAP_VARIANT = re.compile(r"[a-z][a-z0-9-]{0,63}")
 #: Narrow grammars, not a permissive character class with an address rejection:

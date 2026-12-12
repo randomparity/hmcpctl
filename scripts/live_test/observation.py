@@ -16,7 +16,7 @@ from typing import Any
 CLEANUP = frozenset({"not-run", "not-required", "failed", "passed"})
 
 ASSERTION_ID = re.compile(r"\A[a-z][a-z0-9-]{1,62}[a-z0-9]\Z")
-SCENARIO_ID = re.compile(r"\Ast\d+-[a-z0-9-]+\Z")
+SCENARIO_ID = re.compile(r"\Ast[0-9]+-[a-z0-9-]+\Z")
 OPERATION_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 VARIANT_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 

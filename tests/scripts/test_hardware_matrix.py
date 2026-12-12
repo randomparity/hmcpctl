@@ -485,6 +485,69 @@ def test_filtered_output_uses_checkout_boundary_from_nested_root(
     assert output.exists() is external
 
 
+@pytest.mark.parametrize("target", ["plan", "matrix", "history", "live"])
+def test_unicode_scenario_digits_are_rejected_before_persistence(
+    monkeypatch, candidate, target
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    path = root / "docs/capabilities/hardware-history.json"
+    before = path.read_bytes()
+    value = document(sha)
+    scenario = "st\uff11-system-inventory"
+    if target == "plan":
+        selected = plan(sha)
+        selected["requirements"][0]["scenario"] = scenario
+        with pytest.raises(matrix.MatrixError):
+            matrix.validate_plan(selected, root, sha)
+    elif target == "matrix":
+        value["observations"][0]["scenario"] = scenario
+        with pytest.raises(matrix.MatrixError):
+            matrix.append_history(root, value, REFERENCE)
+    elif target == "history":
+        matrix.append_history(root, value, REFERENCE)
+        persisted = json.loads(path.read_text())
+        persisted["observations"][0]["scenario"] = scenario
+        with pytest.raises(matrix.history.HistoryError):
+            matrix.history.validate_history(persisted, matrix.history.context_at(root))
+        return
+    else:
+        from live_test.observation import SCENARIO_ID
+
+        assert SCENARIO_ID.fullmatch(scenario) is None
+    assert path.read_bytes() == before
+
+
+def test_appended_scenarios_remain_readable_in_installed_projection(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    from capability_evidence.registry import RegistryTool
+    from capability_evidence.verification import render_runtime_projection
+
+    from hmcpctl.operation_maturity import _parse_projection
+
+    root, sha = candidate
+    assert matrix.append_history(root, document(sha), REFERENCE) == 2
+    records = [
+        {"operation": row["operation"], "implementation": {"state": "implemented"}}
+        for row in document(sha)["observations"]
+    ]
+    tools = [
+        RegistryTool("fixture", row["operation"], "fixture.handler", "()", ("mcp",))
+        for row in records
+    ]
+    observed = matrix.history.validate_history(
+        json.loads((root / "docs/capabilities/hardware-history.json").read_text()),
+        matrix.history.context_at(root),
+    )
+    projected = _parse_projection(
+        json.loads(render_runtime_projection(records, tools, observed))
+    )
+    assert set(projected) == {"system.list", "lpar.power_on"}
+    assert {row.verification for row in projected.values()} == {"hardware-verified"}
+
+
 @pytest.mark.parametrize(
     "fault",
     [
