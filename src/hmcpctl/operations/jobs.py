@@ -149,7 +149,7 @@ async def _confirm_missing(
     return None
 
 
-_ProjectJob = Callable[[str, dict[str, Any] | None], JobOutcome]
+_ProjectJob = Callable[[str, dict[str, Any] | None, str | None], JobOutcome]
 
 
 async def _read_job(
@@ -158,7 +158,7 @@ async def _read_job(
     link: str | None,
     dead_link: str | None = None,
     *,
-    project: _ProjectJob = job_outcome,
+    project: _ProjectJob | None = None,
 ) -> tuple[JobOutcome, bool]:
     """Perform one poll; also report whether *link* proved stale on this read.
 
@@ -198,9 +198,13 @@ async def _read_job(
             if link
             else "via the global jobs path",
         )
-    outcome = project(identifier, job)
     # A link this read just retired is no longer supplied; it is dead.
     supplied = None if stale_link else link
+    outcome = (
+        job_outcome(identifier, job)
+        if project is None
+        else project(identifier, job, supplied)
+    )
     dead = link if stale_link else dead_link
     persisted_job_href = _select_persisted_job_href(outcome, job, supplied, dead)
     return replace(outcome, job_href=persisted_job_href), stale_link
@@ -320,11 +324,14 @@ async def get_job(
     """
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
-    return await _observe_job(hmc.get_job_entry, identifier, link, job_outcome)
+    return await _observe_job(hmc.get_job_entry, identifier, link)
 
 
 async def _observe_job(
-    read: _ReadEntry, identifier: str, link: str | None, project: _ProjectJob
+    read: _ReadEntry,
+    identifier: str,
+    link: str | None,
+    project: _ProjectJob | None = None,
 ) -> JobOutcome:
     outcome, stale_link = await _read_job(read, identifier, link, project=project)
     _warn_if_another_job_answered(identifier, outcome, None if stale_link else link)
@@ -393,7 +400,7 @@ async def _poll_job(
     link: str | None,
     polling: PollSchedule,
     *,
-    project: _ProjectJob = job_outcome,
+    project: _ProjectJob | None = None,
 ) -> JobOutcome:
     """Poll one validated handle. Check each response before advancing state."""
     timeout_seconds, poll_interval = polling.timeout_seconds, polling.poll_interval

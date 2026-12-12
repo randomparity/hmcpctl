@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
 from hmcpctl._api_xml import flatten, observed_document, scalar
@@ -16,6 +16,7 @@ from hmcpctl.client.core import (
     _job_link_key,
     _job_request_path,
     _replayable_job_path,
+    _requested_job_key,
 )
 from hmcpctl.client.discovery import _children, _one, _scalar
 from hmcpctl.documents.common import UOM_NS
@@ -25,7 +26,7 @@ from hmcpctl.operations import jobs
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text
 
 
-def _job_paths(entry: Element) -> None:
+def _job_paths(entry: Element, requested: bytes) -> None:
     paths = set()
     for link in entry.findall(f"{{{ATOM_NS}}}link"):
         if link.get("rel", "SELF").casefold() != "self":
@@ -34,7 +35,7 @@ def _job_paths(entry: Element) -> None:
         if not href:
             raise ValueError("Missing job SELF target")
         if urlsplit(href).path.startswith("/"):
-            paths.add(_job_link_key(href))
+            paths.add(_job_link_key(href, requested))
     if len(paths) > 1:
         raise ValueError("Conflicting job SELF targets")
 
@@ -69,7 +70,7 @@ async def _job_entry(
     namespace = resource.tag[1:].split("}", 1)[0]
     try:
         if entry is not None:
-            _job_paths(entry)
+            _job_paths(entry, unquote_to_bytes(path))
         _check_results(resource, namespace)
         for field in ("JobID", "Status"):
             text = scalar(resource, field, namespace)
@@ -90,20 +91,20 @@ def _check_handle(hmc: HMCClient, identifier: str, link: str | None) -> None:
         hmc._build_request("GET", _replayable_job_path(link))
 
 
-def _response_id(observed: dict[str, Any], href: str | None) -> str:
+def _response_id(observed: dict[str, Any], key: bytes | None) -> str:
     identity = job_identifier({**observed, "link": None})
     if identity:
         return jobs._require_job_id(identity)
-    if not href:
+    if not key:
         raise HMCError("Job has no usable identity or replayable link.")
-    identity = _job_link_key(href).rsplit(b"/", 1)[-1].decode("utf-8")
+    identity = key.rsplit(b"/", 1)[-1].decode("utf-8")
     if identity != identity.strip():
         raise ValueError("Whitespace in job link identity")
     return jobs._require_job_id(identity)
 
 
 def _job_observation(
-    hmc: HMCClient, requested: str, job: dict[str, Any] | None
+    hmc: HMCClient, requested: str, job: dict[str, Any] | None, supplied: str | None
 ) -> JobOutcome:
     """Classify the checked scalar fields while retaining the original vendor payload."""
     if job is None:
@@ -119,13 +120,20 @@ def _job_observation(
     try:
         # An unrelated resource URL can have a syntactically valid last segment.
         outcome = job_outcome(requested, observed)
-        outcome = replace(outcome, job_id=_response_id(observed, outcome.job_href))
-        _check_handle(hmc, outcome.job_id, jobs._clean_job_href(outcome.job_href))
+        href = jobs._clean_job_href(outcome.job_href)
+        key = None
+        if href:
+            path = _job_request_path(requested, supplied)
+            key = _job_link_key(href, unquote_to_bytes(path))
+            if key != _requested_job_key(href):
+                href = None
+        identifier = _response_id(observed, key)
+        _check_handle(hmc, identifier, href)
     except ValueError as error:
         raise HMCError(
             "Job response lacks a usable identifier. Reconcile the original handle."
         ) from error
-    return replace(outcome, job=job)
+    return replace(outcome, job_id=identifier, job_href=href, job=job)
 
 
 async def get_job(

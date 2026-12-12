@@ -1612,3 +1612,37 @@ async def test_job_feed_alias_cannot_change_target(mock_hmc, rel, href):
     async with client() as hmc:
         with pytest.raises(api.HMCError):
             await api.get_job(hmc, "j-1", job_href=path)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("field", ["", "<JobID>abc;scope</JobID>"])
+@pytest.mark.parametrize("href", ["abc;scope", "a%62c;scope"])
+async def test_direct_self_preserves_the_polled_identifier(
+    mock_hmc, stale, field, href
+):
+    base = "/rest/api/uom/jobs/"
+    path = base + "abc;scope"
+    self_link = f'<link rel="SELF" href="{base}{href}"/>'
+    job = feed(
+        self_link if href.startswith("a%") else "",
+        f'<entry>{self_link}<content><Job xmlns="{UOM}">{field}'
+        "<Status>RUNNING</Status></Job></content></entry>",
+    )
+    correct = mock_hmc.get(path).respond(200, text=job)
+    other = mock_hmc.get(base + "abc").respond(
+        200, text=job.replace("RUNNING", "COMPLETED_OK")
+    )
+    link = "/rest/api/templates/jobs/abc" if stale else None
+    if link:
+        mock_hmc.get(link).respond(404)
+    async with client() as hmc:
+        first = await api.get_job(hmc, "abc;scope", job_href=link)
+        again = await api.wait_for_job(
+            hmc,
+            first.job_id,
+            job_href=first.job_href,
+            polling_factory=lambda: api.PollSchedule(0, 1),
+        )
+    assert first == again and first.job_id == "abc;scope" and first.job_href is None
+    assert first.job["link"] == base + href
+    assert correct.call_count == 2 and not other.called

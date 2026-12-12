@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from functools import partial
 from threading import Lock
 from typing import Any, Literal, Self, cast, get_args
-from urllib.parse import quote, unquote, unquote_to_bytes, urlparse
+from urllib.parse import quote, unquote, unquote_to_bytes, urlparse, urlsplit
 
 import httpx
 
@@ -361,9 +361,12 @@ def _replayable_job_path(href: str) -> str:
     return path
 
 
-def _job_link_key(href: str) -> bytes:
-    """Compare job paths as UTF-8 octets without changing the link we send."""
-    return unquote_to_bytes(_replayable_job_path(href))
+def _job_link_key(href: str, requested: bytes) -> bytes:
+    """Identify the observed path, including literal semicolons in the polled ID."""
+    replay = unquote_to_bytes(_replayable_job_path(href))
+    if replay != requested and unquote_to_bytes(urlsplit(href).path) == requested:
+        return requested
+    return replay
 
 
 def _env_flag(value: str) -> bool | None:

@@ -128,7 +128,7 @@ def _feed_paths(root: Element, kind: str, path: str) -> set[str]:
             href = link.get("href", "")
             if (
                 any(char in href for char in "\t\r\n")
-                or _job_link_key(href) != expected
+                or _job_link_key(href, expected) != expected
             ):
                 raise ValueError("Job feed refers to another target")
             paths.add(_path(urlsplit(href).path))
