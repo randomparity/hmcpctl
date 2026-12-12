@@ -26,18 +26,27 @@ from hmcpctl.operations import jobs
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text
 
 
-def _job_paths(entry: Element, requested: bytes) -> None:
+def _job_paths(entry: Element, requested: bytes, job_id: str | None) -> None:
     paths = set()
+    relative = set()
     for link in entry.findall(f"{{{ATOM_NS}}}link"):
         if link.get("rel", "SELF").casefold() != "self":
             continue
         href = jobs._clean_job_href(link.get("href"))
-        if not href:
-            raise ValueError("Missing job SELF target")
-        if urlsplit(href).path.startswith("/"):
+        if not href or href != link.get("href"):
+            raise ValueError("Missing or padded job SELF target")
+        if href.startswith("nulljobs/"):
+            relative.add(unquote_to_bytes(href.removeprefix("nulljobs/")))
+        elif href.startswith("/") or urlsplit(href).netloc:
             paths.add(_job_link_key(href, requested))
+        else:
+            raise ValueError("Unsupported relative job SELF target")
     if len(paths) > 1:
         raise ValueError("Conflicting job SELF targets")
+    # V10R3 emits a malformed nulljobs companion. It cannot select an endpoint.
+    target = paths.pop().rsplit(b"/", 1)[-1] if paths else (job_id or "").encode()
+    if relative and (not target or relative != {target}):
+        raise ValueError("Unverified relative job SELF target")
 
 
 def _check_results(resource: Element, namespace: str) -> None:
@@ -70,7 +79,9 @@ async def _job_entry(
     namespace = resource.tag[1:].split("}", 1)[0]
     try:
         if entry is not None:
-            _job_paths(entry, unquote_to_bytes(path))
+            _job_paths(
+                entry, unquote_to_bytes(path), _scalar(resource, namespace, "JobID")
+            )
         _check_results(resource, namespace)
         for field in ("JobID", "Status"):
             text = scalar(resource, field, namespace)

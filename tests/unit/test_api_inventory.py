@@ -970,23 +970,55 @@ async def test_distinct_system_kind(mock_hmc):
             await api.get_system(hmc, SYSTEM)
 
 
-@pytest.mark.parametrize("order", [("abc", "other"), ("other", "abc")])
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
 @pytest.mark.parametrize("stale", [False, True])
-async def test_competing_job_paths(mock_hmc, order, operation, stale):
-    links = "".join(
-        f'<link rel="SELF" href="/rest/api/uom/jobs/{job}"/>' for job in order
-    )
+@pytest.mark.parametrize(
+    "other",
+    [
+        "/rest/api/uom/jobs/other",
+        "other",
+        "nulljobs/other",
+        "nulljobs%2Fabc",
+        "nulljobs/abc",
+        " /rest/api/uom/jobs/abc",
+    ],
+)
+async def test_competing_job_paths(mock_hmc, reverse, operation, stale, other):
+    path = "/rest/api/uom/jobs/abc"
+    order = (other, path) if reverse else (path, other)
+    links = "".join(f'<link rel="SELF" href="{href}"/>' for href in order)
     body = feed(
         f'<entry>{links}<content><Job xmlns="{UOM}"><Status>COMPLETED_OK</Status></Job></content></entry>'
     )
-    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=body)
+    mock_hmc.get(path).respond(200, text=body)
     link = "/rest/api/templates/jobs/abc" if stale else None
     if link:
         mock_hmc.get(link).respond(404)
     async with client() as hmc:
-        with pytest.raises(api.HMCError):
-            await operation(hmc, "abc", job_href=link)
+        if other == "nulljobs/abc":
+            outcome = await operation(hmc, "abc", job_href=link)
+            assert outcome.job_id == "abc" and outcome.job_href == path
+        else:
+            with pytest.raises(api.HMCError):
+                await operation(hmc, "abc", job_href=link)
+
+
+@pytest.mark.parametrize("target", ["abc", "other"])
+async def test_relative_self_without_rooted_link_needs_matching_job_id(
+    mock_hmc, target
+):
+    body = feed(
+        f'<entry><link rel="SELF" href="nulljobs/{target}"/><content>'
+        f'<Job xmlns="{UOM}"><JobID>abc</JobID><Status>COMPLETED_OK</Status></Job></content></entry>'
+    )
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=body)
+    async with client() as hmc:
+        if target == "abc":
+            assert (await api.get_job(hmc, "abc")).job_href is None
+        else:
+            with pytest.raises(api.HMCError):
+                await api.get_job(hmc, "abc")
 
 
 @pytest.mark.parametrize("case", ["description", "attr", "parent", "state", "padding"])
