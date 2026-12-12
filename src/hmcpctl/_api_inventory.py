@@ -20,6 +20,7 @@ from hmcpctl.client.client_profiles import (
 from hmcpctl.client.client_resolution import (
     require_absence_provable,
     require_operating_system,
+    system_operating,
 )
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import _one as optional_element
@@ -277,6 +278,8 @@ async def get_system(
 
 async def _capacity(hmc: HMCClient, summary: dict[str, Any]) -> CapacitySummary:
     system = await _system_snapshot(hmc, summary)
+    if not system_operating(system.state):
+        raise HMCError("Capacity requires an operating system. Refresh inventory.")
     if not system.name or not system.uuid:
         raise HMCError("Capacity requires a named managed system. Refresh inventory.")
     entry = dict(system.raw)
@@ -554,6 +557,8 @@ async def _list_partitions(
     entries = []
     for uuid in systems:
         for snapshot, _ in await _partitions(hmc, uuid, kind):
+            if state is not None and snapshot.state is None:
+                raise HMCError(f"Cannot filter {kind} without PartitionState.")
             if state is None or snapshot.state == state:
                 entries.append(snapshot)
     return ResourceListing(tuple(entries), omitted)

@@ -1202,3 +1202,32 @@ async def test_capacity_checks_free_units_before_rounding(mock_hmc):
     async with client() as hmc:
         with pytest.raises(ValueError):
             await api.fetch_capacity_report(hmc)
+
+
+@pytest.mark.parametrize("state", ["power off", "recovery", ""])
+async def test_capacity_refuses_contradictory_state(mock_hmc, state):
+    fleet(mock_hmc)
+    body = captured_system_entry(SYSTEM, "frame").replace(
+        ">operating</State>", f">{state}</State>"
+    )
+    mock_hmc.get(FRAME).respond(200, text=feed(body))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.fetch_capacity_report(hmc)
+    assert not any(
+        c.request.url.path.endswith("/LogicalPartition") for c in mock_hmc.calls
+    )
+
+
+@pytest.mark.parametrize("scope", [SYSTEM, None])
+@pytest.mark.parametrize("operation", [api.list_lpars, api.list_vios])
+async def test_state_filter_requires_observed_state(mock_hmc, scope, operation):
+    fleet(mock_hmc)
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    row = partition().replace("<PartitionState>running</PartitionState>", "")
+    row = row.replace("LogicalPartition", kind)
+    mock_hmc.get(FRAME + "/" + kind).respond(200, text=feed(row))
+    async with client() as hmc:
+        assert (await operation(hmc, scope)).entries[0].state is None
+        with pytest.raises(api.HMCError):
+            await operation(hmc, scope, "running")
