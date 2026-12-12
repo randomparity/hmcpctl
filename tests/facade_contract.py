@@ -7,7 +7,15 @@ from typing import get_args
 from hmcpctl import api
 from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
 from hmcpctl.config import ConfigError, HMCConfig
-from hmcpctl.errors import HMCError, HMCTransportError
+from hmcpctl.errors import (
+    HMCCLIError,
+    HMCError,
+    HMCTLSFingerprintError,
+    HMCTransportError,
+    HMCValidationError,
+)
+from hmcpctl.operations.logical.holds import HoldRefused
+from hmcpctl.resource_identity import ResourceNotFoundError
 
 OPERATIONS = {
     "list_systems": (
@@ -206,6 +214,11 @@ def check_model(name: str) -> None:
 
 
 def check_errors() -> None:
+    assert api.HMCCLIError is HMCCLIError
+    assert api.HMCTLSFingerprintError is HMCTLSFingerprintError
+    assert api.HMCValidationError is HMCValidationError
+    assert api.ResourceNotFoundError is ResourceNotFoundError
+    assert api.HoldRefused is HoldRefused
     assert issubclass(api.HMCTransportError, api.HMCError)
     assert issubclass(api.ConfigError, ValueError)
     assert issubclass(api.HMCTLSFingerprintError, api.HMCError)
