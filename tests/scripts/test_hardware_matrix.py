@@ -493,6 +493,35 @@ def test_filtered_output_uses_checkout_boundary_from_nested_root(
     assert output.exists() is external
 
 
+def test_qualification_refuses_a_git_metadata_root(monkeypatch, candidate, capsys):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    metadata = git(root, "rev-parse", "--absolute-git-dir")
+    plan_path, matrix_path = root.parent / "plan.json", root.parent / "matrix.json"
+    plan_path.write_text(json.dumps(plan(sha)))
+    matrix_path.write_text(json.dumps(document(sha)))
+    output = root / "coverage.json"
+    assert not output.exists()
+    assert (
+        matrix.main(
+            [
+                "--root",
+                metadata,
+                "qualify",
+                "--plan",
+                str(plan_path),
+                "--matrix",
+                str(matrix_path),
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert not output.exists()
+    assert "select the tested checkout" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("target", ["plan", "matrix", "history", "live"])
 def test_unicode_scenario_digits_are_rejected_before_persistence(
     monkeypatch, candidate, target

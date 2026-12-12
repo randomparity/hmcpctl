@@ -876,6 +876,10 @@ def main(argv: list[str] | None = None) -> int:
             from live_test.evidence import _physical_destination
 
             invocation_root = _physical_destination(args.root)
+            require(
+                git(invocation_root, "rev-parse", "--is-inside-work-tree") == "true",
+                "filtered output requires a worktree; select the tested checkout",
+            )
             candidate_root = _physical_destination(
                 invocation_root / git(invocation_root, "rev-parse", "--show-cdup")
             )
