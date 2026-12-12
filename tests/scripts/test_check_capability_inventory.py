@@ -545,6 +545,38 @@ def test_non_string_row_ids_entry_is_a_row_error(
     assert UNBACKED_ALPHA in report.errors
 
 
+def test_write_runtime_projection_is_atomic(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "projection.json"
+    path.write_text("old\n", encoding="utf-8")
+
+    def fail_replace(_temporary, _path):
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+
+    with pytest.raises(OSError, match="replacement failed"):
+        capability_verification.write_runtime_projection(path, "new\n")
+
+    assert path.read_text(encoding="utf-8") == "old\n"
+    assert not list(tmp_path.glob(".projection.json.*.tmp"))
+
+
+@pytest.mark.parametrize("contents", [None, "not json\n", "{}\n"])
+def test_default_gate_rejects_missing_malformed_and_drifted_projection(
+    tmp_path: Path, monkeypatch, capsys, contents: str | None
+) -> None:
+    inventory_root = tmp_path / "inventory"
+    _minimal_inventory(inventory_root)
+    projection = tmp_path / "_operation_maturity.json"
+    if contents is not None:
+        projection.write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(inventory, "DEFAULT_RUNTIME_PROJECTION", projection)
+    monkeypatch.setattr(capability_registry, "discover_registry", tuple)
+
+    assert inventory.main(["--inventory", str(inventory_root)]) == 1
+    assert "just capability-metadata" in capsys.readouterr().err
+
+
 def _run_main_summary(root: Path, monkeypatch, capsys) -> str:
     monkeypatch.setattr(capability_registry, "discover_registry", tuple)
     monkeypatch.setattr(inventory, "DEFAULT_RUNTIME_PROJECTION", root / "p.json")
