@@ -60,6 +60,7 @@ def git(root: Path, *arguments: str) -> str:
                 },
                 # A partial clone must fail offline instead of fetching missing evidence.
                 "GIT_ALLOW_PROTOCOL": "",
+                "GIT_NO_REPLACE_OBJECTS": "1",
             },
         )
     except (OSError, subprocess.SubprocessError) as error:
@@ -451,12 +452,13 @@ def bind_release(
         schema.matches(TAG, tag) and schema.matches(PUBLIC_REFERENCE, reference),
         "invalid tag or public matrix reference",
     )
+    tag_object = git(root, "show-ref", "--verify", "--hash", f"refs/tags/{tag}")
     require(
-        git(root, "cat-file", "-t", f"refs/tags/{tag}") == "tag",
+        git(root, "cat-file", "-t", tag_object) == "tag",
         "release requires an annotated tag",
     )
     require(
-        git(root, "rev-parse", f"refs/tags/{tag}^{{commit}}")
+        git(root, "rev-parse", f"{tag_object}^{{commit}}")
         == coverage["plan"]["candidate"],
         "tag targets a different tested commit",
     )

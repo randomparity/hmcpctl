@@ -91,6 +91,26 @@ def plan(sha):
     }
 
 
+@pytest.fixture
+def replaced_candidate(candidate):
+    root, sha = candidate
+    adr = root / "docs/adr/0454-consumer-driven-release-verification.md"
+    adr.write_text(
+        adr.read_text().replace(
+            "| Install | `lpar.power_on` (including network boot) |\n", ""
+        )
+    )
+    (root / "docs/capabilities/operations.json").write_text(
+        json.dumps({"format_version": 1, "operations": [{"operation": "system.list"}]})
+    )
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "replacement tree")
+    replacement = git(root, "rev-parse", "HEAD")
+    git(root, "tag", "-a", "v0.0.1", "-m", "fixture", sha)
+    git(root, "replace", sha, replacement)
+    return root, sha
+
+
 def document(sha):
     return {
         "format_version": 1,
@@ -298,6 +318,80 @@ def test_later_binding_requires_annotated_exact_tag_and_original_core(
     assert output.read_bytes() == before
 
 
+@pytest.mark.parametrize("reader", ["bind", "replay"])
+def test_nested_tag_alias_cannot_replace_the_exact_release_ref(
+    monkeypatch, candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    git(root, "tag", "-a", "refs/tags/v0.0.1", "-m", "fixture", sha)
+    assert git(root, "tag", "--list") == "refs/tags/v0.0.1"
+    with pytest.raises(matrix.MatrixError):
+        if reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
+def test_candidate_core_and_inventory_reads_ignore_replacement_objects(
+    monkeypatch, replaced_candidate
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = replaced_candidate
+    assert matrix.core_operations(root, sha) == {"system.list", "lpar.power_on"}
+    assert matrix._candidate_operations(root, sha) == {
+        "system.list",
+        "lpar.power_on",
+        "job.get",
+        "lpar.get_state",
+    }
+
+
+@pytest.mark.parametrize("reader", ["qualify", "bind", "replay"])
+def test_replacement_tree_cannot_remove_required_candidate_evidence(
+    monkeypatch, replaced_candidate, reader
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = replaced_candidate
+    selected, observed = plan(sha), document(sha)
+    selected["requirements"].pop()
+    observed["observations"].pop()
+    observed["outcomes"].pop()
+    coverage = {"format_version": 1, "plan": selected, "matrices": [observed]}
+    with pytest.raises(matrix.MatrixError):
+        if reader == "qualify":
+            matrix.qualify(selected, [observed], root)
+        elif reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
 @pytest.mark.parametrize(
     "probe,channel",
     [(False, "live"), (True, "live"), (False, "automated"), (False, "contract-review")],
@@ -430,6 +524,7 @@ def test_candidate_reads_cannot_lazy_fetch_or_inherit_git_routing(
     assert matrix.git(root, "rev-parse", "HEAD") == sha
     assert "GIT_DIR" not in observed[0]
     assert observed[0].get("GIT_ALLOW_PROTOCOL") == ""
+    assert observed[0].get("GIT_NO_REPLACE_OBJECTS") == "1"
 
 
 @pytest.mark.parametrize("observed", ["2026-11-19", "2999-11-19T12:00:00Z"])
