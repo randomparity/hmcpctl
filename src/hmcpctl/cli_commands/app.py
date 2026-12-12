@@ -24,7 +24,7 @@ from ..call_context import CallContext, calling
 from ..operations.logical.holds import HOLD_GUARD
 from ..resource_identity import guarding_partitions
 from .capabilities import capabilities
-from .output import print_raw, usage_error
+from .output import err_console, print_raw, terminal_field, usage_error
 from .runtime import GlobalOpts
 from .serve import serve
 from .tool_mirrors import CLI_TOOL_MIRRORS
@@ -54,7 +54,10 @@ def _warn_non_core(operation: str) -> None:
         history = operation_maturity(operation).label
     except OperationMaturityError:
         history = "hardware history unavailable (reinstall hmcpctl)"
-    typer.echo(f"Warning: {operation} is outside the core set - {history}", err=True)
+    message = f"Warning: {operation} is outside the core set - {history}"
+    err_console.print(
+        terminal_field(message, err=True), markup=False, highlight=False, soft_wrap=True
+    )
 
 
 class CLICommand(TyperCommand):
