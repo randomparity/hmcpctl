@@ -1231,3 +1231,35 @@ async def test_state_filter_requires_observed_state(mock_hmc, scope, operation):
         assert (await operation(hmc, scope)).entries[0].state is None
         with pytest.raises(api.HMCError):
             await operation(hmc, scope, "running")
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("case", ["name", "value", "attribute", "foreign", "annotated"])
+async def test_job_diagnostics_use_verified_scalars(mock_hmc, operation, case):
+    path, response = live_response("rest-job-completed-with-error")
+    xml = response.text
+    if case == "name":
+        xml = xml.replace(">result</", "><text>result</text></")
+    if case == "value":
+        xml = xml.replace(">HSCL3681", "><text>fake</text>HSCL3681")
+    if case == "foreign":
+        xml = xml.replace("<Results ", '<Results xmlns="other" ')
+    if case == "attribute":
+        prefix, _, message = xml.partition(">HSCL3681")
+        xml = (
+            prefix
+            + ' xmlns:x="other" x:text="fake"/>'
+            + message.partition("</ParameterValue>")[2]
+        )
+    if case == "annotated":
+        xml = xml.replace("<ParameterValue ", '<ParameterValue ksv="V1_0" ')
+    mock_hmc.get(path).respond(200, text=xml)
+    async with client() as hmc:
+        if case != "annotated":
+            with pytest.raises(api.HMCError):
+                await operation(hmc, path.rsplit("/", 1)[-1])
+            return
+        result = await operation(hmc, path.rsplit("/", 1)[-1])
+        assert result.error.startswith("HSCL3681")
+        detail = result.job["Resource"]["Results"]["JobParameter"][1]
+        assert detail["ParameterValue"]["text"] == result.error

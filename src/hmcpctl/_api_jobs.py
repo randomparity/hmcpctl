@@ -16,7 +16,7 @@ from hmcpctl.client.core import (
     _job_request_path,
     _reject_dot_segments,
 )
-from hmcpctl.client.discovery import _scalar
+from hmcpctl.client.discovery import _children, _one, _scalar
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import JobOutcome, PollSchedule, job_identifier, job_outcome
@@ -38,6 +38,14 @@ def _job_paths(entry: Element) -> None:
             paths.add(path)
     if len(paths) > 1:
         raise ValueError("Conflicting job SELF targets")
+
+
+def _check_results(resource: Element, namespace: str) -> None:
+    results = _one(resource, namespace, "Results")
+    if results is not None:
+        for parameter in _children(results, namespace, "JobParameter"):
+            scalar(parameter, "ParameterName", namespace)
+            scalar(parameter, "ParameterValue", namespace)
 
 
 async def _job_entry(
@@ -63,6 +71,7 @@ async def _job_entry(
     try:
         if entry is not None:
             _job_paths(entry)
+        _check_results(resource, namespace)
         for field in ("JobID", "Status"):
             text = scalar(resource, field, namespace)
             if text is not None and (not text.strip() or text != text.strip()):
