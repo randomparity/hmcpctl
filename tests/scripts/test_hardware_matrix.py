@@ -462,6 +462,29 @@ def test_filtered_output_refuses_a_case_alias_inside_candidate(monkeypatch, cand
     assert not output.exists()
 
 
+@pytest.mark.parametrize("command", ["matrix", "qualify"])
+@pytest.mark.parametrize("external", [False, True])
+def test_filtered_output_uses_checkout_boundary_from_nested_root(
+    monkeypatch, candidate, command, external
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    monkeypatch.setattr(matrix, "generate_matrix", lambda *args: document(sha))
+    plan_path, matrix_path = root.parent / "plan.json", root.parent / "matrix.json"
+    plan_path.write_text(json.dumps(plan(sha)))
+    matrix_path.write_text(json.dumps(document(sha)))
+    arguments = (
+        ["matrix", str(matrix_path)]
+        if command == "matrix"
+        else ["qualify", "--plan", str(plan_path), "--matrix", str(matrix_path)]
+    )
+    output = (root.parent if external else root) / "coverage.json"
+    assert matrix.main(
+        ["--root", str(root / "docs"), *arguments, "--output", str(output)]
+    ) == (0 if external else 1)
+    assert output.exists() is external
+
+
 @pytest.mark.parametrize(
     "fault",
     [
