@@ -634,15 +634,20 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
             != uuid.casefold()
         ):
             raise ValueError("Missing or conflicting contained profile")
-        profile = _native_profile(
-            hmc,
-            "LogicalPartition",
-            parent,
-            uuid,
-            system,
-            response=detail,
-            origin=hmc._rest_base_url,
-        )
+        try:
+            profile = _native_profile(
+                hmc,
+                "LogicalPartition",
+                parent,
+                uuid,
+                system,
+                response=detail,
+                origin=hmc._rest_base_url,
+            )
+        except HMCError as error:
+            # The native profile decoder can reject XML admitted by the byte
+            # parser. Only this local check is optional, never the HTTP read.
+            raise ValueError("Unable to validate the contained profile") from error
         size += len(profile.raw.encode())
         if size > hmc.config.max_response_bytes or profile.name in names:
             raise ValueError("Unbounded or ambiguous profile inventory")

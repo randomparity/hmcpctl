@@ -215,7 +215,9 @@ def profile_detail(mock_hmc, case, path, xml):
     if case == "nested_content":
         xml = xml.replace("</entry>", "<info><content/></info></entry>")
     mock_hmc.get(f"{path}/{PROFILE}").respond(
-        int(case) if case.isdigit() else 200, text=xml, headers=headers
+        int(case) if case.isdigit() else 200,
+        content=xml.encode("utf-16" if case == "utf16" else "utf-8"),
+        headers=headers,
     )
 
 
@@ -254,6 +256,7 @@ def secondary_parent(mock_hmc, case):
         "foreign_parent",
         "association",
         "nested_content",
+        "utf16",
         "secondary_duplicate",
         "secondary_wrong",
     ],
