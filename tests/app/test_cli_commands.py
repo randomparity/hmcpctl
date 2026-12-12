@@ -57,6 +57,7 @@ from hmcpctl.cli_commands.virtualization import vnic as cli_vnic
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import PollSchedule
+from hmcpctl.operation_maturity import operation_maturity
 from hmcpctl.operations import jobs as operations_jobs
 from hmcpctl.operations.inventory.composite import _lpar_summary
 from hmcpctl.operations.logical import engine
@@ -1069,6 +1070,10 @@ def test_lpars_summary_renders_numeric_zero(monkeypatch):
     result = RUNNER.invoke(cli.app, ["lpars", "summary", "zero-lpar"])
 
     assert result.exit_code == 0
+    history = operation_maturity("lpar.summary").label
+    assert result.stderr.splitlines() == [
+        f"Warning: lpar.summary is outside the core set - {history}"
+    ]
     rows = dict(line.split("\t") for line in result.stdout.splitlines()[1:])
     assert rows["current_memory_mib"] == "0"
     assert rows["current_proc_units"] == "0.0"
@@ -5713,6 +5718,7 @@ def test_systems_list_table(fake_hmc):
 
 def test_systems_list_json(fake_hmc):
     result = RUNNER.invoke(cli.app, ["systems", "list", "--json"])
+    assert result.stderr == ""
 
     assert result.exit_code == 0
     assert SYSTEM_UUID in result.stdout
@@ -6072,7 +6078,10 @@ def test_vios_group_members_and_yes_are_preserved(monkeypatch):
         ],
     )
     assert result.exit_code == 0, result.output
-    assert result.stderr == ""
+    assert result.stderr.splitlines() == [
+        "Warning: vios_label.update_vfc_group is outside the core set - "
+        + operation_maturity("vios_label.update_vfc_group").label
+    ]
     assert json.loads(result.stdout) == {"operation": "add"}
     assert operation.await_args.args[3] == "add-members"
     assert operation.await_args.kwargs["vios_ids"] == [2, 3]
@@ -7560,7 +7569,7 @@ def test_processor_pool_update_prints_verification_and_sets_exit(
         ],
     )
     assert result.exit_code == code
-    assert json.loads(result.output)["outcome"] == outcome
+    assert json.loads(result.stdout)["outcome"] == outcome
     assert operation.await_args.args[1:] == ("sys", pool.name)
     assert operation.await_args.kwargs == {
         "new_name": None,

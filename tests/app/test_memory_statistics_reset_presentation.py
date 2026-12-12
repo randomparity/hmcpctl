@@ -53,7 +53,7 @@ def test_cli_reset(monkeypatch, complete, override):
         args.append("--ownership-override")
     result = CliRunner().invoke(app, args)
     assert result.exit_code == (0 if complete else 1), result.output
-    assert json.loads(result.output)["reset_verification"] == "unavailable"
+    assert json.loads(result.stdout)["reset_verification"] == "unavailable"
     operation.assert_awaited_once_with(
         hmc,
         "guest-R1",

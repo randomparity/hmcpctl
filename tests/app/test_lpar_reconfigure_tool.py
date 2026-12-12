@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import Mock
 
 import pytest
@@ -50,14 +50,16 @@ def environment_only_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HMC_AGENT_ID", raising=False)
 
 
-def _app(*grants: dict) -> FastMCP:
+def _app(
+    *grants: dict, catalog: Literal["primary", "registered"] = "primary"
+) -> FastMCP:
     policy = compile_access_policy(
         {"policies": {"test": {"grants": list(grants)}}},
         "test",
         TOOL_SECURITY,
         "test-lpar-reconfigure.toml",
     )
-    return create_mcp(policy)
+    return create_mcp(policy, catalog=catalog)
 
 
 def _grant(*tools: str, targets: Any = "all-targets") -> dict:
@@ -76,16 +78,19 @@ def _call(app: FastMCP, arguments: dict) -> dict:
     return asyncio.run(go())
 
 
-def test_tool_is_listed_destructive_and_primary():
+def test_tool_is_registered_destructive_and_secondary():
     security = TOOL_SECURITY[TOOL]
     assert (security.effect, security.target_kind) == ("destructive", "console")
-    assert TOOL in PRIMARY_TOOLS
+    assert TOOL not in PRIMARY_TOOLS
 
     async def listed() -> Any:
-        async with Client(_app(_grant(TOOL))) as client:
+        async with Client(_app(_grant(TOOL), catalog="registered")) as client:
             return {tool.name: tool for tool in await client.list_tools()}[TOOL]
 
     tool = asyncio.run(listed())
+    assert (tool.meta or {}).get(
+        "io.github.randomparity.hmcpctl/catalog-tier"
+    ) == "secondary"
     assert tool.annotations is not None and tool.annotations.destructive_hint is True
     schema = tool.input_schema["properties"]
     assert {"patch", "allow_disruption", "exclusive_writer_window"} <= set(schema)

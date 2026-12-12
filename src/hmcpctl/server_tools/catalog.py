@@ -58,6 +58,7 @@ from hmcpctl.server_tools.users import core as users
 from hmcpctl.server_tools.vios import core as vios
 from hmcpctl.server_tools.vios import labels as vios_labels
 from hmcpctl.server_tools.virtualization import adapters, network, pcie, vnic
+from hmcpctl.tool_catalog import CORE_OPERATIONS
 from hmcpctl.tool_catalog import TOOL_SECURITY as _TOOL_SECURITY
 from hmcpctl.tool_security import ToolSecurity
 
@@ -130,21 +131,7 @@ validate_registration_names(
 )
 
 
-# ADR 0189 Decision 1: the logical catalog's primary set. A served application's
-# tools/list is this set less what the policy withholds (ADR 0330); every other
-# registered tool stays callable by name and through hmc_invoke_tool.
+# Discovery follows ADR 0454. Registration and authorization apply independently.
 PRIMARY_TOOLS: frozenset[str] = frozenset(
-    {
-        INVENTORY_TOOL_NAME,
-        PLAN_TOOL_NAME,
-        PROVISION_TOOL_NAME,
-        RECONFIGURE_TOOL_NAME,
-        DECOMMISSION_TOOL_NAME,
-        POWER_TOOL_NAME,
-        INSPECT_TOOL_NAME,
-        HANDOFF_TOOL_NAME,
-        "hmc_operation_status",
-        SEARCH_TOOL_NAME,
-        INVOKE_TOOL_NAME,
-    }
+    name for name, tool in _TOOL_SECURITY.items() if tool.operation in CORE_OPERATIONS
 )

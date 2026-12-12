@@ -13,11 +13,9 @@ from hmcpctl._app import (
 )
 from hmcpctl.server_tools.catalog import PRIMARY_TOOLS
 
-# The tools the prose recommends by name: the ADR 0189 primary catalog it is written
-# around (ADR 0330) and the specialists it names. Named here rather than derived, so the
-# derivation under test is checked against an independent list and cannot agree with
-# itself.
-_PRIMARY = (
+# The workflow guidance includes unlisted tools. Pin its recommendations
+# independently of the scan used to generate the policy correction.
+_RECOMMENDED = (
     "hmc_inventory",
     "hmc_plan_lpar",
     "hmc_provision_lpar",
@@ -29,8 +27,9 @@ _PRIMARY = (
     "hmc_operation_status",
     "hmc_search_tools",
     "hmc_invoke_tool",
+    "hmc_capture_lpar_console",
+    "hmc_create_lpar",
 )
-_RECOMMENDED = (*_PRIMARY, "hmc_capture_lpar_console", "hmc_create_lpar")
 
 _CONVENTIONS_HEADING = "## Resource addressing and asynchronous jobs"
 _WORKFLOWS_HEADING = "## Recommended workflows"
@@ -66,10 +65,10 @@ def test_instructions_publish_resource_and_wait_conventions():
     assert instructions[conventions_start:workflows_start] == _EXPECTED_CONVENTIONS
 
 
-def test_the_instructions_describe_every_primary_tool():
-    """ADR 0330: the prose is written around what ``tools/list`` carries."""
-    assert set(_PRIMARY) == PRIMARY_TOOLS
-    for name in _PRIMARY:
+def test_workflow_guidance_includes_callable_names_outside_the_core():
+    assert "hmc_provision_lpar" in PRIMARY_TOOLS
+    assert {"hmc_search_tools", "hmc_invoke_tool"}.isdisjoint(PRIMARY_TOOLS)
+    for name in _RECOMMENDED:
         assert name in INSTRUCTIONS
 
 

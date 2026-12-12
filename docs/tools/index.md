@@ -8,7 +8,7 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 - **222** tools are registered.
 - **221** are callable in a default deployment.
-- **11** are listed by `tools/list` in a default deployment (ADR 0330); `hmc_search_tools` finds the rest, which are called by name or through `hmc_invoke_tool`.
+- **45** are listed by `tools/list` in a default deployment (ADRs 0330 and 0454). Call permitted tools by name, including the unlisted gateways `hmc_search_tools` and `hmc_invoke_tool`. Invoke accepts eligible targets only and refuses both gateways and arbitrary commands.
 
 | Effect class | Tools |
 | --- | --- |
@@ -75,7 +75,7 @@ The maturity fields come from the [canonical HMC reference capability ledger](..
 
 ## Listed by default
 
-`hmc_decommission_lpar`, `hmc_inspect_lpar`, `hmc_inventory`, `hmc_invoke_tool`, `hmc_operation_status`, `hmc_plan_lpar`, `hmc_power_lpar`, `hmc_prepare_host_handoff`, `hmc_provision_lpar`, `hmc_reconfigure_lpar`, `hmc_search_tools`.
+`hmc_add_network_adapter`, `hmc_assign_sriov_logical_port`, `hmc_capacity_report`, `hmc_capture_lpar_console`, `hmc_create_lpar`, `hmc_create_virtual_disk`, `hmc_decommission_lpar`, `hmc_delete_lpar`, `hmc_delete_optical_media`, `hmc_delete_virtual_disk`, `hmc_detach_storage_mapping`, `hmc_dlpar_mem`, `hmc_dlpar_proc`, `hmc_get_job`, `hmc_get_lpar`, `hmc_get_lpar_description`, `hmc_get_lpar_state`, `hmc_get_system`, `hmc_inspect_lpar`, `hmc_list_lpar_ownership`, `hmc_list_lpars`, `hmc_list_optical_mappings`, `hmc_list_optical_media`, `hmc_list_sriov_adapters`, `hmc_list_sriov_logical_ports`, `hmc_list_systems`, `hmc_list_vios`, `hmc_list_virtual_switches`, `hmc_list_volume_groups`, `hmc_map_storage_to_lpar`, `hmc_mount_optical_media`, `hmc_power_lpar`, `hmc_power_off_lpar`, `hmc_power_on_lpar`, `hmc_prepare_host_handoff`, `hmc_provision_lpar`, `hmc_read_lpar_boot_order`, `hmc_read_lpar_refcodes`, `hmc_save_current_partition_profile`, `hmc_set_lpar_boot_order`, `hmc_set_lpar_description`, `hmc_unassign_sriov_logical_port`, `hmc_unmount_optical_media`, `hmc_upload_iso`, `hmc_wait_for_job`.
 
 ## Not exposed by default
 

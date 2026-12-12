@@ -335,8 +335,9 @@ def _render_index(groups: Mapping[str, list[ToolRecord]]) -> str:
         f"- **{len(records) - len(withheld)}** are callable in a default deployment.",
         (
             f"- **{len(listed)}** are listed by `tools/list` in a default deployment "
-            "(ADR 0330); `hmc_search_tools` finds the rest, which are called by name "
-            "or through `hmc_invoke_tool`."
+            "(ADRs 0330 and 0454). Call permitted tools by name, including the unlisted "
+            "gateways `hmc_search_tools` and `hmc_invoke_tool`. Invoke accepts eligible "
+            "targets only and refuses both gateways and arbitrary commands."
         ),
         "",
         "| Effect class | Tools |",

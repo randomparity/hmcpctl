@@ -1,8 +1,8 @@
 """Logical workflows over an MCP session that lists only the primary catalog (#1853).
 
 Every scenario composes ``create_mcp(policy)`` with the default catalog, opens one
-client session, and calls only names that session's ``tools/list`` returned; the
-ADR 0189 D4 direct calls of unlisted specialists are marked ``direct``. Each scenario
+client session, and calls either listed names or permitted unlisted names.
+ADR 0189 D4 direct calls of unlisted tools are marked ``direct``. Each scenario
 asserts its exact number of ``tools/call`` requests. See the spec
 docs/workflow/specs/2026-11-03-primary-catalog-listing-design.md, Scope 5.
 """
@@ -67,7 +67,9 @@ HANDOFF = {
     "time_stamp": "11/03/2026 10:00:09",
     "refcode": "CA00E105",
 }
-READ_PRIMARIES = {"hmc_inspect_lpar", "hmc_inventory", STATUS, "hmc_plan_lpar", SEARCH}
+READ_PRIMARIES = {
+    name for name in PRIMARY_TOOLS if TOOL_SECURITY[name].effect == "read"
+}
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +90,7 @@ class Session:
 
     async def call(self, name: str, arguments: dict, *, direct: bool = False) -> Any:
         """Call *name*; only an ADR 0189 D4 ``direct`` call may name an unlisted tool."""
-        assert direct or name in self.listed, f"{name} is not in this session's listing"
+        assert (name in self.listed) == (not direct), name
         self.calls.append(name)
         return (await self.client.call_tool(name, arguments)).structured_content
 
@@ -247,7 +249,7 @@ def test_s1b_read_only_listing_and_a_found_specialist_called_directly():
 
     async def go() -> tuple[Session, dict, dict]:
         async with _session(create_mcp(_policy(grant))) as session:
-            found = await session.call(SEARCH, {"name": PERMISSIONS})
+            found = await session.call(SEARCH, {"name": PERMISSIONS}, direct=True)
             direct = await session.call(PERMISSIONS, {}, direct=True)
             return session, found, direct
 
@@ -260,10 +262,12 @@ def test_s1b_read_only_listing_and_a_found_specialist_called_directly():
 
 
 def test_s1b_specialist_only_listing_is_empty_and_instructions_name_the_gateway():
-    app = create_mcp(_policy(_grant("hmc_list_systems")))
+    app = create_mcp(_policy(_grant(PERMISSIONS)))
 
     async def go() -> tuple[Session, str]:
         async with _session(app) as session:
+            result = await session.call(PERMISSIONS, {}, direct=True)
+            assert PERMISSIONS in {tool["name"] for tool in result["tools"]}
             return session, session.client.instructions or ""
 
     session, instructions = asyncio.run(go())
@@ -271,7 +275,7 @@ def test_s1b_specialist_only_listing_is_empty_and_instructions_name_the_gateway(
     ceiling = instructions.split(CEILING_HEADING, 1)[1]
     withheld = ceiling.split("They cannot be called", 1)[0]
     assert SEARCH in withheld and INVOKE in withheld
-    assert session.calls == []
+    assert session.calls == [PERMISSIONS]
 
 
 # --- S2-S5: the lifecycle --------------------------------------------------------------
@@ -284,7 +288,7 @@ def test_s2_provision_boots_the_installer_and_status_reports_boot_started(boot: 
                 PROVISION,
                 _provision("s2", "immediate", exclusive_writer_window=True),
             )
-            status = await session.call(STATUS, {"request_id": "s2"})
+            status = await session.call(STATUS, {"request_id": "s2"}, direct=True)
             return session, created, status
 
     session, created, status = asyncio.run(go())
@@ -309,7 +313,9 @@ def test_s3_reconfigure_memory_completes_with_one_change():
 
     async def go() -> tuple[Session, dict]:
         async with _session(create_mcp(_legacy())) as session:
-            return session, await session.call("hmc_reconfigure_lpar", arguments)
+            return session, await session.call(
+                "hmc_reconfigure_lpar", arguments, direct=True
+            )
 
     session, record = asyncio.run(go())
     assert (record["state"], record["outcome"]) == ("terminal", "completed")
@@ -379,9 +385,13 @@ def test_s5_decommission_retaining_storage_completes(monkeypatch: pytest.MonkeyP
 def test_s6_search_then_invoke_a_read_specialist():
     async def go() -> tuple[Session, dict, dict, dict, dict]:
         async with _session(create_mcp(_legacy())) as session:
-            ranked = await session.call(SEARCH, {"query": "effective permissions"})
-            named = await session.call(SEARCH, {"name": PERMISSIONS})
-            invoked = await session.call(INVOKE, {"name": PERMISSIONS, "arguments": {}})
+            ranked = await session.call(
+                SEARCH, {"query": "effective permissions"}, direct=True
+            )
+            named = await session.call(SEARCH, {"name": PERMISSIONS}, direct=True)
+            invoked = await session.call(
+                INVOKE, {"name": PERMISSIONS, "arguments": {}}, direct=True
+            )
             direct = await session.call(PERMISSIONS, {}, direct=True)
             return session, ranked, named, invoked, direct
 
@@ -410,13 +420,13 @@ def test_s7_a_withheld_specialist_denies_its_primary_and_is_invisible(
 
     async def refusal(session: Session, name: str, arguments: dict) -> str:
         with pytest.raises(ToolError) as error:
-            await session.call(name, arguments)
+            await session.call(name, arguments, direct=name == INVOKE)
         return str(error.value)
 
     async def go() -> tuple[Session, str, dict, str, str]:
         async with _session(app) as session:
             denied = await refusal(session, POWER, start)
-            found = await session.call(SEARCH, {"name": POWER_ON})
+            found = await session.call(SEARCH, {"name": POWER_ON}, direct=True)
             withheld = await refusal(
                 session, INVOKE, {"name": POWER_ON, "arguments": {}}
             )
@@ -461,7 +471,7 @@ def test_s8_two_qualifying_pairs_are_an_ambiguous_blocker(
 
     async def go() -> tuple[Session, dict]:
         async with _session(create_mcp(_legacy())) as session:
-            return session, await session.call("hmc_plan_lpar", arguments)
+            return session, await session.call("hmc_plan_lpar", arguments, direct=True)
 
     session, plan = asyncio.run(go())
     codes = [blocker["code"] for blocker in plan["candidates"][0]["blockers"]]
@@ -521,7 +531,7 @@ def test_s10_a_new_application_and_session_boots_a_deferred_provision(boot: Boot
     assert booted_session.calls == [PROVISION]
 
 
-def test_s11_an_unlisted_permitted_specialist_runs_by_direct_call(
+def test_s11_a_core_inventory_tool_runs_from_the_listing(
     monkeypatch: pytest.MonkeyPatch,
 ):
     hmc = PlanHMC()
@@ -529,10 +539,10 @@ def test_s11_an_unlisted_permitted_specialist_runs_by_direct_call(
 
     async def go() -> tuple[Session, dict]:
         async with _session(create_mcp(_legacy())) as session:
-            return session, await session.call("hmc_list_systems", {}, direct=True)
+            return session, await session.call("hmc_list_systems", {})
 
     session, result = asyncio.run(go())
-    assert "hmc_list_systems" not in session.listed
+    assert "hmc_list_systems" in session.listed
     names = [entry["Resource"]["SystemName"] for entry in result["result"]]
     assert names == ["sysA", "sysB"]
     assert session.calls == ["hmc_list_systems"]

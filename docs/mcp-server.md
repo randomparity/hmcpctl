@@ -87,10 +87,11 @@ the permitted `tools` without granting the `read` effect class.
 
 ### Logical LPAR workflow
 
-`tools/list` carries the eleven primary tools of the logical LPAR workflow
-([ADR 0189](adr/0189-logical-lpar-catalog-and-delegated-authorization.md),
-[ADR 0330](adr/0330-default-listing-is-the-primary-catalog.md)), less any the policy withholds.
-They take one partition through its life:
+`tools/list` shows the [core tools](tools/index.md#listed-by-default) the active policy
+permits ([ADR 0454](adr/0454-consumer-driven-release-verification.md),
+[ADR 0330](adr/0330-default-listing-is-the-primary-catalog.md)). The logical workflow
+below uses both listed tools and unlisted ones. Call inventory, planning, reconfiguration,
+operation status and the two gateways by name when permitted.
 
 | Step | Tool | Effect |
 |------|------|--------|
@@ -103,7 +104,7 @@ They take one partition through its life:
 | Hand it to an external consumer under a hold | `hmc_prepare_host_handoff` | `mutate` |
 | Remove it | `hmc_decommission_lpar` | `destructive` |
 | Follow a durable operation | `hmc_operation_status` | `read` |
-| Find and call any other permitted tool | `hmc_search_tools`, `hmc_invoke_tool` | `read`, `destructive` |
+| Find tools and invoke eligible targets | `hmc_search_tools`, `hmc_invoke_tool` | `read`, `destructive` |
 
 Provision, reconfigure, power and decommission are durable operations keyed by the caller's
 `request_id`. After authorization and admission, each call waits up to `wait_seconds` for its worker.
@@ -144,7 +145,7 @@ human check should leave `hmc_invoke_tool` out of the policy.
 
 `hmc_run_command` is deliberately callable only by a direct MCP `tools/call` of its
 name ([ADR 0391](adr/0391-arbitrary-command-direct-name-access.md)). It stays outside
-the eleven-tool `tools/list` catalog, even when enabled, and `hmc_invoke_tool` refuses
+the core `tools/list` catalog, even when enabled, and `hmc_invoke_tool` refuses
 it. A client restricted to listed tools and gateway invocation cannot use this escape
 hatch; it needs to support calling a known tool name directly. Prefer a dedicated tool
 when one exists.
@@ -285,23 +286,19 @@ reports `ok`, `unavailable` or `denied` on its own, with no data unless `ok` (AD
 target grant may still deny one. It never opens a console: `hmc_capture_lpar_console` is
 named, not run.
 
-`tools/list` carries only the ADR 0189 primary set the policy admits (ADR 0330):
-`hmc_inventory`, `hmc_plan_lpar`, `hmc_provision_lpar`, `hmc_reconfigure_lpar`,
-`hmc_decommission_lpar`, `hmc_power_lpar`, `hmc_inspect_lpar`, `hmc_prepare_host_handoff`,
-`hmc_operation_status`, `hmc_search_tools` and `hmc_invoke_tool`. Every other permitted tool is
-a specialist: `hmc_search_tools` finds it, and a client calls it by name or, except for
-`hmc_run_command`, through `hmc_invoke_tool`, under the same validation and authorization
-as before. Each listed tool
-carries `primary` under the `io.github.randomparity.hmcpctl/catalog-tier` metadata key. There is
-no option to list every tool.
+The default `tools/list` contains permitted tools for the 45 core operations (ADRs 0330
+and 0454). Each carries `primary` under `io.github.randomparity.hmcpctl/catalog-tier`.
+Clients that can only call listed tools cannot use the gateways. Other clients can
+call permitted tools by name and use [search and invocation](#tool-search-and-invocation)
+under the same validation and authorization. There is no server flag to list every tool.
 
 Three consequences follow from what a policy grants:
 
 - `hmc_invoke_tool` is `destructive`, so an `effects = ["read"]` or read-and-mutate grant
-  withholds it. Under the read-only example below, `tools/list` carries five tools and a
-  specialist is reached by finding it with `hmc_search_tools` and calling it by name.
-- A grant that names specialists but neither gateway tool leaves them callable only by a client
-  that already knows their names; with no primary tool granted, `tools/list` is empty.
+  withholds it. The read-only example below lists permitted core reads. A client can call
+  `hmc_search_tools` by name to find unlisted reads, then call them directly.
+- Without either gateway, clients need to know the names of unlisted tools.
+  A grant limited to non-core tools leaves `tools/list` empty.
 - `hmc_run_command` is never listed and `hmc_invoke_tool` refuses it, so with
   `--enable-arbitrary-command` and a grant it is reachable only by a
   [direct call of its name](#arbitrary-hmc-commands).

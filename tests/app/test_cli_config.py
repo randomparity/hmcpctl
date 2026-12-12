@@ -32,7 +32,7 @@ import pytest
 from rendered_output import collapse_whitespace
 from typer.testing import CliRunner
 
-from hmcpctl import cli
+from hmcpctl import cli, operation_maturity
 
 RUNNER = CliRunner()
 
@@ -199,8 +199,39 @@ def test_show_password_env_not_resolved(tmp_path, monkeypatch):
     assert "dummy-value-for-test" not in result.output  # pragma: allowlist secret
 
 
-def test_show_json_flag(tmp_path, monkeypatch):
-    """show --json emits valid JSON with no password key."""
+@pytest.mark.parametrize(
+    "verification, expected",
+    [
+        ("never-on-hardware", "never-on-hardware"),
+        ("verified-at-v0.1.0", "verified-at-v0.1.0"),
+        ("invalid", "hardware history unavailable (reinstall hmcpctl)"),
+    ],
+)
+def test_show_json_flag(tmp_path, monkeypatch, verification, expected):
+    """A non-core warning leaves the redacted JSON response intact."""
+    release = {
+        "tag": "v0.1.0",
+        "tested_commit": "b" * 40,
+        "reference": "https://github.com/randomparity/hmcpctl/releases/tag/v0.1.0",
+        "matrix_sha256": ["c" * 64],
+    }
+    document = {
+        "format_version": 2,
+        "runtime_eligibility": "existing-runtime-guards",
+        "operations": [
+            {
+                "operation": "config.list_hosts",
+                "implementation": "implemented",
+                "verification": verification,
+                "first": [],
+                "last": [],
+                "release": release if verification.startswith("verified-at-") else None,
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        operation_maturity, "_read_projection_document", lambda: document
+    )
     _write_toml(tmp_path / "hmcpctl" / "config.toml", TWO_PROFILE_TOML)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("HMC_PROFILE", raising=False)
@@ -209,7 +240,10 @@ def test_show_json_flag(tmp_path, monkeypatch):
             cli.app, ["--profile", "prod", "config", "show", "--json"]
         )
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    assert result.stderr.splitlines() == [
+        f"Warning: config.list_hosts is outside the core set - {expected}"
+    ]
+    data = json.loads(result.stdout)
     assert "password" not in data
     assert "password_configured" in data
     assert data["password_configured"] is True
@@ -233,7 +267,7 @@ def test_show_reports_the_power_ownership_guard(tmp_path, monkeypatch):
             cli.app, ["--profile", "prod", "config", "show", "--json"]
         )
     assert default.exit_code == 0, default.output
-    assert json.loads(default.output)["authorize_power_operations"] is False
+    assert json.loads(default.stdout)["authorize_power_operations"] is False
 
     monkeypatch.setenv("HMC_AUTHORIZE_POWER_OPERATIONS", "true")
     with patch.object(sys, "platform", "linux"):
@@ -241,7 +275,7 @@ def test_show_reports_the_power_ownership_guard(tmp_path, monkeypatch):
             cli.app, ["--profile", "prod", "config", "show", "--json"]
         )
     assert enabled.exit_code == 0, enabled.output
-    assert json.loads(enabled.output)["authorize_power_operations"] is True
+    assert json.loads(enabled.stdout)["authorize_power_operations"] is True
 
 
 def test_show_unknown_profile_error(tmp_path, monkeypatch):
@@ -442,7 +476,7 @@ def test_show_resolves_nickname(tmp_path, monkeypatch):
             cli.app, ["--profile", "big-iron", "config", "show", "--json"]
         )
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert data["profile"] == "prod"
     assert data["resolved_from"] == "big-iron"
     assert data["host"] == "prod-hmc.example.com"
@@ -462,7 +496,7 @@ def test_show_profile_key_has_null_resolved_from(tmp_path, monkeypatch):
             cli.app, ["--profile", "prod", "config", "show", "--json"]
         )
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert data["profile"] == "prod"
     assert data["resolved_from"] is None
 
@@ -488,7 +522,7 @@ def test_show_env_nickname_target_differs_from_default(tmp_path, monkeypatch):
     with patch.object(sys, "platform", "linux"):
         result = RUNNER.invoke(cli.app, ["config", "show", "--json"])
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert data["profile"] == "stg"
     assert data["resolved_from"] == "staging"
     assert data["host"] == "stg-hmc.example.com"

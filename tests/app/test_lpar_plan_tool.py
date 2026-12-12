@@ -7,7 +7,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -133,14 +133,16 @@ class _HMC:
         ]
 
 
-def _app(*grants: dict) -> FastMCP:
+def _app(
+    *grants: dict, catalog: Literal["primary", "registered"] = "primary"
+) -> FastMCP:
     policy = compile_access_policy(
         {"policies": {"test": {"grants": list(grants)}}},
         "test",
         TOOL_SECURITY,
         "test-lpar-plan.toml",
     )
-    return create_mcp(policy)
+    return create_mcp(policy, catalog=catalog)
 
 
 def _grant(*tools: str, targets: Any = "all-targets") -> dict:
@@ -181,17 +183,17 @@ def _listed(app: FastMCP) -> dict:
 _ALL = _grant(PLAN, *PLAN_TOOLS)
 
 
-def test_plan_tool_is_listed_read_and_primary():
+def test_plan_tool_is_registered_read_and_secondary():
     security = TOOL_SECURITY[PLAN]
     assert (security.effect, security.target_kind) == ("read", "console")
     assert security.exhaustive_targets is False
     assert security.connection_argument == "profile"
-    assert PLAN in PRIMARY_TOOLS
-    tool = _listed(_app(_ALL))[PLAN]
+    assert PLAN not in PRIMARY_TOOLS
+    tool = _listed(_app(_ALL, catalog="registered"))[PLAN]
     assert tool.annotations is not None and tool.annotations.read_only_hint is True
     assert {"install", "placement", "storage"} <= set(tool.input_schema["properties"])
     meta = tool.meta or {}
-    assert meta.get("io.github.randomparity.hmcpctl/catalog-tier") == "primary"
+    assert meta.get("io.github.randomparity.hmcpctl/catalog-tier") == "secondary"
 
 
 def test_plan_row_names_registered_tools():

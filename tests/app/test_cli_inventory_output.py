@@ -19,6 +19,7 @@ from hmcpctl.cli_commands.output import _tsv_cell
 from hmcpctl.cli_commands.storage import resources as storage
 from hmcpctl.cli_commands.systems import core as systems
 from hmcpctl.cli_commands.vios import core as vios
+from hmcpctl.operation_maturity import operation_maturity
 from hmcpctl.operations.inventory.composite import _lpar_summary
 from hmcpctl.operations.storage.optical import OpticalMedia
 from hmcpctl.operations.storage.resources import StorageMapping, VolumeGroup
@@ -264,7 +265,11 @@ def test_summary_warning_and_agreeing_json_flags(monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["warnings"] == ["unavailable"]
-    assert result.stderr.strip() == "unavailable"
+    history = operation_maturity("system.summary").label
+    assert result.stderr.splitlines() == [
+        f"Warning: system.summary is outside the core set - {history}",
+        "unavailable",
+    ]
 
 
 def test_resource_tsv_keeps_zero_empty_and_attributed_fields(monkeypatch):

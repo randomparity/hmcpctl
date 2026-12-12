@@ -17,13 +17,14 @@ from typer.main import _get_param
 from typer.models import ParamMeta
 
 import hmcpctl
-from hmcpctl.tool_catalog import TOOL_SECURITY, hold_guarded
+from hmcpctl.operation_maturity import OperationMaturityError, operation_maturity
+from hmcpctl.tool_catalog import CORE_OPERATIONS, TOOL_SECURITY, hold_guarded
 
 from ..call_context import CallContext, calling
 from ..operations.logical.holds import HOLD_GUARD
 from ..resource_identity import guarding_partitions
 from .capabilities import capabilities
-from .output import print_raw, usage_error
+from .output import err_console, print_raw, terminal_field, usage_error
 from .runtime import GlobalOpts
 from .serve import serve
 from .tool_mirrors import CLI_TOOL_MIRRORS
@@ -46,6 +47,17 @@ def _mirrored_tool(ctx: _click.Context) -> str | None:
 
 def _takes_hold_id(tool: str | None) -> bool:
     return tool is not None and hold_guarded(tool, TOOL_SECURITY[tool])
+
+
+def _warn_non_core(operation: str) -> None:
+    try:
+        history = operation_maturity(operation).label
+    except OperationMaturityError:
+        history = "hardware history unavailable (reinstall hmcpctl)"
+    message = f"Warning: {operation} is outside the core set - {history}"
+    err_console.print(
+        terminal_field(message, err=True), markup=False, highlight=False, soft_wrap=True
+    )
 
 
 class CLICommand(TyperCommand):
@@ -77,15 +89,18 @@ class CLICommand(TyperCommand):
 
     def invoke(self, ctx: _click.Context) -> Any:
         tool = _mirrored_tool(ctx)
+        security = TOOL_SECURITY[tool] if tool is not None else None
+        if security is not None and security.operation not in CORE_OPERATIONS:
+            _warn_non_core(security.operation)
         hold_id = ctx.params.pop(_HOLD_ID_OPTION, None)
-        read = tool is not None and TOOL_SECURITY[tool].effect == "read"
+        read = security is not None and security.effect == "read"
         with calling(
             CallContext(
                 tool=tool,
                 read=read,
                 hold_id=hold_id,
-                system_partition_write=tool is not None
-                and TOOL_SECURITY[tool].system_partition_write,
+                system_partition_write=security is not None
+                and security.system_partition_write,
             )
         ):
             return super().invoke(ctx)

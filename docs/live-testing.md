@@ -1202,9 +1202,9 @@ ADR 0328 records these findings.
 ### The logical-workflow arm
 
 The `logical-workflow` arm (subtask 73, #1854) runs the plan, create, reconfigure, hand-off
-and destroy workflow on one partition through the primary catalog's tools only (ADR 0189,
-ADR 0330): `hmc_plan_lpar`, `hmc_provision_lpar`, `hmc_inventory`, `hmc_reconfigure_lpar`,
-`hmc_inspect_lpar`,
+and destroy workflow on one partition with the registered catalog (ADR 0330). It calls
+both core and non-core tools by name (ADR 0454) — `hmc_plan_lpar`,
+`hmc_provision_lpar`, `hmc_inventory`, `hmc_reconfigure_lpar`, `hmc_inspect_lpar`,
 `hmc_prepare_host_handoff`, `hmc_invoke_tool`, `hmc_power_lpar`, `hmc_decommission_lpar`
 and `hmc_operation_status`. Every other tool it calls is an
 independent witness read or teardown. It needs its own operator authorization: it powers

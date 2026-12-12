@@ -82,7 +82,7 @@ def test_cli_mapping(presentation_boundary, qos, options, extra, completed):
     b.after_rows[0].update(curr_qos=str(observed), pend_qos=str(observed))
     result = CliRunner().invoke(app, [*CLI, str(qos), *extra, "-y"])
     assert result.exit_code == (0 if completed else 1), result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["workflow_completed"] is completed
     assert payload["requested_qos"] == qos
     assert payload["completion_scope"] == "native-current-and-pending"

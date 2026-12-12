@@ -1267,9 +1267,8 @@ def test_the_instructions_shipped_at_initialize_recommend_no_withheld_tool():
     text — and a `tools`-only grant is the shape that can also withhold
     `hmc_effective_permissions`, so the client had no second opinion to consult.
 
-    Since ADR 0330 the listing is the primary catalog, which this grant admits none
-    of: the session lists nothing, `hmc_list_systems` stays callable by name only,
-    and the correction names both gateway tools as withheld.
+    The grant admits one core tool under ADR 0454. The correction names both
+    gateway tools as withheld.
     """
     from hmcpctl._app import CEILING_HEADING
 
@@ -1278,8 +1277,7 @@ def test_the_instructions_shipped_at_initialize_recommend_no_withheld_tool():
     instructions, names = _initialize(application)
     prose, correction = _split_correction(instructions)
 
-    assert names == set()
-    assert _names(application) == {"hmc_list_systems"}
+    assert names == _names(application) == {"hmc_list_systems"}
     assert CEILING_HEADING in instructions
 
     recommended = _indexed_names(prose)
@@ -1330,8 +1328,10 @@ def test_a_read_only_ceiling_corrects_the_write_recommendations_it_withholds():
     for withheld in ("hmc_create_lpar", "hmc_provision_lpar", "hmc_reconfigure_lpar"):
         assert withheld not in names
         assert withheld in named
+    assert "hmc_inspect_lpar" in names
+    assert {"hmc_inventory", "hmc_operation_status"}.isdisjoint(names)
     for granted in ("hmc_inventory", "hmc_inspect_lpar", "hmc_operation_status"):
-        assert granted in names
+        assert granted in _names(application)
         assert granted not in named
 
 

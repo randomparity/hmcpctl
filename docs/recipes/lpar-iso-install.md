@@ -21,9 +21,10 @@ Run it only against an HMC, managed system, and VIOS you own.
 
 ## From an MCP client
 
-This recipe drives the `hmcpctl` CLI. An MCP client's `tools/list` carries only the primary
-tools ([ADR 0330](../adr/0330-default-listing-is-the-primary-catalog.md)), and for a supported
-installation profile the whole of steps 2 to 5 is one durable operation:
+This recipe drives the `hmcpctl` CLI. MCP clients see permitted core tools in `tools/list`
+([ADR 0330](../adr/0330-default-listing-is-the-primary-catalog.md)). Call the unlisted
+`hmc_plan_lpar`, `hmc_operation_status`, `hmc_reconfigure_lpar` and gateways by name
+where granted. For a supported installation profile, one durable operation covers steps 2 to 5.
 
 - `hmc_plan_lpar` checks the inputs and placement without writing anything;
 - `hmc_provision_lpar` with `install` creates the partition, adapter and disk, binds the media,

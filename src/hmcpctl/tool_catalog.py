@@ -19,6 +19,57 @@ from hmcpctl.tool_security import (
 
 _OPERATION = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
+# Consumer contract in ADR 0454, checked against its operation table in discovery tests.
+CORE_OPERATIONS: frozenset[str] = frozenset(
+    {
+        "adapter.add_network",
+        "boot_order.read",
+        "boot_order.set",
+        "capacity.report",
+        "job.get",
+        "job.wait",
+        "lpar.capture_console",
+        "lpar.create",
+        "lpar.decommission",
+        "lpar.delete",
+        "lpar.dlpar_mem",
+        "lpar.dlpar_proc",
+        "lpar.get",
+        "lpar.get_description",
+        "lpar.get_state",
+        "lpar.inspect",
+        "lpar.list",
+        "lpar.list_ownership",
+        "lpar.list_refcodes",
+        "lpar.power",
+        "lpar.power_off",
+        "lpar.power_on",
+        "lpar.prepare_host_handoff",
+        "lpar.set_description",
+        "lpar_profile.save_current",
+        "media.delete",
+        "media.list",
+        "media.list_mappings",
+        "media.mount",
+        "media.unmount",
+        "media.upload_iso",
+        "network.list_switches",
+        "pcie.list_sriov_adapters",
+        "pcie.list_sriov_logical_ports",
+        "provision.lpar",
+        "sriov.assign_logical_port",
+        "sriov.unassign_logical_port",
+        "storage.create_disk",
+        "storage.delete_disk",
+        "storage.detach_mapping",
+        "storage.list_volume_groups",
+        "storage.map",
+        "system.get",
+        "system.list",
+        "vios.list",
+    }
+)
+
 # The partition is resolved inside the operation (ADR 0327 Decision 2).
 RUNTIME_PARTITION_TOOLS = frozenset({"hmc_detach_storage_mapping"})
 

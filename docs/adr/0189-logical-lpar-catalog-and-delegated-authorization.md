@@ -14,6 +14,10 @@ exempt from ADR 0012's `hmc_list_<resource>` / `hmc_get_<resource>` grammar (Dec
 > **Partially superseded by [0200](0200-lpar-inspect-reports-each-section-on-its-own.md)** (2026-10-03)
 > **Decision 4 carried out by [0330](0330-default-listing-is-the-primary-catalog.md)** (2026-11-03)
 
+Amended 2026-12-12 (#2263). [ADR 0454](0454-consumer-driven-release-verification.md)
+replaces the eleven-tool membership rule in Decision 1 with the consumer core.
+Existing tool names, delegated authorization and direct calls remain unchanged.
+
 ## Context
 
 The registry serves 157 tools; a permitting policy advertises 156 (`tool_registry.py`,

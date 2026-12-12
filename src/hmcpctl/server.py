@@ -150,10 +150,10 @@ def create_mcp(
     and the authoritative tool index are both in hand.
 
     *catalog* chooses what ``tools/list`` returns (ADR 0330). ``"primary"`` lists the
-    ADR 0189 primary set the policy admits, which is what every served application
+    ADR 0454 core set the policy admits, which is what every served application
     shows a client. ``"registered"`` lists every registered tool, for in-repo harnesses
-    that read specialist schemas over a client session. Either way every registered
-    tool stays callable by name and through ``hmc_invoke_tool``.
+    that read specialist schemas over a client session. Named calls and the
+    restrictions on ``hmc_invoke_tool`` are independent of the listing.
     """
     if catalog not in ("primary", "registered"):
         raise ValueError(f"catalog must be 'primary' or 'registered', not {catalog!r}")

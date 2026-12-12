@@ -100,7 +100,7 @@ def test_security_classification_is_conservative():
     search, invoke = TOOL_SECURITY[SEARCH], TOOL_SECURITY[INVOKE]
     assert (search.effect, search.operation) == ("read", "tools.search")
     assert (invoke.effect, invoke.operation) == ("destructive", "tools.invoke")
-    listed = _listed(_app())
+    listed = _listed(_app(catalog="registered"))
     assert listed[SEARCH].annotations.read_only_hint is True
     assert listed[INVOKE].annotations.destructive_hint is True
 
@@ -128,7 +128,7 @@ def test_search_by_query_ranks_bounded_matches_without_schemas():
 
 
 def test_search_by_exact_name_returns_its_full_input_schema():
-    app = _app(_STATUS)
+    app = _app(_STATUS, catalog="registered")
     result = _call(app, SEARCH, {"name": _STATUS})
     (entry,) = result["tools"]
     assert entry["name"] == _STATUS
@@ -314,22 +314,21 @@ def test_invoke_refuses_oversized_arguments_before_dispatch(records):
 
 
 def test_gateway_tools_are_absent_when_the_policy_withholds_them():
-    listed = _listed(create_mcp(_policy(_grant(_STATUS))))
+    listed = _listed(create_mcp(_policy(_grant(_STATUS)), catalog="registered"))
     assert set(listed) == {_STATUS}
 
 
 def test_default_listing_is_the_primary_catalog():
     listed = _listed(_app("hmc_provision_lpar", "hmc_list_lpars", _STATUS))
-    assert set(listed) == {*_GATEWAY, "hmc_provision_lpar", _STATUS}
+    assert set(listed) == {"hmc_provision_lpar", "hmc_list_lpars"}
     assert {tool.meta[TIER_META_KEY] for tool in listed.values()} == {"primary"}
 
 
 def test_an_unlisted_permitted_specialist_is_still_found_and_called_by_name():
-    app = _app("hmc_list_lpars", _STATUS)
-    assert "hmc_list_lpars" not in _listed(app)
-    assert _names(_call(app, SEARCH, {"name": "hmc_list_lpars"})) == ["hmc_list_lpars"]
-    with pytest.raises(ToolError, match="Missing HMC configuration"):
-        _call(app, "hmc_list_lpars", {})
+    app = _app(_STATUS)
+    assert not _listed(app)
+    assert _names(_call(app, SEARCH, {"name": _STATUS})) == [_STATUS]
+    assert _call(app, _STATUS, {})["operations"] == []
 
 
 def test_registered_listing_marks_tiers():
@@ -338,11 +337,11 @@ def test_registered_listing_marks_tiers():
     assert set(listed) == {*_GATEWAY, "hmc_provision_lpar", "hmc_list_lpars", _STATUS}
     tiers = {name: tool.meta[TIER_META_KEY] for name, tool in listed.items()}
     assert tiers == {
-        SEARCH: "primary",
-        INVOKE: "primary",
+        SEARCH: "secondary",
+        INVOKE: "secondary",
         "hmc_provision_lpar": "primary",
-        _STATUS: "primary",
-        "hmc_list_lpars": "secondary",
+        _STATUS: "secondary",
+        "hmc_list_lpars": "primary",
     }
 
 
