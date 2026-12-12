@@ -455,7 +455,7 @@ def bind_release(
     tag_objects = []
     for line in git(
         root, "for-each-ref", "--format=%(refname)%09%(objectname)", tag_ref
-    ).splitlines():
+    ).split("\n"):
         name, separator, object_id = line.partition("\t")
         if separator and name == tag_ref:
             tag_objects.append(object_id)

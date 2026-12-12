@@ -394,6 +394,40 @@ def test_exact_release_tag_is_selected_among_other_matching_prefixes(
     assert matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)["tag"] == "v0.0.1"
 
 
+@pytest.mark.parametrize("reader", ["bind", "replay"])
+@pytest.mark.parametrize(
+    "separator", ["\u2028", "\u2029", "\u0085"], ids=["line", "paragraph", "next-line"]
+)
+def test_release_binding_preserves_git_lf_record_boundaries(
+    monkeypatch, candidate, reader, separator
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    coverage = matrix.qualify(plan(sha), [document(sha)], root)
+    descendant = f"v0.0.1/{separator}refs/tags/v0.0.1"
+    git(root, "tag", "-a", descendant, "-m", "fixture", sha)
+    assert git(root, "for-each-ref", "--format=%(refname)", "refs/tags/v0.0.1") == (
+        "refs/tags/" + descendant
+    )
+    with pytest.raises(matrix.MatrixError):
+        if reader == "bind":
+            matrix.bind_release(coverage, "v0.0.1", REFERENCE, root)
+        else:
+            directory = root / "docs/capabilities/releases"
+            directory.mkdir()
+            (directory / "v0.0.1.json").write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tag": "v0.0.1",
+                        "reference": REFERENCE,
+                        "coverage": coverage,
+                    }
+                )
+            )
+            matrix.release_evidence(root, directory.parent)
+
+
 @pytest.mark.parametrize("hostile", [False, True])
 def test_git_fixtures_preserve_foreign_repository_and_ignore_config(
     tmp_path, monkeypatch, request, hostile
