@@ -1,7 +1,7 @@
 """ST73: the logical plan, create, reconfigure, hand-off and destroy workflow on one partition.
 
-One `hmcpctl-live-pwr-<8 hex>-p` partition goes through the primary catalog's workflow
-tools only: `hmc_plan_lpar` plans it with provision's own inputs and writes nothing,
+One `hmcpctl-live-pwr-<8 hex>-p` partition uses the registered workflow tools.
+`hmc_plan_lpar` plans it with provision's own inputs and writes nothing,
 `hmc_provision_lpar` creates it inactive on a run-owned 1 GiB volume and the
 provision VLAN, `hmc_inventory` lists it on its system, `hmc_reconfigure_lpar` changes its memory and processors (read back
 `profile`), `hmc_inspect_lpar` reports the change and the volume's mapping,
@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 GROUP = "logical-workflow"
 SUBTASK = 73
 SCENARIO = "st73-logical-workflow"
-#: The workflow's own calls: each must be in the primary catalog (ADR 0189, ADR 0330).
+#: The runner uses the registered catalog, including unlisted workflow tools (ADR 0330).
 WORKFLOW_TOOLS = frozenset(
     {
         "hmc_provision_lpar",

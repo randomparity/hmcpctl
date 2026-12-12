@@ -103,6 +103,11 @@ hmcpctl lpars show <lpar-uuid>
 hmcpctl vios list
 ```
 
+Commands for operations outside the consumer core, such as `systems health`,
+write one warning to stderr with the operation's hardware history. JSON stays
+on stdout. Core commands and commands without an operation mapping are silent
+about hardware history. Run `hmcpctl capabilities` to inspect the recorded states.
+
 Use UUIDs from the inventory output to identify resources. To change an LPAR,
 for example:
 
@@ -172,11 +177,11 @@ If it cannot find the executable, use its absolute path from `uv tool dir --bin`
 The client process must have access to the policy file, and its environment must carry the
 TLS trust settings you chose above ([TLS trust](https://github.com/randomparity/hmcpctl/blob/main/docs/configuration.md#tls-trust)).
 
-The server lists only its primary tools, the
-[logical LPAR workflow](https://github.com/randomparity/hmcpctl/blob/main/docs/mcp-server.md#logical-lpar-workflow); under this read-only
-policy that is `hmc_inventory`, `hmc_plan_lpar`, `hmc_inspect_lpar`, `hmc_operation_status`
-and `hmc_search_tools`. Every other permitted tool, such as `hmc_fleet_health`, is found
-with `hmc_search_tools` and called by name.
+The server lists the [core tools](https://github.com/randomparity/hmcpctl/blob/main/docs/tools/index.md#listed-by-default)
+the policy permits. This read-only policy lists tools such as `hmc_list_systems`,
+`hmc_list_lpars` and `hmc_inspect_lpar`. Call the unlisted `hmc_search_tools` by
+name to find other permitted tools, such as `hmc_fleet_health`. Call them by name
+as well, since this policy withholds `hmc_invoke_tool`.
 
 Try asking: “List my managed Power systems and their partitions.”
 Call `hmc_effective_permissions` by name to inspect the active policy.

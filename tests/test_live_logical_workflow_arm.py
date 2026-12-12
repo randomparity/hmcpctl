@@ -23,6 +23,7 @@ from test_live_lpar_power_arm import GROUP, SYSTEM, VLAN, FakeClient, World
 
 from hmcpctl.operations.logical.models import OperationRecord
 from hmcpctl.server_tools.catalog import PRIMARY_TOOLS
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 PATCH = logical_workflow.PATCH
 SAVED = "hmcpctl_000000000000"
@@ -387,8 +388,15 @@ _OPERATIONS = {
 }
 
 
-def test_the_workflow_tools_are_the_primary_catalogs():
-    assert logical_workflow.WORKFLOW_TOOLS <= PRIMARY_TOOLS
+def test_workflow_uses_registered_tools_in_both_tiers():
+    assert logical_workflow.WORKFLOW_TOOLS <= TOOL_SECURITY.keys()
+    assert logical_workflow.WORKFLOW_TOOLS & PRIMARY_TOOLS == {
+        "hmc_provision_lpar",
+        "hmc_inspect_lpar",
+        "hmc_prepare_host_handoff",
+        "hmc_power_lpar",
+        "hmc_decommission_lpar",
+    }
 
 
 def test_a_clean_workflow_passes_every_operation_and_leaves_nothing(schemas):

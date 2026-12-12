@@ -343,7 +343,7 @@ def test_read_presenters_preserve_pending_current(monkeypatch, kind):
         ["vios" if kind == "vios" else "lpars", "get-security-policy", "p", "sys-R1"],
     )
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert data["settings"]["secure_boot"] == 0
     assert data["current_secure_boot"] == 2
     assert read.await_args.kwargs.get("vios", False) is (kind == "vios")

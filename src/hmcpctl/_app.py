@@ -40,9 +40,10 @@ INSTRUCTIONS = (
     "(Hardware Management Console) REST API. Managed systems are Power "
     "servers; logical partitions (LPARs) are the AIX/Linux/IBM i virtual "
     "servers running on them.\n\n"
-    "## The listed tools\n\n"
-    "`tools/list` carries the primary catalog: logical tools that each do a whole "
-    "task. Prefer them.\n\n"
+    "## Core tools and named calls\n\n"
+    "The core covers inventory, LPAR lifecycle, storage, networking and jobs. "
+    "`tools/list` shows only core tools this policy permits. Other permitted "
+    "tools remain callable by name. The workflows below use both kinds.\n\n"
     "- **hmc_inventory** — the managed systems and partitions on one connection, "
     "with state, capacity and owner.\n"
     "- **hmc_plan_lpar** — check a new partition's inputs and placement without "
@@ -66,8 +67,8 @@ INSTRUCTIONS = (
     "manager, or release the hold.\n"
     "- **hmc_operation_status** — read durable operations by operation_id or "
     "request_id, or list your own.\n"
-    "- **hmc_search_tools** and **hmc_invoke_tool** — reach every other tool; see "
-    "*Specialist tools* below.\n\n"
+    "- **hmc_search_tools** and **hmc_invoke_tool** — call these unlisted "
+    "gateways by name when permitted.\n\n"
     "## Resource addressing and asynchronous jobs\n\n"
     "Parameters ending in `*_name_or_uuid` accept either a resource name or UUID. "
     "Parameters\nending in `*_uuid` require a UUID. SSH-passthrough tools usually resolve "
@@ -99,13 +100,12 @@ INSTRUCTIONS = (
     "snapshot of the partition console. It holds the partition's single vterm slot "
     "while it runs, fails with a distinct contention error when an operator "
     "already holds the console, and never sends input to the partition.\n\n"
-    "## Specialist tools\n\n"
-    "Every other tool this server exposes is a specialist: raw resource lists, "
-    "single-endpoint writes, jobs, network, storage, templates, metrics and users. "
-    "Specialists are not in `tools/list`. hmc_search_tools(query) finds them by "
-    "intent and hmc_search_tools(name) returns one tool's full input schema. Call "
-    "a found tool by name, or through hmc_invoke_tool(name, arguments) where it is "
-    "granted; either way that tool's own validation and authorization apply.\n\n"
+    "## Finding and calling tools\n\n"
+    "Where granted, hmc_search_tools(query) finds tools by intent and "
+    "hmc_search_tools(name) returns one tool's full input schema. Call a tool "
+    "by name or through hmc_invoke_tool(name, arguments) where granted. Invoke "
+    "refuses both gateway tools and arbitrary commands. The target's own "
+    "validation and authorization apply on both routes.\n\n"
     "## Multi-agent ownership protocol\n\n"
     "When multiple agents share this server, LPAR ownership is tracked via "
     "a description-field token: ``[hmcpctl owner:<agent_id> created:<date>]``.\n\n"
@@ -175,7 +175,7 @@ def ceiling_aware_instructions(
     rest = (
         "hmc_search_tools finds the rest it exposes."
         if permits("hmc_search_tools")
-        else "the rest it exposes are callable only by a client that knows their names."
+        else "Other tools it exposes are callable only by a client that knows their names."
     )
     return (
         f"{INSTRUCTIONS}\n\n{CEILING_HEADING}\n\n"
@@ -183,7 +183,7 @@ def ceiling_aware_instructions(
         "policy withholds these tools it names: "
         f"{', '.join(withheld)}. They cannot be called by any route, so disregard "
         "any recommendation above to use one. `tools/list` lists this server's "
-        f"primary tools; {rest}{inspect}"
+        f"core tools. {rest}{inspect}"
     )
 
 

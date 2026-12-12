@@ -14,7 +14,8 @@ from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
 from hmcpctl.operations.logical import store
 from hmcpctl.server import TOOL_SECURITY, create_mcp
 
-APP = create_mcp(compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,)))
+POLICY = compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,))
+APP = create_mcp(POLICY)
 
 
 @pytest.fixture(autouse=True)
@@ -157,12 +158,15 @@ def test_invalid_arguments_are_tool_errors(arguments, reason):
 
 def test_every_parameter_carries_a_schema_description():
     async def go():
-        async with Client(APP) as client:
+        async with Client(create_mcp(POLICY, catalog="registered")) as client:
             return next(
                 t for t in await client.list_tools() if t.name == "hmc_operation_status"
             )
 
     listed = asyncio.run(go())
+    assert (listed.meta or {}).get(
+        "io.github.randomparity.hmcpctl/catalog-tier"
+    ) == "secondary"
     properties = listed.input_schema["properties"]
     assert set(properties) == {
         "operation_id",

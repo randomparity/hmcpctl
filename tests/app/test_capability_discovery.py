@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import mcp_types as mt
@@ -24,6 +25,7 @@ from hmcpctl.cli_commands import capabilities as capability_commands
 from hmcpctl.cli_commands import runtime
 from hmcpctl.operation_maturity import OperationMaturity, operation_maturity_meta
 from hmcpctl.server import TOOL_SECURITY, create_mcp
+from hmcpctl.tool_catalog import CORE_OPERATIONS
 from hmcpctl.tool_security import ToolSecurity
 
 MATURITY_META_KEY = "io.github.randomparity.hmcpctl/operation-maturity"
@@ -156,6 +158,7 @@ def test_cli_capabilities_table_and_json_share_sorted_rows_without_hmc_client(
 
     assert json_result.exit_code == 0, json_result.output
     assert table_result.exit_code == 0, table_result.output
+    assert json_result.stderr == table_result.stderr == ""
     assert len(reads) == 2
     rows = json.loads(json_result.stdout)
     assert rows == capability_commands.capability_rows(TOOL_SECURITY)
@@ -284,6 +287,23 @@ def _listed_tools(application) -> dict[str, Any]:
             return {tool.name: tool for tool in await client.list_tools()}
 
     return asyncio.run(discover())
+
+
+def test_default_catalog_matches_core():
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "docs/adr/0454-consumer-driven-release-verification.md"
+    )
+    table = (
+        source.read_text().split("| Need | Core operations |")[1].split("\n\n", 1)[0]
+    )
+    core = set(re.findall(r"`([^`]+)`", table))
+    assert CORE_OPERATIONS == core
+    expected = {
+        name for name, security in TOOL_SECURITY.items() if security.operation in core
+    }
+    assert {TOOL_SECURITY[name].operation for name in expected} == core
+    assert set(_listed_tools(create_mcp(_policy(*TOOL_SECURITY)))) == expected
 
 
 def test_mcp_discovery_adds_shared_maturity_after_ceiling_filtering() -> None:

@@ -43,7 +43,7 @@ def test_cli_move(monkeypatch, outcome, code):
         ],
     )
     assert result.exit_code == code, result.output
-    assert json.loads(result.output) == {
+    assert json.loads(result.stdout) == {
         "outcome": outcome,
         "workflow_completed": code == 0,
     }

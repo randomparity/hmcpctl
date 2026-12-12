@@ -7,7 +7,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -108,14 +108,16 @@ class _HMC:
         return [_lpar(uuid, f"web-{uuid[7]}")]
 
 
-def _app(*grants: dict) -> FastMCP:
+def _app(
+    *grants: dict, catalog: Literal["primary", "registered"] = "primary"
+) -> FastMCP:
     policy = compile_access_policy(
         {"policies": {"test": {"grants": list(grants)}}},
         "test",
         TOOL_SECURITY,
         "test-logical-inventory.toml",
     )
-    return create_mcp(policy)
+    return create_mcp(policy, catalog=catalog)
 
 
 def _grant(*tools: str, targets: Any = "all-targets") -> dict:
@@ -234,10 +236,11 @@ def test_each_delegated_decision_is_recorded_under_its_tool(records):
     assert ("hmc_list_lpar_ownership", "allow") in decisions
 
 
-def test_inventory_is_listed_as_primary():
-    listed = _listed(_app(_ALL))
+def test_inventory_is_registered_as_secondary():
+    assert INVENTORY not in _listed(_app(_ALL))
+    listed = _listed(_app(_ALL, catalog="registered"))
     meta = listed[INVENTORY].meta or {}
-    assert meta.get("io.github.randomparity.hmcpctl/catalog-tier") == "primary"
+    assert meta.get("io.github.randomparity.hmcpctl/catalog-tier") == "secondary"
 
 
 def test_partition_stall_returns_the_partial_page_with_a_cursor():
