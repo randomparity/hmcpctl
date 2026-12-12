@@ -181,7 +181,9 @@ The server lists the [core tools](https://github.com/randomparity/hmcpctl/blob/m
 the policy permits. This read-only policy lists tools such as `hmc_list_systems`,
 `hmc_list_lpars` and `hmc_inspect_lpar`. Call the unlisted `hmc_search_tools` by
 name to find other permitted tools, such as `hmc_fleet_health`. Call them by name
-as well, since this policy withholds `hmc_invoke_tool`.
+as well, since this policy withholds `hmc_invoke_tool`. The
+[logical LPAR workflow](https://github.com/randomparity/hmcpctl/blob/main/docs/mcp-server.md#logical-lpar-workflow)
+uses both listed and unlisted tools.
 
 Try asking: “List my managed Power systems and their partitions.”
 Call `hmc_effective_permissions` by name to inspect the active policy.
