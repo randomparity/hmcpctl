@@ -34,6 +34,7 @@ from hmcpctl.client.volume_group_inventory import (
     _scalar,
 )
 from hmcpctl.client.volume_group_lifecycle import parent_system
+from hmcpctl.discovery_limits import MAX_PARENT_DISCOVERY_SYSTEMS
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.partition_profile import _validate_profile_bounds
 from hmcpctl.errors import HMCError
@@ -257,7 +258,7 @@ async def list_systems(
 ) -> tuple[ResourceSnapshot, ...]:
     """List observed systems, including sparse entries for disconnected systems."""
     result = []
-    for summary in await _summaries(hmc):
+    for summary in await _summaries(hmc, expand=True):
         if state is None or (
             isinstance(summary, dict) and summary.get("State") == state
         ):
@@ -296,7 +297,7 @@ async def _capacity(hmc: HMCClient, summary: dict[str, Any]) -> CapacitySummary:
 async def fetch_capacity_report(hmc: HMCClient) -> tuple[CapacitySummary, ...]:
     """Read current system capacity, including hypervisor and VIOS usage."""
     rows = []
-    for summary in await _summaries(hmc):
+    for summary in await _summaries(hmc, expand=True):
         if fleet.unreadable_system(summary) is None:
             rows.append(await _capacity(hmc, summary))
     if not rows:
@@ -321,8 +322,13 @@ async def fetch_capacity_report(hmc: HMCClient) -> tuple[CapacitySummary, ...]:
     return tuple(rows)
 
 
-async def _summaries(hmc: HMCClient) -> list[Any]:
+async def _summaries(hmc: HMCClient, *, expand: bool = False) -> list[Any]:
     rows = await hmc._system_summaries(require_complete=True)
+    if expand and len(rows) > MAX_PARENT_DISCOVERY_SYSTEMS:
+        raise HMCError(
+            f"Received {len(rows)} system summaries, above the per-HMC limit "
+            f"of {MAX_PARENT_DISCOVERY_SYSTEMS}. Check inventory or use get_system."
+        )
     for row in rows:
         if isinstance(row, dict) and any(
             row.get(key) is not None and not isinstance(row[key], str)

@@ -1430,3 +1430,61 @@ async def test_alias_must_replay_the_same_job_path(mock_hmc, operation):
     async with client() as hmc:
         with pytest.raises(api.HMCError):
             await operation(hmc, "abc;scope", job_href=alias)
+
+
+def system_summaries(size, state):
+    return [
+        {
+            "UUID": f"11111111-1111-4111-8111-{index:012d}",
+            "State": state,
+            "SystemName": f"frame{index}",
+        }
+        for index in range(size)
+    ]
+
+
+@pytest.mark.parametrize("state", ["operating", "power off", None])
+@pytest.mark.parametrize("operation", [api.list_systems, api.fetch_capacity_report])
+async def test_per_hmc_ceiling_before_expansion(mock_hmc, state, operation):
+    rows = system_summaries(101, state) if state else [0] * 101
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, json=rows)
+    followup = mock_hmc.get(path__regex=r"/ManagedSystem/[0-9]").respond(204)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="100"):
+            await operation(hmc)
+    assert not followup.called
+
+
+async def test_ceiling_precedes_filter_but_not_exact_selection(mock_hmc):
+    rows = system_summaries(101, "power off")
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, json=rows)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="100"):
+            await api.list_systems(hmc, state="operating")
+        for key in ("UUID", "SystemName"):
+            selected = await api.get_system(hmc, rows[-1][key])
+            assert selected.uuid == rows[-1]["UUID"]
+
+
+@pytest.mark.parametrize("state", ["operating", "power off"])
+async def test_full_inventory_at_per_hmc_ceiling(mock_hmc, state):
+    rows = system_summaries(100, state)
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, json=rows)
+
+    def detail(request):
+        system = request.url.path.rsplit("/", 1)[-1]
+        name = f"frame{int(system[-12:])}"
+        return httpx.Response(200, text=feed(captured_system_entry(system, name)))
+
+    mock_hmc.get(path__regex=r"/ManagedSystem/[0-9-]+$").mock(side_effect=detail)
+    mock_hmc.get(path__regex=r"/ManagedSystem/[0-9-]+/LogicalPartition$").respond(
+        200, text=feed(captured_lpar_entry(LPAR, "web01"))
+    )
+    async with client() as hmc:
+        systems = await api.list_systems(hmc)
+        assert [item.uuid for item in systems] == [row["UUID"] for row in rows]
+        if state == "operating":
+            assert len(await api.fetch_capacity_report(hmc)) == 100
+        else:
+            with pytest.raises(api.HMCError, match="No managed system"):
+                await api.fetch_capacity_report(hmc)

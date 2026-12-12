@@ -29,6 +29,9 @@ the full 45-operation verification (#2276). The staged export rule follows this 
   sparse disconnected systems, exact selection and operating-only capacity checks.
   Treat only direct strings as JSON identity, name or state. Missing facts remain
   unknown. Annotated XML text must never supply facts from nested JSON.
+  Before filtering or expanding system and capacity listings, reject more than
+  100 summary rows per HMC with `HMCError`. Preserve exact single-system lookups.
+  See the [per-console rationale](../../python-api.md#inventory-and-job-reads).
   Invalid capacity data, including non-finite processor counts, raises `ValueError`.
 - `list_lpars`, `get_lpar`, `get_lpar_state`, `list_vios` and `list_lpar_ownership`
   preserve containment, known system UUIDs, state filters and explicit fleet omissions.

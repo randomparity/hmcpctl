@@ -70,6 +70,15 @@ async with HMCClient(HMCConfig()) as hmc:
 | Ownership and boot | `list_lpar_ownership`, `get_lpar_description`, `list_lpar_refcodes`, `read_lpar_boot_order` |
 | Persisted jobs | `get_job`, `wait_for_job` |
 
+`list_systems` and `fetch_capacity_report` accept up to 100 managed-system
+summaries per HMC. More than 100 raises `HMCError` before filtering or follow-up
+requests. Neither operation truncates results. Exact `get_system` lookups still work.
+The limit bounds the work one response can trigger and leaves headroom above
+[IBM’s documented maximum of 48 systems on V10 R3 M1050](https://www.ibm.com/support/pages/hmc-performance-scale-maximum-supported-systems-and-partitions).
+Revisit the limit when supported HMC versions change. For a fleet spanning HMCs,
+the application counts distinct systems across all accessible consoles and sets
+its own fleet-wide policy.
+
 Check `unreadable_systems` before drawing conclusions from an empty fleet listing.
 For a partition detail, only `profile_source == "ok"` identifies a verified default
 profile. The two SSH reads for partition descriptions and reference codes each limit
