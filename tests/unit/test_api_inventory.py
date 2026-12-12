@@ -1370,3 +1370,63 @@ async def test_preserve_original_ownership_text(mock_hmc, attributes, value):
         assert entry.description == value
         assert entry.unparsed == (value is not None and STAMP not in value)
         assert entry.caller_token == ("a1" if value and STAMP in value else None)
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize(
+    "stored,returned", [("ñ", "%C3%B1"), ("%C3%B1", "ñ"), ("ñ", "%c3%b1")]
+)
+async def test_job_retires_equivalent_wire_path(mock_hmc, operation, stored, returned):
+    path = "/rest/api/templates/jobs/"
+    stale = mock_hmc.get(path + "ñ").respond(404)
+    job = feed(
+        f'<entry><link rel="SELF" href="https://hmc.test{path}{returned}"/>'
+        f'<content><Job xmlns="{UOM}"><JobID>ñ</JobID>'
+        "<Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    polls = [httpx.Response(200, text=job)]
+    settings = {}
+    if operation is api.wait_for_job:
+        polls.insert(
+            0, httpx.Response(200, text=job.replace("COMPLETED_OK", "RUNNING"))
+        )
+        settings["polling_factory"] = lambda: api.PollSchedule(30, 1)
+    mock_hmc.get("/rest/api/uom/jobs/ñ").mock(side_effect=polls)
+    async with client() as hmc:
+        outcome = await operation(hmc, "ñ", job_href=path + stored, **settings)
+        assert outcome.status == "COMPLETED_OK" and outcome.job_href is None
+    assert stale.call_count == 1
+    assert stale.calls[0].request.url.raw_path == b"/rest/api/templates/jobs/%C3%B1"
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("supplied", [True, False])
+async def test_per_read_parameters_do_not_survive_alias_reduction(
+    mock_hmc, operation, supplied
+):
+    path = "/rest/api/uom/jobs/abc"
+    metadata = "?ref=one#details"
+    link = f"https://hmc.test{path}/{PROFILE};param{metadata}"
+    job = feed(
+        f'<entry><link rel="SELF" href="{link}"/><content><Job xmlns="{UOM}">'
+        "<JobID>abc</JobID><Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    mock_hmc.get(path).respond(200, text=job)
+    async with client() as hmc:
+        outcome = await operation(hmc, "abc", job_href=link if supplied else None)
+        assert outcome.job_href == "https://hmc.test" + path + metadata
+        assert await operation(hmc, "abc", job_href=outcome.job_href) == outcome
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+async def test_alias_must_replay_the_same_job_path(mock_hmc, operation):
+    path = "/rest/api/uom/jobs/abc;scope"
+    alias = f"{path}/{PROFILE};param"
+    job = feed(
+        f'<entry><link rel="SELF" href="{alias}"/><content><Job xmlns="{UOM}">'
+        "<JobID>abc;scope</JobID><Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    mock_hmc.get(path).respond(200, text=job)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "abc;scope", job_href=alias)

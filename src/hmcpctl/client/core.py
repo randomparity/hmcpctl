@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from functools import partial
 from threading import Lock
 from typing import Any, Literal, Self, cast, get_args
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, unquote_to_bytes, urlparse
 
 import httpx
 
@@ -35,7 +35,7 @@ from ..audit import records as audit
 from ..config import HMCConfig, env_var_value
 from ..documents.logon import build_logon_request_document
 from ..errors import HMCError, HMCTLSFingerprintError, HMCTransportError
-from ..jobs import TERMINAL_JOB_STATUSES, canonical_job_path
+from ..jobs import TERMINAL_JOB_STATUSES, canonical_job_href, canonical_job_path
 from .client_adapters import AdaptersMixin
 from .client_cluster import ClusterMixin
 from .client_lpars import LparsMixin
@@ -341,6 +341,20 @@ def _job_request_path(job_id: str, job_href: str | None) -> str:
     path = canonical_job_path(urlparse(job_href).path)
     _reject_non_job_path(path, "job_href")
     return path
+
+
+def _replayable_job_path(href: str) -> str:
+    """Refuse a rotating alias if dropping its UUID would retarget the next poll."""
+    path = _job_request_path("", href)
+    _reject_dot_segments("GET", path)
+    if _job_request_path("", canonical_job_href(href)) != path:
+        raise HMCError("Ambiguous job link. Reconcile the persisted identifier.")
+    return path
+
+
+def _job_link_key(href: str) -> bytes:
+    """Compare job paths as UTF-8 octets without changing the link we send."""
+    return unquote_to_bytes(_replayable_job_path(href))
 
 
 def _env_flag(value: str) -> bool | None:

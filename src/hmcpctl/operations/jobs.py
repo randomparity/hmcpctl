@@ -14,9 +14,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol
-from urllib.parse import urlparse
 
-from hmcpctl.client.core import HMCClient
+from hmcpctl.client.core import HMCClient, _job_link_key
 
 from ..errors import HMCError
 from ..jobs import (
@@ -25,7 +24,6 @@ from ..jobs import (
     JobOutcome,
     PollSchedule,
     canonical_job_href,
-    canonical_job_path,
     job_outcome,
 )
 
@@ -211,9 +209,11 @@ def _select_persisted_job_href(
         return None
     if link is not None:
         return canonical_job_href(link)
-    if dead_link is not None and canonical_job_path(
-        urlparse(outcome.job_href or "").path
-    ) == canonical_job_path(urlparse(dead_link).path):
+    if (
+        dead_link
+        and outcome.job_href
+        and _job_link_key(outcome.job_href) == _job_link_key(dead_link)
+    ):
         return None
     return outcome.job_href
 

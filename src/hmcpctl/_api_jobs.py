@@ -13,8 +13,9 @@ from hmcpctl._api_xml import flatten, observed_document, scalar
 from hmcpctl.client.core import (
     MEDIA_WEB,
     HMCClient,
+    _job_link_key,
     _job_request_path,
-    _reject_dot_segments,
+    _replayable_job_path,
 )
 from hmcpctl.client.discovery import _children, _one, _scalar
 from hmcpctl.documents.common import UOM_NS
@@ -33,9 +34,7 @@ def _job_paths(entry: Element) -> None:
         if not href:
             raise ValueError("Missing job SELF target")
         if urlsplit(href).path.startswith("/"):
-            path = _job_request_path("", href)
-            _reject_dot_segments("GET", path)
-            paths.add(path)
+            paths.add(_job_link_key(href))
     if len(paths) > 1:
         raise ValueError("Conflicting job SELF targets")
 
@@ -88,7 +87,7 @@ def _check_handle(hmc: HMCClient, identifier: str, link: str | None) -> None:
     # A stale link can still require a global lookup using the stored ID.
     hmc._build_request("GET", _job_request_path(identifier, None))
     if link:
-        hmc._build_request("GET", _job_request_path(identifier, link))
+        hmc._build_request("GET", _replayable_job_path(link))
 
 
 def _job_observation(
