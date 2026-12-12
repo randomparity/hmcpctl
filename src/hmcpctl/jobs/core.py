@@ -170,7 +170,9 @@ def canonical_job_href(link: str) -> str:
     if path == parts.path:
         return link
     # A path parameter belongs to the discarded per-read UUID segment.
-    return parts._replace(path=path, params="").geturl()
+    reduced = parts._replace(path=path, params="").geturl()
+    # A semicolon in the JobID would now delimit params, retargeting the next poll.
+    return reduced if urlparse(reduced).path == path else link
 
 
 def _result_message(resource: dict[str, Any]) -> str | None:

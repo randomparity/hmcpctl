@@ -705,3 +705,27 @@ async def test_captured_entry_uuid_refusal_on_the_confirming_read_propagates(
 
     assert global_route.called
     assert excinfo.value.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", ["", ";param"])
+async def test_parameterized_alias_keeps_the_submitted_job_path(mock_hmc, params):
+    identifier = "abc;scope"
+    path = "/rest/api/uom/jobs/" + identifier
+    alias = f"{path}/{_READ_ENTRY_UUID}{params}"
+    submitted = {"Resource": {"JobID": identifier}, "link": alias}
+    body = _job_entry("COMPLETED_OK", self_href=alias).replace(_JOB_ID, identifier)
+    selected = mock_hmc.get(path).respond(200, text=body)
+    other = mock_hmc.get("/rest/api/uom/jobs/abc").respond(
+        200, text=_job_entry("FAILED")
+    )
+
+    async with HMCClient(make_config()) as hmc:
+        observed = await wait_for_submitted_job(hmc, submitted, PollSchedule(0, 1))
+        assert observed and job_identifier(observed) == identifier
+        first = await get_job(hmc, identifier, job_href=alias)
+        again = await get_job(hmc, first.job_id, job_href=first.job_href)
+
+    assert first == again and first.job_href == alias
+    assert not other.called and selected.call_count == 3
+    assert {call.request.url.raw_path for call in selected.calls} == {path.encode()}

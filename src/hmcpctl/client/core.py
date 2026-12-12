@@ -35,7 +35,7 @@ from ..audit import records as audit
 from ..config import HMCConfig, env_var_value
 from ..documents.logon import build_logon_request_document
 from ..errors import HMCError, HMCTLSFingerprintError, HMCTransportError
-from ..jobs import TERMINAL_JOB_STATUSES, canonical_job_href, canonical_job_path
+from ..jobs import TERMINAL_JOB_STATUSES, canonical_job_path
 from .client_adapters import AdaptersMixin
 from .client_cluster import ClusterMixin
 from .client_lpars import LparsMixin
@@ -347,7 +347,7 @@ def _replayable_job_path(href: str) -> str:
     """Refuse a rotating alias if dropping its UUID would retarget the next poll."""
     path = _job_request_path("", href)
     _reject_dot_segments("GET", path)
-    if _job_request_path("", canonical_job_href(href)) != path:
+    if urlparse(path).path != path:
         raise HMCError("Ambiguous job link. Reconcile the persisted identifier.")
     return path
 
