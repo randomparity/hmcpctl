@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
@@ -58,9 +59,7 @@ def profile_path(kind: PartitionKind, parent: str, uuid: str | None = None) -> s
     return path
 
 
-def _validate_parent(
-    hmc: HMCClient, element: ET.Element, kind: PartitionKind, parent: str, system: str
-) -> None:
+def _association_href(element: ET.Element) -> str:
     association = one(element, "AssociatedPartition")
     links = list(association)
     if links:
@@ -73,6 +72,22 @@ def _validate_parent(
         href = association.get("href")
     if not href or not href.isprintable() or any(c.isspace() for c in href):
         raise ValueError("profile parent association is unavailable or malformed")
+    return href
+
+
+def _validate_parent(
+    hmc: HMCClient,
+    element: ET.Element,
+    kind: PartitionKind,
+    parent: str,
+    system: str,
+    *,
+    origin: str | None = None,
+) -> None:
+    href = _association_href(element)
+    endpoint = urlsplit(origin) if origin else None
+    host = endpoint.hostname if endpoint else hmc.config.host
+    port = (endpoint.port or 443) if endpoint else hmc.config.port
     parsed = urlsplit(href)
     parts = tuple(
         part.casefold() if is_uuid(part) else part for part in parsed.path.split("/")
@@ -86,10 +101,10 @@ def _validate_parent(
     }
     if (
         parsed.scheme != "https"
-        or parsed.hostname != hmc.config.host
-        or (parsed.port or 443) != hmc.config.port
-        or parsed.username
-        or parsed.password
+        or parsed.hostname != host
+        or (443 if parsed.port is None else parsed.port) != port
+        or parsed.username is not None
+        or parsed.password is not None
         or parsed.query
         or parsed.fragment
         or parts not in paths
@@ -107,6 +122,20 @@ async def read_native_profile(
         uuid_path_arguments={"partition_uuid": parent, "profile_uuid": uuid},
         headers={"Accept": "*/*"},
     )
+    return _native_profile(hmc, kind, parent, uuid, system, response=response)
+
+
+def _native_profile(
+    hmc: HMCClient,
+    kind: PartitionKind,
+    parent: str,
+    uuid: str,
+    system: str,
+    *,
+    response: httpx.Response,
+    origin: str | None = None,
+) -> NativeProfile:
+    path = profile_path(kind, parent, uuid)
     if response.status_code != 200:
         raise HMCError("contained profile GET failed", response.status_code)
     try:
@@ -127,7 +156,7 @@ async def read_native_profile(
         raise ValueError(
             "profile readback identity differs from the contained selector"
         )
-    _validate_parent(hmc, element, kind, parent, system)
+    _validate_parent(hmc, element, kind, parent, system, origin=origin)
     name = one(element, "ProfileName")
     setting = one(element, "SettingID")
     name_text, setting_text = name.text or "", setting.text or ""

@@ -1,0 +1,162 @@
+"""Check one observed Atom resource before reducing XML to public raw data."""
+
+from __future__ import annotations
+
+from typing import Any
+from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
+
+import httpx
+from defusedxml import ElementTree as DET
+from defusedxml.common import DefusedXmlException
+
+from hmcpctl.client.core import _typed_get_body
+from hmcpctl.client.discovery import _one as _field
+from hmcpctl.client.discovery import _scalar
+from hmcpctl.client.volume_group_inventory import (
+    _ATOM,
+    _check_links,
+    _guarded_feed,
+    _one,
+    _path,
+)
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.errors import HMCError
+from hmcpctl.xmlutil import (
+    ATOM_NS,
+    _typed_atom_entry,
+    element_to_dict,
+    localname,
+    parse_atom_entry,
+    require_element_content,
+)
+
+
+def scalar(resource: Element, path: str, namespace: str = UOM_NS) -> str | None:
+    """Read exact leaf text without allowing attributes or children to impersonate it."""
+    node = _field(resource, namespace, path)
+    if node is None:
+        return None
+    if len(node) or any(localname(key) == "text" for key in node.attrib):
+        raise ValueError(f"Expected a scalar {path}")
+    if path in {
+        "PartitionName",
+        "SystemName",
+        "ProfileName",
+        "DefaultProfileName",
+    } and (not node.text or node.text != node.text.strip()):
+        raise ValueError(f"Expected an exact {path}")
+    return node.text
+
+
+def _root(response: httpx.Response, path: str) -> Element | None:
+    body = _typed_get_body(response, path) if response.status_code != 204 else b""
+    if "link" in response.headers or "content-range" in response.headers:
+        raise HMCError(
+            f"Incomplete GET {path} response. Refresh the observation.",
+            response.status_code,
+        )
+    if not body:
+        return None
+    root = DET.fromstring(body)
+    for node in root.iter():
+        if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
+            raise ValueError("Unexpected XML base")
+        if any(
+            localname(key) in {"href", "rel"} and key not in {"href", "rel"}
+            for key in node.attrib
+        ):
+            raise ValueError("Qualified link attributes in response")
+    return root
+
+
+def _entry(entry: Element, tags: set[str]) -> Element:
+    _typed_atom_entry(entry)
+    _scalar(entry, ATOM_NS, "id")
+    for link in entry.findall(_ATOM + "link"):
+        rel = link.get("rel", "SELF")
+        if rel != rel.strip() or len(link) or (link.text or "").strip():
+            raise ValueError("Ambiguous Atom link")
+    content = _one(entry, _ATOM + "content")
+    if list(entry.iter(_ATOM + "content")) != [content]:
+        raise ValueError("Misplaced Atom content")
+    require_element_content(content)
+    if len(content) != 1 or content[0].tag not in tags:
+        raise ValueError("Expected a single typed resource")
+    return content[0]
+
+
+def _feed(
+    root: Element, tags: set[str], request: str, path: str
+) -> list[tuple[Element, Element]]:
+    pairs = [(entry, _entry(entry, tags)) for entry in root.findall(_ATOM + "entry")]
+    kind = localname(pairs[0][1].tag if pairs else min(tags))
+    _guarded_feed(root, kind)
+    _check_links(root, {_path(path.partition("?")[0])}, request)
+    if [node for node in root.iter() if node.tag in tags] != [
+        element for _, element in pairs
+    ]:
+        raise ValueError("Misplaced or competing feed resource")
+    return pairs
+
+
+_INVALID = (
+    DET.ParseError,
+    DefusedXmlException,
+    LookupError,
+    ValueError,
+    RecursionError,
+)
+
+
+def observed_feed(
+    response: httpx.Response, path: str, tag: str
+) -> list[tuple[Element, Element]]:
+    try:
+        root = _root(response, path)
+        if root is None:
+            if response.status_code == 204:
+                return []
+            raise ValueError("Missing feed")
+        return _feed(root, {tag}, str(response.request.url), path)
+    except _INVALID as exc:
+        raise HMCError(
+            f"Invalid or incomplete GET {path} feed.", response.status_code
+        ) from exc
+
+
+def observed_document(
+    response: httpx.Response, path: str, tags: set[str]
+) -> tuple[Element | None, Element] | None:
+    try:
+        root = _root(response, path)
+        if root is None:
+            return None
+        if root.tag == _ATOM + "feed":
+            rows = _feed(root, tags, str(response.request.url), path)
+            if len(rows) > 1:
+                raise ValueError("Competing entries")
+            return rows[0] if rows else None
+        entry = None if root.tag in tags else root
+        resource = root if entry is None else _entry(entry, tags)
+        if any(node.tag in tags and node is not resource for node in root.iter()):
+            raise ValueError("Competing resources")
+        return entry, resource
+    except _INVALID as exc:
+        raise HMCError(
+            f"Invalid or ambiguous GET {path} response.", response.status_code
+        ) from exc
+
+
+def flatten(entry: Element | None, resource: Element) -> dict[str, Any]:
+    try:
+        if entry is not None:
+            return parse_atom_entry(entry)
+        return {
+            "UUID": None,
+            "title": None,
+            "link": None,
+            "ResourceType": localname(resource.tag),
+            "Resource": element_to_dict(resource),
+        }
+    except RecursionError as exc:
+        raise HMCError("Inventory document nesting is too deep.") from exc

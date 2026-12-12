@@ -10,8 +10,18 @@ import sys
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+from typing import get_args
 
 import pytest
+from facade_contract import (
+    EXPECTED_EXPORTS,
+    FIELDS,
+    LITERALS,
+    OPERATIONS,
+    check_errors,
+    check_model,
+    check_operation,
+)
 
 from hmcpctl import api
 from hmcpctl.client.core import (
@@ -22,21 +32,13 @@ from hmcpctl.client.core import (
 from hmcpctl.config import ConfigError, HMCConfig
 from hmcpctl.errors import HMCError, HMCTransportError
 
-_EXPECTED_EXPORTS = [
-    "HMCClient",
-    "HMCConfig",
-    "ConfigError",
-    "HMCError",
-    "HMCTransportError",
-    "TLSVerificationDisabledWarning",
-]
 _SUPPORTED_CLIENT_LIFECYCLE = frozenset(
     {"__init__", "__aenter__", "__aexit__", "is_logged_on", "logon", "logoff"}
 )
 
 
 def test_public_api_has_only_the_core_contract() -> None:
-    assert api.__all__ == _EXPECTED_EXPORTS
+    assert api.__all__ == EXPECTED_EXPORTS
     assert api.HMCClient is HMCClient
     assert api.HMCConfig is HMCConfig
     assert api.ConfigError is ConfigError
@@ -45,10 +47,27 @@ def test_public_api_has_only_the_core_contract() -> None:
     assert api.TLSVerificationDisabledWarning is TLSVerificationDisabledWarning
 
 
-def test_public_api_does_not_reexport_domain_operations() -> None:
-    assert not hasattr(api, "list_vios")
+def test_public_api_does_not_reexport_later_stages() -> None:
     assert not hasattr(api, "migrate_lpar")
-    assert not hasattr(api, "VolumeGroup")
+    assert not hasattr(api, "create_lpar")
+    assert not hasattr(api, "JobHandle")
+    assert not hasattr(api, "list_volume_groups")
+    assert not hasattr(api, "list_sriov_adapters")
+
+
+@pytest.mark.parametrize("name", OPERATIONS)
+def test_public_read_signature(name: str) -> None:
+    check_operation(name)
+
+
+@pytest.mark.parametrize("name", FIELDS)
+def test_frozen_result_contract(name: str) -> None:
+    check_model(name)
+
+
+@pytest.mark.parametrize("name", LITERALS)
+def test_public_vocabulary(name: str) -> None:
+    assert get_args(getattr(api, name)) == LITERALS[name]
 
 
 def test_default_tls_warning_has_its_documented_owner() -> None:
@@ -75,8 +94,7 @@ def test_hmc_config_isolated_construction_member_is_supported() -> None:
 
 
 def test_public_error_hierarchy_is_frozen() -> None:
-    assert issubclass(api.HMCTransportError, api.HMCError)
-    assert issubclass(api.ConfigError, ValueError)
+    check_errors()
 
 
 def test_package_initializers_do_not_define_compatibility_manifests() -> None:

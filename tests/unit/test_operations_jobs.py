@@ -15,6 +15,7 @@ import httpx
 import pytest
 from conftest import live_response, make_config, poll_factory
 
+from hmcpctl import api
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
@@ -60,8 +61,10 @@ def _no_such_job() -> httpx.Response:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [wait_for_job, api.wait_for_job])
 async def test_wait_for_job_polls_an_identifier_persisted_across_a_process_restart(
     mock_hmc,
+    wait,
 ) -> None:
     """The critical acceptance path: only strings survive from submission to poll.
 
@@ -84,7 +87,7 @@ async def test_wait_for_job_polls_an_identifier_persisted_across_a_process_resta
     assert isinstance(handle["job_id"], str) and isinstance(handle["job_href"], str)
 
     async with HMCClient(make_config()) as polling:
-        outcome = await wait_for_job(
+        outcome = await wait(
             polling,
             handle["job_id"],
             job_href=handle["job_href"],

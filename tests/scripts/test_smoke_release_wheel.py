@@ -91,3 +91,20 @@ def test_smoke_rejects_a_module_only_library_cli_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(smoke_release_wheel.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="missing dependency"):
         smoke_release_wheel.smoke(tmp_path)
+
+
+def test_library_probe_rejects_wrong_binding_with_unchanged_names():
+    probe, marker, _ = smoke_release_wheel.LIBRARY_PROBE.partition("assert find_spec")
+    assert marker
+    command = [sys.executable, "-I", "-c"]
+    subprocess.run([*command, probe], check=True)
+    wrong_binding = """
+from hmcpctl import api
+from hmcpctl.operations.inventory.capacity import fetch_capacity_report
+api.fetch_capacity_report = fetch_capacity_report
+"""
+    result = subprocess.run(
+        [*command, wrong_binding + probe], check=False, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "AssertionError" in result.stderr

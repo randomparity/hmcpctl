@@ -1,0 +1,132 @@
+"""Check persisted selectors before timing and retain response identity."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
+from typing import Any
+from urllib.parse import urlsplit
+from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
+
+from hmcpctl._api_xml import flatten, observed_document, scalar
+from hmcpctl.client.core import (
+    MEDIA_WEB,
+    HMCClient,
+    _job_request_path,
+    _reject_dot_segments,
+)
+from hmcpctl.client.discovery import _scalar
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.errors import HMCError
+from hmcpctl.jobs import JobOutcome, PollSchedule, job_identifier, job_outcome
+from hmcpctl.operations import jobs
+from hmcpctl.xmlutil import ATOM_NS, WEB_NS, leaf_text
+
+
+def _job_paths(entry: Element) -> None:
+    paths = set()
+    for link in entry.findall(f"{{{ATOM_NS}}}link"):
+        if link.get("rel", "SELF").casefold() != "self":
+            continue
+        href = jobs._clean_job_href(link.get("href"))
+        if not href:
+            raise ValueError("Missing job SELF target")
+        if urlsplit(href).path.startswith("/"):
+            path = _job_request_path("", href)
+            _reject_dot_segments("GET", path)
+            paths.add(path)
+    if len(paths) > 1:
+        raise ValueError("Conflicting job SELF targets")
+
+
+async def _job_entry(
+    hmc: HMCClient, job_id: str, *, job_href: str | None
+) -> dict[str, Any] | None:
+    path = _job_request_path(job_id, job_href)
+    headers = (
+        {"Accept": hmc.TEMPLATES_ACCEPT}
+        if "/templates/jobs/" in path
+        else hmc._web_headers({"Accept": MEDIA_WEB})
+    )
+    response = await hmc._request("GET", path, headers=headers)
+    tags = {
+        f"{{{namespace}}}{kind}"
+        for namespace in (UOM_NS, WEB_NS)
+        for kind in ("Job", "JobResponse")
+    }
+    document = observed_document(response, path, tags)
+    if document is None:
+        return None
+    entry, resource = document
+    namespace = resource.tag[1:].split("}", 1)[0]
+    try:
+        if entry is not None:
+            _job_paths(entry)
+        for field in ("JobID", "Status"):
+            text = scalar(resource, field, namespace)
+            if text is not None and (not text.strip() or text != text.strip()):
+                raise ValueError("Invalid job field")
+            _scalar(resource, namespace, field)
+    except ValueError as error:
+        raise HMCError(
+            "Invalid job fields or links. Reconcile the stored handle."
+        ) from error
+    return flatten(entry, resource)
+
+
+def _job_observation(requested: str, job: dict[str, Any] | None) -> JobOutcome:
+    """Classify the checked scalar fields while retaining the original vendor payload."""
+    if job is None:
+        return job_outcome(requested, None)
+    raw = job["Resource"]
+    if not isinstance(raw, dict):
+        raise HMCError("Unreadable job resource. Reconcile the stored handle.")
+    fields = raw.copy()
+    for field in ("JobID", "Status"):
+        if field in raw:
+            fields[field] = leaf_text(raw[field])
+    observed = {**job, "Resource": fields}
+    try:
+        # An unrelated resource URL can have a syntactically valid last segment.
+        outcome = job_outcome(requested, observed)
+        jobs._require_job_id(job_identifier(observed) or "")
+        if not job_identifier({**observed, "link": None}) and not outcome.job_href:
+            raise HMCError("Job has no usable identity or replayable link.")
+        if outcome.job_href:
+            href = jobs._clean_job_href(outcome.job_href)
+            _reject_dot_segments("GET", _job_request_path(outcome.job_id, href))
+    except ValueError as error:
+        raise HMCError(
+            "Job response lacks a usable identifier. Reconcile the original handle."
+        ) from error
+    return replace(outcome, job=job)
+
+
+async def get_job(
+    hmc: HMCClient, job_id: str, *, job_href: str | None = None
+) -> JobOutcome:
+    """Read a persisted job on this client. Compare the returned ID with the original."""
+    return await jobs._observe_job(
+        partial(_job_entry, hmc),
+        jobs._require_job_id(job_id),
+        jobs._clean_job_href(job_href),
+        _job_observation,
+    )
+
+
+async def wait_for_job(
+    hmc: HMCClient,
+    job_id: str,
+    *,
+    job_href: str | None = None,
+    polling_factory: Callable[[], PollSchedule] | None = None,
+) -> JobOutcome:
+    """Poll a persisted job without taking ownership of the session or the HMC job."""
+    identifier = jobs._require_job_id(job_id)
+    link = jobs._clean_job_href(job_href)
+    _reject_dot_segments("GET", _job_request_path(identifier, link))
+    polling = polling_factory() if polling_factory is not None else jobs.DEFAULT_POLLING
+    return await jobs._poll_job(
+        partial(_job_entry, hmc), identifier, link, polling, project=_job_observation
+    )

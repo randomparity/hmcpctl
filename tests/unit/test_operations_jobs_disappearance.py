@@ -10,6 +10,7 @@ import httpx
 import pytest
 from conftest import live_response, make_config, poll_factory
 
+from hmcpctl import api
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import PollSchedule
@@ -249,7 +250,8 @@ async def test_get_job_refuses_a_job_href_that_addresses_another_resource(
 
 
 @pytest.mark.asyncio
-async def test_cancelling_the_waiter_leaves_the_session_usable(mock_hmc) -> None:
+@pytest.mark.parametrize("wait", [wait_for_job, api.wait_for_job])
+async def test_cancelling_the_waiter_leaves_the_session_usable(mock_hmc, wait) -> None:
     """Cancellation unwinds nothing: no session mutation, and the client still works."""
     poll = mock_hmc.get(_GLOBAL_PATH).mock(
         return_value=httpx.Response(200, text=_job_entry("RUNNING"))
@@ -258,7 +260,7 @@ async def test_cancelling_the_waiter_leaves_the_session_usable(mock_hmc) -> None
 
     async with HMCClient(make_config()) as hmc:
         waiter = asyncio.create_task(
-            wait_for_job(
+            wait(
                 hmc,
                 _JOB_ID,
                 polling_factory=poll_factory(3600, 600),

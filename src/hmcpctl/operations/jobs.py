@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from hmcpctl.client.core import HMCClient
@@ -88,8 +88,14 @@ def _clean_job_href(job_href: str | None) -> str | None:
     return job_href.strip() if job_href and job_href.strip() else None
 
 
+class _ReadEntry(Protocol):
+    async def __call__(
+        self, job_id: str, *, job_href: str | None
+    ) -> dict[str, Any] | None: ...
+
+
 async def _confirm_missing(
-    hmc: HMCClient, identifier: str, link: str, missing: HMCError
+    read: _ReadEntry, identifier: str, link: str, missing: HMCError
 ) -> dict[str, Any] | None:
     """Second-source a 404 raised against a caller-supplied link.
 
@@ -106,7 +112,7 @@ async def _confirm_missing(
     ``HMCError``), or a ``400 REST000E`` refusing the URL form (#1174).
     """
     try:
-        job = await hmc.get_job_entry(identifier, job_href=None)
+        job = await read(identifier, job_href=None)
     except HMCError as exc:
         if exc.status_code != _JOB_MISSING_STATUS:
             raise
@@ -130,11 +136,16 @@ async def _confirm_missing(
     return None
 
 
+_ProjectJob = Callable[[str, dict[str, Any] | None], JobOutcome]
+
+
 async def _read_job(
-    hmc: HMCClient,
+    read: _ReadEntry,
     identifier: str,
     link: str | None,
     dead_link: str | None = None,
+    *,
+    project: _ProjectJob = job_outcome,
 ) -> tuple[JobOutcome, bool]:
     """Perform one poll; also report whether *link* proved stale on this read.
 
@@ -147,7 +158,7 @@ async def _read_job(
     reported = False
     stale_link = False
     try:
-        job = await hmc.get_job_entry(identifier, job_href=link)
+        job = await read(identifier, job_href=link)
     except HMCError as exc:
         if exc.status_code != _JOB_MISSING_STATUS:
             raise
@@ -162,7 +173,7 @@ async def _read_job(
             )
             job = None
         else:
-            job = await _confirm_missing(hmc, identifier, link, exc)
+            job = await _confirm_missing(read, identifier, link, exc)
             stale_link = job is not None
     if job is None and not reported:
         _logger.warning(
@@ -172,7 +183,7 @@ async def _read_job(
             identifier,
             f"via job_href {link!r}" if link else "via the global jobs path",
         )
-    outcome = job_outcome(identifier, job)
+    outcome = project(identifier, job)
     # A link this read just retired is no longer supplied; it is dead.
     supplied = None if stale_link else link
     dead = link if stale_link else dead_link
@@ -292,7 +303,13 @@ async def get_job(
     """
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
-    outcome, stale_link = await _read_job(hmc, identifier, link)
+    return await _observe_job(hmc.get_job_entry, identifier, link, job_outcome)
+
+
+async def _observe_job(
+    read: _ReadEntry, identifier: str, link: str | None, project: _ProjectJob
+) -> JobOutcome:
+    outcome, stale_link = await _read_job(read, identifier, link, project=project)
     _warn_if_another_job_answered(identifier, outcome, None if stale_link else link)
     return outcome
 
@@ -350,6 +367,18 @@ async def wait_for_job(
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
     polling = polling_factory() if polling_factory else DEFAULT_POLLING
+    return await _poll_job(hmc.get_job_entry, identifier, link, polling)
+
+
+async def _poll_job(
+    read: _ReadEntry,
+    identifier: str,
+    link: str | None,
+    polling: PollSchedule,
+    *,
+    project: _ProjectJob = job_outcome,
+) -> JobOutcome:
+    """Poll one validated handle. Check each response before advancing state."""
     timeout_seconds, poll_interval = polling.timeout_seconds, polling.poll_interval
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
@@ -359,7 +388,9 @@ async def wait_for_job(
     warned = False
     dead_link: str | None = None
     while True:
-        outcome, stale_link = await _read_job(hmc, identifier, link, dead_link)
+        outcome, stale_link = await _read_job(
+            read, identifier, link, dead_link, project=project
+        )
         if stale_link:
             dead_link, link = link, None
         if not warned:
@@ -379,14 +410,10 @@ async def wait_for_job(
                 last_status,
             )
         remaining = deadline - loop.time()
-        if rereading:
-            # Preserve temporal separation without letting an oversized interval
-            # dominate a short wait. Zero timeout cannot reach this state because
-            # its only read has no earlier observation to contradict.
-            sleep_seconds = min(poll_interval, timeout_seconds)
-        else:
-            if remaining <= 0:
-                break
-            sleep_seconds = min(poll_interval, remaining)
-        await asyncio.sleep(sleep_seconds)
+        if not rereading and remaining <= 0:
+            break
+        # A confirming read is owed even at the deadline. Bound its separation
+        # by the full timeout, not the remaining time on the original schedule.
+        window = timeout_seconds if rereading else remaining
+        await asyncio.sleep(min(poll_interval, window))
     return outcome

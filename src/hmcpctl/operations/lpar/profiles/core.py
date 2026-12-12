@@ -276,8 +276,7 @@ async def _refresh(hmc: HMCClient, target: _Target, override: bool) -> _Target:
     return current
 
 
-async def _inventory(hmc: HMCClient, target: _Target) -> tuple[NativeProfile, ...]:
-    feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
+def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
     if (
         not isinstance(feed, list)
         or len(feed) > 1024
@@ -289,9 +288,14 @@ async def _inventory(hmc: HMCClient, target: _Target) -> tuple[NativeProfile, ..
         set(ids)
     ) != len(ids):
         raise ValueError("profile feed has missing/duplicate identities")
+    return cast(list[str], ids)
+
+
+async def _inventory(hmc: HMCClient, target: _Target) -> tuple[NativeProfile, ...]:
+    feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
     records = []
     size = 0
-    for uuid in cast(list[str], ids):
+    for uuid in _profile_ids(feed):
         record = await read_native_profile(
             hmc, target.kind, target.uuid, uuid, target.system
         )

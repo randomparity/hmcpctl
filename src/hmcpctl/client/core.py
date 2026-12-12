@@ -999,6 +999,18 @@ class HMCClient(
                     f"{resource_type} defines no quick property named "
                     f"{property_name!r}. {detail}"
                 )
+        return await self._read_quick_property(
+            resource_type, uuid, property_name, require_complete=False
+        )
+
+    async def _read_quick_property(
+        self,
+        resource_type: str,
+        uuid: str,
+        property_name: str,
+        *,
+        require_complete: bool,
+    ) -> str | None:
         # Before encoding, and as the path the segment occupies rather than as a
         # bare one. Encoding hides a dot segment from the waist guard, and
         # `_reject_dot_segments` parses what it is handed as a path: a value
@@ -1014,6 +1026,15 @@ class HMCClient(
             uuid_path_arguments={"uuid": uuid},
             headers={"Accept": "*/*"},
         )
+        if (
+            require_complete
+            and resp.status_code in {200, 204}
+            and ("link" in resp.headers or "content-range" in resp.headers)
+        ):
+            raise HMCError(
+                f"Incomplete GET {path} response. Refresh the observation.",
+                resp.status_code,
+            )
         if resp.status_code == 204:
             return None
         if resp.status_code != 200:

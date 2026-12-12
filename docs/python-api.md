@@ -14,13 +14,14 @@ From the first project release on PyPI, install the library into a virtual envir
 `pip install hmcpctl`. For the CLI and MCP server in that environment, use
 `pip install 'hmcpctl[app]'`. For a standalone command, use `uv tool install 'hmcpctl[app]'`.
 
-The bare package includes the connection boundary. The `app` extra is needed
+The bare package includes the Python facade. The `app` extra is needed
 only for the CLI and MCP server. Configure the
 [HMC environment variables](environment-variables.md) before connecting.
 
 ## Stable connection API
 
-`hmcpctl.api` has exactly six stable names: `HMCClient`, `HMCConfig`,
+`hmcpctl.api` supports six connection exports and 13 read operations, along with
+their result types and exceptions. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
 `TLSVerificationDisabledWarning`. Entering the client’s async context authenticates
 automatically, and exiting it logs off and closes the transport.
@@ -44,6 +45,45 @@ and `logoff` are stable client lifecycle members. Inherited REST methods are
 callable but unsupported. The distribution ships a PEP 561 `py.typed` marker,
 so type checkers read this contract's annotations.
 
+## Inventory and job reads
+
+Pass your authenticated client to each coroutine. Read operations leave the session
+open and use its configured HMC. The public results have typed fields. Raw vendor
+payloads can vary by firmware.
+
+```python
+from hmcpctl.api import fetch_capacity_report, list_lpars
+
+async with HMCClient(HMCConfig()) as hmc:
+    capacity = await fetch_capacity_report(hmc)
+    fleet = await list_lpars(hmc)
+    for system in fleet.unreadable_systems:
+        print("Skipped", system.system_uuid, system.state)
+    for partition in fleet.entries:
+        print(partition.system_uuid, partition.uuid, partition.state)
+```
+
+| Observation | Supported functions in `hmcpctl.api` |
+| --- | --- |
+| Systems and capacity | `list_systems`, `get_system`, `fetch_capacity_report` |
+| Partitions and VIOS | `list_lpars`, `get_lpar`, `get_lpar_state`, `list_vios` |
+| Ownership and boot | `list_lpar_ownership`, `get_lpar_description`, `list_lpar_refcodes`, `read_lpar_boot_order` |
+| Persisted jobs | `get_job`, `wait_for_job` |
+
+Check `unreadable_systems` before drawing conclusions from an empty fleet listing.
+For a partition detail, only `profile_source == "ok"` identifies a verified default
+profile. The two SSH reads for partition descriptions and reference codes each limit
+combined standard output and error to 1 MiB per command. An overrun raises
+`HMCCLIError` and returns no partial result.
+
+To resume a wait, retain the original HMC association, job ID and optional href together.
+On an authenticated client for that HMC, call
+`await wait_for_job(hmc, job_id, job_href=job_href)`. Check `found`, compare
+the returned ID with the original, then check `timed_out`, `status` and `error`.
+A missing job, a timeout or a mismatched ID requires reconciliation before retrying
+a change. Cancelling the wait leaves the remote job and the caller's session intact.
+See [ADR 0093](adr/0093-cross-process-job-polling-contract.md).
+
 ## TLS default warning
 
 When `HMCClient(HMCConfig())` takes `HMC_VERIFY_SSL=false` from the field default,
@@ -63,7 +103,7 @@ warnings.filterwarnings("ignore", category=HMCVerifySSLDefaultWarning)
 
 ## Domain operations
 
-Operations and operation-specific models live in their owning domain modules.
+Direct imports from domain modules have a separate contract.
 They remain available for pre-release consumers that explicitly choose those
 imports, but they are not compatibility promises. For example:
 
@@ -76,5 +116,5 @@ report = await fetch_capacity_report(hmc)
 The consumer-facing domain leaves declare their exports in `__all__`. A star import
 selects those names. Existing explicit imports continue to resolve.
 
-This distinction keeps the stable facade small while allowing the operation
-modules to evolve independently. See [ADR 0118](adr/0118-core-library-facade.md).
+Use `hmcpctl.api` for the supported reads listed above. The original connection
+boundary is documented in [ADR 0118](adr/0118-core-library-facade.md).

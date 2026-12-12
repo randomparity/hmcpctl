@@ -1,0 +1,1201 @@
+"""Installed inventory and persisted-job contracts on a caller-owned session."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+import respx
+from conftest import (
+    LOGON_RESPONSE,
+    assert_no_mutating_requests,
+    captured_lpar_entry,
+    captured_system_entry,
+    live_fixture,
+    live_response,
+    mock_system_summaries,
+)
+from ssh_streams import bounded_connection
+
+from hmcpctl import api
+from hmcpctl.resource_identity import PartitionGuard, guarding_partitions
+
+pytestmark = pytest.mark.asyncio
+
+SYSTEM = "11111111-1111-4111-8111-111111111111"
+LPAR = "22222222-2222-4222-8222-222222222222"
+PROFILE = "33333333-3333-4333-8333-333333333333"
+OFFLINE = "44444444-4444-4444-8444-444444444444"
+FRAME = f"/rest/api/uom/ManagedSystem/{SYSTEM}"
+PARTITION = f"/rest/api/uom/LogicalPartition/{LPAR}"
+ATOM = "http://www.w3.org/2005/Atom"
+UOM = "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/"
+STAMP = "[hmcpctl owner:dave created:2026-01-01] [caller a1]"
+
+
+def client() -> api.HMCClient:
+    config = api.HMCConfig.from_mapping(
+        {
+            "host": "hmc.test",
+            "user": "test",
+            "password": "test",  # pragma: allowlist secret -- offline mock login
+            "verify_ssl": True,
+        }
+    )
+    return api.HMCClient(config)
+
+
+def feed(*entries: str) -> str:
+    return f'<feed xmlns="{ATOM}">{"".join(entries)}</feed>'
+
+
+def partition(extra: str = "") -> str:
+    return captured_lpar_entry(LPAR, "web01", "running").replace(
+        "</LogicalPartition>",
+        f"""
+    <Metadata><Atom><AtomID>{LPAR}</AtomID></Atom></Metadata>
+    <AssociatedManagedSystem rel="related" href="https://hmc.test:443{FRAME}"/>
+    {extra}</LogicalPartition>""",
+    )
+
+
+def fleet(router, extra: str = "") -> None:
+    mock_system_summaries(
+        router, (SYSTEM, "frame", "operating"), (OFFLINE, "off", "power off")
+    )
+    xml = feed(partition(extra))
+    router.get(f"{FRAME}/LogicalPartition").respond(200, text=xml)
+    router.get(PARTITION).respond(200, text=xml, headers={"ETag": "test"})
+
+
+async def test_system_capacity_and_restored_job_share_one_session(mock_hmc):
+    fleet(mock_hmc)
+    mock_hmc.get(FRAME).respond(200, text=feed(captured_system_entry(SYSTEM, "frame")))
+    path, response = live_response("rest-job-completed-ok")
+    mock_hmc.get(path).mock(return_value=response)
+    job_id = path.rsplit("/", 1)[-1]
+    async with client() as hmc:
+        online, offline = await api.list_systems(hmc)
+        assert online.uuid == SYSTEM and online.name == "frame"
+        assert online.raw["Resource"]
+        assert (
+            offline.state == "power off" and offline.profile_source == "not_applicable"
+        )
+        assert await api.list_systems(hmc, state="power off") == (offline,)
+        assert await api.get_system(hmc, "frame") == online
+        assert await api.get_system(hmc, "missing") is None
+        assert await api.fetch_capacity_report(hmc) == (
+            api.CapacitySummary(
+                SYSTEM, "frame", 131072, 18624, 112448, 20, 2, 18, 1, 1
+            ),
+        )
+        handle = {"job_id": job_id, "job_href": "https://other.test" + path}
+        result = await api.wait_for_job(hmc, **handle)
+        assert result == await api.get_job(hmc, **handle)
+        assert (
+            result.found and result.job_id == job_id and result.status == "COMPLETED_OK"
+        )
+        assert hmc.is_logged_on
+    assert_no_mutating_requests(mock_hmc)
+    assert [c.request.method for c in mock_hmc.calls if c.request.method != "GET"] == [
+        "PUT",
+        "DELETE",
+    ]
+
+
+@pytest.mark.parametrize("value", ["NaN", "inf", "-1", "bad"])
+async def test_invalid_capacity(mock_hmc, value):
+    fleet(mock_hmc)
+    mock_hmc.get(FRAME).respond(
+        200, text=feed(captured_system_entry(SYSTEM, "frame", available_proc=value))
+    )
+    async with client() as hmc:
+        with pytest.raises(ValueError):
+            await api.fetch_capacity_report(hmc)
+
+
+async def test_fleet_scope_omissions_and_ownership(mock_hmc):
+    fleet(mock_hmc, f"<Description>{STAMP}</Description>")
+    mock_hmc.get(f"{FRAME}/VirtualIOServer").respond(
+        200,
+        text=feed(
+            captured_lpar_entry(PROFILE, "vios01").replace(
+                "LogicalPartition", "VirtualIOServer"
+            )
+        ),
+    )
+    omissions = (api.UnreadableSystem("off", OFFLINE, "power off", None),)
+    async with client() as hmc:
+        listing = await api.list_lpars(hmc, " ", state="running")
+        assert listing.unreadable_systems == omissions
+        (row,) = listing.entries
+        assert (row.uuid, row.name, row.system_uuid, row.state) == (
+            LPAR,
+            "web01",
+            SYSTEM,
+            "running",
+        )
+        assert await api.list_lpars(
+            hmc, "frame", "not activated"
+        ) == api.ResourceListing((), ())
+        vios = await api.list_vios(hmc)
+        assert vios.unreadable_systems == omissions
+        (row,) = vios.entries
+        assert (row.uuid, row.name, row.system_uuid) == (PROFILE, "vios01", SYSTEM)
+        assert await api.list_vios(hmc, SYSTEM, "running") == api.ResourceListing(
+            (), ()
+        )
+        assert await api.list_lpar_ownership(hmc) == api.OwnershipListing(
+            (
+                api.OwnershipEntry(
+                    "web01", LPAR, STAMP, True, "dave", False, "a1", SYSTEM
+                ),
+            ),
+            omissions,
+        )
+        for operation in (api.list_vios, api.list_lpars):
+            with pytest.raises(ValueError, match="state"):
+                await operation(hmc, state="mysterious")
+
+
+@pytest.mark.parametrize(
+    ("description", "unparsed", "owner"),
+    [
+        ("free text", True, None),
+        (STAMP + " [caller b2]", False, "dave"),
+        ("[hmcpctl owner:first created:2026-01-01] " + STAMP, False, "first"),
+        (
+            "[hmcpctl owner:first created:2026-01-01] " + STAMP + " [caller c3]",
+            False,
+            "first",
+        ),
+        (STAMP + " " + STAMP, False, "dave"),
+    ],
+)
+async def test_unverified_caller(mock_hmc, description, unparsed, owner):
+    fleet(mock_hmc, f"<Description>{description}</Description>")
+    async with client() as hmc:
+        (entry,) = (await api.list_lpar_ownership(hmc, SYSTEM)).entries
+        assert entry.description == description and entry.unparsed is unparsed
+        assert entry.owner == owner and entry.caller_token is None
+
+
+async def test_session_failure_is_not_an_omission(mock_hmc):
+    fleet(mock_hmc)
+    mock_hmc.get(f"{FRAME}/LogicalPartition").respond(401)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as failure:
+            await api.list_lpars(hmc)
+        assert failure.value.status_code == 401
+
+
+@pytest.mark.parametrize("status", [204, 404])
+async def test_original_uuid_absence_observations(mock_hmc, status):
+    mock_hmc.get(PARTITION).respond(status)
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(204)
+    async with client() as hmc:
+        assert await api.get_lpar_state(hmc, LPAR) == api.LparState(None)
+        if status == 204:
+            assert await api.get_lpar(hmc, LPAR) is None
+        else:
+            with pytest.raises(api.HMCError) as failure:
+                await api.get_lpar(hmc, LPAR)
+            assert failure.value.status_code == 404
+
+
+def profile_detail(mock_hmc, case, path, xml):
+    headers = {"ETag": "test"}
+    if case == "detail_page":
+        headers["Content-Range"] = "bytes 0-10/30"
+    if case == "conflict":
+        xml = xml.replace(f"<AtomID>{PROFILE}", f"<AtomID>{OFFLINE}")
+    if case == "association":
+        xml = xml.replace("/>", ">foreign</AssociatedPartition>")
+    if case == "nested_content":
+        xml = xml.replace("</entry>", "<info><content/></info></entry>")
+    mock_hmc.get(f"{path}/{PROFILE}").respond(
+        int(case) if case.isdigit() else 200, text=xml, headers=headers
+    )
+
+
+def secondary_parent(mock_hmc, case):
+    if case.startswith("secondary"):
+        extra = (
+            partition()
+            if case == "secondary_duplicate"
+            else partition().replace(SYSTEM, OFFLINE)
+        )
+        mock_hmc.get(FRAME + "/LogicalPartition").respond(
+            200, text=feed(partition(), extra)
+        )
+    if case == "no_parent":
+        mock_hmc.get(FRAME + "/LogicalPartition").respond(
+            200, text=feed(partition().replace(LPAR, PROFILE))
+        )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "contained",
+        "unmatched",
+        "foreign",
+        "404",
+        "401",
+        "wrapped",
+        "whitespace",
+        "namespace",
+        "partial",
+        "count",
+        "conflict",
+        "detail_page",
+        "no_parent",
+        "foreign_parent",
+        "association",
+        "nested_content",
+        "secondary_duplicate",
+        "secondary_wrong",
+    ],
+)
+@pytest.mark.parametrize("selector", [LPAR, "web01"])
+async def test_default_profile_requires_independent_containment(
+    mock_hmc, case, selector
+):
+    default = {"wrapped": "<text>saved</text>", "whitespace": " saved "}.get(
+        case, "saved"
+    )
+    field = f"<DefaultProfileName>{default}</DefaultProfileName>"
+    if case == "namespace":
+        field = field.replace(
+            "<DefaultProfileName>", '<DefaultProfileName xmlns="other">'
+        )
+    fleet(mock_hmc, field)
+    mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(
+        200, text=feed(partition(field))
+    )
+    name = "other" if case == "unmatched" else "saved"
+    href = PARTITION if case != "foreign" else PARTITION.replace(LPAR, OFFLINE)
+    xml = f"""<entry xmlns="{ATOM}"><id>urn:uuid:{PROFILE}</id><content>
+      <LogicalPartitionProfile xmlns="{UOM}" schemaVersion="V1_0">
+      <Metadata><Atom><AtomID>{PROFILE}</AtomID><AtomCreated>created</AtomCreated></Atom></Metadata>
+      <AssociatedPartition kb="ROR" href="https://hmc.test:443{href}"/>
+      <ProfileName kb="CUR">{name}</ProfileName>
+      <ProfileType kb="ROR">REG_LPAR_PROFILE_TYPE</ProfileType>
+      <SettingID kb="ROO">17</SettingID>
+      </LogicalPartitionProfile></content></entry>"""
+    path = PARTITION + "/LogicalPartitionProfile"
+    markers = {
+        "partial": '<link rel="next" href="?page=2"/>',
+        "count": "<totalResults>2</totalResults>",
+    }
+    listed = xml
+    if case == "foreign_parent":
+        listed = xml.replace(
+            "<AssociatedPartition ", '<AssociatedPartition xmlns="other" '
+        ).replace(LPAR, OFFLINE)
+    mock_hmc.get(path).respond(200, text=feed(listed, markers.get(case, "")))
+    secondary_parent(mock_hmc, case)
+    profile_detail(mock_hmc, case, path, xml)
+    async with client() as hmc:
+        if case == "401":
+            with pytest.raises(api.HMCError) as failure:
+                await api.get_lpar(hmc, selector)
+            assert failure.value.status_code == 401
+            return
+        row = await api.get_lpar(hmc, selector)
+        assert row and row.system_uuid == SYSTEM and row.uuid == LPAR
+        if case == "contained":
+            assert row.profile_source == "ok"
+            assert row.default_profile == api.PartitionProfileIdentity(
+                PROFILE, "saved", LPAR
+            )
+        else:
+            assert row.profile_source == "unavailable" and row.default_profile is None
+
+
+async def test_state_and_boot_order(mock_hmc):
+    extra = """<BootListInformation><PendingBootString>pending</PendingBootString>
+    <BootDeviceList>first</BootDeviceList><LastBootedDeviceString>last</LastBootedDeviceString>
+    </BootListInformation>"""
+    fleet(mock_hmc, extra)
+    entry = partition(extra).replace("<entry>", f'<entry xmlns="{ATOM}">')
+    mock_hmc.get(PARTITION).respond(200, text=entry)
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(200, text="running")
+    async with client() as hmc:
+        assert await api.get_lpar_state(
+            hmc, LPAR, system_name_or_uuid=SYSTEM
+        ) == api.LparState("running")
+        assert await api.read_lpar_boot_order(
+            hmc, LPAR, system_name_or_uuid=SYSTEM
+        ) == api.BootOrder(LPAR, "web01", "pending", "first", "last")
+
+
+async def test_ssh_reads_preserve_evidence_and_containment(mock_hmc, monkeypatch):
+    fleet(mock_hmc)
+    description = AsyncMock(return_value=STAMP)
+    command = AsyncMock(
+        return_value="lpar_name,time_stamp,refcode\nweb01,now,CA00E105\nweb01,then,ZZZZZZZZ\n"
+    )
+    monkeypatch.setattr("hmcpctl.ssh.profiles.run_hmc_command", description)
+    monkeypatch.setattr("hmcpctl.ssh.refcodes.run_hmc_command", command)
+    async with client() as hmc:
+        with pytest.raises(ValueError):
+            await api.get_lpar_description(hmc, PROFILE, system_name_or_uuid=SYSTEM)
+        description.assert_not_called()
+        assert await api.get_lpar_description(
+            hmc, LPAR, system_name_or_uuid="frame"
+        ) == api.LparDescription(STAMP)
+        assert description.await_args.args[0] is hmc.config
+        for count, error in ((True, TypeError), (0, ValueError), (101, ValueError)):
+            with pytest.raises(error):
+                await api.list_lpar_refcodes(
+                    hmc, LPAR, count, system_name_or_uuid=SYSTEM
+                )
+        command.assert_not_called()
+        known, unknown = await api.list_lpar_refcodes(
+            hmc, LPAR, 2, system_name_or_uuid=SYSTEM
+        )
+        assert known.definition and isinstance(
+            known.definition_source, api.RefcodeSource
+        )
+        assert isinstance(known.definition_source.pdf_pages, tuple)
+        assert unknown == api.RefcodeObservation(
+            "web01", "then", "ZZZZZZZZ", None, None
+        )
+        command.return_value = "lpar_name,time_stamp,refcode\n"
+        assert await api.list_lpar_refcodes(hmc, LPAR, system_name_or_uuid=SYSTEM) == ()
+
+
+async def test_handle_checks_precede_falsey_factory(mock_hmc):
+    class Factory:
+        def __bool__(self):
+            return False
+
+        def __call__(self):
+            raise RuntimeError("custom schedule")
+
+    async with client() as hmc:
+        for segment in ("..", "%2e"):
+            with pytest.raises((api.HMCError, ValueError)):
+                await api.wait_for_job(
+                    hmc,
+                    "abc",
+                    job_href="/rest/api/uom/jobs/" + segment,
+                    polling_factory=Factory(),
+                )
+        with pytest.raises(RuntimeError, match="custom schedule"):
+            await api.wait_for_job(hmc, "abc", polling_factory=Factory())
+
+
+async def test_job_response_requires_identity(mock_hmc):
+    xml = feed(
+        f'<entry><content><Job xmlns="{UOM}"><Status>COMPLETED_OK</Status></Job></content></entry>'
+    )
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=xml)
+    async with client() as hmc:
+        for operation in (api.get_job, api.wait_for_job):
+            with pytest.raises(api.HMCError):
+                await operation(hmc, "abc")
+
+
+async def test_empty_fleet_does_not_establish_capacity(mock_hmc):
+    mock_system_summaries(mock_hmc)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.fetch_capacity_report(hmc)
+
+
+async def test_partition_and_parent_must_agree_with_scope(mock_hmc):
+    fleet(mock_hmc)
+    async with client() as hmc:
+        row = await api.get_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM)
+        assert (
+            row and row.default_profile is None and row.profile_source == "unavailable"
+        )
+        for body in (
+            partition().replace(LPAR, PROFILE),
+            partition().replace(SYSTEM, OFFLINE),
+        ):
+            mock_hmc.get(PARTITION).respond(200, text=feed(body))
+            with pytest.raises(api.HMCError):
+                await api.get_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM)
+
+
+async def test_unreadable_or_unscoped_ssh_identity(mock_hmc, monkeypatch):
+    monkeypatch.setattr(
+        "hmcpctl.ssh.profiles.run_hmc_command", AsyncMock(return_value="wrong")
+    )
+    fleet(mock_hmc)
+    mock_hmc.get(PARTITION).respond(204)
+    async with client() as hmc:
+        for system in ("  ", SYSTEM):
+            with pytest.raises(ValueError):
+                await api.get_lpar_description(hmc, LPAR, system_name_or_uuid=system)
+
+
+async def test_invalid_job_response_identity(mock_hmc):
+    xml = feed(
+        f'<entry><content><Job xmlns="{UOM}"><JobID>bad/id</JobID>'
+        "<Status>COMPLETED_OK</Status></Job></content></entry>"
+    )
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=xml)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_job(hmc, "abc")
+
+
+async def test_ssh_read_refuses_foreign_partition_detail(mock_hmc, monkeypatch):
+    fleet(mock_hmc)
+    mock_hmc.get(PARTITION).respond(200, text=feed(partition().replace(LPAR, PROFILE)))
+    description = AsyncMock(return_value="wrong")
+    monkeypatch.setattr("hmcpctl.ssh.profiles.run_hmc_command", description)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_lpar_description(hmc, LPAR, system_name_or_uuid=SYSTEM)
+    description.assert_not_called()
+
+
+async def test_ambiguous_description_is_not_an_owner(mock_hmc):
+    fleet(
+        mock_hmc, f"<Description>{STAMP}</Description><Description>free</Description>"
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_lpar_ownership(hmc)
+
+
+@pytest.mark.parametrize(
+    "operation", [api.list_systems, api.get_system, api.fetch_capacity_report]
+)
+async def test_foreign_managed_system(mock_hmc, operation):
+    fleet(mock_hmc)
+    mock_hmc.get(FRAME).respond(200, text=feed(captured_system_entry(OFFLINE, "off")))
+    args = (SYSTEM,) if operation is api.get_system else ()
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, *args)
+
+
+async def test_capacity_normalizes_attributes(mock_hmc):
+    fleet(mock_hmc)
+    xml = captured_system_entry(SYSTEM, "frame").replace(
+        "<SystemName>", '<SystemName ksv="v1">'
+    )
+    mock_hmc.get(FRAME).respond(200, text=feed(xml))
+    part = partition().replace("<PartitionState>", '<PartitionState ksv="v1">')
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, text=feed(part))
+    async with client() as hmc:
+        (result,) = await api.fetch_capacity_report(hmc)
+        assert (result.system_name, result.running_lpars) == ("frame", 1)
+
+
+@pytest.mark.parametrize("case", ["header", "next", "offset"])
+@pytest.mark.parametrize(
+    "operation", [api.list_lpars, api.list_vios, api.list_lpar_ownership]
+)
+async def test_partial_partition_inventory(mock_hmc, operation, case):
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    member = partition().replace("LogicalPartition", kind)
+    markers = {
+        "header": "",
+        "next": '<link rel="next" href="?page=2"/>',
+        "offset": "<startIndex>2</startIndex>",
+    }
+    headers = {"Link": '<?page=2>; rel="next"'} if case == "header" else {}
+    mock_hmc.get(f"{FRAME}/{kind}").respond(
+        200, text=feed(markers[case], member), headers=headers
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize("case", ["partition", "atom", "scalar"])
+async def test_identity_conflict_precedes_ownership(mock_hmc, case):
+    row = partition(f"<Description>{STAMP}</Description>")
+    if case == "partition":
+        row = partition(f"<PartitionUUID>{PROFILE}</PartitionUUID>")
+    elif case == "atom":
+        row = row.replace(f"<AtomID>{LPAR}", f"<AtomID>{PROFILE}")
+    else:
+        row = f'''<entry><id>{LPAR}</id><content>
+          <LogicalPartition xmlns="{UOM}">broken</LogicalPartition></content></entry>'''
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, text=feed(row))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_lpar_ownership(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize("operation", [api.get_lpar, api.get_lpar_state])
+async def test_unscoped_name_must_match_before_detail_or_state(mock_hmc, operation):
+    mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(
+        200, text=feed(partition())
+    )
+    quick = mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, text="running"
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "other")
+    assert not quick.called
+
+
+@pytest.mark.parametrize(
+    "operation", [api.get_lpar, api.get_lpar_state, api.get_lpar_description]
+)
+async def test_scoped_name_refuses_partial_or_contradictory_selection(
+    mock_hmc, operation, monkeypatch
+):
+    monkeypatch.setattr(
+        "hmcpctl.ssh.profiles.run_hmc_command", AsyncMock(return_value="wrong")
+    )
+    fleet(mock_hmc)
+    body = partition(f"<PartitionUUID>{PROFILE}</PartitionUUID>")
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, text=feed(body))
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(200, text="running")
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="Conflicting inventory identity"):
+            await operation(hmc, "web01", system_name_or_uuid=SYSTEM)
+
+
+@pytest.mark.parametrize("selector", [LPAR, "web01"])
+async def test_scoped_lookup_matches_exactly_one_row(mock_hmc, selector):
+    fleet(mock_hmc)
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(200, text="running")
+    async with client() as hmc:
+        detail = await api.get_lpar(hmc, selector, system_name_or_uuid=SYSTEM)
+        assert detail and detail.uuid == LPAR and detail.profile_source == "unavailable"
+        assert await api.get_lpar_state(
+            hmc, selector, system_name_or_uuid=SYSTEM
+        ) == api.LparState("running")
+        assert await api.get_lpar(hmc, "other", system_name_or_uuid=SYSTEM) is None
+        with pytest.raises(api.ResourceNotFoundError):
+            await api.get_lpar_state(hmc, "other", system_name_or_uuid=SYSTEM)
+        mock_hmc.get(FRAME + "/LogicalPartition").respond(
+            200, text=feed(partition(), partition())
+        )
+        with pytest.raises((api.HMCError, ValueError)):
+            await api.get_lpar(hmc, selector, system_name_or_uuid=SYSTEM)
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+async def test_job_href_must_be_replayable(mock_hmc, operation):
+    entry = f"""<entry><link rel="SELF" href="/rest/api/uom/LogicalPartition/abc"/>
+      <content><Job xmlns="{UOM}"><Status>COMPLETED_OK</Status></Job></content></entry>"""
+    path = "/rest/api/uom/jobs/abc"
+    mock_hmc.get(path).respond(200, text=feed(entry))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "abc")
+        mock_hmc.get(path).respond(
+            200, text=feed(entry.replace("LogicalPartition", "jobs"))
+        )
+        outcome = await operation(hmc, "abc")
+        assert outcome.job_href == path and outcome.job_id == "abc"
+        assert await operation(hmc, "abc", job_href=outcome.job_href) == outcome
+
+
+async def test_wait_requires_identity_on_every_read(mock_hmc):
+    unknown = f'<entry><content><Job xmlns="{UOM}"><Status>RUNNING</Status></Job></content></entry>'
+    done = unknown.replace("<Status>RUNNING", "<JobID>abc</JobID><Status>COMPLETED_OK")
+    route = mock_hmc.get("/rest/api/uom/jobs/abc").mock(
+        side_effect=[httpx.Response(200, text=feed(row)) for row in (unknown, done)]
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.wait_for_job(
+                hmc, "abc", polling_factory=lambda: api.PollSchedule(3, 1)
+            )
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("stale", [True, False])
+async def test_fingerprint_failure_is_never_absence(mock_hmc, operation, stale):
+    link = "/rest/api/templates/jobs/abc" if stale else None
+    if link:
+        mock_hmc.get(link).respond(404)
+    failure = api.HMCTLSFingerprintError("Certificate fingerprint differs")
+    route = mock_hmc.get("/rest/api/uom/jobs/abc").mock(side_effect=failure)
+    async with client() as hmc:
+        with pytest.raises(api.HMCTLSFingerprintError) as caught:
+            await operation(hmc, "abc", job_href=link)
+    assert caught.value is failure and route.call_count == 1
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize(
+    "case", ["foreign", "duplicate_id", "duplicate_status", "attributed"]
+)
+async def test_job_evidence_precedes_poll_classification(mock_hmc, operation, case):
+    path, response = live_response("rest-job-completed-ok")
+    job_id = path.rsplit("/", 1)[-1]
+    body = response.text
+    if case == "foreign":
+        body = body.replace("JobResponse", "LogicalPartition")
+    elif case == "duplicate_id":
+        body = body.replace("</JobID>", "</JobID><JobID>different</JobID>")
+    elif case == "duplicate_status":
+        body = body.replace("</Status>", "</Status><Status>RUNNING</Status>")
+    else:
+        for field in ("JobID", "Status"):
+            body = body.replace(f"<{field} ", f'<{field} ksv="V1_0" ')
+    mock_hmc.get(path).respond(200, text=body)
+    options = (
+        {"polling_factory": lambda: api.PollSchedule(0, 1)}
+        if operation is api.wait_for_job
+        else {}
+    )
+    async with client() as hmc:
+        if case != "attributed":
+            with pytest.raises(api.HMCError):
+                await operation(hmc, job_id, **options)
+            return
+        result = await operation(hmc, job_id, **options)
+        assert (
+            result.job_id == job_id
+            and result.status == "COMPLETED_OK"
+            and not result.timed_out
+        )
+        assert result.job["Resource"]["JobID"]["text"] == job_id
+
+
+@pytest.mark.parametrize("operation", [api.get_lpar, api.get_lpar_state])
+async def test_name_selection_requires_complete_search(mock_hmc, operation):
+    mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(
+        200, text=feed('<link rel="next" href="?page=2"/>', partition())
+    )
+    quick = mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, text="running"
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "web01")
+    assert not quick.called
+
+
+async def test_complete_search_and_provable_absence(mock_hmc):
+    path = "/rest/api/uom/LogicalPartition/search/(PartitionName==web01)"
+    mock_hmc.get(path).respond(200, text=feed(partition()))
+    async with client() as hmc:
+        result = await api.get_lpar(hmc, "web01")
+        assert result and result.uuid == LPAR and result.system_uuid == SYSTEM
+        mock_hmc.get(path).respond(204)
+        mock_system_summaries(mock_hmc, (SYSTEM, "frame", "operating"))
+        assert await api.get_lpar(hmc, "web01") is None
+        mock_system_summaries(mock_hmc, (SYSTEM, "frame", "power off"))
+        with pytest.raises(api.HMCError):
+            await api.get_lpar(hmc, "web01")
+
+
+@pytest.mark.parametrize(
+    "operation", [api.list_lpars, api.list_vios, api.list_lpar_ownership]
+)
+@pytest.mark.parametrize(
+    "case",
+    ["duplicate", "foreign", "namespace", "payload", "metadata", "base", "parent"],
+)
+async def test_partition_identity_in_original_entry(mock_hmc, case, operation):
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    row = partition().replace("LogicalPartition", kind)
+    if case == "duplicate":
+        row = row.replace("<entry>", f"<entry><id>urn:uuid:{PROFILE}</id>")
+    elif case == "foreign":
+        row = row.replace("https://hmc.test", "https://elsewhere.test")
+    elif case == "namespace":
+        row = row.replace("<id>", '<id xmlns="urn:other">')
+    elif case == "metadata":
+        row = row.replace(
+            f"</{kind}>",
+            f"<Metadata><Atom><AtomID>{PROFILE}</AtomID></Atom></Metadata></{kind}>",
+        )
+    elif case == "base":
+        row = row.replace("<entry>", '<entry xml:base="https://other.test">')
+    elif case == "parent":
+        row = row.replace(
+            '<AssociatedManagedSystem rel="related"',
+            '<AssociatedManagedSystem rel="wrong"',
+        )
+    else:
+        row = row.replace("</content>", "<Other/></content>")
+    mock_hmc.get(f"{FRAME}/{kind}").respond(200, text=feed(row))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize(
+    ("operation", "fixture"),
+    [
+        (api.list_lpars, "rest-lpar-feed-per-system"),
+        (api.list_vios, "rest-ms-vios-feed-media"),
+    ],
+)
+async def test_partition_feed_capture(mock_hmc, operation, fixture):
+    captured = live_fixture(fixture)
+    path = captured["path"]
+    mock_hmc.get(path).respond(200, text=captured["body"])
+    async with client() as hmc:
+        result = await operation(hmc, path.split("/")[-2])
+        assert result.entries
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["wrong_uuid", "wrong_system", "pending_system", "kind", "name", "partition_uuid"],
+)
+async def test_boot_order_rejects_mixed_identity(mock_hmc, case):
+    fleet(mock_hmc)
+    boot = "<BootListInformation><PendingBootString>p</PendingBootString><BootDeviceList>first</BootDeviceList></BootListInformation>"
+    entry = partition(boot).replace("<entry>", f'<entry xmlns="{ATOM}">')
+    advanced = entry
+    pending = entry
+    if case == "wrong_uuid":
+        advanced = entry.replace(LPAR, PROFILE).replace("first", "foreign")
+    elif case == "wrong_system":
+        advanced = entry.replace(SYSTEM, OFFLINE)
+    elif case == "pending_system":
+        pending = entry.replace(SYSTEM, OFFLINE)
+    elif case == "kind":
+        advanced = entry.replace("LogicalPartition", "VirtualIOServer")
+    elif case == "name":
+        advanced = pending = entry.replace("web01", "renamed")
+    else:
+        pending = entry.replace(
+            "</LogicalPartition>",
+            f"<PartitionUUID>{PROFILE}</PartitionUUID></LogicalPartition>",
+        )
+    mock_hmc.get(PARTITION).mock(
+        side_effect=[
+            httpx.Response(200, text=advanced),
+            httpx.Response(200, text=pending),
+        ]
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.read_lpar_boot_order(hmc, "web01", system_name_or_uuid=SYSTEM)
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("fallback", [True, False])
+@pytest.mark.parametrize(
+    "case", ["entries", "content", "status", "identifier", "page", "header", "extra"]
+)
+async def test_job_envelope_before_projection(mock_hmc, operation, fallback, case):
+    path = "/rest/api/uom/jobs/abc"
+    link = "/rest/api/templates/jobs/abc" if fallback else None
+    if link:
+        mock_hmc.get(link).respond(404)
+    data = f'<Job xmlns="{UOM}"><JobID>abc</JobID><Status>COMPLETED_OK</Status></Job>'
+    entry = f"<entry><id>abc</id><content>{data}</content></entry>"
+    other = entry.replace("COMPLETED_OK", "RUNNING")
+    bodies = {
+        "entries": feed(entry, other),
+        "content": feed(
+            entry.replace(
+                "<content>",
+                f"<content>{data.replace('COMPLETED_OK', 'RUNNING')}</content><content>",
+            )
+        ),
+        "status": feed(
+            entry.replace(
+                ">COMPLETED_OK<", "><text>COMPLETED_OK</text><Status>RUNNING</Status><"
+            )
+        ),
+        "identifier": feed(
+            entry.replace("<JobID>abc", "<JobID><text>abc</text><JobID>other</JobID>")
+        ),
+        "page": feed(entry, '<link rel="next" href="?next"/>'),
+        "header": feed(entry),
+        "extra": feed(entry.replace("</content>", f"{data}</content>")),
+    }
+    headers = {"Content-Range": "bytes 0-10/40"} if case == "header" else {}
+    mock_hmc.get(path).respond(200, text=bodies[case], headers=headers)
+    options = (
+        {"polling_factory": lambda: api.PollSchedule(0, 1)}
+        if operation is api.wait_for_job
+        else {}
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "abc", job_href=link, **options)
+
+
+async def test_job_empty_feed_and_bare_resource(mock_hmc):
+    path = "/rest/api/uom/jobs/abc"
+    mock_hmc.get(path).respond(200, text=feed())
+    async with client() as hmc:
+        assert not (await api.get_job(hmc, "abc")).found
+        bare = f'<Job xmlns="{UOM}"><JobID>abc</JobID><Status>RUNNING</Status></Job>'
+        mock_hmc.get(path).respond(200, text=bare)
+        assert (await api.get_job(hmc, "abc")).status == "RUNNING"
+
+
+@pytest.mark.parametrize("case", ["link", "range", "field", "duplicate"])
+async def test_incomplete_parent_feed_never_proves_coverage(mock_hmc, case):
+    fleet(mock_hmc)
+    row = f'{{"UUID":"{SYSTEM}","SystemName":"frame","State":"operating"}}'
+    headers = {
+        "link": {"Link": "<?page=2>; rel=next"},
+        "range": {"Content-Range": "bytes 0-10/30"},
+    }
+    body = {
+        "field": row.replace("{", '{"UUID":"x",'),
+        "duplicate": row + "," + row,
+    }.get(case, row)
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        200, text=f"[{body}]", headers=headers.get(case, {})
+    )
+    mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(204)
+    async with client() as hmc:
+        for operation, args in [
+            (api.list_lpars, ()),
+            (api.list_vios, ()),
+            (api.list_lpar_ownership, ()),
+            (api.list_systems, ()),
+            (api.fetch_capacity_report, ()),
+            (api.get_system, ("frame",)),
+            (api.get_lpar, ("missing",)),
+            (api.list_lpars, ("frame",)),
+        ]:
+            with pytest.raises(api.HMCError):
+                await operation(hmc, *args)
+
+
+@pytest.mark.parametrize(
+    "operation", [api.get_lpar, api.get_lpar_description, api.list_lpar_refcodes]
+)
+@pytest.mark.parametrize("case", ["kind", "parent", "self", "multiple", "wrong_name"])
+async def test_checked_detail_precedes_ssh(mock_hmc, monkeypatch, operation, case):
+    fleet(mock_hmc)
+    command = AsyncMock(return_value="")
+    for module in ("profiles", "refcodes"):
+        monkeypatch.setattr(f"hmcpctl.ssh.{module}.run_hmc_command", command)
+    row = partition()
+    changes = {
+        "kind": row.replace("LogicalPartition", "VirtualIOServer"),
+        "parent": row.replace(
+            "<entry>",
+            f'<entry><link rel="SELF" href="/rest/api/uom/ManagedSystem/{OFFLINE}/LogicalPartition/{LPAR}"/>',
+        ),
+        "self": row.replace(
+            "<entry>", f'<entry><link rel="SELF" href="https://other.test{PARTITION}"/>'
+        ),
+        "multiple": row + row.replace(LPAR, PROFILE),
+        "wrong_name": row.replace("web01", "web02"),
+    }
+    mock_hmc.get(PARTITION).respond(200, text=feed(changes[case]))
+    selector = LPAR if operation is api.get_lpar else "web01"
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, selector, system_name_or_uuid=SYSTEM)
+    command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", [api.list_lpars, api.list_vios, api.get_lpar])
+async def test_self_link_origin_before_selection(mock_hmc, operation):
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    row = partition().replace("LogicalPartition", kind)
+    row = row.replace(
+        "<entry>",
+        f'<entry><link rel="SELF" href="https://other.test{FRAME}/{kind}/{LPAR}"/>',
+    )
+    selector = SYSTEM
+    if operation is api.get_lpar:
+        selector = "web01"
+        mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(
+            200, text=feed(row)
+        )
+    else:
+        mock_hmc.get(f"{FRAME}/{kind}").respond(200, text=feed(row))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, selector)
+
+
+@pytest.mark.parametrize("bare", [False, True])
+async def test_pending_boot_identity_in_original_envelope(mock_hmc, bare):
+    fleet(mock_hmc)
+    extra = "<BootListInformation><PendingBootString>p</PendingBootString></BootListInformation>"
+    entry = partition(extra).replace("<entry>", f'<entry xmlns="{ATOM}">')
+    pending = entry.replace(f"urn:uuid:{LPAR}", f"urn:uuid:{PROFILE}")
+    if bare:
+        pending = pending.split('uom+xml">')[1].split("</content>")[0]
+    mock_hmc.get(PARTITION).mock(
+        side_effect=[httpx.Response(200, text=entry), httpx.Response(200, text=pending)]
+    )
+    async with client() as hmc:
+        if bare:
+            assert (
+                await api.read_lpar_boot_order(hmc, LPAR, system_name_or_uuid=SYSTEM)
+            ).pending_boot_string == "p"
+        else:
+            with pytest.raises(api.HMCError):
+                await api.read_lpar_boot_order(hmc, LPAR, system_name_or_uuid=SYSTEM)
+
+
+async def test_named_ssh_requires_unique_partition_for_uuid(mock_hmc, monkeypatch):
+    fleet(mock_hmc)
+    command = AsyncMock(return_value="")
+    monkeypatch.setattr("hmcpctl.ssh.profiles.run_hmc_command", command)
+    mock_hmc.get(f"{FRAME}/LogicalPartition").respond(
+        200, text=feed(partition(), partition().replace(LPAR, PROFILE))
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="ambiguous"):
+            await api.get_lpar_description(hmc, LPAR, system_name_or_uuid=SYSTEM)
+    command.assert_not_awaited()
+
+
+async def test_distinct_system_kind(mock_hmc):
+    fleet(mock_hmc)
+    body = captured_system_entry(SYSTEM, "frame").replace(
+        "ManagedSystem", "VirtualIOServer"
+    )
+    mock_hmc.get(FRAME).respond(200, text=feed(body))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_system(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize("order", [("abc", "other"), ("other", "abc")])
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_competing_job_paths(mock_hmc, order, operation, stale):
+    links = "".join(
+        f'<link rel="SELF" href="/rest/api/uom/jobs/{job}"/>' for job in order
+    )
+    body = feed(
+        f'<entry>{links}<content><Job xmlns="{UOM}"><Status>COMPLETED_OK</Status></Job></content></entry>'
+    )
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=body)
+    link = "/rest/api/templates/jobs/abc" if stale else None
+    if link:
+        mock_hmc.get(link).respond(404)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await operation(hmc, "abc", job_href=link)
+
+
+@pytest.mark.parametrize("case", ["description", "attr", "parent", "state", "padding"])
+async def test_original_partition_fields(mock_hmc, case):
+    field = {
+        "description": f"<Description>other<text>{STAMP}</text></Description>",
+        "attr": f'<Description text="{STAMP}"/>',
+    }.get(case, "")
+    row = partition(field)
+    if case == "parent":
+        row = row.replace(
+            'href="https://hmc.test:443',
+            f'href="{FRAME.replace(SYSTEM, OFFLINE)}" xmlns:x="other" x:href="https://hmc.test:443',
+        )
+    if case == "padding":
+        row = row.replace("web01", " web01 ")
+    if case == "state":
+        row = row.replace("running", "<text>running</text>")
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, text=feed(row))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_lpar_ownership(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize("case", ["multiple", "ids", "self", "capacity", "padding"])
+async def test_original_system_evidence(mock_hmc, case):
+    fleet(mock_hmc)
+    row = captured_system_entry(SYSTEM, "frame")
+    if case == "multiple":
+        row += row.replace(SYSTEM, OFFLINE)
+    elif case == "padding":
+        row = row.replace(">frame<", "> frame <")
+    elif case == "capacity":
+        row = row.replace(">131072<", "><text>131072</text><")
+    elif case == "ids":
+        row = row.replace("<entry>", f"<entry><id>{OFFLINE}</id>")
+    else:
+        row = row.replace(
+            "<entry>",
+            f'<entry><link rel="SELF" href="{FRAME.replace(SYSTEM, OFFLINE)}"/>',
+        )
+    mock_hmc.get(FRAME).respond(200, text=feed(row))
+    async with client() as hmc:
+        with pytest.raises((api.HMCError, ValueError)):
+            await api.fetch_capacity_report(hmc)
+
+
+@pytest.mark.parametrize("case", ["summary", "search", "valid", "multiple"])
+async def test_hardware_property_recovery(mock_hmc, case):
+    summary = [{"UUID": SYSTEM, "SystemName": "frame", "State": "operating"}]
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+        side_effect=[
+            httpx.Response(200, json=summary),
+            httpx.Response(401 if case == "summary" else 200, json=summary),
+        ]
+    )
+    mock_hmc.get(FRAME).respond(500, text="Nested path contains null property")
+    row = captured_system_entry(SYSTEM, "frame")
+    mock_hmc.get(path__startswith="/rest/api/uom/ManagedSystem/search/").respond(
+        401 if case == "search" else 200,
+        text=feed(row, row if case == "multiple" else ""),
+    )
+    async with client() as hmc:
+        if case == "valid":
+            assert (await api.get_system(hmc, SYSTEM)).uuid == SYSTEM
+        else:
+            with pytest.raises(api.HMCError) as error:
+                await api.get_system(hmc, SYSTEM)
+            if case != "multiple":
+                assert error.value.status_code == 401
+
+
+@pytest.mark.parametrize("selector,scope", [(LPAR, None), ("web01", SYSTEM)])
+@pytest.mark.parametrize("status,value", [(200, "running"), (204, "")])
+async def test_checked_quick_state(mock_hmc, selector, scope, status, value):
+    fleet(mock_hmc)
+    path = PARTITION + "/quick/PartitionState"
+    mock_hmc.get(path).respond(
+        status, text=value, headers={"Content-Range": "bytes 10-16/17"}
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_lpar_state(hmc, selector, system_name_or_uuid=scope)
+        mock_hmc.get(path).respond(status, text='"running"' if value else "")
+        result = await api.get_lpar_state(hmc, selector, system_name_or_uuid=scope)
+        assert result.value == (value or None)
+
+
+@pytest.mark.parametrize("field", ["UUID", "SystemName", "State"])
+async def test_sparse_summary_never_invents_xml_scalars(mock_hmc, field):
+    row = {"UUID": SYSTEM, "State": "power off", "SystemName": "test"}
+    row[field] = {"text": row[field]}
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, json=[row])
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_systems(hmc)
+
+
+async def test_annotated_boot_and_description(mock_hmc):
+    fields = """<Description ksv="V1"/>
+    <BootListInformation><PendingBootString ksv="V1">pending</PendingBootString>
+    <BootDeviceList ksv="V1">first</BootDeviceList>
+    <LastBootedDeviceString ksv="V1">last</LastBootedDeviceString></BootListInformation>"""
+    fleet(mock_hmc, fields)
+    row = partition(fields).replace("<PartitionName>", '<PartitionName ksv="V1">')
+    mock_hmc.get(PARTITION).respond(200, text=feed(row))
+    async with client() as hmc:
+        assert await api.read_lpar_boot_order(
+            hmc, LPAR, system_name_or_uuid=SYSTEM
+        ) == api.BootOrder(LPAR, "web01", "pending", "first", "last")
+        (owner,) = (await api.list_lpar_ownership(hmc, SYSTEM)).entries
+        assert owner.description == "" and owner.unparsed and owner.caller_token is None
+
+
+@pytest.mark.parametrize(
+    "operation", [api.get_lpar_description, api.list_lpar_refcodes]
+)
+@pytest.mark.parametrize("lengths", [(1048577, 0), (0, 1048577), (524288, 524289)])
+async def test_ssh_overflow(mock_hmc, monkeypatch, operation, lengths):
+    fleet(mock_hmc)
+    conn, _ = bounded_connection(monkeypatch, b"x" * lengths[0], b"y" * lengths[1])
+    async with client() as hmc:
+        with pytest.raises(api.HMCCLIError, match="exceeded 1048576 output bytes"):
+            await operation(hmc, LPAR, system_name_or_uuid=SYSTEM)
+        conn.abort.assert_called_once()
+
+
+async def test_partition_guard_precedes_state_read(mock_hmc):
+    def refuse(uuid):
+        assert uuid == LPAR
+        raise api.HoldRefused("occupied", "retry")
+
+    quick = mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, text="running"
+    )
+    async with client() as hmc:
+        with (
+            guarding_partitions(PartitionGuard(refuse, lambda: True)),
+            pytest.raises(api.HoldRefused) as caught,
+        ):
+            await api.get_lpar_state(hmc, LPAR)
+        assert caught.value.reason == "occupied" and not quick.called
+        assert (await api.get_lpar_state(hmc, LPAR)).value == "running"
+
+
+@pytest.mark.parametrize(
+    "operation", [api.list_lpars, api.list_vios, api.list_lpar_ownership]
+)
+@pytest.mark.parametrize("code", [204, 200])
+@pytest.mark.parametrize("state", ["operating", "recovery", "expired"])
+async def test_empty_scoped_feed_checks_parent(mock_hmc, operation, code, state):
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    mock_hmc.get(FRAME + "/" + kind).respond(code, text="" if code == 204 else feed())
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        401 if state == "expired" else 200,
+        json=[{"UUID": SYSTEM, "State": state, "SystemName": "frame"}],
+    )
+    async with client() as hmc:
+        if state == "operating":
+            assert (await operation(hmc, SYSTEM)).entries == ()
+        else:
+            with pytest.raises(api.HMCError) as caught:
+                await operation(hmc, SYSTEM)
+            if state == "expired":
+                assert caught.value.status_code == 401
+
+
+@pytest.mark.parametrize("port", [12443, 443])
+async def test_profile_association_uses_port_fallback(port):
+    with respx.mock(assert_all_called=False) as router:
+        base = "https://hmc.test:12443"
+        logon = "/rest/api/web/Logon"
+        router.put(url__regex=r"https://hmc\.test/rest/api/web/Logon").mock(
+            side_effect=httpx.ConnectError("unreachable")
+        )
+        router.put(base + logon).respond(200, text=LOGON_RESPONSE)
+        router.delete(base + logon).respond(204)
+        part = partition("<DefaultProfileName>saved</DefaultProfileName>").replace(
+            "https://hmc.test:443", base
+        )
+        router.get(base + PARTITION).respond(200, text=feed(part))
+        router.get(base + FRAME + "/LogicalPartition").respond(200, text=feed(part))
+        profile = f"""<entry xmlns="{ATOM}"><id>urn:uuid:{PROFILE}</id><content>
+        <LogicalPartitionProfile xmlns="{UOM}" schemaVersion="V1_0">
+        <Metadata><Atom><AtomID>{PROFILE}</AtomID><AtomCreated>created</AtomCreated></Atom></Metadata>
+        <AssociatedPartition href="https://hmc.test:{port}{PARTITION}"/>
+        <ProfileName>saved</ProfileName>
+        <ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>
+        <SettingID>17</SettingID>
+        </LogicalPartitionProfile></content></entry>"""
+        path = base + PARTITION + "/LogicalPartitionProfile"
+        router.get(path).respond(200, text=feed(profile))
+        router.get(path + "/" + PROFILE).respond(200, text=profile)
+        async with client() as hmc:
+            listed = await api.get_lpar(hmc, LPAR)
+            assert listed and listed.profile_source == (
+                "ok" if port == 12443 else "unavailable"
+            )
+
+
+@pytest.mark.parametrize("name", ["web01", "other"])
+async def test_missing_name_cannot_prove_exact_selection(mock_hmc, name):
+    fleet(mock_hmc)
+    other = captured_lpar_entry(PROFILE, "second").replace(
+        "<PartitionName>second</PartitionName>", ""
+    )
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(
+        200, text=feed(partition(), other)
+    )
+    async with client() as hmc:
+        listing = await api.list_lpars(hmc, SYSTEM)
+        assert listing.entries[1].name is None
+        with pytest.raises(api.HMCError):
+            await api.get_lpar(hmc, name, system_name_or_uuid=SYSTEM)
+
+
+async def test_capacity_checks_free_units_before_rounding(mock_hmc):
+    fleet(mock_hmc)
+    row = captured_system_entry(SYSTEM, "frame", available_proc="20.00001")
+    mock_hmc.get(FRAME).respond(200, text=feed(row))
+    async with client() as hmc:
+        with pytest.raises(ValueError):
+            await api.fetch_capacity_report(hmc)
