@@ -99,6 +99,8 @@ def test_smoke_rejects_a_module_only_library_cli_failure(tmp_path, monkeypatch):
         "api.fetch_capacity_report = fetch_capacity_report",
         "api.HMCClient = None",
         "api.HMCConfig = None",
+        "api.LparState.__init__ = lambda self: None",
+        "api.ResourceSnapshot.__init__ = lambda self, *args: None",
         "api.TLSVerificationDisabledWarning = None",
     ],
 )

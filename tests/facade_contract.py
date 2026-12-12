@@ -183,6 +183,7 @@ def check_model(name: str) -> None:
     model = getattr(api, name)
     assert model.__dataclass_params__.frozen
     actual = []
+    parameters = []
     for field in dataclasses.fields(model):
         assert field.init and not field.kw_only
         assert field.default_factory is dataclasses.MISSING
@@ -190,7 +191,18 @@ def check_model(name: str) -> None:
             "" if field.default is dataclasses.MISSING else f" = {field.default!r}"
         )
         actual.append(f"{field.name}: {field.type}{default}")
+        parameters.append(
+            inspect.Parameter(
+                field.name,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                annotation=field.type,
+                default=inspect.Parameter.empty
+                if field.default is dataclasses.MISSING
+                else field.default,
+            )
+        )
     assert tuple(actual) == FIELDS[name]
+    assert list(inspect.signature(model).parameters.values()) == parameters
 
 
 def check_errors() -> None:
