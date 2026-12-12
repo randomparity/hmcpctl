@@ -473,7 +473,7 @@ async def test_one_fixed_case_independent_oracle_cleanup_and_no_runtime(
         assert deletes[0][1]["vios_name_or_uuid"] == FRESH
     assert len(e.state.observations) == 1
     assert e.state.observations[0]["observation"]["cleanup"] == "passed"
-    import promote_live_observations as promotion
+    import hardware_matrix as matrix
     from capability_evidence import registry as capability_registry
 
     sites = capability_registry.discover_observation_sites()
@@ -489,11 +489,11 @@ async def test_one_fixed_case_independent_oracle_cleanup_and_no_runtime(
     observation = e.state.observations[0]
     assert observation["operation"] == operation
     assert observation["observation"]["scenario"] == scenario
-    promotion._invocation(observation, run, sites)
+    matrix.validate_invocation(observation, run, sites)
     relabelled = deepcopy(observation)
     relabelled["observation"]["scenario"] = other_scenario
-    with pytest.raises(promotion.PromotionError, match="invocation"):
-        promotion._invocation(relabelled, run, sites)
+    with pytest.raises(matrix.MatrixError, match="invocation"):
+        matrix.validate_invocation(relabelled, run, sites)
     assert all(
         c["phase"]
         in {

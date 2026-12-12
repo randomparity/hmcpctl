@@ -117,7 +117,7 @@ class ToolEntry:
     name: str
     summary: str
     effect: str
-    maturity: dict[str, str]
+    maturity: dict[str, Any]
     input_schema: dict[str, Any] | None = None
 
 

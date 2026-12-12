@@ -8,10 +8,10 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_add_network_adapter` | `mutate` | `adapter.add_network` | `lpar` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Add a virtual Ethernet adapter to an LPAR; active LPARs require RMC. |
-| `hmc_add_vfc_adapter` | `mutate` | `adapter.add_vfc` | `lpar` | `implemented` | `unevidenced` | `existing-runtime-guards` | Add an NPIV virtual Fibre Channel client adapter to an LPAR. |
-| `hmc_add_vscsi_adapter` | `mutate` | `adapter.add_vscsi` | `lpar` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Add a virtual SCSI client adapter paired to a VIOS server slot. |
-| `hmc_delete_adapter` | `destructive` | `adapter.delete` | `lpar` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Remove an adapter by UUID, detaching its network or storage path. |
-| `hmc_get_adapter` | `read` | `adapter.get` | `lpar` | `implemented` | `unevidenced` | `existing-runtime-guards` | Read one vSCSI or vFC client adapter of an LPAR, with its paired identity. |
-| `hmc_list_adapters` | `read` | `adapter.list` | `lpar` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List one LPAR's virtual adapters of the selected adapter type. |
-| `hmc_update_network_adapter` | `mutate` | `adapter.update_network` | `lpar` | `implemented` | `unevidenced` | `existing-runtime-guards` | Update one contained running client Ethernet adapter with one native attempt. |
+| `hmc_add_network_adapter` | `mutate` | `adapter.add_network` | `lpar` | `implemented` | `hardware-verified (last 2026-10-07T21:33:28Z)` | `existing-runtime-guards` | Add a virtual Ethernet adapter to an LPAR; active LPARs require RMC. |
+| `hmc_add_vfc_adapter` | `mutate` | `adapter.add_vfc` | `lpar` | `implemented` | `hardware-verified (last 2026-11-19)` | `existing-runtime-guards` | Add an NPIV virtual Fibre Channel client adapter to an LPAR. |
+| `hmc_add_vscsi_adapter` | `mutate` | `adapter.add_vscsi` | `lpar` | `implemented` | `hardware-verified (last 2026-11-19)` | `existing-runtime-guards` | Add a virtual SCSI client adapter paired to a VIOS server slot. |
+| `hmc_delete_adapter` | `destructive` | `adapter.delete` | `lpar` | `implemented` | `hardware-verified (last 2026-11-19)` | `existing-runtime-guards` | Remove an adapter by UUID, detaching its network or storage path. |
+| `hmc_get_adapter` | `read` | `adapter.get` | `lpar` | `implemented` | `hardware-verified (last 2026-11-19)` | `existing-runtime-guards` | Read one vSCSI or vFC client adapter of an LPAR, with its paired identity. |
+| `hmc_list_adapters` | `read` | `adapter.list` | `lpar` | `implemented` | `hardware-verified (last 2026-10-07T11:36:47Z)` | `existing-runtime-guards` | List one LPAR's virtual adapters of the selected adapter type. |
+| `hmc_update_network_adapter` | `mutate` | `adapter.update_network` | `lpar` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Update one contained running client Ethernet adapter with one native attempt. |

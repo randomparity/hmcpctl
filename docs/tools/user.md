@@ -8,8 +8,8 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_create_user` | `mutate` | `user.create` | `user` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Create a documented UOM UserProfile below a management console. |
-| `hmc_delete_user` | `destructive` | `user.delete` | `user` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Permanently delete a UOM UserProfile identified by UUID. |
-| `hmc_get_user` | `read` | `user.get` | `user` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Get a UserProfile by its management-console and profile UUIDs. |
-| `hmc_list_users` | `read` | `user.list` | `console` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | List UserProfile children of a management console. |
-| `hmc_modify_user` | `mutate` | `user.modify` | `user` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Modify supplied fields of a UOM UserProfile identified by UUID. |
+| `hmc_create_user` | `mutate` | `user.create` | `user` | `implemented` | `hardware-verified (last 2026-10-07T18:37:01Z)` | `existing-runtime-guards` | Create a documented UOM UserProfile below a management console. |
+| `hmc_delete_user` | `destructive` | `user.delete` | `user` | `implemented` | `hardware-verified (last 2026-10-07T18:37:01Z)` | `existing-runtime-guards` | Permanently delete a UOM UserProfile identified by UUID. |
+| `hmc_get_user` | `read` | `user.get` | `user` | `implemented` | `hardware-verified (last 2026-10-07T18:37:01Z)` | `existing-runtime-guards` | Get a UserProfile by its management-console and profile UUIDs. |
+| `hmc_list_users` | `read` | `user.list` | `console` | `implemented` | `hardware-verified (last 2026-10-07T18:34:48Z)` | `existing-runtime-guards` | List UserProfile children of a management console. |
+| `hmc_modify_user` | `mutate` | `user.modify` | `user` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Modify supplied fields of a UOM UserProfile identified by UUID. |

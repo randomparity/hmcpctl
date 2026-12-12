@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import hashlib
 import json
 import os
 import re
@@ -170,7 +169,7 @@ class _ScriptedSriovState(runner.RunState):
         self._responses = iter(responses)
         self.calls: list[tuple[str, dict[str, object]]] = []
 
-    async def call(self, _client, tool, *, expected=(), reuse_gaps=True, **kwargs):
+    async def call(self, _client, tool, *, expected=(), **kwargs):
         self.calls.append((tool, kwargs))
         expected_tool, status, data = next(self._responses)
         assert tool == expected_tool
@@ -961,9 +960,12 @@ async def test_pcm_declarations_match_only_authority() -> None:
     assert rows["hmc_processed_metric_links"] == "FAIL"
     assert rows["hmc_aggregated_metric_links"] == "FAIL"
     assert rows["hmc_list_partition_templates"] == "FAIL"
-    assert [
-        (gap["operation"], gap["missing_scope"]["variant"]) for gap in state.gaps
-    ] == [("pcm.get_preferences", "pcm-authority")]
+    assert (
+        next(row for row in state.results if row["tool"] == "hmc_get_pcm_preferences")[
+            "note"
+        ]
+        == metrics._PREFERENCES_AUTHORITY.reason
+    )
     scenario_validation.validate_declared_outcomes(runner._SCENARIO_MODULES)
 
 
@@ -1086,7 +1088,7 @@ class _CoupledPcmState(runner.RunState):
         self.counts = {"hmc_get_pcm_preferences": 0, "hmc_set_pcm_preferences": 0}
         self.failure = failure
 
-    async def call(self, _client, tool, *, expected=(), reuse_gaps=True, **kwargs):
+    async def call(self, _client, tool, *, expected=(), **kwargs):
         self.calls.append((tool, kwargs))
         self.counts[tool] += 1
         if self.failure == (tool, self.counts[tool]):
@@ -3766,12 +3768,9 @@ async def test_later_invalid_declaration_stops_run_before_client(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("transient", [False, True])
-def test_matching_gap_is_separate_from_evidence(transient):
-    from dataclasses import replace
-
+def test_matching_limitation_is_skipped_without_confirmation_state():
     state = runner.RunState()
-    expected = replace(metrics._PREFERENCES_AUTHORITY, transient=transient)
+    expected = metrics._PREFERENCES_AUTHORITY
     for _ in range(2):
         state.record_with_expected(
             5,
@@ -3782,10 +3781,9 @@ def test_matching_gap_is_separate_from_evidence(transient):
         )
     assert state.observations == []
     assert {row["result"] for row in state.results} == {"skipped"}
-    assert len(state.gaps) == (0 if transient else 1)
-    if not transient:
-        assert state.gaps[0]["operation"] == expected.operation
-        assert state.gaps[0]["missing_scope"]["variant"] == expected.variant
+    assert len(state.results) == 2
+    assert all(row["note"] == expected.reason for row in state.results)
+    assert "gaps" not in runner.RunState.__dataclass_fields__
 
 
 @pytest.mark.asyncio
@@ -3873,25 +3871,9 @@ def test_repeated_validation_judges_the_declarations_it_is_given():
 
 
 @pytest.mark.asyncio
-async def test_current_gap_skips_call_without_refreshing_confirmation():
-    expected = metrics._PREFERENCES_AUTHORITY
-    state = runner.RunState(known_gaps={(expected.operation, expected.variant)})
-    client = _ScriptedClient(result={})
-    status, data = await state.call(
-        client, "hmc_get_pcm_preferences", expected=[expected]
-    )
-    state.record_with_expected(5, "hmc_get_pcm_preferences", status, data, [expected])
-    assert client.calls == []
-    assert state.results[0]["status"] == "SKIP"
-    assert "known gap" in state.results[0]["note"]
-    assert state.observations == state.gaps == []
-
-
-@pytest.mark.asyncio
-async def test_invalid_dispatch_precedes_known_gap():
+async def test_invalid_dispatch_precedes_declared_limitation():
     expected = metrics._PREFERENCES_AUTHORITY
     state = runner.RunState(
-        known_gaps={(expected.operation, expected.variant)},
         schemas={"hmc_get_pcm_preferences": {"properties": {}}},
     )
     status, data = await state.call(
@@ -3903,77 +3885,7 @@ async def test_invalid_dispatch_precedes_known_gap():
     state.record_with_expected(5, "hmc_get_pcm_preferences", status, data, [expected])
     assert state.results[0]["status"] == "FAIL"
     assert data.exception_type == "InvalidDispatch"
-    assert state.observations == state.gaps == []
-
-
-def test_gap_output_can_be_copied_and_loaded_for_next_run(tmp_path):
-    repo = _live_repo(tmp_path)
-    expected = metrics._PREFERENCES_AUTHORITY
-    state = runner.RunState()
-    state.record_with_expected(
-        5,
-        "hmc_get_pcm_preferences",
-        "FAIL",
-        observation.classify_failure(RuntimeError("HTTP 403")),
-        [expected],
-    )
-    destination = repo / "test-results-gaps-observations.json"
-    assert evidence.emit_observations(
-        state, destination, ("V10R3", "POWER10"), "(not set)", repo
-    )
-    emitted = json.loads(destination.read_text())
-    assert len(emitted) == 1 and set(emitted[0]) == {"operation", "missing_scope"}
-    catalog = repo / "maturity.json"
-    catalog.write_text(
-        json.dumps(
-            {
-                "format_version": capability_schema.MATURITY_FORMAT_VERSION,
-                "admission_policy": "existing-runtime-guards",
-                "operations": [
-                    {
-                        "operation": expected.operation,
-                        "implementation": {
-                            "state": "absent",
-                            "implemented_scope": [],
-                            "missing_scope": [emitted[0]["missing_scope"]],
-                        },
-                        "evidence": [],
-                    }
-                ],
-            }
-        )
-    )
-    assert evidence.load_known_gaps(("V10R3", "POWER10"), repo, catalog) == {
-        (expected.operation, expected.variant)
-    }
-    assert evidence.load_known_gaps(("V10R4", "POWER10"), repo, catalog) == set()
-    assert evidence.load_known_gaps(None, repo, catalog) == set()
-    document = json.loads(catalog.read_text())
-    scope = document["operations"][0]["implementation"]["missing_scope"][0]
-    scope["confirmation"]["observed_at"] = "1970-01-01T00:00:00Z"
-    catalog.write_text(json.dumps(document))
-    assert evidence.load_known_gaps(("V10R3", "POWER10"), repo, catalog) == set()
-    del scope["confirmation"]
-    catalog.write_text(json.dumps(document))
-    assert evidence.load_known_gaps(("V10R3", "POWER10"), repo, catalog) == set()
-
-
-@pytest.mark.parametrize(
-    "records", [[None], [{"operation": "unknown.operation"}], "invalid"]
-)
-def test_invalid_gap_catalog_fails_even_without_environment(tmp_path, records):
-    catalog = tmp_path / "maturity.json"
-    catalog.write_text(
-        json.dumps(
-            {
-                "format_version": capability_schema.MATURITY_FORMAT_VERSION,
-                "admission_policy": "existing-runtime-guards",
-                "operations": records,
-            }
-        )
-    )
-    with pytest.raises(ValueError, match="invalid gap catalog"):
-        evidence.load_known_gaps(None, tmp_path, catalog)
+    assert state.observations == []
 
 
 def test_classify_failure_reads_the_message_not_the_traceback():
@@ -5826,11 +5738,6 @@ async def test_ordinary_dispatch_preserves_active_and_final_netboot_files(
     repo = tmp_path / "source"
     repo.mkdir()
     _live_repo(repo)
-    catalog = repo / "docs/capabilities/maturity.json"
-    catalog.parent.mkdir(parents=True)
-    catalog.write_bytes(
-        (Path(__file__).parents[1] / "docs/capabilities/maturity.json").read_bytes()
-    )
     monkeypatch.setattr(evidence, "repository_root", lambda: repo)
     monkeypatch.setenv("HMC_SCHEMA_VERSION", "V1_0")
 
@@ -7215,7 +7122,6 @@ async def test_st1_records_each_scoped_read_as_a_passed_observation(monkeypatch)
     ]
     assert observed["lpar.plan"]["scenario"] == "st1-lpar-plan"
     assert state.artifacts.system_uuid == _ST1_SYSTEM_UUID
-    assert not state.gaps
 
 
 @pytest.mark.parametrize(
@@ -7553,12 +7459,11 @@ async def test_st1_null_property_500_on_a_system_read_fails_closed(monkeypatch):
     assert all(dispatched[tool] == [] for tool in reads)
     rows = {row["tool"]: row["status"] for row in state.results}
     assert {rows[tool] for tool in reads} == {"FAIL"}
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
 async def test_st1_undeclared_failure_is_a_failed_observation(monkeypatch):
-    state, observed = await _run_st1(
+    _state, observed = await _run_st1(
         monkeypatch,
         {
             "hmc_list_systems": ("FAIL", _failure("HMCError: Unauthorized (HTTP 401)")),
@@ -7569,7 +7474,6 @@ async def test_st1_undeclared_failure_is_a_failed_observation(monkeypatch):
     assert observed["system.list"]["result"] == "failed"
     assert observed["system.list"]["assertions"] == []
     assert observed["lpar.plan"]["result"] == "failed"
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -7621,7 +7525,6 @@ async def test_user_inventory_records_a_refusal_as_a_failure(monkeypatch):
     await users.inventory_users(None, state)
 
     assert [row["status"] for row in state.results] == ["FAIL"]
-    assert state.gaps == []
 
 
 @pytest.mark.asyncio
@@ -8027,7 +7930,6 @@ async def test_st14_cleanup_uses_scoped_delete_and_independent_exact_inventory(
         if row["tool"] == "hmc_delete_virtual_disk (fixture)"
     ]
     assert [row["status"] for row in removals] == (["PASS"] if present else [])
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -8081,7 +7983,6 @@ async def test_st14_cleanup_delete_failures_are_fail_and_stop(monkeypatch, failu
         if row["tool"] == "hmc_delete_virtual_disk (fixture)"
     )
     assert removal["status"] == "FAIL"
-    assert not state.gaps
 
 
 @pytest.mark.asyncio
@@ -9089,10 +8990,7 @@ def test_emitted_observations_validate_against_the_catalog_shape(
     assert document[0]["operation"] == "console.info"
     assert document[0]["observation"]["result"] == "passed"
     assert document[0]["observation"]["schema_version"] == schema_version
-    assert (
-        document[0]["observation"]["closure_fingerprint"]
-        != hashlib.sha256(b"").hexdigest()
-    )
+    assert "closure_fingerprint" not in document[0]["observation"]
 
 
 def test_emission_refuses_an_unrecordable_schema_version(tmp_path, capsys):
@@ -9870,7 +9768,6 @@ def test_validation_and_evidence_have_direct_owners():
             "observations_path",
             "_tree_is_clean",
             "emit_observations",
-            "load_known_gaps",
         ),
     }
     for module, names in owners.items():
@@ -10089,7 +9986,6 @@ def test_runner_writes_publishable_source_provenance_outside_checkout(
     )
     output = tmp_path / "output"
     output.mkdir()
-    repositories = [owner]
     if foreign_cwd:
         _live_repo(output)
         subprocess.run(
@@ -10108,12 +10004,6 @@ def test_runner_writes_publishable_source_provenance_outside_checkout(
             ],
             check=True,
         )
-        repositories.append(output)
-    catalog = Path(__file__).resolve().parents[1] / "docs/capabilities/maturity.json"
-    for repository in repositories:
-        target = repository / "docs/capabilities/maturity.json"
-        target.parent.mkdir(parents=True)
-        target.write_bytes(catalog.read_bytes())
     monkeypatch.chdir(output)
 
     async def offline_task(_client, state):
@@ -10791,3 +10681,13 @@ def test_iso_bind_example_and_default_use_a_specific_address():
         == live_config.LiveTestConfig().iso_bind_host
         == "127.0.0.1"
     )
+
+
+def test_live_observations_have_no_currency_cache_interface():
+    import inspect
+
+    assert "reuse_gaps" not in inspect.signature(runner.RunState.call).parameters
+    assert "known_gaps" not in runner.RunState.__dataclass_fields__
+    assert "gaps" not in runner.RunState.__dataclass_fields__
+    assert "transient" not in observation.ExpectedOutcome.__dataclass_fields__
+    assert not hasattr(evidence, "load_known_gaps")

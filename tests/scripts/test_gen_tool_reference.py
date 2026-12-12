@@ -95,15 +95,16 @@ def test_records_join_shared_maturity_and_render_sparse_absence(
         tmp_path,
         monkeypatch,
         {
-            "format_version": 1,
+            "format_version": 2,
             "runtime_eligibility": "existing-runtime-guards",
             "operations": [
                 {
                     "operation": "alpha.list",
                     "implementation": "partial",
-                    "verification": "stale",
-                    "reason": "closure-changed",
-                    "observed_at": "2026-09-01T12:00:00Z",
+                    "verification": "never-on-hardware",
+                    "first": [],
+                    "last": [],
+                    "release": None,
                 }
             ],
         },
@@ -114,15 +115,13 @@ def test_records_join_shared_maturity_and_render_sparse_absence(
     assert (
         alpha.implementation,
         alpha.verification,
-        alpha.verification_reason,
         alpha.runtime_eligibility,
-    ) == ("partial", "stale", "closure-changed", "existing-runtime-guards")
+    ) == ("partial", "never-on-hardware", "existing-runtime-guards")
     assert (
         beta.implementation,
         beta.verification,
-        beta.verification_reason,
         beta.runtime_eligibility,
-    ) == ("unrecorded", "unrecorded", None, "existing-runtime-guards")
+    ) == ("unrecorded", "never-on-hardware", "existing-runtime-guards")
 
     pages = gen_tool_reference.render_pages((alpha, beta))
     assert (
@@ -130,17 +129,17 @@ def test_records_join_shared_maturity_and_render_sparse_absence(
         "Runtime eligibility | Summary |" in pages["alpha.md"]
     )
     assert (
-        "| `partial` | `stale (closure-changed)` | `existing-runtime-guards` |"
+        "| `partial` | `never-on-hardware` | `existing-runtime-guards` |"
         in (pages["alpha.md"])
     )
     assert (
-        "| `unrecorded` | `unrecorded` | `existing-runtime-guards` |"
+        "| `unrecorded` | `never-on-hardware` | `existing-runtime-guards` |"
         in (pages["beta.md"])
     )
     assert "../capabilities/README.md" in pages["index.md"]
     for value in ("absent", "partial", "implemented"):
         assert f"`{value}`" in pages["index.md"]
-    for value in ("unevidenced", "current", "stale", "failed"):
+    for value in ("never-on-hardware", "hardware-verified", "verified-at-vX.Y.Z"):
         assert f"`{value}`" in pages["index.md"]
     assert "`unrecorded`" in pages["index.md"]
     assert "`existing-runtime-guards`" in pages["index.md"]
@@ -153,15 +152,16 @@ def test_rendered_verification_is_identical_more_than_90_days_apart(
         tmp_path,
         monkeypatch,
         {
-            "format_version": 1,
+            "format_version": 2,
             "runtime_eligibility": "existing-runtime-guards",
             "operations": [
                 {
                     "operation": "alpha.list",
                     "implementation": "implemented",
-                    "verification": "current",
-                    "reason": None,
-                    "observed_at": "2026-09-01T12:00:00Z",
+                    "verification": "never-on-hardware",
+                    "first": [],
+                    "last": [],
+                    "release": None,
                 }
             ],
         },
@@ -188,14 +188,14 @@ def test_rendered_verification_is_identical_more_than_90_days_apart(
         rendered.append({name: page.encode("utf-8") for name, page in pages.items()})
 
     assert rendered[0] == rendered[1]
-    assert b"| `implemented` | `current` |" in rendered[1]["alpha.md"]
-    assert b"| `unrecorded` | `unrecorded` |" in rendered[1]["beta.md"]
+    assert b"| `implemented` | `never-on-hardware` |" in rendered[1]["alpha.md"]
+    assert b"| `unrecorded` | `never-on-hardware` |" in rendered[1]["beta.md"]
 
 
 def test_records_reject_malformed_projection_grammar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_projection(tmp_path, monkeypatch, {"format_version": 1})
+    _install_projection(tmp_path, monkeypatch, {"format_version": 2})
 
     with pytest.raises(maturity.OperationMaturityError, match="projection root"):
         _records()

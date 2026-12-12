@@ -6,7 +6,7 @@
 
 hmcpctl 0.2.0 serves the logical LPAR workflow through the primary MCP catalog: the tools an
 MCP client's `tools/list` carries ([MCP server guide](mcp-server.md#logical-lpar-workflow)).
-Its release claim, [`docs/capabilities/releases/v0.2.0.json`](capabilities/releases/v0.2.0.json),
+Its release claim, [historical 0.2.0 claim](https://github.com/randomparity/hmcpctl/blob/0f1d89ba96f9a1f6ca1eee19549985747ef219e0/docs/capabilities/releases/v0.2.0.json),
 names exactly the nine operations below. The claim is about the MCP tools in the table and the
 operations beneath them; the `hmcpctl lpars provision` and `hmcpctl lpars decommission` commands
 that wrap two of them are not part of it.
@@ -23,11 +23,11 @@ that wrap two of them are not part of it.
 | `lpar.decommission` | `hmc_decommission_lpar` |
 | `tools.invoke` | `hmc_invoke_tool` |
 
-A claimed operation is live-verified only while the verification ledger reads `current` for
-it: a passing live observation of the code the release ships, no older than 90 days. The
-release is tagged only when all nine read `current` at the tag commit
-([evidence gate](development.md#evidence-gate)). Each live observation records the HMC release
-and hardware family it ran on; another HMC level or machine model may answer differently.
+That release used the predecessor evidence policy. Current releases follow
+[ADR 0454](adr/0454-consumer-driven-release-verification.md): complete consumer core
+coverage at the exact annotated-tag SHA, with published filtered matrices. Historical
+observations preserve their original SHA and environment limitations; they are not
+proof at a later commit or on another HMC/platform.
 
 "Partial" is the catalog's implementation state: the operation implements some of the vendor
 operation's variants, and the ledger names the ones it does not. The claim covers what the
@@ -42,31 +42,22 @@ report; the release does not claim them.
 
 ### Check an operation's state
 
-The [verification ledger](capabilities/README.md#release-snapshot-and-candidate-currency) is
-the authority for each operation's state. On a checkout of the release tag, after
-`just setup`, check the nine claimed operations:
-
-```bash
-uv run --no-sync python scripts/check_capability_inventory.py \
-  --require-current docs/capabilities/releases/v0.2.0.json
+```sh
+hmcpctl capabilities
+hmcpctl capabilities --json
 ```
 
-It exits nonzero unless every claimed operation is `current`. For every operation, run:
+The installed projection separates implementation from hardware history and exact-tag
+evidence. Hardware states are `never-on-hardware`, `hardware-verified (last …)` and
+`verified-at-vX.Y.Z`. JSON and MCP metadata keep first/last historical provenance and
+exact-tag evidence in separate fields. Historical source classes remain distinct;
+implementation alone does not establish hardware coverage. The
+[generated reference](tools/index.md) uses the same packaged presentation.
 
-```bash
-just verification-report
-```
-
-It prints one line per operation: its implementation state and its derived verification
-state, which is `current`, `stale`, `failed`, `unevidenced` or `unrecorded`. Only `current`
-means a passing live observation still applies. The state is derived when the report runs,
-and an observation older than 90 days reads `stale`, so the same tag reports fewer `current`
-operations as time passes even though its code does not change. The ledger's data is in
-[`docs/capabilities/`](capabilities/README.md).
-
-An installed package carries a frozen snapshot instead, which never ages:
-`hmcpctl capabilities` prints it, and the [generated tool reference](tools/index.md) shows
-the same values.
+The authoritative evidence for a tagged release is its published exact-SHA matrix.
+Its package can contain earlier history, because a candidate cannot include its own
+future run. See [the history format](capabilities/hardware-history.md) and
+[release procedure](development.md#evidence-gate).
 
 ## HMC version compatibility
 

@@ -71,7 +71,7 @@ def test_all_five_rows_and_170_units_have_complete_owned_route_bindings():
             assert set(operations[op]["row_ids"]) <= assigned
             assert maturity[op]["implementation"]["state"] == "implemented"
             assert maturity[op]["implementation"]["missing_scope"] == []
-            assert maturity[op]["evidence"] == []
+            assert set(maturity[op]) == {"operation", "implementation"}
             assert security[operations[op]["tool"]].target_kind == kind
             if action in {"list", "read", "update", "delete"}:
                 assert operations[op]["row_ids"] == [profile_row]

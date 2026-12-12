@@ -73,21 +73,33 @@ def _without_hmc_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_cli_capability_rows_group_sorted_tools_and_project_once_per_operation(
+def test_cli_capability_rows_group_sorted_tools_and_read_one_catalog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[str] = []
+    calls = 0
 
-    def project(operation: str) -> OperationMaturity:
-        calls.append(operation)
-        return OperationMaturity(
-            implementation="implemented",
-            verification="stale" if operation == "zeta.read" else "current",
-            runtime_eligibility="existing-runtime-guards",
-            reason="age-exceeded" if operation == "zeta.read" else None,
-        )
+    def read_projection():
+        nonlocal calls
+        calls += 1
+        return {
+            "format_version": 2,
+            "runtime_eligibility": "existing-runtime-guards",
+            "operations": [
+                {
+                    "operation": operation,
+                    "implementation": "implemented",
+                    "verification": "never-on-hardware",
+                    "first": [],
+                    "last": [],
+                    "release": None,
+                }
+                for operation in ("alpha.read", "zeta.read")
+            ],
+        }
 
-    monkeypatch.setattr(capability_commands, "operation_maturity", project)
+    monkeypatch.setattr(
+        operation_maturity, "_read_projection_document", read_projection
+    )
     security = {
         "tool_z": ToolSecurity("read", "zeta.read", "none"),
         "tool_b": ToolSecurity("read", "alpha.read", "none"),
@@ -99,19 +111,24 @@ def test_cli_capability_rows_group_sorted_tools_and_project_once_per_operation(
             "operation": "alpha.read",
             "tools": ["tool_a", "tool_b"],
             "implementation": "implemented",
-            "verification": "current",
+            "verification": "never-on-hardware",
             "runtime_eligibility": "existing-runtime-guards",
+            "first": [],
+            "last": [],
+            "release": None,
         },
         {
             "operation": "zeta.read",
             "tools": ["tool_z"],
             "implementation": "implemented",
-            "verification": "stale",
+            "verification": "never-on-hardware",
             "runtime_eligibility": "existing-runtime-guards",
-            "reason": "age-exceeded",
+            "first": [],
+            "last": [],
+            "release": None,
         },
     ]
-    assert calls == ["alpha.read", "zeta.read"]
+    assert calls == 1
 
 
 def test_cli_capabilities_table_and_json_share_sorted_rows_without_hmc_client(
@@ -124,6 +141,14 @@ def test_cli_capabilities_table_and_json_share_sorted_rows_without_hmc_client(
 
     monkeypatch.setattr(runtime, "HMCClient", unexpected_client)
     monkeypatch.setattr(runtime, "build_config", unexpected_client)
+    reads = []
+    read_projection = operation_maturity._read_projection_document
+
+    def read_once():
+        reads.append(None)
+        return read_projection()
+
+    monkeypatch.setattr(operation_maturity, "_read_projection_document", read_once)
     runner = CliRunner()
 
     json_result = runner.invoke(cli.app, ["capabilities", "--json"])
@@ -131,6 +156,7 @@ def test_cli_capabilities_table_and_json_share_sorted_rows_without_hmc_client(
 
     assert json_result.exit_code == 0, json_result.output
     assert table_result.exit_code == 0, table_result.output
+    assert len(reads) == 2
     rows = json.loads(json_result.stdout)
     assert rows == capability_commands.capability_rows(TOOL_SECURITY)
     operations = [row["operation"] for row in rows]
@@ -142,6 +168,38 @@ def test_cli_capabilities_table_and_json_share_sorted_rows_without_hmc_client(
     assert "Runtime eligibility" in table_result.stdout
     positions = [table_result.stdout.index(operation) for operation in operations]
     assert positions == sorted(positions)
+
+
+def test_cli_sparse_projection_keeps_defaults_with_one_resource_read(monkeypatch):
+    reads = []
+
+    def read_projection():
+        reads.append(None)
+        return {
+            "format_version": 2,
+            "runtime_eligibility": "existing-runtime-guards",
+            "operations": [],
+        }
+
+    monkeypatch.setattr(
+        operation_maturity, "_read_projection_document", read_projection
+    )
+    rows = capability_commands.capability_rows(
+        {
+            "tool_b": ToolSecurity("read", "beta.read", "none"),
+            "tool_a": ToolSecurity("read", "alpha.read", "none"),
+        }
+    )
+    assert len(reads) == 1
+    assert [row["operation"] for row in rows] == ["alpha.read", "beta.read"]
+    for row in rows:
+        assert {
+            key: value
+            for key, value in row.items()
+            if key not in {"operation", "tools"}
+        } == OperationMaturity(
+            "unrecorded", "never-on-hardware", "existing-runtime-guards"
+        ).metadata()
 
 
 def test_cli_metadata_commands_do_not_load_mcp_adapters(tmp_path) -> None:
@@ -248,21 +306,48 @@ def test_mcp_discovery_adds_shared_maturity_after_ceiling_filtering() -> None:
     assert "hmc_delete_lpar" not in discovered
 
 
-@pytest.mark.parametrize("verification", ["current", "failed"])
+@pytest.mark.parametrize(
+    "verification", ["never-on-hardware", "hardware-verified", "verified-at-v0.1.0"]
+)
 def test_cli_and_mcp_keep_historical_verification(tmp_path, monkeypatch, verification):
     document = {
-        "format_version": 1,
+        "format_version": 2,
         "runtime_eligibility": "existing-runtime-guards",
         "operations": [
             {
                 "operation": "system.list",
                 "implementation": "implemented",
                 "verification": verification,
-                "reason": None,
-                "observed_at": "2000-01-01T00:00:00Z",
+                "first": [],
+                "last": [],
+                "release": None,
             }
         ],
     }
+    if verification == "hardware-verified":
+        row = {
+            "id": "a" * 64,
+            "operation": "system.list",
+            "observed_at": "2000-01-01T00:00:00Z",
+            "tested_commit": "b" * 40,
+            "scenario": "st1-system-inventory",
+            "provenance": {
+                "kind": "generated-matrix",
+                "reference": "https://github.com/randomparity/hmcpctl/issues/2264#issuecomment-123",
+                "source_sha256": "c" * 64,
+                "event": "row-system",
+                "limitations": [],
+                "recovery_reference": None,
+            },
+        }
+        document["operations"][0].update(first=[row], last=[row])
+    if verification.startswith("verified-at-"):
+        document["operations"][0]["release"] = {
+            "tag": "v0.1.0",
+            "tested_commit": "b" * 40,
+            "reference": "https://github.com/randomparity/hmcpctl/releases/tag/v0.1.0",
+            "matrix_sha256": ["c" * 64],
+        }
     (tmp_path / "_operation_maturity.json").write_text(json.dumps(document))
     monkeypatch.setattr(operation_maturity.resources, "files", lambda _: tmp_path)
     name = "hmc_list_systems"

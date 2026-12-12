@@ -1,19 +1,18 @@
 # Existing-code verification baseline (#635)
 
-This acceptance covers the 163 registered operations joined by [operations.json](operations.json),
-not the 382 reference rows or full API completion. Every current operation has a schema4
-[maturity record](maturity.json), a reference-row or explained composite disposition and nonempty
-automated-test links. `just capability-inventory` rejects omissions and empty test lists.
-Those links identify tests; the candidate's test run supplies the automated result.
+This baseline records the existing-code reconciliation and its remaining native
+obligations. The current operation set lives in [operations.json](operations.json);
+implementation-only [maturity records](maturity.json) use format 5. The structural
+gate requires those records, reference accounting and nonempty automated-test links.
+Links identify tests; an actual candidate test run supplies automated evidence.
 
-No native run was authorized for this reconciliation. The 110 stored observations are unchanged,
-including four failed observations. Eleven added records have empty evidence, so candidate
-reporting calls them unevidenced. [ADR0212](../adr/0212-release-scoped-live-verification.md)
-keeps installed verification tied to the unchanged last-release snapshot; implementation metadata
-changes do not promote it. `just verification-report` separately derives candidate currency.
-Historical passing results prove only their recorded scenario, assertions, environment and closure;
-they do not prove untested variants or current fitness. Earlier domain-spec result tables describe
-their dated runs; the catalog retains later observations where revalidation occurred.
+No native run is authorized by this document. [Hardware history](hardware-history.md)
+retains attributable successful observations and separately typed legacy sources;
+failed and insufficient legacy outcomes remain identified in the pinned sources and
+history gaps. Historical passes prove their recorded scenario at their original SHA,
+not fitness at another commit or in another environment. Installed presentation derives
+from history and separate exact-tag evidence, without closure currency or age expiry.
+Earlier domain-spec tables describe their dated runs, not release qualification today.
 
 ## Procedure and obligation map
 
@@ -75,7 +74,7 @@ not an installed/working VIOS OS. A power-on proof additionally needs an install
 
 ## Local and dispatch-only operations
 
-The five local operations have empty live evidence; hardware verification is inapplicable to their
+The five local operations have no asserted hardware history; hardware verification is inapplicable to their
 local result, not passed. Existing automated scenarios exercise config inventory without reading
 secret values, effective permissions without opening HMC sessions, operation queries with agent/
 connection/host isolation, bounded visible-tool search, and invocation re-entering actual target
@@ -89,10 +88,10 @@ the target's hardware evidence. `command.run` similarly retains an open native d
 
 | Operation | Disposition and remaining obligation |
 | --- | --- |
-| `lpar_profile.restore` | Failed `st10-profile-backup-restore` remains verbatim. Its unchanged-partition assertion conflicts with the already documented type3 `resource_config` reset, so it is not a promised unchanged-runtime contract. The tool requires system-wide acknowledgment/audited ownership override and documents manual current-profile reapplication. Still unverified: actual profile-content restoration, all three modes and independently confirmed reapply recovery. Use a scratch system/window, deliberately changed disposable profiles and independent before/after profile/partition reads; recovery failure is a failure, not an unavailable case. |
-| `lpar.set_msp` | Failed `st10-msp-round-trip` remains. Current VIOS-aware resolver/ownership code and its name/UUID/foreign/non-VIOS tests address the historical lookup defect; repeat the real flag round trip and restore the VIOS baseline before claiming native success. |
-| `user.modify` | Failed `st11-user-lifecycle` remains. Current code resends UserID/authentication type and empty password element, and accepts non-negative integer timeout minutes; automated serializer/postcondition tests cover it. Old missing-scope prose described the repaired rejection. Repeat disposable-user modification, independent timeout/unchanged-field reads and user cleanup; no source fix is a native pass. |
-| `provision.lpar` | Failed `st41-lpar-power` remains. Dedicated slots are written into the saved profile provision activates (ADR 0318); a native lpar-power run on 2026-11-03 held `pcie-slot-owned` after that activation, pending release promotion. SR-IOV/vNIC variants require their own admitted envelope and native proof. The run's observation is promoted with the next release window. |
+| `lpar_profile.restore` | Failed `st10-profile-backup-restore` is retained in the pinned legacy source/gaps. Its unchanged-partition assertion conflicts with the already documented type3 `resource_config` reset, so it is not a promised unchanged-runtime contract. The tool requires system-wide acknowledgment/audited ownership override and documents manual current-profile reapplication. Still unverified: actual profile-content restoration, all three modes and independently confirmed reapply recovery. Use a scratch system/window, deliberately changed disposable profiles and independent before/after profile/partition reads; recovery failure is a failure, not an unavailable case. |
+| `lpar.set_msp` | Failed `st10-msp-round-trip` remains identified in the pinned source/gaps. Current VIOS-aware resolver/ownership code and its name/UUID/foreign/non-VIOS tests address the historical lookup defect; repeat the real flag round trip and restore the VIOS baseline before claiming native success. |
+| `user.modify` | Failed `st11-user-lifecycle` remains identified in the pinned source/gaps. Current code resends UserID/authentication type and empty password element, and accepts non-negative integer timeout minutes; automated serializer/postcondition tests cover it. Old missing-scope prose described the repaired rejection. Repeat disposable-user modification, independent timeout/unchanged-field reads and user cleanup; no source fix is a native pass. |
+| `provision.lpar` | Failed `st41-lpar-power` remains identified in the pinned source/gaps. Dedicated slots are written into the saved profile provision activates (ADR 0318); a native lpar-power run on 2026-11-03 held `pcie-slot-owned` after that activation, with historical attribution only. SR-IOV/vNIC variants require their own admitted envelope and native proof. Any later historical append must preserve its original source and tested SHA. |
 
 The other partial or refused variants remain explicit in maturity.json. They may satisfy this
 verification baseline as honest restrictions, but continue to block full implementation of their

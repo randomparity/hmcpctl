@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
-import os
 import re
 import sys
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
@@ -20,7 +17,6 @@ from capability_evidence import schema as capability_schema
 from capability_evidence import verification as capability_verification
 from capability_evidence.registry import RegistryTool
 from capability_evidence.schema import InventoryError
-from capability_evidence.verification import OperationState
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INVENTORY = ROOT / "docs" / "capabilities"
@@ -459,23 +455,6 @@ def _check_runtime_projection(path: Path, expected: str) -> list[str]:
     return []
 
 
-def _release_claim_errors(root: Path, operations: Collection[str]) -> list[str]:
-    errors: list[str] = []
-    try:
-        paths = sorted((root / "releases").iterdir())
-        files = [path for path in paths if path.suffix == ".json"]
-        if not files:
-            return [f"{root}: release claims directory must contain a JSON file"]
-        for path in files:
-            try:
-                capability_registry.load_release_claims(path, operations)
-            except InventoryError as error:
-                errors.append(str(error))
-    except OSError as error:
-        errors.append(f"{root}: cannot read release claims: {error}")
-    return errors
-
-
 def _maturity_records(inventory: Path) -> list[dict[str, object]]:
     operations = capability_schema.load_json(inventory / "maturity.json").get(
         "operations"
@@ -489,97 +468,34 @@ def _check_or_write_runtime_projection(
     records: Sequence[Mapping[str, object]],
     registry: Collection[RegistryTool],
     output: Path | None,
-    fingerprints: dict[tuple[Path, str], str],
     inventory: Path,
-    *,
-    release: bool,
 ) -> list[str]:
+    import hardware_history
+    import hardware_matrix
+
     try:
-        snapshot = capability_verification.load_release_verification(
-            inventory / "release-verification.json"
+        context = hardware_history.HistoryContext(
+            ROOT, {str(row["operation"]) for row in records}
         )
-        if release:
-            derived = json.loads(
-                capability_verification.render_release_verification(
-                    records,
-                    registry,
-                    ROOT,
-                    datetime.now(UTC),
-                    _fingerprints=fingerprints,
-                )
-            )["operations"]
-            if derived != list(snapshot.values()):
-                return [
-                    "release verification snapshot differs from candidate closures/catalog; record release evidence before releasing"
-                ]
+        history = hardware_history.validate_history(
+            hardware_history.load_json(inventory / "hardware-history.json"), context
+        )
+        release = hardware_matrix.release_evidence(ROOT, inventory)
         rendered = capability_verification.render_runtime_projection(
-            records, registry, snapshot
+            records, registry, history, release
         )
         if output is None:
             return _check_runtime_projection(DEFAULT_RUNTIME_PROJECTION, rendered)
         capability_verification.write_runtime_projection(output, rendered)
-    except (OSError, InventoryError) as error:
+    except (
+        OSError,
+        InventoryError,
+        hardware_history.HistoryError,
+        hardware_matrix.MatrixError,
+    ) as error:
         return [f"cannot process runtime projection: {error}"]
     print(f"wrote runtime projection: {output}")
     return []
-
-
-def verification_report(
-    states: Mapping[str, OperationState],
-    *,
-    fail_on_stale: bool,
-    require_current: bool = False,
-) -> int:
-    """Print every operation's state and the summary; fail only when asked to."""
-    in_actions = bool(os.environ.get("GITHUB_ACTIONS"))
-    for operation in sorted(states):
-        derived = states[operation]
-        columns = [operation, derived.implementation, derived.state]
-        print("verification: " + " ".join(column for column in columns if column))
-        if in_actions and derived.state == "stale":
-            print(f"::warning::{operation} is stale: {derived.reason}")
-    counts = Counter(derived.state for derived in states.values())
-    print(
-        "verification coverage: "
-        + ", ".join(
-            f"{counts.get(name, 0)} {name}"
-            for name in ("unrecorded", "unevidenced", "stale", "failed", "current")
-        )
-        + f" (of {len(states)})"
-    )
-    _append_step_summary(states)
-    if require_current:
-        failures = {
-            name: state for name, state in states.items() if state.state != "current"
-        }
-        for name, state in sorted(failures.items()):
-            reason = f" ({state.reason})" if state.reason else ""
-            print(f"ERROR: {name}: {state.state}{reason}", file=sys.stderr)
-        return int(bool(failures))
-    return 1 if fail_on_stale and counts.get("stale") else 0
-
-
-def _append_step_summary(states: Mapping[str, OperationState]) -> None:
-    """Append the report as a Markdown table to the GitHub step summary."""
-    destination = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not destination:
-        return
-    lines = [
-        "| Operation | Implementation | State | Reason |",
-        "| --- | --- | --- | --- |",
-    ]
-    lines += [
-        f"| {operation} | {states[operation].implementation or ''} "
-        f"| {states[operation].state} | {states[operation].reason or ''} |"
-        for operation in sorted(states)
-    ]
-    try:
-        with open(destination, "a", encoding="utf-8") as summary:
-            summary.write("\n".join(lines) + "\n")
-    except OSError as error:
-        # The report must never fail a pull request; an unwritable summary path
-        # is a runner problem, not evidence that anything is stale.
-        print(f"could not append the step summary: {error}", file=sys.stderr)
 
 
 def validate_inventory(
@@ -678,7 +594,6 @@ def validate_inventory(
     }
     for operation in sorted(operation_ids - maturity_ids):
         errors.append(f"maturity operation {operation}: missing maturity record")
-    errors.extend(_release_claim_errors(root, operation_ids))
     return Report(
         tuple(errors),
         tuple(sorted(unknown)),
@@ -776,35 +691,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
     parser.add_argument("--source", action="append", default=[], type=_source)
     parser.add_argument(
-        "--verification-report",
-        action="store_true",
-        help="print each operation's derived live-verification state",
-    )
-    parser.add_argument(
-        "--fail-on-stale",
-        action="store_true",
-        help="exit non-zero when any operation's evidence has gone stale",
-    )
-    parser.add_argument(
-        "--require-current",
-        type=Path,
-        help="report and require current candidate evidence for a release claims JSON file",
-    )
-    parser.add_argument(
         "--write-runtime-projection",
         type=Path,
         help="atomically write the generated runtime projection to PATH",
     )
-    parser.add_argument(
-        "--release",
-        action="store_true",
-        help="require the release snapshot to match candidate closures",
-    )
     args = parser.parse_args(argv)
-    if args.require_current is not None and args.fail_on_stale:
-        parser.error("cannot combine --require-current with --fail-on-stale")
-    if args.fail_on_stale and not args.verification_report:
-        parser.error("--fail-on-stale requires --verification-report")
     try:
         registry = capability_registry.discover_registry()
     except InventoryError as error:
@@ -812,25 +703,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     report = validate_inventory(args.inventory, registry)
     errors = list(report.errors)
-    selected_registry = registry
-    if args.require_current is not None:
-        try:
-            claims = capability_registry.load_release_claims(
-                args.require_current, {tool.operation for tool in registry}
-            )
-            selected = {claim["operation"] for claim in claims}
-            selected_registry = tuple(
-                tool for tool in registry if tool.operation in selected
-            )
-        except InventoryError as error:
-            errors.append(str(error))
     if args.source:
         sources = dict(args.source)
         if len(sources) != len(args.source):
             errors.append("duplicate --source corpus ID")
         errors.extend(verify_corpora(args.inventory, sources))
     maturity_records: list[dict[str, object]] = []
-    fingerprints: dict[tuple[Path, str], str] = {}
     if not errors:
         maturity_records = _maturity_records(args.inventory)
         errors.extend(
@@ -838,30 +716,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 maturity_records,
                 registry,
                 args.write_runtime_projection,
-                fingerprints,
                 args.inventory,
-                release=args.release,
             )
         )
     for error in errors:
         print(f"ERROR: {error}", file=sys.stderr)
     if errors:
         return 1
-    if args.verification_report or args.require_current is not None:
-        # Derived staleness is never a validation error, so the report runs only
-        # after validation has passed and reports separately from it.
-        states = capability_verification.derive_states(
-            maturity_records,
-            selected_registry,
-            ROOT,
-            datetime.now(UTC),
-            _fingerprints=fingerprints,
-        )
-        return verification_report(
-            states,
-            fail_on_stale=args.fail_on_stale,
-            require_current=args.require_current is not None,
-        )
     print(
         "capability inventory: structurally valid; "
         f"{report.topic_count} topics, {report.source_unit_count} source units, "

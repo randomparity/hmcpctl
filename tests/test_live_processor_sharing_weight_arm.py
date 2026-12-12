@@ -364,7 +364,7 @@ async def test_sharing_arm_accepts_uuid_case_without_changing_requests(
 async def test_sharing_observations_match_source_sites_and_actual_invocation(
     target, monkeypatch
 ):
-    import promote_live_observations as promotion
+    import hardware_matrix as matrix
     from capability_evidence import registry as capability_registry
 
     state = await exercise(target, monkeypatch)
@@ -378,7 +378,7 @@ async def test_sharing_observations_match_source_sites_and_actual_invocation(
         "finished_time": datetime.now(UTC),
     }
     for observation in passed(state):
-        promotion._invocation(observation, run, sites)
+        matrix.validate_invocation(observation, run, sites)
     assert len(passed(state)) == 2
 
 

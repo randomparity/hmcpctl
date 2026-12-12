@@ -8,7 +8,7 @@ The Summary column on each domain page is the first line of the tool's MCP descr
 
 | Tool | Effect | Operation | Target | Implementation | Verification | Runtime eligibility | Summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hmc_snapshot_assess_affinity` | `read` | `snapshot.assess_affinity` | `none` | `implemented` | `unevidenced` | `existing-runtime-guards` | Assess snapshot affinity evidence locally without HMC I/O or mutation. |
-| `hmc_snapshot_capture` | `read` | `snapshot.capture` | `lpar` | `implemented` | `stale (closure-changed)` | `existing-runtime-guards` | Capture replayable profile configuration and separate placement observations. |
-| `hmc_snapshot_inspect` | `read` | `snapshot.inspect` | `none` | `implemented` | `unevidenced` | `existing-runtime-guards` | Inspect a snapshot format and version locally without accepting it. |
-| `hmc_snapshot_validate` | `read` | `snapshot.validate` | `none` | `implemented` | `unevidenced` | `existing-runtime-guards` | Validate bounded snapshot JSON locally without HMC I/O. |
+| `hmc_snapshot_assess_affinity` | `read` | `snapshot.assess_affinity` | `none` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Assess snapshot affinity evidence locally without HMC I/O or mutation. |
+| `hmc_snapshot_capture` | `read` | `snapshot.capture` | `lpar` | `implemented` | `hardware-verified (last 2026-10-07T22:04:38Z)` | `existing-runtime-guards` | Capture replayable profile configuration and separate placement observations. |
+| `hmc_snapshot_inspect` | `read` | `snapshot.inspect` | `none` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Inspect a snapshot format and version locally without accepting it. |
+| `hmc_snapshot_validate` | `read` | `snapshot.validate` | `none` | `implemented` | `never-on-hardware` | `existing-runtime-guards` | Validate bounded snapshot JSON locally without HMC I/O. |
