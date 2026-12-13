@@ -9,6 +9,7 @@ from lifecycle_fixtures import (
     GROUPS,
     JOB,
     JOB_URL,
+    LINK_ONLY_JOB,
     LPAR,
     MAPPING,
     MAPS,
@@ -382,3 +383,25 @@ async def test_attributed_status_classifies_storage_outcome(
     assert not result.job.timed_out
     assert bool(result.job.error) == (status == "COMPLETED_WITH_ERROR")
     assert result.job.job["Resource"]["Status"]["text"] == status
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_link_only_storage_job(mock_hmc, monkeypatch, valid):
+    setup_storage(mock_hmc, monkeypatch)
+    body = (
+        LINK_ONLY_JOB
+        if valid
+        else LINK_ONLY_JOB.replace(
+            "/></content>", ">unreadable</JobResponse></content>"
+        )
+    )
+    put = prepare(mock_hmc, "create").respond(202, text=body)
+    async with client() as hmc:
+        if valid:
+            result = await mutate(hmc, "create")
+            assert result.job.job_id == "J1" and result.job.job_href == JOB_URL
+            assert result.resource is None
+        else:
+            with pytest.raises(HMCOperationError):
+                await mutate(hmc, "create")
+    assert put.call_count == 1

@@ -10,6 +10,7 @@ from lifecycle_fixtures import (
     FRAME,
     JOB,
     JOB_URL,
+    LINK_ONLY_JOB,
     LPAR,
     MAPPING,
     MAPS,
@@ -469,3 +470,12 @@ async def test_live_ethernet_requires_same_owner(mock_hmc, monkeypatch, owner):
     async with client() as hmc:
         result = await save(hmc, "verify", HANDLE)
     assert result.verification == ("verified" if owner == "2" else "unavailable")
+
+
+async def test_link_only_submit_retains_checked_handle(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    put = mock_hmc.put(SAVE).respond(202, text=LINK_ONLY_JOB)
+    async with client() as hmc:
+        result = await save(hmc)
+    assert result.job == HANDLE and result.execution == "submitted"
+    assert put.call_count == 1

@@ -74,7 +74,12 @@ def acknowledgement(
                     hmc, element, scalar(resource, "JobID", namespace)
                 )
                 status = scalar(resource, "Status", namespace)
-                fields = {**raw["Resource"], "JobID": identifier, "Status": status}
+                payload = raw["Resource"]
+                if payload == "" and not len(resource):
+                    payload = {}
+                if not isinstance(payload, dict):
+                    raise ValueError("Unreadable job response")
+                fields = {**payload, "JobID": identifier, "Status": status}
                 job = job_outcome(identifier, {**raw, "link": link, "Resource": fields})
                 return raw, replace(job, job=raw)
             if response.status_code != 202:

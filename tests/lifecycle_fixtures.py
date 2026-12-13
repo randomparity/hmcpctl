@@ -124,3 +124,9 @@ def group(*disks):
     <AssociatedVirtualIOServer rel="related" href="{VIOS_PATH}"/>
     <VirtualDisks>{body}</VirtualDisks>""",
     )
+
+
+LINK_ONLY_JOB = (
+    JOB.partition("<JobResponse")[0]
+    + f'<JobResponse xmlns="{UOM}" schemaVersion="V1_0"/></content></entry>'
+)

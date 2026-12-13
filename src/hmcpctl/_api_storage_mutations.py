@@ -162,8 +162,9 @@ def _result(
                 f"Unverified storage submission at {response.request.url.path}. Reconcile before retrying."
             ) from exc
         raw, job = None, None
+    resource = raw.get("Resource") if raw else None
     return StorageMutationResult(
-        raw, job, lpar, location, raw.get("Resource") if raw else None
+        raw, job, lpar, location, resource if isinstance(resource, dict) else None
     )
 
 
