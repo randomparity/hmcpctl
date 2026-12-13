@@ -769,3 +769,43 @@ async def test_nested_image_evidence_is_rejected_before_projection(
             await api.list_optical_media(hmc, VIOS, GROUP)
         with pytest.raises(api.HMCError):
             await api.list_optical_mappings(hmc, VIOS, GROUP)
+
+
+@pytest.mark.parametrize(
+    "case", ["nested", "duplicate", "misplaced", "empty", "annotated", "missing"]
+)
+async def test_mapping_address_checked_before_provisioning(mock_hmc, case):
+    from hmcpctl.operations.lpar.provisioning.media import device_path
+
+    root = DET.fromstring(mappings("optical"))
+    target = root.find(".//{*}VirtualOpticalTargetDevice")
+    address = target.find("{*}LogicalUnitAddress")
+    if case == "nested":
+        text = address.text
+        address.clear()
+        ET.SubElement(address, UOM + "text").text = text
+    elif case == "duplicate":
+        target.append(DET.fromstring(ET.tostring(address)))
+    elif case == "misplaced":
+        target.remove(address)
+        ET.SubElement(target, UOM + "Metadata").append(address)
+    elif case == "empty":
+        address.text = ""
+    elif case == "annotated":
+        address.set("ksv", "V1_3_0")
+    else:
+        target.remove(address)
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        if case in {"annotated", "missing"}:
+            (row,) = await api.list_optical_mappings(hmc, VIOS, CLIENT)
+            expected = (
+                "/vdevice/v-scsi@30000002/disk@8100000000000000"
+                if case == "annotated"
+                else None
+            )
+            assert device_path(row.raw) == expected
+        else:
+            for selector in (CLIENT, GROUP):
+                with pytest.raises(api.HMCError):
+                    await api.list_optical_mappings(hmc, VIOS, selector)

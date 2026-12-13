@@ -132,6 +132,10 @@ def _mapping_evidence(collection: Element, rows: list[Element]) -> None:
         device for target in _children(rows, "TargetDevice") for device in target
     ]
     _placed(collection, "TargetName", _children(targets, "TargetName"))
+    _placed(collection, "LogicalUnitAddress", _children(targets, "LogicalUnitAddress"))
+    for target in targets:
+        if target.find(_UOM + "LogicalUnitAddress") is not None:
+            _scalar(target, _UOM + "LogicalUnitAddress")
     storage = _children(rows, "Storage")
     for kind, field in (
         ("VirtualOpticalMedia", "MediaName"),
