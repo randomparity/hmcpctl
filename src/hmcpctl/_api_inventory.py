@@ -10,6 +10,8 @@ from typing import Any, Literal
 from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
+import httpx
+
 from hmcpctl._api_xml import (
     flatten,
     observed_document,
@@ -849,7 +851,7 @@ async def _detail(
     advanced: bool = False,
     pending: bool = False,
 ) -> tuple[ResourceSnapshot, Element] | None:
-    uuid, name = selected
+    uuid = selected[0]
     path = f"/rest/api/uom/LogicalPartition/{uuid}"
     if advanced:
         path += "?group=Advanced"
@@ -861,6 +863,17 @@ async def _detail(
             "LogicalPartition", include_schema_version=not pending
         ),
     )
+    return _partition_detail(hmc, selected, system, response, path)
+
+
+def _partition_detail(
+    hmc: HMCClient,
+    selected: tuple[str, str | None],
+    system: str | None,
+    response: httpx.Response,
+    path: str,
+) -> tuple[ResourceSnapshot, Element] | None:
+    uuid, name = selected
     observed = observed_document(response, path, {_UOM + "LogicalPartition"})
     if observed is None:
         return None

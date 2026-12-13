@@ -242,6 +242,7 @@ async def test_dlpar_preserves_concurrency_and_location(
         (412, "same", "rejected", "rejected"),
         (500, "matched", "applied", "unknown"),
         (200, "lost", "unverified", "acknowledged"),
+        (200, "wrong-parent", "unverified", "acknowledged"),
     ],
 )
 async def test_sharing_independent_observations(
@@ -260,6 +261,8 @@ async def test_sharing_independent_observations(
     <SharedProcessorConfiguration><UncappedWeight>64</UncappedWeight>""",
     )
     after = before.replace(">64<", ">0<") if observed == "matched" else before
+    if observed == "wrong-parent":
+        after = before.replace(SYSTEM, OTHER)
     if observed == "stale":
         after = before.replace("<UncappedWeight>64", "<UncappedWeight>0")
     post = mock_hmc.post(PART).respond(status, text=before)
@@ -282,7 +285,11 @@ async def test_sharing_independent_observations(
         outcome == "applied"
     )
     assert sharing.runtime_verification == "unavailable"
-    assert (sharing.after is None) == bool(sharing.read_error) == (observed == "lost")
+    assert (
+        (sharing.after is None)
+        == bool(sharing.read_error)
+        == (observed in {"lost", "wrong-parent"})
+    )
     assert sharing.warnings == result.warnings and sharing.pool_assignment is None
 
 
@@ -319,3 +326,45 @@ async def test_pool_evidence_cannot_infer_runtime_or_profile():
     assert change.sharing.pool_assignment == lifecycle.ProcessorPoolObservation(
         2, "matched", "matched", "mismatched", "unavailable", "unavailable"
     )
+
+
+@pytest.mark.parametrize("memory", [True, False])
+@pytest.mark.parametrize(
+    "xml",
+    [
+        PARTITION.replace(LPAR, OTHER),
+        PARTITION.replace("lpar", "other"),
+        PARTITION.replace(SYSTEM, OTHER),
+        PARTITION.replace("<PartitionID>2", "<PartitionID>3"),
+        PARTITION.replace("</content>", "<LogicalPartition/></content>"),
+    ],
+)
+async def test_advanced_edit_checks_the_authorized_target(
+    mock_hmc, monkeypatch, memory, xml
+):
+    fleet(mock_hmc, monkeypatch)
+
+    def read(request):
+        current = xml if request.url.params.get("group") == "Advanced" else PARTITION
+        return httpx.Response(200, text=current, headers={"ETag": "one"})
+
+    documents = mock_hmc.get(PART).mock(side_effect=read)
+    mock_hmc.post(PART).respond(200, text=PARTITION)
+    async with client() as hmc:
+        with pytest.raises(HMCError):
+            if memory:
+                await lifecycle.set_lpar_memory(
+                    hmc,
+                    LPAR,
+                    LparResources(desired_memory=8192),
+                    system_name_or_uuid=SYSTEM,
+                )
+            else:
+                await lifecycle.set_lpar_processors(
+                    hmc,
+                    LPAR,
+                    LparResources(desired_procs=1),
+                    system_name_or_uuid=SYSTEM,
+                )
+    assert_no_mutating_requests(mock_hmc)
+    assert documents.calls.last.request.url.params["group"] == "Advanced"

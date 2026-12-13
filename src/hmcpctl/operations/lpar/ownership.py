@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from hmcpctl.audit import records as audit
+from hmcpctl.client.client_contracts import PartitionDocumentParser
 from hmcpctl.client.client_resolution import system_operating
 from hmcpctl.client.core import HMCClient
 from hmcpctl.discovery_limits import (
@@ -213,6 +214,7 @@ class MutationTarget:
     system: str
     name: str
     number: int | None
+    parse_document: PartitionDocumentParser = field(compare=False, repr=False)
 
 
 def check_override(value: bool) -> None:

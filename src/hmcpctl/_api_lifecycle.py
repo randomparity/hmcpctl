@@ -5,6 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
+
+import httpx
 
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_inventory import LparDescription, PartitionProfileIdentity
@@ -91,12 +94,23 @@ async def mutation_target(
     detail = await inventory._detail(hmc, selected, parent)
     if not detail or not selected[1]:
         raise HMCError("No verified partition identity. Refresh scoped inventory.")
+    number = _optional(detail[1], "PartitionID")
+
+    def parse_document(response: httpx.Response, path: str) -> Element:
+        observed = inventory._partition_detail(hmc, selected, parent, response, path)
+        if observed is None or _optional(observed[1], "PartitionID") != number:
+            raise HMCError(
+                "Advanced partition identity differs. Refresh scoped inventory."
+            )
+        return observed[1]
+
     return ownership.MutationTarget(
         parent,
         selected[0],
         await inventory._system_name(hmc, parent),
         selected[1],
-        _optional(detail[1], "PartitionID"),
+        number,
+        parse_document,
     )
 
 

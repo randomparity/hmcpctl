@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import Any, cast
 
 from hmcpctl.client.core import HMCClient
@@ -239,14 +240,24 @@ async def _apply_dlpar_change(
             hmc, system_name_or_uuid, lpar_uuid, resources
         )
         resources = replace(resources, shared_processor_pool=pool.target.pool_id)
+    parse = (
+        lpar_name_or_uuid.parse_document
+        if isinstance(lpar_name_or_uuid, MutationTarget)
+        else None
+    )
     if has_sharing_change(resources):
         await prevalidate_sharing_change(hmc, lpar_uuid, resources)
         return cast(
             dict[str, Any],
-            await apply_sharing_change(hmc, lpar_uuid, resources, subject, pool=pool),
+            await apply_sharing_change(
+                hmc, lpar_uuid, resources, subject, pool=pool, parse=parse
+            ),
         )
+    update = hmc.update_logical_partition
+    if parse is not None:
+        update = partial(update, _parse=parse)
     try:
-        updated = await hmc.update_logical_partition(
+        updated = await update(
             lpar_uuid,
             lambda lpar: partition_updates(lpar, resources=resources),
             subject,

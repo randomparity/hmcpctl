@@ -16,6 +16,8 @@ from ..config import HMCConfig
 from ..errors import HMCError
 from ..resource_identity import is_uuid
 
+PartitionDocumentParser = Callable[[httpx.Response, str], Element]
+
 _DispatchResult = TypeVar("_DispatchResult")
 
 AuthenticationFilter = Literal["local", "ldap", "kerberos", "all"]
@@ -226,7 +228,11 @@ class LparsClient(Protocol):
     async def get_managed_system(self, uuid: str) -> dict[str, Any] | None: ...
 
     async def read_logical_partition_document(
-        self, lpar_uuid: str, *, require_etag: bool = False
+        self,
+        lpar_uuid: str,
+        *,
+        require_etag: bool = False,
+        _parse: PartitionDocumentParser | None = None,
     ) -> tuple[Element, str | None]: ...
 
     async def validate_logical_partition_update(
@@ -241,6 +247,8 @@ class LparsClient(Protocol):
         lpar_uuid: str,
         updates: Callable[[Element], Mapping[str, str | None]],
         subject: str,
+        *,
+        _parse: PartitionDocumentParser | None = None,
     ) -> dict[str, Any] | None: ...
 
 

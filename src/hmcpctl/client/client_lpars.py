@@ -18,7 +18,11 @@ from hmcpctl.client.client_parse import parse_hmc_feed
 from ..documents.lpar import exact_partition_path, sharing_observation
 from ..errors import HMCError, HMCTLSFingerprintError, LparUpdateError
 from ..xmlutil import localname
-from .client_contracts import LparsClient, _reject_non_uuid_path_argument
+from .client_contracts import (
+    LparsClient,
+    PartitionDocumentParser,
+    _reject_non_uuid_path_argument,
+)
 from .client_resolution import (
     ambiguity_candidate_ids,
     ambiguous_parent_details,
@@ -222,7 +226,11 @@ class LparsMixin:
         )
 
     async def read_logical_partition_document(
-        self: LparsClient, lpar_uuid: str, *, require_etag: bool = False
+        self: LparsClient,
+        lpar_uuid: str,
+        *,
+        require_etag: bool = False,
+        _parse: PartitionDocumentParser | None = None,
     ) -> tuple[ET.Element, str | None]:
         """Read a detached Advanced document, optionally requiring write protection."""
         _reject_non_uuid_path_argument("lpar_uuid", lpar_uuid)
@@ -246,6 +254,8 @@ class LparsMixin:
         # The HMC rejects auto-generated ns0/ns1 prefixes despite equivalent URIs.
         ET.register_namespace("", _UOM_NS)
         ET.register_namespace("atom", _ATOM_NS)
+        if _parse is not None:
+            return _parse(got, path), etag
         try:
             root = DET.fromstring(got.text)
         except (DET.ParseError, DefusedXmlException) as exc:
@@ -270,6 +280,8 @@ class LparsMixin:
         lpar_uuid: str,
         updates: Callable[[ET.Element], Mapping[str, str | None]],
         subject: str,
+        *,
+        _parse: PartitionDocumentParser | None = None,
     ) -> dict[str, Any] | None:
         """Edit a fresh whole partition and submit once under its original ETag.
 
@@ -281,7 +293,7 @@ class LparsMixin:
         _reject_non_uuid_path_argument("lpar_uuid", lpar_uuid)
         path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}?group=Advanced"
         lpar, etag = await self.read_logical_partition_document(
-            lpar_uuid, require_etag=True
+            lpar_uuid, require_etag=True, _parse=_parse
         )
         _edit_logical_partition(lpar, updates(lpar), subject)
         body = ET.tostring(lpar, encoding="unicode")
