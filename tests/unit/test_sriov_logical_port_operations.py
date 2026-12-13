@@ -2,7 +2,9 @@ from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
+from lifecycle_fixtures import LPAR, SYSTEM, client, fleet
 
+from hmcpctl import api
 from hmcpctl.config import HMCConfig
 from hmcpctl.operations.virtualization.pcie import (
     InventorySelector,
@@ -27,6 +29,7 @@ def _common(
     rmc="inactive",
     configured=(),
     granularity=None,
+    mock_ownership=True,
 ):
     physical = {
         "adapter_id": "1",
@@ -36,10 +39,11 @@ def _common(
     }
     if granularity is not None:
         physical["min_eth_capacity_granularity"] = granularity
-    monkeypatch.setattr(
-        "hmcpctl.operations.virtualization.pcie.resolve_and_authorize_lpar_names",
-        AsyncMock(return_value=("sys", "lpar")),
-    )
+    if mock_ownership:
+        monkeypatch.setattr(
+            "hmcpctl.operations.virtualization.pcie.resolve_and_authorize_lpar_names",
+            AsyncMock(return_value=("sys", "lpar")),
+        )
     monkeypatch.setattr(
         "hmcpctl.operations.virtualization.pcie.read_sriov_environment",
         AsyncMock(
@@ -97,15 +101,8 @@ def _common(
     )
 
 
-@pytest.mark.asyncio
-async def test_assign_mutates_and_verifies_effective_readback(monkeypatch):
-    _common(monkeypatch)
-    mutate = AsyncMock(return_value="")
-    monkeypatch.setattr(
-        "hmcpctl.operations.virtualization.pcie.assign_sriov_logical_port_dynamic",
-        mutate,
-    )
-    after = {
+def _effective_port():
+    return {
         "config_id": "0",
         "lpar_name": "lpar",
         "lpar_id": "2",
@@ -117,6 +114,91 @@ async def test_assign_mutates_and_verifies_effective_readback(monkeypatch):
         "capacity": "2.0",
         "max_capacity": "100.0",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+async def test_public_assign_preserves_observations(mock_hmc, monkeypatch, partial):
+    reader = fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    write = AsyncMock(return_value="")
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.assign_sriov_logical_port_dynamic",
+        write,
+    )
+    observed = RuntimeError("unavailable") if partial else [_effective_port()]
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.list_sriov_configured_logical_port_rows",
+        AsyncMock(side_effect=[[], observed]),
+    )
+    selector = api.InventorySelector("1", "0", "3")
+    async with client() as hmc:
+        call = api.assign_sriov_logical_port(
+            hmc,
+            LPAR,
+            selector,
+            Decimal("2.0"),
+            profile_name="prof",
+            system_name_or_uuid=SYSTEM,
+        )
+        if partial:
+            with pytest.raises(api.SriovLogicalPortPartialError) as caught:
+                await call
+            result = caught.value.result
+            assert result.effective_after is None
+            assert isinstance(caught.value.__cause__, RuntimeError)
+        else:
+            result = await call
+            assert result.effective_after.owner_lpar == "lpar"
+            assert result.effective_after.capacity_percent == Decimal("2.0")
+        write.assert_awaited_once_with(
+            hmc.config, "frame", "lpar", "1", "0", "3", "2.0"
+        )
+    reader.assert_awaited_once()
+    assert result.changed and result.selector == selector
+    assert result.profile_before == result.profile_after == "none"
+
+
+@pytest.mark.asyncio
+async def test_public_unassign_changes_only_the_named_profile(mock_hmc, monkeypatch):
+    reader = fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    record = "0:1:0:3:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.read_sriov_profile_ports",
+        AsyncMock(
+            side_effect=[
+                {"name": "saved", "sriov_eth_logical_ports": ports}
+                for ports in (record, "none")
+            ]
+        ),
+    )
+    write = AsyncMock(return_value="")
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.unassign_sriov_logical_port_profile",
+        write,
+    )
+    selector = api.InventorySelector("1", "0", "3")
+    async with client() as hmc:
+        result = await api.unassign_sriov_logical_port(
+            hmc, LPAR, selector, profile_name="saved", system_name_or_uuid=SYSTEM
+        )
+        write.assert_awaited_once_with(hmc.config, "frame", "lpar", "saved")
+    reader.assert_awaited_once()
+    assert result.changed and result.selector == selector
+    assert result.profile_before == record and result.profile_after == "none"
+    assert result.effective_before is result.effective_after is None
+
+
+@pytest.mark.asyncio
+async def test_assign_mutates_and_verifies_effective_readback(monkeypatch):
+    _common(monkeypatch)
+    mutate = AsyncMock(return_value="")
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.assign_sriov_logical_port_dynamic",
+        mutate,
+    )
+    after = _effective_port()
     rows = AsyncMock(side_effect=[[], [after]])
     monkeypatch.setattr(
         "hmcpctl.operations.virtualization.pcie.list_sriov_configured_logical_port_rows",
