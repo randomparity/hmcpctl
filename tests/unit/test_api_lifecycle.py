@@ -30,9 +30,9 @@ from hmcpctl.operations.lpar.creation.core import LparCreation
 pytestmark = pytest.mark.asyncio
 
 
-async def create(hmc, policy="best-effort"):
+async def create(hmc, policy="best-effort", name="lpar"):
     creation = LparCreation(
-        "lpar",
+        name,
         "AIX/Linux",
         LparResources(desired_memory=4096),
         caller_token="tenant",
@@ -446,3 +446,81 @@ async def test_delete_refuses_incomplete_state(mock_hmc, monkeypatch, headers):
         with pytest.raises(HMCError, match="Incomplete GET"):
             await lifecycle.delete_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM)
     assert_no_mutating_requests(mock_hmc)
+
+
+ATTRIBUTED = PARTITION.replace("<PartitionName>", '<PartitionName ksv="V1_0">')
+
+
+@pytest.mark.parametrize(
+    "body,headers",
+    [
+        (feed(ATTRIBUTED), {}),
+        (feed(ATTRIBUTED, PARTITION.replace(LPAR, OTHER)), {}),
+        (
+            feed(
+                ATTRIBUTED.replace(f"<id>urn:uuid:{LPAR}</id>", "").replace(
+                    f"<AtomID>{LPAR}</AtomID>", ""
+                )
+            ),
+            {},
+        ),
+        (feed(PARTITION.replace("<PartitionName>lpar</PartitionName>", "")), {}),
+        (feed(), {"Content-Range": "1/2"}),
+        ("", {}),
+    ],
+)
+async def test_create_needs_proven_fresh_name(mock_hmc, monkeypatch, body, headers):
+    stamp = allocation(mock_hmc, monkeypatch)
+    mock_hmc.get(PARTITIONS).respond(200 if body else 204, text=body, headers=headers)
+    mock_hmc.put(PARTITIONS).respond(201, text=PARTITION)
+    native = AsyncMock()
+    monkeypatch.setattr(core, "create_lpar_via_cli", native)
+    async with client() as hmc:
+        with pytest.raises((ValueError, HMCError)):
+            await create(hmc)
+    native.assert_not_awaited()
+    stamp.assert_not_awaited()
+    assert_no_mutating_requests(mock_hmc)
+
+
+async def test_native_readback_uses_scalar_name_without_adopting_uuid(
+    mock_hmc, monkeypatch
+):
+    stamp = allocation(mock_hmc, monkeypatch)
+    mock_hmc.get(PARTITIONS).mock(
+        side_effect=[
+            httpx.Response(200, text=feed()),
+            httpx.Response(200, text=feed(ATTRIBUTED)),
+        ]
+    )
+    put = mock_hmc.put(PARTITIONS).respond(406)
+    native = AsyncMock()
+    monkeypatch.setattr(
+        core, "resolve_system_cli_name", AsyncMock(return_value="frame")
+    )
+    monkeypatch.setattr(core, "create_lpar_via_cli", native)
+    async with client() as hmc:
+        result = await create(hmc)
+        stamp.assert_awaited_once_with(
+            hmc.config, "frame", "lpar", agent_id="agent", caller_token="tenant"
+        )
+    assert result.ownership_stamped and result.lpar_uuid is None
+    assert put.call_count == native.await_count == 1
+
+
+async def test_create_preserves_uuid_shaped_literal_name(mock_hmc, monkeypatch):
+    stamp = allocation(mock_hmc, monkeypatch)
+    body = PARTITION.replace(">lpar<", f">{OTHER}<")
+    mock_hmc.get(PARTITIONS).mock(
+        side_effect=[httpx.Response(200, text=feed())]
+        + [httpx.Response(200, text=feed(body)) for _ in range(4)]
+    )
+    mock_hmc.get(PART).respond(200, text=body)
+    put = mock_hmc.put(PARTITIONS).respond(201, text=body)
+    async with client() as hmc:
+        result = await create(hmc, name=OTHER)
+        assert result.lpar_uuid == LPAR
+        stamp.assert_awaited_once_with(
+            hmc.config, "frame", OTHER, agent_id="agent", caller_token="tenant"
+        )
+    assert result.workflow_completed and put.call_count == 1

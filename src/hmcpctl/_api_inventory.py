@@ -532,7 +532,12 @@ _Partition = tuple[ResourceSnapshot, Element]
 
 
 async def _partition_documents(
-    hmc: HMCClient, uuid: str | None, kind: str, *, name: str | None = None
+    hmc: HMCClient,
+    uuid: str | None,
+    kind: str,
+    *,
+    name: str | None = None,
+    require_body: bool = False,
 ) -> list[tuple[Element, Element]]:
     arguments = {}
     if uuid is not None:
@@ -549,7 +554,7 @@ async def _partition_documents(
         uuid_path_arguments=arguments,
         headers=hmc._uom_headers(kind),
     )
-    return observed_feed(response, path, _UOM + kind)
+    return observed_feed(response, path, _UOM + kind, require_body=require_body)
 
 
 async def _check_empty_feed(
@@ -577,8 +582,11 @@ async def _partitions(
     *,
     name: str | None = None,
     omitted: list[UnreadableSystem] | None = None,
+    require_body: bool = False,
 ) -> tuple[_Partition, ...]:
-    entries = await _partition_documents(hmc, uuid, kind, name=name)
+    entries = await _partition_documents(
+        hmc, uuid, kind, name=name, require_body=require_body
+    )
     if not entries:
         if uuid is not None:
             await _check_empty_feed(hmc, uuid, kind, omitted)

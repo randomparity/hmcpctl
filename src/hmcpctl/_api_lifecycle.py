@@ -115,6 +115,27 @@ async def mutation_target(
     )
 
 
+async def _creation_lookup(
+    hmc: HMCClient, system: str, name: str
+) -> dict[str, Any] | None:
+    """Creation names are literal, even when they look like a UUID."""
+    rows = await inventory._partitions(
+        hmc, system, "LogicalPartition", require_body=True
+    )
+    if any(not row.name for row, _ in rows):
+        raise HMCError("Incomplete partition names. Refresh inventory before creation.")
+    matches = [row for row, _ in rows if row.name == name]
+    if not matches:
+        return None
+    if len(matches) != 1 or not matches[0].uuid:
+        raise HMCError(
+            f"Cannot identify a unique partition named {name!r}. Reconcile inventory."
+        )
+    entry = dict(matches[0].raw)
+    entry["Resource"] = {**inventory._resource(entry), "PartitionName": name}
+    return entry
+
+
 async def _submit(
     hmc: HMCClient, system: str, document: str, name: str
 ) -> dict[str, Any] | None:
@@ -140,7 +161,7 @@ async def _submit(
         inventory._check_partition_resource(resource)
         entry = flatten(element, resource)
         entry["UUID"] = inventory._partition_uuid(entry, resource)
-        row = inventory._partition(hmc, entry, system, name)
+        row = inventory._partition(hmc, entry, system)
         if element is not None:
             inventory._checked_links(
                 element, row, "LogicalPartition", str(response.request.url)
@@ -160,7 +181,7 @@ async def create_lpar(
     assignments: LparPcieAssignments,
 ) -> LparPcieWorkflowResult:
     """Allocate once, retaining original REST identity independently of follow-ups."""
-    evidence = CreationEvidence(_submit)
+    evidence = CreationEvidence(_submit, _creation_lookup)
     system = await inventory._system_uuid(hmc, system_name_or_uuid)
     result = await _create_lpar(hmc, system, creation, assignments, evidence=evidence)
     warnings = result.warnings
