@@ -217,12 +217,14 @@ async def _correlate(
 ) -> _Row | None:
     try:
         rows = await _inventory(hmc, target)
+        # A previously known UUID can still contradict the new adapter's slot.
+        adapters._network_update_inventory(rows)
     except HMCTLSFingerprintError as error:
         error.add_note(
             f"Adapter add acknowledged for {target.uuid}. Reconcile inventory before retrying."
         )
         raise
-    except HMCError:
+    except (HMCError, ValueError):
         return None
     expected = adapters._network_identity(response)
     candidates = []
@@ -296,7 +298,11 @@ async def assign_sriov_logical_port(
 ) -> SriovLogicalPortChangeResult:
     """Assign one exact logical port and retain independent effective and profile observations."""
     target = await mutation_target(
-        hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid,
+        ownership_override,
+        require_system=True,
     )
     return await pcie.assign_sriov_logical_port(
         hmc,
@@ -320,7 +326,11 @@ async def unassign_sriov_logical_port(
 ) -> SriovLogicalPortChangeResult:
     """Unassign an exact logical port from its inactive profile."""
     target = await mutation_target(
-        hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid,
+        ownership_override,
+        require_system=True,
     )
     return await pcie.unassign_sriov_logical_port(
         hmc,

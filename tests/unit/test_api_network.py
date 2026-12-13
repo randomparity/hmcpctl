@@ -20,6 +20,7 @@ from lifecycle_fixtures import (
 )
 
 from hmcpctl import _api_network as network
+from hmcpctl import api
 from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.errors import HMCError, HMCOperationError
 from hmcpctl.operations.virtualization import pcie
@@ -34,7 +35,8 @@ ADAPTER = entry(
 <VirtualSlotNumber>4</VirtualSlotNumber><VirtualSwitchID>0</VirtualSwitchID>
 <TaggedVLANIDs>2 3</TaggedVLANIDs>""",
 )
-OLD = ADAPTER.replace(OTHER, PROFILE)
+SAME_SLOT = ADAPTER.replace(OTHER, PROFILE)
+OLD = SAME_SLOT.replace(">4<", ">5<").replace("001122334455", "001122334466")
 
 
 async def add(hmc, **kw):
@@ -241,3 +243,53 @@ async def test_add_reports_sync_on_checked_target(mock_hmc, monkeypatch):
         result = await add(hmc)
     assert result.change_location.current_profile_sync == "Disabled"
     assert detail.call_count == 1
+
+
+@pytest.mark.parametrize("body", ["", ADAPTER])
+@pytest.mark.parametrize(
+    "existing", [SAME_SLOT, SAME_SLOT.replace("001122334455", "001122334466")]
+)
+async def test_no_correlation_when_existing_adapter_claims_slot(
+    mock_hmc, monkeypatch, body, existing
+):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=feed(existing)),
+            httpx.Response(200, text=feed(existing, ADAPTER)),
+        ]
+    )
+    put = mock_hmc.put(PATH).respond(201, text=body)
+    async with client() as hmc:
+        result = await add(hmc, addl_vlan_ids=[2, 3])
+    assert put.call_count == 1 and result.adapter is None
+    assert result.creation_verification.status == "unavailable"
+    assert result.creation_verification.unavailable_fields == ("addl_vlan_ids",)
+
+
+@pytest.mark.parametrize("system", [None, "", "   "])
+@pytest.mark.parametrize(
+    "operation,args,kwargs",
+    [
+        (api.delete_lpar, (), {}),
+        (api.set_lpar_ownership_description, ("new",), {}),
+        (
+            api.assign_sriov_logical_port,
+            (pcie.InventorySelector("1", "0", "3"), Decimal(2)),
+            {"profile_name": "saved"},
+        ),
+        (
+            api.unassign_sriov_logical_port,
+            (pcie.InventorySelector("1", "0", "3"),),
+            {"profile_name": "saved"},
+        ),
+    ],
+)
+async def test_required_scope_precedes_discovery(
+    mock_hmc, operation, args, kwargs, system
+):
+    async with client() as hmc:
+        logged_in = mock_hmc.calls.call_count
+        with pytest.raises(ValueError, match="system_name_or_uuid"):
+            await operation(hmc, LPAR, *args, **kwargs, system_name_or_uuid=system)
+        assert mock_hmc.calls.call_count == logged_in

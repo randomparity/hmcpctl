@@ -81,10 +81,17 @@ class DeletedLpar:
 
 
 async def mutation_target(
-    hmc: HMCClient, partition: str, system: str | None, override: bool
+    hmc: HMCClient,
+    partition: str,
+    system: str | None,
+    override: bool,
+    *,
+    require_system: bool = False,
 ) -> ownership.MutationTarget:
     """Bind SSH authorization and mutation to the same contained identity."""
     ownership.check_override(override)
+    if require_system and (not isinstance(system, str) or not system.strip()):
+        raise ValueError("Supply system_name_or_uuid for this partition mutation.")
     parent = await inventory._scope(hmc, system)
     if not parent:
         uuid, _ = await inventory._selection(hmc, partition, None)
@@ -226,7 +233,11 @@ async def set_lpar_ownership_description(
 ) -> LparDescription:
     """Write a full handover or preserve the current owner and caller prefix."""
     target = await mutation_target(
-        hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid,
+        ownership_override,
+        require_system=True,
     )
     written, _ = await ownership._write_ownership_description(
         hmc,
@@ -247,7 +258,11 @@ async def delete_lpar(
 ) -> DeletedLpar:
     """Return a deletion acknowledgement. Verify absence with an unscoped UUID read."""
     target = await mutation_target(
-        hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid,
+        ownership_override,
+        require_system=True,
     )
     return DeletedLpar(
         await core.delete_lpar(
