@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import (
-    live_fixture,
     make_config,
     mock_change_location,
     volume_group_with_repository,
@@ -36,13 +35,10 @@ def _authorize_lpar_mutations(monkeypatch):
     )
 
 
-VIOS_UUID = "00000000-0000-0000-0000-000000000003"
-VG_UUID = "22222222-2222-2222-2222-222222220001"
+VIOS_UUID = "00000005-abcd-4ef0-8abc-000000000005"
+VG_UUID = "00000050-abcd-4ef0-8abc-000000000050"
 
 VG_ENTRY_WITH_REPO = volume_group_with_repository(media=False)
-
-# The captured clientvg1 entry: a volume group with no media repository.
-VG_ENTRY_EMPTY = live_fixture("rest-volume-group")["body"]
 
 
 @pytest.mark.asyncio
@@ -93,10 +89,12 @@ async def test_get_media_repository_none_propagates(mock_hmc):
 
 @pytest.mark.asyncio
 async def test_list_optical_media_empty_propagates(mock_hmc):
-    """list_optical_media propagates empty list when no media or VG not found."""
+    """list_optical_media propagates empty list for a confirmed empty repository."""
     route = mock_hmc.get(
         f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"
-    ).mock(return_value=httpx.Response(200, text=VG_ENTRY_EMPTY))
+    ).mock(
+        return_value=httpx.Response(200, text=volume_group_with_repository(media=False))
+    )
 
     async with HMCClient(make_config()) as hmc:
         media_list = await list_optical_media(hmc, VIOS_UUID, VG_UUID)
@@ -113,7 +111,7 @@ OTHER_LPAR_UUID = "22222222-2222-2222-2222-222222222222"
 def _lpar_link(lpar_uuid: str) -> str:
     """The absolute, system-scoped client-LPAR link the HMC returns (#940)."""
     return (
-        f"https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+        f"https://hmc.test/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
         f"/LogicalPartition/{lpar_uuid}"
     )
 
@@ -125,13 +123,14 @@ VIOS_DOC_WITH_OPTICAL_MAPPINGS = f"""<?xml version="1.0" encoding="UTF-8" standa
     <VirtualIOServer xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
       <Metadata><Atom><AtomID>{VIOS_UUID}</AtomID></Atom></Metadata>
       <PartitionName>vios1</PartitionName>
+      <PartitionType>Virtual IO Server</PartitionType>
       <PartitionUUID kb="ROO">{VIOS_UUID}</PartitionUUID>
       <AssociatedManagedSystem rel="related"
-        href="https://hmc/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"/>
+        href="https://hmc.test/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"/>
       <VirtualSCSIMappings>
         <VirtualSCSIMapping>
           <AssociatedLogicalPartition rel="related" href="{_lpar_link(LPAR_UUID)}"/>
-          <ServerAdapter><AdapterName>vhost0</AdapterName></ServerAdapter>
+          <ServerAdapter><AdapterName>vhost0</AdapterName><BackingDeviceName>lv_boot</BackingDeviceName></ServerAdapter>
           <Storage><VirtualDisk><DiskName>lv_boot</DiskName></VirtualDisk></Storage>
           <TargetDevice><LogicalVolumeVirtualTargetDevice>
             <TargetName>vtscsi0</TargetName>
@@ -139,9 +138,9 @@ VIOS_DOC_WITH_OPTICAL_MAPPINGS = f"""<?xml version="1.0" encoding="UTF-8" standa
         </VirtualSCSIMapping>
         <VirtualSCSIMapping>
           <AssociatedLogicalPartition rel="related" href="{_lpar_link(LPAR_UUID)}"/>
-          <ServerAdapter><AdapterName>vhost0</AdapterName></ServerAdapter>
+          <ServerAdapter><AdapterName>vhost0</AdapterName><BackingDeviceName>rhel9.iso</BackingDeviceName></ServerAdapter>
           <Storage>
-            <VirtualOpticalMedia><MediaName>rhel9.iso</MediaName></VirtualOpticalMedia>
+            <VirtualOpticalMedia><MediaName ksv="V1_3_0">rhel9.iso</MediaName></VirtualOpticalMedia>
           </Storage>
           <TargetDevice><VirtualOpticalTargetDevice>
             <TargetName>vtopt0</TargetName>
@@ -149,9 +148,9 @@ VIOS_DOC_WITH_OPTICAL_MAPPINGS = f"""<?xml version="1.0" encoding="UTF-8" standa
         </VirtualSCSIMapping>
         <VirtualSCSIMapping>
           <AssociatedLogicalPartition rel="related" href="{_lpar_link(OTHER_LPAR_UUID)}"/>
-          <ServerAdapter><AdapterName>vhost1</AdapterName></ServerAdapter>
+          <ServerAdapter><AdapterName>vhost1</AdapterName><BackingDeviceName>rhel9.iso</BackingDeviceName></ServerAdapter>
           <Storage>
-            <VirtualOpticalMedia><MediaName>rhel9.iso</MediaName></VirtualOpticalMedia>
+            <VirtualOpticalMedia><MediaName ksv="V1_3_0">rhel9.iso</MediaName></VirtualOpticalMedia>
           </Storage>
           <TargetDevice><VirtualOpticalTargetDevice>
             <TargetName>vtopt1</TargetName>
@@ -381,6 +380,9 @@ async def test_unmount_optical_media_preserves_a_sibling_with_a_prefix_name(
         "<Storage><VirtualOpticalMedia><MediaName>rhel9.iso.bak</MediaName>"
         "</VirtualOpticalMedia></Storage>",
     )
+    doc = doc.replace("lv_boot", "rhel9.iso.bak").replace(
+        "LogicalVolumeVirtualTargetDevice", "VirtualOpticalTargetDevice"
+    )
     _mock_unmount_reads(mock_hmc, doc)
     post = mock_hmc.post(_MAPPINGS_POST_PATH).mock(
         return_value=httpx.Response(200, text="")
@@ -446,7 +448,7 @@ def test_optical_unmount_reuses_the_storage_mapping_remover():
 def scoped_volume_group_inventory(monkeypatch):
     """Supply membership at the HMC boundary for these media/guard tests."""
     lookup = AsyncMock(
-        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
+        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "clientvg1"}}]
     )
     monkeypatch.setattr(HMCClient, "list_volume_groups", lookup)
     return lookup

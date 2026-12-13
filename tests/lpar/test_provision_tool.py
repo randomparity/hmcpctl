@@ -299,6 +299,7 @@ VG_FEED = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <title>VolumeGroup:{VG_UUID}</title>
     <content type="application/vnd.ibm.powervm.uom+xml">
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+        <Metadata><Atom><AtomID>{VG_UUID}</AtomID></Atom></Metadata>
         <GroupName>rootvg</GroupName>
       </VolumeGroup>
     </content>
@@ -2063,7 +2064,7 @@ def test_a_refused_create_with_no_partition_fails_the_operation(monkeypatch, moc
 GROUP_UUID = "00000000-0000-0000-0000-000000000051"
 
 
-def _canonical_groups(mock_hmc, disks=""):
+def _canonical_groups(mock_hmc, disks="<VirtualDisks/>"):
     text = VG_FEED.replace(VG_UUID, GROUP_UUID).replace(
         "<GroupName>rootvg</GroupName>", f"<GroupName>rootvg</GroupName>{disks}"
     )

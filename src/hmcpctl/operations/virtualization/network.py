@@ -41,7 +41,9 @@ async def list_virtual_switches(
     hmc: HMCClient, system_name_or_uuid: str
 ) -> list[dict[str, Any]]:
     """List virtual switches on a managed system."""
-    system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
+    from hmcpctl._api_inventory import _system_uuid
+
+    system_uuid = await _system_uuid(hmc, system_name_or_uuid)
     return await hmc.list_virtual_switches(system_uuid)
 
 
@@ -61,7 +63,7 @@ async def _switch_uuid(hmc: HMCClient, system_uuid: str, switch_id: int) -> str:
     switches = await hmc.list_virtual_switches(system_uuid)
     ids = [leaf_text(switch["Resource"].get("SwitchID")) for switch in switches]
     for switch, found in zip(switches, ids, strict=True):
-        if found == str(switch_id):
+        if isinstance(found, str) and str(int(found)) == str(switch_id):
             return switch["UUID"]
     known = ", ".join(str(found) for found in ids) or "none"
     raise ResourceNotFoundError(

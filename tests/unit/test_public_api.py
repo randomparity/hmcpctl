@@ -46,13 +46,32 @@ def test_public_api_does_not_reexport_domain_operations() -> None:
     assert not hasattr(api, "migrate_lpar")
     assert not hasattr(api, "create_lpar")
     assert not hasattr(api, "JobHandle")
-    assert not hasattr(api, "list_volume_groups")
+    assert not hasattr(api, "create_volume_group")
     assert not hasattr(api, "list_sriov_adapters")
 
 
 @pytest.mark.parametrize("name", OPERATIONS)
 def test_public_read_signature(name: str) -> None:
     check_operation(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "parameter", "wrong"),
+    [("list_lpar_refcodes", "count", "1"), ("list_systems", "state", "None")],
+)
+def test_public_read_rejects_string_defaults(monkeypatch, name, parameter, wrong):
+    operation = getattr(api, name)
+    signature = inspect.signature(operation)
+    parameters = dict(signature.parameters)
+    parameters[parameter] = parameters[parameter].replace(default=wrong)
+    monkeypatch.setattr(
+        operation,
+        "__signature__",
+        signature.replace(parameters=parameters.values()),
+        raising=False,
+    )
+    with pytest.raises(AssertionError):
+        check_operation(name)
 
 
 @pytest.mark.parametrize("name", FIELDS)

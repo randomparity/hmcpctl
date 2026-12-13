@@ -154,3 +154,20 @@ async def test_create_fails_closed_without_writing(mock_hmc, case):
         await _create([DISK])
 
     assert not put.called
+
+
+@pytest.mark.asyncio
+async def test_paginated_readback_cannot_hide_uncertain_put(mock_hmc):
+    put = _serve(mock_hmc, eligible_vios())
+    put.respond(503)
+    groups = feed(GROUPS, capture("rest-volume-group"))
+    mock_hmc.get(GROUPS).mock(
+        side_effect=[
+            httpx.Response(200, text=groups),
+            httpx.Response(200, text=groups, headers={"Link": '<?page=2>; rel="next"'}),
+        ]
+    )
+    with pytest.raises(HMCError, match="Do not retry.*readback failed") as caught:
+        await _create([DISK])
+    assert caught.value.status_code == 503
+    assert put.call_count == 1

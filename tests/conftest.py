@@ -848,7 +848,10 @@ def volume_group_with_repository(*, media: bool = True) -> str:
     feed = live_fixture("rest-ms-vios-feed-media")["body"]
     found = re.search(r"<MediaRepositories\b.*?</MediaRepositories>", feed, re.DOTALL)
     assert found is not None
-    repository = found.group(0)
+    # Tokenization collapses both captured MediaUDIDs to the same placeholder.
+    repository = found.group(0).replace(
+        "&lt;REDACTED-DEVID&gt;</MediaUDID>", "media-id-1</MediaUDID>", 1
+    )
     if not media:
         repository = re.sub(
             r"\s*<VirtualOpticalMedia\b.*?</VirtualOpticalMedia>",

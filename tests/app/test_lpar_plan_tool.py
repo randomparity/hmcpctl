@@ -126,6 +126,7 @@ class _HMC:
                 "UUID": VG if vios_uuid == VIOS_A else VG.replace("a", "b", 1),
                 "Resource": {
                     "GroupName": "rootvg",
+                    "VirtualDisks": {},
                     "GroupCapacity": "200",
                     "FreeSpace": "100",
                 },

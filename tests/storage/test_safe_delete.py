@@ -5,7 +5,18 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from conftest import make_config
+from conftest import make_config, volume_group_with_repository
+from defusedxml import ElementTree as DET
+from storage.volume_group_fixtures import (
+    GROUP as VG_UUID,
+)
+from storage.volume_group_fixtures import (
+    VIOS as VIOS_UUID,
+)
+from storage.volume_group_fixtures import (
+    optical_inventory,
+    serialized,
+)
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -15,152 +26,38 @@ from hmcpctl.operations.storage.optical import (
 )
 from hmcpctl.operations.storage.resources import delete_virtual_disk
 
-VIOS_UUID = "00000000-0000-0000-0000-000000000003"
-VG_UUID = "22222222-2222-2222-2222-222222220002"
 MEDIA_NAME = "test-image.iso"
 
 VG_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"
 VIOS_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}?group=ViosSCSIMapping"
 
-EMPTY_REPO_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
-        <MediaRepositories>
-          <VirtualMediaRepository>
-            <OpticalMedia><Metadata><Atom/></Metadata></OpticalMedia>
-            <RepositoryName>VMLibrary</RepositoryName>
-          </VirtualMediaRepository>
-        </MediaRepositories>
-      </VolumeGroup>
-    </content>
-  </entry>
-</feed>"""
 
-NONEMPTY_REPO_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
-        <MediaRepositories>
-          <VirtualMediaRepository>
-            <OpticalMedia>
-              <VirtualOpticalMedia>
-                <MediaName>test-image.iso</MediaName>
-                <Size>8.8262</Size>
-              </VirtualOpticalMedia>
-            </OpticalMedia>
-          </VirtualMediaRepository>
-        </MediaRepositories>
-      </VolumeGroup>
-    </content>
-  </entry>
-</feed>"""
+def _single_image():
+    root = DET.fromstring(volume_group_with_repository())
+    images = root.find(".//{*}OpticalMedia")
+    images.remove(images.findall("{*}VirtualOpticalMedia")[1])
+    name = images.find(".//{*}MediaName")
+    name.text = MEDIA_NAME
+    name.set("ksv", "V1_3_0")
+    return serialized(root)
 
-MEDIA_VG_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
-        <MediaRepositories>
-          <VirtualMediaRepository>
-            <OpticalMedia>
-              <VirtualOpticalMedia>
-                <MediaName>test-image.iso</MediaName>
-                <Size>8.8262</Size>
-              </VirtualOpticalMedia>
-            </OpticalMedia>
-            <RepositoryName>VMLibrary</RepositoryName>
-          </VirtualMediaRepository>
-        </MediaRepositories>
-      </VolumeGroup>
-    </content>
-  </entry>
-</feed>"""
 
-NO_MAPPINGS_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VirtualIOServer>
-        <VirtualSCSIMappings/>
-      </VirtualIOServer>
-    </content>
-  </entry>
-</feed>"""
-
-MOUNTED_MAPPINGS_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VirtualIOServer>
-        <VirtualSCSIMappings>
-          <VirtualSCSIMapping>
-            <ServerAdapter><AdapterName>vhost0</AdapterName></ServerAdapter>
-            <Storage>
-              <VirtualOpticalMedia>
-                <MediaName>test-image.iso</MediaName>
-              </VirtualOpticalMedia>
-            </Storage>
-            <AssociatedLogicalPartition rel="related" href="https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/00000000-0000-4000-8000-000000000001/LogicalPartition/lpar-001"/>
-          </VirtualSCSIMapping>
-        </VirtualSCSIMappings>
-      </VirtualIOServer>
-    </content>
-  </entry>
-</feed>"""
-
-# &#10; (newline) and &#9; (tab) are legal XML character references, so an HMC
-# can hand back a MediaName carrying raw control characters.
-HOSTILE_MEDIA_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
-        <MediaRepositories>
-          <VirtualMediaRepository>
-            <OpticalMedia>
-              <VirtualOpticalMedia>
-                <MediaName>evil&#10;image&#9;.iso</MediaName>
-                <Size>8.8262</Size>
-              </VirtualOpticalMedia>
-            </OpticalMedia>
-          </VirtualMediaRepository>
-        </MediaRepositories>
-      </VolumeGroup>
-    </content>
-  </entry>
-</feed>"""
-
-HOSTILE_MOUNTED_FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VirtualIOServer>
-        <VirtualSCSIMappings>
-          <VirtualSCSIMapping>
-            <ServerAdapter><AdapterName>vhost1</AdapterName></ServerAdapter>
-            <Storage>
-              <VirtualOpticalMedia>
-                <MediaName>evil'name.iso</MediaName>
-              </VirtualOpticalMedia>
-            </Storage>
-            <AssociatedLogicalPartition rel="related" href="https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/00000000-0000-4000-8000-000000000001/LogicalPartition/lpar-001"/>
-          </VirtualSCSIMapping>
-        </VirtualSCSIMappings>
-      </VirtualIOServer>
-    </content>
-  </entry>
-</feed>"""
+FIRST = "00000000-0000-0000-0000-000000000001"
+SECOND = "00000000-0000-0000-0000-000000000002"
+EMPTY_REPO_FEED = volume_group_with_repository(media=False)
+MEDIA_VG_FEED = _single_image()
+NO_MAPPINGS_FEED = optical_inventory(VIOS_UUID, FIRST, SECOND, empty=True)
+MOUNTED_MAPPINGS_FEED = optical_inventory(VIOS_UUID, FIRST, SECOND).replace(
+    "aix72.iso", MEDIA_NAME
+)
+HOSTILE_MOUNTED_FEED = MOUNTED_MAPPINGS_FEED.replace(MEDIA_NAME, "evil'name.iso")
+HOSTILE_MEDIA_FEED = MEDIA_VG_FEED.replace(MEDIA_NAME, "evil&#10;image&#9;.iso")
 
 
 @pytest.mark.asyncio
 async def test_delete_media_repository_refuses_nonempty(mock_hmc):
     """delete_media_repository raises when repository contains images."""
-    mock_hmc.get(VG_PATH).mock(
-        return_value=httpx.Response(200, text=NONEMPTY_REPO_FEED)
-    )
+    mock_hmc.get(VG_PATH).mock(return_value=httpx.Response(200, text=MEDIA_VG_FEED))
 
     config = make_config()
     async with HMCClient(config) as hmc:
@@ -387,7 +284,46 @@ async def test_delete_virtual_disk_inline_match_honours_the_group_link(
 def scoped_volume_group_inventory(monkeypatch):
     """Supply membership at the HMC boundary for these media/guard tests."""
     lookup = AsyncMock(
-        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
+        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "clientvg1"}}]
     )
     monkeypatch.setattr(HMCClient, "list_volume_groups", lookup)
     return lookup
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "inside_disk"),
+    [
+        ("BackingDeviceName", False),
+        ("MediaName", False),
+        ("TargetName", False),
+        ("MediaName", True),
+        ("VolumeName", True),
+        ("UnitName", True),
+    ],
+)
+async def test_misplaced_drive_evidence_stops_delete(mock_hmc, field, inside_disk):
+    from xml.etree.ElementTree import SubElement
+
+    from conftest import live_fixture
+
+    fixture = (
+        "rest-vios-scsi-mapping"
+        if inside_disk
+        else "rest-vios-scsi-mapping-unmapped-adapter"
+    )
+    root = DET.fromstring(live_fixture(fixture)["body"])
+    vios = root.findtext("{*}id")
+    drive = root.find(
+        ".//{*}VirtualDisk" if inside_disk else ".//{*}VirtualSCSIMapping"
+    )
+    SubElement(drive, drive.tag.rpartition("}")[0] + "}" + field).text = MEDIA_NAME
+    path = f"/rest/api/uom/VirtualIOServer/{vios}"
+    mock_hmc.get(path + "?group=ViosSCSIMapping").respond(200, text=serialized(root))
+    detail = mock_hmc.get(f"{path}/VolumeGroup/{VG_UUID}").respond(
+        200, text=MEDIA_VG_FEED
+    )
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="optical mappings"):
+            await delete_optical_media(hmc, vios, VG_UUID, MEDIA_NAME)
+    assert not detail.called

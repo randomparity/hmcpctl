@@ -1608,3 +1608,12 @@ def test_plan_storage_from_provision_maps_fields_by_name() -> None:
         vg_uuid="vg-uuid",
         capacity_mib=2048,
     )
+
+
+def test_missing_disk_inventory_prevents_planning_creation():
+    world = World()
+    group = _vg(1, 0)
+    del group["Resource"]["VirtualDisks"]
+    world.groups[_vios_uuid(1)] = [group]
+    plan = _plan(FakeHMC(world), _new_disk())
+    assert plan.selected is None and plan.blockers

@@ -77,7 +77,17 @@ class LpmHarness(LpmMixin):
         self.submit_job = AsyncMock(return_value={"UUID": "job"})
 
 
+async def _empty_inventory(method, path, **kwargs):
+    xml = f'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="SELF" href="{path}"/></feed>'
+    return httpx.Response(
+        200, text=xml, request=httpx.Request(method, f"https://hmc.test{path}")
+    )
+
+
 class NetworkHarness(NetworkMixin):
+    _uom_headers = HMCClient._uom_headers
+    _request_with_uuid_path_arguments = staticmethod(_empty_inventory)
+
     def __init__(self) -> None:
         self.config = HMCConfig(host="hmc.test", user="user", password="password")
         self._rest_base_url = "https://hmc.test:12443"
@@ -94,6 +104,8 @@ class TemplatesHarness(TemplatesMixin):
 
 
 class StorageHarness(StorageMixin, OpticalMediaMixin):
+    _uom_headers = HMCClient._uom_headers
+
     def __init__(self) -> None:
         self.config = HMCConfig(host="hmc.test", user="user", password="password")
         self._rest_base_url = "https://hmc.test:12443"
@@ -378,7 +390,6 @@ async def test_network_mixin_routes_empty_feeds_and_delete():
     await client.delete_virtual_network(UUID_A, UUID_B)
 
     assert [call.args[1] for call in client._get.await_args_list] == [
-        "VirtualSwitch",
         "VirtualNetwork",
         "NetworkBridge",
     ]
@@ -435,12 +446,12 @@ async def test_storage_mixin_routes_schema_sensitive_operations():
     assert client.get_lpar_link(UUID_B, UUID_A) == (
         f"https://hmc.test:12443/rest/api/uom/ManagedSystem/{UUID_B}/LogicalPartition/{UUID_A}"
     )
+    client._request_with_uuid_path_arguments = AsyncMock(side_effect=_empty_inventory)
     assert await client.list_volume_groups(vios_uuid) == []
 
-    assert client._get.await_args.kwargs == {
-        "include_schema_version": False,
-        "uuid_path_arguments": {"vios_uuid": vios_uuid},
-    }
+    args = client._request_with_uuid_path_arguments.await_args.kwargs
+    assert args["uuid_path_arguments"] == {"vios_uuid": vios_uuid}
+    assert "X-HMC-Schema-Version" not in args["headers"]
 
 
 @pytest.mark.asyncio

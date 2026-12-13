@@ -11,13 +11,10 @@ from hmcpctl.client.client_storage import SizeGrowth, storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import read_change_location
+from hmcpctl.resource_identity import is_uuid, resolve_vios_uuid
 
 from ...audit import records as audit
 from ...errors import HMCError
-from ...resource_identity import (
-    resolve_lpar_uuid,
-    resolve_vios_uuid,
-)
 from ...ssh.transport import HMCCLIError, run_hmc_command
 from ...ssh.vios_optical import (
     DEVICE_NAME,
@@ -32,9 +29,11 @@ from .resources import (
     _optional_number,
     _partition_size_reader,
     _required_text,
-    _resource,
     _vios_native_identity,
+    media_vios,
     resolve_volume_group_uuid,
+    selected_group,
+    storage_partition,
 )
 
 __all__ = [
@@ -85,9 +84,8 @@ def _optional_gib_as_mib(
     return int(mib) if mib == mib.to_integral_value() else float(mib)
 
 
-def _optical_media(entry: Mapping[str, Any]) -> OpticalMedia:
+def _optical_media(resource: Mapping[str, Any]) -> OpticalMedia:
     operation = "list_optical_media"
-    resource = _resource(entry, operation)
     return OpticalMedia(
         name=_required_text(resource, "MediaName", operation),
         # The live VirtualOpticalMedia carries Size, in GiB (#963).
@@ -214,13 +212,13 @@ async def delete_media_repository(
             its inventory contains incomplete identities.
         HMCError: If the repository is not empty.
     """
-    vios_uuid = await resolve_vios_uuid(
-        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
-    )
-    vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg_uuid)
-    media = await hmc.list_optical_media(vios_uuid, vg_uuid)
+    vios_uuid, scope = await media_vios(hmc, vios_name_or_uuid, system_name_or_uuid)
+    vg_uuid, listing, system = await selected_group(hmc, vios_uuid, vg_uuid, scope)
+    media = await hmc._media_inventory(vios_uuid, vg_uuid, listing, system)
     if media:
-        names = ", ".join(m.get("MediaName", "unknown") for m in media)
+        names = ", ".join(
+            _required_text(m, "MediaName", "list_optical_media") for m in media
+        )
         raise HMCError(
             f"Cannot delete media repository: it contains {len(media)} "
             f"image(s): {names!r}. Delete all images first."
@@ -262,7 +260,7 @@ async def delete_optical_media(
     for mapping in optical_mappings:
         storage = mapping.get("Storage", {}).get("VirtualOpticalMedia", {})
         if isinstance(storage, dict):
-            name = storage.get("MediaName", "")
+            name = leaf_text(storage.get("MediaName", ""))
             if name == media_name:
                 lpar = mapping.get("AssociatedLogicalPartition", {})
                 lpar_id = lpar.get("href", lpar.get("PartitionName", "unknown"))
@@ -335,14 +333,16 @@ async def list_optical_media(
             its inventory contains incomplete identities.
         HMCError: If the HMC request fails or returns an invalid resource shape.
     """
-    vios_uuid = await resolve_vios_uuid(
-        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
-    )
-    vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg_uuid)
-    return [
-        _optical_media(entry)
-        for entry in await hmc.list_optical_media(vios_uuid, vg_uuid)
-    ]
+    rows = await media_inventory(hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid)
+    return [_optical_media(entry) for entry in rows]
+
+
+async def media_inventory(
+    hmc: HMCClient, vios: str, group: str, system: str | None
+) -> list[dict[str, Any]]:
+    vios_uuid, scope = await media_vios(hmc, vios, system)
+    uuid, listing, system_uuid = await selected_group(hmc, vios_uuid, group, scope)
+    return await hmc._media_inventory(vios_uuid, uuid, listing, system_uuid)
 
 
 async def list_optical_mappings(
@@ -358,15 +358,28 @@ async def list_optical_mappings(
     details and client LPAR information. Use lpar to scope mappings to a single partition
     by name or UUID.
     """
-    vios_uuid = await resolve_vios_uuid(
-        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
+    from hmcpctl._api_inventory import _scope
+
+    scope = await _scope(hmc, system_name_or_uuid)
+    vios, parent, server_id = await storage_partition(
+        hmc, vios_name_or_uuid, scope, vios=True
     )
-    lpar_uuid = None
-    if lpar_name_or_uuid:
-        lpar_uuid = await resolve_lpar_uuid(
-            hmc, lpar_name_or_uuid, system_name_or_uuid=system_name_or_uuid
+    client = client_id = None
+    if lpar_name_or_uuid is not None:
+        client, client_parent, client_id = await storage_partition(
+            hmc, lpar_name_or_uuid, scope, vios=False
         )
-    return await hmc.list_optical_mappings(vios_uuid, lpar_uuid)
+        if parent and client_parent and parent.casefold() != client_parent.casefold():
+            raise HMCError("VIOS and LPAR belong to different systems.")
+        parent = parent or client_parent
+    return await hmc._mapping_inventory(
+        vios,
+        client,
+        scope=parent,
+        client_id=client_id,
+        server_id=server_id,
+        server_name=None if is_uuid(vios_name_or_uuid) else vios_name_or_uuid,
+    )
 
 
 async def mount_optical_media(
@@ -473,7 +486,10 @@ async def unmount_optical_media(
         optical = (
             storage.get("VirtualOpticalMedia") if isinstance(storage, dict) else None
         )
-        if isinstance(optical, dict) and optical.get("MediaName") == media_name:
+        if (
+            isinstance(optical, dict)
+            and leaf_text(optical.get("MediaName")) == media_name
+        ):
             matches.append(mapping)
 
     if not matches:

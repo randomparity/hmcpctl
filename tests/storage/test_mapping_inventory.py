@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import live_fixture, make_config
+from storage.volume_group_fixtures import optical_inventory
 
 from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import (
@@ -86,24 +87,7 @@ EMPTY_MAPPINGS_FEED = vios_feed("<VirtualSCSIMappings/>")
 
 # Two optical mappings split across two LPARs, to prove the lpar_uuid filter
 # on list_optical_mappings bites.
-OPTICAL_MAPPINGS_FEED = vios_feed(
-    "<VirtualSCSIMappings>"
-    + mapping_xml(
-        LPAR_A,
-        "vhost0",
-        "<VirtualOpticalMedia><MediaName>aix72.iso</MediaName></VirtualOpticalMedia>",
-        "VirtualOpticalTargetDevice",
-        "vtopt0",
-    )
-    + mapping_xml(
-        LPAR_B,
-        "vhost1",
-        "<VirtualOpticalMedia><MediaName>rhel8.iso</MediaName></VirtualOpticalMedia>",
-        "VirtualOpticalTargetDevice",
-        "vtopt1",
-    )
-    + "</VirtualSCSIMappings>"
-)
+OPTICAL_MAPPINGS_FEED = optical_inventory(VIOS_UUID, LPAR_A, LPAR_B)
 
 VIOS_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}?group=ViosSCSIMapping"
 DISK_ID = "vhost0/vtscsi0"

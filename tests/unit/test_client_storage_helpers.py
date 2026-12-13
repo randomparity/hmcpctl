@@ -3,62 +3,59 @@
 import xml.etree.ElementTree as ET
 
 import pytest
-
-from hmcpctl.client.client_optical_media import (
-    _extract_optical_media,
-    _filter_optical_mappings,
+from conftest import make_config, volume_group_with_repository
+from defusedxml import ElementTree as DET
+from storage.volume_group_fixtures import (
+    GROUP,
+    GROUP_PATH,
+    VIOS,
+    VIOS_PATH,
+    optical_inventory,
 )
+
 from hmcpctl.client.client_storage import StorageMixin
+from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError
 
 
-def test_extract_optical_media_reads_only_the_documented_nesting():
-    """V10R3 nests media as MediaRepositories/VirtualMediaRepository/OpticalMedia (#1202).
+@pytest.mark.asyncio
+@pytest.mark.parametrize("misplaced", ["repository", "image"])
+async def test_list_optical_media_requires_documented_nesting(mock_hmc, misplaced):
+    """V10R3 requires MediaRepositories/VirtualMediaRepository/OpticalMedia (#1202)."""
+    entry = DET.fromstring(volume_group_with_repository())
+    route = mock_hmc.get(GROUP_PATH).respond(200, content=ET.tostring(entry))
+    async with HMCClient(make_config()) as hmc:
+        images = await hmc.list_optical_media(VIOS, GROUP)
+        assert [image["MediaName"] for image in images] == ["media-1", "media-2"]
 
-    No capture or reference shows a repository directly under the resource or media
-    directly under the repository, so those shapes yield nothing.
-    """
-    entries = [
-        {
-            "Resource": {
-                "MediaRepositories": {
-                    "VirtualMediaRepository": {
-                        "OpticalMedia": {
-                            "VirtualOpticalMedia": [{"MediaName": "a.iso"}]
-                        }
-                    }
-                }
-            }
-        },
-        {
-            "Resource": {
-                "VirtualMediaRepository": {
-                    "VirtualOpticalMedia": {"MediaName": "b.iso"}
-                }
-            }
-        },
-    ]
-
-    assert _extract_optical_media(entries) == [{"MediaName": "a.iso"}]
+        group = entry.find(".//{*}VolumeGroup")
+        repositories = group.find("{*}MediaRepositories")
+        repository = repositories.find("{*}VirtualMediaRepository")
+        if misplaced == "repository":
+            repositories.remove(repository)
+            group.append(repository)
+        else:
+            media = repository.find("{*}OpticalMedia")
+            image = media.findall("{*}VirtualOpticalMedia")[1]
+            media.remove(image)
+            repository.append(image)
+        route.respond(200, content=ET.tostring(entry))
+        with pytest.raises(HMCError):
+            await hmc.list_optical_media(VIOS, GROUP)
 
 
-def test_filter_optical_mappings_keeps_only_requested_lpar():
-    mappings = [
-        {
-            "Storage": {"VirtualOpticalMedia": {}},
-            "AssociatedLogicalPartition": {
-                "href": "/rest/api/uom/LogicalPartition/lpar-1"
-            },
-        },
-        {"Storage": {"VirtualDisk": {}}},
-        {
-            "Storage": {"VirtualOpticalMedia": {}},
-            "AssociatedLogicalPartition": {
-                "href": "/rest/api/uom/LogicalPartition/lpar-2"
-            },
-        },
-    ]
-
-    assert _filter_optical_mappings(mappings, "lpar-1") == [mappings[0]]
+@pytest.mark.asyncio
+async def test_list_optical_mappings_keeps_only_requested_lpar(mock_hmc):
+    first = "00000000-0000-0000-0000-000000000002"
+    second = "00000000-0000-0000-0000-000000000003"
+    mock_hmc.get(f"{VIOS_PATH}?group=ViosSCSIMapping").respond(
+        200, text=optical_inventory(VIOS, first, second)
+    )
+    async with HMCClient(make_config()) as hmc:
+        for client, name in ((first, "aix72.iso"), (second, "rhel8.iso")):
+            (row,) = await hmc.list_optical_mappings(VIOS, client)
+            assert row["Storage"]["VirtualOpticalMedia"]["MediaName"] == name
+            assert row["AssociatedLogicalPartition"]["href"].endswith("/" + client)
 
 
 @pytest.mark.parametrize(

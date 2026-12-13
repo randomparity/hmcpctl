@@ -1531,6 +1531,7 @@ VG_FEED = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <title>VolumeGroup:vg_1</title>
     <content type="application/vnd.ibm.powervm.uom+xml">
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+        <Metadata><Atom><AtomID>22222222-2222-2222-2222-222222222221</AtomID></Atom></Metadata>
         <GroupName>vg_1</GroupName>
         <GroupCapacity>102400</GroupCapacity>
         <FreeSpace>51200</FreeSpace>

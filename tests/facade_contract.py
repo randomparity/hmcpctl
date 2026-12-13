@@ -56,6 +56,21 @@ OPERATIONS = {
         "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str) "
         "-> BootOrder"
     ),
+    "list_volume_groups": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, *, system_name_or_uuid: str "
+        "| None = None) -> tuple[VolumeGroup, ...]"
+    ),
+    "list_optical_media": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: str, *, "
+        "system_name_or_uuid: str | None = None) -> tuple[OpticalMedia, ...]"
+    ),
+    "list_optical_mappings": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, lpar_name_or_uuid: str | None = None, *, "
+        "system_name_or_uuid: str | None = None) -> tuple[OpticalMapping, ...]"
+    ),
+    "list_virtual_switches": (
+        "(hmc: HMCClient, system_name_or_uuid: str) -> tuple[VirtualSwitch, ...]"
+    ),
     "get_job": (
         "(hmc: HMCClient, job_id: str, *, job_href: str | None = None) -> JobOutcome"
     ),
@@ -66,6 +81,33 @@ OPERATIONS = {
     ),
 }
 FIELDS = {
+    "VirtualDiskIdentity": (
+        "name: str",
+        "unique_device_id: str | None",
+        "capacity_mib: float | None",
+    ),
+    "VolumeGroup": (
+        "uuid: str",
+        "name: str",
+        "capacity_gib: float | None",
+        "free_space_gib: float | None",
+        "free_space_diagnostic: str | None",
+        "disks: tuple[VirtualDiskIdentity, ...] | None = None",
+    ),
+    "OpticalMedia": ("name: str", "size_mib: float | None"),
+    "OpticalMapping": (
+        "mapping_id: str",
+        "lpar_uuid: str | None",
+        "media_name: str | None",
+        "target_device: str | None",
+        "raw: Mapping[str, object]",
+    ),
+    "VirtualSwitch": (
+        "uuid: str",
+        "switch_id: int",
+        "name: str | None",
+        "mode: str | None",
+    ),
     "ResourceSnapshot": (
         "uuid: str | None",
         "name: str | None",
@@ -181,10 +223,25 @@ EXPECTED_EXPORTS = [
 ]
 
 
+class _Annotation(str):
+    """Render only postponed annotations without their outer string quotes."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
 def check_operation(name: str) -> None:
     operation = getattr(api, name)
     assert inspect.iscoroutinefunction(operation)
-    assert str(inspect.signature(operation)).replace("'", "") == OPERATIONS[name]
+    signature = inspect.signature(operation)
+    normalized = signature.replace(
+        parameters=[
+            parameter.replace(annotation=_Annotation(parameter.annotation))
+            for parameter in signature.parameters.values()
+        ],
+        return_annotation=_Annotation(signature.return_annotation),
+    )
+    assert str(normalized) == OPERATIONS[name]
 
 
 def check_model(name: str) -> None:

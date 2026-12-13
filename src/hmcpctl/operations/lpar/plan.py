@@ -33,6 +33,7 @@ from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
 from hmcpctl.operations.storage.resources import (
     VolumeGroup,
     storage_mapping,
+    virtual_disk_names,
     volume_group,
 )
 
@@ -529,12 +530,6 @@ def _items(value: object, key: str) -> list[Mapping[str, Any]]:
     return [item for item in items if isinstance(item, Mapping)]
 
 
-def _disk_names(entry: Mapping[str, Any]) -> set[str]:
-    resource = entry.get("Resource") or {}
-    disks = _items(resource.get("VirtualDisks"), "VirtualDisk")
-    return {name for disk in disks if (name := _text(disk.get("DiskName")))}
-
-
 @dataclass(frozen=True)
 class _Candidate:
     selector: str | None
@@ -770,7 +765,9 @@ class _Evaluator:
         if entries is _FAILED:
             return None
         try:
-            return [(volume_group(entry), _disk_names(entry)) for entry in entries]
+            return [
+                (volume_group(entry), virtual_disk_names(entry)) for entry in entries
+            ]
         except HMCError as exc:
             text = f"{VOLUME_GROUPS_TOOL} returned an unreadable group: {exc}"
             blockers.append(

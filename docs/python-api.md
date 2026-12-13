@@ -20,7 +20,7 @@ only for the CLI and MCP server. Configure the
 
 ## Stable connection API
 
-`hmcpctl.api` supports six connection exports and 13 read operations, along with
+`hmcpctl.api` supports six connection exports and 17 read operations, along with
 their result types and exceptions. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
 `TLSVerificationDisabledWarning`. Entering the client’s async context authenticates
@@ -68,7 +68,20 @@ async with HMCClient(HMCConfig()) as hmc:
 | Systems and capacity | `list_systems`, `get_system`, `fetch_capacity_report` |
 | Partitions and VIOS | `list_lpars`, `get_lpar`, `get_lpar_state`, `list_vios` |
 | Ownership and boot | `list_lpar_ownership`, `get_lpar_description`, `list_lpar_refcodes`, `read_lpar_boot_order` |
+| Storage and optical media | `list_volume_groups`, `list_optical_media`, `list_optical_mappings` |
+| Virtual switches | `list_virtual_switches` |
 | Persisted jobs | `get_job`, `wait_for_job` |
+
+The storage reads accept a VIOS name or UUID and an optional managed system.
+For `list_optical_media`, `vg_uuid` accepts either a name or UUID on that VIOS.
+Disk and image sizes use MiB. Group capacity and free space use GiB.
+`VolumeGroup.disks is None` means disk inventory was unavailable. Only an empty
+tuple confirms a group has no virtual disks.
+
+Optical mappings include loaded drives, optionally filtered to one client after
+checking the whole group. A missing repository, incomplete mapping collection
+or ambiguous switch identity raises `HMCError`. Refresh the inventory before
+relying on absence. The CLI and MCP use the same response checks.
 
 `list_systems` and `fetch_capacity_report` accept up to 100 managed-system
 summaries per HMC. More than 100 raises `HMCError` before filtering or follow-up

@@ -36,7 +36,6 @@ from hmcpctl.operations.lpar.profiles.core import (
 )
 from hmcpctl.operations.lpar.provisioning.core import (
     PROFILE_JOB_MINIMUM,
-    virtual_disk_names,
 )
 from hmcpctl.operations.lpar.workflow_contract import DISK_LEDGER
 
@@ -56,7 +55,7 @@ from ...logical.engine import (
     OperationFailed,
 )
 from ...logical.models import EffectRecord
-from ...storage.resources import storage_mapping, volume_group
+from ...storage.resources import storage_mapping, virtual_disk_names, volume_group
 from ...systems.fleet import read_system_entry
 from ..ownership import resolve_and_authorize_lpar_mutation
 from ..profiles import write as profile_write

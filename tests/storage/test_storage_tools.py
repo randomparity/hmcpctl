@@ -96,6 +96,12 @@ def _hmc_env(monkeypatch) -> None:
 
 def _feed(uuid: str, rtype: str, **fields: str) -> str:
     """A single-resource Atom feed; {fields} render as resource elements."""
+    if rtype == "VolumeGroup" and "GroupName" in fields:
+        return f"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <id>{uuid}</id><content><VolumeGroup xmlns="{UOM_NS}">
+        <Metadata><Atom><AtomID>{uuid}</AtomID></Atom></Metadata>
+        <GroupName ksv="V1_3_0">{fields["GroupName"]}</GroupName>
+        </VolumeGroup></content></entry></feed>"""
     body = "\n".join(
         f'        <{name} xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">{value}</{name}>'
         for name, value in fields.items()
@@ -810,15 +816,17 @@ _BARE_VG_FEED = """<?xml version="1.0" encoding="UTF-8"?>
   </entry>
 </feed>"""
 
-_VMLIB_VG_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+_VMLIB_VG_FEED = f"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
-    <content>
+    <id>{VG_UUID}</id><content>
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+        <Metadata><Atom><AtomID>{VG_UUID}</AtomID></Atom></Metadata>
         <GroupName>clientvg1</GroupName>
         <MediaRepositories>
           <VirtualMediaRepository>
             <RepositoryName>VMLibrary</RepositoryName>
+            <OpticalMedia/>
             <RepositorySize>7000</RepositorySize>
           </VirtualMediaRepository>
         </MediaRepositories>
@@ -890,7 +898,7 @@ def test_delete_media_repository_returns_confirmation(monkeypatch, mock_hmc):
     _hmc_env(monkeypatch)
     mock_hmc.get(f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup").mock(
         return_value=httpx.Response(
-            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="rootvg")
+            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="clientvg1")
         )
     )
     vg_path = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"

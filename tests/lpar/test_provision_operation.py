@@ -504,3 +504,14 @@ def test_a_paused_result_carries_the_engine_s_reason():
         result={**body_result, "workflow_completed": True},
     )
     assert result_from_record(stale).workflow_completed is False
+
+
+def test_unavailable_inventory_cannot_settle_an_uncertain_disk_creation():
+    from hmcpctl.errors import HMCError
+
+    hmc = FakeHMC()
+    hmc.groups = [{"UUID": GROUP, "Resource": {}}]
+    with pytest.raises(HMCError, match="VirtualDisks"):
+        _classify(hmc, "disk", f"vios:{VIOS}")
+    hmc.groups = [_group()]
+    assert _classify(hmc, "disk", f"vios:{VIOS}").status == "not_applied"

@@ -89,3 +89,39 @@ def respond(mock_hmc, path, document):
             return_value=httpx.Response(200, text=document)
         )
     return mock_hmc.get(path).mock(return_value=httpx.Response(200, text=document))
+
+
+def optical_inventory(vios, first, second, *, empty=False):
+    """Two optical clients and a disk in the captured grouped VIOS."""
+    root = DET.fromstring(capture("rest-vios-scsi-mapping").replace(VIOS.upper(), vios))
+    container = root.find(".//{*}VirtualSCSIMappings")
+    disk = container.find("{*}VirtualSCSIMapping")
+    if empty:
+        container.remove(disk)
+        return serialized(root)
+    for index, (client, media) in enumerate(
+        ((first, "aix72.iso"), (second, "rhel8.iso"))
+    ):
+        row = copy.deepcopy(disk)
+        link = row.find("{*}AssociatedLogicalPartition")
+        link.set("href", link.get("href").rsplit("/", 1)[0] + "/" + client)
+        server = row.find("{*}ServerAdapter")
+        adapter = row.find("{*}ClientAdapter")
+        change(server, "AdapterName", f"vhost{index}")
+        change(server, "UniqueDeviceID", f"server-{index}")
+        change(server, "BackingDeviceName", media)
+        change(server, "RemoteLogicalPartitionID", str(index + 2))
+        change(adapter, "LocalPartitionID", str(index + 2))
+        change(server, "VirtualSlotNumber", str(index + 4))
+        change(adapter, "RemoteSlotNumber", str(index + 4))
+        storage = row.find("{*}Storage")
+        storage.clear()
+        ns = storage.tag.rpartition("}")[0] + "}"
+        image = ET.SubElement(storage, ns + "VirtualOpticalMedia")
+        ET.SubElement(image, ns + "MediaName").text = media
+        target = row.find("{*}TargetDevice")
+        target.clear()
+        drive = ET.SubElement(target, ns + "VirtualOpticalTargetDevice")
+        ET.SubElement(drive, ns + "TargetName").text = f"vtopt{index}"
+        container.append(row)
+    return serialized(root)

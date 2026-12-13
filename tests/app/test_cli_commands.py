@@ -528,7 +528,7 @@ class FakeHMC:
     async def delete_media_repository(self, vios_uuid, vg_uuid):
         self._record("delete_media_repository", vios_uuid, vg_uuid)
 
-    async def list_optical_media(self, vios_uuid, vg_uuid):
+    async def _media_inventory(self, vios_uuid, vg_uuid, listing, system):
         return []
 
     async def raw_get(self, path):
@@ -7639,3 +7639,32 @@ def test_pool_assignment_cli_refuses_invalid_scope_before_confirmation(
     monkeypatch.setattr(cli_lpar_modify, "with_client", forbidden)
     result = RUNNER.invoke(cli.app, ["lpars", "modify", LPAR_UUID, *options])
     assert result.exit_code == 2, result.output
+
+
+def test_cli_rejects_incomplete_switches_before_rendering(mock_hmc, monkeypatch):
+    from conftest import live_fixture
+
+    monkeypatch.setenv("HMC_PASSWORD", "test")
+    system = "00000003-abcd-4ef0-8abc-000000000003"
+    route = mock_hmc.get(f"/rest/api/uom/ManagedSystem/{system}/VirtualSwitch")
+    route.respond(
+        200,
+        text=live_fixture("rest-virtual-switch-feed")["body"],
+        headers={"Link": '<?page=2>; rel="next"'},
+    )
+    result = RUNNER.invoke(
+        cli.app,
+        [
+            "--host",
+            "hmc.test",
+            "--user",
+            "test",
+            "network",
+            "list-switches",
+            system,
+            "--json",
+        ],
+    )
+    assert route.called
+    assert result.exit_code != 0
+    assert "vswitch-1" not in result.output

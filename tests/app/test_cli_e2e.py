@@ -509,13 +509,14 @@ def _mapping(name, kind, field, target, lpar=_LPAR):
         else "LogicalVolumeVirtualTargetDevice"
     )
     link = (
-        f'<AssociatedLogicalPartition href="/rest/api/uom/LogicalPartition/{lpar}"/>'
+        f'<AssociatedLogicalPartition rel="related" href="/rest/api/uom/ManagedSystem/{_SYSTEM}/LogicalPartition/{lpar}"/>'
         if lpar
         else ""
     )
+    server = "vhost1" if lpar == _OTHER_LPAR else "vhost0"
     return (
-        f"<VirtualSCSIMapping>{link}<ServerAdapter><AdapterName>vhost0</AdapterName>"
-        f"</ServerAdapter><TargetDevice><{device}>"
+        f"<VirtualSCSIMapping>{link}<ServerAdapter><AdapterName>{server}</AdapterName>"
+        f"<BackingDeviceName>{name}</BackingDeviceName></ServerAdapter><TargetDevice><{device}>"
         f"<TargetName>{target}</TargetName></{device}>"
         f"</TargetDevice><Storage><{kind}><{field}>{name}</{field}></{kind}>"
         "</Storage></VirtualSCSIMapping>"
@@ -533,7 +534,8 @@ def _cleanup_state():
         _VIOS,
         f"<Metadata><Atom><AtomID>{_VIOS}</AtomID></Atom></Metadata>"
         "<PartitionName>vios-a</PartitionName><PartitionID>10</PartitionID>"
-        f'<AssociatedManagedSystem href="/rest/api/uom/ManagedSystem/{_SYSTEM}"/>'
+        f"<PartitionType>Virtual IO Server</PartitionType><PartitionUUID>{_VIOS}</PartitionUUID>"
+        f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{_SYSTEM}"/>'
         f"<VirtualSCSIMappings>{mappings}</VirtualSCSIMappings>"
         "<VirtualFibreChannelMappings/>",
     )
@@ -550,6 +552,7 @@ def _cleanup_state():
     vg = _entry(
         "VolumeGroup",
         _VG,
+        f"<Metadata><Atom><AtomID>{_VG}</AtomID></Atom></Metadata>"
         "<GroupName>datavg</GroupName><GroupCapacity>20</GroupCapacity>"
         f"<FreeSpace>16</FreeSpace><VirtualDisks>{disks}</VirtualDisks>"
         "<MediaRepositories><VirtualMediaRepository><RepositoryName>VMLibrary</RepositoryName>"

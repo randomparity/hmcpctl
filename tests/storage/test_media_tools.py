@@ -8,8 +8,8 @@ from conftest import volume_group_with_repository
 
 from hmcpctl.client.core import HMCClient
 
-VIOS_UUID = "00000000-0000-0000-0000-000000000003"
-VG_UUID = "22222222-2222-2222-2222-222222220001"
+VIOS_UUID = "00000005-abcd-4ef0-8abc-000000000005"
+VG_UUID = "00000050-abcd-4ef0-8abc-000000000050"
 
 
 def _hmc_env(monkeypatch) -> None:
@@ -121,7 +121,7 @@ def test_list_optical_media_empty(monkeypatch, mock_hmc):
 def scoped_volume_group_inventory(monkeypatch):
     """Supply membership at the HMC boundary for these media/guard tests."""
     lookup = AsyncMock(
-        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
+        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "clientvg1"}}]
     )
     monkeypatch.setattr(HMCClient, "list_volume_groups", lookup)
     return lookup

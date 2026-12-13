@@ -9,6 +9,7 @@ from conftest import live_fixture, make_config
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.storage import build_virtual_network_document
+from hmcpctl.errors import HMCError
 from hmcpctl.operations.virtualization.network import (
     VirtualNetworkResult,
     create_virtual_network,
@@ -23,7 +24,7 @@ from hmcpctl.server_tools.virtualization.network import (
 )
 from hmcpctl.xmlutil import parse_feed
 
-SYSTEM_UUID = "00000000-0000-0000-0000-000000000001"
+SYSTEM_UUID = "00000003-abcd-4ef0-8abc-000000000003"
 VNETWORK_UUID = "00000000-0000-0000-0000-000000000002"
 
 # The V10R3 feeds for one POWER9 system: two Veb-mode switches, and two
@@ -299,7 +300,11 @@ def test_network_list_tools_resolve_public_system_selector(
         return_value=httpx.Response(200, text=feed)
     )
 
-    result = _call_tool_with_resolved_system(monkeypatch, tool)
+    _hmc_env(monkeypatch)
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        200, json=[{"UUID": SYSTEM_UUID, "SystemName": "system-name"}]
+    )
+    result = tool("system-name")
 
     assert route.called
     assert result[0]["ResourceType"] == resource_type
@@ -382,3 +387,61 @@ async def test_create_virtual_network_accepts_range_bounds(vlan_id):
         switch_uuid="0000000a-abcd-4ef0-8abc-00000000000a",
         tagged=False,
     )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_switch_id_prevents_network_creation(mock_hmc):
+    path = f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+    duplicate = VSWITCH_FEED.replace(">1</SwitchID>", ">00</SwitchID>")
+    mock_hmc.get(f"{path}/VirtualSwitch").respond(200, text=duplicate)
+    put = mock_hmc.put(f"{path}/VirtualNetwork").respond(200, text=VNETWORK_ENTRY)
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError):
+            await create_virtual_network(hmc, SYSTEM_UUID, "net", 100, 0)
+    assert not put.called
+
+
+@pytest.mark.parametrize("partial", ["system", "switch"])
+def test_mcp_switch_limit_cannot_hide_incomplete_inventory(
+    monkeypatch, mock_hmc, partial
+):
+    _hmc_env(monkeypatch)
+    headers = {"Link": '<?page=2>; rel="next"'} if partial == "system" else {}
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        200, json=[{"UUID": SYSTEM_UUID, "SystemName": "frame"}], headers=headers
+    )
+    xml = (
+        VSWITCH_FEED.replace(">1</SwitchID>", ">00</SwitchID>")
+        if partial == "switch"
+        else VSWITCH_FEED
+    )
+    route = mock_hmc.get(
+        f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/VirtualSwitch"
+    ).respond(200, text=xml)
+    with pytest.raises(HMCError):
+        hmc_list_virtual_switches("frame", limit=1)
+    assert route.called == (partial == "switch")
+
+
+@pytest.mark.asyncio
+async def test_switch_selection_uses_numeric_identity(mock_hmc):
+    path = f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+    mock_hmc.get(f"{path}/VirtualSwitch").respond(
+        200, text=VSWITCH_FEED.replace(">1</SwitchID>", ">01</SwitchID>")
+    )
+    put = mock_hmc.put(f"{path}/VirtualNetwork").respond(200, text=VNETWORK_ENTRY)
+    async with HMCClient(make_config()) as hmc:
+        await create_virtual_network(hmc, SYSTEM_UUID, "net", 100, 1)
+    assert SWITCH_1_UUID in put.calls.last.request.content.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", [False, True])
+async def test_boolean_switch_selector_cannot_create_network(mock_hmc, selector):
+    path = f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+    mock_hmc.get(f"{path}/VirtualSwitch").respond(200, text=VSWITCH_FEED)
+    put = mock_hmc.put(f"{path}/VirtualNetwork").respond(200, text=VNETWORK_ENTRY)
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(ResourceNotFoundError):
+            await create_virtual_network(hmc, SYSTEM_UUID, "net", 100, selector)
+    assert not put.called

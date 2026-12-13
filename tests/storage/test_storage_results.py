@@ -62,7 +62,9 @@ class _StorageClient:
             }
         ]
 
-    async def list_optical_media(self, _vios_uuid: str, _vg_uuid: str):
+    async def _media_inventory(
+        self, _vios_uuid: str, _vg_uuid: str, _listing: list[dict], _system: str | None
+    ):
         return [{"MediaName": "install.iso", "Size": "1"}]
 
     async def list_storage_mappings(self, _vios_uuid: str, _lpar_uuid=None):
@@ -231,7 +233,13 @@ async def test_optical_media_reports_the_gib_size_field_in_mib(
     """The live medium carries Size in GiB (#963); size_mib is that value times 1024."""
 
     class _Client(_StorageClient):
-        async def list_optical_media(self, _vios_uuid: str, _vg_uuid: str):
+        async def _media_inventory(
+            self,
+            _vios_uuid: str,
+            _vg_uuid: str,
+            _listing: list[dict],
+            _system: str | None,
+        ):
             return [{"MediaName": "install.iso", "Size": size_gib}]
 
     media = await list_optical_media(
