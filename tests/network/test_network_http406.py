@@ -16,7 +16,7 @@ from hmcpctl.server_tools.virtualization.network import (
     hmc_create_virtual_network,
 )
 
-SYSTEM_UUID = "00000000-0000-0000-0000-000000000001"
+SYSTEM_UUID = "00000003-abcd-4ef0-8abc-000000000003"
 VSWITCH_FEED = live_fixture("rest-virtual-switch-feed")["body"]
 
 SYSTEM_ENTRY = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
