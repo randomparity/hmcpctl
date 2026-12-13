@@ -47,7 +47,7 @@ def test_public_api_does_not_reexport_domain_operations() -> None:
     assert not hasattr(api, "create_lpar")
     assert not hasattr(api, "JobHandle")
     assert not hasattr(api, "create_volume_group")
-    assert not hasattr(api, "list_sriov_adapters")
+    assert not hasattr(api, "list_sriov_physical_ports")
 
 
 @pytest.mark.parametrize("name", OPERATIONS)

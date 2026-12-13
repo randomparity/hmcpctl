@@ -20,7 +20,7 @@ only for the CLI and MCP server. Configure the
 
 ## Stable connection API
 
-`hmcpctl.api` supports six connection exports and 17 read operations, along with
+`hmcpctl.api` supports six connection exports and 19 read operations, along with
 their result types and exceptions. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
 `TLSVerificationDisabledWarning`. Entering the client’s async context authenticates
@@ -70,7 +70,20 @@ async with HMCClient(HMCConfig()) as hmc:
 | Ownership and boot | `list_lpar_ownership`, `get_lpar_description`, `list_lpar_refcodes`, `read_lpar_boot_order` |
 | Storage and optical media | `list_volume_groups`, `list_optical_media`, `list_optical_mappings` |
 | Virtual switches | `list_virtual_switches` |
+| SR-IOV | `list_sriov_adapters`, `list_sriov_logical_ports` |
 | Persisted jobs | `get_job`, `wait_for_job` |
+
+Check `result.capability` before using an SR-IOV inventory. On an unsupported
+[firmware and system pair](adr/0183-sriov-read-envelope-from-captures.md), read
+`result.unavailable_reason`. Only `"available"` with empty `items` establishes
+that the listing had no matches. Dedicated adapters have no adapter ID.
+
+Pass a listed adapter ID to `await list_sriov_logical_ports(hmc, system, adapter_id)`.
+Configured and unconfigured observations can have unknown fields. A missing owner,
+capacity or physical parent does not establish that a port is free. If a physical
+filter could hide a port whose parent is unknown, the read raises `HMCCLIError`.
+Repeat without the physical filter to inspect unresolved rows. Contradictory
+identities and blank SSH listings also raise `HMCCLIError`.
 
 The storage reads accept a VIOS name or UUID and an optional managed system.
 For `list_optical_media`, `vg_uuid` accepts either a name or UUID on that VIOS.
@@ -100,7 +113,7 @@ system selector can request every system on the supplied HMC. Never use the
 raw value as a selector.
 
 For a partition detail, only `profile_source == "ok"` identifies a verified default
-profile. The two SSH reads for partition descriptions and reference codes each limit
+profile. SR-IOV, partition description and reference code reads each limit
 combined standard output and error to 1 MiB per command. An overrun raises
 `HMCCLIError` and returns no partial result.
 
