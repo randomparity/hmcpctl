@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import re
+from collections.abc import Iterator
 
 import httpx
 
@@ -19,9 +20,30 @@ _BOMS = (
 )
 
 
+_TOKEN = r"[!#$%&'*+.^_\x60|~A-Za-z0-9-]+"
+_MEDIA_TYPE = re.compile(rf"[ \t]*{_TOKEN}/{_TOKEN}[ \t]*")
+# Only the quoted-pair arm can consume a backslash. A literal quote closes the value.
+_QUOTED = r'"(?:[^"\\\x00-\x08\x0a-\x1f\x7f]|\\[\t\x20-\x7e\x80-\xff])*+"'
+_PARAMETER = re.compile(rf";[ \t]*({_TOKEN})[ \t]*=[ \t]*({_TOKEN}|{_QUOTED})[ \t]*")
+
+
+def _parameters(header: str) -> Iterator[tuple[str, str]]:
+    media = _MEDIA_TYPE.match(header)
+    if media is None:
+        raise ValueError("Invalid response media type")
+    position = media.end()
+    while position < len(header):
+        parameter = _PARAMETER.match(header, position)
+        if parameter is None:
+            raise ValueError("Invalid Content-Type parameter")
+        name, value = parameter.groups()
+        if value.startswith('"'):
+            value = re.sub(r"\\(.)", r"\1", value[1:-1])
+        yield name.lower(), value
+        position = parameter.end()
+
+
 def _transport_codec(value: str) -> str:
-    if value.startswith('"') and value.endswith('"'):
-        value = value[1:-1]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", value):
         raise ValueError("Invalid response charset")
     charset = codecs.lookup(value).name
@@ -35,19 +57,16 @@ def _http_charset(response: httpx.Response) -> str | None:
     headers = response.headers.get_list("content-type")
     if not headers:
         return None
-    if len(headers) != 1 or "," in headers[0]:
+    if len(headers) != 1:
         raise ValueError("Ambiguous response Content-Type")
     charset = None
-    for parameter in headers[0].split(";")[1:]:
-        name, _, value = parameter.partition("=")
-        name = name.strip().casefold()
-        if not re.fullmatch(r"[a-z0-9_.-]+", name):
-            raise ValueError("Invalid Content-Type parameter")
-        if name != "charset":
-            continue
-        if charset is not None:
-            raise ValueError("Ambiguous response charset")
-        charset = _transport_codec(value.strip())
+    for name, value in _parameters(headers[0]):
+        if name.startswith("charset*"):
+            raise ValueError("Unsupported extended charset parameter")
+        if name == "charset":
+            if charset is not None:
+                raise ValueError("Ambiguous response charset")
+            charset = _transport_codec(value)
     return charset
 
 

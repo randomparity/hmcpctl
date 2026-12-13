@@ -1920,3 +1920,61 @@ async def test_readable_diagnostic_preserves_detail_and_status(
         with pytest.raises(api.HMCError, match="café") as caught:
             await api.get_lpar(hmc, LPAR)
     assert caught.value.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        'profile="urn:example;charset=iso-8859-1;v=1"',
+        r'note="a\",b;c=7;charset=iso-8859-1;d=1"',
+        r'note="a\\"; charset="utf\-8"',
+        'profile="a;charset=iso-8859-1;b=2"; charset=utf-8',
+    ],
+)
+async def test_quoted_parameter_cannot_change_observed_identity(mock_hmc, extension):
+    media = {"Content-Type": "application/atom+xml; " + extension}
+    actual = "café"
+    other = actual.encode().decode("iso-8859-1")
+    first = partition().replace("web01", actual)
+    second = partition().replace(LPAR, PROFILE).replace("web01", other)
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(
+        200, content=feed(first, second).encode(), headers=media
+    )
+    wrong = mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, text="running"
+    )
+    correct = mock_hmc.get(
+        PARTITION.replace(LPAR, PROFILE) + "/quick/PartitionState"
+    ).respond(200, text="not activated")
+    path = "/rest/api/uom/jobs/caf%C3%A9"
+    job = (
+        f'<Job xmlns="{UOM}"><JobID>{actual}</JobID><Status>COMPLETED_OK</Status></Job>'
+    )
+    mock_hmc.get(path).respond(200, content=job.encode(), headers=media)
+    async with client() as hmc:
+        state = await api.get_lpar_state(hmc, other, system_name_or_uuid=SYSTEM)
+        observed = await api.get_job(hmc, other, job_href=path)
+    assert not wrong.called and correct.called and state.value == "not activated"
+    assert observed.job_id == actual and observed.job_id != other
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        'note="x;charset=utf-8;v=2',
+        r'note="x\"; charset=utf-8',
+        'note="x"; charset=utf-8; note="y"; charset=latin-1',
+        'note="x"trailing; charset=utf-8',
+    ],
+)
+async def test_ambiguous_quoted_header_rejects_observation_but_keeps_status(
+    mock_hmc, extension
+):
+    media = {"Content-Type": "text/plain; " + extension}
+    route = mock_hmc.get(PARTITION + "/quick/PartitionState")
+    async with client() as hmc:
+        for status in (200, 401):
+            route.respond(status, content=b"running", headers=media)
+            with pytest.raises(api.HMCError) as caught:
+                await api.get_lpar_state(hmc, LPAR)
+            assert caught.value.status_code == status and not caught.value.body
