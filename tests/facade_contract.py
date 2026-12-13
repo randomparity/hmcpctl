@@ -71,6 +71,15 @@ OPERATIONS = {
     "list_virtual_switches": (
         "(hmc: HMCClient, system_name_or_uuid: str) -> tuple[VirtualSwitch, ...]"
     ),
+    "list_sriov_adapters": (
+        "(hmc: HMCClient, system_name_or_uuid: str, adapter_id: str | None = None) "
+        "-> InventoryResult[SriovAdapter]"
+    ),
+    "list_sriov_logical_ports": (
+        "(hmc: HMCClient, system_name_or_uuid: str, adapter_id: str | None = None, "
+        "physical_port_id: str | None = None, logical_port_id: str | None = None) "
+        "-> InventoryResult[SriovLogicalPort]"
+    ),
     "get_job": (
         "(hmc: HMCClient, job_id: str, *, job_href: str | None = None) -> JobOutcome"
     ),
@@ -81,6 +90,41 @@ OPERATIONS = {
     ),
 }
 FIELDS = {
+    "InventorySelector": (
+        "adapter_id: str | None = None",
+        "physical_port_id: str | None = None",
+        "logical_port_id: str | None = None",
+    ),
+    "InventoryResult": (
+        "resource_kind: ResourceKind",
+        "capability: CapabilityState",
+        "system: str",
+        "selector: InventorySelector",
+        "items: list[_T]",
+        "unavailable_reason: str | None",
+    ),
+    "SriovAdapter": (
+        "system: str",
+        "adapter_id: str | None",
+        "mode: str | None",
+        "availability: str | None",
+        "location_code: str | None",
+        "owner_lpar: str | None",
+        "logical_ports_in_use: int | None",
+        "logical_ports_available: int | None",
+    ),
+    "SriovLogicalPort": (
+        "system: str",
+        "adapter_id: str",
+        "physical_port_id: str | None",
+        "logical_port_id: str",
+        "availability: str | None",
+        "owner_lpar: str | None",
+        "owner_lpar_id: str | None",
+        "capacity_percent: Decimal | None",
+        "maximum_capacity_percent: Decimal | None",
+        "compatibility: str | None",
+    ),
     "VirtualDiskIdentity": (
         "name: str",
         "unique_device_id: str | None",
@@ -188,6 +232,13 @@ FIELDS = {
     "PollSchedule": ("timeout_seconds: int", "poll_interval: int"),
 }
 LITERALS = {
+    "CapabilityState": ("available", "capability-unavailable"),
+    "ResourceKind": (
+        "dedicated_slot",
+        "sriov_adapter",
+        "sriov_physical_port",
+        "sriov_logical_port",
+    ),
     "PartitionState": (
         "error",
         "not activated",

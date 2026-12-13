@@ -24,6 +24,7 @@ from hmcpctl._api_inventory import (
     read_lpar_boot_order,
 )
 from hmcpctl._api_jobs import get_job, wait_for_job
+from hmcpctl._api_sriov import list_sriov_adapters, list_sriov_logical_ports
 from hmcpctl._api_storage import (
     OpticalMapping,
     VirtualDiskIdentity,
@@ -49,6 +50,14 @@ from hmcpctl.operations.logical.holds import HoldRefused
 from hmcpctl.operations.partition_state import PartitionState
 from hmcpctl.operations.storage.optical import OpticalMedia
 from hmcpctl.operations.systems.fleet import UnreadableSystem
+from hmcpctl.operations.virtualization.pcie import (
+    CapabilityState,
+    InventoryResult,
+    InventorySelector,
+    ResourceKind,
+    SriovAdapter,
+    SriovLogicalPort,
+)
 from hmcpctl.resource_identity import ResourceNotFoundError
 
 __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and errors
@@ -73,8 +82,14 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "list_optical_media",
     "list_optical_mappings",
     "list_virtual_switches",
+    "list_sriov_adapters",
+    "list_sriov_logical_ports",
     "get_job",
     "wait_for_job",
+    "InventorySelector",
+    "InventoryResult",
+    "SriovAdapter",
+    "SriovLogicalPort",
     "VirtualDiskIdentity",
     "VolumeGroup",
     "OpticalMedia",
@@ -94,6 +109,8 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "UnreadableSystem",
     "JobOutcome",
     "PollSchedule",
+    "CapabilityState",
+    "ResourceKind",
     "PartitionState",
     "HMCTLSFingerprintError",
     "HMCValidationError",

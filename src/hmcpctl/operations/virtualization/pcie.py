@@ -647,7 +647,10 @@ async def require_sriov_read_environment(
     config: HMCConfig, system_name: str, read: SriovRead
 ) -> None:
     """Refuse an SR-IOV inventory read outside the ADR 0183 read envelope."""
-    version, model = await read_sriov_environment(config, system_name)
+    _require_sriov_read(*await read_sriov_environment(config, system_name), read)
+
+
+def _require_sriov_read(version: str, model: str, read: SriovRead) -> None:
     admitted = _admitted_sriov_reads(version, model)
     if read in admitted:
         return
