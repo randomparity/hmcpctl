@@ -258,3 +258,64 @@ async def test_vios_partition_identity_across_mapping_rows(mock_hmc, changed_row
         else:
             with pytest.raises(HMCError):
                 await hmc.list_optical_mappings(vios)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("server_field", "client_field", "slot", "valid"),
+    [
+        ("VirtualSlotNumber", "RemoteSlotNumber", "5", False),
+        ("VirtualSlotNumber", "RemoteSlotNumber", "8", False),
+        ("RemoteSlotNumber", "VirtualSlotNumber", "8", False),
+        ("VirtualSlotNumber", "RemoteSlotNumber", "03", True),
+        ("RemoteSlotNumber", "VirtualSlotNumber", "02", True),
+    ],
+)
+async def test_client_only_slot_evidence_is_reconciled_across_rows(
+    mock_hmc, server_field, client_field, slot, valid
+):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import serialized
+
+    root = DET.fromstring(
+        live_fixture("rest-vios-scsi-mapping-unmapped-adapter")["body"]
+    )
+    vios = root.findtext("{*}id")
+    unloaded = root.find(".//{*}VirtualSCSIMapping")
+    server = unloaded.find("{*}ServerAdapter")
+    server.remove(server.find("{*}" + server_field))
+    unloaded.find("{*}ClientAdapter/{*}" + client_field).text = slot
+    path = f"/rest/api/uom/VirtualIOServer/{vios}?group=ViosSCSIMapping"
+    mock_hmc.get(path).respond(200, text=serialized(root))
+    async with HMCClient(make_config()) as hmc:
+        if valid:
+            assert await hmc.list_optical_mappings(vios) == []
+        else:
+            with pytest.raises(HMCError):
+                await hmc.list_optical_mappings(vios)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_only", [True, False])
+async def test_one_adapter_owns_each_client_slot(mock_hmc, client_only):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import serialized
+
+    root = DET.fromstring(
+        live_fixture("rest-vios-scsi-mapping-unmapped-adapter")["body"]
+    )
+    vios = root.findtext("{*}id")
+    drive, unmapped, disk = root.findall(".//{*}VirtualSCSIMapping")
+    for row in (drive, disk):
+        server = row.find("{*}ServerAdapter")
+        if client_only:
+            server.remove(server.find("{*}RemoteSlotNumber"))
+        else:
+            server.find("{*}RemoteSlotNumber").text = "4"
+        row.find("{*}ClientAdapter/{*}VirtualSlotNumber").text = "4"
+    assert unmapped.findtext("{*}ServerAdapter/{*}RemoteSlotNumber") == "4"
+    path = f"/rest/api/uom/VirtualIOServer/{vios}?group=ViosSCSIMapping"
+    mock_hmc.get(path).respond(200, text=serialized(root))
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError):
+            await hmc.list_optical_mappings(vios)

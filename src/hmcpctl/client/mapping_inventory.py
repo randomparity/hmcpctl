@@ -63,12 +63,6 @@ def _adapters(row: Element, vios_id: int | None) -> tuple[int | None, int | None
         _optional(server, "LocalPartitionID"),
         _optional(client, "RemoteLogicalPartitionID"),
     )
-    _single_id(
-        _optional(server, "VirtualSlotNumber"), _optional(client, "RemoteSlotNumber")
-    )
-    _single_id(
-        _optional(server, "RemoteSlotNumber"), _optional(client, "VirtualSlotNumber")
-    )
     return vios_id, _single_id(
         _optional(server, "RemoteLogicalPartitionID"),
         _optional(client, "LocalPartitionID"),
@@ -185,26 +179,16 @@ def _check_ownership(
     """One VIOS adapter serves one client but can expose several different targets."""
     targets: list[str] = []
     owners: dict[str, str | None] = {}
-    slots: dict[int, str] = {}
     devices: dict[str, str] = {}
-    evidence: dict[tuple[str, str], str] = {}
+    identifiers: dict[str, str] = {}
     clients = {}
     for row in rows:
         adapter = _one(row, _UOM + "ServerAdapter")
         name = _scalar(adapter, _UOM + "AdapterName")
-        slot = _optional(adapter, "VirtualSlotNumber")
-        if slot is not None:
-            _claim(slots, slot, name)
         if adapter.find(_UOM + "UniqueDeviceID") is not None:
-            _claim(devices, _scalar(adapter, _UOM + "UniqueDeviceID"), name)
-        for field in (
-            "VirtualSlotNumber",
-            "RemoteSlotNumber",
-            "RemoteLogicalPartitionID",
-            "UniqueDeviceID",
-        ):
-            if adapter.find(_UOM + field) is not None:
-                _claim(evidence, (name, field), _scalar(adapter, _UOM + field))
+            device = _scalar(adapter, _UOM + "UniqueDeviceID")
+            _claim(devices, device, name)
+            _claim(identifiers, name, device)
         if row.find(_UOM + "TargetDevice") is None:
             if _unmapped(row) in owners:
                 raise ValueError("Repeated unmapped server adapter")
@@ -217,6 +201,39 @@ def _check_ownership(
         targets.append(target)
     _duplicates(targets)
     return clients
+
+
+def _check_slots(
+    rows: list[Element], clients: dict[Element, str], numbers: dict[str, int]
+) -> None:
+    """Claim both ends of each adapter using all known partition numbers."""
+    servers: dict[int, str] = {}
+    remotes: dict[tuple[int | str, int], str] = {}
+    server_slots: dict[str, int] = {}
+    client_slots: dict[str, int] = {}
+    for row in rows:
+        server = _one(row, _UOM + "ServerAdapter")
+        client = row.find(_UOM + "ClientAdapter")
+        name = _scalar(server, _UOM + "AdapterName")
+        slot = _single_id(
+            _optional(server, "VirtualSlotNumber"),
+            _optional(client, "RemoteSlotNumber"),
+        )
+        remote = _single_id(
+            _optional(server, "RemoteSlotNumber"),
+            _optional(client, "VirtualSlotNumber"),
+        )
+        if slot is not None:
+            _claim(servers, slot, name)
+            _claim(server_slots, name, slot)
+        if remote is not None:
+            partition = (
+                numbers.get(clients[row], clients[row])
+                if row in clients
+                else number(server, "RemoteLogicalPartitionID")
+            )
+            _claim(remotes, (partition, remote), name)
+            _claim(client_slots, name, remote)
 
 
 def _optical(
@@ -233,23 +250,24 @@ def _optical(
     if selected is not None and partition_id is not None:
         clients[partition_id] = selected
         numbers[selected] = partition_id
-    result = []
     for element in rows:
         vios_id, client_id = _adapters(element, vios_id)
+        if client_id is not None and element in owners:
+            client = owners[element]
+            _claim(clients, client_id, client)
+            _claim(numbers, client, client_id)
+    _check_slots(rows, owners, numbers)
+
+    result = []
+    for element in rows:
         row = element_to_dict(element)
         if not isinstance(row, dict):
             raise HMCError("Invalid mapping. Refresh VIOS inventory.")
         backing = next(_backings([row], {}, vios), None)
-        if element not in owners:
-            continue
-        client = owners[element]
-        if client_id is not None:
-            _claim(clients, client_id, client)
-            _claim(numbers, client, client_id)
         if (
             backing
             and backing[0] == "VirtualOpticalMedia"
-            and (not selected or client == selected)
+            and (not selected or owners[element] == selected)
         ):
             result.append(row)
     return result
