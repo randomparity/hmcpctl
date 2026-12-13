@@ -2082,3 +2082,52 @@ async def test_job_withholds_dtd_diagnostic_without_losing_status(mock_hmc):
     assert error.value.status_code == 401
     assert "private detail" not in str(error.value)
     assert "private detail" not in (error.value.body or "")
+
+
+def sparse_fleet(mock_hmc, invalid_id):
+    mock_system_summaries(
+        mock_hmc, (invalid_id, "partial", "operating"), (SYSTEM, "frame", "operating")
+    )
+
+
+@pytest.mark.parametrize("invalid_id", ["frame", f" {SYSTEM} "])
+async def test_sparse_system_cannot_publish_a_selector_for_another_row(
+    mock_hmc, invalid_id
+):
+    sparse_fleet(mock_hmc, invalid_id)
+    full = mock_hmc.get(FRAME).respond(
+        200, text=feed(captured_system_entry(SYSTEM, "frame"))
+    )
+    async with client() as hmc:
+        exact = await api.get_system(hmc, "partial")
+        assert exact and exact.uuid is None and exact.name == "partial"
+        assert exact.raw["UUID"] == invalid_id and not full.called
+        partial, identified = await api.list_systems(hmc)
+        assert partial == exact and identified.uuid == SYSTEM
+        assert full.call_count == 1
+        assert await api.get_system(hmc, SYSTEM) == identified
+        assert await api.get_system(hmc, "frame") == identified
+
+
+@pytest.mark.parametrize("invalid_id", ["frame", f" {SYSTEM} "])
+@pytest.mark.parametrize(
+    "operation", [api.list_lpar_ownership, api.list_lpars, api.list_vios]
+)
+async def test_fleet_omission_never_exposes_a_malformed_uuid(
+    mock_hmc, invalid_id, operation
+):
+    sparse_fleet(mock_hmc, invalid_id)
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    children = mock_hmc.get(f"{FRAME}/{kind}").respond(
+        200, text=feed(partition().replace("LogicalPartition", kind))
+    )
+    async with client() as hmc:
+        with pytest.raises(api.ResourceNotFoundError):
+            await operation(hmc, "partial")
+        assert not children.called
+        listing = await operation(hmc)
+        assert listing.unreadable_systems == (
+            api.UnreadableSystem("partial", None, "operating", None),
+        )
+        (row,) = listing.entries
+        assert row.system_uuid == SYSTEM and children.call_count == 1

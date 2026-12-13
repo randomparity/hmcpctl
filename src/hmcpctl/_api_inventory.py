@@ -199,6 +199,11 @@ async def _system_document(
     return observed_document(response, path, {_UOM + "ManagedSystem"})
 
 
+def _observed_system_uuid(value: object) -> str | None:
+    """Preserve valid IDs exactly. A malformed one can be another system's name."""
+    return value if isinstance(value, str) and is_uuid(value) else None
+
+
 async def _system_snapshot(hmc: HMCClient, summary: object) -> ResourceSnapshot:
     entry = fleet.sparse_system_entry(summary)
     try:
@@ -220,7 +225,7 @@ async def _system_snapshot(hmc: HMCClient, summary: object) -> ResourceSnapshot:
         ) from error
     resource = _resource(entry)
     return ResourceSnapshot(
-        _text(entry.get("UUID")),
+        _observed_system_uuid(entry.get("UUID")),
         _text(resource.get("SystemName")),
         _text(resource.get("State")),
         entry,
@@ -393,7 +398,8 @@ async def _systems(
         if omission is None:
             readable.append(summary["UUID"])
         else:
-            skipped.append(omission)
+            uuid = _observed_system_uuid(omission.system_uuid)
+            skipped.append(replace(omission, system_uuid=uuid))
     return readable, tuple(skipped)
 
 
