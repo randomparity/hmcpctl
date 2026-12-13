@@ -139,20 +139,15 @@ def _prefix(row: dict[str, str]) -> str | None:
 
 
 def _parent(
-    row: dict[str, str], ids: set[str], locations: dict[str, str], missing: set[str]
+    row: dict[str, str], ids: set[str], locations: dict[str, str]
 ) -> str | None:
     explicit = _optional_text(row.get("phys_port_id", ""))
-    if explicit is not None and explicit not in ids:
-        raise _invalid("physical parent ID")
+    if explicit is not None:
+        if explicit not in ids:
+            raise _invalid("physical parent ID")
+        return explicit
     prefix = _prefix(row)
-    if prefix is None:
-        return explicit
-    parent = locations.get(prefix)
-    if parent is None and missing and (explicit is None or explicit in missing):
-        return explicit
-    if parent is None or (explicit is not None and parent != explicit):
-        raise _invalid("physical parent location")
-    return parent
+    return locations.get(prefix) if prefix is not None else None
 
 
 def _percentage(text: str) -> Decimal | None:
@@ -210,6 +205,32 @@ def _check_default(row: dict[str, str]) -> None:
         _identity(row, "phys_port_id")
 
 
+def _check_parent_claims(
+    rows: list[dict[str, str]], adapter: str, locations: dict[str, str], count: int
+) -> None:
+    # Sibling claims can contradict a parent, but cannot supply a missing one.
+    owners = dict.fromkeys(locations, adapter)
+    parents = locations.copy()
+    prefixes = {(adapter, port): location for location, port in locations.items()}
+    for row in rows:
+        _check_default(row)
+        prefix = _prefix(row)
+        if prefix is None:
+            continue
+        owner = row["adapter_id"]
+        if owners.setdefault(prefix, owner) != owner:
+            raise _invalid("conflicting parent adapters")
+        port = _optional_text(row.get("phys_port_id", ""))
+        if port is None:
+            continue
+        if parents.setdefault(prefix, port) != port:
+            raise _invalid("conflicting parent IDs")
+        if prefixes.setdefault((owner, port), prefix) != prefix:
+            raise _invalid("conflicting parent locations")
+    if sum(owner == adapter for owner in owners.values()) > count:
+        raise _invalid("physical port count")
+
+
 def _check_port_ids(rows: list[dict[str, str]]) -> None:
     seen: set[tuple[str, str]] = set()
     for row in rows:
@@ -228,24 +249,19 @@ def _logical_ports(
 ) -> list[SriovLogicalPort]:
     _check_port_ids(configured + default)
     ids, locations = _parents(physical)
-    missing = ids.difference(locations.values())
+    _check_parent_claims(default, adapter, locations, len(ids))
     items: list[SriovLogicalPort] = []
     for row in configured:
         if row["adapter_id"] != adapter or row["logical_port_type"] != "eth":
             raise _invalid("configured adapter or port type")
-        items.append(_configured(system, row, _parent(row, ids, locations, missing)))
+        items.append(_configured(system, row, _parent(row, ids, locations)))
     for row in default:
-        _check_default(row)
-        if row["adapter_id"] != adapter:
-            prefix = _prefix(row)
-            if prefix is not None and prefix in locations:
-                raise _invalid("location on another adapter")
-        else:
+        if row["adapter_id"] == adapter:
             items.append(
                 SriovLogicalPort(
                     system,
                     adapter,
-                    _parent(row, ids, locations, missing),
+                    _parent(row, ids, locations),
                     row["logical_port_id"],
                     "unconfigured",
                     None,

@@ -255,6 +255,53 @@ async def test_missing_parent(client, monkeypatch, listings, source):
         assert [p.logical_port_id for p in other.items] == ["27008003"]
 
 
+@pytest.mark.parametrize(
+    ("second_adapter", "second_parent", "second_prefix"),
+    [
+        ("2", "1", "T1"),
+        ("2", "0", "T2"),
+        ("3", "0", "T1"),
+    ],
+)
+async def test_conflicting_parent_claims(
+    client, monkeypatch, listings, second_adapter, second_parent, second_prefix
+):
+    for port in ("T1", "T2"):
+        listings[3] = listings[3].replace(f"<REDACTED-LOC>-P1-C2-{port}", "null")
+    first, second = listings[1].splitlines()[:2]
+    second = second.replace("adapter_id=2", f"adapter_id={second_adapter}").replace(
+        "-T1-S7", f"-{second_prefix}-S7"
+    )
+    listings[1] = f"{first},phys_port_id=0\n{second},phys_port_id={second_parent}"
+    _commands(monkeypatch, *_environment(), *listings)
+    async with client as hmc:
+        with pytest.raises(api.HMCCLIError):
+            await api.list_sriov_logical_ports(hmc, SYSTEM, "2", "1", "27008005")
+
+
+async def test_missing_locations_cannot_explain_multiple_prefixes(
+    client, monkeypatch, listings
+):
+    listings[3] = listings[3].replace("<REDACTED-LOC>-P1-C2-T1", "null")
+    listings[1] = listings[1].replace("-T1-S7", "-T9-S7")
+    _commands(monkeypatch, *_environment(), *listings)
+    async with client as hmc:
+        with pytest.raises(api.HMCCLIError):
+            await api.list_sriov_logical_ports(hmc, SYSTEM, "2")
+
+
+async def test_sibling_claim_does_not_resolve_missing_parent(
+    client, monkeypatch, listings
+):
+    listings[3] = listings[3].replace("<REDACTED-LOC>-P1-C2-T1", "null")
+    listings[1] = listings[1].replace("unconfigured", "unconfigured,phys_port_id=0", 1)
+    _commands(monkeypatch, *_environment(), *listings)
+    async with client as hmc:
+        result = await api.list_sriov_logical_ports(hmc, SYSTEM, "2", None, "27008007")
+    (port,) = result.items
+    assert port.physical_port_id is None
+
+
 async def test_other_adapter(client, monkeypatch, listings):
     listings[1] = (
         listings[1]
