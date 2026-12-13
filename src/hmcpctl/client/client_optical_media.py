@@ -317,6 +317,8 @@ class OpticalMediaMixin:
         vg_uuid: str,
         listing: list[dict[str, Any]] | None = None,
         system: str | None = None,
+        *,
+        upload: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         from hmcpctl.client.inventory import media
 
@@ -327,7 +329,7 @@ class OpticalMediaMixin:
             uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
             headers=self._uom_headers("VolumeGroup", include_schema_version=False),
         )
-        return media(response, listing, system)
+        return media(response, listing, system, upload)
 
     async def list_optical_mappings(
         self: HMCClient,

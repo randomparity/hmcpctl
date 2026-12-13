@@ -301,7 +301,9 @@ def _check_group_identity(listed: Mapping[str, Any], detail: Mapping[str, Any]) 
             raise ValueError("Group backing identity changed")
 
 
-def _check_media_detail(listing: list[dict[str, Any]], row: dict[str, Any]) -> None:
+def _check_media_detail(
+    listing: list[dict[str, Any]], row: dict[str, Any]
+) -> Mapping[str, Any]:
     # Detail can reveal a backing ID that was missing from the selected listing.
     resources = []
     selected = None
@@ -315,18 +317,42 @@ def _check_media_detail(listing: list[dict[str, Any]], row: dict[str, Any]) -> N
     _check_group_identity(selected, row["Resource"])
     resources.append(row["Resource"])
     _unique_group_backings(resources)
+    return selected
 
 
-def repository_system(
+def _remember_identity(
+    known: dict[str, str], system: str | None, resource: Mapping[str, Any]
+) -> None:
+    """Remember the first value of each identifier across sparse upload reads."""
+    serial, device = group_backing_identifiers(resource)
+    for field, value in (
+        ("system", system.casefold() if system is not None else None),
+        ("GroupSerialID", serial),
+        ("UniqueDeviceID", device),
+    ):
+        if value is None:
+            continue
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or known.setdefault(field, value) != value
+        ):
+            raise ValueError(f"Invalid or conflicting group {field}")
+
+
+def upload_identity(
     row: dict[str, Any], group: str, listing: list[dict[str, Any]], system: str | None
-) -> str | None:
-    """Check the repository lookup against the same group as the upload reads."""
+) -> dict[str, str]:
+    """Start a new upload's identity checks with the listing and repository lookup."""
     try:
         identity = entry_identity(row, "VolumeGroup")
         if identity != group.casefold():
             raise ValueError("Unexpected repository group")
-        _check_media_detail(listing, {**row, "UUID": identity})
-        return group_system([row], system)
+        selected = _check_media_detail(listing, {**row, "UUID": identity})
+        known: dict[str, str] = {}
+        _remember_identity(known, system, selected)
+        _remember_identity(known, group_system([row], system), row["Resource"])
+        return known
     except _INVALID + (TypeError,) as error:
         raise HMCError(
             "Invalid media repository identity. Refresh the volume group."
@@ -334,13 +360,18 @@ def repository_system(
 
 
 def media(
-    response: httpx.Response, listing: list[dict[str, Any]] | None, system: str | None
+    response: httpx.Response,
+    listing: list[dict[str, Any]] | None,
+    system: str | None,
+    upload: dict[str, str] | None,
 ) -> list[dict[str, Any]]:
     try:
         [(node, row)] = _observations(response, "VolumeGroup", collection=False)
-        group_system([row], system)
+        parent = group_system([row], system)
         if listing is not None:
             _check_media_detail(listing, row)
+        if upload is not None:
+            _remember_identity(upload, parent, row["Resource"])
         repositories = _one(node, _UOM + "MediaRepositories")
         repo = _one(repositories, _UOM + "VirtualMediaRepository")
         _one(repo, _UOM + "OpticalMedia")

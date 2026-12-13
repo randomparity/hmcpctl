@@ -447,7 +447,7 @@ async def upload_iso(
             "HMC documents, and the HMC may accept more."
         )
 
-    from hmcpctl.client.inventory import repository_system
+    from hmcpctl.client.inventory import upload_identity
 
     vg_uuid, listing, system = await selected_group(hmc, vios_uuid, vg_uuid, scope)
     repository = await hmc.get_media_repository(vios_uuid, vg_uuid)
@@ -457,9 +457,10 @@ async def upload_iso(
             "Pass the volume group that holds it, or create one with create-media-repo."
         )
 
-    system = repository_system(repository, vg_uuid, listing, system)
-    # Bind both collision checks and every visibility poll to the original group.
-    read_media = partial(hmc._media_inventory, vios_uuid, vg_uuid, listing, system)
+    identity = upload_identity(repository, vg_uuid, listing, system)
+    read_media = partial(
+        hmc._media_inventory, vios_uuid, vg_uuid, listing, system, upload=identity
+    )
     await _refuse_existing_media(read_media, media_name)
 
     try:

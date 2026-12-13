@@ -922,3 +922,111 @@ async def test_upload_keeps_selected_group_through_visibility(
                 "valid": 4,
             }[stage]
         )
+
+
+def upload_observation(*, parent=None, serial=None, device=None, visible=False):
+    root = DET.fromstring(media_detail(None, visible=visible))
+    group = root.find(".//{*}VolumeGroup")
+    if parent:
+        ET.SubElement(
+            group,
+            UOM + "AssociatedManagedSystem",
+            rel="related",
+            href=f"/rest/api/uom/ManagedSystem/{parent}",
+        )
+    for field, value in (("GroupSerialID", serial), ("UniqueDeviceID", device)):
+        item = group.find(UOM + field)
+        if value is None:
+            group.remove(item)
+        else:
+            item.text = value
+            item.set("ksv", "V1_3_0")
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.parametrize(
+    ("stage", "field"),
+    [
+        (stage, field)
+        for stage in ("before_transfer", "during_poll", "after_omission")
+        for field in ("parent", "serial", "device")
+    ]
+    + [("valid", "parent"), ("scoped", "parent")],
+)
+async def test_upload_retains_late_group_identity(
+    mock_hmc, tmp_path, monkeypatch, stage, field
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from hmcpctl.operations.storage.iso_upload import upload_iso
+
+    groups(mock_hmc, upload_observation())
+    scope = None
+    if stage == "scoped":
+        scope = SYSTEM.upper()
+        entry = DET.fromstring(partition_feed("VirtualIOServer", VIOS))
+        node = entry.find(".//{*}VirtualIOServer")
+        node.remove(node.find("{*}AssociatedManagedSystem"))
+        mock_hmc.get(f"/rest/api/uom/ManagedSystem/{scope}/VirtualIOServer").respond(
+            200, content=ET.tostring(entry)
+        )
+    original = {"parent": SYSTEM, "serial": "serial-1", "device": "storage-1"}
+    changed = {field: CLIENT}
+    if stage == "before_transfer":
+        reads = [{}, {field: original[field]}, changed]
+    elif stage == "during_poll":
+        reads = [{}, {}, {}, {field: original[field]}, {}, changed]
+    else:
+        reads = [
+            {"serial": "serial-1"},
+            {"parent": SYSTEM},
+            {"device": "storage-1"},
+            {},
+            {**original, "parent": SYSTEM.upper()}
+            if stage in {"valid", "scoped"}
+            else changed,
+        ]
+    responses = [
+        httpx.Response(
+            200,
+            text=upload_observation(
+                **data, visible=index >= 3 and index == len(reads) - 1
+            ),
+        )
+        for index, data in enumerate(reads)
+    ]
+    if stage == "before_transfer":
+        responses.append(httpx.Response(200, text=upload_observation(visible=True)))
+    detail = mock_hmc.get(f"{GROUPS}/{GROUP}").mock(side_effect=responses)
+    staged = tmp_path / "test.iso"
+    staged.write_bytes(b"iso")
+    monkeypatch.setattr(
+        "hmcpctl.operations.storage.iso_upload._download_iso_from_url",
+        AsyncMock(return_value=(staged, "digest", 3)),
+    )
+    monkeypatch.setattr(
+        "hmcpctl.operations.storage.iso_upload.VISIBILITY_POLL_SECONDS", 0
+    )
+    async with api.HMCClient(make_config(iso_url_allowlist="images.test")) as hmc:
+        hmc._web_file_create = AsyncMock(return_value=CLIENT)
+        hmc._web_file_upload = AsyncMock()
+        hmc._web_file_delete = AsyncMock()
+        request = upload_iso(
+            hmc,
+            VIOS,
+            GROUP,
+            "test.iso",
+            "https://images.test/test.iso",
+            system_name_or_uuid=scope,
+        )
+        if stage in {"valid", "scoped"}:
+            assert (await request).status == "uploaded"
+        else:
+            with pytest.raises(api.HMCError):
+                await request
+        assert hmc._web_file_create.called == (stage != "before_transfer")
+        assert hmc._web_file_delete.called == hmc._web_file_create.called
+        assert detail.call_count == len(reads)
+        assert not staged.exists()
