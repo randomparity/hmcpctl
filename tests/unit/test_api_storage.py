@@ -92,12 +92,13 @@ async def test_unusable_disks_and_capacity(mock_hmc, case):
 async def test_media_name_or_uuid(mock_hmc, selector):
     xml = volume_group_with_repository()
     groups(mock_hmc, xml)
-    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
+    detail = mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
     async with client() as hmc:
         assert await api.list_optical_media(hmc, VIOS, selector) == (
             api.OpticalMedia("media-1", 928.0512),
             api.OpticalMedia("media-2", 987.9552),
         )
+        assert detail.call_count == 1
         mock_hmc.get(f"{GROUPS}/{GROUP}").respond(
             200, text=volume_group_with_repository(media=False)
         )
@@ -745,6 +746,50 @@ async def test_unique_group_backing_across_vios(mock_hmc, field, case):
         else:
             assert len(await api.list_volume_groups(hmc, VIOS)) == 2
             assert await api.list_optical_media(hmc, VIOS, GROUP) == ()
+
+
+@pytest.mark.parametrize("kind", ["repository", "mapping", "switch"])
+async def test_nested_media_rejection_has_linear_cost(mock_hmc, monkeypatch, kind):
+    from hmcpctl.client import inventory
+
+    if kind == "switch":
+        root = DET.fromstring(live_fixture("rest-virtual-switch-feed")["body"])
+        parent = ET.SubElement(
+            root.find(".//{*}VirtualSwitch"), UOM + "VirtualOpticalMedia"
+        )
+        path = SWITCHES
+    else:
+        mapping = kind == "mapping"
+        root = DET.fromstring(
+            mappings("optical") if mapping else volume_group_with_repository()
+        )
+        parent = root.find(".//{*}VirtualOpticalMedia")
+        path = SERVER if mapping else f"{GROUPS}/{GROUP}"
+    for _ in range(128):
+        parent = ET.SubElement(parent, UOM + "Metadata")
+        parent = ET.SubElement(parent, UOM + "VirtualOpticalMedia")
+
+    # Count tag visits in the shared reader, allowing multiple full placement passes.
+    visits = 0
+    localname = inventory.localname
+
+    def count_visit(tag):
+        nonlocal visits
+        visits += 1
+        return localname(tag)
+
+    monkeypatch.setattr(inventory, "localname", count_visit)
+    route = mock_hmc.get(path).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            if kind == "switch":
+                await hmc.list_virtual_switches(SYSTEM)
+            elif kind == "mapping":
+                await hmc.list_optical_mappings(VIOS, GROUP)
+            else:
+                await hmc.list_optical_media(VIOS, GROUP)
+    assert route.call_count == 1
+    assert 0 < visits <= 32 * sum(1 for _ in root.iter())
 
 
 @pytest.mark.parametrize("field", ["MediaName", "MediaUDID", "Size", "MountType"])
