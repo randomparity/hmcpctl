@@ -291,17 +291,32 @@ def scoped_volume_group_inventory(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["BackingDeviceName", "MediaName", "TargetName"])
-async def test_misplaced_drive_evidence_stops_delete(mock_hmc, field):
+@pytest.mark.parametrize(
+    ("field", "inside_disk"),
+    [
+        ("BackingDeviceName", False),
+        ("MediaName", False),
+        ("TargetName", False),
+        ("MediaName", True),
+        ("VolumeName", True),
+        ("UnitName", True),
+    ],
+)
+async def test_misplaced_drive_evidence_stops_delete(mock_hmc, field, inside_disk):
     from xml.etree.ElementTree import SubElement
 
     from conftest import live_fixture
 
-    root = DET.fromstring(
-        live_fixture("rest-vios-scsi-mapping-unmapped-adapter")["body"]
+    fixture = (
+        "rest-vios-scsi-mapping"
+        if inside_disk
+        else "rest-vios-scsi-mapping-unmapped-adapter"
     )
+    root = DET.fromstring(live_fixture(fixture)["body"])
     vios = root.findtext("{*}id")
-    drive = root.find(".//{*}VirtualSCSIMapping")
+    drive = root.find(
+        ".//{*}VirtualDisk" if inside_disk else ".//{*}VirtualSCSIMapping"
+    )
     SubElement(drive, drive.tag.rpartition("}")[0] + "}" + field).text = MEDIA_NAME
     path = f"/rest/api/uom/VirtualIOServer/{vios}"
     mock_hmc.get(path + "?group=ViosSCSIMapping").respond(200, text=serialized(root))

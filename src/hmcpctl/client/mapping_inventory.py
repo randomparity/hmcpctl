@@ -123,9 +123,14 @@ def _mapping_evidence(collection: Element, rows: list[Element]) -> None:
         device for target in _children(rows, "TargetDevice") for device in target
     ]
     _placed(collection, "TargetName", _children(targets, "TargetName"))
-    backing = [device for storage in _children(rows, "Storage") for device in storage]
-    for field in ("MediaName", "DiskName", "VolumeName", "UnitName"):
-        _placed(collection, field, _children(backing, field))
+    storage = _children(rows, "Storage")
+    for kind, field in (
+        ("VirtualOpticalMedia", "MediaName"),
+        ("VirtualDisk", "DiskName"),
+        ("PhysicalVolume", "VolumeName"),
+        ("LogicalUnit", "UnitName"),
+    ):
+        _placed(collection, field, _children(_children(storage, kind), field))
 
 
 def _rows(node: Element) -> list[Element]:
@@ -207,11 +212,14 @@ def _optical(
     selected: str | None,
     partition_id: int | None,
     server_id: int | None,
+    server_name: str | None,
 ) -> list[dict[str, Any]]:
     [(node, entry)] = _observations(response, "VirtualIOServer", collection=False)
     system = parent_system(entry["Resource"])
     if scope and scope.casefold() != system:
         raise ValueError("Conflicting VIOS parent")
+    if server_name is not None and _scalar(node, _UOM + "PartitionName") != server_name:
+        raise ValueError("Conflicting VIOS name")
     vios_id = _single_id(server_id, _optional(node, "PartitionID"))
     rows = _rows(node)
     owners = _check_ownership(rows, str(response.request.url), system)
@@ -249,6 +257,7 @@ def optical_mappings(
     client: str | None,
     partition_id: int | None,
     server_id: int | None,
+    server_name: str | None,
 ) -> list[dict[str, Any]]:
     try:
         return _optical(
@@ -258,6 +267,7 @@ def optical_mappings(
             client.casefold() if client else None,
             partition_id,
             server_id,
+            server_name,
         )
     except _INVALID as error:
         raise HMCError(

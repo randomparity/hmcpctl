@@ -598,3 +598,22 @@ async def test_media_group_parent_follows_selected_system(mock_hmc, case):
         with pytest.raises(api.HMCError):
             await api.list_optical_media(hmc, VIOS, GROUP, system_name_or_uuid=scope)
         assert detail.called == (case in {"detail", "unscoped"})
+
+
+@pytest.mark.parametrize("matches", [False, True])
+async def test_grouped_read_matches_named_vios_before_filtering(mock_hmc, matches):
+    root = DET.fromstring(mappings("empty"))
+    selector = "web01"
+    if matches:
+        root.find(".//{*}VirtualIOServer/{*}PartitionName").text = selector
+    server = partition_feed("VirtualIOServer", VIOS)
+    mock_hmc.get(path__startswith="/rest/api/uom/VirtualIOServer/search/").respond(
+        200, text=server
+    )
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        if matches:
+            assert await api.list_optical_mappings(hmc, selector) == ()
+        else:
+            with pytest.raises(api.HMCError, match="optical mappings"):
+                await api.list_optical_mappings(hmc, selector)

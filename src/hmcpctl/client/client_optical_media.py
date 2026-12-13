@@ -345,6 +345,7 @@ class OpticalMediaMixin:
         scope: str | None = None,
         client_id: int | None = None,
         server_id: int | None = None,
+        server_name: str | None = None,
     ) -> list[dict[str, Any]]:
         from hmcpctl.client.mapping_inventory import optical_mappings
 
@@ -358,7 +359,7 @@ class OpticalMediaMixin:
             headers=self._uom_headers("VirtualIOServer"),
         )
         return optical_mappings(
-            response, vios_uuid, scope, lpar_uuid, client_id, server_id
+            response, vios_uuid, scope, lpar_uuid, client_id, server_id, server_name
         )
 
     async def create_optical_mapping(

@@ -15,6 +15,7 @@ from hmcpctl.operations.lpar.profiles.sync import read_change_location
 from ...audit import records as audit
 from ...errors import HMCError
 from ...resource_identity import (
+    is_uuid,
     resolve_vios_uuid,
 )
 from ...ssh.transport import HMCCLIError, run_hmc_command
@@ -382,7 +383,12 @@ async def list_optical_mappings(
             raise HMCError("VIOS and LPAR belong to different systems.")
         parent = parent or client_parent
     return await hmc._mapping_inventory(
-        vios, client, scope=parent, client_id=client_id, server_id=server_id
+        vios,
+        client,
+        scope=parent,
+        client_id=client_id,
+        server_id=server_id,
+        server_name=None if is_uuid(vios_name_or_uuid) else vios_name_or_uuid,
     )
 
 
