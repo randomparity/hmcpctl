@@ -288,3 +288,27 @@ def scoped_volume_group_inventory(monkeypatch):
     )
     monkeypatch.setattr(HMCClient, "list_volume_groups", lookup)
     return lookup
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["BackingDeviceName", "MediaName", "TargetName"])
+async def test_misplaced_drive_evidence_stops_delete(mock_hmc, field):
+    from xml.etree.ElementTree import SubElement
+
+    from conftest import live_fixture
+
+    root = DET.fromstring(
+        live_fixture("rest-vios-scsi-mapping-unmapped-adapter")["body"]
+    )
+    vios = root.findtext("{*}id")
+    drive = root.find(".//{*}VirtualSCSIMapping")
+    SubElement(drive, drive.tag.rpartition("}")[0] + "}" + field).text = MEDIA_NAME
+    path = f"/rest/api/uom/VirtualIOServer/{vios}"
+    mock_hmc.get(path + "?group=ViosSCSIMapping").respond(200, text=serialized(root))
+    detail = mock_hmc.get(f"{path}/VolumeGroup/{VG_UUID}").respond(
+        200, text=MEDIA_VG_FEED
+    )
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="optical mappings"):
+            await delete_optical_media(hmc, vios, VG_UUID, MEDIA_NAME)
+    assert not detail.called

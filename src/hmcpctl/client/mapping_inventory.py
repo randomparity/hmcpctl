@@ -16,7 +16,6 @@ from hmcpctl.client.volume_group_inventory import (
     _scalar,
 )
 from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
-from hmcpctl.documents.storage import storage_mapping_id
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import element_to_dict, localname, require_element_content
@@ -95,6 +94,40 @@ def _unmapped(row: Element) -> str:
     return name
 
 
+def _mapping_evidence(collection: Element, rows: list[Element]) -> None:
+    for field in (
+        "Storage",
+        "TargetDevice",
+        "AssociatedLogicalPartition",
+        "ClientAdapter",
+        "ServerAdapter",
+    ):
+        _placed(collection, field, _children(rows, field))
+    adapters = [
+        adapter
+        for row in rows
+        for adapter in row
+        if localname(adapter.tag) in {"ClientAdapter", "ServerAdapter"}
+    ]
+    for field in (
+        "VirtualSlotNumber",
+        "RemoteSlotNumber",
+        "LocalPartitionID",
+        "RemoteLogicalPartitionID",
+    ):
+        _placed(collection, field, _children(adapters, field))
+    servers = _children(rows, "ServerAdapter")
+    _placed(collection, "BackingDeviceName", _children(servers, "BackingDeviceName"))
+    _placed(collection, "AdapterName", _children(adapters, "AdapterName"))
+    targets = [
+        device for target in _children(rows, "TargetDevice") for device in target
+    ]
+    _placed(collection, "TargetName", _children(targets, "TargetName"))
+    backing = [device for storage in _children(rows, "Storage") for device in storage]
+    for field in ("MediaName", "DiskName", "VolumeName", "UnitName"):
+        _placed(collection, field, _children(backing, field))
+
+
 def _rows(node: Element) -> list[Element]:
     collection = _one(node, _UOM + "VirtualSCSIMappings")
     if collection.get(
@@ -109,14 +142,7 @@ def _rows(node: Element) -> list[Element]:
     ):
         raise ValueError("Unexpected mapping member")
     rows = collection.findall(_UOM + "VirtualSCSIMapping")
-    for field in (
-        "Storage",
-        "TargetDevice",
-        "AssociatedLogicalPartition",
-        "ClientAdapter",
-        "ServerAdapter",
-    ):
-        _placed(collection, field, _children(rows, field))
+    _mapping_evidence(collection, rows)
     for row in rows:
         require_element_content(row)
         for field in ("Storage", "TargetDevice"):
@@ -126,6 +152,52 @@ def _rows(node: Element) -> list[Element]:
                 if len(container) != 1:
                     raise ValueError("Invalid mapping device")
     return rows
+
+
+def _claim(owners: dict, key: object, owner: object) -> None:
+    if owners.setdefault(key, owner) != owner:
+        raise ValueError("Contradictory mapping ownership")
+
+
+def _check_ownership(
+    rows: list[Element], request: str, system: str
+) -> dict[Element, str]:
+    """One VIOS adapter serves one client but can expose several different targets."""
+    targets: set[str] = set()
+    owners: dict[str, str | None] = {}
+    slots: dict[int, str] = {}
+    devices: dict[str, str] = {}
+    evidence: dict[tuple[str, str], str] = {}
+    clients = {}
+    for row in rows:
+        adapter = _one(row, _UOM + "ServerAdapter")
+        name = _scalar(adapter, _UOM + "AdapterName")
+        slot = _optional(adapter, "VirtualSlotNumber")
+        if slot is not None:
+            _claim(slots, slot, name)
+        if adapter.find(_UOM + "UniqueDeviceID") is not None:
+            _claim(devices, _scalar(adapter, _UOM + "UniqueDeviceID"), name)
+        for field in (
+            "VirtualSlotNumber",
+            "RemoteSlotNumber",
+            "RemoteLogicalPartitionID",
+            "UniqueDeviceID",
+        ):
+            if adapter.find(_UOM + field) is not None:
+                _claim(evidence, (name, field), _scalar(adapter, _UOM + field))
+        if row.find(_UOM + "TargetDevice") is None:
+            if _unmapped(row) in owners:
+                raise ValueError("Repeated unmapped server adapter")
+            owners[name] = None
+            continue
+        client = _client(row, request, system)
+        _claim(owners, name, client)
+        clients[row] = client
+        target = _scalar(_one(row, _UOM + "TargetDevice")[0], _UOM + "TargetName")
+        if target in targets:
+            raise ValueError("Duplicate VIOS target")
+        targets.add(target)
+    return clients
 
 
 def _optical(
@@ -141,32 +213,26 @@ def _optical(
     if scope and scope.casefold() != system:
         raise ValueError("Conflicting VIOS parent")
     vios_id = _single_id(server_id, _optional(node, "PartitionID"))
-    identities = set()
+    rows = _rows(node)
+    owners = _check_ownership(rows, str(response.request.url), system)
     clients: dict[int, str] = {}
     numbers: dict[str, int] = {}
     if selected is not None and partition_id is not None:
         clients[partition_id] = selected
         numbers[selected] = partition_id
     result = []
-    for element in _rows(node):
+    for element in rows:
         client_id = _adapters(element, vios_id)
         row = element_to_dict(element)
         if not isinstance(row, dict):
             raise HMCError("Invalid mapping. Refresh VIOS inventory.")
         backing = next(_backings([row], {}, vios), None)
-        identity = storage_mapping_id(row)
-        key = identity or _unmapped(element)
-        if key in identities:
-            raise ValueError("Duplicate mapping identity")
-        identities.add(key)
-        if identity is None:
+        if element not in owners:
             continue
-        client = _client(element, str(response.request.url), system)
-        if client_id is not None and (
-            clients.setdefault(client_id, client) != client
-            or numbers.setdefault(client, client_id) != client_id
-        ):
-            raise ValueError("Contradictory mapped client identity")
+        client = owners[element]
+        if client_id is not None:
+            _claim(clients, client_id, client)
+            _claim(numbers, client, client_id)
         if (
             backing
             and backing[0] == "VirtualOpticalMedia"

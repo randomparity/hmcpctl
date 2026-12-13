@@ -108,6 +108,7 @@ def optical_inventory(vios, first, second, *, empty=False):
         server = row.find("{*}ServerAdapter")
         adapter = row.find("{*}ClientAdapter")
         change(server, "AdapterName", f"vhost{index}")
+        change(server, "UniqueDeviceID", f"server-{index}")
         change(server, "BackingDeviceName", media)
         change(server, "RemoteLogicalPartitionID", str(index + 2))
         change(adapter, "LocalPartitionID", str(index + 2))

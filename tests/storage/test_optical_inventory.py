@@ -197,3 +197,35 @@ async def test_misplaced_backed_mapping_outside_atom_content(mock_hmc):
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError):
             await hmc.list_optical_mappings(VIOS_UUID, LPAR_UUID)
+
+
+@pytest.mark.parametrize(
+    "case", ["target", "owner", "slot", "device", "mapped-adapter"]
+)
+@pytest.mark.asyncio
+async def test_target_and_adapter_ownership_cover_all_clients(mock_hmc, case):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import serialized
+
+    root = DET.fromstring(OPTICAL_MAPPINGS_FEED)
+    disk, _, second = root.findall(".//{*}VirtualSCSIMapping")
+    if case == "target":
+        second.find(".//{*}TargetName").text = "vtopt0"
+    elif case == "device":
+        second.find("{*}ServerAdapter/{*}UniqueDeviceID").text = "server-0"
+    elif case == "owner":
+        second.find(".//{*}AdapterName").text = "vhost0"
+    elif case == "slot":
+        second.find("{*}ServerAdapter/{*}VirtualSlotNumber").text = "4"
+        second.find("{*}ClientAdapter/{*}RemoteSlotNumber").text = "4"
+    else:
+        for child in list(disk):
+            if not child.tag.endswith(("Metadata", "ServerAdapter")):
+                disk.remove(child)
+        server = disk.find("{*}ServerAdapter")
+        server.remove(server.find("{*}BackingDeviceName"))
+        server.find("{*}AdapterName").text = "vhost0"
+    mock_hmc.get(VIOS_PATH).respond(200, text=serialized(root))
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError):
+            await hmc.list_optical_mappings(VIOS_UUID, LPAR_UUID)

@@ -513,8 +513,9 @@ def _mapping(name, kind, field, target, lpar=_LPAR):
         if lpar
         else ""
     )
+    server = "vhost1" if lpar == _OTHER_LPAR else "vhost0"
     return (
-        f"<VirtualSCSIMapping>{link}<ServerAdapter><AdapterName>vhost0</AdapterName>"
+        f"<VirtualSCSIMapping>{link}<ServerAdapter><AdapterName>{server}</AdapterName>"
         f"<BackingDeviceName>{name}</BackingDeviceName></ServerAdapter><TargetDevice><{device}>"
         f"<TargetName>{target}</TargetName></{device}>"
         f"</TargetDevice><Storage><{kind}><{field}>{name}</{field}></{kind}>"
