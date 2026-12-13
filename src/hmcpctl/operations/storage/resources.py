@@ -261,11 +261,14 @@ async def group_inventory(
     hmc: HMCClient, vios: str, system: str | None
 ) -> list[dict[str, Any]]:
     from hmcpctl._api_inventory import _scope
+    from hmcpctl.client.inventory import group_system
 
-    uuid, _, _ = await storage_partition(
+    uuid, scope, _ = await storage_partition(
         hmc, vios, await _scope(hmc, system), vios=True
     )
-    return await hmc.list_volume_groups(uuid)
+    rows = await hmc.list_volume_groups(uuid)
+    group_system(rows, scope)
+    return rows
 
 
 async def list_volume_groups(
@@ -287,18 +290,22 @@ async def list_volume_groups(
 
 async def resolve_volume_group_uuid(hmc: HMCClient, vios_uuid: str, value: str) -> str:
     """Resolve one complete VG identity from the selected VIOS's inventory."""
-    uuid, _ = await selected_group(hmc, vios_uuid, value)
+    uuid, _, _ = await selected_group(hmc, vios_uuid, value)
     return uuid
 
 
 async def selected_group(
-    hmc: HMCClient, vios_uuid: str, value: str
-) -> tuple[str, str | None]:
+    hmc: HMCClient, vios_uuid: str, value: str, scope: str | None = None
+) -> tuple[str, str | None, str | None]:
+    from hmcpctl.client.inventory import group_system
+
+    rows = await hmc.list_volume_groups(vios_uuid)
+    system = group_system(rows, scope)
     uuid_selector = is_uuid(value)
     candidates = []
     matches = []
     incomplete = False
-    for entry in await hmc.list_volume_groups(vios_uuid):
+    for entry in rows:
         resource = entry.get("Resource", entry)
         name = (
             leaf_text(resource.get("GroupName"))
@@ -331,7 +338,7 @@ async def selected_group(
             f"Candidates: {', '.join(candidates) or 'none'}. "
             f"Inspect with storage list-vgs {vios_uuid}."
         )
-    return matches[0]
+    return *matches[0], system
 
 
 async def create_volume_group(

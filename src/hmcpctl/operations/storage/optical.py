@@ -347,11 +347,11 @@ async def media_inventory(
 ) -> list[dict[str, Any]]:
     from hmcpctl._api_inventory import _scope
 
-    vios_uuid, _, _ = await storage_partition(
+    vios_uuid, scope, _ = await storage_partition(
         hmc, vios, await _scope(hmc, system), vios=True
     )
-    uuid, name = await selected_group(hmc, vios_uuid, group)
-    return await hmc._media_inventory(vios_uuid, uuid, name)
+    uuid, name, system_uuid = await selected_group(hmc, vios_uuid, group, scope)
+    return await hmc._media_inventory(vios_uuid, uuid, name, system_uuid)
 
 
 async def list_optical_mappings(

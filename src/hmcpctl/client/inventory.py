@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
@@ -11,6 +11,7 @@ import httpx
 from hmcpctl._api_xml import _INVALID, _entry, _payload, _root, flatten
 from hmcpctl.client.volume_group_inventory import (
     _ATOM,
+    _METADATA_ATTRIBUTES,
     _UOM,
     _check_links,
     _guarded_feed,
@@ -20,6 +21,7 @@ from hmcpctl.client.volume_group_inventory import (
     _resource,
     _scalar,
 )
+from hmcpctl.client.volume_group_lifecycle import parent_system
 from hmcpctl.documents.storage import named_storage_children
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
@@ -47,6 +49,8 @@ def _placement(root: Element, kind: str, nodes: list[Element]) -> None:
             )
         _placed(root, kind, expected)
         paths = (
+            "AssociatedManagedSystem",
+            "AssociatedVirtualIOServer",
             "GroupName",
             "GroupCapacity",
             "FreeSpace",
@@ -58,7 +62,7 @@ def _placement(root: Element, kind: str, nodes: list[Element]) -> None:
         paths = ("VirtualSCSIMappings/VirtualSCSIMapping/Storage/VirtualOpticalMedia",)
     else:
         _placed(root, kind, nodes)
-        paths = ("SwitchID", "SwitchName", "SwitchMode")
+        paths = ("SwitchID", "SwitchName", "SwitchMode", "AssociatedManagedSystem")
     for path in paths:
         current = nodes
         for tag in path.split("/"):
@@ -107,16 +111,27 @@ def _switch(node: Element, requested: str, request: str) -> str:
     for field in ("SwitchMode", "SwitchName"):
         if node.find(_UOM + field) is not None:
             _scalar(node, _UOM + field)
-    if node.find(_UOM + "AssociatedManagedSystem") is not None:
-        parent = _one(node, _UOM + "AssociatedManagedSystem")
-        if (
-            len(parent)
-            or parent.get("rel") != "related"
-            or _reference(parent.get("href"), request, "")
-            != requested.removesuffix("/VirtualSwitch")
-        ):
-            raise ValueError("Conflicting switch parent")
+    _parent(
+        node,
+        "AssociatedManagedSystem",
+        request,
+        requested.removesuffix("/VirtualSwitch"),
+    )
     return identity
+
+
+def _parent(node: Element, tag: str, request: str, path: str) -> None:
+    if node.find(_UOM + tag) is None:
+        return
+    parent = _one(node, _UOM + tag)
+    if (
+        len(parent)
+        or (parent.text or "").strip()
+        or parent.get("rel") != "related"
+        or parent.attrib.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
+        or _reference(parent.get("href"), request, "") != path
+    ):
+        raise ValueError(f"Conflicting {tag} parent")
 
 
 def _entries(
@@ -152,6 +167,13 @@ def _observations(
             if kind == "VirtualSwitch"
             else _resource(node, kind, request)
         )
+        if kind == "VolumeGroup":
+            _parent(
+                node,
+                "AssociatedVirtualIOServer",
+                request,
+                path.partition("/VolumeGroup")[0],
+            )
         atom_id = _scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
         if atom_id != identity or identity in seen:
             raise ValueError("Duplicate or conflicting identity")
@@ -189,40 +211,61 @@ def switches(response: httpx.Response) -> list[dict[str, Any]]:
         ) from error
 
 
-def _disks(node: Element, resource: dict[str, Any]) -> None:
+def _disks(node: Element, resource: dict[str, Any]) -> dict[str, Mapping[str, Any]]:
     for field in ("GroupCapacity", "FreeSpace"):
         if node.find(_UOM + field) is not None:
             _scalar(node, _UOM + field)
     if "VirtualDisks" not in resource:
-        return
+        return {}
     collection = _one(node, _UOM + "VirtualDisks")
     for disk in collection.findall(_UOM + "VirtualDisk"):
         if disk.find(_UOM + "DiskCapacity") is not None:
             _scalar(disk, _UOM + "DiskCapacity")
-    disks = named_storage_children(resource["VirtualDisks"], "VirtualDisk", "DiskName")
-    _duplicates(
-        leaf_text(disk["UniqueDeviceID"])
-        for disk in disks.values()
-        if "UniqueDeviceID" in disk
-    )
+    return named_storage_children(resource["VirtualDisks"], "VirtualDisk", "DiskName")
+
+
+def group_system(rows: list[dict[str, Any]], scope: str | None) -> str | None:
+    """Carry any observed system through group selection and the detail read."""
+    for row in rows:
+        resource = row.get("Resource")
+        if isinstance(resource, Mapping) and "AssociatedManagedSystem" in resource:
+            system = parent_system(resource)
+            if scope is not None and system != scope.casefold():
+                raise HMCError("Conflicting VolumeGroup parent. Refresh the VIOS.")
+            scope = system
+    return scope
 
 
 def groups(response: httpx.Response) -> list[dict[str, Any]]:
     try:
         entries = _observations(response, "VolumeGroup", collection=True)
         _duplicates(_scalar(node, _UOM + "GroupName") for node, _ in entries)
-        for node, row in entries:
-            _disks(node, row["Resource"])
-        return [row for _, row in entries]
+        disks = [
+            disk
+            for node, row in entries
+            for disk in _disks(node, row["Resource"]).values()
+        ]
+        _duplicates(leaf_text(disk["DiskName"]) for disk in disks)
+        _duplicates(
+            leaf_text(disk["UniqueDeviceID"])
+            for disk in disks
+            if "UniqueDeviceID" in disk
+        )
+        rows = [row for _, row in entries]
+        group_system(rows, None)
+        return rows
     except _INVALID as error:
         raise HMCError(
             "Invalid or incomplete VolumeGroup inventory. Refresh the VIOS."
         ) from error
 
 
-def media(response: httpx.Response, group_name: str | None) -> list[dict[str, Any]]:
+def media(
+    response: httpx.Response, group_name: str | None, system: str | None
+) -> list[dict[str, Any]]:
     try:
         [(node, row)] = _observations(response, "VolumeGroup", collection=False)
+        group_system([row], system)
         if group_name is not None and _scalar(node, _UOM + "GroupName") != group_name:
             raise ValueError("Group name changed")
         repositories = _one(node, _UOM + "MediaRepositories")

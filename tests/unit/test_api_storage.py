@@ -534,3 +534,67 @@ async def test_mapping_keeps_the_installed_client_hold(mock_hmc):
         async with client() as hmc:
             assert await api.list_optical_mappings(hmc, VIOS, CLIENT) == ()
     assert guarded == [CLIENT]
+
+
+@pytest.mark.parametrize("duplicate", ["id", "name", "neither"])
+async def test_disk_ownership_across_the_vios(mock_hmc, duplicate):
+    first = disk_group("full")
+    second = first.replace(GROUP, CLIENT).replace("clientvg1", "other-group")
+    if duplicate != "id":
+        second = second.replace("disk-1", "disk-2")
+    if duplicate != "name":
+        second = second.replace(">work<", ">second<")
+    groups(mock_hmc, first, second)
+    async with client() as hmc:
+        if duplicate == "neither":
+            assert len(await api.list_volume_groups(hmc, VIOS)) == 2
+        else:
+            with pytest.raises(api.HMCError):
+                await api.list_volume_groups(hmc, VIOS)
+
+
+@pytest.mark.parametrize("case", ["listing", "detail", "vios", "unscoped", "valid"])
+async def test_media_group_parent_follows_selected_system(mock_hmc, case):
+    frame = f"/rest/api/uom/ManagedSystem/{SYSTEM}"
+    mock_hmc.get(f"{frame}/VirtualIOServer").respond(
+        200, text=partition_feed("VirtualIOServer", VIOS)
+    )
+
+    def group(system):
+        root = DET.fromstring(volume_group_with_repository(media=False))
+        node = root.find(".//{*}VolumeGroup")
+        ET.SubElement(
+            node,
+            UOM + "AssociatedManagedSystem",
+            rel="related",
+            href=f"/rest/api/uom/ManagedSystem/{system}",
+        )
+        if case == "vios":
+            ET.SubElement(
+                node,
+                UOM + "AssociatedVirtualIOServer",
+                rel="related",
+                href=f"/rest/api/uom/VirtualIOServer/{CLIENT}",
+            )
+        return ET.tostring(root, encoding="unicode")
+
+    groups(mock_hmc, group(CLIENT if case == "listing" else SYSTEM))
+    detail = mock_hmc.get(f"{GROUPS}/{GROUP}").respond(
+        200, text=group(CLIENT if case in {"detail", "unscoped"} else SYSTEM)
+    )
+    scope = None if case == "unscoped" else SYSTEM
+    async with client() as hmc:
+        if case in {"listing", "vios"}:
+            with pytest.raises(api.HMCError):
+                await api.list_volume_groups(hmc, VIOS, system_name_or_uuid=scope)
+        if case == "valid":
+            assert (
+                await api.list_optical_media(
+                    hmc, VIOS, GROUP, system_name_or_uuid=scope
+                )
+                == ()
+            )
+            return
+        with pytest.raises(api.HMCError):
+            await api.list_optical_media(hmc, VIOS, GROUP, system_name_or_uuid=scope)
+        assert detail.called == (case in {"detail", "unscoped"})
