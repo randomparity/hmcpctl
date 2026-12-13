@@ -8,16 +8,14 @@ from decimal import Decimal
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 from hmcpctl import _api_inventory as inventory
-from hmcpctl._api_network import network_identities
+from hmcpctl._api_network import check_adapter_owner, network_identities
 from hmcpctl._api_storage_mutations import scoped_mappings
 from hmcpctl._api_xml import flatten, observed_feed, scalar
 from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.client.core import HMCClient
-from hmcpctl.client.discovery import _one
 from hmcpctl.client.inventory import number
 from hmcpctl.client.volume_group_inventory import _check_links
 from hmcpctl.documents.adapters import _MAC_ADDRESS
-from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import _REST_SHARING_MODES
 from hmcpctl.documents.partition_profile import N, one
 from hmcpctl.documents.storage import storage_mapping_id
@@ -100,14 +98,6 @@ def _resources(node: Element, *, saved: bool) -> _Fields:
     return fields
 
 
-def _owner(node: Element, target: MutationTarget) -> None:
-    if (
-        _one(node, UOM_NS, "LocalPartitionID") is not None
-        and number(node, "LocalPartitionID") != target.number
-    ):
-        raise ValueError("Adapter belongs to another partition")
-
-
 def _ethernet(
     fields: _Fields, slot: int, mac: str | None, vlan: int | None, switch: int | None
 ) -> None:
@@ -132,7 +122,7 @@ def _saved(target: MutationTarget, profile: Element) -> _Fields:
         if wrapper.tag != N + "ProfileVirtualIOAdapterSubclass" or len(wrapper) != 1:
             raise ValueError("Ambiguous saved adapter")
         node = wrapper[0]
-        _owner(node, target)
+        check_adapter_owner(node, target)
         slot = number(node, "VirtualSlotNumber")
         if not slot or slot in slots:
             raise ValueError("Ambiguous saved slot")
@@ -183,7 +173,7 @@ async def _scsi(hmc: HMCClient, target: MutationTarget) -> dict[int, _Scsi]:
             {path + "/" + uuid.casefold(), f"/rest/api/uom/{kind}/{uuid.casefold()}"},
             str(response.request.url),
         )
-        _owner(node, target)
+        check_adapter_owner(node, target)
         slot = number(node, "VirtualSlotNumber")
         server = number(node, "RemoteLogicalPartitionID")
         remote = number(node, "RemoteSlotNumber")
@@ -260,7 +250,7 @@ async def _current(hmc: HMCClient, target: MutationTarget) -> tuple[_Fields, _Fi
     fields = _resources(detail[1], saved=False)
     slots = {}
     identities: _Fields = {}
-    for row in await network_identities(hmc, target.uuid):
+    for row in await network_identities(hmc, target):
         if not row.slot_number or row.slot_number in slots:
             raise ValueError("Missing or duplicate Ethernet slot")
         slot = row.slot_number

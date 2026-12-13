@@ -12,6 +12,8 @@ from hmcpctl._api_inventory import _check_identity
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_xml import created_document, flatten, observed_feed, scalar
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.discovery import _one
+from hmcpctl.client.inventory import number
 from hmcpctl.client.volume_group_inventory import _check_links
 from hmcpctl.documents.adapters import (
     _MAC_ADDRESS,
@@ -21,7 +23,7 @@ from hmcpctl.documents.adapters import (
 )
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError, HMCOperationError, HMCTLSFingerprintError
-from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
+from hmcpctl.operations.lpar.ownership import MutationTarget, authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
 from hmcpctl.operations.virtualization import adapters, pcie
 from hmcpctl.operations.virtualization.network import require_vlan_id
@@ -66,14 +68,23 @@ def _path(uuid: str) -> str:
     return f"/rest/api/uom/LogicalPartition/{uuid}/{_KIND}"
 
 
+def check_adapter_owner(node: Element, target: MutationTarget) -> None:
+    if (
+        _one(node, UOM_NS, "LocalPartitionID") is not None
+        and number(node, "LocalPartitionID") != target.number
+    ):
+        raise ValueError("Adapter belongs to another partition")
+
+
 def _entry(
     element: Element | None,
     resource: Element,
-    path: str,
+    target: MutationTarget,
     request: str,
     *,
     acknowledgement: bool = False,
 ) -> _Row:
+    check_adapter_owner(resource, target)
     row = flatten(element, resource)
     if not isinstance(row.get("Resource"), dict):
         raise HMCError("Missing client adapter resource. Refresh inventory.")
@@ -87,7 +98,7 @@ def _entry(
     _check_identity(row["Resource"], identity, "AdapterUUID")
     if element is not None:
         paths = (
-            {path + "/" + identity, f"/rest/api/uom/{_KIND}/{identity}"}
+            {_path(target.uuid) + "/" + identity, f"/rest/api/uom/{_KIND}/{identity}"}
             if identity
             else set()
         )
@@ -95,17 +106,17 @@ def _entry(
     return row
 
 
-async def _inventory(hmc: HMCClient, uuid: str) -> list[_Row]:
-    path = _path(uuid)
+async def _inventory(hmc: HMCClient, target: MutationTarget) -> list[_Row]:
+    path = _path(target.uuid)
     response = await hmc._request_with_uuid_path_arguments(
         "GET",
         path,
-        uuid_path_arguments={"lpar_uuid": uuid},
+        uuid_path_arguments={"lpar_uuid": target.uuid},
         headers=hmc._uom_headers(_KIND),
     )
     try:
         rows = [
-            _entry(element, resource, path, str(response.request.url))
+            _entry(element, resource, target, str(response.request.url))
             for element, resource in observed_feed(
                 response, path, _TAG, require_body=True
             )
@@ -129,9 +140,9 @@ def _identity(row: _Row) -> NetworkAdapterIdentity:
 
 
 async def network_identities(
-    hmc: HMCClient, lpar_uuid: str
+    hmc: HMCClient, target: MutationTarget
 ) -> tuple[NetworkAdapterIdentity, ...]:
-    return tuple(_identity(row) for row in await _inventory(hmc, lpar_uuid))
+    return tuple(_identity(row) for row in await _inventory(hmc, target))
 
 
 def _matches(identity: NetworkAdapterIdentity, spec: ClientNetworkAdapterSpec) -> bool:
@@ -162,17 +173,17 @@ def _consistent(response: _Row | None, identity: NetworkAdapterIdentity) -> bool
 
 
 async def _add(
-    hmc: HMCClient, uuid: str, spec: ClientNetworkAdapterSpec
+    hmc: HMCClient, target: MutationTarget, spec: ClientNetworkAdapterSpec
 ) -> tuple[_Row | None, bool]:
     """Distinguish a missing acknowledgement body from conflicting identity."""
     try:
         response = await hmc._write_uom_response(
             "PUT",
-            _path(uuid),
+            _path(target.uuid),
             build_client_network_adapter_document(spec),
             _KIND,
             False,
-            {"parent_uuid": uuid},
+            {"parent_uuid": target.uuid},
             (200, 201, 202, 204),
         )
     except HMCError as error:
@@ -184,14 +195,14 @@ async def _add(
         raise HMCError(refusal, error.status_code, error.body) from error
     if response.status_code == 202:
         raise HMCOperationError(
-            f"Asynchronous Ethernet add. Reconcile adapters on partition {uuid}."
+            f"Asynchronous Ethernet add. Reconcile adapters on partition {target.uuid}."
         )
     try:
         observed = created_document(response, _TAG)
         if not observed:
             return None, True
         return _entry(
-            *observed, _path(uuid), str(response.request.url), acknowledgement=True
+            *observed, target, str(response.request.url), acknowledgement=True
         ), True
     except (HMCError, ValueError):
         return None, False
@@ -199,16 +210,16 @@ async def _add(
 
 async def _correlate(
     hmc: HMCClient,
-    uuid: str,
+    target: MutationTarget,
     spec: ClientNetworkAdapterSpec,
     baseline: set[str],
     response: _Row | None,
 ) -> _Row | None:
     try:
-        rows = await _inventory(hmc, uuid)
+        rows = await _inventory(hmc, target)
     except HMCTLSFingerprintError as error:
         error.add_note(
-            f"Adapter add acknowledged for {uuid}. Reconcile inventory before retrying."
+            f"Adapter add acknowledged for {target.uuid}. Reconcile inventory before retrying."
         )
         raise
     except HMCError:
@@ -249,14 +260,10 @@ async def add_network_adapter(
         hmc, target.system, target.name, ownership_override=ownership_override
     )
     location = await read_change_location(hmc, target.uuid)
-    baseline = adapters._network_inventory_identities(
-        await _inventory(hmc, target.uuid)
-    )
-    response, consistent = await _add(hmc, target.uuid, spec)
+    baseline = adapters._network_inventory_identities(await _inventory(hmc, target))
+    response, consistent = await _add(hmc, target, spec)
     row = (
-        await _correlate(hmc, target.uuid, spec, baseline, response)
-        if consistent
-        else None
+        await _correlate(hmc, target, spec, baseline, response) if consistent else None
     )
     verification = None
     if selected:

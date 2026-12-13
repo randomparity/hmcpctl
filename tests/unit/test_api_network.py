@@ -197,3 +197,28 @@ async def test_uuidless_add_still_needs_matching_acknowledgement(
         result = await add(hmc)
     assert seen.call_count == 2
     assert (result.adapter is not None) == (mac == "001122334455")
+
+
+@pytest.mark.parametrize("when", ["before", "after", "response"])
+async def test_foreign_ethernet_owner_is_not_a_match(mock_hmc, monkeypatch, when):
+    fleet(mock_hmc, monkeypatch)
+    foreign = ADAPTER.replace(
+        "<MACAddress>", "<LocalPartitionID>3</LocalPartitionID><MACAddress>"
+    )
+    mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=feed(foreign if when == "before" else "")),
+            httpx.Response(200, text=feed(foreign if when == "after" else ADAPTER)),
+        ]
+    )
+    put = mock_hmc.put(PATH).respond(
+        201, text=foreign if when == "response" else ADAPTER
+    )
+    async with client() as hmc:
+        if when == "before":
+            with pytest.raises(HMCError):
+                await add(hmc)
+            assert not put.called
+        else:
+            assert (await add(hmc)).adapter is None
+            assert put.call_count == 1

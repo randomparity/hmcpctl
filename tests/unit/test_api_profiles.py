@@ -456,3 +456,16 @@ async def test_misplaced_profile_parameters_do_not_bind(mock_hmc, monkeypatch, x
         verified = await save(hmc, "verify", HANDLE)
     assert submitted.execution == verified.execution == "unknown"
     assert verified.verification == "unavailable" and put.call_count == 1
+
+
+@pytest.mark.parametrize("owner", ["2", "3"])
+async def test_live_ethernet_requires_same_owner(mock_hmc, monkeypatch, owner):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    nic = ADAPTER.replace(
+        "<MACAddress>", f"<LocalPartitionID>{owner}</LocalPartitionID><MACAddress>"
+    )
+    mock_hmc.get(ETH).respond(200, text=feed(nic))
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == ("verified" if owner == "2" else "unavailable")
