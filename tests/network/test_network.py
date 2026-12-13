@@ -433,3 +433,15 @@ async def test_switch_selection_uses_numeric_identity(mock_hmc):
     async with HMCClient(make_config()) as hmc:
         await create_virtual_network(hmc, SYSTEM_UUID, "net", 100, 1)
     assert SWITCH_1_UUID in put.calls.last.request.content.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", [False, True])
+async def test_boolean_switch_selector_cannot_create_network(mock_hmc, selector):
+    path = f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+    mock_hmc.get(f"{path}/VirtualSwitch").respond(200, text=VSWITCH_FEED)
+    put = mock_hmc.put(f"{path}/VirtualNetwork").respond(200, text=VNETWORK_ENTRY)
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(ResourceNotFoundError):
+            await create_virtual_network(hmc, SYSTEM_UUID, "net", 100, selector)
+    assert not put.called

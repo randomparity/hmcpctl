@@ -63,7 +63,7 @@ async def _switch_uuid(hmc: HMCClient, system_uuid: str, switch_id: int) -> str:
     switches = await hmc.list_virtual_switches(system_uuid)
     ids = [leaf_text(switch["Resource"].get("SwitchID")) for switch in switches]
     for switch, found in zip(switches, ids, strict=True):
-        if int(str(found)) == switch_id:
+        if isinstance(found, str) and str(int(found)) == str(switch_id):
             return switch["UUID"]
     known = ", ".join(str(found) for found in ids) or "none"
     raise ResourceNotFoundError(
