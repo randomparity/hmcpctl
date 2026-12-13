@@ -39,7 +39,7 @@ from hmcpctl.documents.storage import (
 from hmcpctl.errors import HMCError, HMCOperationError, HMCTLSFingerprintError
 from hmcpctl.jobs import JobOutcome
 from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation, check_override
-from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
+from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.operations.storage.resources import selected_group, storage_partition
 from hmcpctl.xmlutil import ATOM_NS, leaf_text
 
@@ -241,7 +241,6 @@ async def map_storage(
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=ownership_override
     )
-    location = await read_change_location(hmc, owner.uuid)
     await _require_backing(hmc, server, owner.system_uuid, kind, storage_name)
     view = await _view(hmc, server, client=owner.uuid, number=owner.number)
     if view.system != owner.system_uuid.casefold():
@@ -265,7 +264,7 @@ async def map_storage(
         "VirtualIOServer",
         removal=False,
         lpar=owner.uuid,
-        location=location,
+        location=owner.location,
     )
 
 
@@ -293,7 +292,6 @@ async def detach_storage_mapping(
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=ownership_override
     )
-    location = await read_change_location(hmc, client)
     server = _Server(server.uuid, original.system, server.number)
     view = await _view(hmc, server, client=client, number=owner.number)
     if view.selected(mapping_id) != selected:
@@ -303,7 +301,12 @@ async def detach_storage_mapping(
     )
     response = await _write_mapping(hmc, server, view, "detach_storage_mapping")
     result = _result(
-        hmc, response, "VirtualIOServer", removal=True, lpar=client, location=location
+        hmc,
+        response,
+        "VirtualIOServer",
+        removal=True,
+        lpar=client,
+        location=owner.location,
     )
     if result.job is None:
         try:

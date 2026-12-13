@@ -21,7 +21,7 @@ from hmcpctl.operations.lpar import core, dlpar, ownership
 from hmcpctl.operations.lpar.assignments import LparPcieAssignments
 from hmcpctl.operations.lpar.creation.core import CreationEvidence, LparCreation
 from hmcpctl.operations.lpar.creation.workflow import _create_lpar
-from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
+from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, change_location_of
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 
 VerificationStatus = Literal["matched", "mismatched", "unavailable"]
@@ -110,6 +110,7 @@ async def mutation_target(
         await inventory._system_name(hmc, parent),
         selected[1],
         number,
+        change_location_of(dict(detail[0].raw)),
         parse_document,
     )
 

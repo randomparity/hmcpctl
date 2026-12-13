@@ -14,6 +14,8 @@ from lifecycle_fixtures import (
     MAPPING,
     MAPS,
     OTHER,
+    PART,
+    PARTITION,
     STAMP,
     SYSTEM,
     VG,
@@ -405,3 +407,21 @@ async def test_link_only_storage_job(mock_hmc, monkeypatch, valid):
             with pytest.raises(HMCOperationError):
                 await mutate(hmc, "create")
     assert put.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["map", "detach"])
+async def test_mapping_reports_sync_on_checked_target(mock_hmc, monkeypatch, operation):
+    setup_storage(mock_hmc, monkeypatch)
+    detail = mock_hmc.get(PART).mock(
+        side_effect=[
+            httpx.Response(200, text=PARTITION),
+            httpx.Response(
+                200, text=PARTITION.replace(LPAR, OTHER).replace("Disabled", "On")
+            ),
+        ]
+    )
+    prepare(mock_hmc, operation).respond(201)
+    async with client() as hmc:
+        result = await mutate(hmc, operation)
+    assert result.change_location.current_profile_sync == "Disabled"
+    assert detail.call_count == 1

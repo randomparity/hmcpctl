@@ -24,7 +24,7 @@ from hmcpctl.documents.adapters import (
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError, HMCOperationError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.ownership import MutationTarget, authorize_lpar_mutation
-from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
+from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.operations.virtualization import adapters, pcie
 from hmcpctl.operations.virtualization.network import require_vlan_id
 from hmcpctl.operations.virtualization.pcie import (
@@ -259,7 +259,6 @@ async def add_network_adapter(
     await authorize_lpar_mutation(
         hmc, target.system, target.name, ownership_override=ownership_override
     )
-    location = await read_change_location(hmc, target.uuid)
     baseline = adapters._network_inventory_identities(await _inventory(hmc, target))
     response, consistent = await _add(hmc, target, spec)
     row = (
@@ -279,7 +278,7 @@ async def add_network_adapter(
     return AdapterResult(
         target.uuid,
         response or None,
-        location,
+        target.location,
         verification,
         _identity(row) if row else None,
     )

@@ -9,6 +9,7 @@ from lifecycle_fixtures import (
     LPAR,
     OTHER,
     PART,
+    PARTITION,
     PROFILE,
     STAMP,
     SYSTEM,
@@ -222,3 +223,21 @@ async def test_foreign_ethernet_owner_is_not_a_match(mock_hmc, monkeypatch, when
         else:
             assert (await add(hmc)).adapter is None
             assert put.call_count == 1
+
+
+async def test_add_reports_sync_on_checked_target(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    detail = mock_hmc.get(PART).mock(
+        side_effect=[
+            httpx.Response(200, text=PARTITION),
+            httpx.Response(
+                200, text=PARTITION.replace(LPAR, OTHER).replace("Disabled", "On")
+            ),
+        ]
+    )
+    mock_hmc.get(PATH).respond(200, text=feed())
+    mock_hmc.put(PATH).respond(201)
+    async with client() as hmc:
+        result = await add(hmc)
+    assert result.change_location.current_profile_sync == "Disabled"
+    assert detail.call_count == 1

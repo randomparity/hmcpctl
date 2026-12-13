@@ -394,3 +394,27 @@ async def test_create_retains_original_resource_identity(
     else:
         assert result.lpar_uuid == LPAR and result.workflow_completed
         stamp.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        PARTITION.replace(LPAR, OTHER),
+        PARTITION.replace(SYSTEM, OTHER),
+        PARTITION.replace("lpar", "other"),
+        feed(PARTITION, PARTITION),
+    ],
+)
+async def test_unconfirmed_update_has_unknown_sync_context(mock_hmc, monkeypatch, body):
+    fleet(mock_hmc, monkeypatch)
+    post = mock_hmc.post(PART).respond(200, text=body.replace("Disabled", "On"))
+    async with client() as hmc:
+        result = await lifecycle.set_lpar_memory(
+            hmc, LPAR, LparResources(desired_memory=8192), system_name_or_uuid=SYSTEM
+        )
+    assert post.call_count == 1
+    assert (
+        result.resource is None
+        and result.change_location.lives_in == "unknown"
+        and result.warnings
+    )

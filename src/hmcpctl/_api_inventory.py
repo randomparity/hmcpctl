@@ -13,6 +13,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 import httpx
 
 from hmcpctl._api_xml import (
+    created_document,
     flatten,
     observed_document,
     observed_entry,
@@ -882,7 +883,12 @@ def _partition_detail(
     path: str,
 ) -> tuple[ResourceSnapshot, Element] | None:
     uuid, name = selected
-    observed = observed_document(response, path, {_UOM + "LogicalPartition"})
+    tag = _UOM + "LogicalPartition"
+    observed = (
+        created_document(response, tag)
+        if response.request.method == "POST"
+        else observed_document(response, path, {tag})
+    )
     if observed is None:
         return None
     element, resource = observed

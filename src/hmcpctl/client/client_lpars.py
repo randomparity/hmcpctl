@@ -17,7 +17,7 @@ from hmcpctl.client.client_parse import parse_hmc_feed
 
 from ..documents.lpar import exact_partition_path, sharing_observation
 from ..errors import HMCError, HMCTLSFingerprintError, LparUpdateError
-from ..xmlutil import localname
+from ..xmlutil import element_to_dict, localname
 from .client_contracts import (
     LparsClient,
     PartitionDocumentParser,
@@ -339,6 +339,15 @@ class LparsMixin:
             raise LparUpdateError(
                 f"POST {path} failed", "unknown", response.status_code, response.text
             )
+        if _parse is not None:
+            if not response.content or response.status_code == 202:
+                return None
+            try:
+                checked = _parse(response, path)
+            except (ValueError, HMCError):
+                # The write was acknowledged. An unbound echo cannot prove sync context.
+                return None
+            return {"Resource": element_to_dict(checked)}
         try:
             entries = parse_hmc_feed(response.text, path) if response.text else []
         except HMCError as exc:

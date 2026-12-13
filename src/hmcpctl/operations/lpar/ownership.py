@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hmcpctl.audit import records as audit
 from hmcpctl.client.client_contracts import PartitionDocumentParser
@@ -33,6 +33,9 @@ from hmcpctl.ssh.lpar import resolve_system_cli_name, stamp_lpar_ownership
 from hmcpctl.ssh.profiles import get_lpar_description, set_lpar_description
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import leaf_text
+
+if TYPE_CHECKING:
+    from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 
 __all__ = ["list_lpar_ownership", "set_lpar_ownership_description"]
 
@@ -214,6 +217,7 @@ class MutationTarget:
     system: str
     name: str
     number: int | None
+    location: ChangeLocation = field(compare=False)
     parse_document: PartitionDocumentParser = field(compare=False, repr=False)
 
 
