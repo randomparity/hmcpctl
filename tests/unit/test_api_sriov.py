@@ -150,6 +150,29 @@ async def test_empty_listings(client, monkeypatch):
         assert result.items == [] and result.unavailable_reason is None
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("21010020", "21010021"), ("dev-2", "dev-1")],
+)
+async def test_conflicting_adapter_modes(client, monkeypatch, old, new):
+    data = _capture("adapters").replace(old, new)
+    _commands(monkeypatch, *_environment(), data)
+    async with client as hmc:
+        with pytest.raises(api.HMCCLIError):
+            await api.list_sriov_adapters(hmc, SYSTEM, "2")
+
+
+async def test_unresolved_slots_are_not_duplicates(client, monkeypatch):
+    data = _capture("adapters")
+    for value in ("21010020", "21010021", "dev-1", "dev-2"):
+        data = data.replace(value, "null")
+    _commands(monkeypatch, *_environment(), data)
+    async with client as hmc:
+        result = await api.list_sriov_adapters(hmc, SYSTEM)
+    assert [item.adapter_id for item in result.items] == ["2", None]
+    assert all(item.location_code is None for item in result.items)
+
+
 @pytest.mark.parametrize("row", ["0", "02", "null", "2", "x", "２"])
 async def test_bad_adapter_before_filter(client, monkeypatch, row):
     data = _capture("adapters").replace(

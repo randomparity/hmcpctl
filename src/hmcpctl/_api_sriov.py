@@ -68,7 +68,21 @@ def _selector(value: str | None, field: str) -> None:
         ) from None
 
 
+def _check_adapter_slots(rows: list[dict[str, str]]) -> None:
+    for field in ("slot_id", "phys_loc"):
+        seen: set[str] = set()
+        for row in rows:
+            value = _optional_text(row[field])
+            if value is None:
+                continue
+            key = value.strip().upper()
+            if key in seen:
+                raise _invalid(f"duplicate adapter {field}")
+            seen.add(key)
+
+
 def _adapters(system: str, rows: list[dict[str, str]]) -> list[SriovAdapter]:
+    _check_adapter_slots(rows)
     seen: set[str] = set()
     items = []
     for row in rows:
