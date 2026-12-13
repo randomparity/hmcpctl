@@ -101,6 +101,19 @@ async def test_native_profile_preserves_declared_text(declared, codec, bom, char
 
 
 @pytest.mark.asyncio
+async def test_native_profile_honors_http_charset_without_xml_declaration():
+    xml = native_xml().replace("saved", "café")
+    reply = httpx.Response(
+        200,
+        content=xml.encode("latin-1"),
+        headers={"Content-Type": "application/atom+xml; charset=ISO-8859-1"},
+    )
+    result = await read_native_profile(client(reply), "LogicalPartition", P, F, S)
+    assert result.raw == xml
+    assert result.name == result.resource["ProfileName"] == "café"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",
     [
