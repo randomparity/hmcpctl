@@ -26,7 +26,9 @@ def _invalid(subject: str) -> HMCCLIError:
 
 
 def _validate_id(value: str, field: str) -> str:
-    if field == "logical_port_id" and isinstance(value, str):
+    if field == "logical_port_id":
+        if not isinstance(value, str) or not value.isascii():
+            raise ValueError("Use the ASCII hexadecimal logical port ID.")
         # HMC inventory also spells hexadecimal DRCs in lowercase.
         drc(value.upper())
     elif decimal_id(value) == "0" and field == "adapter_id":

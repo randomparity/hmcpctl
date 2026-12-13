@@ -162,7 +162,15 @@ async def test_bad_adapter_before_filter(client, monkeypatch, row):
 
 
 @pytest.mark.parametrize(
-    "args", [("0",), ("2;exit",), ("2", "-1"), ("2", "1", "x"), ("2", None, "00000000")]
+    "args",
+    [
+        ("0",),
+        ("2;exit",),
+        ("2", "-1"),
+        ("2", "1", "x"),
+        ("2", None, "00000000"),
+        ("2", None, "270080\ufb00"),
+    ],
 )
 async def test_local_selector(client, monkeypatch, args, listings):
     command = _commands(monkeypatch, *_environment(), *listings)
@@ -178,6 +186,7 @@ async def test_local_selector(client, monkeypatch, args, listings):
         (0, "Running,2", "Running,1"),
         (0, "27008001", "27008002"),
         (0, "27008001", "27008005"),
+        (0, "27008001", "270080\ufb00"),
         (0, ",eth,0", ",eth,9"),
         (0, ",eth,0", ",other,0"),
         (0, ",eth,0,1,", ",eth,0,unconfigured,"),
