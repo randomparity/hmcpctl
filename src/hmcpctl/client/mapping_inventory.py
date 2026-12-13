@@ -7,7 +7,14 @@ from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
 
 import httpx
 
-from hmcpctl.client.inventory import _INVALID, _children, _observations, _placed, number
+from hmcpctl.client.inventory import (
+    _INVALID,
+    _children,
+    _duplicates,
+    _observations,
+    _placed,
+    number,
+)
 from hmcpctl.client.volume_group_inventory import (
     _METADATA_ATTRIBUTES,
     _UOM,
@@ -168,7 +175,7 @@ def _check_ownership(
     rows: list[Element], request: str, system: str
 ) -> dict[Element, str]:
     """One VIOS adapter serves one client but can expose several different targets."""
-    targets: set[str] = set()
+    targets: list[str] = []
     owners: dict[str, str | None] = {}
     slots: dict[int, str] = {}
     devices: dict[str, str] = {}
@@ -199,30 +206,20 @@ def _check_ownership(
         _claim(owners, name, client)
         clients[row] = client
         target = _scalar(_one(row, _UOM + "TargetDevice")[0], _UOM + "TargetName")
-        if target in targets:
-            raise ValueError("Duplicate VIOS target")
-        targets.add(target)
+        targets.append(target)
+    _duplicates(targets)
     return clients
 
 
 def _optical(
-    response: httpx.Response,
+    rows: list[Element],
+    owners: dict[Element, str],
     vios: str,
-    scope: str | None,
+    vios_id: int | None,
+    *,
     selected: str | None,
     partition_id: int | None,
-    server_id: int | None,
-    server_name: str | None,
 ) -> list[dict[str, Any]]:
-    [(node, entry)] = _observations(response, "VirtualIOServer", collection=False)
-    system = parent_system(entry["Resource"])
-    if scope and scope.casefold() != system:
-        raise ValueError("Conflicting VIOS parent")
-    if server_name is not None and _scalar(node, _UOM + "PartitionName") != server_name:
-        raise ValueError("Conflicting VIOS name")
-    vios_id = _single_id(server_id, _optional(node, "PartitionID"))
-    rows = _rows(node)
-    owners = _check_ownership(rows, str(response.request.url), system)
     clients: dict[int, str] = {}
     numbers: dict[str, int] = {}
     if selected is not None and partition_id is not None:
@@ -253,6 +250,7 @@ def _optical(
 def optical_mappings(
     response: httpx.Response,
     vios: str,
+    *,
     scope: str | None,
     client: str | None,
     partition_id: int | None,
@@ -260,14 +258,25 @@ def optical_mappings(
     server_name: str | None,
 ) -> list[dict[str, Any]]:
     try:
+        [(node, entry)] = _observations(response, "VirtualIOServer", collection=False)
+        system = parent_system(entry["Resource"])
+        if scope and scope.casefold() != system:
+            raise ValueError("Conflicting VIOS parent")
+        if (
+            server_name is not None
+            and _scalar(node, _UOM + "PartitionName") != server_name
+        ):
+            raise ValueError("Conflicting VIOS name")
+        vios_id = _single_id(server_id, _optional(node, "PartitionID"))
+        rows = _rows(node)
+        owners = _check_ownership(rows, str(response.request.url), system)
         return _optical(
-            response,
+            rows,
+            owners,
             vios,
-            scope,
-            client.casefold() if client else None,
-            partition_id,
-            server_id,
-            server_name,
+            vios_id,
+            selected=client.casefold() if client else None,
+            partition_id=partition_id,
         )
     except _INVALID as error:
         raise HMCError(

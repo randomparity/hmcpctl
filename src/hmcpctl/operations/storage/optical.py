@@ -11,13 +11,10 @@ from hmcpctl.client.client_storage import SizeGrowth, storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import read_change_location
+from hmcpctl.resource_identity import is_uuid, resolve_vios_uuid
 
 from ...audit import records as audit
 from ...errors import HMCError
-from ...resource_identity import (
-    is_uuid,
-    resolve_vios_uuid,
-)
 from ...ssh.transport import HMCCLIError, run_hmc_command
 from ...ssh.vios_optical import (
     DEVICE_NAME,

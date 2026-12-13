@@ -359,7 +359,13 @@ class OpticalMediaMixin:
             headers=self._uom_headers("VirtualIOServer"),
         )
         return optical_mappings(
-            response, vios_uuid, scope, lpar_uuid, client_id, server_id, server_name
+            response,
+            vios_uuid,
+            scope=scope,
+            client=lpar_uuid,
+            partition_id=client_id,
+            server_id=server_id,
+            server_name=server_name,
         )
 
     async def create_optical_mapping(
