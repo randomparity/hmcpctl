@@ -58,7 +58,11 @@ def _check_results(resource: Element, namespace: str) -> None:
 
 
 async def _job_entry(
-    hmc: HMCClient, job_id: str, *, job_href: str | None
+    hmc: HMCClient,
+    job_id: str,
+    *,
+    job_href: str | None,
+    check: Callable[[Element | None, Element], None] | None = None,
 ) -> dict[str, Any] | None:
     path = _job_request_path(job_id, job_href)
     headers = (
@@ -92,6 +96,8 @@ async def _job_entry(
         raise HMCError(
             "Invalid job fields or links. Reconcile the stored handle."
         ) from error
+    if check:
+        check(entry, resource)
     return flatten(entry, resource)
 
 

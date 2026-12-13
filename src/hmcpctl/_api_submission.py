@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
@@ -51,7 +52,11 @@ def _identity(
 
 
 def acknowledgement(
-    hmc: HMCClient, response: httpx.Response, kind: str | None = None
+    hmc: HMCClient,
+    response: httpx.Response,
+    kind: str | None = None,
+    *,
+    check: Callable[[Element | None, Element], None] | None = None,
 ) -> tuple[dict[str, Any] | None, JobOutcome | None]:
     """Do not promote a transient Atom entry UUID into a persisted JobID."""
     tags = _JOB_TAGS | ({f"{{{UOM_NS}}}{kind}"} if kind else set())
@@ -61,6 +66,8 @@ def acknowledgement(
             element, resource = observed
             raw = flatten(element, resource)
             if resource.tag in _JOB_TAGS:
+                if check:
+                    check(element, resource)
                 namespace = resource.tag[1:].split("}", 1)[0]
                 _check_results(resource, namespace)
                 identifier, link = _identity(

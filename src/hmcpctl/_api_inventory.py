@@ -679,6 +679,13 @@ def _profile_identity(
 
 
 async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, str]:
+    profiles = await _contained_profiles(hmc, parent, system)
+    return {name: record[0] for name, record in profiles.items()}
+
+
+async def _contained_profiles(
+    hmc: HMCClient, parent: str, system: str
+) -> dict[str, tuple[str, Element]]:
     path = profile_path("LogicalPartition", parent)
     response = await hmc._request_with_uuid_path_arguments(
         "GET",
@@ -736,7 +743,7 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
             or scalar(profile, "ProfileName") != name
         ):
             raise ValueError("Profile name differs between feed and detail")
-        names[name] = uuid
+        names[name] = (uuid, profile)
     return names
 
 

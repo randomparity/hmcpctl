@@ -1695,6 +1695,23 @@ class HMCClient(
             raise ValueError(
                 "Discovery job path must match its LogicalPartition request"
             )
+        resp = await self._submit_job_response(
+            job_path, job_request_xml, schema_version=schema_version, accept=accept
+        )
+        if discovery is not None:
+            return discovery.parse(resp.content, job_path)
+        entries = parse_hmc_feed(resp.text, job_path) if resp.text else []
+        return entries[0] if entries else None
+
+    async def _submit_job_response(
+        self,
+        job_path: str,
+        job_request_xml: str,
+        *,
+        schema_version: Literal["V1_2_0"] | None = None,
+        accept: Literal["application/atom+xml", "*/*"] = "application/atom+xml",
+    ) -> httpx.Response:
+        """Preserve the full acknowledgement for clients that must check identity."""
         headers = {"Content-Type": f"{MEDIA_WEB}; type=JobRequest", "Accept": accept}
         if schema_version is not None:
             headers["X-HMC-Schema-Version"] = schema_version
@@ -1703,10 +1720,7 @@ class HMCClient(
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
-        if discovery is not None:
-            return discovery.parse(resp.content, job_path)
-        entries = parse_hmc_feed(resp.text, job_path) if resp.text else []
-        return entries[0] if entries else None
+        return resp
 
     async def get_job_entry(
         self,

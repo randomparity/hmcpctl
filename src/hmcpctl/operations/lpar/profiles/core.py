@@ -575,6 +575,16 @@ def _tls_aborted_outcome(outcome: PartitionProfileOutcome) -> PartitionProfileOu
     )
 
 
+def _profile_request(
+    kind: str, uuid: str, operation: str, parameters: dict[str, str]
+) -> tuple[str, str]:
+    if operation not in {"ChangeDefaultProfileName", "SaveCurrentConfig"}:
+        raise ValueError("unsupported partition-profile job operation")
+    return f"/rest/api/uom/{kind}/{uuid}/do/{operation}", build_job_request(
+        operation, kind, parameters
+    )
+
+
 async def _profile_job(
     hmc: HMCClient,
     target: _Target,
@@ -583,14 +593,10 @@ async def _profile_job(
     outcome: PartitionProfileOutcome,
     polling: PollSchedule,
 ) -> PartitionProfileOutcome:
-    if operation not in {"ChangeDefaultProfileName", "SaveCurrentConfig"}:
-        raise ValueError("unsupported partition-profile job operation")
+    path, document = _profile_request(target.kind, target.uuid, operation, parameters)
     submitted_outcome = None
     try:
-        submitted = await hmc.submit_job(
-            f"/rest/api/uom/{target.kind}/{target.uuid}/do/{operation}",
-            build_job_request(operation, target.kind, parameters),
-        )
+        submitted = await hmc.submit_job(path, document)
         ident = _job_identity(hmc, submitted)
         submitted_outcome = replace(job_outcome(ident, submitted), job=None)
         terminal = await wait_for_submitted_job(hmc, submitted, polling)
@@ -627,7 +633,10 @@ async def _profile_job(
 
 
 async def _job_version(hmc: HMCClient) -> None:
-    console = await hmc.get_console_info()
+    _require_job_version(await hmc.get_console_info())
+
+
+def _require_job_version(console: dict[str, Any] | None) -> None:
     version = (
         console_version(console.get("Resource", {}))
         if isinstance(console, dict)
