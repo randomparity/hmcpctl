@@ -76,9 +76,10 @@ subtree-specific rules in nested files, examples and troubleshooting in referenc
 
 ## Contracts and workflow
 
-- `hmcpctl.api` is the six-name stable facade (ADR 0118); preserve exact exports
-  in `tests/unit/test_public_api.py`. Domain modules are pre-release APIs;
-  add no compatibility re-exports.
+- Preserve the six `hmcpctl.api` connection exports (ADR 0118). Add only implemented
+  stages of the [facade contract](docs/workflow/specs/2026-12-11-core-facade-contract-design.md)
+  with their reachable types and errors. Pin exact exports in `tests/unit/test_public_api.py`
+  and the installed-wheel probe. Domain imports remain pre-release. Add no compatibility aliases.
 - Every non-epic issue needs a release milestone: the matching theme or latest
   open milestone for unscheduled work. Blockers belong to the same or an earlier
   milestone. Cross-milestone epics carry no milestone.

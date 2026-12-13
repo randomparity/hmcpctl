@@ -50,8 +50,9 @@ if record is not None:
 The lookup returns an immutable `ProgressCodeDefinition` or `None`. Its fields are
 `notation`, `definition`, `applicability`, and `pdf_pages` (physical PDF page numbers).
 `source()` returns a fresh JSON-compatible provenance object containing `notation`,
-`applicability`, `url`, and `pdf_pages`. The module is a pre-release domain API;
-`hmcpctl.api`'s six-name stable facade is unchanged.
+`applicability`, `url`, and `pdf_pages`. The lookup module remains a pre-release domain API.
+The supported `hmcpctl.api.list_lpar_refcodes` read returns a tuple of
+`RefcodeObservation` values with optional `RefcodeSource` provenance.
 
 `hmcpctl lpars refcodes`, `hmc_read_lpar_refcodes`, and the reference-code section
 of `hmc_inspect_lpar` use the same enriched reader. Rows preserve `lpar_name`,

@@ -18,11 +18,12 @@ from collections.abc import Mapping
 from functools import partial
 from threading import Lock
 from typing import Any, Literal, Self, cast, get_args
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, unquote_to_bytes, urlparse, urlsplit
 
 import httpx
 
 from hmcpctl.client import _tls
+from hmcpctl.client._response_text import diagnostic, observed_property
 from hmcpctl.client.client_contracts import (
     _reject_non_uuid_path_argument,
     _reject_unknown_uom_type,
@@ -221,6 +222,14 @@ async def _read_bounded_response(
 _DOT_SEGMENTS: frozenset[str] = frozenset({".", ".."})
 
 
+def _invalid_url(method: str, error: httpx.InvalidURL) -> HMCError:
+    # Never log the path. Only the httpx reason escapes refused characters
+    # with !r (ADR 0148).
+    return HMCError(
+        f"{method.upper()} refused: the request URL could not be built. {error}"
+    )
+
+
 def _reject_dot_segments(method: str, path: str) -> None:
     """Refuse a request path that could resolve away from the resource it names.
 
@@ -312,8 +321,17 @@ def _reject_non_job_path(path: str, argument: str) -> None:
 def _typed_get_body(response: httpx.Response, path: str) -> bytes:
     """Require a successful GET and preserve the bounded XML body for the parser."""
     if response.status_code != 200:
-        raise HMCError(f"GET {path} failed", response.status_code, response.text)
+        raise HMCError(f"GET {path} failed", response.status_code, diagnostic(response))
     return response.content
+
+
+def _job_href_path(href: str) -> str:
+    return canonical_job_path(urlparse(href).path)
+
+
+def _requested_job_key(href: str) -> bytes:
+    """Compare polling targets without requiring a retired link to be replayable."""
+    return unquote_to_bytes(_job_href_path(href))
 
 
 def _job_request_path(job_id: str, job_href: str | None) -> str:
@@ -330,9 +348,26 @@ def _job_request_path(job_id: str, job_href: str | None) -> str:
         path = f"/rest/api/uom/jobs/{job_id}"
         _reject_non_job_path(path, "job_id")
         return path
-    path = canonical_job_path(urlparse(job_href).path)
+    path = _job_href_path(job_href)
     _reject_non_job_path(path, "job_href")
     return path
+
+
+def _replayable_job_path(href: str) -> str:
+    """Refuse a rotating alias if dropping its UUID would retarget the next poll."""
+    path = _job_request_path("", href)
+    _reject_dot_segments("GET", path)
+    if urlparse(path).path != path:
+        raise HMCError("Ambiguous job link. Reconcile the persisted identifier.")
+    return path
+
+
+def _job_link_key(href: str, requested: bytes) -> bytes:
+    """Identify the observed path, including literal semicolons in the polled ID."""
+    replay = unquote_to_bytes(_replayable_job_path(href))
+    if replay != requested and unquote_to_bytes(urlsplit(href).path) == requested:
+        return requested
+    return replay
 
 
 def _env_flag(value: str) -> bool | None:
@@ -660,6 +695,16 @@ class HMCClient(
 
     # Generic request helpers
 
+    def _build_request(self, method: str, path: str, **kwargs: Any) -> httpx.Request:
+        """Prepare the exact client request without sending it."""
+        _reject_dot_segments(method, path)
+        try:
+            headers = httpx.Headers(kwargs.pop("headers", None))
+            headers["Accept-Encoding"] = "identity"
+            return self._http.build_request(method, path, headers=headers, **kwargs)
+        except httpx.InvalidURL as exc:
+            raise _invalid_url(method, exc) from exc
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """Send one REST request and normalize transport failures.
 
@@ -672,22 +717,14 @@ class HMCClient(
         :class:`HMCError`, not :class:`HMCTransportError`: nothing was
         transported, and no other route can build it either (ADR 0148).
         """
-        _reject_dot_segments(method, path)
         try:
-            headers = httpx.Headers(kwargs.pop("headers", None))
-            headers["Accept-Encoding"] = "identity"
-            request = self._http.build_request(method, path, headers=headers, **kwargs)
+            request = self._build_request(method, path, **kwargs)
             response = await self._http.send(request, stream=True)
             return await _read_bounded_response(
                 response, self.config.max_response_bytes
             )
         except httpx.InvalidURL as exc:
-            # Not the path: it holds the character httpx refused and this
-            # message reaches logs. httpx's reason renders that character
-            # through `!r`, so it comes back escaped (ADR 0148).
-            raise HMCError(
-                f"{method.upper()} refused: the request URL could not be built. {exc}"
-            ) from exc
+            raise _invalid_url(method, exc) from exc
         except httpx.TimeoutException as exc:
             timeout = f"{self.config.timeout:g}"
             raise HMCTransportError(
@@ -986,6 +1023,23 @@ class HMCClient(
         validated instead (ADR 0143). Encoding changes no byte for any name this
         repository passes, and *validate* above remains the namespace check.
         """
+        return await self._read_quick_property(
+            resource_type,
+            uuid,
+            property_name,
+            require_complete=False,
+            validate=validate,
+        )
+
+    async def _read_quick_property(
+        self,
+        resource_type: str,
+        uuid: str,
+        property_name: str,
+        *,
+        require_complete: bool,
+        validate: bool = False,
+    ) -> str | None:
         _reject_unknown_uom_type("resource_type", resource_type)
         if validate:
             defined = await self._defined_quick_property_names(resource_type)
@@ -1014,10 +1068,21 @@ class HMCClient(
             uuid_path_arguments={"uuid": uuid},
             headers={"Accept": "*/*"},
         )
+        if (
+            require_complete
+            and resp.status_code in {200, 204}
+            and ("link" in resp.headers or "content-range" in resp.headers)
+        ):
+            raise HMCError(
+                f"Incomplete GET {path} response. Refresh the observation.",
+                resp.status_code,
+            )
         if resp.status_code == 204:
             return None
         if resp.status_code != 200:
-            raise HMCError(f"GET {path} failed", resp.status_code, resp.text)
+            raise HMCError(f"GET {path} failed", resp.status_code, diagnostic(resp))
+        if require_complete:
+            return observed_property(resp, path)
         # The HMC sometimes wraps the value in double-quotes; strip them.
         value = resp.text.strip()
         if value.startswith('"') and value.endswith('"') and len(value) > 1:

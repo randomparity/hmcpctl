@@ -8,23 +8,17 @@ import sys
 import tempfile
 from pathlib import Path
 
-LIBRARY_PROBE = r"""
+_CONTRACT = Path(__file__).resolve().parents[1] / "tests" / "facade_contract.py"
+LIBRARY_PROBE = (
+    _CONTRACT.read_text(encoding="utf-8")
+    + r"""
+check_facade()
+
 from importlib.util import find_spec
 from pathlib import Path
 import sys
 
 import hmcpctl
-from hmcpctl import api
-
-expected = {
-    "ConfigError",
-    "HMCClient",
-    "HMCConfig",
-    "HMCError",
-    "HMCTransportError",
-    "TLSVerificationDisabledWarning",
-}
-assert set(api.__all__) == expected, api.__all__
 assert find_spec("hmc_mcp") is None
 for package in ("fastmcp", "mcp", "mcp_types", "rich", "typer", "uvicorn"):
     assert find_spec(package) is None, package
@@ -33,6 +27,7 @@ environment = Path(sys.prefix).resolve()
 assert package_path.is_relative_to(environment), (package_path, environment)
 assert (package_path.parent / "py.typed").is_file(), package_path
 """
+)
 
 
 def select_wheel(artifact_dir: Path) -> Path:

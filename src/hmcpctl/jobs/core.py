@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import urlparse, urlsplit
 
 from ..errors import HMCError
 from ..xmlutil import leaf_text
@@ -165,9 +165,14 @@ def _job_href(job: dict[str, Any] | None) -> str | None:
 
 def canonical_job_href(link: str) -> str:
     """Return *link* with a read-side job path reduced; any other link unchanged."""
-    parts = urlsplit(link)
+    parts = urlparse(link)
     path = canonical_job_path(parts.path)
-    return link if path == parts.path else urlunsplit(parts._replace(path=path))
+    if path == parts.path:
+        return link
+    # A path parameter belongs to the discarded per-read UUID segment.
+    reduced = parts._replace(path=path, params="").geturl()
+    # A semicolon in the JobID would now delimit params, retargeting the next poll.
+    return reduced if urlparse(reduced).path == path else link
 
 
 def _result_message(resource: dict[str, Any]) -> str | None:

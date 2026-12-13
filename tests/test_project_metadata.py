@@ -204,7 +204,7 @@ def test_library_guide_documents_the_typed_facade_and_its_covered_surface() -> N
 
     assert "PEP 561" in library
     assert "py.typed" in library
-    assert "exactly six stable names" in library
+    assert "six connection exports and 13 read operations" in library
     assert "Domain operations" in guide
     assert "not compatibility promises" in guide
 

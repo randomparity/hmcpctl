@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, NoReturn, TypedDict
+from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
@@ -81,9 +82,6 @@ async def read_lpar_boot_order(
     if not lpar:
         raise ValueError(f"LPAR {lpar_uuid!r} not found")
 
-    resource = lpar.get("Resource") or {}
-    boot_list_info = resource.get("BootListInformation") or {}
-
     try:
         document, _ = await hmc.read_logical_partition_document(lpar_uuid)
     except HMCTLSFingerprintError:
@@ -93,6 +91,13 @@ async def read_lpar_boot_order(
             "Pending boot observation unavailable; inspect before retrying",
             error.status_code,
         ) from None
+    return _boot_result(lpar_uuid, lpar.get("Resource") or {}, document)
+
+
+def _boot_result(
+    lpar_uuid: str, resource: dict[str, Any], document: Element
+) -> BootOrderResult:
+    boot_list_info = resource.get("BootListInformation") or {}
     identity = exact_partition_path(document, "Metadata/Atom/AtomID")
     name = exact_partition_path(document, "PartitionName")
     pending = exact_partition_path(document, "BootListInformation/PendingBootString")

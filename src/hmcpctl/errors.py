@@ -9,7 +9,7 @@ from xml.sax.saxutils import escape  # nosec B406 - serializes, never parses
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from .xmlutil import localname
+from .xmlutil import _parse_observation, localname
 
 if TYPE_CHECKING:
     from xml.etree.ElementTree import Element  # nosec B405 - type only
@@ -203,7 +203,7 @@ def _sanitized(body: str) -> tuple[str, str]:
     if len(body) > _MAX_SANITIZED_CHARS:
         return _withheld(body, "oversized")
     try:
-        root = DET.fromstring(body)
+        root = _parse_observation(body)
     except (DET.ParseError, DefusedXmlException):
         return _withheld(body, "unparseable")
     try:

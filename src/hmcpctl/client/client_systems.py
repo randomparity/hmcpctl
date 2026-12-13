@@ -6,9 +6,11 @@ domain mixin; this module only defines methods for systems.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
+from hmcpctl.client._response_text import checked_text, diagnostic, observed_payload
 from hmcpctl.client.client_parse import _parse_complete_feed, parse_hmc_feed
 
 from ..errors import HMCError, HMCTLSFingerprintError
@@ -35,6 +37,10 @@ _logger = logging.getLogger(__name__)
 
 
 def _unique_summary_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    for name, value in pairs:
+        checked_text(name)
+        if isinstance(value, str):
+            checked_text(value)
     result = dict(pairs)
     if len(result) != len(pairs):
         raise ValueError("duplicate fields in guarded managed system summary")
@@ -105,7 +111,7 @@ class SystemsMixin:
             raise HMCError(
                 "GET /rest/api/uom/ManagedSystem/quick/All failed",
                 resp.status_code,
-                resp.text,
+                diagnostic(resp),
             )
         if require_complete and (
             "link" in resp.headers or "content-range" in resp.headers
@@ -115,7 +121,10 @@ class SystemsMixin:
             )
         try:
             summaries = (
-                resp.json(object_pairs_hook=_unique_summary_fields)
+                json.loads(
+                    observed_payload(resp, "/rest/api/uom/ManagedSystem/quick/All"),
+                    object_pairs_hook=_unique_summary_fields,
+                )
                 if require_complete
                 else resp.json()
             )

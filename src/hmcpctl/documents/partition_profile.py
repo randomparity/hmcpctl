@@ -18,6 +18,7 @@ from .lpar import _REST_SHARING_MODES, SHARING_MODES, SharingMode
 UOM = "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/"
 ATOM = "http://www.w3.org/2005/Atom"
 N = "{" + UOM + "}"
+_MAX_PROFILE_BYTES = 32 * 1024 * 1024
 ADAPTERS = frozenset(
     {
         "ProfileVirtualFibreChannelClientAdapter",
@@ -664,7 +665,7 @@ def one(root: ET.Element, path: str) -> ET.Element:
 
 
 def parse_profile(raw: str) -> ET.Element:
-    if len(raw.encode()) > 32 * 1024 * 1024:
+    if len(raw.encode()) > _MAX_PROFILE_BYTES:
         raise ValueError("profile XML exceeds the response bound")
     try:
         root = DET.fromstring(raw)
@@ -679,9 +680,18 @@ def parse_profile(raw: str) -> ET.Element:
         profile = nodes[0]
     else:
         raise ValueError("expected a UOM profile or one Atom profile entry")
+    _validate_profile_structure(profile)
+    return profile
+
+
+def _validate_profile_structure(profile: ET.Element) -> None:
     one(profile, "ProfileName")
     if len({c.tag for c in profile}) != len(profile):
         raise ValueError("duplicate saved-profile root field")
+    _validate_profile_bounds(profile)
+
+
+def _validate_profile_bounds(profile: ET.Element) -> None:
     stack = [(profile, 0)]
     count = 0
     while stack:
@@ -692,7 +702,6 @@ def parse_profile(raw: str) -> ET.Element:
                 "profile nesting or element count exceeds comparison bounds"
             )
         stack.extend((child, depth + 1) for child in node)
-    return profile
 
 
 def _records(root: ET.Element, recovery: bool) -> dict[str, dict[str, Any]]:

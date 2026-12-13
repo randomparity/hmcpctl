@@ -13,10 +13,10 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any
-from urllib.parse import urlsplit
+from typing import Any, Protocol
+from urllib.parse import urlparse
 
-from hmcpctl.client.core import HMCClient
+from hmcpctl.client.core import HMCClient, _requested_job_key
 
 from ..errors import HMCError
 from ..jobs import (
@@ -25,7 +25,6 @@ from ..jobs import (
     JobOutcome,
     PollSchedule,
     canonical_job_href,
-    canonical_job_path,
     job_outcome,
 )
 
@@ -79,7 +78,7 @@ def _clean_job_href(job_href: str | None) -> str | None:
     ``HMCClient.get_job_entry`` already falls back to the global jobs path for a blank
     href, so echoing one back as if it were a usable link would be a lie.
 
-    ``urlsplit`` deletes TAB, CR, and LF before path validation. Reject them here
+    ``urlparse`` deletes TAB, CR, and LF before path validation. Reject them here
     so the client validates and requests the path derived from the exact cleaned
     spelling returned to the caller.
     """
@@ -88,8 +87,28 @@ def _clean_job_href(job_href: str | None) -> str | None:
     return job_href.strip() if job_href and job_href.strip() else None
 
 
+def _warning_value(value: object) -> str:
+    """Limit untrusted text before escaping and bound its single-line rendering."""
+    text = str(value)
+    escaped = ascii(text[:512])[1:-1]
+    if len(text) > 512 or len(escaped) > 512:
+        return escaped[:509] + "..."
+    return escaped
+
+
+def _warning_path(link: str) -> str:
+    # Userinfo and query parameters have no part in the requested job path.
+    return _warning_value(urlparse(link).path)
+
+
+class _ReadEntry(Protocol):
+    async def __call__(
+        self, job_id: str, *, job_href: str | None
+    ) -> dict[str, Any] | None: ...
+
+
 async def _confirm_missing(
-    hmc: HMCClient, identifier: str, link: str, missing: HMCError
+    read: _ReadEntry, identifier: str, link: str, missing: HMCError
 ) -> dict[str, Any] | None:
     """Second-source a 404 raised against a caller-supplied link.
 
@@ -106,35 +125,40 @@ async def _confirm_missing(
     ``HMCError``), or a ``400 REST000E`` refusing the URL form (#1174).
     """
     try:
-        job = await hmc.get_job_entry(identifier, job_href=None)
+        job = await read(identifier, job_href=None)
     except HMCError as exc:
         if exc.status_code != _JOB_MISSING_STATUS:
             raise
         job = None
     if job is not None:
         _logger.warning(
-            "job_href %r no longer resolves for HMC job %s, but the global jobs "
+            "job_href %s no longer resolves for HMC job %s, but the global jobs "
             "path still has it. Re-store the handle without the stale link.",
-            link,
-            identifier,
+            _warning_path(link),
+            _warning_value(identifier),
         )
         return job
     _logger.warning(
-        "HMC job %s not found via job_href %r, and the global jobs path did not "
+        "HMC job %s not found via job_href %s, and the global jobs path did not "
         "have it either: reporting found=False. An HMC that does not serve the "
         "global jobs path produces the same answer. Detail: %s",
-        identifier,
-        link,
-        missing,
+        _warning_value(identifier),
+        _warning_path(link),
+        _warning_value(missing),
     )
     return None
 
 
+_ProjectJob = Callable[[str, dict[str, Any] | None, str | None], JobOutcome]
+
+
 async def _read_job(
-    hmc: HMCClient,
+    read: _ReadEntry,
     identifier: str,
     link: str | None,
     dead_link: str | None = None,
+    *,
+    project: _ProjectJob | None = None,
 ) -> tuple[JobOutcome, bool]:
     """Perform one poll; also report whether *link* proved stale on this read.
 
@@ -147,7 +171,7 @@ async def _read_job(
     reported = False
     stale_link = False
     try:
-        job = await hmc.get_job_entry(identifier, job_href=link)
+        job = await read(identifier, job_href=link)
     except HMCError as exc:
         if exc.status_code != _JOB_MISSING_STATUS:
             raise
@@ -157,24 +181,30 @@ async def _read_job(
                 "HMC job %s not found via the global jobs path: reporting "
                 "found=False. A deployment whose job path this HMC does not "
                 "serve produces the same answer. Detail: %s",
-                identifier,
-                exc,
+                _warning_value(identifier),
+                _warning_value(exc),
             )
             job = None
         else:
-            job = await _confirm_missing(hmc, identifier, link, exc)
+            job = await _confirm_missing(read, identifier, link, exc)
             stale_link = job is not None
     if job is None and not reported:
         _logger.warning(
             "HMC returned no entry for job %s %s: reporting found=False. An HMC "
             "answering the jobs path with no content gives the same answer for "
             "every identifier.",
-            identifier,
-            f"via job_href {link!r}" if link else "via the global jobs path",
+            _warning_value(identifier),
+            f"via job_href {_warning_path(link)}"
+            if link
+            else "via the global jobs path",
         )
-    outcome = job_outcome(identifier, job)
     # A link this read just retired is no longer supplied; it is dead.
     supplied = None if stale_link else link
+    outcome = (
+        job_outcome(identifier, job)
+        if project is None
+        else project(identifier, job, supplied)
+    )
     dead = link if stale_link else dead_link
     persisted_job_href = _select_persisted_job_href(outcome, job, supplied, dead)
     return replace(outcome, job_href=persisted_job_href), stale_link
@@ -200,9 +230,11 @@ def _select_persisted_job_href(
         return None
     if link is not None:
         return canonical_job_href(link)
-    if dead_link is not None and canonical_job_path(
-        urlsplit(outcome.job_href or "").path
-    ) == canonical_job_path(urlsplit(dead_link).path):
+    if (
+        dead_link
+        and outcome.job_href
+        and _requested_job_key(outcome.job_href) == _requested_job_key(dead_link)
+    ):
         return None
     return outcome.job_href
 
@@ -222,14 +254,14 @@ def _warn_if_another_job_answered(
     if link is None or not outcome.found or outcome.job_id == identifier:
         return False
     _logger.warning(
-        "HMC job_href %r returned job %s for requested identifier %s. The "
+        "HMC job_href %s returned job %s for requested identifier %s. The "
         "outcome describes the job that was read. This is expected when the "
         "stored handle is the job entry's UUID, which earlier releases handed "
         "out, and the response carries a JobID; it is a mispaired handle "
         "otherwise.",
-        link,
-        outcome.job_id,
-        identifier,
+        _warning_path(link),
+        _warning_value(outcome.job_id),
+        _warning_value(identifier),
     )
     return True
 
@@ -292,7 +324,16 @@ async def get_job(
     """
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
-    outcome, stale_link = await _read_job(hmc, identifier, link)
+    return await _observe_job(hmc.get_job_entry, identifier, link)
+
+
+async def _observe_job(
+    read: _ReadEntry,
+    identifier: str,
+    link: str | None,
+    project: _ProjectJob | None = None,
+) -> JobOutcome:
+    outcome, stale_link = await _read_job(read, identifier, link, project=project)
     _warn_if_another_job_answered(identifier, outcome, None if stale_link else link)
     return outcome
 
@@ -350,6 +391,18 @@ async def wait_for_job(
     identifier = _require_job_id(job_id)
     link = _clean_job_href(job_href)
     polling = polling_factory() if polling_factory else DEFAULT_POLLING
+    return await _poll_job(hmc.get_job_entry, identifier, link, polling)
+
+
+async def _poll_job(
+    read: _ReadEntry,
+    identifier: str,
+    link: str | None,
+    polling: PollSchedule,
+    *,
+    project: _ProjectJob | None = None,
+) -> JobOutcome:
+    """Poll one validated handle. Check each response before advancing state."""
     timeout_seconds, poll_interval = polling.timeout_seconds, polling.poll_interval
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
@@ -359,7 +412,9 @@ async def wait_for_job(
     warned = False
     dead_link: str | None = None
     while True:
-        outcome, stale_link = await _read_job(hmc, identifier, link, dead_link)
+        outcome, stale_link = await _read_job(
+            read, identifier, link, dead_link, project=project
+        )
         if stale_link:
             dead_link, link = link, None
         if not warned:
@@ -375,18 +430,14 @@ async def wait_for_job(
             _logger.warning(
                 "HMC job %s disappeared during the wait; the last status observed "
                 "was %s. Re-reading once before reporting it gone.",
-                identifier,
-                last_status,
+                _warning_value(identifier),
+                _warning_value(last_status),
             )
         remaining = deadline - loop.time()
-        if rereading:
-            # Preserve temporal separation without letting an oversized interval
-            # dominate a short wait. Zero timeout cannot reach this state because
-            # its only read has no earlier observation to contradict.
-            sleep_seconds = min(poll_interval, timeout_seconds)
-        else:
-            if remaining <= 0:
-                break
-            sleep_seconds = min(poll_interval, remaining)
-        await asyncio.sleep(sleep_seconds)
+        if not rereading and remaining <= 0:
+            break
+        # A confirming read is owed even at the deadline. Bound its separation
+        # by the full timeout, not the remaining time on the original schedule.
+        window = timeout_seconds if rereading else remaining
+        await asyncio.sleep(min(poll_interval, window))
     return outcome

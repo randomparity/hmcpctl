@@ -34,14 +34,18 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, ParamSpec, cast
 
-# Element is used only as a type annotation; all XML parsing uses defusedxml.
-from xml.etree.ElementTree import Element  # nosec B405
+# The parser is always defusedxml. TreeBuilder receives its validated events.
+from xml.etree.ElementTree import Element, TreeBuilder  # nosec B405
+from xml.sax import SAXParseException  # nosec B406 -- exception only
+from xml.sax.handler import ContentHandler  # nosec B406 -- receives defusedxml events
 
 # saxutils.escape only serializes; it parses nothing, so the xml.sax parser
 # advisory does not apply. All parsing in this module goes through defusedxml.
 from xml.sax.saxutils import escape  # nosec B406
+from xml.sax.xmlreader import AttributesImpl  # nosec B406 -- annotation only
 
 from defusedxml import ElementTree as DET
+from defusedxml.expatreader import DefusedExpatParser
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 
@@ -51,6 +55,85 @@ WEB_NS = "http://www.ibm.com/xmlns/systems/power/firmware/web/mc/2012_10/"
 # HMC bookkeeping attributes carried on nearly every uom element; they are
 # noise for consumers, so we drop them during flattening.
 _IGNORED_ATTRS = {"kb", "kxe", "kbo", "kb-cur", "schemaVersion", "lsb"}
+
+
+# The parser caches whole expanded names. Bound both an individual expansion
+# and that cache independently of the transport byte limit (ADR 0133).
+_MAX_NAMESPACE_CHARS = 256
+_MAX_XML_NAME_CHARS = 1 << 20
+
+
+class _NameBudget(ContentHandler):
+    """Count expanded names without asking Expat to construct those strings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._bindings = {"xml": "http://www.w3.org/XML/1998/namespace"}
+        self._depth = 0
+        self._history: list[tuple[int, str, str | None]] = []
+        self._names: set[tuple[str, str]] = set()
+        self._remaining = _MAX_XML_NAME_CHARS
+
+    def _declare(self, prefix: str, uri: str) -> None:
+        if len(uri) > _MAX_NAMESPACE_CHARS:
+            raise DET.ParseError("XML namespace URI exceeds the observation limit")
+        self._history.append((self._depth, prefix, self._bindings.get(prefix)))
+        self._bindings[prefix] = uri
+
+    def _count(self, name: str, *, attribute: bool) -> None:
+        prefix, colon, local = name.partition(":")
+        if colon:
+            if not prefix or not (uri := self._bindings.get(prefix)):
+                raise DET.ParseError("Unbound XML namespace prefix")
+        else:
+            local = name
+            uri = "" if attribute else self._bindings.get("", "")
+        key = (uri, local)
+        if key in self._names:
+            return
+        self._remaining -= len(local) + (len(uri) + 2 if uri else 0)
+        if self._remaining < 0:
+            raise DET.ParseError("Expanded XML names exceed the observation limit")
+        self._names.add(key)
+
+    def startElement(self, name: str, attrs: AttributesImpl) -> None:
+        self._depth += 1
+        keys = attrs.getNames()
+        # Namespace declarations apply to the entire start tag regardless of order.
+        for key in keys:
+            if key == "xmlns" or key.startswith("xmlns:"):
+                self._declare(key.partition(":")[2], attrs[key])
+        self._count(name, attribute=False)
+        for key in keys:
+            if key != "xmlns" and not key.startswith("xmlns:"):
+                self._count(key, attribute=True)
+
+    def endElement(self, name: str) -> None:
+        while self._history and self._history[-1][0] == self._depth:
+            _, prefix, previous = self._history.pop()
+            if previous is None:
+                del self._bindings[prefix]
+            else:
+                self._bindings[prefix] = previous
+        self._depth -= 1
+
+
+def _check_xml_names(payload: bytes | str) -> None:
+    # An expanding parser caches all attributes before TreeBuilder.start runs.
+    parser = DefusedExpatParser(namespaceHandling=0, forbid_dtd=True)
+    parser.setContentHandler(_NameBudget())
+    try:
+        parser.feed(payload)
+        parser.close()
+    except SAXParseException as error:
+        raise DET.ParseError("Malformed XML observation") from error
+
+
+def _parse_observation(payload: bytes | str) -> Element:
+    _check_xml_names(payload)
+    parser = DET.XMLParser(target=TreeBuilder(), forbid_dtd=True)
+    parser.feed(payload)
+    return parser.close()
 
 
 def localname(tag: str) -> str:
@@ -409,6 +492,11 @@ def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any
 
 def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, Any]]:
     """Validate and flatten a parsed collection without selecting nested entries."""
+    return _flatten_feed(_complete_feed_elements(root, resource_type), resource_type)
+
+
+def _complete_feed_elements(root: Element, resource_type: str) -> list[Element]:
+    """Check the Atom collection envelope without projecting any resource."""
     atom = "{http://www.w3.org/2005/Atom}"
     if root.tag != atom + "feed":
         raise ValueError(f"Expected a complete Atom feed for {resource_type}")
@@ -419,7 +507,7 @@ def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, A
         raise ValueError(
             f"Cannot validate {resource_type} on an incomplete paginated feed"
         )
-    entries = [parse_atom_entry(entry) for entry in root.findall(atom + "entry")]
+    entries = root.findall(atom + "entry")
     for child in root:
         if localname(child.tag) == "totalResults" and (child.text or "").strip() != str(
             len(entries)
@@ -427,6 +515,11 @@ def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, A
             raise ValueError(f"Cannot validate {resource_type} on an incomplete feed")
         if localname(child.tag) == "entry" and child.tag != atom + "entry":
             raise ValueError(f"Unexpected entry namespace for {resource_type}")
+    return entries
+
+
+def _flatten_feed(elements: list[Element], resource_type: str) -> list[dict[str, Any]]:
+    entries = [parse_atom_entry(entry) for entry in elements]
     if any(entry["ResourceType"] != resource_type for entry in entries):
         raise ValueError(f"Unexpected resource type in {resource_type} feed")
     return entries

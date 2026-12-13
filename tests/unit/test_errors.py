@@ -142,6 +142,7 @@ def test_a_label_in_a_kept_field_cuts_the_field() -> None:
         f"plain text Cookie: {SESSION}",
         f"<Error><Message>truncated {SESSION}",
         f"<!DOCTYPE E [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><E>&x;{SESSION}</E>",
+        f'<!DOCTYPE E [<!ATTLIST E origin CDATA "fixture">]><E><Message>{SESSION}</Message></E>',
         "<html><body><br></body></html>",
     ],
 )
@@ -264,10 +265,10 @@ def test_empty_and_missing_bodies_render_nothing() -> None:
 
 
 def test_hmc_error_does_not_mask_unexpected_parser_failure(monkeypatch) -> None:
-    def fail_unexpectedly(*_args: object) -> None:
+    def fail_unexpectedly(_body: str) -> None:
         raise RuntimeError("parser defect")
 
-    monkeypatch.setattr("hmcpctl.errors.DET.fromstring", fail_unexpectedly)
+    monkeypatch.setattr("hmcpctl.errors._parse_observation", fail_unexpectedly)
 
     with pytest.raises(RuntimeError, match="parser defect"):
         HMCError("request failed", 500, "<Error />")

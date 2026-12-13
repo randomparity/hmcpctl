@@ -91,3 +91,39 @@ def test_smoke_rejects_a_module_only_library_cli_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(smoke_release_wheel.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="missing dependency"):
         smoke_release_wheel.smoke(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "api.fetch_capacity_report = fetch_capacity_report",
+        "api.HMCClient = None",
+        "api.HMCConfig = None",
+        "api.HMCTLSFingerprintError = api.HMCCLIError",
+        "api.HMCCLIError = api.HMCTLSFingerprintError",
+        "api.HMCValidationError = ValueError",
+        "api.ResourceNotFoundError = api.HMCValidationError",
+        "api.HoldRefused = type('Unrelated', (Exception,), {})",
+        "api.LparState.__init__ = lambda self: None",
+        "api.ResourceSnapshot.__init__ = lambda self, *args: None",
+        "api.TLSVerificationDisabledWarning = None",
+    ],
+)
+def test_library_probe_rejects_wrong_binding_with_unchanged_names(change):
+    probe, marker, _ = smoke_release_wheel.LIBRARY_PROBE.partition("assert find_spec")
+    assert marker
+    command = [sys.executable, "-I", "-c"]
+    subprocess.run([*command, probe], check=True)
+    wrong_binding = (
+        """
+from hmcpctl import api
+from hmcpctl.operations.inventory.capacity import fetch_capacity_report
+"""
+        + change
+        + "\n"
+    )
+    result = subprocess.run(
+        [*command, wrong_binding + probe], check=False, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "AssertionError" in result.stderr

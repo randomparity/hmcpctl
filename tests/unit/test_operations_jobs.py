@@ -15,6 +15,7 @@ import httpx
 import pytest
 from conftest import live_response, make_config, poll_factory
 
+from hmcpctl import api
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
@@ -60,8 +61,10 @@ def _no_such_job() -> httpx.Response:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [wait_for_job, api.wait_for_job])
 async def test_wait_for_job_polls_an_identifier_persisted_across_a_process_restart(
     mock_hmc,
+    wait,
 ) -> None:
     """The critical acceptance path: only strings survive from submission to poll.
 
@@ -84,7 +87,7 @@ async def test_wait_for_job_polls_an_identifier_persisted_across_a_process_resta
     assert isinstance(handle["job_id"], str) and isinstance(handle["job_href"], str)
 
     async with HMCClient(make_config()) as polling:
-        outcome = await wait_for_job(
+        outcome = await wait(
             polling,
             handle["job_id"],
             job_href=handle["job_href"],
@@ -400,8 +403,9 @@ async def test_get_job_drops_a_stale_link_with_an_equivalent_absolute_spelling(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [_SELF_HREF, _SELF_HREF + ";param"])
 async def test_wait_for_job_drops_a_stale_link_after_confirming_it_once(
-    mock_hmc, caplog
+    mock_hmc, caplog, stored
 ) -> None:
     """The confirming read and its warning happen once, not on every poll."""
     stale = mock_hmc.get(_SELF_HREF).mock(return_value=_no_such_job())
@@ -417,7 +421,7 @@ async def test_wait_for_job_drops_a_stale_link_after_confirming_it_once(
             outcome = await wait_for_job(
                 hmc,
                 _JOB_ID,
-                job_href=_SELF_HREF,
+                job_href=stored,
                 polling_factory=poll_factory(3600, 1),
             )
 
@@ -701,3 +705,47 @@ async def test_captured_entry_uuid_refusal_on_the_confirming_read_propagates(
 
     assert global_route.called
     assert excinfo.value.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", ["", ";param"])
+async def test_parameterized_alias_keeps_the_submitted_job_path(mock_hmc, params):
+    identifier = "abc;scope"
+    path = "/rest/api/uom/jobs/" + identifier
+    alias = f"{path}/{_READ_ENTRY_UUID}{params}"
+    submitted = {"Resource": {"JobID": identifier}, "link": alias}
+    body = _job_entry("COMPLETED_OK", self_href=alias).replace(_JOB_ID, identifier)
+    selected = mock_hmc.get(path).respond(200, text=body)
+    other = mock_hmc.get("/rest/api/uom/jobs/abc").respond(
+        200, text=_job_entry("FAILED")
+    )
+
+    async with HMCClient(make_config()) as hmc:
+        observed = await wait_for_submitted_job(hmc, submitted, PollSchedule(0, 1))
+        assert observed and job_identifier(observed) == identifier
+        first = await get_job(hmc, identifier, job_href=alias)
+        again = await get_job(hmc, first.job_id, job_href=first.job_href)
+
+    assert first == again and first.job_href == alias
+    assert not other.called and selected.call_count == 3
+    assert {call.request.url.raw_path for call in selected.calls} == {path.encode()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", [get_job, wait_for_job])
+@pytest.mark.parametrize(
+    "returned", ["/rest/api/uom/jobs/abc", "/rest/api/templates/jobs/abc%3Bscope"]
+)
+async def test_stale_parameterized_alias_uses_actual_request_key(
+    mock_hmc, operation, returned
+):
+    stale = "/rest/api/templates/jobs/abc;scope"
+    alias = f"{stale}/{_READ_ENTRY_UUID};param"
+    body = _job_entry("COMPLETED_OK", self_href=returned).replace(_JOB_ID, "abc")
+    original = mock_hmc.get(stale).respond(404)
+    recovered = mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=body)
+    async with HMCClient(make_config()) as hmc:
+        outcome = await operation(hmc, "abc", job_href=alias)
+    assert original.call_count == recovered.call_count == 1
+    assert outcome.status == "COMPLETED_OK" and outcome.found
+    assert outcome.job_href == (returned if "/uom/" in returned else None)

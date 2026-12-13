@@ -47,6 +47,19 @@ async def list_lpar_refcodes(
             header does not name the three fields, the HMC reports a partition
             other than the one asked for, or the HMC refuses the command.
     """
+    return await _list_lpar_refcodes(
+        config, system_name, lpar_name, count, max_output_bytes=None
+    )
+
+
+async def _list_lpar_refcodes(
+    config: HMCConfig,
+    system_name: str,
+    lpar_name: str,
+    count: int,
+    *,
+    max_output_bytes: int | None,
+) -> list[dict[str, Any]]:
     if isinstance(count, bool) or not isinstance(count, int):
         raise TypeError(f"count must be an int, got {type(count).__name__}")
     if not 1 <= count <= MAX_REFCODE_COUNT:
@@ -65,12 +78,22 @@ async def list_lpar_refcodes(
         f" --filter {shlex.quote(selector)}"
         f" -n {count} -F {','.join(REFCODE_FIELDS)} --header"
     )
+    output = (
+        await run_hmc_command(config, command)
+        if max_output_bytes is None
+        else await run_hmc_command(config, command, max_output_bytes=max_output_bytes)
+    )
     rows = parse_hmc_result_rows(
-        await run_hmc_command(config, command),
+        output,
         REFCODE_FIELDS,
         "lsrefcode",
         blank_is_empty=True,
     )
+    # The bounded facade read must enforce both limits before enrichment.
+    if max_output_bytes is not None and len(rows) > count:
+        raise HMCCLIError(
+            f"lsrefcode returned {len(rows)} rows for a request limited to {count}."
+        )
     # The --filter is the HMC's narrowing, not ours; check it landed, the way
     # ssh/affinity.py does for its own filtered lsmemopt read.
     for row in rows:
@@ -79,6 +102,10 @@ async def list_lpar_refcodes(
                 f"lsrefcode reported partition {row['lpar_name']!r}; "
                 f"expected {lpar_name!r}"
             )
+    return _enrich(rows)
+
+
+def _enrich(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
     enriched = []
     for row in rows:
         definition = lookup_progress_code(row["refcode"])

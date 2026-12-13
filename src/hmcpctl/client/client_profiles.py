@@ -58,9 +58,7 @@ def profile_path(kind: PartitionKind, parent: str, uuid: str | None = None) -> s
     return path
 
 
-def _validate_parent(
-    hmc: HMCClient, element: ET.Element, kind: PartitionKind, parent: str, system: str
-) -> None:
+def _association_href(element: ET.Element) -> str:
     association = one(element, "AssociatedPartition")
     links = list(association)
     if links:
@@ -73,6 +71,22 @@ def _validate_parent(
         href = association.get("href")
     if not href or not href.isprintable() or any(c.isspace() for c in href):
         raise ValueError("profile parent association is unavailable or malformed")
+    return href
+
+
+def _validate_parent(
+    hmc: HMCClient,
+    element: ET.Element,
+    kind: PartitionKind,
+    parent: str,
+    system: str,
+    *,
+    origin: str | None = None,
+) -> None:
+    href = _association_href(element)
+    endpoint = urlsplit(origin) if origin else None
+    host = endpoint.hostname if endpoint else hmc.config.host
+    port = (endpoint.port or 443) if endpoint else hmc.config.port
     parsed = urlsplit(href)
     parts = tuple(
         part.casefold() if is_uuid(part) else part for part in parsed.path.split("/")
@@ -86,10 +100,10 @@ def _validate_parent(
     }
     if (
         parsed.scheme != "https"
-        or parsed.hostname != hmc.config.host
-        or (parsed.port or 443) != hmc.config.port
-        or parsed.username
-        or parsed.password
+        or parsed.hostname != host
+        or (443 if parsed.port is None else parsed.port) != port
+        or parsed.username is not None
+        or parsed.password is not None
         or parsed.query
         or parsed.fragment
         or parts not in paths
@@ -109,15 +123,16 @@ async def read_native_profile(
     )
     if response.status_code != 200:
         raise HMCError("contained profile GET failed", response.status_code)
+    raw = response.text
     try:
-        element = parse_profile(response.text)
+        element = parse_profile(raw)
     except ValueError as exc:
         # The document parser chains XML failures through ValueError; semantic
         # profile refusals must keep their separate validation contract.
         if not isinstance(exc.__cause__, (DET.ParseError, DefusedXmlException)):
             raise
         raise HMCError(f"Failed to parse GET {path} response: {exc}") from exc
-    entries = parse_hmc_feed(response.text, path)
+    entries = parse_hmc_feed(raw, path)
     observed_uuid = entries[0].get("UUID") if len(entries) == 1 else None
     if (
         not isinstance(observed_uuid, str)
@@ -128,6 +143,19 @@ async def read_native_profile(
             "profile readback identity differs from the contained selector"
         )
     _validate_parent(hmc, element, kind, parent, system)
+    name_text, setting_text = _profile_fields(element)
+    return NativeProfile(
+        uuid,
+        name_text,
+        setting_text,
+        response.headers.get("ETag"),
+        element,
+        raw,
+        entries[0].get("Resource") or {},
+    )
+
+
+def _profile_fields(element: ET.Element) -> tuple[str, str]:
     name = one(element, "ProfileName")
     setting = one(element, "SettingID")
     name_text, setting_text = name.text or "", setting.text or ""
@@ -137,15 +165,7 @@ async def read_native_profile(
         field = one(element, "Metadata/Atom/" + key)
         if len(field) or not field.text:
             raise ValueError("profile root identity scalar is unavailable/malformed")
-    return NativeProfile(
-        uuid,
-        name_text,
-        setting_text,
-        response.headers.get("ETag"),
-        element,
-        response.text,
-        entries[0].get("Resource") or {},
-    )
+    return name_text, setting_text
 
 
 def require_fresh_profile(before: NativeProfile, after: NativeProfile) -> None:

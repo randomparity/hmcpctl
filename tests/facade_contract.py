@@ -1,0 +1,249 @@
+"""Staged declarations exercised in the checkout and isolated installed wheel."""
+
+import dataclasses
+import inspect
+from typing import get_args
+
+from hmcpctl import api
+from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
+from hmcpctl.config import ConfigError, HMCConfig
+from hmcpctl.errors import (
+    HMCCLIError,
+    HMCError,
+    HMCTLSFingerprintError,
+    HMCTransportError,
+    HMCValidationError,
+)
+from hmcpctl.operations.logical.holds import HoldRefused
+from hmcpctl.resource_identity import ResourceNotFoundError
+
+OPERATIONS = {
+    "list_systems": (
+        "(hmc: HMCClient, state: str | None = None) -> tuple[ResourceSnapshot, ...]"
+    ),
+    "get_system": (
+        "(hmc: HMCClient, system_name_or_uuid: str) -> ResourceSnapshot | None"
+    ),
+    "fetch_capacity_report": ("(hmc: HMCClient) -> tuple[CapacitySummary, ...]"),
+    "list_lpars": (
+        "(hmc: HMCClient, system_name_or_uuid: str | None = None, state: "
+        "PartitionState | None = None) -> ResourceListing"
+    ),
+    "get_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str "
+        "| None = None) -> ResourceSnapshot | None"
+    ),
+    "get_lpar_state": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str "
+        "| None = None) -> LparState"
+    ),
+    "list_lpar_ownership": (
+        "(hmc: HMCClient, system_name_or_uuid: str | None = None) -> OwnershipListing"
+    ),
+    "list_vios": (
+        "(hmc: HMCClient, system_name_or_uuid: str | None = None, state: "
+        "PartitionState | None = None) -> ResourceListing"
+    ),
+    "get_lpar_description": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str) "
+        "-> LparDescription"
+    ),
+    "list_lpar_refcodes": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, count: int = 1, *, "
+        "system_name_or_uuid: str) -> tuple[RefcodeObservation, ...]"
+    ),
+    "read_lpar_boot_order": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str) "
+        "-> BootOrder"
+    ),
+    "get_job": (
+        "(hmc: HMCClient, job_id: str, *, job_href: str | None = None) -> JobOutcome"
+    ),
+    "wait_for_job": (
+        "(hmc: HMCClient, job_id: str, *, job_href: str | None = None, "
+        "polling_factory: Callable[[], PollSchedule] | None = None) -> "
+        "JobOutcome"
+    ),
+}
+FIELDS = {
+    "ResourceSnapshot": (
+        "uuid: str | None",
+        "name: str | None",
+        "state: str | None",
+        "raw: Mapping[str, object]",
+        "system_uuid: str | None = None",
+        "default_profile: PartitionProfileIdentity | None = None",
+        "profile_source: Literal['ok', 'unavailable', 'not_applicable'] = 'not_applicable'",
+    ),
+    "PartitionProfileIdentity": ("uuid: str", "name: str", "lpar_uuid: str"),
+    "ResourceListing": (
+        "entries: tuple[ResourceSnapshot, ...]",
+        "unreadable_systems: tuple[UnreadableSystem, ...]",
+    ),
+    "OwnershipEntry": (
+        "lpar_name: str | None",
+        "lpar_uuid: str | None",
+        "description: str | None",
+        "owned: bool",
+        "owner: str | None",
+        "unparsed: bool",
+        "caller_token: str | None = None",
+        "system_uuid: str | None = None",
+    ),
+    "OwnershipListing": (
+        "entries: tuple[OwnershipEntry, ...]",
+        "unreadable_systems: tuple[UnreadableSystem, ...]",
+    ),
+    "RefcodeSource": (
+        "notation: str",
+        "applicability: str",
+        "url: str",
+        "pdf_pages: tuple[int, ...]",
+    ),
+    "RefcodeObservation": (
+        "lpar_name: str",
+        "time_stamp: str",
+        "refcode: str",
+        "definition: str | None",
+        "definition_source: RefcodeSource | None",
+    ),
+    "LparState": ("value: str | None",),
+    "LparDescription": ("value: str",),
+    "BootOrder": (
+        "lpar_uuid: str",
+        "lpar_name: str | None",
+        "pending_boot_string: str | None",
+        "boot_device_list: str | None",
+        "last_booted_device_string: str | None",
+    ),
+    "CapacitySummary": (
+        "system_uuid: str | None",
+        "system_name: str",
+        "total_memory_mib: int",
+        "assigned_memory_mib: int",
+        "free_memory_mib: int",
+        "total_proc_units: float",
+        "assigned_proc_units: float",
+        "free_proc_units: float",
+        "total_lpars: int",
+        "running_lpars: int",
+    ),
+    "UnreadableSystem": (
+        "system_name: str | None",
+        "system_uuid: str | None",
+        "state: str | None",
+        "detailed_state: str | None",
+    ),
+    "JobOutcome": (
+        "job_id: str",
+        "status: str | None",
+        "timed_out: bool",
+        "error: str | None",
+        "job: dict[str, Any] | None",
+        "found: bool",
+        "job_href: str | None",
+    ),
+    "PollSchedule": ("timeout_seconds: int", "poll_interval: int"),
+}
+LITERALS = {
+    "PartitionState": (
+        "error",
+        "not activated",
+        "not available",
+        "open firmware",
+        "running",
+        "shutting down",
+        "starting",
+        "migrating not active",
+        "migrating running",
+        "hardware discovery",
+        "suspended",
+        "suspending",
+        "resuming",
+        "Unknown",
+    ),
+}
+EXPECTED_EXPORTS = [
+    "HMCClient",
+    "HMCConfig",
+    "ConfigError",
+    "HMCError",
+    "HMCTransportError",
+    "TLSVerificationDisabledWarning",
+    *OPERATIONS,
+    *FIELDS,
+    *LITERALS,
+    "HMCTLSFingerprintError",
+    "HMCValidationError",
+    "HMCCLIError",
+    "ResourceNotFoundError",
+    "HoldRefused",
+]
+
+
+def check_operation(name: str) -> None:
+    operation = getattr(api, name)
+    assert inspect.iscoroutinefunction(operation)
+    assert str(inspect.signature(operation)).replace("'", "") == OPERATIONS[name]
+
+
+def check_model(name: str) -> None:
+    model = getattr(api, name)
+    assert model.__dataclass_params__.frozen
+    actual = []
+    parameters = []
+    for field in dataclasses.fields(model):
+        assert field.init and not field.kw_only
+        assert field.default_factory is dataclasses.MISSING
+        default = (
+            "" if field.default is dataclasses.MISSING else f" = {field.default!r}"
+        )
+        actual.append(f"{field.name}: {field.type}{default}")
+        parameters.append(
+            inspect.Parameter(
+                field.name,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                annotation=field.type,
+                default=inspect.Parameter.empty
+                if field.default is dataclasses.MISSING
+                else field.default,
+            )
+        )
+    assert tuple(actual) == FIELDS[name]
+    assert list(inspect.signature(model).parameters.values()) == parameters
+
+
+def check_errors() -> None:
+    assert api.HMCCLIError is HMCCLIError
+    assert api.HMCTLSFingerprintError is HMCTLSFingerprintError
+    assert api.HMCValidationError is HMCValidationError
+    assert api.ResourceNotFoundError is ResourceNotFoundError
+    assert api.HoldRefused is HoldRefused
+    assert issubclass(api.HMCTransportError, api.HMCError)
+    assert issubclass(api.ConfigError, ValueError)
+    assert issubclass(api.HMCTLSFingerprintError, api.HMCError)
+    assert issubclass(api.HMCCLIError, api.HMCError)
+    assert issubclass(api.HMCValidationError, ValueError)
+    assert issubclass(api.ResourceNotFoundError, api.HMCValidationError)
+    assert api.HoldRefused.__bases__ == (Exception,)
+
+
+def check_connection() -> None:
+    assert api.__all__ == EXPECTED_EXPORTS
+    assert api.HMCClient is HMCClient
+    assert api.HMCConfig is HMCConfig
+    assert api.ConfigError is ConfigError
+    assert api.HMCError is HMCError
+    assert api.HMCTransportError is HMCTransportError
+    assert api.TLSVerificationDisabledWarning is TLSVerificationDisabledWarning
+
+
+def check_facade() -> None:
+    check_connection()
+    for name in OPERATIONS:
+        check_operation(name)
+    for name in FIELDS:
+        check_model(name)
+    for name, values in LITERALS.items():
+        assert get_args(getattr(api, name)) == values
+    check_errors()
