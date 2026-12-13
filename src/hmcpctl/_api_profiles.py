@@ -149,8 +149,12 @@ def _check_job_structure(resource: Element, ns: str, request: Element | None) ->
         _placed(resource, ns, field, *parameters)
     if results is not None:
         for item in _children(results, ns, "JobParameter"):
-            if _one(item, ns, "ParameterValue") is None:
+            value = _one(item, ns, "ParameterValue")
+            if value is None:
                 raise ValueError("Missing CLI result value")
+            if not (scalar(item, "ParameterValue", ns) or "").strip():
+                # Flattening a metadata-only leaf would discard its empty text.
+                value.attrib.pop("ksv", None)
 
 
 def _check_parameters(request: Element, ns: str, name: str) -> None:

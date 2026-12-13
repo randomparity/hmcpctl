@@ -368,6 +368,10 @@ async def test_verify_incomplete_or_drifting_proof(mock_hmc, monkeypatch, case):
             "<ParameterName>detailedStatus</ParameterName><ParameterValue></ParameterValue>",
             "<ParameterName>detailedStatus</ParameterName>",
         ),
+        DONE.replace(
+            "<ParameterValue></ParameterValue>",
+            '<ParameterValue ksv="V1_0" nil="true"/>',
+        ),
         DONE.replace("<JobID>", "<OperationName>PowerOn</OperationName><JobID>"),
         DONE.replace(
             "<JobID>", "<ManagedSystemUUID>" + OTHER + "</ManagedSystemUUID><JobID>"
@@ -479,3 +483,21 @@ async def test_link_only_submit_retains_checked_handle(mock_hmc, monkeypatch):
         result = await save(hmc)
     assert result.job == HANDLE and result.execution == "submitted"
     assert put.call_count == 1
+
+
+@pytest.mark.parametrize("field", ["result", "detailedStatus"])
+@pytest.mark.parametrize("value", ["", "   "])
+async def test_empty_cli_value_with_metadata_is_present(
+    mock_hmc, monkeypatch, field, value
+):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    body = DONE.replace(
+        f"{field}</ParameterName><ParameterValue></ParameterValue>",
+        f'{field}</ParameterName><ParameterValue ksv="V1_0">{value}</ParameterValue>',
+    )
+    mock_hmc.get(JOB_URL).respond(200, text=body)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.execution == "completed" and result.verification == "verified"
+    assert_no_mutating_requests(mock_hmc)
