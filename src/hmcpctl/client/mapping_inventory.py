@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
 
 import httpx
 
+from hmcpctl.client.client_storage import lpar_uuid_from_href
 from hmcpctl.client.inventory import (
     _INVALID,
     _children,
@@ -19,6 +21,7 @@ from hmcpctl.client.volume_group_inventory import (
     _METADATA_ATTRIBUTES,
     _UOM,
     _one,
+    _path,
     _reference,
     _scalar,
 )
@@ -43,7 +46,7 @@ def _optional(node: Element | None, field: str) -> int | None:
     )
 
 
-def _adapters(row: Element, vios_id: int | None) -> int | None:
+def _adapters(row: Element, vios_id: int | None) -> tuple[int | None, int | None]:
     server = _one(row, _UOM + "ServerAdapter")
     client = row.find(_UOM + "ClientAdapter")
     if client is not None:
@@ -55,7 +58,7 @@ def _adapters(row: Element, vios_id: int | None) -> int | None:
             and _scalar(node, _UOM + "AdapterType") != role
         ):
             raise ValueError("Conflicting adapter type")
-    _single_id(
+    vios_id = _single_id(
         vios_id,
         _optional(server, "LocalPartitionID"),
         _optional(client, "RemoteLogicalPartitionID"),
@@ -66,7 +69,7 @@ def _adapters(row: Element, vios_id: int | None) -> int | None:
     _single_id(
         _optional(server, "RemoteSlotNumber"), _optional(client, "VirtualSlotNumber")
     )
-    return _single_id(
+    return vios_id, _single_id(
         _optional(server, "RemoteLogicalPartitionID"),
         _optional(client, "LocalPartitionID"),
     )
@@ -81,11 +84,16 @@ def _client(row: Element, request: str, system: str) -> str:
         or link.attrib.keys() - (_METADATA_ATTRIBUTES | {"rel", "href"})
     ):
         raise ValueError("Invalid mapping client link")
-    path = _reference(link.get("href"), request, "")
+    href = link.get("href", "")
+    path = _reference(href, request, "")
     prefix = f"/rest/api/uom/ManagedSystem/{system}/LogicalPartition/"
     client = path.removeprefix(prefix)
-    if not is_uuid(client):
-        raise ValueError("Mapping outside VIOS system")
+    if (
+        not is_uuid(client)
+        or path != _path(urlsplit(href).path)
+        or (lpar_uuid_from_href(href) or "").casefold() != client
+    ):
+        raise ValueError("Invalid or conflicting mapping client identity")
     return client
 
 
@@ -227,7 +235,7 @@ def _optical(
         numbers[selected] = partition_id
     result = []
     for element in rows:
-        client_id = _adapters(element, vios_id)
+        vios_id, client_id = _adapters(element, vios_id)
         row = element_to_dict(element)
         if not isinstance(row, dict):
             raise HMCError("Invalid mapping. Refresh VIOS inventory.")

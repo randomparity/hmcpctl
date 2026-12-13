@@ -680,3 +680,24 @@ async def test_group_backing_identity_across_media_reads(mock_hmc, field, case):
                 await api.list_optical_media(hmc, VIOS, GROUP)
         else:
             assert await api.list_optical_media(hmc, VIOS, GROUP) == ()
+
+
+@pytest.mark.parametrize("selector", [CLIENT, GROUP])
+@pytest.mark.parametrize("extra", ["./", "../LogicalPartition/", ""])
+async def test_mapping_uses_original_client_path(mock_hmc, selector, extra):
+    root = DET.fromstring(mappings("optical"))
+    link = root.find(".//{*}VirtualSCSIMapping/{*}AssociatedLogicalPartition")
+    link.set(
+        "href",
+        f"/rest/api/uom/ManagedSystem/{SYSTEM.upper()}/LogicalPartition/{extra}{CLIENT.upper()}",
+    )
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        if extra:
+            with pytest.raises(api.HMCError):
+                await api.list_optical_mappings(hmc, VIOS, selector)
+        else:
+            rows = await api.list_optical_mappings(hmc, VIOS, selector)
+            assert [row.lpar_uuid for row in rows] == (
+                [CLIENT.upper()] if selector == CLIENT else []
+            )

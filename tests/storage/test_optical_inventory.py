@@ -229,3 +229,32 @@ async def test_target_and_adapter_ownership_cover_all_clients(mock_hmc, case):
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError):
             await hmc.list_optical_mappings(VIOS_UUID, LPAR_UUID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_row", ["unloaded", "unmapped", "disk", "none"])
+async def test_vios_partition_identity_across_mapping_rows(mock_hmc, changed_row):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import serialized
+
+    root = DET.fromstring(
+        live_fixture("rest-vios-scsi-mapping-unmapped-adapter")["body"]
+    )
+    vios = root.findtext("{*}id")
+    server = root.find(".//{*}VirtualIOServer")
+    server.remove(server.find("{*}PartitionID"))
+    rows = server.findall("{*}VirtualSCSIMappings/{*}VirtualSCSIMapping")
+    for name, row in zip(("unloaded", "unmapped", "disk"), rows, strict=True):
+        if name == changed_row:
+            row.find("{*}ServerAdapter/{*}LocalPartitionID").text = "101"
+            remote = row.find("{*}ClientAdapter/{*}RemoteLogicalPartitionID")
+            if remote is not None:
+                remote.text = "101"
+    path = f"/rest/api/uom/VirtualIOServer/{vios}?group=ViosSCSIMapping"
+    mock_hmc.get(path).respond(200, text=serialized(root))
+    async with HMCClient(make_config()) as hmc:
+        if changed_row == "none":
+            assert await hmc.list_optical_mappings(vios) == []
+        else:
+            with pytest.raises(HMCError):
+                await hmc.list_optical_mappings(vios)
