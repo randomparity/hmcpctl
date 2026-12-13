@@ -23,6 +23,7 @@ from urllib.parse import quote, unquote, unquote_to_bytes, urlparse, urlsplit
 import httpx
 
 from hmcpctl.client import _tls
+from hmcpctl.client._response_text import diagnostic, observed_text
 from hmcpctl.client.client_contracts import (
     _reject_non_uuid_path_argument,
     _reject_unknown_uom_type,
@@ -320,7 +321,7 @@ def _reject_non_job_path(path: str, argument: str) -> None:
 def _typed_get_body(response: httpx.Response, path: str) -> bytes:
     """Require a successful GET and preserve the bounded XML body for the parser."""
     if response.status_code != 200:
-        raise HMCError(f"GET {path} failed", response.status_code, response.text)
+        raise HMCError(f"GET {path} failed", response.status_code, diagnostic(response))
     return response.content
 
 
@@ -1079,9 +1080,9 @@ class HMCClient(
         if resp.status_code == 204:
             return None
         if resp.status_code != 200:
-            raise HMCError(f"GET {path} failed", resp.status_code, resp.text)
+            raise HMCError(f"GET {path} failed", resp.status_code, diagnostic(resp))
         # The HMC sometimes wraps the value in double-quotes; strip them.
-        value = resp.text.strip()
+        value = (observed_text(resp, path) if require_complete else resp.text).strip()
         if value.startswith('"') and value.endswith('"') and len(value) > 1:
             value = value[1:-1]
         return value or None

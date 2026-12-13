@@ -206,6 +206,8 @@ async def test_original_uuid_absence_observations(mock_hmc, status):
 
 def profile_detail(mock_hmc, case, path, xml):
     headers = {"ETag": "test"}
+    if case == "bom_charset":
+        headers["Content-Type"] = "application/atom+xml; charset=base64"
     if case == "detail_page":
         headers["Content-Range"] = "bytes 0-10/30"
     if case == "conflict":
@@ -216,7 +218,7 @@ def profile_detail(mock_hmc, case, path, xml):
         xml = xml.replace("</entry>", "<info><content/></info></entry>")
     mock_hmc.get(f"{path}/{PROFILE}").respond(
         int(case) if case.isdigit() else 200,
-        content=xml.encode("utf-16" if case == "utf16" else "utf-8"),
+        content=xml.encode("utf-16" if case in {"utf16", "bom_charset"} else "utf-8"),
         headers=headers,
     )
 
@@ -257,6 +259,7 @@ def secondary_parent(mock_hmc, case):
         "association",
         "nested_content",
         "utf16",
+        "bom_charset",
         "deep",
         "depth_limit",
         "secondary_duplicate",
@@ -316,7 +319,7 @@ async def test_default_profile_requires_independent_containment(
             return
         row = await api.get_lpar(hmc, selector)
         assert row and row.system_uuid == SYSTEM and row.uuid == LPAR
-        if case == "contained":
+        if case in {"contained", "utf16", "bom_charset"}:
             assert row.profile_source == "ok"
             assert row.default_profile == api.PartitionProfileIdentity(
                 PROFILE, "saved", LPAR
@@ -1764,3 +1767,156 @@ async def test_xml_transport_decoding_errors(mock_hmc, charset):
         with pytest.raises(api.HMCError) as collection:
             await api.list_lpars(hmc, SYSTEM)
     assert document.value.status_code == collection.value.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "charset",
+    [
+        "windows-1252; charset=macintosh",
+        "macintosh; CHARSET=windows-1252",
+        'utf-8; charset="iso-8859-1"',
+        "iso-8859-1; charset=utf-8",
+        "utf-8; charset*=UTF-8''iso-8859-1",
+        "utf-8, application/xml; charset=iso-8859-1",
+        "utf-8; charset",
+        "bad charset",
+    ],
+)
+async def test_ambiguous_charset_cannot_select_an_identity(mock_hmc, charset):
+    headers = {"Content-Type": "application/atom+xml; charset=" + charset}
+    path = FRAME + "/LogicalPartition"
+    first = partition().replace("web01", "café")
+    second = first.replace(LPAR, PROFILE).replace("café", "caf\x8e")
+    mock_hmc.get(path).respond(
+        200, content=feed(first, second).encode("latin-1"), headers=headers
+    )
+    state = mock_hmc.get(path__regex=r"/quick/PartitionState$").respond(
+        200, text="running"
+    )
+    job = f'<Job xmlns="{UOM}"><JobID>café</JobID><Status>COMPLETED_OK</Status></Job>'
+    mock_hmc.get("/rest/api/uom/jobs/café").respond(
+        200, content=job.encode(), headers=headers
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_lpar_state(hmc, "café", system_name_or_uuid=SYSTEM)
+        with pytest.raises(api.HMCError):
+            await api.wait_for_job(hmc, "café")
+    assert not state.called
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Content-Type", "text/plain; charset=ascii"),
+        ],
+        [("Content-Type", "text/plain; charset=base64")],
+        [("Content-Type", "text/plain; charset=unknown-fixture")],
+        [("Content-Type", "text/plain; charset=unicode_escape")],
+    ],
+)
+async def test_unreadable_quick_responses_fail_closed(mock_hmc, headers):
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, content=b"running", headers=headers
+    )
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        200, content=b"[]", headers=headers
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_systems(hmc)
+        with pytest.raises(api.HMCError):
+            await api.get_lpar_state(hmc, LPAR)
+
+
+@pytest.mark.parametrize("charset", ["base64", "utf-16", "ascii; charset=utf-8"])
+@pytest.mark.parametrize(
+    "operation, path, args",
+    [
+        (api.get_lpar, PARTITION, (LPAR,)),
+        (api.get_job, "/rest/api/uom/jobs/abc", ("abc",)),
+        (api.get_lpar_state, PARTITION + "/quick/PartitionState", (LPAR,)),
+        (api.list_systems, "/rest/api/uom/ManagedSystem/quick/All", ()),
+    ],
+)
+async def test_unreadable_session_failure_keeps_status(
+    mock_hmc, operation, path, args, charset
+):
+    headers = {"Content-Type": "application/xml; charset=" + charset}
+    mock_hmc.get(path).respond(401, content=b"Session expired", headers=headers)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as caught:
+            await operation(hmc, *args)
+    assert caught.value.status_code == 401 and not caught.value.body
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+async def test_unreadable_stale_link_still_confirms_globally(mock_hmc, operation):
+    href = "/rest/api/templates/jobs/abc"
+    mock_hmc.get(href).respond(
+        404,
+        content=b"No such Job",
+        headers={"Content-Type": "text/plain; charset=base64"},
+    )
+    job = f'<Job xmlns="{UOM}"><JobID>abc</JobID><Status>COMPLETED_OK</Status></Job>'
+    route = mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, text=job)
+    async with client() as hmc:
+        outcome = await operation(hmc, "abc", job_href=href)
+    assert route.call_count == 1 and outcome.found and outcome.job_href is None
+
+
+@pytest.mark.parametrize("secondary", [False, True])
+async def test_unreadable_partition_miss_keeps_primary_policy(mock_hmc, secondary):
+    fleet(mock_hmc, "<DefaultProfileName>saved</DefaultProfileName>")
+    path = PARTITION + "/LogicalPartitionProfile" if secondary else PARTITION
+    route = mock_hmc.get(path).respond(
+        404, content=b"Missing", headers={"Content-Type": "text/plain; charset=base64"}
+    )
+    async with client() as hmc:
+        if secondary:
+            row = await api.get_lpar(hmc, LPAR)
+            assert row and row.profile_source == "unavailable"
+        else:
+            with pytest.raises(api.HMCError) as caught:
+                await api.get_lpar(hmc, LPAR)
+            assert caught.value.status_code == 404
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("oversized", [True, False])
+async def test_fallback_marker_needs_a_decodable_diagnostic(mock_hmc, oversized):
+    fleet(mock_hmc)
+    marker = b"Nested path contains null property"
+    body = marker + (b" " * 65536 if oversized else b"")
+    charset = "utf-8" if oversized else "base64"
+    mock_hmc.get(FRAME).respond(
+        500, content=body, headers={"Content-Type": "text/plain; charset=" + charset}
+    )
+    search = mock_hmc.get(
+        path__startswith="/rest/api/uom/ManagedSystem/search/"
+    ).respond(404)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as caught:
+            await api.get_system(hmc, SYSTEM)
+    assert caught.value.status_code == 500 and not search.called
+
+
+@pytest.mark.parametrize(
+    "encoding,charset",
+    [("iso-8859-1", "iso-8859-1"), ("utf-16", "base64; charset=utf-8")],
+)
+async def test_readable_diagnostic_preserves_detail_and_status(
+    mock_hmc, encoding, charset
+):
+    xml = "<Error><Message>café</Message></Error>"
+    mock_hmc.get(PARTITION).respond(
+        401,
+        content=xml.encode(encoding),
+        headers={"Content-Type": "application/xml; charset=" + charset},
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="café") as caught:
+            await api.get_lpar(hmc, LPAR)
+    assert caught.value.status_code == 401

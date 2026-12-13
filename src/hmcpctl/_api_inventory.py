@@ -11,6 +11,7 @@ from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
 from hmcpctl._api_xml import flatten, observed_document, observed_feed, scalar
+from hmcpctl.client._response_text import diagnostic
 from hmcpctl.client.client_contracts import reject_over_long_path_value
 from hmcpctl.client.client_profiles import (
     _native_profile,
@@ -174,9 +175,8 @@ async def _system_document(
     response = await hmc._request_with_uuid_path_arguments(
         "GET", path, uuid_path_arguments={"system_uuid": uuid}, headers=headers
     )
-    if (
-        response.status_code == 500
-        and "Nested path contains null property" in response.text
+    if response.status_code == 500 and "Nested path contains null property" in (
+        diagnostic(response) or ""
     ):
         # ADR 0138 uses the alternate name endpoint for this failure only.
         try:

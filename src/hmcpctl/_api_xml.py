@@ -11,7 +11,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client.client_storage import _acknowledgement_encoding
+from hmcpctl.client._response_text import observed_payload
 from hmcpctl.client.core import MEDIA_UOM, MEDIA_WEB, _job_link_key, _typed_get_body
 from hmcpctl.client.discovery import _one as _field
 from hmcpctl.client.discovery import _scalar
@@ -61,8 +61,7 @@ def _root(response: httpx.Response, path: str) -> Element | None:
         )
     if not body:
         return None
-    encoding = _acknowledgement_encoding(response)
-    root = DET.fromstring(body.decode(encoding) if encoding is not None else body)
+    root = DET.fromstring(observed_payload(response, path))
     for node in root.iter():
         if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
             raise ValueError("Unexpected XML base")

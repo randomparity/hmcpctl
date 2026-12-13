@@ -11,6 +11,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl.client._response_text import observed_text
 from hmcpctl.client.client_parse import parse_hmc_feed
 
 from ..documents.partition_profile import (
@@ -138,15 +139,16 @@ def _native_profile(
     path = profile_path(kind, parent, uuid)
     if response.status_code != 200:
         raise HMCError("contained profile GET failed", response.status_code)
+    raw = response.text if origin is None else observed_text(response, path)
     try:
-        element = parse_profile(response.text)
+        element = parse_profile(raw)
     except ValueError as exc:
         # The document parser chains XML failures through ValueError; semantic
         # profile refusals must keep their separate validation contract.
         if not isinstance(exc.__cause__, (DET.ParseError, DefusedXmlException)):
             raise
         raise HMCError(f"Failed to parse GET {path} response: {exc}") from exc
-    entries = parse_hmc_feed(response.text, path)
+    entries = parse_hmc_feed(raw, path)
     observed_uuid = entries[0].get("UUID") if len(entries) == 1 else None
     if (
         not isinstance(observed_uuid, str)
@@ -172,7 +174,7 @@ def _native_profile(
         setting_text,
         response.headers.get("ETag"),
         element,
-        response.text,
+        raw,
         entries[0].get("Resource") or {},
     )
 
