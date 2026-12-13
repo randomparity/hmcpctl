@@ -428,3 +428,31 @@ async def test_fresh_name_needs_complete_inventory(mock_hmc, monkeypatch):
         with pytest.raises(profiles.HMCError):
             await save(hmc)
     assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        DONE.replace("<JobParameters>", "")
+        .replace("</JobParameters>", "")
+        .replace("saved", "other"),
+        DONE.replace(
+            "</JobRequestInstance>",
+            "<ParameterName>force</ParameterName></JobRequestInstance>",
+        ),
+        DONE.replace(
+            "</JobRequestInstance>",
+            "<ParameterValue>other</ParameterValue></JobRequestInstance>",
+        ),
+    ],
+)
+async def test_misplaced_profile_parameters_do_not_bind(mock_hmc, monkeypatch, xml):
+    prepare(mock_hmc, monkeypatch)
+    put = mock_hmc.put(SAVE).respond(202, text=xml)
+    async with client() as hmc:
+        submitted = await save(hmc)
+        saved(mock_hmc)
+        mock_hmc.get(JOB_URL).respond(200, text=xml)
+        verified = await save(hmc, "verify", HANDLE)
+    assert submitted.execution == verified.execution == "unknown"
+    assert verified.verification == "unavailable" and put.call_count == 1

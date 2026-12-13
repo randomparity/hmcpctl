@@ -109,7 +109,7 @@ def _check_identity_fields(
         "SystemUUID": expected.system_uuid,
     }
     for field, wanted in fields.items():
-        _placed(resource, ns, resource, field)
+        _placed(resource, ns, field, resource)
         if (
             _one(resource, ns, field) is not None
             and (scalar(resource, field, ns) or "").casefold() != wanted.casefold()
@@ -117,23 +117,36 @@ def _check_identity_fields(
             raise ValueError("Different profile job target")
 
 
-def _placed(root: Element, ns: str, owner: Element | None, field: str) -> None:
-    actual = [node for node in root.iter() if localname(node.tag) == field]
-    wanted = _children(owner, ns, field) if owner is not None else []
+def _placed(
+    root: Element, ns: str, field: str, *owners: Element | None
+) -> set[Element]:
+    actual = {node for node in root.iter() if localname(node.tag) == field}
+    wanted = {
+        child
+        for owner in owners
+        if owner is not None
+        for child in _children(owner, ns, field)
+    }
     if actual != wanted:
         raise ValueError("Misplaced profile job field")
+    return actual
 
 
 def _check_job_structure(resource: Element, ns: str, request: Element | None) -> None:
     for field in ("RequestURL", "JobID", "JobRequestInstance", "Results", "Status"):
-        _placed(resource, ns, resource, field)
+        _placed(resource, ns, field, resource)
     echo = request if request is not None else resource
     for field in ("JobParameters", "RequestedOperation"):
-        _placed(resource, ns, echo, field)
+        _placed(resource, ns, field, echo)
     operation = _one(echo, ns, "RequestedOperation")
     for field in ("OperationName", "GroupName"):
-        _placed(resource, ns, operation, field)
+        _placed(resource, ns, field, operation)
     results = _one(resource, ns, "Results")
+    parameters = _placed(
+        resource, ns, "JobParameter", _one(echo, ns, "JobParameters"), results
+    )
+    for field in ("ParameterName", "ParameterValue"):
+        _placed(resource, ns, field, *parameters)
     if results is not None:
         for item in _children(results, ns, "JobParameter"):
             if _one(item, ns, "ParameterValue") is None:
