@@ -58,9 +58,9 @@ async with HMCClient(HMCConfig()) as hmc:
     capacity = await fetch_capacity_report(hmc)
     fleet = await list_lpars(hmc)
     for system in fleet.unreadable_systems:
-        print("Skipped", system.system_uuid, system.state)
+        print(f"Skipped {system.system_uuid!a} {system.state!a}")
     for partition in fleet.entries:
-        print(partition.system_uuid, partition.uuid, partition.state)
+        print(f"{partition.system_uuid!a} {partition.uuid!a} {partition.state!a}")
 ```
 
 | Observation | Supported functions in `hmcpctl.api` |
