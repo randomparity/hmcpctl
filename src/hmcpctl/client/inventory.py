@@ -98,6 +98,8 @@ def _check_content(root: Element) -> None:
         if len(node):
             require_element_content(node)
         if node.tag == _UOM + "VirtualOpticalMedia":
+            # Field scans stay linear only when media subtrees are disjoint.
+            _placed(node, "VirtualOpticalMedia", [node])
             _placed(node, "Resource", [])
             for tag in ("MediaName", "Size", "MediaUDID", "MountType"):
                 _placed(node, tag, node.findall(_UOM + tag))
