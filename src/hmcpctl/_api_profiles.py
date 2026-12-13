@@ -96,6 +96,9 @@ def _check_binding(
         request if request is not None else resource, ns, expected.profile_name
     )
     _check_job_structure(resource, ns, request)
+    if expected.job is not None:
+        # Submission checks status only after it has retained the bound handle.
+        _placed(resource, ns, "Status", resource)
 
 
 def _check_identity_fields(
@@ -133,7 +136,7 @@ def _placed(
 
 
 def _check_job_structure(resource: Element, ns: str, request: Element | None) -> None:
-    for field in ("RequestURL", "JobID", "JobRequestInstance", "Results", "Status"):
+    for field in ("RequestURL", "JobID", "JobRequestInstance", "Results"):
         _placed(resource, ns, field, resource)
     echo = request if request is not None else resource
     for field in ("JobParameters", "RequestedOperation"):
@@ -223,7 +226,7 @@ async def _submit(
     )
     try:
         response = await hmc._submit_job_response(path, document)
-        _, job = acknowledgement(
+        receipt = acknowledgement(
             hmc, response, check=partial(_check_binding, hmc, result)
         )
     except HMCTLSFingerprintError:
@@ -235,10 +238,16 @@ async def _submit(
                 "Save outcome unknown. Reconcile the profile before proceeding.",
             ),
         )
+    job = receipt.job
     assert job
-    return replace(
-        result, execution="submitted", job=JobHandle(job.job_id, job.job_href)
-    )
+    handle = JobHandle(job.job_id, job.job_href)
+    if receipt.malformed_status:
+        return replace(
+            result,
+            job=handle,
+            diagnostics=("Save status unreadable. Reconcile the original job.",),
+        )
+    return replace(result, execution="submitted", job=handle)
 
 
 async def _execution(hmc: HMCClient, result: ProfileSaveResult) -> ProfileSaveResult:

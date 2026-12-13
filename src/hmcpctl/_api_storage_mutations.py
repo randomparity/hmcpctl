@@ -155,7 +155,8 @@ def _result(
     location: ChangeLocation | None = None,
 ) -> StorageMutationResult:
     try:
-        raw, job = acknowledgement(hmc, response, kind)
+        receipt = acknowledgement(hmc, response, kind)
+        raw, job = receipt.raw, receipt.job
     except HMCOperationError as exc:
         if not removal:
             raise HMCOperationError(

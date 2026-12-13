@@ -447,3 +447,37 @@ async def test_create_requires_a_vios_wide_fresh_name(
         else:
             await mutate(hmc, "create")
             assert post.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["map", "detach", "create", "delete"])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "<Status>COMPLETED_OK</Status><Status>RUNNING</Status>",
+        "<Status><Nested/></Status>",
+        "<Status/>",
+    ],
+)
+async def test_unreadable_storage_status_still_requires_job_wait(
+    mock_hmc, monkeypatch, operation, status
+):
+    setup_storage(mock_hmc, monkeypatch)
+    body = JOB.replace("<Status>RUNNING</Status>", status)
+    post = prepare(mock_hmc, operation, after="<malformed/>").respond(202, text=body)
+    async with client() as hmc:
+        result = await mutate(hmc, operation)
+    assert post.call_count == 1
+    assert result.job.job_id == "J1" and result.job.job_href == JOB_URL
+    assert result.job.status is None and result.job.timed_out
+
+
+async def test_malformed_status_cannot_hide_a_second_job_identity(
+    mock_hmc, monkeypatch
+):
+    setup_storage(mock_hmc, monkeypatch)
+    body = JOB.replace("<Status>RUNNING</Status>", "<Status><JobID>J2</JobID></Status>")
+    post = prepare(mock_hmc, "create").respond(202, text=body)
+    async with client() as hmc:
+        with pytest.raises(HMCOperationError):
+            await mutate(hmc, "create")
+    assert post.call_count == 1

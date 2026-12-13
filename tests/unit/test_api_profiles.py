@@ -680,3 +680,52 @@ async def test_profile_authorization_state_must_match_the_comparison(
         in result.mismatched_fields + result.unavailable_fields
     )
     assert mock_hmc.get(PART).call_count == 3
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "<Status>COMPLETED_OK</Status><Status>RUNNING</Status>",
+        "<Status><Nested/></Status>",
+        "<Status/>",
+        "<Status> RUNNING </Status>",
+        "<Unexpected><Status>RUNNING</Status></Unexpected>",
+        "<Status>NOT_A_JOB_STATUS</Status>",  # live-vocabulary: allow invalid status test
+    ],
+)
+@pytest.mark.parametrize("link_only", [True, False])
+async def test_submit_preserves_bound_handle_despite_bad_status(
+    mock_hmc, monkeypatch, status, link_only
+):
+    prepare(mock_hmc, monkeypatch)
+    body = DONE.replace("<Status>COMPLETED_OK</Status>", status)
+    if link_only:
+        body = body.replace("<JobID>J1</JobID>", "")
+    put = mock_hmc.put(SAVE).respond(202, text=body)
+    async with client() as hmc:
+        result = await save(hmc)
+    assert result.execution == "unknown" and result.diagnostics
+    assert result.job == HANDLE and put.call_count == 1
+    assert not mock_hmc.get(JOB_URL).called
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        DONE.replace(JOB_URL, JOB_URL + "2"),
+        DONE.replace("SaveCurrentConfig", "PowerOn"),
+        DONE.replace("<JobID>", "<JobID>J2</JobID><JobID>"),
+        DONE.replace(">saved<", ">other<"),
+    ],
+)
+async def test_malformed_status_does_not_override_conflicting_binding(
+    mock_hmc, monkeypatch, body
+):
+    prepare(mock_hmc, monkeypatch)
+    put = mock_hmc.put(SAVE).respond(
+        202, text=body.replace("<Status>", "<Status>RUNNING</Status><Status>")
+    )
+    async with client() as hmc:
+        result = await save(hmc)
+    assert result.execution == "unknown" and result.job is None
+    assert put.call_count == 1
