@@ -10,11 +10,17 @@ from typing import Any, Literal
 from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
-from hmcpctl._api_xml import flatten, observed_document, observed_feed, scalar
+from hmcpctl._api_xml import (
+    flatten,
+    observed_document,
+    observed_entry,
+    observed_feed,
+    scalar,
+)
 from hmcpctl.client._response_text import diagnostic
 from hmcpctl.client.client_contracts import reject_over_long_path_value
 from hmcpctl.client.client_profiles import (
-    _native_profile,
+    _profile_fields,
     _validate_parent,
     profile_path,
 )
@@ -36,8 +42,8 @@ from hmcpctl.client.volume_group_inventory import (
 )
 from hmcpctl.client.volume_group_lifecycle import parent_system
 from hmcpctl.discovery_limits import MAX_PARENT_DISCOVERY_SYSTEMS
+from hmcpctl.documents import partition_profile
 from hmcpctl.documents.common import UOM_NS
-from hmcpctl.documents.partition_profile import _validate_profile_bounds
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.inventory import capacity
 from hmcpctl.operations.inventory.capacity import CapacitySummary
@@ -615,7 +621,13 @@ async def list_vios(
 
 
 def _profile_identity(
-    hmc: HMCClient, entry: Element, node: Element, parent: str, system: str
+    hmc: HMCClient,
+    entry: Element,
+    node: Element,
+    parent: str,
+    system: str,
+    *,
+    require_parent: bool,
 ) -> str:
     uuid = _scalar(entry, _ATOM + "id").removeprefix("urn:uuid:")
     identity = scalar(node, "Metadata/Atom/AtomID")
@@ -627,6 +639,8 @@ def _profile_identity(
     scoped = path.replace("/uom/", f"/uom/ManagedSystem/{system.casefold()}/")
     _check_links(entry, {path, scoped}, hmc._rest_base_url)
     association = optional_element(node, UOM_NS, "AssociatedPartition")
+    if association is None and require_parent:
+        raise ValueError("Missing contained profile parent")
     if association is not None:
         require_element_content(association)
         for link in association:
@@ -650,14 +664,14 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
     tag = _UOM + "LogicalPartitionProfile"
     rows = observed_feed(response, path, tag)
     for _, node in rows:
-        _validate_profile_bounds(node)
+        partition_profile._validate_profile_bounds(node)
     ids = _profile_ids([flatten(entry, node) for entry, node in rows])
     if len({uuid.casefold() for uuid in ids}) != len(ids):
         raise ValueError("Duplicate profile UUID")
     names = {}
     size = 0
     for entry, node in rows:
-        uuid = _profile_identity(hmc, entry, node, parent, system)
+        uuid = _profile_identity(hmc, entry, node, parent, system, require_parent=False)
         path = profile_path("LogicalPartition", parent, uuid)
         detail = await hmc._request_with_uuid_path_arguments(
             "GET",
@@ -665,37 +679,31 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
             uuid_path_arguments={"partition_uuid": parent, "profile_uuid": uuid},
             headers={"Accept": "*/*"},
         )
-        pair = observed_document(detail, path, {tag})
+        atom, profile, length = observed_entry(
+            detail,
+            path,
+            tag,
+            max_bytes=min(
+                partition_profile._MAX_PROFILE_BYTES,
+                hmc.config.max_response_bytes - size,
+            ),
+        )
+        size += length
+        partition_profile._validate_profile_structure(profile)
+        observed = _profile_identity(
+            hmc, atom, profile, parent, system, require_parent=True
+        )
+        if observed.casefold() != uuid.casefold():
+            raise ValueError("Conflicting contained profile")
+        name, _ = _profile_fields(profile)
+        if name in names:
+            raise ValueError("Ambiguous profile inventory")
         if (
-            not pair
-            or pair[0] is None
-            or _profile_identity(hmc, pair[0], pair[1], parent, system).casefold()
-            != uuid.casefold()
-        ):
-            raise ValueError("Missing or conflicting contained profile")
-        try:
-            profile = _native_profile(
-                hmc,
-                "LogicalPartition",
-                parent,
-                uuid,
-                system,
-                response=detail,
-                origin=hmc._rest_base_url,
-            )
-        except HMCError as error:
-            # The native profile decoder can reject XML admitted by the byte
-            # parser. Only this local check is optional, never the HTTP read.
-            raise ValueError("Unable to validate the contained profile") from error
-        size += len(profile.raw.encode())
-        if size > hmc.config.max_response_bytes or profile.name in names:
-            raise ValueError("Unbounded or ambiguous profile inventory")
-        if (
-            scalar(node, "ProfileName") not in {None, profile.name}
-            or scalar(pair[1], "ProfileName") != profile.name
+            scalar(node, "ProfileName") not in {None, name}
+            or scalar(profile, "ProfileName") != name
         ):
             raise ValueError("Profile name differs between feed and detail")
-        names[profile.name] = uuid
+        names[name] = uuid
     return names
 
 

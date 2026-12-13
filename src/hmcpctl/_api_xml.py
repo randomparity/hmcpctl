@@ -53,16 +53,18 @@ def scalar(resource: Element, path: str, namespace: str = UOM_NS) -> str | None:
     return node.text
 
 
-def _root(response: httpx.Response, path: str) -> Element | None:
+def _payload(response: httpx.Response, path: str) -> bytes | str | None:
     body = _typed_get_body(response, path) if response.status_code != 204 else b""
     if "link" in response.headers or "content-range" in response.headers:
         raise HMCError(
             f"Incomplete GET {path} response. Refresh the observation.",
             response.status_code,
         )
-    if not body:
-        return None
-    root = _parse_observation(observed_payload(response, path))
+    return observed_payload(response, path) if body else None
+
+
+def _root(payload: bytes | str) -> Element:
+    root = _parse_observation(payload)
     for node in root.iter():
         if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
             raise ValueError("Unexpected XML base")
@@ -164,15 +166,43 @@ def observed_feed(
     response: httpx.Response, path: str, tag: str
 ) -> list[tuple[Element, Element]]:
     try:
-        root = _root(response, path)
-        if root is None:
+        payload = _payload(response, path)
+        if payload is None:
             if response.status_code == 204:
                 return []
             raise ValueError("Missing feed")
-        return _feed(root, {tag}, str(response.request.url), path)
+        return _feed(_root(payload), {tag}, str(response.request.url), path)
     except _INVALID as exc:
         raise HMCError(
             f"Invalid or incomplete GET {path} feed.", response.status_code
+        ) from exc
+
+
+def _document_resource(root: Element, tags: set[str]) -> Element:
+    resource = root if root.tag in tags else _entry(root, tags)
+    if any(node.tag in tags and node is not resource for node in root.iter()):
+        raise ValueError("Competing resources")
+    return resource
+
+
+def observed_entry(
+    response: httpx.Response, path: str, tag: str, *, max_bytes: int
+) -> tuple[Element, Element, int]:
+    """Require a direct Atom entry and bound the XML input before expansion."""
+    try:
+        payload = _payload(response, path)
+        if payload is None:
+            raise ValueError("Missing Atom entry")
+        size = len(payload.encode()) if isinstance(payload, str) else len(payload)
+        if size > max_bytes:
+            raise ValueError("Atom entry exceeds the remaining response bound")
+        root = _root(payload)
+        if root.tag != _ATOM + "entry":
+            raise ValueError("Expected a direct Atom entry")
+        return root, _document_resource(root, {tag}), size
+    except _INVALID as exc:
+        raise HMCError(
+            f"Invalid or ambiguous GET {path} entry.", response.status_code
         ) from exc
 
 
@@ -180,19 +210,17 @@ def observed_document(
     response: httpx.Response, path: str, tags: set[str]
 ) -> tuple[Element | None, Element] | None:
     try:
-        root = _root(response, path)
-        if root is None:
+        payload = _payload(response, path)
+        if payload is None:
             return None
+        root = _root(payload)
         if root.tag == _ATOM + "feed":
             rows = _feed(root, tags, str(response.request.url), path)
             if len(rows) > 1:
                 raise ValueError("Competing entries")
             return rows[0] if rows else None
         entry = None if root.tag in tags else root
-        resource = root if entry is None else _entry(entry, tags)
-        if any(node.tag in tags and node is not resource for node in root.iter()):
-            raise ValueError("Competing resources")
-        return entry, resource
+        return entry, _document_resource(root, tags)
     except _INVALID as exc:
         raise HMCError(
             f"Invalid or ambiguous GET {path} response.", response.status_code

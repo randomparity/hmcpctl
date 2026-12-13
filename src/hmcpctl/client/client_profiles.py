@@ -7,11 +7,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client._response_text import observed_text
 from hmcpctl.client.client_parse import parse_hmc_feed
 
 from ..documents.partition_profile import (
@@ -123,23 +121,9 @@ async def read_native_profile(
         uuid_path_arguments={"partition_uuid": parent, "profile_uuid": uuid},
         headers={"Accept": "*/*"},
     )
-    return _native_profile(hmc, kind, parent, uuid, system, response=response)
-
-
-def _native_profile(
-    hmc: HMCClient,
-    kind: PartitionKind,
-    parent: str,
-    uuid: str,
-    system: str,
-    *,
-    response: httpx.Response,
-    origin: str | None = None,
-) -> NativeProfile:
-    path = profile_path(kind, parent, uuid)
     if response.status_code != 200:
         raise HMCError("contained profile GET failed", response.status_code)
-    raw = response.text if origin is None else observed_text(response, path)
+    raw = response.text
     try:
         element = parse_profile(raw)
     except ValueError as exc:
@@ -158,16 +142,8 @@ def _native_profile(
         raise ValueError(
             "profile readback identity differs from the contained selector"
         )
-    _validate_parent(hmc, element, kind, parent, system, origin=origin)
-    name = one(element, "ProfileName")
-    setting = one(element, "SettingID")
-    name_text, setting_text = name.text or "", setting.text or ""
-    if len(name) or len(setting) or not name_text.strip() or not setting_text.strip():
-        raise ValueError("profile name or SettingID is unavailable/malformed")
-    for key in ("AtomID", "AtomCreated"):
-        field = one(element, "Metadata/Atom/" + key)
-        if len(field) or not field.text:
-            raise ValueError("profile root identity scalar is unavailable/malformed")
+    _validate_parent(hmc, element, kind, parent, system)
+    name_text, setting_text = _profile_fields(element)
     return NativeProfile(
         uuid,
         name_text,
@@ -177,6 +153,19 @@ def _native_profile(
         raw,
         entries[0].get("Resource") or {},
     )
+
+
+def _profile_fields(element: ET.Element) -> tuple[str, str]:
+    name = one(element, "ProfileName")
+    setting = one(element, "SettingID")
+    name_text, setting_text = name.text or "", setting.text or ""
+    if len(name) or len(setting) or not name_text.strip() or not setting_text.strip():
+        raise ValueError("profile name or SettingID is unavailable/malformed")
+    for key in ("AtomID", "AtomCreated"):
+        field = one(element, "Metadata/Atom/" + key)
+        if len(field) or not field.text:
+            raise ValueError("profile root identity scalar is unavailable/malformed")
+    return name_text, setting_text
 
 
 def require_fresh_profile(before: NativeProfile, after: NativeProfile) -> None:

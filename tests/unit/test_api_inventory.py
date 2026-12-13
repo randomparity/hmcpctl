@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -16,6 +16,7 @@ from conftest import (
     live_response,
     mock_system_summaries,
 )
+from defusedxml import ElementTree as DET
 from ssh_streams import bounded_connection
 
 from hmcpctl import api
@@ -204,6 +205,17 @@ async def test_original_uuid_absence_observations(mock_hmc, status):
             assert failure.value.status_code == 404
 
 
+def contained_profile(name, href=PARTITION, uuid=PROFILE):
+    return f"""<entry xmlns="{ATOM}"><id>urn:uuid:{uuid}</id><content>
+      <LogicalPartitionProfile xmlns="{UOM}" schemaVersion="V1_0">
+      <Metadata><Atom><AtomID>{uuid}</AtomID><AtomCreated>created</AtomCreated></Atom></Metadata>
+      <AssociatedPartition kb="ROR" href="https://hmc.test:443{href}"/>
+      <ProfileName kb="CUR">{name}</ProfileName>
+      <ProfileType kb="ROR">REG_LPAR_PROFILE_TYPE</ProfileType>
+      <SettingID kb="ROO">17</SettingID>
+      </LogicalPartitionProfile></content></entry>"""
+
+
 def profile_detail(mock_hmc, case, path, xml):
     headers = {"ETag": "test"}
     if case == "dtd_detail":
@@ -258,6 +270,7 @@ def secondary_parent(mock_hmc, case):
         "count",
         "conflict",
         "detail_page",
+        "204",
         "dtd_detail",
         "dtd_list",
         "oversized_namespace",
@@ -291,14 +304,7 @@ async def test_default_profile_requires_independent_containment(
     )
     name = "other" if case == "unmatched" else "saved"
     href = PARTITION if case != "foreign" else PARTITION.replace(LPAR, OFFLINE)
-    xml = f"""<entry xmlns="{ATOM}"><id>urn:uuid:{PROFILE}</id><content>
-      <LogicalPartitionProfile xmlns="{UOM}" schemaVersion="V1_0">
-      <Metadata><Atom><AtomID>{PROFILE}</AtomID><AtomCreated>created</AtomCreated></Atom></Metadata>
-      <AssociatedPartition kb="ROR" href="https://hmc.test:443{href}"/>
-      <ProfileName kb="CUR">{name}</ProfileName>
-      <ProfileType kb="ROR">REG_LPAR_PROFILE_TYPE</ProfileType>
-      <SettingID kb="ROO">17</SettingID>
-      </LogicalPartitionProfile></content></entry>"""
+    xml = contained_profile(name, href)
     path = PARTITION + "/LogicalPartitionProfile"
     markers = {
         "partial": '<link rel="next" href="?page=2"/>',
@@ -2220,3 +2226,113 @@ async def test_namespace_limit_withholds_diagnostic_and_preserves_status(
     assert failure.value.status_code == status
     assert "private detail" not in str(failure.value)
     assert "private detail" not in (failure.value.body or "")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32", "iso-8859-1"])
+@pytest.mark.parametrize("transport", [False, True])
+async def test_profile_uses_only_the_checked_atom_tree(
+    mock_hmc, monkeypatch, encoding, transport
+):
+    fleet(mock_hmc, "<DefaultProfileName>café</DefaultProfileName>")
+    xml = contained_profile("café")
+    path = PARTITION + "/LogicalPartitionProfile"
+    mock_hmc.get(path).respond(200, text=feed(xml))
+    declaration = f'<?xml version="1.0" encoding="{encoding}"?>'
+    media = "application/atom+xml" + (f"; charset={encoding}" if transport else "")
+    detail = mock_hmc.get(path + "/" + PROFILE).respond(
+        200,
+        content=(declaration + xml).encode(encoding),
+        headers={"Content-Type": media},
+    )
+    async with client() as hmc:
+        legacy = Mock(wraps=DET.fromstring)
+        expanding = Mock(wraps=DET.XMLParser)
+        monkeypatch.setattr(DET, "fromstring", legacy)
+        monkeypatch.setattr(DET, "XMLParser", expanding)
+        row = await api.get_lpar(hmc, LPAR)
+        assert row and row.profile_source == "ok"
+        assert row.default_profile == api.PartitionProfileIdentity(
+            PROFILE, "café", LPAR
+        )
+        assert detail.call_count == 1
+        legacy.assert_not_called()
+        # Partition detail, parent listing, profile listing and one profile entry.
+        assert expanding.call_count == 4
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        feed(contained_profile("saved")),
+        contained_profile("saved", PARTITION.replace(LPAR, OFFLINE)),
+        contained_profile("saved", uuid=OFFLINE),
+        contained_profile("saved").replace("AssociatedPartition", "Other"),
+        contained_profile("saved").replace("SettingID", "Other"),
+        contained_profile("saved").replace(">17<", "> <"),
+        contained_profile("saved").replace("AtomCreated", "Other"),
+        contained_profile("saved").replace("created", "<nested/>"),
+        contained_profile("saved").replace("<Metadata>", "<ProfileType/><Metadata>"),
+        contained_profile("saved").replace(
+            "<Metadata>", "<n>" * 129 + "</n>" * 129 + "<Metadata>"
+        ),
+    ],
+    ids=[
+        "feed",
+        "parent",
+        "uuid",
+        "no-parent",
+        "no-setting",
+        "blank",
+        "no-created",
+        "nested",
+        "duplicate",
+        "depth",
+    ],
+)
+async def test_invalid_profile_detail_preserves_primary(mock_hmc, detail):
+    fleet(mock_hmc, "<DefaultProfileName>saved</DefaultProfileName>")
+    path = PARTITION + "/LogicalPartitionProfile"
+    mock_hmc.get(path).respond(200, text=feed(contained_profile("saved")))
+    route = mock_hmc.get(path + "/" + PROFILE).respond(200, text=detail)
+    async with client() as hmc:
+        row = await api.get_lpar(hmc, LPAR)
+    assert route.call_count == 1 and row and row.uuid == LPAR
+    assert row.profile_source == "unavailable" and row.default_profile is None
+
+
+@pytest.mark.parametrize("bound", ["individual", "aggregate"])
+@pytest.mark.parametrize("excess", [0, 1])
+async def test_profile_detail_size_bounds_use_the_checked_input(
+    mock_hmc, monkeypatch, bound, excess
+):
+    fleet(mock_hmc, "<DefaultProfileName>café</DefaultProfileName>")
+    path = PARTITION + "/LogicalPartitionProfile"
+    saved = contained_profile("café")
+    other = contained_profile("next", uuid=OFFLINE)
+    mock_hmc.get(path).respond(200, text=feed(saved, other))
+    padding = " " * 2048
+    # A transport-decoded document counts its UTF-8 bytes, including non-ASCII.
+    first = saved + padding
+    second = other + padding
+    mock_hmc.get(path + "/" + PROFILE).respond(
+        200,
+        content=first.encode("latin-1"),
+        headers={"Content-Type": "application/atom+xml; charset=iso-8859-1"},
+    )
+    mock_hmc.get(path + "/" + OFFLINE).respond(200, content=second.encode())
+    size = len(first.encode())
+    async with client() as hmc:
+        if bound == "individual":
+            monkeypatch.setattr(
+                "hmcpctl.documents.partition_profile._MAX_PROFILE_BYTES", size - excess
+            )
+        else:
+            hmc.config.max_response_bytes = size + len(second.encode()) - excess
+        expanding = Mock(wraps=DET.XMLParser)
+        monkeypatch.setattr(DET, "XMLParser", expanding)
+        row = await api.get_lpar(hmc, LPAR)
+    assert row and row.uuid == LPAR
+    before_rejection = 3 if bound == "individual" else 4
+    assert expanding.call_count == (before_rejection if excess else 5)
+    assert row.profile_source == ("unavailable" if excess else "ok")
+    assert (row.default_profile is None) == bool(excess)
