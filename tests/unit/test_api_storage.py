@@ -1030,3 +1030,88 @@ async def test_upload_retains_late_group_identity(
         assert hmc._web_file_delete.called == hmc._web_file_create.called
         assert detail.call_count == len(reads)
         assert not staged.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "vios",
+        "self",
+        "origin",
+        "duplicate",
+        "partial",
+        "page",
+        "no_repository",
+        "empty_repository_list",
+        "not_found",
+        "no_content",
+        "empty_body",
+    ],
+)
+async def test_upload_rejects_unverified_first_lookup(mock_hmc, monkeypatch, case):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from hmcpctl.operations.storage.iso_upload import upload_iso
+
+    observed_group(mock_hmc)
+    path = f"{GROUPS}/{GROUP}"
+    xml = media_detail(None)
+    entry = DET.fromstring(xml)
+    group = entry.find(".//{*}VolumeGroup")
+    headers = {
+        "partial": {"Content-Range": "bytes 0-100/200"},
+        "page": {"Link": '<?page=2>; rel="next"'},
+    }.get(case, {})
+    if case == "vios":
+        ET.SubElement(
+            group,
+            UOM + "AssociatedVirtualIOServer",
+            rel="related",
+            href=f"/rest/api/uom/VirtualIOServer/{CLIENT}",
+        )
+    elif case in {"self", "origin"}:
+        link = entry.find("{*}link[@rel='SELF']")
+        link.set(
+            "href",
+            f"{GROUPS}/{CLIENT}" if case == "self" else f"https://other.test{path}",
+        )
+    elif case == "no_repository":
+        group.remove(group.find("{*}MediaRepositories"))
+    elif case == "empty_repository_list":
+        group.find("{*}MediaRepositories").clear()
+    body = ET.tostring(entry, encoding="unicode")
+    if case == "duplicate":
+        body = feed(path, xml, xml)
+    status = {"not_found": 404, "no_content": 204}.get(case, 200)
+    if status != 200 or case == "empty_body":
+        body = ""
+    route = mock_hmc.get(path).mock(
+        side_effect=[
+            httpx.Response(status, text=body, headers=headers),
+            httpx.Response(200, text=xml),
+        ]
+    )
+    download = AsyncMock(side_effect=AssertionError("must refuse before downloading"))
+    monkeypatch.setattr(
+        "hmcpctl.operations.storage.iso_upload._download_iso_from_url", download
+    )
+    missing = case in {
+        "no_repository",
+        "empty_repository_list",
+        "not_found",
+        "no_content",
+        "empty_body",
+    }
+    async with api.HMCClient(make_config(iso_url_allowlist="images.test")) as hmc:
+        hmc._web_file_create = AsyncMock()
+        with pytest.raises(ValueError if missing else api.HMCError) as caught:
+            await upload_iso(
+                hmc, VIOS, GROUP, "test.iso", "https://images.test/test.iso"
+            )
+        if missing:
+            assert "holds no media repository" in str(caught.value)
+        assert route.call_count == 1
+        download.assert_not_awaited()
+        hmc._web_file_create.assert_not_awaited()

@@ -23,7 +23,6 @@ from hmcpctl.client.volume_group_inventory import (
 )
 from hmcpctl.client.volume_group_lifecycle import parent_system
 from hmcpctl.documents.storage import (
-    entry_identity,
     group_backing_identifiers,
     named_storage_children,
 )
@@ -341,19 +340,25 @@ def _remember_identity(
 
 
 def upload_identity(
-    row: dict[str, Any], group: str, listing: list[dict[str, Any]], system: str | None
-) -> dict[str, str]:
-    """Start a new upload's identity checks with the listing and repository lookup."""
+    response: httpx.Response, listing: list[dict[str, Any]], system: str | None
+) -> dict[str, str] | None:
+    """Seed one upload from a verified group, or report the repository absent."""
+    if response.status_code in {204, 404} or (
+        response.status_code == 200 and not response.content
+    ):
+        return None
     try:
-        identity = entry_identity(row, "VolumeGroup")
-        if identity != group.casefold():
-            raise ValueError("Unexpected repository group")
-        selected = _check_media_detail(listing, {**row, "UUID": identity})
+        [(node, row)] = _observations(response, "VolumeGroup", collection=False)
+        selected = _check_media_detail(listing, row)
+        parent = group_system([row], system)
+        if node.find(f"{_UOM}MediaRepositories/{_UOM}VirtualMediaRepository") is None:
+            return None
+        _one(_one(node, _UOM + "MediaRepositories"), _UOM + "VirtualMediaRepository")
         known: dict[str, str] = {}
         _remember_identity(known, system, selected)
-        _remember_identity(known, group_system([row], system), row["Resource"])
+        _remember_identity(known, parent, row["Resource"])
         return known
-    except _INVALID + (TypeError,) as error:
+    except _INVALID as error:
         raise HMCError(
             "Invalid media repository identity. Refresh the volume group."
         ) from error

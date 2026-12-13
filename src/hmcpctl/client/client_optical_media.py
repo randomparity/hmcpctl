@@ -311,8 +311,19 @@ class OpticalMediaMixin:
         """Return the complete repository contents. A missing repository is unreadable."""
         return await self._media_inventory(vios_uuid, vg_uuid)
 
+    async def _media_response(
+        self: StorageClient, vios_uuid: str, vg_uuid: str
+    ) -> httpx.Response:
+        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
+        return await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
+            headers=self._uom_headers("VolumeGroup", include_schema_version=False),
+        )
+
     async def _media_inventory(
-        self: StorageClient,
+        self: HMCClient,
         vios_uuid: str,
         vg_uuid: str,
         listing: list[dict[str, Any]] | None = None,
@@ -322,13 +333,7 @@ class OpticalMediaMixin:
     ) -> list[dict[str, Any]]:
         from hmcpctl.client.inventory import media
 
-        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
-        response = await self._request_with_uuid_path_arguments(
-            "GET",
-            path,
-            uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
-            headers=self._uom_headers("VolumeGroup", include_schema_version=False),
-        )
+        response = await self._media_response(vios_uuid, vg_uuid)
         return media(response, listing, system, upload)
 
     async def list_optical_mappings(

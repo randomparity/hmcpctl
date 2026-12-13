@@ -450,14 +450,14 @@ async def upload_iso(
     from hmcpctl.client.inventory import upload_identity
 
     vg_uuid, listing, system = await selected_group(hmc, vios_uuid, vg_uuid, scope)
-    repository = await hmc.get_media_repository(vios_uuid, vg_uuid)
-    if repository is None:
+    response = await hmc._media_response(vios_uuid, vg_uuid)
+    identity = upload_identity(response, listing, system)
+    if identity is None:
         raise ValueError(
             f"Volume group {vg_uuid} on VIOS {vios_uuid} holds no media repository. "
             "Pass the volume group that holds it, or create one with create-media-repo."
         )
 
-    identity = upload_identity(repository, vg_uuid, listing, system)
     read_media = partial(
         hmc._media_inventory, vios_uuid, vg_uuid, listing, system, upload=identity
     )

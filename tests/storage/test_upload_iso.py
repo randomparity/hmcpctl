@@ -13,7 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import respx
-from conftest import make_config
+from conftest import make_config, volume_group_with_repository
+from storage.volume_group_fixtures import GROUP as VG_UUID
+from storage.volume_group_fixtures import VIOS as VIOS_UUID
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import parse_iso_url_allowlist
@@ -29,8 +31,6 @@ from hmcpctl.operations.storage.iso_upload import (
 from hmcpctl.xmlutil import WEB_NS
 
 # Test constants
-VIOS_UUID = "00000000-0000-0000-0000-000000000003"
-VG_UUID = "22222222-2222-2222-2222-222222220002"
 MEDIA_NAME = "test_image.iso"
 ISO_HOST = "images.test"
 ISO_URL = f"https://{ISO_HOST}/test_image.iso"
@@ -46,13 +46,14 @@ FILE_RESPONSE = (
     f'xmlns="{WEB_NS}" schemaVersion="V1_0"><FileUUID>{FILE_UUID}</FileUUID></File:File>'
     "</content></entry>"
 )
-REPOSITORY = {
-    "UUID": VG_UUID,
-    "Resource": {
-        "GroupName": "rootvg",
-        "MediaRepositories": {"VirtualMediaRepository": {}},
-    },
-}
+REPOSITORY = httpx.Response(
+    200,
+    request=httpx.Request(
+        "GET",
+        f"https://hmc.test/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}",
+    ),
+    text=volume_group_with_repository(media=False).replace("clientvg1", "rootvg"),
+)
 VISIBLE = {
     "MediaName": {"@attrs": {"ksv": "V1_3_0"}, "text": MEDIA_NAME},
     "MediaSize": len(TEST_CONTENT),
@@ -89,7 +90,7 @@ def _web_file_client(**client_mocks) -> MagicMock:
     hmc.list_volume_groups = AsyncMock(
         return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
     )
-    hmc.get_media_repository = AsyncMock(return_value=REPOSITORY)
+    hmc._media_response = AsyncMock(return_value=REPOSITORY)
     hmc._media_inventory = _visible_after_upload()
     hmc._web_file_create = AsyncMock(return_value=FILE_UUID)
     hmc._web_file_upload = AsyncMock()
@@ -111,7 +112,7 @@ def sleeps(monkeypatch) -> AsyncMock:
 def repository_exists(monkeypatch) -> AsyncMock:
     """Every real client finds a media repository unless a test says otherwise."""
     lookup = AsyncMock(return_value=REPOSITORY)
-    monkeypatch.setattr(HMCClient, "get_media_repository", lookup)
+    monkeypatch.setattr(HMCClient, "_media_response", lookup)
     return lookup
 
 
@@ -782,14 +783,14 @@ async def test_upload_iso_streams_a_zero_byte_file_as_an_empty_body(
 async def test_upload_iso_refuses_a_volume_group_without_a_repository(stage_download):
     """The web File lands in the VIOS repository; a VG without one is refused first."""
     download = stage_download()
-    hmc = _web_file_client(get_media_repository=AsyncMock(return_value=None))
+    hmc = _web_file_client(_media_response=AsyncMock(return_value=httpx.Response(404)))
 
     with pytest.raises(ValueError, match="holds no media repository"):
         await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
 
-    hmc.get_media_repository.assert_awaited_once_with(VIOS_UUID, VG_UUID)
+    hmc._media_response.assert_awaited_once_with(VIOS_UUID, VG_UUID)
     download.assert_not_awaited()
     hmc._web_file_create.assert_not_awaited()
 
@@ -1592,7 +1593,7 @@ async def test_upload_iso_translates_download_invalid_url(monkeypatch):
     hmc.list_volume_groups = AsyncMock(
         return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
     )
-    hmc.get_media_repository = AsyncMock(return_value=REPOSITORY)
+    hmc._media_response = AsyncMock(return_value=REPOSITORY)
     hmc._media_inventory = AsyncMock(return_value=[])
     monkeypatch.setattr(
         "hmcpctl.operations.storage.iso_upload.media_vios",

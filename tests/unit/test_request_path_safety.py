@@ -1236,7 +1236,7 @@ _UUID_UOM_REQUEST_SITES = {
     "client_storage.StorageMixin.get_media_repository": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.get_volume_group": "vios_uuid vg_uuid",
     "client_optical_media.OpticalMediaMixin._mapping_inventory": "vios_uuid",
-    "client_optical_media.OpticalMediaMixin._media_inventory": "vios_uuid vg_uuid",
+    "client_optical_media.OpticalMediaMixin._media_response": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.list_storage_mappings": "vios_uuid",
     "client_storage.StorageMixin.list_volume_groups": "vios_uuid",
     "client_storage.StorageMixin.map_storage_to_lpar": "vios_uuid",
