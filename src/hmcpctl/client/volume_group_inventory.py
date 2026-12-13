@@ -15,7 +15,8 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import (
     ATOM_NS,
-    complete_feed_entries,
+    _complete_feed_elements,
+    _flatten_feed,
     element_to_dict,
     localname,
     parse_atom_entry,
@@ -228,12 +229,10 @@ def _check_requested_identity(identity: str, request: str) -> None:
         raise ValueError("resource identity differs from the requested detail")
 
 
-def _guarded_feed(
-    root: Element, kind: str
-) -> tuple[list[Element], list[dict[str, Any]]]:
+def _guarded_feed(root: Element, kind: str) -> list[Element]:
     """Admit the complete Atom envelope before relying on a collection observation."""
     require_element_content(root)
-    elements = root.findall(_ATOM + "entry")
+    elements = _complete_feed_elements(root, kind)
     envelope_tags = {_ATOM + "feed", _ATOM + "content", _UOM + kind}
     if list(root.iter(_ATOM + "entry")) != elements or any(
         descendant.tag in envelope_tags
@@ -252,7 +251,7 @@ def _guarded_feed(
         raise ValueError(
             "storage collection has an incomplete or ambiguous result offset"
         )
-    return elements, complete_feed_entries(root, kind)
+    return elements
 
 
 def parsed_inventory(
@@ -284,7 +283,8 @@ def parsed_inventory(
             elements = [root]
             rows = [parse_atom_entry(root)]
         else:
-            elements, rows = _guarded_feed(root, kind)
+            elements = _guarded_feed(root, kind)
+            rows = _flatten_feed(elements, kind)
             _check_links(root, {requested}, request, required=not rows)
         if not collection and len(rows) != 1:
             raise ValueError(f"{kind} detail needs exactly one entry")

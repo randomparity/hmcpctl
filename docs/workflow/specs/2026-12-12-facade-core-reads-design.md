@@ -87,10 +87,15 @@ Private readers validate the original structure before selecting one row or proj
 apply to primary, fallback and confirming reads.
 
 - Check completeness on HTTP headers, Atom pagination and counts, and quick
-  summary keys. Require unambiguous entries and typed content. Check all
-  observed identities, including SELF paths, before reducing an entry to a
-  dictionary. Equivalent job read aliases and the known relative companion are
-  compatible with one canonical job path.
+  summary keys. Check the feed envelope and its SELF paths before conversion.
+  Require unambiguous entries and typed content. Validate profile counts,
+  structure bounds, IDs, SELF paths and parent evidence on retained elements
+  before converting the feed once for its serialized size limit. Read profile
+  details directly from the checked XML. Check job links and fields before
+  conversion. Equivalent job aliases and the known relative companion are
+  compatible with one canonical job path. For systems and partitions, validate
+  XML fields before conversion and reconcile the resulting identities, parent
+  references and entry links before returning any rows.
 - Check direct scalar fields and relationship attributes in their original
   namespaces. Preserve annotated leaf values, including job and capacity data. Never interpret a nested field
   or a namespaced attribute as an ordinary scalar or link. Keep a missing or

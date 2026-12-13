@@ -27,6 +27,7 @@ from hmcpctl.client.client_profiles import (
 from hmcpctl.client.client_resolution import (
     require_absence_provable,
     require_operating_system,
+    summary_for,
     system_operating,
 )
 from hmcpctl.client.core import HMCClient
@@ -48,7 +49,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.operations.inventory import capacity
 from hmcpctl.operations.inventory.capacity import CapacitySummary
 from hmcpctl.operations.lpar import boot_order, ownership
-from hmcpctl.operations.lpar.profiles.core import _profile_ids
+from hmcpctl.operations.lpar.profiles import core as profile_inventory
 from hmcpctl.operations.partition_state import PARTITION_STATES, PartitionState
 from hmcpctl.operations.systems import fleet
 from hmcpctl.operations.systems.fleet import UnreadableSystem
@@ -409,10 +410,11 @@ async def _scope(hmc: HMCClient, system: str | None) -> str | None:
 
 async def _systems(
     hmc: HMCClient, system: str | None
-) -> tuple[list[str], tuple[UnreadableSystem, ...]]:
+) -> tuple[list[str], list[UnreadableSystem] | None]:
+    """Only an unscoped listing can report omissions while reading children."""
     resolved = await _scope(hmc, system)
     if resolved is not None:
-        return [resolved], ()
+        return [resolved], None
     systems = await _summaries(hmc)
     fleet._refuse_oversized(systems, "partitions")
     readable = []
@@ -424,7 +426,7 @@ async def _systems(
         else:
             uuid = _observed_system_uuid(omission.system_uuid)
             skipped.append(replace(omission, system_uuid=uuid))
-    return readable, tuple(skipped)
+    return readable, skipped
 
 
 def _parent(resource: dict[str, Any], system: str | None, base_url: str) -> str | None:
@@ -547,13 +549,36 @@ async def _partition_documents(
     return observed_feed(response, path, _UOM + kind)
 
 
+async def _check_empty_feed(
+    hmc: HMCClient, uuid: str, kind: str, omitted: list[UnreadableSystem] | None
+) -> None:
+    if omitted is None:
+        await require_operating_system(partial(_summaries, hmc), uuid, kind)
+        return
+    # ADR 0197: quick/All can confirm a disconnect between the two reads.
+    current = summary_for(await _summaries(hmc), uuid)
+    omission = fleet.unreadable_system(current)
+    if omission is None:
+        return
+    if omission.state is None:
+        raise HMCError(
+            f"Cannot confirm system {uuid} state for an empty {kind} feed. Refresh inventory."
+        )
+    omitted.append(omission)
+
+
 async def _partitions(
-    hmc: HMCClient, uuid: str | None, kind: str, *, name: str | None = None
+    hmc: HMCClient,
+    uuid: str | None,
+    kind: str,
+    *,
+    name: str | None = None,
+    omitted: list[UnreadableSystem] | None = None,
 ) -> tuple[_Partition, ...]:
     entries = await _partition_documents(hmc, uuid, kind, name=name)
     if not entries:
         if uuid is not None:
-            await require_operating_system(partial(_summaries, hmc), uuid, kind)
+            await _check_empty_feed(hmc, uuid, kind, omitted)
         elif name is not None:
             await require_absence_provable(partial(_summaries, hmc), kind, name)
     return _partition_rows(hmc, entries, uuid, name, kind)
@@ -594,12 +619,12 @@ async def _list_partitions(
     kind = "VirtualIOServer" if vios else "LogicalPartition"
     entries = []
     for uuid in systems:
-        for snapshot, _ in await _partitions(hmc, uuid, kind):
+        for snapshot, _ in await _partitions(hmc, uuid, kind, omitted=omitted):
             if state is not None and snapshot.state is None:
                 raise HMCError(f"Cannot filter {kind} without PartitionState.")
             if state is None or snapshot.state == state:
                 entries.append(snapshot)
-    return ResourceListing(tuple(entries), omitted)
+    return ResourceListing(tuple(entries), tuple(omitted or ()))
 
 
 async def list_lpars(
@@ -663,15 +688,23 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
     )
     tag = _UOM + "LogicalPartitionProfile"
     rows = observed_feed(response, path, tag)
-    for _, node in rows:
+    if len(rows) > profile_inventory._MAX_PROFILES:
+        raise ValueError("Profile inventory exceeds its entry limit")
+    ids = []
+    for entry, node in rows:
         partition_profile._validate_profile_bounds(node)
-    ids = _profile_ids([flatten(entry, node) for entry, node in rows])
+        ids.append(
+            _profile_identity(hmc, entry, node, parent, system, require_parent=False)
+        )
     if len({uuid.casefold() for uuid in ids}) != len(ids):
         raise ValueError("Duplicate profile UUID")
+    # The shared inventory limit measures serialized rows, including vendor fields.
+    profile_inventory._check_profile_envelope(
+        [flatten(entry, node) for entry, node in rows]
+    )
     names = {}
     size = 0
-    for entry, node in rows:
-        uuid = _profile_identity(hmc, entry, node, parent, system, require_parent=False)
+    for uuid, (_, node) in zip(ids, rows, strict=True):
         path = profile_path("LogicalPartition", parent, uuid)
         detail = await hmc._request_with_uuid_path_arguments(
             "GET",
@@ -918,9 +951,9 @@ async def list_lpar_ownership(
     systems, omitted = await _systems(hmc, system_name_or_uuid)
     entries = []
     for uuid in systems:
-        partitions = await _partitions(hmc, uuid, "LogicalPartition")
+        partitions = await _partitions(hmc, uuid, "LogicalPartition", omitted=omitted)
         entries.extend(_ownership(row, node) for row, node in partitions)
-    return OwnershipListing(tuple(entries), omitted)
+    return OwnershipListing(tuple(entries), tuple(omitted or ()))
 
 
 async def _contained_names(hmc: HMCClient, system: str, lpar: str) -> tuple[str, str]:

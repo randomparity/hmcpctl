@@ -492,6 +492,11 @@ def parse_complete_feed(xml_text: str, resource_type: str) -> list[dict[str, Any
 
 def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, Any]]:
     """Validate and flatten a parsed collection without selecting nested entries."""
+    return _flatten_feed(_complete_feed_elements(root, resource_type), resource_type)
+
+
+def _complete_feed_elements(root: Element, resource_type: str) -> list[Element]:
+    """Check the Atom collection envelope without projecting any resource."""
     atom = "{http://www.w3.org/2005/Atom}"
     if root.tag != atom + "feed":
         raise ValueError(f"Expected a complete Atom feed for {resource_type}")
@@ -502,7 +507,7 @@ def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, A
         raise ValueError(
             f"Cannot validate {resource_type} on an incomplete paginated feed"
         )
-    entries = [parse_atom_entry(entry) for entry in root.findall(atom + "entry")]
+    entries = root.findall(atom + "entry")
     for child in root:
         if localname(child.tag) == "totalResults" and (child.text or "").strip() != str(
             len(entries)
@@ -510,6 +515,11 @@ def complete_feed_entries(root: Element, resource_type: str) -> list[dict[str, A
             raise ValueError(f"Cannot validate {resource_type} on an incomplete feed")
         if localname(child.tag) == "entry" and child.tag != atom + "entry":
             raise ValueError(f"Unexpected entry namespace for {resource_type}")
+    return entries
+
+
+def _flatten_feed(elements: list[Element], resource_type: str) -> list[dict[str, Any]]:
+    entries = [parse_atom_entry(entry) for entry in elements]
     if any(entry["ResourceType"] != resource_type for entry in entries):
         raise ValueError(f"Unexpected resource type in {resource_type} feed")
     return entries

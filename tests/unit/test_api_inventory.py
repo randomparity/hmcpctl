@@ -19,7 +19,7 @@ from conftest import (
 from defusedxml import ElementTree as DET
 from ssh_streams import bounded_connection
 
-from hmcpctl import api
+from hmcpctl import api, xmlutil
 from hmcpctl.resource_identity import PartitionGuard, guarding_partitions
 
 pytestmark = pytest.mark.asyncio
@@ -2336,3 +2336,143 @@ async def test_profile_detail_size_bounds_use_the_checked_input(
     assert expanding.call_count == (before_rejection if excess else 5)
     assert row.profile_source == ("unavailable" if excess else "ok")
     assert (row.default_profile is None) == bool(excess)
+
+
+@pytest.mark.parametrize(
+    "operation", [api.list_lpars, api.list_vios, api.list_lpar_ownership]
+)
+@pytest.mark.parametrize("code", [204, 200])
+@pytest.mark.parametrize("state", ["operating", "no connection"])
+async def test_empty_unscoped_feed_rechecks_one_parent(
+    mock_hmc, operation, code, state
+):
+    kind = "VirtualIOServer" if operation is api.list_vios else "LogicalPartition"
+    healthy = {"UUID": SYSTEM, "SystemName": "frame", "State": "operating"}
+    first = {"UUID": OFFLINE, "SystemName": "off", "State": "operating"}
+    updated = {**first, "State": state, "StateDetail": "checked"}
+    summary = mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+        side_effect=[
+            httpx.Response(200, json=[first, healthy]),
+            httpx.Response(200, json=[updated, healthy]),
+        ]
+    )
+    mock_hmc.get(FRAME.replace(SYSTEM, OFFLINE) + "/" + kind).respond(
+        code, text="" if code == 204 else feed()
+    )
+    mock_hmc.get(FRAME + "/" + kind).respond(
+        200, text=feed(partition().replace("LogicalPartition", kind))
+    )
+    async with client() as hmc:
+        result = await operation(hmc, " ")
+    assert summary.call_count == 2
+    (row,) = result.entries
+    assert row.system_uuid == SYSTEM
+    assert result.unreadable_systems == (
+        ()
+        if state == "operating"
+        else (api.UnreadableSystem("off", OFFLINE, state, "checked"),)
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "unknown", "expired", "transport", "tls", "incomplete"]
+)
+async def test_empty_unscoped_feed_requires_confirmation(mock_hmc, case):
+    first = {"UUID": SYSTEM, "SystemName": "frame", "State": "operating"}
+    check = {
+        "missing": httpx.Response(200, json=[]),
+        "unknown": httpx.Response(200, json=[{"UUID": SYSTEM}]),
+        "expired": httpx.Response(401),
+        "transport": httpx.ReadError("lost"),
+        "tls": api.HMCTLSFingerprintError("fingerprint changed"),
+        "incomplete": httpx.Response(200, json=[first], headers={"link": "more"}),
+    }
+    summary = mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+        side_effect=[httpx.Response(200, json=[first]), check[case]]
+    )
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(204)
+    expected = {"transport": api.HMCTransportError, "tls": api.HMCTLSFingerprintError}
+    async with client() as hmc:
+        with pytest.raises(expected.get(case, api.HMCError)) as failure:
+            await api.list_lpars(hmc)
+    if case == "expired":
+        assert failure.value.status_code == 401
+    assert summary.call_count == 2
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("status", [400, 406, 500, 503, None])
+async def test_stale_link_failure_ends_confirmation(mock_hmc, operation, status):
+    link = "/rest/api/templates/jobs/abc"
+    stale = mock_hmc.get(link).respond(404)
+    confirm = mock_hmc.get("/rest/api/uom/jobs/abc")
+    if status is None:
+        confirm.mock(side_effect=httpx.ReadError("lost"))
+    else:
+        confirm.respond(status)
+    async with client() as hmc:
+        with pytest.raises(
+            api.HMCTransportError if status is None else api.HMCError
+        ) as failure:
+            await operation(hmc, "abc", job_href=link)
+    assert failure.value.status_code == status
+    assert stale.call_count == confirm.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["depth", "self", "parent", "duplicate", "metadata", "count"]
+)
+async def test_rejected_profile_feed_precedes_conversion(mock_hmc, monkeypatch, case):
+    fleet(mock_hmc, "<DefaultProfileName>saved</DefaultProfileName>")
+    path = PARTITION + "/LogicalPartitionProfile"
+    xml = contained_profile("saved")
+    if case == "depth":
+        nested = "<n>" * 129 + "<q/>" + "</n>" * 129
+        xml = xml.replace(
+            "</LogicalPartitionProfile>", nested + "</LogicalPartitionProfile>"
+        )
+    elif case == "self":
+        xml = xml.replace(
+            "<content>", f'<link rel="SELF" href="{path}/{OFFLINE}"/><content>'
+        )
+    elif case == "parent":
+        xml = xml.replace(LPAR, OFFLINE)
+    elif case == "duplicate":
+        xml += xml
+    elif case == "metadata":
+        xml = xml.replace(f"<AtomID>{PROFILE}", f"<AtomID>{OFFLINE}")
+    else:
+        xml += contained_profile("other", uuid=OFFLINE)
+        monkeypatch.setattr("hmcpctl.operations.lpar.profiles.core._MAX_PROFILES", 1)
+    mock_hmc.get(path).respond(200, text=feed(xml))
+    async with client() as hmc:
+        conversion = Mock(wraps=xmlutil.element_to_dict)
+        monkeypatch.setattr(xmlutil, "element_to_dict", conversion)
+        row = await api.get_lpar(hmc, LPAR)
+    assert row and row.uuid == LPAR and row.profile_source == "unavailable"
+    assert not any(
+        call.args[0].tag == f"{{{UOM}}}LogicalPartitionProfile"
+        for call in conversion.call_args_list
+    )
+
+
+async def test_size_check_converts_each_accepted_profile_once(mock_hmc, monkeypatch):
+    fleet(mock_hmc, "<DefaultProfileName>saved</DefaultProfileName>")
+    path = PARTITION + "/LogicalPartitionProfile"
+    xml = contained_profile("saved")
+    mock_hmc.get(path).respond(200, text=feed(xml))
+    detail = mock_hmc.get(path + "/" + PROFILE).respond(200, text=xml)
+    async with client() as hmc:
+        conversion = Mock(wraps=xmlutil.element_to_dict)
+        monkeypatch.setattr(xmlutil, "element_to_dict", conversion)
+        monkeypatch.setattr("hmcpctl.operations.lpar.profiles.core.LIMIT", 1)
+        row = await api.get_lpar(hmc, LPAR)
+    assert row and row.uuid == LPAR and row.profile_source == "unavailable"
+    assert not detail.called
+    assert (
+        sum(
+            call.args[0].tag == f"{{{UOM}}}LogicalPartitionProfile"
+            for call in conversion.call_args_list
+        )
+        == 1
+    )

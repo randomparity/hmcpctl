@@ -72,6 +72,7 @@ Execution = Literal["completed", "rejected", "unknown"]
 Requested = Literal["verified", "mismatched", "unverified"]
 Preservation = Literal["verified", "drifted", "unverified", "not-applicable"]
 LIMIT = 5 * 1024 * 1024
+_MAX_PROFILES = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,13 +277,17 @@ async def _refresh(hmc: HMCClient, target: _Target, override: bool) -> _Target:
     return current
 
 
-def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
+def _check_profile_envelope(feed: list[dict[str, Any]]) -> None:
     if (
         not isinstance(feed, list)
-        or len(feed) > 1024
+        or len(feed) > _MAX_PROFILES
         or len(json.dumps(feed).encode()) > LIMIT
     ):
         raise ValueError("profile inventory exceeds its complete bounded envelope")
+
+
+def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
+    _check_profile_envelope(feed)
     ids = [e.get("UUID") for e in feed]
     if any(not isinstance(v, str) or not is_uuid(v) for v in ids) or len(
         set(ids)

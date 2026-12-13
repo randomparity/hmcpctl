@@ -142,10 +142,10 @@ def _feed_paths(root: Element, kind: str, path: str) -> set[str]:
 def _feed(
     root: Element, tags: set[str], request: str, path: str
 ) -> list[tuple[Element, Element]]:
-    pairs = [(entry, _entry(entry, tags)) for entry in root.findall(_ATOM + "entry")]
-    kind = localname(pairs[0][1].tag if pairs else min(tags))
-    _guarded_feed(root, kind)
+    kind = localname(min(tags))
+    entries = _guarded_feed(root, kind)
     _check_links(root, _feed_paths(root, kind, path), request)
+    pairs = [(entry, _entry(entry, tags)) for entry in entries]
     if [node for node in root.iter() if node.tag in tags] != [
         element for _, element in pairs
     ]:
