@@ -665,6 +665,11 @@ def one(root: ET.Element, path: str) -> ET.Element:
 
 
 def parse_profile(raw: str) -> ET.Element:
+    return _parse_profile_document(raw)[1]
+
+
+def _parse_profile_document(raw: str) -> tuple[ET.Element, ET.Element]:
+    """Keep the envelope and validated profile together for contained reads."""
     if len(raw.encode()) > _MAX_PROFILE_BYTES:
         raise ValueError("profile XML exceeds the response bound")
     try:
@@ -681,7 +686,7 @@ def parse_profile(raw: str) -> ET.Element:
     else:
         raise ValueError("expected a UOM profile or one Atom profile entry")
     _validate_profile_structure(profile)
-    return profile
+    return root, profile
 
 
 def _validate_profile_structure(profile: ET.Element) -> None:

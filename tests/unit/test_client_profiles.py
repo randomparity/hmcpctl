@@ -1,5 +1,6 @@
 """Fixed profile routes, raw preservation and exact HMC/partition containment."""
 
+import codecs
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
@@ -61,6 +62,109 @@ async def test_native_read_retains_xml_etag_identity_and_fixed_route():
         "GET",
         f"/rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{F}",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("charset", [False, True])
+@pytest.mark.parametrize(
+    "declared,codec,bom",
+    [
+        ("UTF-8", "utf-8", b""),
+        ("UTF-16", "utf-16-le", codecs.BOM_UTF16_LE),
+        ("UTF-16", "utf-16-be", codecs.BOM_UTF16_BE),
+        ("UTF-32", "utf-32-le", codecs.BOM_UTF32_LE),
+        ("UTF-32", "utf-32-be", codecs.BOM_UTF32_BE),
+        ("ISO-8859-1", "latin-1", b""),
+    ],
+)
+async def test_native_profile_preserves_declared_text(declared, codec, bom, charset):
+    xml = f"<?xml version='1.0' encoding='{declared}'?>\r\n" + native_xml().replace(
+        "saved", "café"
+    )
+    media = "application/atom+xml" + (f"; charset={declared}" if charset else "")
+    reply = httpx.Response(
+        200,
+        content=bom + xml.encode(codec),
+        headers={"Content-Type": media, "ETag": "opaque"},
+    )
+    result = await read_native_profile(client(reply), "LogicalPartition", P, F, S)
+    assert (result.uuid, result.name, result.setting_id, result.etag) == (
+        F,
+        "café",
+        "17",
+        "opaque",
+    )
+    assert result.raw == xml
+    assert result.element.findtext(N + "ProfileName") == "café"
+    assert result.resource["ProfileName"] == "café"
+    assert result.resource["Metadata"]["Atom"]["AtomID"] == F
+
+
+@pytest.mark.asyncio
+async def test_native_profile_honors_http_charset_without_xml_declaration():
+    xml = native_xml().replace("saved", "café")
+    reply = httpx.Response(
+        200,
+        content=xml.encode("latin-1"),
+        headers={"Content-Type": "application/atom+xml; charset=ISO-8859-1"},
+    )
+    result = await read_native_profile(client(reply), "LogicalPartition", P, F, S)
+    assert result.raw == xml
+    assert result.name == result.resource["ProfileName"] == "café"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        native_xml().replace("saved", "café").encode("latin-1"),
+        b'<?xml version="1.0" encoding="unknown"?>' + native_xml().encode(),
+        b'<?xml version="1.0" encoding="unicode-escape"?>' + native_xml().encode(),
+        native_xml().encode("utf-16")[:-1],
+    ],
+)
+async def test_native_profile_rejects_invalid_encoding(body):
+    with pytest.raises(
+        HMCError,
+        match=f"GET /rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{F}",
+    ):
+        await read_native_profile(client(response(body)), "LogicalPartition", P, F, S)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "xml",
+    [
+        native_xml(uuid=S),
+        native_xml().replace("<id>", f"<id>urn:uuid:{S}</id><id>"),
+        native_xml().replace("</content>", "</content><content><other/></content>"),
+        native_xml(href=f"https://hmc.test/rest/api/uom/LogicalPartition/{S}"),
+    ],
+)
+async def test_native_profile_checks_encoded_identity_and_parent(xml):
+    reply = response(xml.encode("utf-16"))
+    with pytest.raises(
+        ValueError, match="identity differs|different partition|ambiguous"
+    ):
+        await read_native_profile(client(reply), "LogicalPartition", P, F, S)
+
+
+@pytest.mark.asyncio
+async def test_native_profile_size_limit_counts_decoded_utf8_bytes(monkeypatch):
+    xml = '<?xml version="1.0" encoding="ISO-8859-1"?>' + native_xml().replace(
+        "saved", "café"
+    )
+    bound = "hmcpctl.documents.partition_profile._MAX_PROFILE_BYTES"
+    monkeypatch.setattr(bound, len(xml.encode()))
+    reply = response(xml.encode("latin-1"))
+    assert (
+        await read_native_profile(client(reply), "LogicalPartition", P, F, S)
+    ).raw == xml
+    monkeypatch.setattr(bound, len(xml.encode()) - 1)
+    with pytest.raises(ValueError, match="exceeds the response bound"):
+        await read_native_profile(
+            client(response(xml.encode("latin-1"))), "LogicalPartition", P, F, S
+        )
 
 
 @pytest.mark.asyncio
