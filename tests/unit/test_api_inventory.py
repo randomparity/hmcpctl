@@ -1678,3 +1678,89 @@ async def test_direct_self_preserves_the_polled_identifier(
     assert first == again and first.job_id == "abc;scope" and first.job_href is None
     assert first.job["link"] == base + href
     assert correct.call_count == 2 and not other.called
+
+
+@pytest.mark.parametrize(
+    "encoding,declaration,charset",
+    [
+        ("iso-8859-1", None, "iso-8859-1"),
+        ("iso-8859-1", "iso-8859-1", None),
+        ("iso-8859-1", "UTF-8", "iso-8859-1"),
+        ("utf-8-sig", "iso-8859-1", "iso-8859-1"),
+        ("utf-16", "UTF-16", "iso-8859-1"),
+        ("utf-32", "UTF-32", "iso-8859-1"),
+    ],
+)
+async def test_xml_transport_encoding_precedence(
+    mock_hmc, encoding, declaration, charset
+):
+    media = "application/atom+xml"
+    if charset:
+        media += f'; charset="{charset}"'
+    prefix = f'<?xml version="1.0" encoding="{declaration}"?>' if declaration else ""
+    row = partition().replace("web01", "café")
+    for path, body in (
+        (FRAME + "/LogicalPartition", feed(row)),
+        (PARTITION, feed(row)),
+    ):
+        mock_hmc.get(path).respond(
+            200,
+            content=(prefix + body).encode(encoding),
+            headers={"Content-Type": media},
+        )
+    async with client() as hmc:
+        lpar = await api.get_lpar(hmc, "café", system_name_or_uuid=SYSTEM)
+    assert lpar and lpar.name == "café" and lpar.uuid == LPAR
+
+
+async def test_xml_transport_charset_prevents_wrong_partition_selection(mock_hmc):
+    headers = {"Content-Type": "application/atom+xml; charset=iso-8859-1"}
+    row = partition().replace("web01", "café")
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(
+        200, content=feed(row).encode(), headers=headers
+    )
+    state = mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, text="running"
+    )
+    async with client() as hmc:
+        with pytest.raises(api.ResourceNotFoundError):
+            await api.get_lpar_state(hmc, "café", system_name_or_uuid=SYSTEM)
+    assert not state.called
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_xml_transport_charset_preserves_mismatch(mock_hmc, operation, stale):
+    headers = {"Content-Type": "application/atom+xml; charset=iso-8859-1"}
+    path = "/rest/api/templates/jobs/caf%C3%A9"
+    job = f'<Job xmlns="{UOM}"><JobID>café</JobID><Status>COMPLETED_OK</Status></Job>'
+    target = path
+    if stale:
+        mock_hmc.get(path).respond(404)
+        target = "/rest/api/uom/jobs/caf%C3%A9"
+    mock_hmc.get(target).respond(200, content=job.encode(), headers=headers)
+    async with client() as hmc:
+        outcome = await operation(hmc, "café", job_href=path)
+    assert outcome.job_id == "café".encode().decode("iso-8859-1")
+    assert outcome.status == "COMPLETED_OK" and outcome.job_href == (
+        None if stale else path
+    )
+
+
+@pytest.mark.parametrize("charset", ["ascii", "unknown-fixture-charset", "base64"])
+async def test_xml_transport_decoding_errors(mock_hmc, charset):
+    headers = {"Content-Type": f"application/atom+xml; charset={charset}"}
+    job = f'<Job xmlns="{UOM}"><JobID>café</JobID><Status>COMPLETED_OK</Status></Job>'
+    mock_hmc.get("/rest/api/uom/jobs/café").respond(
+        200, content=job.encode(), headers=headers
+    )
+    body = feed(partition().replace("web01", "café"))
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(
+        200, content=body.encode(), headers=headers
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as document:
+            await api.get_job(hmc, "café")
+        with pytest.raises(api.HMCError) as collection:
+            await api.list_lpars(hmc, SYSTEM)
+    assert document.value.status_code == collection.value.status_code == 200
