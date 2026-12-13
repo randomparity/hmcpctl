@@ -30,6 +30,7 @@ from hmcpctl.operations.virtualization.pcie import (
     SriovLogicalPortPartialError,
 )
 from hmcpctl.resource_identity import ResourceNotFoundError
+from hmcpctl.ssh.console import ConsoleHeldError, ConsoleHoldLostError
 
 OPERATIONS = {
     "list_systems": (
@@ -186,6 +187,28 @@ OPERATIONS = {
         "(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: str, media_name: "
         "str, *, system_name_or_uuid: str | None = None) -> "
         "StorageMutationResult"
+    ),
+    "set_lpar_boot_order": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, devices: list[str] | None = "
+        "None, *, system_name_or_uuid: str, ownership_override: bool = False, "
+        "boot_string: str | None = None) -> ResourceChange"
+    ),
+    "power_on_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str "
+        "| None = None, force: bool = False, ownership_override: bool = False, "
+        "activation: PowerOnActivation | None = None) -> PowerSubmission"
+    ),
+    "power_off_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str "
+        "| None = None, immediate: bool = False, ownership_override: bool = "
+        "False, restart: bool = False, operation: PowerOffOperation = "
+        "'shutdown', allow_dump_restart: bool = False) -> PowerSubmission"
+    ),
+    "capture_lpar_console_by_selector": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str, "
+        "duration_seconds: float, max_bytes: int, idle_timeout_seconds: float, "
+        "on_chunk: Callable[[bytes], None] | None = None, stop_on_cancel: bool "
+        "= False) -> ConsoleCapture"
     ),
 }
 FIELDS = {
@@ -612,6 +635,27 @@ FIELDS = {
         "media_size_bytes: int | None = None",
         "source_sha256: str | None = None",
     ),
+    "PowerSubmission": (
+        "lpar_uuid: str",
+        "job: JobHandle | None",
+        "already_in_state: bool",
+        "warnings: tuple[str, ...]",
+    ),
+    "PowerOnActivation": (
+        "boot_mode: boot.BootMode = 'norm'",
+        "partition_profile_uuid: str | None = None",
+        "operation_type: PowerOnOperationType | None = None",
+        "keylock: PowerOnKeylock | None = None",
+        "netboot: Netboot | None = None",
+    ),
+    "ConsoleCapture": (
+        "system: str",
+        "lpar: str",
+        "data: bytes",
+        "stop_reason: StopReason",
+        "released: bool",
+        "error: str | None = None",
+    ),
 }
 LITERALS = {
     "CapabilityState": ("available", "capability-unavailable"),
@@ -654,6 +698,18 @@ LITERALS = {
     ),
     "VerificationStatus": ("matched", "mismatched", "unavailable"),
     "StorageKind": ("PhysicalVolume", "VirtualDisk"),
+    "BootMode": ("norm", "dd", "ds", "of", "sms"),
+    "PowerOnKeylock": ("manual", "norm"),
+    "PowerOnOperationType": ("activate", "netboot"),
+    "PowerOffOperation": ("shutdown", "osshutdown", "dumprestart"),
+    "StopReason": (
+        "duration",
+        "max_bytes",
+        "idle",
+        "remote-close",
+        "error",
+        "interrupted",
+    ),
 }
 EXPECTED_EXPORTS = [
     "HMCClient",
@@ -665,6 +721,7 @@ EXPECTED_EXPORTS = [
     *OPERATIONS,
     *FIELDS,
     *LITERALS,
+    "Netboot",
     "AffinityGroupID",
     "ExpansionFactor",
     "HMCTLSFingerprintError",
@@ -679,6 +736,8 @@ EXPECTED_EXPORTS = [
     "PcieAssignmentPartialError",
     "SriovLogicalPortCapabilityError",
     "SriovLogicalPortPartialError",
+    "ConsoleHeldError",
+    "ConsoleHoldLostError",
 ]
 
 
@@ -769,6 +828,10 @@ def check_model(name: str) -> None:
 
 
 def check_errors() -> None:
+    assert api.ConsoleHoldLostError is ConsoleHoldLostError
+    assert api.ConsoleHeldError is ConsoleHeldError
+    assert issubclass(api.ConsoleHeldError, api.HMCError)
+    assert issubclass(api.ConsoleHoldLostError, api.HMCError)
     assert api.HMCOperationError is HMCOperationError
     assert issubclass(api.HMCOperationError, api.HMCError)
     assert api.LparUpdateError is LparUpdateError
@@ -798,6 +861,27 @@ def check_errors() -> None:
 
 
 def check_connection() -> None:
+    assert len(OPERATIONS) == 40
+    assert api.Netboot.model_config["frozen"]
+    assert api.Netboot.model_config["extra"] == "forbid"
+    fields = api.Netboot.model_fields
+    assert tuple(fields) == (
+        "adapter_mac",
+        "ip_address",
+        "server_ip_address",
+        "gateway",
+        "subnet_mask",
+    )
+    assert all(
+        field.is_required() and field.annotation is str for field in fields.values()
+    )
+    parameters = inspect.signature(api.Netboot).parameters
+    assert tuple(parameters) == tuple(fields)
+    assert all(
+        p.kind == inspect.Parameter.KEYWORD_ONLY
+        and p.default is inspect.Parameter.empty
+        for p in parameters.values()
+    )
     assert api.AffinityGroupID is AffinityGroupID
     assert api.ExpansionFactor is ExpansionFactor
     assert api.__all__ == EXPECTED_EXPORTS

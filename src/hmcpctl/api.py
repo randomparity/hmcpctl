@@ -1,5 +1,12 @@
 """Supported connection, inventory, job and lifecycle API for reusable Python consumers."""
 
+from hmcpctl._api_installation import (
+    PowerSubmission,
+    capture_lpar_console_by_selector,
+    power_off_lpar,
+    power_on_lpar,
+    set_lpar_boot_order,
+)
 from hmcpctl._api_inventory import (
     BootOrder,
     LparDescription,
@@ -77,6 +84,7 @@ from hmcpctl._api_storage_mutations import (
 from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
 from hmcpctl.config import ConfigError, HMCConfig
 from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
+from hmcpctl.documents.boot import BootMode
 from hmcpctl.documents.lpar import (
     Keylock,
     LparReportingSettings,
@@ -108,7 +116,15 @@ from hmcpctl.errors import (
     HMCValidationError,
     LparUpdateError,
 )
-from hmcpctl.jobs import JobOutcome, PollSchedule
+from hmcpctl.jobs import (
+    JobOutcome,
+    Netboot,
+    PollSchedule,
+    PowerOffOperation,
+    PowerOnActivation,
+    PowerOnKeylock,
+    PowerOnOperationType,
+)
 from hmcpctl.operations.inventory.capacity import CapacitySummary
 from hmcpctl.operations.logical.holds import HoldRefused
 from hmcpctl.operations.lpar.assignments import (
@@ -140,6 +156,12 @@ from hmcpctl.operations.virtualization.pcie import (
 )
 from hmcpctl.operations.virtualization.vnic import VnicBackingSelector
 from hmcpctl.resource_identity import ResourceNotFoundError
+from hmcpctl.ssh.console import (
+    ConsoleCapture,
+    ConsoleHeldError,
+    ConsoleHoldLostError,
+    StopReason,
+)
 
 __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and errors
     "HMCClient",
@@ -184,6 +206,10 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "mount_optical_media",
     "unmount_optical_media",
     "delete_optical_media",
+    "set_lpar_boot_order",
+    "power_on_lpar",
+    "power_off_lpar",
+    "capture_lpar_console_by_selector",
     "InventorySelector",
     "InventoryResult",
     "SriovAdapter",
@@ -242,6 +268,9 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "JobHandle",
     "ProfileSaveResult",
     "StorageUploadResult",
+    "PowerSubmission",
+    "PowerOnActivation",
+    "ConsoleCapture",
     "CapabilityState",
     "ResourceKind",
     "PartitionState",
@@ -251,6 +280,12 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "ChangeLivesIn",
     "VerificationStatus",
     "StorageKind",
+    "BootMode",
+    "PowerOnKeylock",
+    "PowerOnOperationType",
+    "PowerOffOperation",
+    "StopReason",
+    "Netboot",
     "AffinityGroupID",
     "ExpansionFactor",
     "HMCTLSFingerprintError",
@@ -265,4 +300,6 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "PcieAssignmentPartialError",
     "SriovLogicalPortCapabilityError",
     "SriovLogicalPortPartialError",
+    "ConsoleHeldError",
+    "ConsoleHoldLostError",
 ]

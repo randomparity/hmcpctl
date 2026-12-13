@@ -195,6 +195,8 @@ def test_lifecycle_input_factories_and_frozen_results():
 
 
 def test_installation_contract():
-    assert len(OPERATIONS) == 36
+    assert len(OPERATIONS) == 40
+    assert api.PowerOnActivation().netboot is None
+    assert api.ConsoleCapture("s", "p", b"", "idle", True).error is None
     result = api.StorageUploadResult({}, status="uploaded")
     assert result.job is None and result.source_sha256 is None

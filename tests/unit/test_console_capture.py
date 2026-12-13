@@ -2813,3 +2813,77 @@ async def test_opt_in_cancel_returns_partial_data_and_release_proof(released, da
     assert result.released is released
     assert result.data == _truncate(BANNER + data, MAX_CAPTURE_BYTES)
     assert stream.closed and probe.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["ok", "held", "callback", "bounds", "cancel", "interrupt"]
+)
+async def test_facade_console(mock_hmc, monkeypatch, case):
+    from lifecycle_fixtures import LPAR, SYSTEM, client, fleet
+
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    started = asyncio.Event()
+    waiting = case in {"cancel", "interrupt"}
+    process = FakeProcess(
+        BANNER, b"boot", *([None] if waiting else []), blocked_read_started=started
+    )
+    stream = FakeConnection([FakeProcess(CONTENTION) if case == "held" else process])
+    probe = FakeConnection([FakeProcess(CONTENTION if waiting else BANNER)])
+    chunks = []
+    failure = LookupError("callback")
+
+    def receive(data):
+        if case == "callback":
+            raise failure
+        chunks.append(data)
+
+    connect, close, bound = _session_patches(stream, probe)
+    async with client() as hmc:
+        with connect as opened, close as release, bound:
+            call = api.capture_lpar_console_by_selector(
+                hmc,
+                LPAR,
+                system_name_or_uuid=SYSTEM,
+                duration_seconds=30,
+                max_bytes=0 if case == "bounds" else 512,
+                idle_timeout_seconds=20,
+                on_chunk=receive,
+                stop_on_cancel=case == "interrupt",
+            )
+            if case == "bounds":
+                with pytest.raises(ValueError, match="max_bytes"):
+                    await call
+                assert not opened.called
+                return
+            if case == "held":
+                with pytest.raises(api.ConsoleHeldError):
+                    await call
+                assert stream.closed and not release.called
+                return
+            if waiting:
+                task = asyncio.create_task(call)
+                await asyncio.wait_for(started.wait(), 2)
+                task.cancel()
+                if case == "cancel":
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                else:
+                    result = await task
+                    assert result.stop_reason == "interrupted" and not result.released
+                    assert b"boot" in result.data
+            elif case == "callback":
+                with pytest.raises(LookupError) as caught:
+                    await call
+                assert caught.value is failure
+            else:
+                result = await call
+                assert b"boot" in result.data and b"boot" in b"".join(chunks)
+                assert (
+                    result.released
+                    and result.system == "frame"
+                    and result.lpar == "lpar"
+                )
+    assert stream.closed and probe.closed
