@@ -138,7 +138,7 @@ async def test_volume_group_lookup_read_failure_propagates_before_write():
             ("install.iso",),
         ),
         ("get_media_repository", (), "get_media_repository", ()),
-        ("list_optical_media", (), "_media_inventory", ("rootvg", None)),
+        ("list_optical_media", (), "_media_inventory", ({"GroupName": "rootvg"}, None)),
         ("delete_virtual_disk", ("disk01",), "delete_virtual_disk", ("disk01",)),
     ],
 )

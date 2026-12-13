@@ -617,3 +617,66 @@ async def test_grouped_read_matches_named_vios_before_filtering(mock_hmc, matche
         else:
             with pytest.raises(api.HMCError, match="optical mappings"):
                 await api.list_optical_mappings(hmc, selector)
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "wrong_uuid", "wrong_parent", "missing_repository", "listing"]
+)
+async def test_bare_volume_group_is_verified_for_detail_only(mock_hmc, case):
+    xml = volume_group_with_repository(media=False)
+    group = DET.fromstring(xml).find(".//{*}VolumeGroup")
+    if case == "wrong_uuid":
+        group.find("{*}Metadata/{*}Atom/{*}AtomID").text = CLIENT
+    elif case == "wrong_parent":
+        ET.SubElement(
+            group,
+            UOM + "AssociatedVirtualIOServer",
+            rel="related",
+            href=f"/rest/api/uom/VirtualIOServer/{CLIENT}",
+        )
+    elif case == "missing_repository":
+        group.remove(group.find("{*}MediaRepositories"))
+    body = ET.tostring(group)
+    if case == "listing":
+        mock_hmc.get(GROUPS).respond(200, content=body)
+    else:
+        groups(mock_hmc, xml)
+        mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, content=body)
+    async with client() as hmc:
+        if case == "valid":
+            assert await api.list_optical_media(hmc, VIOS, GROUP) == ()
+        else:
+            with pytest.raises(api.HMCError):
+                await api.list_optical_media(hmc, VIOS, GROUP)
+
+
+@pytest.mark.parametrize("field", ["GroupSerialID", "UniqueDeviceID"])
+@pytest.mark.parametrize(
+    "case",
+    ["different", "annotated", "missing_listing", "missing_detail", "bare_different"],
+)
+async def test_group_backing_identity_across_media_reads(mock_hmc, field, case):
+    def group(detail):
+        root = DET.fromstring(volume_group_with_repository(media=False))
+        group = root.find(".//{*}VolumeGroup")
+        value = group.find(UOM + field)
+        if (detail and case == "missing_detail") or (
+            not detail and case == "missing_listing"
+        ):
+            group.remove(value)
+        elif detail:
+            value.set("ksv", "V1_3_0")
+            if case.endswith("different"):
+                value.text = "other-device"
+        return ET.tostring(
+            group if detail and case == "bare_different" else root, encoding="unicode"
+        )
+
+    groups(mock_hmc, group(False))
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=group(True))
+    async with client() as hmc:
+        if case.endswith("different"):
+            with pytest.raises(api.HMCError):
+                await api.list_optical_media(hmc, VIOS, GROUP)
+        else:
+            assert await api.list_optical_media(hmc, VIOS, GROUP) == ()

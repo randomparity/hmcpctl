@@ -296,7 +296,7 @@ async def resolve_volume_group_uuid(hmc: HMCClient, vios_uuid: str, value: str) 
 
 async def selected_group(
     hmc: HMCClient, vios_uuid: str, value: str, scope: str | None = None
-) -> tuple[str, str | None, str | None]:
+) -> tuple[str, Mapping[str, Any], str | None]:
     from hmcpctl.client.inventory import group_system
 
     rows = await hmc.list_volume_groups(vios_uuid)
@@ -325,7 +325,7 @@ async def selected_group(
             matched = name == value
         if matched:
             incomplete |= not valid_uuid
-            matches.append((uuid, name if isinstance(name, str) else None))
+            matches.append((uuid, resource))
     if incomplete or len(matches) != 1:
         if incomplete:
             reason = "incomplete identity"

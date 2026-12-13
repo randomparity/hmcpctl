@@ -22,7 +22,7 @@ from hmcpctl.client.volume_group_inventory import (
     _scalar,
 )
 from hmcpctl.client.volume_group_lifecycle import parent_system
-from hmcpctl.documents.storage import named_storage_children
+from hmcpctl.documents.storage import group_backing_identifiers, named_storage_children
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text, localname, require_element_content
@@ -136,14 +136,17 @@ def _parent(node: Element, tag: str, request: str, path: str) -> None:
 
 def _entries(
     root: Element, kind: str, request: str, path: str, collection: bool
-) -> list[Element]:
+) -> list[tuple[Element | None, Element]]:
+    if not collection and kind == "VolumeGroup" and root.tag == _UOM + kind:
+        return [(None, root)]
     if not collection and root.tag == _ATOM + "entry":
-        return [root]
-    entries = _guarded_feed(root, kind)
-    _check_links(root, {path}, request, required=not entries)
-    if not collection and len(entries) != 1:
-        raise ValueError("Expected a single inventory entry")
-    return entries
+        entries = [root]
+    else:
+        entries = _guarded_feed(root, kind)
+        _check_links(root, {path}, request, required=not entries)
+        if not collection and len(entries) != 1:
+            raise ValueError("Expected a single inventory entry")
+    return [(entry, _entry(entry, {_UOM + kind})) for entry in entries]
 
 
 def _observations(
@@ -157,11 +160,10 @@ def _observations(
     root = _root(payload)
     _check_content(root)
     entries = _entries(root, kind, request, path, collection)
-    nodes = [_entry(entry, {_UOM + kind}) for entry in entries]
-    _placement(root, kind, nodes)
+    _placement(root, kind, [node for _, node in entries])
     seen = set()
     result = []
-    for element, node in zip(entries, nodes, strict=True):
+    for element, node in entries:
         identity = (
             _switch(node, path, request)
             if kind == "VirtualSwitch"
@@ -174,13 +176,20 @@ def _observations(
                 request,
                 path.partition("/VolumeGroup")[0],
             )
-        atom_id = _scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
-        if atom_id != identity or identity in seen:
-            raise ValueError("Duplicate or conflicting identity")
+        if element is not None:
+            atom_id = (
+                _scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
+            )
+            if atom_id != identity:
+                raise ValueError("Conflicting identity")
+            _check_links(
+                element, {f"{path}/{identity}" if collection else path}, request
+            )
+        if identity in seen:
+            raise ValueError("Duplicate identity")
         seen.add(identity)
         if not collection and path.rsplit("/", 1)[-1] != identity:
             raise ValueError("Unexpected detail identity")
-        _check_links(element, {f"{path}/{identity}" if collection else path}, request)
         result.append((node, flatten(element, node)))
     return result
 
@@ -260,14 +269,26 @@ def groups(response: httpx.Response) -> list[dict[str, Any]]:
         ) from error
 
 
+def _check_group_identity(listed: Mapping[str, Any], detail: Mapping[str, Any]) -> None:
+    if leaf_text(listed.get("GroupName")) != leaf_text(detail.get("GroupName")):
+        raise ValueError("Group name changed")
+    for expected, observed in zip(
+        group_backing_identifiers(listed),
+        group_backing_identifiers(detail),
+        strict=True,
+    ):
+        if expected is not None and observed is not None and observed != expected:
+            raise ValueError("Group backing identity changed")
+
+
 def media(
-    response: httpx.Response, group_name: str | None, system: str | None
+    response: httpx.Response, listed_group: Mapping[str, Any] | None, system: str | None
 ) -> list[dict[str, Any]]:
     try:
         [(node, row)] = _observations(response, "VolumeGroup", collection=False)
         group_system([row], system)
-        if group_name is not None and _scalar(node, _UOM + "GroupName") != group_name:
-            raise ValueError("Group name changed")
+        if listed_group is not None:
+            _check_group_identity(listed_group, row["Resource"])
         repositories = _one(node, _UOM + "MediaRepositories")
         repo = _one(repositories, _UOM + "VirtualMediaRepository")
         _one(repo, _UOM + "OpticalMedia")
