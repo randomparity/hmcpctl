@@ -44,22 +44,26 @@ def test_public_api_does_not_reexport_domain_operations() -> None:
         if inspect.isfunction(exported):
             assert not exported.__module__.startswith("hmcpctl.operations."), name
     assert not hasattr(api, "migrate_lpar")
-    assert not hasattr(api, "create_lpar")
-    assert not hasattr(api, "JobHandle")
+    assert not hasattr(api, "provision_lpar")
+    assert not hasattr(api, "ProfileOverwrite")
     assert not hasattr(api, "create_volume_group")
     assert not hasattr(api, "list_sriov_physical_ports")
 
 
 @pytest.mark.parametrize("name", OPERATIONS)
-def test_public_read_signature(name: str) -> None:
+def test_public_operation_signature(name: str) -> None:
     check_operation(name)
 
 
 @pytest.mark.parametrize(
     ("name", "parameter", "wrong"),
-    [("list_lpar_refcodes", "count", "1"), ("list_systems", "state", "None")],
+    [
+        ("delete_lpar", "ownership_override", "False"),
+        ("list_lpar_refcodes", "count", "1"),
+        ("list_systems", "state", "None"),
+    ],
 )
-def test_public_read_rejects_string_defaults(monkeypatch, name, parameter, wrong):
+def test_public_operation_rejects_string_defaults(monkeypatch, name, parameter, wrong):
     operation = getattr(api, name)
     signature = inspect.signature(operation)
     parameters = dict(signature.parameters)
@@ -176,3 +180,15 @@ def test_explicit_capacity_import_keeps_its_original_binding() -> None:
 
     assert capacity_client is HMCClient
     assert "HMCClient" not in capacity.__all__
+
+
+def test_lifecycle_input_factories_and_frozen_results():
+    assignments = api.LparPcieAssignments()
+    assert assignments.dedicated == assignments.sriov == assignments.vnics == ()
+    create = api.LparCreation("guest", "AIX/Linux", api.LparResources())
+    assert create.physical_io == api.LparPhysicalIO()
+    assert create.creation_memory == api.LparCreationMemory()
+    assert create.settings == api.LparSettings()
+    assert create.stamp_policy == "best-effort"
+    with pytest.raises(AttributeError):
+        api.JobHandle("original", None).job_id = "changed"
