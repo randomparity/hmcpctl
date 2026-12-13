@@ -218,6 +218,8 @@ async def test_local_selector(client, monkeypatch, args, listings):
         (0, ",2.0,100.0", ",NaN,100.0"),
         (0, ",2.0,100.0", ",2.0,101.0"),
         (0, "lpar-4,100", "lpar-4,bad"),
+        (0, "lpar-4,100", "lpar-9,100"),
+        (0, "lpar-4,100", "lpar-4,101"),
         (1, "adapter_id=2", "adapter_id=0"),
         (1, "adapter_id=2", "adapter_id=3"),
         (1, "adapter_id=2", "adapter_id=3,adapter_id=2"),
@@ -248,6 +250,22 @@ async def test_conflict_before_filter(client, monkeypatch, listings, index, old,
     async with client as hmc:
         with pytest.raises(api.HMCCLIError):
             await api.list_sriov_logical_ports(hmc, SYSTEM, "2", "1", "27008004")
+
+
+async def test_incomplete_owner_evidence(client, monkeypatch, listings):
+    listings[0] = (
+        listings[0]
+        .replace("lpar-4,100", "lpar-4,null", 1)
+        .replace("lpar-4,100", "null,100", 1)
+    )
+    _commands(monkeypatch, *_environment(), *listings)
+    async with client as hmc:
+        result = await api.list_sriov_logical_ports(hmc, SYSTEM, "2")
+    assert [(port.owner_lpar, port.owner_lpar_id) for port in result.items[:3]] == [
+        ("lpar-4", None),
+        (None, "100"),
+        ("lpar-4", "100"),
+    ]
 
 
 @pytest.mark.parametrize("source", ["configured", "default", "physical"])

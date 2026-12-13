@@ -202,6 +202,20 @@ def _configured(
     )
 
 
+def _check_owners(ports: list[SriovLogicalPort]) -> None:
+    names: dict[str, str] = {}
+    ids: dict[str, str] = {}
+    for port in ports:
+        name, owner_id = port.owner_lpar, port.owner_lpar_id
+        if name is None or owner_id is None:
+            continue
+        if (
+            names.setdefault(owner_id, name) != name
+            or ids.setdefault(name, owner_id) != owner_id
+        ):
+            raise _invalid("conflicting logical port owners")
+
+
 def _check_default(row: dict[str, str]) -> None:
     if row.get("logical_port_type") != "unconfigured":
         raise _invalid("default logical port type")
@@ -269,6 +283,7 @@ def _logical_ports(
         if row["adapter_id"] != adapter or row["logical_port_type"] != "eth":
             raise _invalid("configured adapter or port type")
         items.append(_configured(system, row, _parent(row, ids, locations)))
+    _check_owners(items)
     for row in default:
         if row["adapter_id"] == adapter:
             items.append(
