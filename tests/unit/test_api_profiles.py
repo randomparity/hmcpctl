@@ -543,11 +543,16 @@ def running(processor):
     )
 
 
-async def verify_resources(router, monkeypatch, processor, first, second):
+async def verify_resources(
+    router, monkeypatch, processor, first, second, *, authorization=None
+):
     prepare(router, monkeypatch)
     saved(router, processor)
     router.get(PART).mock(
-        side_effect=[httpx.Response(200, text=body) for body in (first, first, second)]
+        side_effect=[
+            httpx.Response(200, text=body)
+            for body in (authorization or first, first, second)
+        ]
     )
     async with client() as hmc:
         result = await save(hmc, "verify", HANDLE)
@@ -647,3 +652,31 @@ async def test_profile_refuses_state_drift_even_with_equal_values(
     result = await verify_resources(mock_hmc, monkeypatch, PROCESSORS, first, second)
     assert result.verification == "mismatched"
     assert "stable.PartitionState" in result.mismatched_fields
+
+
+@pytest.mark.parametrize(
+    "initial,comparison",
+    [
+        (
+            running(PROCESSORS).replace("<CurrentMemory>4096", "<CurrentMemory>8192"),
+            inactive(PROCESSORS),
+        ),
+        (inactive(PROCESSORS), running(PROCESSORS)),
+        (
+            inactive(PROCESSORS).replace("PartitionState", "MissingState"),
+            inactive(PROCESSORS),
+        ),
+    ],
+)
+async def test_profile_authorization_state_must_match_the_comparison(
+    mock_hmc, monkeypatch, initial, comparison
+):
+    result = await verify_resources(
+        mock_hmc, monkeypatch, PROCESSORS, comparison, comparison, authorization=initial
+    )
+    assert result.verification in {"mismatched", "unavailable"}
+    assert (
+        "authorization.PartitionState"
+        in result.mismatched_fields + result.unavailable_fields
+    )
+    assert mock_hmc.get(PART).call_count == 3

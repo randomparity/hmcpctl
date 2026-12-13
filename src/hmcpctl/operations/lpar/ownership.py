@@ -217,6 +217,7 @@ class MutationTarget:
     system: str
     name: str
     number: int | None
+    state: str | None = field(compare=False)
     location: ChangeLocation = field(compare=False)
     parse_document: PartitionDocumentParser = field(compare=False, repr=False)
 

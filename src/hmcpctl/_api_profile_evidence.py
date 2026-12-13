@@ -288,6 +288,9 @@ async def compare(
     current, evidence = await _current(hmc, target)
     repeated, again = await _current(hmc, target)
     proof = Comparison()
+    proof.check(
+        "authorization.PartitionState", target.state, evidence["PartitionState"]
+    )
     for key in sorted(saved.keys() | current.keys()):
         proof.check(key, saved.get(key), current.get(key))
     first = {**current, **evidence}

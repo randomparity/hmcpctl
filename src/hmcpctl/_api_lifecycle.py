@@ -117,6 +117,7 @@ async def mutation_target(
         await inventory._system_name(hmc, parent),
         selected[1],
         number,
+        detail[0].state,
         change_location_of(dict(detail[0].raw)),
         parse_document,
     )
