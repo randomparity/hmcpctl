@@ -76,3 +76,51 @@ def fleet(router, monkeypatch, description=STAMP):
     reader = AsyncMock(return_value=description)
     monkeypatch.setattr(ownership, "get_lpar_description", reader)
     return reader
+
+
+VIOS = "55555555-5555-4555-8555-555555555555"
+GROUP = "66666666-6666-4666-8666-666666666666"
+VIOS_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS}"
+MAPS = VIOS_PATH + "?group=ViosSCSIMapping"
+GROUPS = VIOS_PATH + "/VolumeGroup"
+VG = GROUPS + "/" + GROUP
+PARENT = f'<AssociatedManagedSystem rel="related" href="{FRAME}"/>'
+MAPPING = f"""<VirtualSCSIMapping>
+<AssociatedLogicalPartition rel="related" href="{PARTITIONS}/{LPAR}"/>
+<ServerAdapter><AdapterName>vhost0</AdapterName>
+<LocalPartitionID>1</LocalPartitionID><RemoteLogicalPartitionID>2</RemoteLogicalPartitionID>
+<VirtualSlotNumber>11</VirtualSlotNumber><RemoteSlotNumber>7</RemoteSlotNumber>
+<BackingDeviceName>work</BackingDeviceName></ServerAdapter>
+<Storage><VirtualDisk><DiskName>work</DiskName><UniqueDeviceID>disk-one</UniqueDeviceID>
+<VolumeGroup rel="related" href="{VG}"/></VirtualDisk></Storage>
+<TargetDevice><LogicalVolumeVirtualTargetDevice><TargetName>vtscsi0</TargetName>
+</LogicalVolumeVirtualTargetDevice></TargetDevice></VirtualSCSIMapping>"""
+JOB_URL = "/rest/api/uom/jobs/J1"
+JOB = entry("JobResponse", OTHER, "<JobID>J1</JobID><Status>RUNNING</Status>").replace(
+    "<content>", f'<link rel="SELF" href="{JOB_URL}"/><content>'
+)
+
+
+def vios(mappings=""):
+    return entry(
+        "VirtualIOServer",
+        VIOS,
+        f"""
+    <PartitionUUID>{VIOS}</PartitionUUID><PartitionName>vios</PartitionName>
+    <PartitionID>1</PartitionID><PartitionType>Virtual IO Server</PartitionType>
+    {PARENT}<VirtualSCSIMappings>{mappings}</VirtualSCSIMappings>""",
+    )
+
+
+def group(*disks):
+    body = "".join(
+        f"<VirtualDisk><DiskName>{name}</DiskName><UniqueDeviceID>{device}</UniqueDeviceID><DiskCapacity>2</DiskCapacity></VirtualDisk>"
+        for name, device in disks
+    )
+    return entry(
+        "VolumeGroup",
+        GROUP,
+        f"""<GroupName>group</GroupName>{PARENT}
+    <AssociatedVirtualIOServer rel="related" href="{VIOS_PATH}"/>
+    <VirtualDisks>{body}</VirtualDisks>""",
+    )

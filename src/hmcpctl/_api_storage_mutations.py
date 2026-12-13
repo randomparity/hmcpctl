@@ -1,0 +1,459 @@
+"""Single submissions with exact scoped storage guards and removal evidence."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from defusedxml import ElementTree as DET
+
+from hmcpctl._api_inventory import _scope
+from hmcpctl._api_lifecycle import mutation_target
+from hmcpctl._api_storage import VirtualDiskIdentity, _disks
+from hmcpctl._api_submission import acknowledgement
+from hmcpctl.client import (
+    client_storage as wire,
+)
+from hmcpctl.client import (
+    inventory,
+)
+from hmcpctl.client import (
+    mapping_inventory as mappings,
+)
+from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_inventory import _UOM, _one
+from hmcpctl.client.volume_group_lifecycle import _physical_paths, parent_system
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.documents.storage import (
+    STORAGE_KINDS,
+    StorageKind,
+    build_virtual_disk_element,
+    build_vscsi_mapping_document,
+    checked_storage_selector,
+    storage_mapping_id,
+    validate_virtual_disk,
+)
+from hmcpctl.errors import HMCError, HMCOperationError, HMCTLSFingerprintError
+from hmcpctl.jobs import JobOutcome
+from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation, check_override
+from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
+from hmcpctl.operations.storage.resources import selected_group, storage_partition
+from hmcpctl.xmlutil import ATOM_NS, leaf_text
+
+_Row = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class StorageMutationResult:
+    raw: object
+    job: JobOutcome | None = None
+    lpar_uuid: str | None = None
+    change_location: ChangeLocation | None = None
+    resource: Mapping[str, object] | None = None
+
+
+@dataclass(frozen=True)
+class _Server:
+    uuid: str
+    system: str | None
+    number: int | None
+
+    @property
+    def path(self) -> str:
+        return f"/rest/api/uom/VirtualIOServer/{self.uuid}?group=ViosSCSIMapping"
+
+
+async def _server(hmc: HMCClient, selector: str, system: str | None) -> _Server:
+    return _Server(
+        *await storage_partition(hmc, selector, await _scope(hmc, system), vios=True)
+    )
+
+
+@dataclass(frozen=True)
+class _View:
+    node: ET.Element
+    system: str
+    rows: tuple[_Row, ...]
+    etag: str | None
+
+    def selected(self, identity: str) -> _Row:
+        found = [row for row in self.rows if storage_mapping_id(row) == identity]
+        if len(found) != 1:
+            raise ValueError(
+                f"Expected one mapping {identity!r}. Refresh VIOS inventory."
+            )
+        return found[0]
+
+
+async def _view(
+    hmc: HMCClient,
+    server: _Server,
+    *,
+    client: str | None = None,
+    number: int | None = None,
+) -> _View:
+    response = await hmc._request_with_uuid_path_arguments(
+        "GET",
+        server.path,
+        uuid_path_arguments={"vios_uuid": server.uuid},
+        headers=hmc._uom_headers("VirtualIOServer"),
+    )
+    try:
+        [(node, entry)] = inventory._observations(
+            response, "VirtualIOServer", collection=False
+        )
+        system = parent_system(entry["Resource"])
+        if server.system and system != server.system.casefold():
+            raise ValueError("Different managed system")
+        vios_id = mappings._single_id(
+            server.number, mappings._optional(node, "PartitionID")
+        )
+        rows = mappings._rows(node)
+        owners = mappings._check_ownership(rows, str(response.request.url), system)
+        for row in rows:
+            for backing in row.findall(_UOM + "Storage/*"):
+                if backing.get("href") is not None:
+                    raise ValueError(
+                        "Linked backing cannot be verified as inline storage"
+                    )
+        checked = mappings._checked_rows(
+            rows,
+            owners,
+            server.uuid,
+            vios_id,
+            selected=client.casefold() if client else None,
+            partition_id=number,
+            optical_only=False,
+        )
+        return _View(node, system, tuple(checked), response.headers.get("ETag"))
+    except inventory._INVALID as exc:
+        raise HMCError(
+            "Invalid or incomplete mapping inventory. Refresh the VIOS."
+        ) from exc
+
+
+async def scoped_mappings(
+    hmc: HMCClient,
+    vios_uuid: str,
+    *,
+    system: str | None = None,
+    number: int | None = None,
+) -> tuple[_Row, ...]:
+    return (await _view(hmc, _Server(vios_uuid, system, number))).rows
+
+
+def _result(
+    hmc: HMCClient,
+    response: httpx.Response,
+    kind: str,
+    *,
+    removal: bool,
+    lpar: str | None = None,
+    location: ChangeLocation | None = None,
+) -> StorageMutationResult:
+    try:
+        raw, job = acknowledgement(hmc, response, kind)
+    except HMCOperationError as exc:
+        if not removal:
+            raise HMCOperationError(
+                f"Unverified storage submission at {response.request.url.path}. Reconcile before retrying."
+            ) from exc
+        raw, job = None, None
+    return StorageMutationResult(
+        raw, job, lpar, location, raw.get("Resource") if raw else None
+    )
+
+
+def _collection(row: _Row) -> tuple[VirtualDiskIdentity, ...]:
+    disks = _disks(row["Resource"])
+    if disks is None:
+        raise HMCError("Missing disk collection. Refresh the volume group.")
+    return disks
+
+
+async def _require_backing(
+    hmc: HMCClient, server: _Server, system: str, kind: StorageKind, name: str
+) -> None:
+    if kind == "VirtualDisk":
+        groups = await hmc.list_volume_groups(server.uuid)
+        inventory.group_system(groups, system)
+        names = [disk.name for group in groups for disk in _collection(group)]
+    else:
+        detail = await hmc._guarded_vios(server.uuid)
+        if parent_system(detail["Resource"]) != system.casefold():
+            raise HMCError("Physical volume inventory belongs to another system.")
+
+        names = list(_physical_paths(detail["Resource"], {}))
+    if names.count(name) != 1:
+        raise ValueError(f"Expected one {kind} named {name!r}. Refresh VIOS storage.")
+
+
+async def _write_mapping(
+    hmc: HMCClient, server: _Server, view: _View, operation: str
+) -> httpx.Response:
+    ET.register_namespace("", UOM_NS)
+    ET.register_namespace("atom", ATOM_NS)
+    if not view.etag:
+        raise HMCError("Missing mapping ETag. Refresh VIOS inventory.")
+    return await wire._post_mappings(
+        hmc,
+        operation,
+        server.path,
+        server.uuid,
+        view.node,
+        view.etag,
+        wire._ADAPTER_SIDE_EFFECT if operation == "map_storage" else "",
+    )
+
+
+def _name(value: str) -> None:
+    checked_storage_selector(value, "storage name")
+    if value != value.strip() or "/" in value:
+        raise ValueError("Use an exact storage device name without slashes or padding.")
+
+
+async def map_storage(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    lpar_name_or_uuid: str,
+    *,
+    system_name_or_uuid: str | None = None,
+    kind: StorageKind,
+    storage_name: str,
+    target: str | None = None,
+    ownership_override: bool = False,
+) -> StorageMutationResult:
+    """Map exactly one backing device. Acknowledgement still requires readback."""
+    check_override(ownership_override)
+    if kind not in STORAGE_KINDS:
+        raise ValueError("Select PhysicalVolume or VirtualDisk.")
+    _name(storage_name)
+    if target is not None:
+        _name(target)
+    server = await _server(hmc, vios_name_or_uuid, system_name_or_uuid)
+    owner = await mutation_target(
+        hmc, lpar_name_or_uuid, server.system, ownership_override
+    )
+    await authorize_lpar_mutation(
+        hmc, owner.system, owner.name, ownership_override=ownership_override
+    )
+    location = await read_change_location(hmc, owner.uuid)
+    await _require_backing(hmc, server, owner.system_uuid, kind, storage_name)
+    view = await _view(hmc, server, client=owner.uuid, number=owner.number)
+    if view.system != owner.system_uuid.casefold():
+        raise HMCError("VIOS and client must belong to the same managed system.")
+
+    def document(system: str) -> str:
+        return build_vscsi_mapping_document(
+            kind,
+            storage_name,
+            hmc.get_lpar_link(system, owner.uuid),
+            target_device=target,
+        )
+
+    wire._append_mapping("map_storage", document)(
+        _one(view.node, _UOM + "VirtualSCSIMappings"), view.system
+    )
+    response = await _write_mapping(hmc, server, view, "map_storage")
+    return _result(
+        hmc,
+        response,
+        "VirtualIOServer",
+        removal=False,
+        lpar=owner.uuid,
+        location=location,
+    )
+
+
+async def detach_storage_mapping(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    mapping_id: str,
+    *,
+    system_name_or_uuid: str | None = None,
+    ownership_override: bool = False,
+) -> StorageMutationResult:
+    """Authorize one client, detach its exact target, then return a job or prove absence."""
+    check_override(ownership_override)
+    if mapping_id.count("/") != 1 or any(
+        not part.strip() for part in mapping_id.split("/")
+    ):
+        raise ValueError("Supply server adapter/target device.")
+    server = await _server(hmc, vios_name_or_uuid, system_name_or_uuid)
+    original = await _view(hmc, server)
+    selected = original.selected(mapping_id)
+    client = wire.mapping_lpar_uuid(selected)
+    if not client:
+        raise ValueError("Missing mapping client UUID.")
+    owner = await mutation_target(hmc, client, original.system, ownership_override)
+    await authorize_lpar_mutation(
+        hmc, owner.system, owner.name, ownership_override=ownership_override
+    )
+    location = await read_change_location(hmc, client)
+    server = _Server(server.uuid, original.system, server.number)
+    view = await _view(hmc, server, client=client, number=owner.number)
+    if view.selected(mapping_id) != selected:
+        raise HMCError("Mapping changed during authorization. Refresh VIOS inventory.")
+    wire._detach_mapping(server.uuid, mapping_id, client)(
+        _one(view.node, _UOM + "VirtualSCSIMappings"), view.system
+    )
+    response = await _write_mapping(hmc, server, view, "detach_storage_mapping")
+    result = _result(
+        hmc, response, "VirtualIOServer", removal=True, lpar=client, location=location
+    )
+    if result.job is None:
+        try:
+            after = await _view(hmc, server, client=client, number=owner.number)
+            if any(storage_mapping_id(row) == mapping_id for row in after.rows):
+                raise ValueError("Mapping still present")
+        except HMCTLSFingerprintError:
+            raise
+        except (ValueError, HMCError) as exc:
+            raise HMCOperationError(
+                f"Removal unverified. Reconcile {mapping_id!r} on VIOS {server.uuid}."
+            ) from exc
+    return result
+
+
+@dataclass(frozen=True)
+class _Group:
+    server: _Server
+    uuid: str
+    listed: _Row
+
+    async def read(
+        self, hmc: HMCClient
+    ) -> tuple[str | None, ET.Element, tuple[VirtualDiskIdentity, ...]]:
+        path = (
+            f"/rest/api/uom/VirtualIOServer/{self.server.uuid}/VolumeGroup/{self.uuid}"
+        )
+        response = await hmc._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"vios_uuid": self.server.uuid, "vg_uuid": self.uuid},
+            headers=hmc._uom_headers("VolumeGroup", include_schema_version=False),
+        )
+        try:
+            [(node, row)] = inventory._observations(
+                response, "VolumeGroup", collection=False
+            )
+            inventory._check_group_identity(self.listed["Resource"], row["Resource"])
+            inventory.group_system([row], self.server.system)
+            inventory._disks(node, row["Resource"])
+            disks = _collection(row)
+            inventory._duplicates(
+                item.unique_device_id for item in disks if item.unique_device_id
+            )
+            return response.headers.get("ETag"), node, disks
+        except inventory._INVALID as exc:
+            raise HMCError(
+                "Unverified volume group detail. Refresh VIOS inventory."
+            ) from exc
+
+
+async def _group(hmc: HMCClient, vios: str, group: str, system: str | None) -> _Group:
+    server = await _server(hmc, vios, system)
+    uuid, rows, scope = await selected_group(hmc, server.uuid, group, server.system)
+    listed = next(row for row in rows if row["UUID"] == uuid)
+    return _Group(_Server(server.uuid, scope, server.number), uuid, listed)
+
+
+async def _edit(
+    hmc: HMCClient, group: _Group
+) -> tuple[str, ET.Element, tuple[VirtualDiskIdentity, ...]]:
+    etag, node, disks = await group.read(hmc)
+    if disks != _collection(group.listed):
+        raise HMCError(
+            "Disk inventory changed during selection. Refresh the volume group."
+        )
+    ET.register_namespace("", UOM_NS)
+    ET.register_namespace("atom", ATOM_NS)
+    return wire._required_etag(etag), node, disks
+
+
+async def create_virtual_disk(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    vg_uuid: str,
+    name: str,
+    capacity_mib: int,
+    *,
+    system_name_or_uuid: str | None = None,
+) -> StorageMutationResult:
+    """Create a fresh disk in a writer-serialized volume group."""
+    _name(name)
+    if type(capacity_mib) is not int:
+        raise ValueError("Pass an integer capacity_mib in whole GiB.")
+    validate_virtual_disk(name, capacity_mib)
+    element = DET.fromstring(build_virtual_disk_element(name, capacity_mib))
+    group = await _group(hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid)
+    etag, node, _ = await _edit(hmc, group)
+    wire._insert_disk(node, name, element)
+    response = await wire._post_group(
+        hmc, group.server.uuid, group.uuid, node, "create_virtual_disk", etag
+    )
+    return _result(hmc, response, "VolumeGroup", removal=False)
+
+
+def _reject_references(rows: tuple[_Row, ...], disk: VirtualDiskIdentity) -> None:
+    for row in rows:
+        storage = row.get("Storage")
+        if not storage:
+            continue
+        for backing in storage.values():
+            name = leaf_text(backing.get("DiskName"))
+            device = leaf_text(backing.get("UniqueDeviceID"))
+            if (
+                name == disk.name
+                or disk.unique_device_id
+                and device == disk.unique_device_id
+            ):
+                raise HMCError(
+                    "Disk is referenced by a VIOS mapping. Reconcile it before deletion."
+                )
+
+
+async def delete_virtual_disk(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    vg_uuid: str,
+    disk_name: str,
+    *,
+    system_name_or_uuid: str | None = None,
+) -> StorageMutationResult:
+    """Remove one unreferenced disk. Caller must establish provenance and serialize writers."""
+    _name(disk_name)
+    group = await _group(hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid)
+    etag, node, disks = await _edit(hmc, group)
+    disk = next((disk for disk in disks if disk.name == disk_name), None)
+    if not disk:
+        raise ValueError(f"Missing disk {disk_name!r}. Reconcile the original group.")
+    view = await _view(hmc, group.server)
+    _reject_references(view.rows, disk)
+    collection = _one(node, _UOM + "VirtualDisks")
+    [selected] = wire._disks_named(collection, disk_name)
+    collection.remove(selected)
+    response = await wire._post_group(
+        hmc, group.server.uuid, group.uuid, node, "delete_virtual_disk", etag
+    )
+    result = _result(hmc, response, "VolumeGroup", removal=True)
+    if result.job is None:
+        try:
+            _, _, after = await group.read(hmc)
+            if any(
+                item.name == disk_name
+                or disk.unique_device_id
+                and item.unique_device_id == disk.unique_device_id
+                for item in after
+            ):
+                raise ValueError("Selected disk is still present")
+        except HMCTLSFingerprintError:
+            raise
+        except (ValueError, HMCError) as exc:
+            raise HMCOperationError(
+                f"Removal unverified. Reconcile disk {disk_name!r} in group {group.uuid}."
+            ) from exc
+    return result

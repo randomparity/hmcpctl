@@ -240,13 +240,14 @@ def _check_slots(
             _claim(client_slots, name, remote)
 
 
-def _optical(
+def _checked_rows(
     rows: list[Element],
     owners: dict[Element, str],
     vios: str,
     vios_id: int | None,
     *,
     selected: str | None,
+    optical_only: bool = True,
     partition_id: int | None,
 ) -> list[dict[str, Any]]:
     clients: dict[int, str] = {}
@@ -268,7 +269,7 @@ def _optical(
         if not isinstance(row, dict):
             raise HMCError("Invalid mapping. Refresh VIOS inventory.")
         backing = next(_backings([row], {}, vios), None)
-        if (
+        if not optical_only or (
             backing
             and backing[0] == "VirtualOpticalMedia"
             and (not selected or owners[element] == selected)
@@ -300,7 +301,7 @@ def optical_mappings(
         vios_id = _single_id(server_id, _optional(node, "PartitionID"))
         rows = _rows(node)
         owners = _check_ownership(rows, str(response.request.url), system)
-        return _optical(
+        return _checked_rows(
             rows,
             owners,
             vios,

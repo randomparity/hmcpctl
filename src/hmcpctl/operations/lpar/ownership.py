@@ -212,6 +212,7 @@ class MutationTarget:
     uuid: str
     system: str
     name: str
+    number: int | None
 
 
 def check_override(value: bool) -> None:

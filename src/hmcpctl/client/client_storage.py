@@ -583,7 +583,24 @@ async def _rmw_vios_mapping(
         )
     mutate(mappings, _system_uuid_from_vios(vios_elem))
 
-    async def dispatch() -> str:
+    result = await _post_mappings(
+        client, operation, path, vios_uuid, vios_elem, etag, note
+    )
+    return result.text
+
+
+async def _post_mappings(
+    client: StorageClient,
+    operation: str,
+    path: str,
+    vios_uuid: str,
+    vios_elem: ET.Element,
+    etag: str,
+    note: str | Callable[[HMCError], str] = "",
+) -> httpx.Response:
+    uuid_path_arguments = {"vios_uuid": vios_uuid}
+
+    async def dispatch() -> httpx.Response:
         response = await client._request_with_uuid_path_arguments(
             "POST",
             path,
@@ -604,11 +621,116 @@ async def _rmw_vios_mapping(
             )
         if response.status_code not in (200, 201, 202):
             raise HMCError(f"POST {path} failed", response.status_code, response.text)
-        return response.text
+        return response
 
     return await client._reconcile_storage_mutation(
         operation, lambda: client.list_storage_mappings(vios_uuid), dispatch, note
     )
+
+
+def _detach_mapping(
+    vios_uuid: str, mapping_id: str, lpar_uuid: str
+) -> Callable[[ET.Element, str | None], None]:
+    not_found = f"Storage mapping {mapping_id!r} not found on VIOS {vios_uuid!r}"
+
+    def _detach_one(mappings: ET.Element, _system_uuid: str | None) -> None:
+        # A detach never builds a client-LPAR href, so it has no use for the
+        # managed-system UUID _rmw_vios_mapping passes every mutate callback
+        # (ADR 0179); a VIOS with no AssociatedManagedSystem link still detaches.
+        matches = [
+            (mapping, parsed)
+            for mapping in mappings.findall(f"{{{_UOM_NS}}}VirtualSCSIMapping")
+            if isinstance(parsed := element_to_dict(mapping), dict)
+            and storage_mapping_id(parsed) == mapping_id
+        ]
+        if not matches:
+            raise HMCError(not_found)
+        if len(matches) > 1:
+            raise HMCError(
+                f"VirtualSCSIMapping {mapping_id!r} is duplicated; "
+                "refusing an ambiguous detach"
+            )
+        target, parsed = matches[0]
+        if not _mapping_targets_lpar(parsed, lpar_uuid):
+            raise HMCError(
+                f"Storage mapping {mapping_id!r} does not belong to LPAR {lpar_uuid!r}; "
+                "refusing to detach a mapping that was not authorized"
+            )
+        mappings.remove(target)
+
+    return _detach_one
+
+
+async def _post_group(
+    client: StorageClient,
+    vios_uuid: str,
+    vg_uuid: str,
+    vg_elem: ET.Element,
+    operation: str,
+    etag: str | None,
+    reconcile: bool = True,
+) -> httpx.Response:
+    MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
+    path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
+    headers = {
+        "Accept": "*/*",
+        "Content-Type": f"{MEDIA_UOM}; type=VolumeGroup",
+    }
+    if etag:
+        headers["If-Match"] = etag
+    # An Atom wrapper owns the group's outer tail. The standalone body ends at its root.
+    document = copy(vg_elem)
+    document.tail = None
+    # XML parsers normalize literal CR and CRLF. Preserve the admitted text on the wire.
+    body = ET.tostring(document, encoding="unicode", xml_declaration=False).replace(
+        "\r", "&#13;"
+    )
+
+    async def dispatch() -> httpx.Response:
+        resp = await client._request_with_uuid_path_arguments(
+            "POST",
+            path,
+            uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
+            content=body,
+            headers=headers,
+        )
+        if resp.status_code == 412:
+            raise HMCError(
+                f"POST {path} refused: the volume group changed since it was read "
+                "(If-Match mismatch). Nothing was written; re-run the operation.",
+                412,
+                resp.text,
+            )
+        if resp.status_code not in (200, 201, 202):
+            raise HMCError(f"POST {path} failed", resp.status_code, resp.text)
+        return resp
+
+    if reconcile:
+        resp = await client._reconcile_storage_mutation(
+            operation,
+            lambda: client._get(
+                path,
+                "VolumeGroup",
+                include_schema_version=False,
+                uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
+            ),
+            dispatch,
+        )
+    else:
+        resp = await dispatch()
+    return resp
+
+
+def _insert_disk(vg_elem: ET.Element, disk_name: str, element: ET.Element) -> None:
+    disks = _virtual_disks(vg_elem)
+    if _disks_named(disks, disk_name):
+        raise HMCError(
+            f"Virtual disk {disk_name!r} already exists in the volume group; "
+            "create does not replace it.",
+            409,
+        )
+    metadata = _children_named(disks, "Metadata")
+    disks.insert(list(disks).index(metadata[0]) + 1 if metadata else 0, element)
 
 
 class StorageMixin:
@@ -753,15 +875,7 @@ class StorageMixin:
         element = DET.fromstring(build_virtual_disk_element(disk_name, capacity_mib))
         etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
         etag = _required_etag(etag)
-        disks = _virtual_disks(vg_elem)
-        if _disks_named(disks, disk_name):
-            raise HMCError(
-                f"Virtual disk {disk_name!r} already exists in the volume group; "
-                "create does not replace it.",
-                409,
-            )
-        metadata = _children_named(disks, "Metadata")
-        disks.insert(list(disks).index(metadata[0]) + 1 if metadata else 0, element)
+        _insert_disk(vg_elem, disk_name, element)
         return await self._post_vg_xml(
             vios_uuid, vg_uuid, vg_elem, operation="create_virtual_disk", etag=etag
         )
@@ -1152,33 +1266,7 @@ class StorageMixin:
             raise ValueError("Storage mapping ID must not be empty")
         ET.register_namespace("", _UOM_NS)
         ET.register_namespace("atom", _ATOM_NS)
-        not_found = f"Storage mapping {mapping_id!r} not found on VIOS {vios_uuid!r}"
-
-        def _detach_one(mappings: ET.Element, _system_uuid: str | None) -> None:
-            # A detach never builds a client-LPAR href, so it has no use for the
-            # managed-system UUID _rmw_vios_mapping passes every mutate callback
-            # (ADR 0179); a VIOS with no AssociatedManagedSystem link still detaches.
-            matches = [
-                (mapping, parsed)
-                for mapping in mappings.findall(f"{{{_UOM_NS}}}VirtualSCSIMapping")
-                if isinstance(parsed := element_to_dict(mapping), dict)
-                and storage_mapping_id(parsed) == mapping_id
-            ]
-            if not matches:
-                raise HMCError(not_found)
-            if len(matches) > 1:
-                raise HMCError(
-                    f"VirtualSCSIMapping {mapping_id!r} is duplicated; "
-                    "refusing an ambiguous detach"
-                )
-            target, parsed = matches[0]
-            if not _mapping_targets_lpar(parsed, lpar_uuid):
-                raise HMCError(
-                    f"Storage mapping {mapping_id!r} does not belong to LPAR {lpar_uuid!r}; "
-                    "refusing to detach a mapping that was not authorized"
-                )
-            mappings.remove(target)
-
+        _detach_one = _detach_mapping(vios_uuid, mapping_id, lpar_uuid)
         _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping"
         await _rmw_vios_mapping(
@@ -1266,54 +1354,10 @@ class StorageMixin:
         The HMC accepts the VolumeGroup element directly as the POST body — not
         wrapped in an Atom feed — with Content-Type: type=VolumeGroup.
         """
-        MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
-        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
-        headers = {
-            "Accept": "*/*",
-            "Content-Type": f"{MEDIA_UOM}; type=VolumeGroup",
-        }
-        if etag:
-            headers["If-Match"] = etag
-        # An Atom wrapper owns the group's outer tail. The standalone body ends at its root.
-        document = copy(vg_elem)
-        document.tail = None
-        # XML parsers normalize literal CR and CRLF. Preserve the admitted text on the wire.
-        body = ET.tostring(document, encoding="unicode", xml_declaration=False).replace(
-            "\r", "&#13;"
+        resp = await _post_group(
+            self, vios_uuid, vg_uuid, vg_elem, operation, etag, reconcile
         )
-
-        async def dispatch() -> httpx.Response:
-            resp = await self._request_with_uuid_path_arguments(
-                "POST",
-                path,
-                uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
-                content=body,
-                headers=headers,
-            )
-            if resp.status_code == 412:
-                raise HMCError(
-                    f"POST {path} refused: the volume group changed since it was read "
-                    "(If-Match mismatch). Nothing was written; re-run the operation.",
-                    412,
-                    resp.text,
-                )
-            if resp.status_code not in (200, 201, 202):
-                raise HMCError(f"POST {path} failed", resp.status_code, resp.text)
-            return resp
-
-        if reconcile:
-            resp = await self._reconcile_storage_mutation(
-                operation,
-                lambda: self._get(
-                    path,
-                    "VolumeGroup",
-                    include_schema_version=False,
-                    uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
-                ),
-                dispatch,
-            )
-        else:
-            resp = await dispatch()
+        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
         if not resp.content:
             return None
         entries = parse_hmc_feed(

@@ -10,6 +10,7 @@ from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_inventory import LparDescription, PartitionProfileIdentity
 from hmcpctl._api_xml import created_document, flatten
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.mapping_inventory import _optional
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.errors import HMCError, HMCOperationError
@@ -91,7 +92,11 @@ async def mutation_target(
     if not detail or not selected[1]:
         raise HMCError("No verified partition identity. Refresh scoped inventory.")
     return ownership.MutationTarget(
-        parent, selected[0], await inventory._system_name(hmc, parent), selected[1]
+        parent,
+        selected[0],
+        await inventory._system_name(hmc, parent),
+        selected[1],
+        _optional(detail[1], "PartitionID"),
     )
 
 
@@ -110,7 +115,7 @@ async def _submit(
     )
     if response.status_code == 202:
         raise HMCOperationError(
-            "Asynchronous partition creation. Reconcile inventory before proceeding."
+            f"Asynchronous partition creation. Reconcile {name!r} on system {system}."
         )
     try:
         observed = created_document(response, "{" + UOM_NS + "}LogicalPartition")

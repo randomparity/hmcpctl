@@ -165,7 +165,7 @@ async def _add(
         raise HMCError(refusal, error.status_code, error.body) from error
     if response.status_code == 202:
         raise HMCOperationError(
-            "Asynchronous Ethernet add. Reconcile adapter inventory before proceeding."
+            f"Asynchronous Ethernet add. Reconcile adapters on partition {uuid}."
         )
     try:
         observed = created_document(response, _TAG)

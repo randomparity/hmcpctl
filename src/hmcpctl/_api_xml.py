@@ -221,7 +221,7 @@ def observed_document(
 
 
 def created_document(
-    response: httpx.Response, tag: str
+    response: httpx.Response, tag: str | set[str]
 ) -> tuple[Element | None, Element] | None:
     """Check an entire successful write envelope before projecting an entry."""
     if "link" in response.headers or "content-range" in response.headers:
@@ -230,7 +230,12 @@ def created_document(
         return None
     path = response.request.url.path
     try:
-        return _single_document(response, path, {tag}, observed_payload(response, path))
+        return _single_document(
+            response,
+            path,
+            {tag} if isinstance(tag, str) else tag,
+            observed_payload(response, path),
+        )
     except _INVALID as exc:
         raise HMCError("Invalid or ambiguous creation response.") from exc
 
