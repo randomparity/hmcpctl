@@ -56,7 +56,7 @@ def _identity(
 class _Acknowledgement:
     raw: dict[str, Any] | None
     job: JobOutcome | None = None
-    malformed_status: bool = False
+    unverified_status: bool = False
 
 
 def _submission_field(resource: Element, namespace: str, name: str) -> str | None:
@@ -88,19 +88,17 @@ def _job_receipt(
     try:
         _check_results(resource, namespace)
         status = _submission_field(resource, namespace, "Status")
-        if (
+        unverified = (
             status not in (None, "NOT_STARTED", "RUNNING")
             and status not in TERMINAL_JOB_STATUSES
-        ):
-            raise ValueError("Unknown submission status")
-        malformed = False
+        )
     except ValueError:
         # The checked handle still requires reconciliation, including on removals.
         status = None
-        malformed = True
+        unverified = True
     fields = {**payload, "JobID": identifier, "Status": status}
     job = job_outcome(identifier, {**raw, "link": link, "Resource": fields})
-    return _Acknowledgement(raw, replace(job, job=raw), malformed)
+    return _Acknowledgement(raw, replace(job, job=raw), unverified)
 
 
 def acknowledgement(

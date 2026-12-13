@@ -481,3 +481,18 @@ async def test_malformed_status_cannot_hide_a_second_job_identity(
         with pytest.raises(HMCOperationError):
             await mutate(hmc, "create")
     assert post.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["map", "detach", "create", "delete"])
+async def test_storage_job_preserves_unfamiliar_status(
+    mock_hmc, monkeypatch, operation
+):
+    setup_storage(mock_hmc, monkeypatch)
+    body = JOB.replace("RUNNING", "UNRECOGNIZED")
+    post = prepare(mock_hmc, operation, after="<malformed/>").respond(202, text=body)
+    async with client() as hmc:
+        result = await mutate(hmc, operation)
+    job = result.job
+    assert job.job_id == "J1" and job.job_href == JOB_URL
+    assert job.status == "UNRECOGNIZED" and job.found and job.timed_out
+    assert job.error is None and post.call_count == 1

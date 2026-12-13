@@ -241,11 +241,11 @@ async def _submit(
     job = receipt.job
     assert job
     handle = JobHandle(job.job_id, job.job_href)
-    if receipt.malformed_status:
+    if receipt.unverified_status:
         return replace(
             result,
             job=handle,
-            diagnostics=("Save status unreadable. Reconcile the original job.",),
+            diagnostics=("Save status unverified. Reconcile the original job.",),
         )
     return replace(result, execution="submitted", job=handle)
 
