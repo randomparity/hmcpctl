@@ -10,7 +10,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 from hmcpctl._api_inventory import _check_identity
 from hmcpctl._api_lifecycle import mutation_target
-from hmcpctl._api_xml import created_document, flatten, observed_feed
+from hmcpctl._api_xml import created_document, flatten, observed_feed, scalar
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_inventory import _check_links
 from hmcpctl.documents.adapters import (
@@ -66,15 +66,32 @@ def _path(uuid: str) -> str:
     return f"/rest/api/uom/LogicalPartition/{uuid}/{_KIND}"
 
 
-def _entry(element: Element | None, resource: Element, path: str, request: str) -> _Row:
+def _entry(
+    element: Element | None,
+    resource: Element,
+    path: str,
+    request: str,
+    *,
+    acknowledgement: bool = False,
+) -> _Row:
     row = flatten(element, resource)
+    if not isinstance(row.get("Resource"), dict):
+        raise HMCError("Missing client adapter resource. Refresh inventory.")
+    if acknowledgement and row["UUID"] is None:
+        row["UUID"] = scalar(resource, "AdapterUUID") or scalar(
+            resource, "Metadata/Atom/AtomID"
+        )
     identity = adapters._network_identity(row)
-    if not identity or element is None or not isinstance(row.get("Resource"), dict):
+    if not identity and (not acknowledgement or row["UUID"] is not None):
         raise HMCError("Missing client adapter identity. Refresh inventory.")
     _check_identity(row["Resource"], identity, "AdapterUUID")
-    _check_links(
-        element, {path + "/" + identity, f"/rest/api/uom/{_KIND}/{identity}"}, request
-    )
+    if element is not None:
+        paths = (
+            {path + "/" + identity, f"/rest/api/uom/{_KIND}/{identity}"}
+            if identity
+            else set()
+        )
+        _check_links(element, paths, request)
     return row
 
 
@@ -89,7 +106,9 @@ async def _inventory(hmc: HMCClient, uuid: str) -> list[_Row]:
     try:
         rows = [
             _entry(element, resource, path, str(response.request.url))
-            for element, resource in observed_feed(response, path, _TAG)
+            for element, resource in observed_feed(
+                response, path, _TAG, require_body=True
+            )
         ]
     except ValueError as exc:
         raise HMCError("Ambiguous network inventory. Refresh the partition.") from exc
@@ -171,7 +190,9 @@ async def _add(
         observed = created_document(response, _TAG)
         if not observed:
             return None, True
-        return _entry(*observed, _path(uuid), str(response.request.url)), True
+        return _entry(
+            *observed, _path(uuid), str(response.request.url), acknowledgement=True
+        ), True
     except (HMCError, ValueError):
         return None, False
 

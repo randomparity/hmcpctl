@@ -163,12 +163,12 @@ _INVALID = (
 
 
 def observed_feed(
-    response: httpx.Response, path: str, tag: str
+    response: httpx.Response, path: str, tag: str, *, require_body: bool = False
 ) -> list[tuple[Element, Element]]:
     try:
         payload = _payload(response, path)
         if payload is None:
-            if response.status_code == 204:
+            if response.status_code == 204 and not require_body:
                 return []
             raise ValueError("Missing feed")
         return _feed(_root(payload), {tag}, str(response.request.url), path)

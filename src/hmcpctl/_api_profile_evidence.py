@@ -164,7 +164,7 @@ async def _scsi(hmc: HMCClient, target: MutationTarget) -> dict[int, _Scsi]:
         uuid_path_arguments={"lpar_uuid": target.uuid},
         headers=hmc._uom_headers(kind),
     )
-    rows = observed_feed(response, path, N + kind)
+    rows = observed_feed(response, path, N + kind, require_body=True)
     clients = {}
     identities = set()
     for entry, node in rows:

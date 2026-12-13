@@ -684,7 +684,7 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
 
 
 async def _contained_profiles(
-    hmc: HMCClient, parent: str, system: str
+    hmc: HMCClient, parent: str, system: str, *, require_body: bool = False
 ) -> dict[str, tuple[str, Element]]:
     path = profile_path("LogicalPartition", parent)
     response = await hmc._request_with_uuid_path_arguments(
@@ -694,7 +694,7 @@ async def _contained_profiles(
         headers=hmc._uom_headers("LogicalPartitionProfile"),
     )
     tag = _UOM + "LogicalPartitionProfile"
-    rows = observed_feed(response, path, tag)
+    rows = observed_feed(response, path, tag, require_body=require_body)
     if len(rows) > profile_inventory._MAX_PROFILES:
         raise ValueError("Profile inventory exceeds its entry limit")
     ids = []

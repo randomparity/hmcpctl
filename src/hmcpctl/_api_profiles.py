@@ -184,7 +184,9 @@ async def _authorize(hmc: HMCClient, lpar: str, system: str) -> MutationTarget:
 
 
 async def _fresh(hmc: HMCClient, target: MutationTarget, name: str) -> None:
-    if name in await inventory._profile_names(hmc, target.uuid, target.system_uuid):
+    if name in await inventory._contained_profiles(
+        hmc, target.uuid, target.system_uuid, require_body=True
+    ):
         raise ValueError(f"Profile {name!r} exists. Choose a fresh profile name.")
 
 

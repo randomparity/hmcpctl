@@ -401,3 +401,30 @@ async def test_replaced_scsi_identity_stops_verification(mock_hmc, monkeypatch):
         result = await save(hmc, "verify", HANDLE)
     assert result.verification == "mismatched"
     assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("empty", [ETH, SCSI, None])
+async def test_empty_adapter_proof_requires_feed(mock_hmc, monkeypatch, empty):
+    prepare(mock_hmc, monkeypatch)
+    saved(
+        mock_hmc,
+        io="<IOConfigurationInstance><ProfileVirtualIOAdapters/></IOConfigurationInstance>",
+    )
+    for path in (ETH, SCSI):
+        if path == empty:
+            mock_hmc.get(path).respond(204)
+        else:
+            mock_hmc.get(path).respond(200, text=feed())
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == ("unavailable" if empty else "verified")
+
+
+async def test_fresh_name_needs_complete_inventory(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    mock_hmc.get(PROFILES).respond(204)
+    mock_hmc.put(SAVE).respond(202, text=JOB)
+    async with client() as hmc:
+        with pytest.raises(profiles.HMCError):
+            await save(hmc)
+    assert_no_mutating_requests(mock_hmc)

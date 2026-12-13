@@ -152,3 +152,48 @@ async def test_sriov_keeps_exact_profile_target_and_ownership(
             )
             assert result.profile_before == "none" and not result.changed
             profiles.assert_awaited_once_with(hmc.config, "frame", "lpar", "saved")
+
+
+@pytest.mark.parametrize("baseline", [True, False])
+async def test_incomplete_network_read_cannot_prove_a_new_adapter(
+    mock_hmc, monkeypatch, baseline
+):
+    fleet(mock_hmc, monkeypatch)
+    before = httpx.Response(204) if baseline else httpx.Response(200, text=feed())
+    after = httpx.Response(200, text=feed(OLD)) if baseline else httpx.Response(204)
+    mock_hmc.get(PATH).mock(side_effect=[before, after])
+    put = mock_hmc.put(PATH).respond(201)
+    async with client() as hmc:
+        if baseline:
+            with pytest.raises(HMCError):
+                await add(hmc)
+            assert not put.called
+        else:
+            assert (await add(hmc)).adapter is None
+            assert put.call_count == 1
+
+
+@pytest.mark.parametrize("mac", ["001122334455", "001122334456"])
+@pytest.mark.parametrize("wrapper", [True, False])
+async def test_uuidless_add_still_needs_matching_acknowledgement(
+    mock_hmc, monkeypatch, mac, wrapper
+):
+    fleet(mock_hmc, monkeypatch)
+    seen = mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=feed(OLD)),
+            httpx.Response(200, text=feed(OLD, ADAPTER)),
+        ]
+    )
+    raw = ADAPTER[ADAPTER.index("<ClientNetworkAdapter") :].partition("</content>")[0]
+    raw = raw.partition("<Metadata>")[0] + raw.partition("</Metadata>")[2]
+    body = (
+        ADAPTER.partition("<id>")[0] + "<content>" + raw + "</content></entry>"
+        if wrapper
+        else raw
+    )
+    mock_hmc.put(PATH).respond(201, text=body.replace("001122334455", mac))
+    async with client() as hmc:
+        result = await add(hmc)
+    assert seen.call_count == 2
+    assert (result.adapter is not None) == (mac == "001122334455")
