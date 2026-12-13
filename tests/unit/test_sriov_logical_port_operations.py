@@ -638,3 +638,115 @@ async def test_unassign_wraps_post_dispatch_read_failure(monkeypatch):
     assert str(caught.value.__cause__) == "read failed"
     assert caught.value.result.profile_before == record
     assert caught.value.result.profile_after is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("field", ["adapter_id", "lpar_id", "name"])
+async def test_public_assign_checks_effective_identity(
+    mock_hmc, monkeypatch, before, field
+):
+    fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    write = AsyncMock(return_value="")
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.assign_sriov_logical_port_dynamic",
+        write,
+    )
+    row = _effective_port()
+    profile = {"name": "prof", "sriov_eth_logical_ports": "none"}
+    if field == "name":
+        bad = dict(profile, name="other")
+        monkeypatch.setattr(
+            "hmcpctl.operations.virtualization.pcie.read_sriov_profile_ports",
+            AsyncMock(side_effect=[bad, profile] if before else [profile, bad]),
+        )
+    else:
+        row[field] = "9"
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.list_sriov_configured_logical_port_rows",
+        AsyncMock(side_effect=[[row], [row]] if before else [[], [row]]),
+    )
+    selector = api.InventorySelector("1", "0", "3")
+    async with client() as hmc:
+        call = api.assign_sriov_logical_port(
+            hmc,
+            LPAR,
+            selector,
+            Decimal("2.0"),
+            profile_name="prof",
+            system_name_or_uuid=SYSTEM,
+        )
+        if before:
+            with pytest.raises(ValueError):
+                await call
+            write.assert_not_awaited()
+        else:
+            with pytest.raises(api.SriovLogicalPortPartialError) as caught:
+                await call
+            write.assert_awaited_once()
+            assert caught.value.result.changed
+            assert caught.value.result.effective_after.adapter_id == row["adapter_id"]
+            assert caught.value.result.effective_after.owner_lpar_id == row["lpar_id"]
+            if field == "name":
+                assert caught.value.result.profile_after is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", [True, False])
+async def test_public_unassign_refuses_different_profile(mock_hmc, monkeypatch, before):
+    fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    record = "0:1:0:3:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
+    rows = [
+        {"name": "other" if before else "saved", "sriov_eth_logical_ports": record},
+        {"name": "saved" if before else "other", "sriov_eth_logical_ports": "none"},
+    ]
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.read_sriov_profile_ports",
+        AsyncMock(side_effect=rows),
+    )
+    write = AsyncMock(return_value="")
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.unassign_sriov_logical_port_profile",
+        write,
+    )
+    async with client() as hmc:
+        call = api.unassign_sriov_logical_port(
+            hmc,
+            LPAR,
+            api.InventorySelector("1", "0", "3"),
+            profile_name="saved",
+            system_name_or_uuid=SYSTEM,
+        )
+        if before:
+            with pytest.raises(ValueError):
+                await call
+            write.assert_not_awaited()
+        else:
+            with pytest.raises(api.SriovLogicalPortPartialError) as caught:
+                await call
+            write.assert_awaited_once()
+            assert caught.value.result.profile_after is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["name", "lpar_id"])
+async def test_port_removal_requires_state_of_the_selected_partition(
+    mock_hmc, monkeypatch, field
+):
+    fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    monkeypatch.setattr(
+        "hmcpctl.operations.virtualization.pcie.read_sriov_lpar_state",
+        AsyncMock(return_value={field: "other", "state": "Not Activated"}),
+    )
+    async with client() as hmc:
+        with pytest.raises(ValueError, match="identity"):
+            await api.unassign_sriov_logical_port(
+                hmc,
+                LPAR,
+                api.InventorySelector("1", "0", "3"),
+                profile_name="prof",
+                system_name_or_uuid=SYSTEM,
+            )
