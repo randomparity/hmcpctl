@@ -61,7 +61,7 @@ def _root(response: httpx.Response, path: str) -> Element | None:
         )
     if not body:
         return None
-    root = DET.fromstring(observed_payload(response, path))
+    root = DET.fromstring(observed_payload(response, path), forbid_dtd=True)
     for node in root.iter():
         if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
             raise ValueError("Unexpected XML base")

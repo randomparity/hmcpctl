@@ -206,6 +206,8 @@ async def test_original_uuid_absence_observations(mock_hmc, status):
 
 def profile_detail(mock_hmc, case, path, xml):
     headers = {"ETag": "test"}
+    if case == "dtd_detail":
+        xml = "<!DOCTYPE entry>" + xml
     if case == "bom_charset":
         headers["Content-Type"] = "application/atom+xml; charset=base64"
     if case == "detail_page":
@@ -254,6 +256,8 @@ def secondary_parent(mock_hmc, case):
         "count",
         "conflict",
         "detail_page",
+        "dtd_detail",
+        "dtd_list",
         "no_parent",
         "foreign_parent",
         "association",
@@ -308,7 +312,8 @@ async def test_default_profile_requires_independent_containment(
         listed = xml.replace(
             "<AssociatedPartition ", '<AssociatedPartition xmlns="other" '
         ).replace(LPAR, OFFLINE)
-    mock_hmc.get(path).respond(200, text=feed(listed, markers.get(case, "")))
+    prefix = "<!DOCTYPE feed>" if case == "dtd_list" else ""
+    mock_hmc.get(path).respond(200, text=prefix + feed(listed, markers.get(case, "")))
     secondary_parent(mock_hmc, case)
     profile_detail(mock_hmc, case, path, xml)
     async with client() as hmc:
@@ -2041,3 +2046,39 @@ async def test_valid_unicode_survives_transport_and_json_unescaping(mock_hmc):
         with pytest.raises(api.HMCError, match=name) as caught:
             await api.get_lpar(hmc, LPAR)
     assert caught.value.status_code == 401
+
+
+async def test_inventory_rejects_dtd_before_projecting_a_feed(mock_hmc):
+    prefix = '<!DOCTYPE feed [<!ATTLIST entry origin CDATA "fixture">]>'
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(
+        200, content=(prefix + feed(partition())).encode()
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as error:
+            await api.list_lpars(hmc, SYSTEM)
+    assert error.value.status_code == 200
+
+
+@pytest.mark.parametrize("operation", [api.get_job, api.wait_for_job])
+async def test_job_rejects_dtd_before_projecting_a_document(mock_hmc, operation):
+    prefix = '<!DOCTYPE Job [<!ATTLIST Job origin CDATA "fixture">]>'
+    job = f'<Job xmlns="{UOM}"><JobID>abc</JobID><Status>COMPLETED_OK</Status></Job>'
+    route = mock_hmc.get("/rest/api/uom/jobs/abc").respond(
+        200, content=(prefix + job).encode("utf-16")
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as error:
+            await operation(hmc, "abc")
+    assert error.value.status_code == 200 and route.call_count == 1
+
+
+async def test_job_withholds_dtd_diagnostic_without_losing_status(mock_hmc):
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(
+        401, text="<!DOCTYPE E><E><Message>private detail</Message></E>"
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as error:
+            await api.get_job(hmc, "abc")
+    assert error.value.status_code == 401
+    assert "private detail" not in str(error.value)
+    assert "private detail" not in (error.value.body or "")

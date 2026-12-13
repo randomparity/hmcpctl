@@ -203,7 +203,7 @@ def _sanitized(body: str) -> tuple[str, str]:
     if len(body) > _MAX_SANITIZED_CHARS:
         return _withheld(body, "oversized")
     try:
-        root = DET.fromstring(body)
+        root = DET.fromstring(body, forbid_dtd=True)
     except (DET.ParseError, DefusedXmlException):
         return _withheld(body, "unparseable")
     try:
