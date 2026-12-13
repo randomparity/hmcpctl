@@ -712,6 +712,25 @@ async def set_lpar_ownership_description(
     handover completed between that read and the write is overwritten with it:
     ownership is advisory, and there is no compare-and-set.
     """
+    _, stdout = await _write_ownership_description(
+        hmc,
+        lpar_name_or_uuid,
+        description,
+        system_name_or_uuid=system_name_or_uuid,
+        ownership_override=ownership_override,
+    )
+    return stdout
+
+
+async def _write_ownership_description(
+    hmc: HMCClient,
+    lpar_name_or_uuid: str | MutationTarget,
+    description: str,
+    *,
+    system_name_or_uuid: str,
+    ownership_override: bool,
+) -> tuple[str, str]:
+    """Return the composed description and the command output from one write."""
     check_override(ownership_override)
     validate_lpar_description(description)
     _require_parseable_stamp(description)
@@ -730,7 +749,8 @@ async def set_lpar_ownership_description(
             hmc, system_name, lpar_name, current, operation="lpar-mutation"
         )
         description = _keep_ownership_prefix(current, description)
-    return await set_lpar_description(hmc.config, system_name, lpar_name, description)
+    stdout = await set_lpar_description(hmc.config, system_name, lpar_name, description)
+    return description, stdout
 
 
 def _require_parseable_stamp(description: str) -> None:

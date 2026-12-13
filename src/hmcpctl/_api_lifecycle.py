@@ -145,7 +145,10 @@ async def _submit(
             inventory._checked_links(
                 element, row, "LogicalPartition", str(response.request.url)
             )
-        return entry if row.uuid and row.name == name else None
+        if not row.uuid or row.name != name:
+            return None
+        entry["Resource"]["PartitionName"] = row.name
+        return entry
     except (ValueError, HMCError):
         return None
 
@@ -204,15 +207,14 @@ async def set_lpar_ownership_description(
     target = await mutation_target(
         hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
     )
-    return LparDescription(
-        await ownership.set_lpar_ownership_description(
-            hmc,
-            target,
-            description,
-            system_name_or_uuid=target.system_uuid,
-            ownership_override=ownership_override,
-        )
+    written, _ = await ownership._write_ownership_description(
+        hmc,
+        target,
+        description,
+        system_name_or_uuid=target.system_uuid,
+        ownership_override=ownership_override,
     )
+    return LparDescription(written)
 
 
 async def delete_lpar(

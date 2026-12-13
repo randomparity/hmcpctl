@@ -129,11 +129,12 @@ async def test_create_fallback_and_required_stamp(mock_hmc, monkeypatch, status)
         (STAMP, False, STAMP.replace("agent", "next"), STAMP.replace("agent", "next")),
     ],
 )
+@pytest.mark.parametrize("stdout", ["", "success"])
 async def test_description_exact_write(
-    mock_hmc, monkeypatch, current, override, text, expected
+    mock_hmc, monkeypatch, current, override, text, expected, stdout
 ):
     reader = fleet(mock_hmc, monkeypatch, current)
-    write = AsyncMock(side_effect=lambda _config, _sys, _name, description: description)
+    write = AsyncMock(return_value=stdout)
     monkeypatch.setattr(ownership, "set_lpar_description", write)
     async with client() as hmc:
         result = await lifecycle.set_lpar_ownership_description(
@@ -418,3 +419,30 @@ async def test_unconfirmed_update_has_unknown_sync_context(mock_hmc, monkeypatch
         and result.change_location.lives_in == "unknown"
         and result.warnings
     )
+
+
+async def test_created_name_with_metadata_is_stamped_as_text(mock_hmc, monkeypatch):
+    stamp = allocation(mock_hmc, monkeypatch)
+    body = PARTITION.replace("<PartitionName>", '<PartitionName ksv="V1_0">')
+    put = mock_hmc.put(PARTITIONS).respond(201, text=body)
+    async with client() as hmc:
+        result = await create(hmc, "required")
+        stamp.assert_awaited_once_with(
+            hmc.config, "frame", "lpar", agent_id="agent", caller_token="tenant"
+        )
+    assert result.ownership_stamped and put.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "headers", [{"Content-Range": "bytes 0-12/25"}, {"Link": '<next>; rel="next"'}]
+)
+async def test_delete_refuses_incomplete_state(mock_hmc, monkeypatch, headers):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PART + "/quick/PartitionState").respond(
+        200, text="not activated", headers=headers
+    )
+    mock_hmc.delete(PART).respond(204)
+    async with client() as hmc:
+        with pytest.raises(HMCError, match="Incomplete GET"):
+            await lifecycle.delete_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM)
+    assert_no_mutating_requests(mock_hmc)

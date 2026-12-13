@@ -31,9 +31,14 @@ async def delete_lpar(
         ownership_override=ownership_override,
         system_name_or_uuid=system_name_or_uuid,
     )
-    state = await hmc.get_quick_property(
-        "LogicalPartition", lpar_uuid, "PartitionState"
-    )
+    if isinstance(lpar_name_or_uuid, MutationTarget):
+        state = await hmc._read_quick_property(
+            "LogicalPartition", lpar_uuid, "PartitionState", require_complete=True
+        )
+    else:
+        state = await hmc.get_quick_property(
+            "LogicalPartition", lpar_uuid, "PartitionState"
+        )
     if state != "not activated":
         raise HMCError(
             f"Cannot delete LPAR {lpar_uuid} — current state is {state!r}; "
