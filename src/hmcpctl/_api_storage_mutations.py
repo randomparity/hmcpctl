@@ -358,9 +358,23 @@ class _Group:
             ) from exc
 
 
-async def _group(hmc: HMCClient, vios: str, group: str, system: str | None) -> _Group:
+async def _group(
+    hmc: HMCClient,
+    vios: str,
+    group: str,
+    system: str | None,
+    *,
+    fresh_name: str | None = None,
+) -> _Group:
     server = await _server(hmc, vios, system)
     uuid, rows, scope = await selected_group(hmc, server.uuid, group, server.system)
+    if fresh_name is not None and any(
+        disk.name == fresh_name for row in rows for disk in _collection(row)
+    ):
+        raise HMCError(
+            f"Virtual disk {fresh_name!r} already exists on VIOS {server.uuid}. Choose a fresh name.",
+            status_code=409,
+        )
     listed = next(row for row in rows if row["UUID"] == uuid)
     return _Group(_Server(server.uuid, scope, server.number), uuid, listed)
 
@@ -393,7 +407,9 @@ async def create_virtual_disk(
         raise ValueError("Pass an integer capacity_mib in whole GiB.")
     validate_virtual_disk(name, capacity_mib)
     element = DET.fromstring(build_virtual_disk_element(name, capacity_mib))
-    group = await _group(hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid)
+    group = await _group(
+        hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid, fresh_name=name
+    )
     etag, node, _ = await _edit(hmc, group)
     wire._insert_disk(node, name, element)
     _, response = await wire._post_group(

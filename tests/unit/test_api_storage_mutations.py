@@ -425,3 +425,25 @@ async def test_mapping_reports_sync_on_checked_target(mock_hmc, monkeypatch, ope
         result = await mutate(hmc, operation)
     assert result.change_location.current_profile_sync == "Disabled"
     assert detail.call_count == 1
+
+
+@pytest.mark.parametrize("sibling_name", ["new", "other"])
+async def test_create_requires_a_vios_wide_fresh_name(
+    mock_hmc, monkeypatch, sibling_name
+):
+    setup_storage(mock_hmc, monkeypatch)
+    sibling = (
+        group((sibling_name, "disk-three"))
+        .replace(GROUP, OTHER)
+        .replace(">group<", ">other-group<")
+    )
+    mock_hmc.get(GROUPS).respond(200, text=feed(DISKS, sibling))
+    post = prepare(mock_hmc, "create").respond(200)
+    async with client() as hmc:
+        if sibling_name == "new":
+            with pytest.raises(HMCError, match="already exists"):
+                await mutate(hmc, "create")
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            await mutate(hmc, "create")
+            assert post.call_count == 1
