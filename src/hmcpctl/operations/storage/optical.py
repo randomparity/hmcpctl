@@ -30,6 +30,7 @@ from .resources import (
     _partition_size_reader,
     _required_text,
     _vios_native_identity,
+    media_vios,
     resolve_volume_group_uuid,
     selected_group,
     storage_partition,
@@ -211,11 +212,9 @@ async def delete_media_repository(
             its inventory contains incomplete identities.
         HMCError: If the repository is not empty.
     """
-    vios_uuid = await resolve_vios_uuid(
-        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
-    )
-    vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg_uuid)
-    media = await hmc.list_optical_media(vios_uuid, vg_uuid)
+    vios_uuid, scope = await media_vios(hmc, vios_name_or_uuid, system_name_or_uuid)
+    vg_uuid, listing, system = await selected_group(hmc, vios_uuid, vg_uuid, scope)
+    media = await hmc._media_inventory(vios_uuid, vg_uuid, listing, system)
     if media:
         names = ", ".join(
             _required_text(m, "MediaName", "list_optical_media") for m in media
@@ -341,11 +340,7 @@ async def list_optical_media(
 async def media_inventory(
     hmc: HMCClient, vios: str, group: str, system: str | None
 ) -> list[dict[str, Any]]:
-    from hmcpctl._api_inventory import _scope
-
-    vios_uuid, scope, _ = await storage_partition(
-        hmc, vios, await _scope(hmc, system), vios=True
-    )
+    vios_uuid, scope = await media_vios(hmc, vios, system)
     uuid, listing, system_uuid = await selected_group(hmc, vios_uuid, group, scope)
     return await hmc._media_inventory(vios_uuid, uuid, listing, system_uuid)
 

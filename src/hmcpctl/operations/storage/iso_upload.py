@@ -7,8 +7,9 @@ import hashlib
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import urlparse
@@ -16,17 +17,18 @@ from urllib.parse import urlparse
 import httpx
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.operations.storage.resources import (
+    StorageMutationResult,
+    media_vios,
+    selected_group,
+)
 from hmcpctl.xmlutil import leaf_text
 
 from ...config import ISO_URL_ALLOWLIST_HELP
 from ...errors import HMCError, HMCTLSFingerprintError
-from ...resource_identity import (
-    resolve_vios_uuid,
-)
 from ...ssh.vios_optical import (
     MEDIA_NAME,
 )
-from .resources import StorageMutationResult, resolve_volume_group_uuid
 
 __all__ = ["StorageUploadResult", "upload_iso"]
 
@@ -265,11 +267,12 @@ async def _aiter_file_chunks(
         yield chunk
 
 
-async def _refuse_existing_media(
-    hmc: HMCClient, vios_uuid: str, vg_uuid: str, media_name: str
-) -> None:
+_ReadMedia = Callable[[], Awaitable[list[dict[str, Any]]]]
+
+
+async def _refuse_existing_media(read_media: _ReadMedia, media_name: str) -> None:
     """Refuse a media name the repository already lists."""
-    for media in await hmc.list_optical_media(vios_uuid, vg_uuid):
+    for media in await read_media():
         if leaf_text(media.get("MediaName")) == media_name:
             raise FileExistsError(
                 f"Media name '{media_name}' already exists in repository. "
@@ -278,14 +281,14 @@ async def _refuse_existing_media(
 
 
 async def _wait_for_media(
-    hmc: HMCClient, vios_uuid: str, vg_uuid: str, media_name: str
+    read_media: _ReadMedia, vg_uuid: str, media_name: str
 ) -> dict[str, Any]:
     """Return the repository entry for *media_name* once the HMC lists it."""
     try:
         for poll in range(VISIBILITY_POLLS):
             if poll:
                 await asyncio.sleep(VISIBILITY_POLL_SECONDS)
-            for media in await hmc.list_optical_media(vios_uuid, vg_uuid):
+            for media in await read_media():
                 if leaf_text(media.get("MediaName")) == media_name:
                     return media
     except HMCError as exc:
@@ -303,14 +306,16 @@ async def _upload_iso_via_web_file(
     vg_uuid: str,
     media_name: str,
     iso_path: Path,
+    *,
     file_size: int,
+    read_media: _ReadMedia,
 ) -> dict[str, Any]:
     """Create a web File, stream the ISO into it, wait for the media, release the File."""
     file_uuid: str | None = None
     try:
         # Again after the download: the visibility check matches by name, so a
         # same-named media added meanwhile would pass for this upload.
-        await _refuse_existing_media(hmc, vios_uuid, vg_uuid, media_name)
+        await _refuse_existing_media(read_media, media_name)
         file_uuid = await hmc._web_file_create(vios_uuid, media_name, file_size)
         with iso_path.open("rb") as handle:
             try:
@@ -321,7 +326,7 @@ async def _upload_iso_via_web_file(
                 if exc.status_code is not None and exc.status_code >= 500:
                     exc.add_note(_ACCEPTED_NOTE)
                 raise
-        return await _wait_for_media(hmc, vios_uuid, vg_uuid, media_name)
+        return await _wait_for_media(read_media, vg_uuid, media_name)
     finally:
         primary_error = sys.exception()
         if file_uuid:
@@ -428,9 +433,7 @@ async def upload_iso(
     iso_url = require_allowlisted_iso_url(
         _require_http_url(iso_source), hmc.config.iso_url_allowlist_entries
     )
-    vios_uuid = await resolve_vios_uuid(
-        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
-    )
+    vios_uuid, scope = await media_vios(hmc, vios_name_or_uuid, system_name_or_uuid)
 
     # An uncaptured assumption (ADR 0177): no capture or reference states the HMC's
     # Filename grammar. The pattern is a conservative client-side allowlist, and no
@@ -444,17 +447,20 @@ async def upload_iso(
             "HMC documents, and the HMC may accept more."
         )
 
-    vg_uuid = await resolve_volume_group_uuid(hmc, vios_uuid, vg_uuid)
-    if await hmc.get_media_repository(vios_uuid, vg_uuid) is None:
+    from hmcpctl.client.inventory import repository_system
+
+    vg_uuid, listing, system = await selected_group(hmc, vios_uuid, vg_uuid, scope)
+    repository = await hmc.get_media_repository(vios_uuid, vg_uuid)
+    if repository is None:
         raise ValueError(
             f"Volume group {vg_uuid} on VIOS {vios_uuid} holds no media repository. "
             "Pass the volume group that holds it, or create one with create-media-repo."
         )
 
-    # Check for name collision before downloading anything — the check needs
-    # only vios_uuid and vg_uuid, so a taken name is refused without the
-    # transfer (#325).
-    await _refuse_existing_media(hmc, vios_uuid, vg_uuid, media_name)
+    system = repository_system(repository, vg_uuid, listing, system)
+    # Bind both collision checks and every visibility poll to the original group.
+    read_media = partial(hmc._media_inventory, vios_uuid, vg_uuid, listing, system)
+    await _refuse_existing_media(read_media, media_name)
 
     try:
         iso_path, iso_sha256, file_size = await _download_iso_from_url(iso_url)
@@ -474,7 +480,13 @@ async def upload_iso(
                 "nothing was uploaded"
             )
         uploaded_media_entry = await _upload_iso_via_web_file(
-            hmc, vios_uuid, vg_uuid, media_name, iso_path, file_size
+            hmc,
+            vios_uuid,
+            vg_uuid,
+            media_name,
+            iso_path,
+            file_size=file_size,
+            read_media=read_media,
         )
 
         return StorageUploadResult(

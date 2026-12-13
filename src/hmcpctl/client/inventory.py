@@ -22,7 +22,11 @@ from hmcpctl.client.volume_group_inventory import (
     _scalar,
 )
 from hmcpctl.client.volume_group_lifecycle import parent_system
-from hmcpctl.documents.storage import group_backing_identifiers, named_storage_children
+from hmcpctl.documents.storage import (
+    entry_identity,
+    group_backing_identifiers,
+    named_storage_children,
+)
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text, localname, require_element_content
@@ -311,6 +315,22 @@ def _check_media_detail(listing: list[dict[str, Any]], row: dict[str, Any]) -> N
     _check_group_identity(selected, row["Resource"])
     resources.append(row["Resource"])
     _unique_group_backings(resources)
+
+
+def repository_system(
+    row: dict[str, Any], group: str, listing: list[dict[str, Any]], system: str | None
+) -> str | None:
+    """Check the repository lookup against the same group as the upload reads."""
+    try:
+        identity = entry_identity(row, "VolumeGroup")
+        if identity != group.casefold():
+            raise ValueError("Unexpected repository group")
+        _check_media_detail(listing, {**row, "UUID": identity})
+        return group_system([row], system)
+    except _INVALID + (TypeError,) as error:
+        raise HMCError(
+            "Invalid media repository identity. Refresh the volume group."
+        ) from error
 
 
 def media(

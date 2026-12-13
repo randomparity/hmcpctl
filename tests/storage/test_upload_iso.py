@@ -46,7 +46,13 @@ FILE_RESPONSE = (
     f'xmlns="{WEB_NS}" schemaVersion="V1_0"><FileUUID>{FILE_UUID}</FileUUID></File:File>'
     "</content></entry>"
 )
-REPOSITORY = {"Resource": {"MediaRepositories": {"VirtualMediaRepository": {}}}}
+REPOSITORY = {
+    "UUID": VG_UUID,
+    "Resource": {
+        "GroupName": "rootvg",
+        "MediaRepositories": {"VirtualMediaRepository": {}},
+    },
+}
 VISIBLE = {
     "MediaName": {"@attrs": {"ksv": "V1_3_0"}, "text": MEDIA_NAME},
     "MediaSize": len(TEST_CONTENT),
@@ -80,9 +86,11 @@ def _web_file_client(**client_mocks) -> MagicMock:
     """A stand-in HMC client for tests that drive the web File steps directly."""
     hmc = MagicMock()
     hmc.config.iso_url_allowlist_entries = parse_iso_url_allowlist(ISO_HOST)
-    hmc.list_volume_groups = AsyncMock(return_value=[{"UUID": VG_UUID}])
+    hmc.list_volume_groups = AsyncMock(
+        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
+    )
     hmc.get_media_repository = AsyncMock(return_value=REPOSITORY)
-    hmc.list_optical_media = _visible_after_upload()
+    hmc._media_inventory = _visible_after_upload()
     hmc._web_file_create = AsyncMock(return_value=FILE_UUID)
     hmc._web_file_upload = AsyncMock()
     hmc._web_file_delete = AsyncMock()
@@ -140,7 +148,7 @@ async def test_upload_iso_success(mock_hmc, stage_download, selector):
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         result = await upload_iso(
             hmc, VIOS_UUID, selector, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
@@ -195,7 +203,7 @@ async def test_upload_iso_accepts_both_supported_schemes(
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         result = await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, url, system_name_or_uuid=None
         )
@@ -252,7 +260,7 @@ async def test_upload_iso_refuses_a_local_path_before_touching_anything(
     existence and permission through its error text and its timing, so ordering
     is the property under test rather than the refusal alone. Every door out of
     the operation is booby-trapped: `Path` is the module's only filesystem
-    access, `resolve_vios_uuid` its first HMC call, and `_download_iso_from_url`
+    access, `media_vios` its first HMC call, and `_download_iso_from_url`
     its only network call.
     """
     # Stands in for the server-side config file the report names; the bytes are
@@ -270,7 +278,7 @@ async def test_upload_iso_refuses_a_local_path_before_touching_anything(
         "hmcpctl.operations.storage.iso_upload.Path", _detonate("the filesystem")
     )
     monkeypatch.setattr(
-        "hmcpctl.operations.storage.iso_upload.resolve_vios_uuid", _detonate("the HMC")
+        "hmcpctl.operations.storage.iso_upload.media_vios", _detonate("the HMC")
     )
     monkeypatch.setattr(
         "hmcpctl.operations.storage.iso_upload._download_iso_from_url",
@@ -334,7 +342,7 @@ async def test_upload_iso_name_collision(mock_hmc, stage_download):
     download = stage_download()
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = AsyncMock(
+        hmc._media_inventory = AsyncMock(
             return_value=[{"MediaName": MEDIA_NAME, "MediaSize": 100}]
         )
 
@@ -357,7 +365,7 @@ async def test_upload_iso_refuses_an_invalid_media_name_before_the_download(
     download = stage_download()
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
 
         with pytest.raises(ValueError, match="not one the HMC documents"):
             await upload_iso(
@@ -369,7 +377,7 @@ async def test_upload_iso_refuses_an_invalid_media_name_before_the_download(
                 system_name_or_uuid=None,
             )
 
-        hmc.list_optical_media.assert_not_awaited()
+        hmc._media_inventory.assert_not_awaited()
 
     download.assert_not_awaited()
 
@@ -387,7 +395,7 @@ async def test_upload_iso_drops_the_download_when_the_repository_read_fails(
     download = stage_download()
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = AsyncMock(
+        hmc._media_inventory = AsyncMock(
             side_effect=HMCError("GET VolumeGroup failed", 500, "")
         )
 
@@ -426,7 +434,7 @@ async def test_upload_iso_closes_the_handle_it_streamed_from(
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
@@ -448,7 +456,7 @@ async def test_upload_iso_releases_the_file_when_the_upload_fails(
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
 
         with pytest.raises(HMCError, match="Web File upload failed") as raised:
             await upload_iso(
@@ -466,7 +474,7 @@ async def test_upload_iso_releases_the_file_when_the_upload_fails(
 async def test_upload_iso_refuses_a_name_taken_during_the_download(stage_download):
     """A same-named media that appears while the ISO downloads is not mistaken for it."""
     download = stage_download()
-    hmc = _web_file_client(list_optical_media=AsyncMock(side_effect=[[], [VISIBLE]]))
+    hmc = _web_file_client(_media_inventory=AsyncMock(side_effect=[[], [VISIBLE]]))
 
     with pytest.raises(FileExistsError, match="already exists"):
         await upload_iso(
@@ -522,7 +530,7 @@ async def test_upload_iso_fails_when_the_repository_never_lists_the_media(
 ):
     """#978: an upload the repository does not list is an error, not `uploaded`."""
     stage_download()
-    hmc = _web_file_client(list_optical_media=AsyncMock(return_value=[]))
+    hmc = _web_file_client(_media_inventory=AsyncMock(return_value=[]))
 
     with pytest.raises(HMCError, match="did not list it") as raised:
         await upload_iso(
@@ -532,7 +540,7 @@ async def test_upload_iso_fails_when_the_repository_never_lists_the_media(
     assert "list-optical-media" in str(raised.value)
     assert raised.value.status_code is None
     # Collision checks before the download and before the create, then the polls.
-    assert hmc.list_optical_media.await_count == 2 + VISIBILITY_POLLS
+    assert hmc._media_inventory.await_count == 2 + VISIBILITY_POLLS
     assert sleeps.await_count == VISIBILITY_POLLS - 1
     hmc._web_file_delete.assert_awaited_once_with(FILE_UUID)
 
@@ -543,9 +551,7 @@ async def test_upload_iso_waits_for_the_media_to_appear(stage_download, sleeps):
     stage_download()
     other = {"MediaName": "other.iso"}
     hmc = _web_file_client(
-        list_optical_media=AsyncMock(
-            side_effect=[[], [], [], [other], [other, VISIBLE]]
-        )
+        _media_inventory=AsyncMock(side_effect=[[], [], [], [other], [other, VISIBLE]])
     )
 
     result = await upload_iso(
@@ -562,7 +568,7 @@ async def test_upload_iso_notes_that_the_bytes_landed_when_a_poll_fails(stage_do
     """A failed inventory read after the upload says the HMC already has the ISO."""
     stage_download()
     hmc = _web_file_client(
-        list_optical_media=AsyncMock(
+        _media_inventory=AsyncMock(
             side_effect=[[], [], HMCError("GET VolumeGroup failed", 500, "")]
         )
     )
@@ -704,7 +710,7 @@ async def test_upload_iso_streams_the_staged_file_in_bounded_chunks(
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         hmc._web_file_upload = _capture
         result = await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
@@ -757,7 +763,7 @@ async def test_upload_iso_streams_a_zero_byte_file_as_an_empty_body(
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         result = await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
@@ -799,7 +805,7 @@ async def test_upload_iso_large_file(mock_hmc, stage_download):
 
     config = make_config(iso_url_allowlist=ISO_HOST)
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         result = await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
@@ -1047,7 +1053,7 @@ def detonate_on_network(monkeypatch):
         _trap("the HTTP client"),
     )
     monkeypatch.setattr(
-        "hmcpctl.operations.storage.iso_upload.resolve_vios_uuid", _trap("the HMC")
+        "hmcpctl.operations.storage.iso_upload.media_vios", _trap("the HMC")
     )
     return calls
 
@@ -1193,7 +1199,7 @@ async def test_upload_iso_matches_the_default_port_of_a_portless_url(
 
     config = make_config(iso_url_allowlist=f"{ISO_HOST}:443")
     async with HMCClient(config) as hmc:
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         result = await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
@@ -1419,7 +1425,7 @@ async def test_upload_iso_uploads_from_an_allowlisted_url_end_to_end(
         requests = _install_iso_transport(
             monkeypatch, lambda _request: httpx.Response(200, content=TEST_CONTENT)
         )
-        hmc.list_optical_media = _visible_after_upload()
+        hmc._media_inventory = _visible_after_upload()
         result = await upload_iso(
             hmc, VIOS_UUID, VG_UUID, MEDIA_NAME, ISO_URL, system_name_or_uuid=None
         )
@@ -1583,12 +1589,14 @@ async def test_upload_iso_refuses_unbuildable_url_before_side_effects(
 async def test_upload_iso_translates_download_invalid_url(monkeypatch):
     cause = httpx.InvalidURL("cannot build ISO request")
     hmc = _client_for(ISO_HOST)
-    hmc.list_volume_groups = AsyncMock(return_value=[{"UUID": VG_UUID}])
+    hmc.list_volume_groups = AsyncMock(
+        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
+    )
     hmc.get_media_repository = AsyncMock(return_value=REPOSITORY)
-    hmc.list_optical_media = AsyncMock(return_value=[])
+    hmc._media_inventory = AsyncMock(return_value=[])
     monkeypatch.setattr(
-        "hmcpctl.operations.storage.iso_upload.resolve_vios_uuid",
-        AsyncMock(return_value=VIOS_UUID),
+        "hmcpctl.operations.storage.iso_upload.media_vios",
+        AsyncMock(return_value=(VIOS_UUID, None)),
     )
     monkeypatch.setattr(
         "hmcpctl.operations.storage.iso_upload._download_iso_from_url",
@@ -1668,7 +1676,7 @@ async def test_fatal_tls_retains_web_file_without_remote_cleanup(stage_download,
     if fault == "upload":
         hmc._web_file_upload.side_effect = failure
     else:
-        hmc.list_optical_media.side_effect = [[], [], failure]
+        hmc._media_inventory.side_effect = [[], [], failure]
 
     with pytest.raises(HMCTLSFingerprintError) as caught:
         await upload_iso(

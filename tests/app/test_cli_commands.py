@@ -528,7 +528,7 @@ class FakeHMC:
     async def delete_media_repository(self, vios_uuid, vg_uuid):
         self._record("delete_media_repository", vios_uuid, vg_uuid)
 
-    async def list_optical_media(self, vios_uuid, vg_uuid):
+    async def _media_inventory(self, vios_uuid, vg_uuid, listing, system):
         return []
 
     async def raw_get(self, path):

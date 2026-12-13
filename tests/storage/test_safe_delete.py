@@ -284,7 +284,7 @@ async def test_delete_virtual_disk_inline_match_honours_the_group_link(
 def scoped_volume_group_inventory(monkeypatch):
     """Supply membership at the HMC boundary for these media/guard tests."""
     lookup = AsyncMock(
-        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "rootvg"}}]
+        return_value=[{"UUID": VG_UUID, "Resource": {"GroupName": "clientvg1"}}]
     )
     monkeypatch.setattr(HMCClient, "list_volume_groups", lookup)
     return lookup

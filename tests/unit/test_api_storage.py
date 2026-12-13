@@ -809,3 +809,116 @@ async def test_mapping_address_checked_before_provisioning(mock_hmc, case):
             for selector in (CLIENT, GROUP):
                 with pytest.raises(api.HMCError):
                     await api.list_optical_mappings(hmc, VIOS, selector)
+
+
+def media_detail(field, *, visible=False):
+    root = DET.fromstring(volume_group_with_repository(media=visible))
+    group = root.find(".//{*}VolumeGroup")
+    if field == "parent":
+        ET.SubElement(
+            group,
+            UOM + "AssociatedManagedSystem",
+            rel="related",
+            href=f"/rest/api/uom/ManagedSystem/{CLIENT}",
+        )
+    elif field == "identity":
+        group.find("{*}Metadata/{*}Atom/{*}AtomID").text = CLIENT
+    elif field:
+        group.find(UOM + field).text = "changed"
+    if visible:
+        group.find(".//{*}MediaName").text = "test.iso"
+    return ET.tostring(root, encoding="unicode")
+
+
+def observed_group(mock_hmc):
+    xml = volume_group_with_repository(media=False)
+    root = DET.fromstring(xml)
+    node = root.find(".//{*}VolumeGroup")
+    ET.SubElement(
+        node,
+        UOM + "AssociatedManagedSystem",
+        rel="related",
+        href=f"/rest/api/uom/ManagedSystem/{SYSTEM}",
+    )
+    groups(mock_hmc, ET.tostring(root, encoding="unicode"))
+
+
+@pytest.mark.parametrize(
+    "field", ["GroupName", "GroupSerialID", "UniqueDeviceID", "parent", None]
+)
+async def test_delete_checks_selected_group_before_repository_write(mock_hmc, field):
+    from hmcpctl.operations.storage.optical import delete_media_repository
+
+    observed_group(mock_hmc)
+    path = f"{GROUPS}/{GROUP}"
+    detail = mock_hmc.get(path).respond(
+        200, text=media_detail(field), headers={"ETag": '"etag-1"'}
+    )
+    post = mock_hmc.post(path).respond(200, text=media_detail(None))
+    async with client() as hmc:
+        if field:
+            with pytest.raises(api.HMCError):
+                await delete_media_repository(hmc, VIOS, GROUP)
+        else:
+            await delete_media_repository(hmc, VIOS, GROUP)
+    assert post.called == (field is None)
+    assert detail.call_count == (2 if field is None else 1)
+
+
+@pytest.mark.parametrize(
+    "stage", ["repository", "collision", "transfer", "visibility", "valid"]
+)
+@pytest.mark.parametrize("field", ["GroupSerialID", "parent", "identity"])
+async def test_upload_keeps_selected_group_through_visibility(
+    mock_hmc, tmp_path, monkeypatch, stage, field
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from hmcpctl.operations.storage.iso_upload import upload_iso
+
+    observed_group(mock_hmc)
+    path = f"{GROUPS}/{GROUP}"
+    detail = mock_hmc.get(path).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                text=media_detail(
+                    field if stage == step else None, visible=step == "visibility"
+                ),
+            )
+            for step in ("repository", "collision", "transfer", "visibility")
+        ]
+    )
+    staged = tmp_path / "test.iso"
+    staged.write_bytes(b"iso")
+    download = AsyncMock(return_value=(staged, "digest", 3))
+    monkeypatch.setattr(
+        "hmcpctl.operations.storage.iso_upload._download_iso_from_url", download
+    )
+    async with api.HMCClient(make_config(iso_url_allowlist="images.test")) as hmc:
+        hmc._web_file_create = AsyncMock(return_value=CLIENT)
+        hmc._web_file_upload = AsyncMock()
+        hmc._web_file_delete = AsyncMock()
+        request = upload_iso(
+            hmc, VIOS, GROUP, "test.iso", "https://images.test/test.iso"
+        )
+        if stage == "valid":
+            assert (await request).status == "uploaded"
+        else:
+            with pytest.raises(api.HMCError):
+                await request
+        assert download.called == (stage not in {"collision", "repository"})
+        assert hmc._web_file_create.called == (stage in {"visibility", "valid"})
+        assert hmc._web_file_delete.called == hmc._web_file_create.called
+        assert (
+            detail.call_count
+            == {
+                "repository": 1,
+                "collision": 2,
+                "transfer": 3,
+                "visibility": 4,
+                "valid": 4,
+            }[stage]
+        )

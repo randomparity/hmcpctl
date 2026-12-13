@@ -257,6 +257,18 @@ async def storage_partition(
     return uuid, system, numeric
 
 
+async def media_vios(
+    hmc: HMCClient, vios: str, system: str | None
+) -> tuple[str, str | None]:
+    """Resolve a media operation's VIOS without dropping the observed system."""
+    from hmcpctl._api_inventory import _scope
+
+    uuid, scope, _ = await storage_partition(
+        hmc, vios, await _scope(hmc, system), vios=True
+    )
+    return uuid, scope
+
+
 async def group_inventory(
     hmc: HMCClient, vios: str, system: str | None
 ) -> list[dict[str, Any]]:

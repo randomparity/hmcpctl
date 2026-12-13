@@ -898,7 +898,7 @@ def test_delete_media_repository_returns_confirmation(monkeypatch, mock_hmc):
     _hmc_env(monkeypatch)
     mock_hmc.get(f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup").mock(
         return_value=httpx.Response(
-            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="rootvg")
+            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="clientvg1")
         )
     )
     vg_path = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"
