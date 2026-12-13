@@ -34,8 +34,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, ParamSpec, cast
 
-# Element is used only as a type annotation; all XML parsing uses defusedxml.
-from xml.etree.ElementTree import Element  # nosec B405
+# The parser is always defusedxml. TreeBuilder receives its validated events.
+from xml.etree.ElementTree import Element, TreeBuilder  # nosec B405
 
 # saxutils.escape only serializes; it parses nothing, so the xml.sax parser
 # advisory does not apply. All parsing in this module goes through defusedxml.
@@ -51,6 +51,42 @@ WEB_NS = "http://www.ibm.com/xmlns/systems/power/firmware/web/mc/2012_10/"
 # HMC bookkeeping attributes carried on nearly every uom element; they are
 # noise for consumers, so we drop them during flattening.
 _IGNORED_ATTRS = {"kb", "kxe", "kbo", "kb-cur", "schemaVersion", "lsb"}
+
+
+# The parser caches whole expanded names. Bound both an individual expansion
+# and that cache independently of the transport byte limit (ADR 0133).
+_MAX_NAMESPACE_CHARS = 256
+_MAX_XML_NAME_CHARS = 1 << 20
+
+
+class _ObservationTree(TreeBuilder):
+    def __init__(self) -> None:
+        super().__init__()
+        self._names: set[str] = set()
+        self._remaining = _MAX_XML_NAME_CHARS
+
+    def start_ns(self, prefix: str, uri: str) -> None:
+        if len(uri) > _MAX_NAMESPACE_CHARS:
+            raise DET.ParseError("XML namespace URI exceeds the observation limit")
+
+    def _count(self, name: str) -> None:
+        if name not in self._names:
+            self._remaining -= len(name)
+            if self._remaining < 0:
+                raise DET.ParseError("Expanded XML names exceed the observation limit")
+            self._names.add(name)
+
+    def start(self, tag: str, attrs: dict[str, str]) -> Element:
+        self._count(tag)
+        for name in attrs:
+            self._count(name)
+        return super().start(tag, attrs)
+
+
+def _parse_observation(payload: bytes | str) -> Element:
+    parser = DET.XMLParser(target=_ObservationTree(), forbid_dtd=True)
+    parser.feed(payload)
+    return parser.close()
 
 
 def localname(tag: str) -> str:

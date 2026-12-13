@@ -27,6 +27,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.xmlutil import (
     ATOM_NS,
     WEB_NS,
+    _parse_observation,
     _typed_atom_entry,
     element_to_dict,
     localname,
@@ -61,7 +62,7 @@ def _root(response: httpx.Response, path: str) -> Element | None:
         )
     if not body:
         return None
-    root = DET.fromstring(observed_payload(response, path), forbid_dtd=True)
+    root = _parse_observation(observed_payload(response, path))
     for node in root.iter():
         if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
             raise ValueError("Unexpected XML base")

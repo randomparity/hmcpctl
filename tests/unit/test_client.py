@@ -27,6 +27,7 @@ from conftest import (
 )
 from defusedxml import ElementTree as DET
 
+from hmcpctl import errors
 from hmcpctl.audit import sink as audit_sink
 from hmcpctl.client import _tls
 from hmcpctl.client import core as client_core
@@ -4972,6 +4973,8 @@ async def test_discovery_classifies_with_one_parse(
     async with HMCClient(make_config()) as hmc:
         parse = Mock(wraps=DET.fromstring)
         monkeypatch.setattr(DET, "fromstring", parse)
+        diagnostic = Mock(wraps=errors._parse_observation)
+        monkeypatch.setattr(errors, "_parse_observation", diagnostic)
         if expected == "missing":
             with pytest.raises(HMCError) as error:
                 await getattr(hmc, method)("ManagedSystem")
@@ -4985,8 +4988,8 @@ async def test_discovery_classifies_with_one_parse(
                 expected,
                 " V1_20_0 ",
             )
-        # HMCError separately parses the body for its existing diagnostic detail.
-        assert parse.call_count == (2 if expected == "missing" else 1)
+        parse.assert_called_once()
+        assert diagnostic.call_count == (1 if expected == "missing" else 0)
 
 
 @pytest.mark.parametrize(
@@ -5003,6 +5006,8 @@ async def test_discovery_http_gates_do_not_parse(
     async with HMCClient(make_config()) as hmc:
         parse = Mock(wraps=DET.fromstring)
         monkeypatch.setattr(DET, "fromstring", parse)
+        diagnostic = Mock(wraps=errors._parse_observation)
+        monkeypatch.setattr(errors, "_parse_observation", diagnostic)
         if status == 204:
             assert await getattr(hmc, method)("ManagedSystem") == (None, None)
         else:
@@ -5013,8 +5018,8 @@ async def test_discovery_http_gates_do_not_parse(
                 "<HttpErrorResponse><Message>unparseable 7-character response body "
                 "withheld</Message></HttpErrorResponse>"
             )
-        # A refusal retains HMCError's error-detail parse, without discovery parsing.
-        assert parse.call_count == (1 if status == 400 else 0)
+        parse.assert_not_called()
+        assert diagnostic.call_count == (1 if status == 400 else 0)
 
 
 @pytest.mark.parametrize(

@@ -208,6 +208,8 @@ def profile_detail(mock_hmc, case, path, xml):
     headers = {"ETag": "test"}
     if case == "dtd_detail":
         xml = "<!DOCTYPE entry>" + xml
+    if case == "oversized_namespace":
+        xml = xml.replace("<entry ", f'<entry xmlns:x="{"a" * 257}" ')
     if case == "bom_charset":
         headers["Content-Type"] = "application/atom+xml; charset=base64"
     if case == "detail_page":
@@ -258,6 +260,7 @@ def secondary_parent(mock_hmc, case):
         "detail_page",
         "dtd_detail",
         "dtd_list",
+        "oversized_namespace",
         "no_parent",
         "foreign_parent",
         "association",
@@ -2184,3 +2187,36 @@ async def test_repeated_valid_system_uuid_is_still_ambiguous(mock_hmc, uppercase
     async with client() as hmc:
         with pytest.raises(api.HMCError, match="Duplicate managed system identity"):
             await api.list_systems(hmc)
+
+
+@pytest.mark.parametrize("size", [256, 257])
+async def test_namespace_limit_applies_to_feeds_and_jobs(mock_hmc, size):
+    declaration = f'xmlns:x="{"n" * size}"'
+    body = feed(partition()).replace("<feed ", f"<feed {declaration} ")
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, content=body.encode())
+    job = f'<Job xmlns="{UOM}" {declaration}><JobID>abc</JobID><Status>COMPLETED_OK</Status></Job>'
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(200, content=job.encode("utf-16"))
+    async with client() as hmc:
+        if size == 256:
+            assert (await api.list_lpars(hmc, SYSTEM)).entries[0].uuid == LPAR
+            assert (await api.get_job(hmc, "abc")).status == "COMPLETED_OK"
+            return
+        with pytest.raises(api.HMCError) as collection:
+            await api.list_lpars(hmc, SYSTEM)
+        with pytest.raises(api.HMCError) as document:
+            await api.get_job(hmc, "abc")
+        assert collection.value.status_code == document.value.status_code == 200
+
+
+@pytest.mark.parametrize("status", [401, 500])
+async def test_namespace_limit_withholds_diagnostic_and_preserves_status(
+    mock_hmc, status
+):
+    body = f'<Error xmlns:x="{"n" * 257}"><Message>private detail</Message></Error>'
+    mock_hmc.get("/rest/api/uom/jobs/abc").respond(status, text=body)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as failure:
+            await api.get_job(hmc, "abc")
+    assert failure.value.status_code == status
+    assert "private detail" not in str(failure.value)
+    assert "private detail" not in (failure.value.body or "")

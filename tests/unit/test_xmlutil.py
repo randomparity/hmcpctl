@@ -1,8 +1,10 @@
 """Tests for the Atom/XML parsing helpers."""
 
 import pytest
+from defusedxml import ElementTree as DET
 
 from hmcpctl.xmlutil import (
+    _parse_observation,
     element_to_dict,
     find_all_text,
     find_text,
@@ -219,3 +221,14 @@ def test_render_mtms_reads_the_served_element_with_attributed_children():
 )
 def test_render_mtms_is_none_unless_all_three_parts_are_present(resource):
     assert render_mtms(resource) is None
+
+
+@pytest.mark.parametrize("extra", ["<x:c/>", '<x:b x:c="value"/>'])
+def test_distinct_expanded_names_count_tags_and_attributes(monkeypatch, extra):
+    # The repeated tag and attribute share two distinct names, {ns}a and {ns}b.
+    monkeypatch.setattr("hmcpctl.xmlutil._MAX_XML_NAME_CHARS", 10)
+    start = '<x:a xmlns:x="ns" x:b="1"><x:a x:b="2"/>'
+    assert _parse_observation(start + "</x:a>").tag == "{ns}a"
+    monkeypatch.setattr("hmcpctl.xmlutil._MAX_XML_NAME_CHARS", 14)
+    with pytest.raises(DET.ParseError, match="Expanded XML names"):
+        _parse_observation(start + extra + "</x:a>")

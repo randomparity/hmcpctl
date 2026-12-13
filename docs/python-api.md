@@ -91,6 +91,15 @@ profile. The two SSH reads for partition descriptions and reference codes each l
 combined standard output and error to 1 MiB per command. An overrun raises
 `HMCCLIError` and returns no partial result.
 
+The facade rejects DTDs and namespace URIs longer than 256 characters in
+observed XML. Each document allows up to 1,048,576 characters across distinct
+expanded element and attribute names, including the namespace and braces.
+Repeated names count once. These limits bound namespace expansion beyond the
+transport byte limit. The longest namespace URI in the parseable tokenized REST
+fixtures was 69 characters and the largest distinct name total was 43,296.
+The shared error parser withholds diagnostics that exceed either limit and
+preserves the HTTP status.
+
 To resume a wait, retain the original HMC association, job ID and optional href together.
 On an authenticated client for that HMC, call
 `await wait_for_job(hmc, job_id, job_href=job_href)`. Check `found`, compare
