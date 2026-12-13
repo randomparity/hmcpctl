@@ -74,8 +74,9 @@ def acknowledgement(
                     hmc, element, scalar(resource, "JobID", namespace)
                 )
                 status = scalar(resource, "Status", namespace)
-                job = job_outcome(identifier, {**raw, "link": link})
-                return raw, replace(job, job_id=identifier, status=status)
+                fields = {**raw["Resource"], "JobID": identifier, "Status": status}
+                job = job_outcome(identifier, {**raw, "link": link, "Resource": fields})
+                return raw, replace(job, job=raw)
             if response.status_code != 202:
                 return raw, None
         elif response.status_code != 202 and kind:

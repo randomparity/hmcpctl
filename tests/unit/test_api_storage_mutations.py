@@ -365,3 +365,20 @@ async def test_recover_job_from_real_id_or_checked_self(mock_hmc, monkeypatch, b
         result = await mutate(hmc, "map")
     assert result.job.job_id == "J1"
     assert result.job.job_href == (JOB_URL if JOB_URL in body else None)
+
+
+@pytest.mark.parametrize("status", ["COMPLETED_OK", "COMPLETED_WITH_ERROR"])
+async def test_attributed_status_classifies_storage_outcome(
+    mock_hmc, monkeypatch, status
+):
+    setup_storage(mock_hmc, monkeypatch)
+    body = JOB.replace("<Status>RUNNING", f'<Status ksv="V1_0">{status}').replace(
+        "<JobID>", '<JobID ksv="V1_0">'
+    )
+    prepare(mock_hmc, "create").respond(202, text=body)
+    async with client() as hmc:
+        result = await mutate(hmc, "create")
+    assert result.job.job_id == "J1" and result.job.status == status
+    assert not result.job.timed_out
+    assert bool(result.job.error) == (status == "COMPLETED_WITH_ERROR")
+    assert result.job.job["Resource"]["Status"]["text"] == status
