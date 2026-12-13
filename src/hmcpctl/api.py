@@ -1,4 +1,4 @@
-"""Supported connection, inventory and job API for reusable Python consumers."""
+"""Supported connection, inventory, job and lifecycle API for reusable Python consumers."""
 
 from hmcpctl._api_inventory import (
     BootOrder,
@@ -24,6 +24,32 @@ from hmcpctl._api_inventory import (
     read_lpar_boot_order,
 )
 from hmcpctl._api_jobs import get_job, wait_for_job
+from hmcpctl._api_lifecycle import (
+    DeletedLpar,
+    LparPcieWorkflowResult,
+    ProcessorPoolObservation,
+    ProcessorSharingObservation,
+    ResourceChange,
+    VerificationStatus,
+    create_lpar,
+    delete_lpar,
+    set_lpar_memory,
+    set_lpar_ownership_description,
+    set_lpar_processors,
+)
+from hmcpctl._api_network import (
+    AdapterResult,
+    NetworkAdapterIdentity,
+    NetworkCreationVerification,
+    add_network_adapter,
+    assign_sriov_logical_port,
+    unassign_sriov_logical_port,
+)
+from hmcpctl._api_profiles import (
+    JobHandle,
+    ProfileSaveResult,
+    save_current_partition_profile,
+)
 from hmcpctl._api_sriov import list_sriov_adapters, list_sriov_logical_ports
 from hmcpctl._api_storage import (
     OpticalMapping,
@@ -35,18 +61,59 @@ from hmcpctl._api_storage import (
     list_virtual_switches,
     list_volume_groups,
 )
+from hmcpctl._api_storage_mutations import (
+    StorageMutationResult,
+    create_virtual_disk,
+    delete_virtual_disk,
+    detach_storage_mapping,
+    map_storage,
+)
 from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
 from hmcpctl.config import ConfigError, HMCConfig
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
+from hmcpctl.documents.lpar import (
+    Keylock,
+    LparReportingSettings,
+    LparResources,
+    LparSettings,
+    PartitionType,
+    SharingMode,
+)
+from hmcpctl.documents.lpar_affinity_group import AffinityGroupID
+from hmcpctl.documents.lpar_creation_memory import ExpansionFactor, LparCreationMemory
+from hmcpctl.documents.lpar_io import (
+    LparPhysicalIO,
+    ProfileIoSlot,
+    SriovLogicalPortAssignment,
+)
+from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
+from hmcpctl.documents.lpar_security_policy import LparSecurityPolicy
+from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
+from hmcpctl.documents.lpar_start import LparStartSettings
+from hmcpctl.documents.lpar_vscsi import VirtualScsiClientAdapter
+from hmcpctl.documents.lpar_vtpm import LparVtpmSettings
+from hmcpctl.documents.storage import StorageKind
 from hmcpctl.errors import (
     HMCCLIError,
     HMCError,
+    HMCOperationError,
     HMCTLSFingerprintError,
     HMCTransportError,
     HMCValidationError,
+    LparUpdateError,
 )
 from hmcpctl.jobs import JobOutcome, PollSchedule
 from hmcpctl.operations.inventory.capacity import CapacitySummary
 from hmcpctl.operations.logical.holds import HoldRefused
+from hmcpctl.operations.lpar.assignments import (
+    DedicatedPcieAssignment,
+    LparPcieAssignments,
+    VnicAssignment,
+)
+from hmcpctl.operations.lpar.creation.core import LparCreation
+from hmcpctl.operations.lpar.processor_pool import InsufficientPoolCapacityError
+from hmcpctl.operations.lpar.profiles.sync import ChangeLivesIn, ChangeLocation
+from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.operations.partition_state import PartitionState
 from hmcpctl.operations.storage.optical import OpticalMedia
 from hmcpctl.operations.systems.fleet import UnreadableSystem
@@ -54,10 +121,17 @@ from hmcpctl.operations.virtualization.pcie import (
     CapabilityState,
     InventoryResult,
     InventorySelector,
+    PcieAssignmentPartialError,
+    PcieAssignmentUnavailableError,
     ResourceKind,
     SriovAdapter,
     SriovLogicalPort,
+    SriovLogicalPortCapabilityError,
+    SriovLogicalPortChangeResult,
+    SriovLogicalPortPartialError,
+    SriovLogicalPortSnapshot,
 )
+from hmcpctl.operations.virtualization.vnic import VnicBackingSelector
 from hmcpctl.resource_identity import ResourceNotFoundError
 
 __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and errors
@@ -86,6 +160,19 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "list_sriov_logical_ports",
     "get_job",
     "wait_for_job",
+    "create_lpar",
+    "set_lpar_ownership_description",
+    "delete_lpar",
+    "set_lpar_processors",
+    "set_lpar_memory",
+    "add_network_adapter",
+    "assign_sriov_logical_port",
+    "unassign_sriov_logical_port",
+    "map_storage",
+    "detach_storage_mapping",
+    "create_virtual_disk",
+    "delete_virtual_disk",
+    "save_current_partition_profile",
     "InventorySelector",
     "InventoryResult",
     "SriovAdapter",
@@ -109,12 +196,61 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "UnreadableSystem",
     "JobOutcome",
     "PollSchedule",
+    "LparCreation",
+    "LparResources",
+    "LparSettings",
+    "LparPhysicalIO",
+    "ProfileIoSlot",
+    "SriovLogicalPortAssignment",
+    "LparReportingSettings",
+    "LparVtpmSettings",
+    "LparSecurityPolicy",
+    "LparMemoryLayout",
+    "VirtualSerialAdapter",
+    "LparCreationMemory",
+    "LparStartSettings",
+    "VirtualScsiClientAdapter",
+    "LparPcieAssignments",
+    "DedicatedPcieAssignment",
+    "VnicAssignment",
+    "VnicBackingSelector",
+    "LparPcieWorkflowResult",
+    "WorkflowStep",
+    "DeletedLpar",
+    "ResourceChange",
+    "ChangeLocation",
+    "ProcessorSharingObservation",
+    "ProcessorPoolObservation",
+    "ClientNetworkAdapterSpec",
+    "AdapterResult",
+    "NetworkCreationVerification",
+    "NetworkAdapterIdentity",
+    "SriovLogicalPortChangeResult",
+    "SriovLogicalPortSnapshot",
+    "StorageMutationResult",
+    "JobHandle",
+    "ProfileSaveResult",
     "CapabilityState",
     "ResourceKind",
     "PartitionState",
+    "PartitionType",
+    "Keylock",
+    "SharingMode",
+    "ChangeLivesIn",
+    "VerificationStatus",
+    "StorageKind",
+    "AffinityGroupID",
+    "ExpansionFactor",
     "HMCTLSFingerprintError",
     "HMCValidationError",
     "HMCCLIError",
     "ResourceNotFoundError",
     "HoldRefused",
+    "HMCOperationError",
+    "LparUpdateError",
+    "InsufficientPoolCapacityError",
+    "PcieAssignmentUnavailableError",
+    "PcieAssignmentPartialError",
+    "SriovLogicalPortCapabilityError",
+    "SriovLogicalPortPartialError",
 ]

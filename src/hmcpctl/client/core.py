@@ -846,6 +846,27 @@ class HMCClient(
         uuid_path_arguments: Mapping[str, str] | None,
         success_codes: tuple[int, ...],
     ) -> str:
+        response = await self._write_uom_response(
+            method,
+            path,
+            body,
+            resource_type,
+            include_schema_version,
+            uuid_path_arguments,
+            success_codes,
+        )
+        return response.text
+
+    async def _write_uom_response(
+        self,
+        method: str,
+        path: str,
+        body: str | bytes,
+        resource_type: str | None,
+        include_schema_version: bool,
+        uuid_path_arguments: Mapping[str, str] | None,
+        success_codes: tuple[int, ...],
+    ) -> httpx.Response:
         """Send a UOM write with an untyped Accept and a typed Content-Type (ADR 0178).
 
         V10R3 answers a typed or generic uom Accept on writes with 406, and a
@@ -863,7 +884,7 @@ class HMCClient(
         )
         if resp.status_code not in success_codes:
             raise HMCError(f"{method} {path} failed", resp.status_code, resp.text)
-        return resp.text
+        return resp
 
     async def _delete(
         self,
@@ -1674,6 +1695,23 @@ class HMCClient(
             raise ValueError(
                 "Discovery job path must match its LogicalPartition request"
             )
+        resp = await self._submit_job_response(
+            job_path, job_request_xml, schema_version=schema_version, accept=accept
+        )
+        if discovery is not None:
+            return discovery.parse(resp.content, job_path)
+        entries = parse_hmc_feed(resp.text, job_path) if resp.text else []
+        return entries[0] if entries else None
+
+    async def _submit_job_response(
+        self,
+        job_path: str,
+        job_request_xml: str,
+        *,
+        schema_version: Literal["V1_2_0"] | None = None,
+        accept: Literal["application/atom+xml", "*/*"] = "application/atom+xml",
+    ) -> httpx.Response:
+        """Preserve the full acknowledgement for clients that must check identity."""
         headers = {"Content-Type": f"{MEDIA_WEB}; type=JobRequest", "Accept": accept}
         if schema_version is not None:
             headers["X-HMC-Schema-Version"] = schema_version
@@ -1682,10 +1720,7 @@ class HMCClient(
         )
         if resp.status_code not in (200, 201, 202):
             raise HMCError(f"PUT {job_path} failed", resp.status_code, resp.text)
-        if discovery is not None:
-            return discovery.parse(resp.content, job_path)
-        entries = parse_hmc_feed(resp.text, job_path) if resp.text else []
-        return entries[0] if entries else None
+        return resp
 
     async def get_job_entry(
         self,

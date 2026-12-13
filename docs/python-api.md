@@ -20,8 +20,8 @@ only for the CLI and MCP server. Configure the
 
 ## Stable connection API
 
-`hmcpctl.api` supports six connection exports and 19 read operations, along with
-their result types and exceptions. The connection exports are `HMCClient`, `HMCConfig`,
+`hmcpctl.api` supports six connection exports and 19 read operations, plus
+13 lifecycle mutations and their types and exceptions. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
 `TLSVerificationDisabledWarning`. Entering the client’s async context authenticates
 automatically, and exiting it logs off and closes the transport.
@@ -135,6 +135,97 @@ A missing job, a timeout or a mismatched ID requires reconciliation before retry
 a change. Cancelling the wait leaves the remote job and the caller's session intact.
 See [ADR 0093](adr/0093-cross-process-job-polling-contract.md).
 
+## Lifecycle mutations
+
+These 13 coroutines act on the supplied authenticated client. Retain the HMC connection
+identity, system and partition UUIDs, intended resources and any returned job before
+continuing. Use one client serially. Cancellation, a lost response or a failed follow-up
+can leave a change in place. Reconcile against the original target before another write.
+Stop for operator review if the observations cannot distinguish the original resource
+from a replacement.
+
+### Partitions and devices
+
+- `create_lpar` accepts `LparCreation` and `LparPcieAssignments`. Keep the original
+  `lpar_uuid` even when stamping or a PCIe step fails. Check `resource_created`,
+  `ownership_stamped`, `workflow_completed`, `steps` and `warnings` separately. CLI
+  allocation or an ambiguous reply can leave the UUID unknown. A same-name lookup
+  alone cannot recover it. A required stamp can fail by exception after allocation.
+  Check `get_lpar` again before relying on a contained default profile.
+- The ownership guard reads the current description using the supplied client's
+  credentials and checks its owner against `hmc.config.agent_id`. An unowned partition
+  is eligible. A foreign or malformed ownership stamp blocks mutation. The optional
+  caller token helps correlate intent and grants no authority. Use `ownership_override=True`
+  only with operator approval on functions exposing that argument.
+  `set_lpar_ownership_description` preserves the current stamp and caller prefix
+  for plain text. A complete stamp can hand over ownership. An override writes
+  the entire field. Confirm the full description after a handover.
+- `set_lpar_processors` and `set_lpar_memory` accept `LparResources`. Re-read after
+  an ETag conflict and rebuild the requested edit. For processor sharing and pool
+  changes inspect `sharing.workflow_completed` and the separate submission,
+  configuration, runtime and pool observations. Matching configuration after an
+  uncertain submission cannot prove what caused the match. `change_location` describes
+  profile synchronization. Verify saved settings and guest effects independently.
+- `add_network_adapter` accepts a `ClientNetworkAdapterSpec`. Compare the independent
+  `adapter` identity and any `creation_verification` fields with the intended values.
+  A missing identity or incomplete readback requires reconciliation.
+  `assign_sriov_logical_port` and `unassign_sriov_logical_port` take an exact
+  `InventorySelector` and profile name. Supply a decimal capacity percentage on
+  assignment. Check effective state and profile state separately, including the
+  result carried by `SriovLogicalPortPartialError`.
+- `delete_lpar` requires an inactive partition. Retain the returned UUID. To prove
+  absence, call `get_lpar(hmc, original_uuid)` **without system scope** on the
+  original HMC and require `HMCError.status_code == 404`. An empty body, missing
+  inventory row or name lookup cannot establish deletion.
+
+### Storage
+
+Serialize all writers to a volume group through the edit and readback. Firmware
+can ignore `If-Match`. Keep your own record of disk ownership. The partition stamp
+does not protect an unattached disk.
+
+- `create_virtual_disk` takes a fresh name and a positive whole GiB expressed in
+  MiB. Check the complete `list_volume_groups` disk inventory for the exact group,
+  name, device identity and expected size. A `disks` value of `None` means unavailable.
+- `map_storage` binds a `VirtualDisk` or `PhysicalVolume` to an authorized client on
+  the same system. Confirm the VIOS, client, backing and target independently before
+  reuse. Stop for operator inspection if the available reads cannot show that binding.
+- `detach_storage_mapping` selects an exact `server-adapter/target-device` pair
+  and authorizes its client. `delete_virtual_disk` checks references before removing
+  one disk. With no job these two calls require a fresh absence observation before
+  returning. The mapping and its backing disk have separate lifetimes.
+
+For all four calls, a returned `result.job` means acceptance. Retain
+`JobHandle(result.job.job_id, result.job.job_href)` with the connection identity,
+wait explicitly and check the original resource again before dependent destruction.
+An asynchronous change without usable identity or the required removal proof raises
+`HMCOperationError`. Never make a second submission to discover the first outcome.
+
+### Saving current configuration
+
+`save_current_partition_profile` requires HMC 10.3.1060 or later and a fresh name
+on a logical partition. Coordinate all partition, profile and system-profile writers
+from assembly through activation. Passing `exclusive_writer_window=True`
+acknowledges that coordination. The library acquires no lock.
+
+1. Record the intended configuration and fresh name. Submit once with
+   `phase="submit"`. The function rechecks ownership and name availability,
+   leaves default and sync settings alone and returns without polling.
+2. Persist `result.job` with the exact HMC, target UUIDs and name. For a known
+   handle, use `wait_for_job` explicitly and check the returned identity and status.
+   An unknown submission allows read-only reconciliation. Without a handle,
+   name visibility alone cannot prove execution.
+3. Call the same function with `phase="verify"`, the original handle as `job`,
+   the original selectors and the writer acknowledgement. It performs bounded
+   reads. Check for `execution == "completed"`, `verification == "verified"` and
+   a populated `profile`. Inspect `mismatched_fields`, `unavailable_fields` and
+   diagnostics on a stop. A pending job, stale handle or incomplete predicate
+   gives no authority to repeat the save.
+4. Before selecting the profile UUID, independently check the observed live
+   Ethernet, disk and optical identities against your recorded intent again.
+   The library compares saved settings to live configuration and checks for
+   drift. Only the caller can establish that those resources are the ones intended.
+
 ## TLS default warning
 
 When `HMCClient(HMCConfig())` takes `HMC_VERIFY_SSL=false` from the field default,
@@ -167,5 +258,5 @@ report = await fetch_capacity_report(hmc)
 The consumer-facing domain leaves declare their exports in `__all__`. A star import
 selects those names. Existing explicit imports continue to resolve.
 
-Use `hmcpctl.api` for the supported reads listed above. The original connection
+Use `hmcpctl.api` for the supported reads and mutations listed above. The original connection
 boundary is documented in [ADR 0118](adr/0118-core-library-facade.md).

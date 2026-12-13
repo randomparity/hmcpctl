@@ -2,19 +2,33 @@
 
 import dataclasses
 import inspect
-from typing import get_args
+from types import UnionType
+from typing import Literal, Union, get_args, get_origin
+
+from pydantic import StrictBool, StrictInt, StrictStr
 
 from hmcpctl import api
 from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
 from hmcpctl.config import ConfigError, HMCConfig
+from hmcpctl.documents.lpar_affinity_group import AffinityGroupID
+from hmcpctl.documents.lpar_creation_memory import ExpansionFactor
 from hmcpctl.errors import (
     HMCCLIError,
     HMCError,
+    HMCOperationError,
     HMCTLSFingerprintError,
     HMCTransportError,
     HMCValidationError,
+    LparUpdateError,
 )
 from hmcpctl.operations.logical.holds import HoldRefused
+from hmcpctl.operations.lpar.processor_pool import InsufficientPoolCapacityError
+from hmcpctl.operations.virtualization.pcie import (
+    PcieAssignmentPartialError,
+    PcieAssignmentUnavailableError,
+    SriovLogicalPortCapabilityError,
+    SriovLogicalPortPartialError,
+)
 from hmcpctl.resource_identity import ResourceNotFoundError
 
 OPERATIONS = {
@@ -87,6 +101,69 @@ OPERATIONS = {
         "(hmc: HMCClient, job_id: str, *, job_href: str | None = None, "
         "polling_factory: Callable[[], PollSchedule] | None = None) -> "
         "JobOutcome"
+    ),
+    "create_lpar": (
+        "(hmc: HMCClient, system_name_or_uuid: str, creation: LparCreation, "
+        "assignments: LparPcieAssignments) -> LparPcieWorkflowResult"
+    ),
+    "set_lpar_ownership_description": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, description: str, *, "
+        "system_name_or_uuid: str, ownership_override: bool = False) -> "
+        "LparDescription"
+    ),
+    "delete_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: str, "
+        "ownership_override: bool = False) -> DeletedLpar"
+    ),
+    "set_lpar_processors": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, resources: LparResources, *, "
+        "system_name_or_uuid: str | None = None, ownership_override: bool = False) "
+        "-> ResourceChange"
+    ),
+    "set_lpar_memory": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, resources: LparResources, *, "
+        "system_name_or_uuid: str | None = None, ownership_override: bool = False) "
+        "-> ResourceChange"
+    ),
+    "add_network_adapter": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, spec: ClientNetworkAdapterSpec, *,"
+        " system_name_or_uuid: str | None = None, ownership_override: bool = False) "
+        "-> AdapterResult"
+    ),
+    "assign_sriov_logical_port": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, selector: InventorySelector, "
+        "capacity_percent: Decimal, *, system_name_or_uuid: str, profile_name: str, "
+        "ownership_override: bool = False) -> SriovLogicalPortChangeResult"
+    ),
+    "unassign_sriov_logical_port": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, selector: InventorySelector, *, "
+        "system_name_or_uuid: str, profile_name: str, ownership_override: bool = "
+        "False) -> SriovLogicalPortChangeResult"
+    ),
+    "map_storage": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, lpar_name_or_uuid: str, *, "
+        "system_name_or_uuid: str | None = None, kind: StorageKind, storage_name: "
+        "str, target: str | None = None, ownership_override: bool = False) -> "
+        "StorageMutationResult"
+    ),
+    "detach_storage_mapping": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, mapping_id: str, *, "
+        "system_name_or_uuid: str | None = None, ownership_override: bool = False) "
+        "-> StorageMutationResult"
+    ),
+    "create_virtual_disk": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: str, name: str, "
+        "capacity_mib: int, *, system_name_or_uuid: str | None = None) -> "
+        "StorageMutationResult"
+    ),
+    "delete_virtual_disk": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: str, disk_name: str, *, "
+        "system_name_or_uuid: str | None = None) -> StorageMutationResult"
+    ),
+    "save_current_partition_profile": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, name: str, *, system_name_or_uuid:"
+        " str, exclusive_writer_window: bool = False, phase: Literal['submit', "
+        "'verify'] = 'submit', job: JobHandle | None = None) -> ProfileSaveResult"
     ),
 }
 FIELDS = {
@@ -230,6 +307,279 @@ FIELDS = {
         "job_href: str | None",
     ),
     "PollSchedule": ("timeout_seconds: int", "poll_interval: int"),
+    "LparCreation": (
+        "name: str",
+        "partition_type: PartitionType",
+        "resources: LparResources",
+        "partition_id: int | None = None",
+        "keylock: Keylock | None = None",
+        "max_virtual_slots: int | None = None",
+        "caller_token: str | None = None",
+        "stamp_policy: Literal['best-effort', 'required'] = 'best-effort'",
+        "apply_profile: bool | None = None",
+        "settings: LparSettings = factory(LparSettings)",
+        "physical_io: LparPhysicalIO = factory(LparPhysicalIO)",
+        "creation_sriov: tuple[SriovLogicalPortAssignment, ...] = ()",
+        "reporting_settings: LparReportingSettings = factory(LparReportingSettings)",
+        "vtpm_settings: LparVtpmSettings = factory(LparVtpmSettings)",
+        "security_policy: LparSecurityPolicy = factory(LparSecurityPolicy)",
+        "hardware_mem_encryption: bool | None = None",
+        "hardware_mem_expansion: bool | None = None",
+        "memory_layout: LparMemoryLayout = factory(LparMemoryLayout)",
+        "virtual_serial_adapters: tuple[VirtualSerialAdapter, ...] = ()",
+        "creation_memory: LparCreationMemory = factory(LparCreationMemory)",
+        "affinity_group_id: AffinityGroupID | None = None",
+        "start_settings: LparStartSettings = factory(LparStartSettings)",
+        "virtual_scsi_adapters: tuple[VirtualScsiClientAdapter, ...] = ()",
+    ),
+    "LparResources": (
+        "min_memory: int | None = None",
+        "desired_memory: int | None = None",
+        "max_memory: int | None = None",
+        "dedicated: bool | None = None",
+        "min_procs: float | None = None",
+        "desired_procs: float | None = None",
+        "max_procs: float | None = None",
+        "min_vcpus: int | None = None",
+        "desired_vcpus: int | None = None",
+        "max_vcpus: int | None = None",
+        "sharing_mode: SharingMode | None = None",
+        "uncapped: bool | None = None",
+        "uncapped_weight: StrictInt | None = None",
+        "shared_processor_pool: StrictInt | StrictStr | None = None",
+    ),
+    "LparSettings": (
+        "allow_perf_collection: StrictBool | None = None",
+        "lpar_avail_priority: StrictInt | None = None",
+        "time_ref: StrictBool | None = None",
+        "simplified_remote_restart_capable: StrictBool | None = None",
+        "migration_disabled: StrictBool | None = None",
+        "powervm_mgmt_capable: StrictBool | None = None",
+        "kvm_capable: StrictBool | None = None",
+    ),
+    "LparPhysicalIO": (
+        "io_slots: tuple[ProfileIoSlot, ...] = ()",
+        "lpar_io_pool_ids: tuple[str, ...] = ()",
+        "load_source_slot: str | None = None",
+        "alt_restart_device_slot: str | None = None",
+        "console_slot: str | None = None",
+        "alt_console_slot: str | None = None",
+        "op_console_slot: str | None = None",
+        "virtual_opti_pool_id: StrictInt | None = None",
+    ),
+    "ProfileIoSlot": (
+        "drc_index: str",
+        "pool_id: str | None",
+        "is_required: StrictBool",
+    ),
+    "SriovLogicalPortAssignment": (
+        "profile_name: str",
+        "adapter_id: str",
+        "physical_port_id: str",
+        "logical_port_id: str",
+        "capacity_percent: Decimal",
+    ),
+    "LparReportingSettings": (
+        "ipl_source: Literal['a', 'b', 'c', 'd'] | None = None",
+        "os400_restricted_io_mode: StrictBool | None = None",
+        "work_group_id: StrictInt | Literal['none'] | None = None",
+        "electronic_err_reporting: StrictBool | None = None",
+        "redundant_err_path_reporting: StrictBool | None = None",
+    ),
+    "LparVtpmSettings": (
+        "vtpm_enabled: StrictBool | None = None",
+        "vtpm_version: StrictStr | None = None",
+        "vtpm_encryption: StrictStr | None = None",
+    ),
+    "LparSecurityPolicy": (
+        "secure_boot: StrictInt | None = None",
+        "keystore_kbytes: StrictInt | None = None",
+        "keystore_signed_updates: StrictBool | None = None",
+        "linux_dynamic_key_secure_boot: StrictBool | None = None",
+        "keystore_signed_updates_without_verification: StrictBool | None = None",
+    ),
+    "LparMemoryLayout": (
+        "min_num_huge_pages: StrictInt | None = None",
+        "desired_num_huge_pages: StrictInt | None = None",
+        "max_num_huge_pages: StrictInt | None = None",
+        "hpt_ratio: StrictStr | None = None",
+        "ppt_ratio: StrictStr | None = None",
+        "kvm_reserved_mem_percent: Decimal | None = None",
+    ),
+    "VirtualSerialAdapter": (
+        "local_slot: StrictInt",
+        "role: Literal['client', 'server']",
+        "is_required: StrictBool",
+        "supports_hmc: StrictInt | None = None",
+        "remote_lpar_id: StrictInt | None = None",
+        "remote_lpar_name: StrictStr | None = None",
+        "remote_slot: StrictInt | None = None",
+    ),
+    "LparCreationMemory": (
+        "mem_mode: Literal['ded', 'shared'] | None = None",
+        "desired_io_entitled_mem: StrictInt | Literal['auto'] | None = None",
+        "mem_weight: StrictInt | None = None",
+        "primary_paging_vios_name: StrictStr | None = None",
+        "primary_paging_vios_id: StrictInt | None = None",
+        "secondary_paging_vios_name: StrictStr | None = None",
+        "secondary_paging_vios_id: StrictInt | Literal['none'] | None = None",
+        "mem_expansion: ExpansionFactor | None = None",
+    ),
+    "LparStartSettings": (
+        "auto_start: StrictBool | None = None",
+        "boot_mode: Literal['norm', 'dd', 'ds', 'of', 'sms'] | None = None",
+        "power_ctrl_lpar_ids: tuple[StrictInt, ...] | None = None",
+        "power_ctrl_lpar_names: tuple[StrictStr, ...] | None = None",
+        "conn_monitoring: StrictBool | None = None",
+    ),
+    "VirtualScsiClientAdapter": (
+        "local_slot: StrictInt",
+        "remote_slot: StrictInt",
+        "is_required: StrictBool",
+        "remote_lpar_id: StrictInt | None = None",
+        "remote_lpar_name: StrictStr | None = None",
+    ),
+    "LparPcieAssignments": (
+        "dedicated: tuple[DedicatedPcieAssignment, ...] = factory(tuple)",
+        "sriov: tuple[SriovLogicalPortAssignment, ...] = factory(tuple)",
+        "vnics: tuple[VnicAssignment, ...] = factory(tuple)",
+    ),
+    "DedicatedPcieAssignment": ("profile_name: str", "drc_index: str"),
+    "VnicAssignment": ("backing: VnicBackingSelector", "port_vlan_id: int"),
+    "VnicBackingSelector": (
+        "vios_name: str",
+        "vios_lpar_id: str",
+        "adapter_id: str",
+        "physical_port_id: str",
+        "capacity_percent: Decimal",
+    ),
+    "LparPcieWorkflowResult": (
+        "resource_created: bool",
+        "workflow_completed: bool",
+        "lpar: Mapping[str, object] | None",
+        "ownership_stamped: bool | None",
+        "steps: tuple[WorkflowStep, ...]",
+        "warnings: tuple[str, ...]",
+        "lpar_uuid: str | None = None",
+        "default_profile: PartitionProfileIdentity | None = None",
+        "profile_source: Literal['ok', 'unavailable', 'not_applicable'] = 'not_applicable'",
+    ),
+    "WorkflowStep": (
+        "step: str",
+        "status: Literal['ok', 'error', 'skipped', 'dry_run']",
+        "result: Any = None",
+        "job: JobOutcome | None = None",
+    ),
+    "DeletedLpar": ("lpar_uuid: str",),
+    "ResourceChange": (
+        "resource: Mapping[str, object] | None",
+        "change_location: ChangeLocation",
+        "warnings: tuple[str, ...]",
+        "sharing: ProcessorSharingObservation | None = None",
+    ),
+    "ChangeLocation": (
+        "current_profile_sync: str | None",
+        "lives_in: ChangeLivesIn",
+        "profile_name: str | None = None",
+    ),
+    "ProcessorSharingObservation": (
+        "completion_scope: Literal['current-configuration']",
+        "outcome: Literal['applied', 'partial', 'rejected', 'unverified']",
+        "workflow_completed: bool",
+        "submission_status: Literal['acknowledged', 'rejected', 'unknown', 'not-needed']",
+        "configuration_verification: VerificationStatus",
+        "runtime_verification: VerificationStatus",
+        "before: Mapping[str, object]",
+        "after: Mapping[str, object] | None",
+        "expected: Mapping[str, object]",
+        "submission_error: str | None",
+        "read_error: str | None",
+        "warnings: tuple[str, ...]",
+        "pool_assignment: ProcessorPoolObservation | None = None",
+    ),
+    "ProcessorPoolObservation": (
+        "target_pool_id: int",
+        "configured: VerificationStatus",
+        "current: VerificationStatus",
+        "membership: VerificationStatus",
+        "saved_profile: VerificationStatus",
+        "running: VerificationStatus",
+    ),
+    "ClientNetworkAdapterSpec": (
+        "port_vlan_id: int",
+        "slot_number: int | None = None",
+        "virtual_switch_id: int | None = None",
+        "tagged: bool = False",
+        "mac_address: str | None = None",
+        "addl_vlan_ids: list[int] | None = None",
+        "allowed_os_mac_addrs: list[str] | Literal['all', 'none'] | None = None",
+        "qos_priority: int | Literal['none'] | None = None",
+        "vsi_manager_id: int | None = None",
+        "vsi_type_id: int | None = None",
+        "vsi_type_version: int | None = None",
+    ),
+    "AdapterResult": (
+        "lpar_uuid: str",
+        "resource: Mapping[str, object] | None",
+        "change_location: ChangeLocation",
+        "creation_verification: NetworkCreationVerification | None = None",
+        "adapter: NetworkAdapterIdentity | None = None",
+    ),
+    "NetworkCreationVerification": (
+        "status: Literal['verified', 'mismatched', 'unavailable']",
+        "checked_fields: tuple[str, ...]",
+        "mismatched_fields: tuple[str, ...]",
+        "unavailable_fields: tuple[str, ...]",
+    ),
+    "NetworkAdapterIdentity": (
+        "uuid: str | None",
+        "mac: str | None",
+        "port_vlan_id: int | None",
+        "slot_number: int | None",
+        "virtual_switch_id: int | None",
+    ),
+    "SriovLogicalPortChangeResult": (
+        "operation: Literal['assign', 'unassign']",
+        "path: Literal['dynamic', 'profile']",
+        "changed: bool",
+        "selector: InventorySelector",
+        "effective_before: SriovLogicalPortSnapshot | None",
+        "effective_after: SriovLogicalPortSnapshot | None",
+        "profile_before: str | None",
+        "profile_after: str | None",
+        "output: str",
+    ),
+    "SriovLogicalPortSnapshot": (
+        "adapter_id: str",
+        "physical_port_id: str",
+        "logical_port_id: str",
+        "owner_lpar: str",
+        "owner_lpar_id: str",
+        "capacity_percent: Decimal",
+        "functional_state: str",
+    ),
+    "StorageMutationResult": (
+        "raw: object",
+        "job: JobOutcome | None = None",
+        "lpar_uuid: str | None = None",
+        "change_location: ChangeLocation | None = None",
+        "resource: Mapping[str, object] | None = None",
+    ),
+    "JobHandle": ("job_id: str", "job_href: str | None"),
+    "ProfileSaveResult": (
+        "system_uuid: str",
+        "lpar_uuid: str",
+        "profile_name: str",
+        "profile: PartitionProfileIdentity | None",
+        "job: JobHandle | None",
+        "execution: Literal['submitted', 'completed', 'rejected', 'unknown']",
+        "verification: Literal['verified', 'mismatched', 'unavailable', 'not_checked']",
+        "checked_fields: tuple[str, ...]",
+        "mismatched_fields: tuple[str, ...]",
+        "unavailable_fields: tuple[str, ...]",
+        "return_code: str | None = None",
+        "diagnostics: tuple[str, ...] = ()",
+    ),
 }
 LITERALS = {
     "CapabilityState": ("available", "capability-unavailable"),
@@ -255,6 +605,23 @@ LITERALS = {
         "resuming",
         "Unknown",
     ),
+    "PartitionType": ("AIX/Linux", "OS400"),
+    "Keylock": ("normal", "manual"),
+    "SharingMode": (
+        "capped",
+        "uncapped",
+        "keep_idle_procs",
+        "share_idle_procs",
+        "share_idle_procs_active",
+        "share_idle_procs_always",
+    ),
+    "ChangeLivesIn": (
+        "current-configuration",
+        "current-configuration-and-profile",
+        "unknown",
+    ),
+    "VerificationStatus": ("matched", "mismatched", "unavailable"),
+    "StorageKind": ("PhysicalVolume", "VirtualDisk"),
 }
 EXPECTED_EXPORTS = [
     "HMCClient",
@@ -266,11 +633,20 @@ EXPECTED_EXPORTS = [
     *OPERATIONS,
     *FIELDS,
     *LITERALS,
+    "AffinityGroupID",
+    "ExpansionFactor",
     "HMCTLSFingerprintError",
     "HMCValidationError",
     "HMCCLIError",
     "ResourceNotFoundError",
     "HoldRefused",
+    "HMCOperationError",
+    "LparUpdateError",
+    "InsufficientPoolCapacityError",
+    "PcieAssignmentUnavailableError",
+    "PcieAssignmentPartialError",
+    "SriovLogicalPortCapabilityError",
+    "SriovLogicalPortPartialError",
 ]
 
 
@@ -295,33 +671,77 @@ def check_operation(name: str) -> None:
     assert str(normalized) == OPERATIONS[name]
 
 
+def _field_type(annotation):
+    """Normalize eager types without depending on interpreter or validator repr."""
+    if isinstance(annotation, str):
+        return annotation
+    aliases = (
+        (StrictInt, "StrictInt"),
+        (StrictBool, "StrictBool"),
+        (StrictStr, "StrictStr"),
+        (ExpansionFactor, "ExpansionFactor"),
+    )
+    for alias, name in aliases:
+        if annotation == alias:
+            return name
+    if annotation is type(None):
+        return "None"
+    if annotation is Ellipsis:
+        return "..."
+    origin = get_origin(annotation)
+    if origin in (UnionType, Union):
+        return " | ".join(map(_field_type, get_args(annotation)))
+    if origin is Literal:
+        return "Literal[" + ", ".join(map(repr, get_args(annotation))) + "]"
+    if origin is tuple:
+        return "tuple[" + ", ".join(map(_field_type, get_args(annotation))) + "]"
+    assert isinstance(annotation, type)
+    return annotation.__name__
+
+
 def check_model(name: str) -> None:
     model = getattr(api, name)
     assert model.__dataclass_params__.frozen
     actual = []
-    parameters = []
-    for field in dataclasses.fields(model):
+    parameters = inspect.signature(model).parameters
+    fields = dataclasses.fields(model)
+    assert tuple(parameters) == tuple(field.name for field in fields)
+    for field in fields:
+        parameter = parameters[field.name]
         assert field.init and not field.kw_only
-        assert field.default_factory is dataclasses.MISSING
-        default = (
-            "" if field.default is dataclasses.MISSING else f" = {field.default!r}"
-        )
-        actual.append(f"{field.name}: {field.type}{default}")
-        parameters.append(
-            inspect.Parameter(
-                field.name,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                annotation=field.type,
-                default=inspect.Parameter.empty
-                if field.default is dataclasses.MISSING
-                else field.default,
-            )
-        )
+        assert parameter.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+        assert parameter.annotation == field.type
+        if field.default_factory is not dataclasses.MISSING:
+            factory = field.default_factory
+            assert factory is tuple or factory is getattr(api, factory.__name__)
+            assert repr(parameter.default) == "<factory>"
+            default = f" = factory({factory.__name__})"
+        elif field.default is dataclasses.MISSING:
+            assert parameter.default is inspect.Parameter.empty
+            default = ""
+        else:
+            assert type(parameter.default) is type(field.default)
+            assert parameter.default == field.default
+            default = f" = {field.default!r}"
+        actual.append(f"{field.name}: {_field_type(field.type)}{default}")
     assert tuple(actual) == FIELDS[name]
-    assert list(inspect.signature(model).parameters.values()) == parameters
 
 
 def check_errors() -> None:
+    assert api.HMCOperationError is HMCOperationError
+    assert issubclass(api.HMCOperationError, api.HMCError)
+    assert api.LparUpdateError is LparUpdateError
+    assert issubclass(api.LparUpdateError, api.HMCError)
+    assert api.InsufficientPoolCapacityError is InsufficientPoolCapacityError
+    assert issubclass(api.InsufficientPoolCapacityError, api.HMCValidationError)
+    assert api.PcieAssignmentUnavailableError is PcieAssignmentUnavailableError
+    assert issubclass(api.PcieAssignmentUnavailableError, api.HMCValidationError)
+    assert api.PcieAssignmentPartialError is PcieAssignmentPartialError
+    assert issubclass(api.PcieAssignmentPartialError, api.HMCOperationError)
+    assert api.SriovLogicalPortCapabilityError is SriovLogicalPortCapabilityError
+    assert issubclass(api.SriovLogicalPortCapabilityError, api.HMCValidationError)
+    assert api.SriovLogicalPortPartialError is SriovLogicalPortPartialError
+    assert issubclass(api.SriovLogicalPortPartialError, api.HMCOperationError)
     assert api.HMCCLIError is HMCCLIError
     assert api.HMCTLSFingerprintError is HMCTLSFingerprintError
     assert api.HMCValidationError is HMCValidationError
@@ -337,6 +757,8 @@ def check_errors() -> None:
 
 
 def check_connection() -> None:
+    assert api.AffinityGroupID is AffinityGroupID
+    assert api.ExpansionFactor is ExpansionFactor
     assert api.__all__ == EXPECTED_EXPORTS
     assert api.HMCClient is HMCClient
     assert api.HMCConfig is HMCConfig

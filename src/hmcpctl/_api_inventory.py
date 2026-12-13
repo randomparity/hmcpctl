@@ -10,7 +10,10 @@ from typing import Any, Literal
 from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
+import httpx
+
 from hmcpctl._api_xml import (
+    created_document,
     flatten,
     observed_document,
     observed_entry,
@@ -529,7 +532,12 @@ _Partition = tuple[ResourceSnapshot, Element]
 
 
 async def _partition_documents(
-    hmc: HMCClient, uuid: str | None, kind: str, *, name: str | None = None
+    hmc: HMCClient,
+    uuid: str | None,
+    kind: str,
+    *,
+    name: str | None = None,
+    require_body: bool = False,
 ) -> list[tuple[Element, Element]]:
     arguments = {}
     if uuid is not None:
@@ -546,7 +554,7 @@ async def _partition_documents(
         uuid_path_arguments=arguments,
         headers=hmc._uom_headers(kind),
     )
-    return observed_feed(response, path, _UOM + kind)
+    return observed_feed(response, path, _UOM + kind, require_body=require_body)
 
 
 async def _check_empty_feed(
@@ -574,8 +582,11 @@ async def _partitions(
     *,
     name: str | None = None,
     omitted: list[UnreadableSystem] | None = None,
+    require_body: bool = False,
 ) -> tuple[_Partition, ...]:
-    entries = await _partition_documents(hmc, uuid, kind, name=name)
+    entries = await _partition_documents(
+        hmc, uuid, kind, name=name, require_body=require_body
+    )
     if not entries:
         if uuid is not None:
             await _check_empty_feed(hmc, uuid, kind, omitted)
@@ -679,6 +690,13 @@ def _profile_identity(
 
 
 async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, str]:
+    profiles = await _contained_profiles(hmc, parent, system)
+    return {name: record[0] for name, record in profiles.items()}
+
+
+async def _contained_profiles(
+    hmc: HMCClient, parent: str, system: str, *, require_body: bool = False
+) -> dict[str, tuple[str, Element]]:
     path = profile_path("LogicalPartition", parent)
     response = await hmc._request_with_uuid_path_arguments(
         "GET",
@@ -687,7 +705,7 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
         headers=hmc._uom_headers("LogicalPartitionProfile"),
     )
     tag = _UOM + "LogicalPartitionProfile"
-    rows = observed_feed(response, path, tag)
+    rows = observed_feed(response, path, tag, require_body=require_body)
     if len(rows) > profile_inventory._MAX_PROFILES:
         raise ValueError("Profile inventory exceeds its entry limit")
     ids = []
@@ -736,7 +754,7 @@ async def _profile_names(hmc: HMCClient, parent: str, system: str) -> dict[str, 
             or scalar(profile, "ProfileName") != name
         ):
             raise ValueError("Profile name differs between feed and detail")
-        names[name] = uuid
+        names[name] = (uuid, profile)
     return names
 
 
@@ -842,7 +860,7 @@ async def _detail(
     advanced: bool = False,
     pending: bool = False,
 ) -> tuple[ResourceSnapshot, Element] | None:
-    uuid, name = selected
+    uuid = selected[0]
     path = f"/rest/api/uom/LogicalPartition/{uuid}"
     if advanced:
         path += "?group=Advanced"
@@ -854,18 +872,38 @@ async def _detail(
             "LogicalPartition", include_schema_version=not pending
         ),
     )
-    observed = observed_document(response, path, {_UOM + "LogicalPartition"})
+    return _partition_detail(hmc, selected, system, response, path)
+
+
+def _partition_uuid(entry: dict[str, Any], resource: Element) -> str | None:
+    return (
+        entry["UUID"]
+        or optional_scalar(resource, UOM_NS, "Metadata/Atom/AtomID")
+        or optional_scalar(resource, UOM_NS, "PartitionUUID")
+    )
+
+
+def _partition_detail(
+    hmc: HMCClient,
+    selected: tuple[str, str | None],
+    system: str | None,
+    response: httpx.Response,
+    path: str,
+) -> tuple[ResourceSnapshot, Element] | None:
+    uuid, name = selected
+    tag = _UOM + "LogicalPartition"
+    observed = (
+        created_document(response, tag)
+        if response.request.method == "POST"
+        else observed_document(response, path, {tag})
+    )
     if observed is None:
         return None
     element, resource = observed
     try:
         _check_partition_resource(resource)
         entry = flatten(element, resource)
-        observed_uuid = (
-            entry["UUID"]
-            or optional_scalar(resource, UOM_NS, "Metadata/Atom/AtomID")
-            or optional_scalar(resource, UOM_NS, "PartitionUUID")
-        )
+        observed_uuid = _partition_uuid(entry, resource)
     except ValueError as error:
         raise HMCError(
             "Ambiguous logical partition identity. Refresh inventory."

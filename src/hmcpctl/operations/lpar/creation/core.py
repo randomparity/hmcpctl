@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple, NoReturn
 
@@ -222,6 +223,7 @@ async def _create_via_cli(
     controller_mode: bool = False,
     memory_admission: CreationMemoryAdmission | None = None,
     start_admission: StartAdmission | None = None,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationSubmission:
     """Create with ``mksyscfg``, apply its profile, and read the partition back.
 
@@ -277,8 +279,8 @@ async def _create_via_cli(
                 else _CONTROLLER_CREATE_CONFIGURED,
             )
         try:
-            created_lpar = await hmc.find_partition_by_name(
-                creation.name, system_uuid=system_uuid
+            created_lpar = await _creation_lookup(
+                hmc, system_uuid, creation.name, evidence
             )
         except HMCError as exc:
             return _CreationSubmission(
@@ -453,20 +455,42 @@ async def create_and_stamp_lpar(
     return _compose_creation_result(result, observations)
 
 
+@dataclass
+class CreationEvidence:
+    """Submission facts that follow-up reads cannot recover or supersede."""
+
+    submit: Callable[[HMCClient, str, str, str], Awaitable[dict[str, Any] | None]]
+    lookup: Callable[[HMCClient, str, str], Awaitable[dict[str, Any] | None]]
+    uuid: str | None = None
+    tls_aborted: bool = False
+
+    def abort(self) -> None:
+        self.tls_aborted = True
+
+
+async def _creation_lookup(
+    hmc: HMCClient, system_uuid: str, name: str, evidence: CreationEvidence | None
+) -> dict[str, Any] | None:
+    if evidence is not None:
+        return await evidence.lookup(hmc, system_uuid, name)
+    return await hmc.find_partition_by_name(name, system_uuid=system_uuid)
+
+
 async def _create_and_stamp_lpar(
     hmc: HMCClient,
     system_name_or_uuid: str,
     creation: LparCreation,
     *,
     preflight_assignments: LparPcieAssignments | None = None,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationCompletion:
     validate_lpar_creation(creation)
     inputs = _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile)
     features = await _admit_lpar_creation(
-        hmc, system_name_or_uuid, creation, inputs, preflight_assignments
+        hmc, system_name_or_uuid, creation, inputs, preflight_assignments, evidence
     )
     submission = await _submit_lpar_creation(
-        hmc, system_name_or_uuid, creation, features
+        hmc, system_name_or_uuid, creation, features, evidence
     )
     return await _complete_lpar_creation(
         hmc,
@@ -474,6 +498,7 @@ async def _create_and_stamp_lpar(
         creation,
         features,
         submission,
+        evidence=evidence,
     )
 
 
@@ -483,6 +508,7 @@ async def _admit_lpar_creation(
     creation: LparCreation,
     inputs: _CreationFeatureInputs,
     preflight_assignments: LparPcieAssignments | None,
+    evidence: CreationEvidence | None,
 ) -> _CreationFeatureCoordinator:
     """Validate local assignments before resolving or admitting remote resources."""
     role_requested = roles_requested(creation.settings)
@@ -503,7 +529,7 @@ async def _admit_lpar_creation(
     )
     # Scoped: the HMC-wide search misses partitions on a system it cannot
     # read (#1309), and the scoped feed refuses a non-operating system.
-    existing = await hmc.find_partition_by_name(creation.name, system_uuid=system_uuid)
+    existing = await _creation_lookup(hmc, system_uuid, creation.name, evidence)
     if existing:
         raise ValueError(
             f"An LPAR named {creation.name!r} already exists "
@@ -551,6 +577,7 @@ async def _submit_lpar_creation(
     system_name_or_uuid: str,
     creation: LparCreation,
     features: _CreationFeatureCoordinator,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationSubmission:
     """Select native creation or REST with only the established refusal fallback."""
     system_uuid = features.system_uuid
@@ -584,6 +611,7 @@ async def _submit_lpar_creation(
             features,
             defer_apply=defer_apply,
             native_readback=native_readback,
+            evidence=evidence,
         )
     document = build_lpar_document(
         name=creation.name,
@@ -594,7 +622,14 @@ async def _submit_lpar_creation(
         max_virtual_slots=creation.max_virtual_slots,
     )
     try:
-        created_lpar = await hmc.create_logical_partition(system_uuid, document)
+        if evidence is None:
+            created_lpar = await hmc.create_logical_partition(system_uuid, document)
+        else:
+            created_lpar = await evidence.submit(
+                hmc, system_uuid, document, creation.name
+            )
+            if created_lpar:
+                evidence.uuid = created_lpar["UUID"]
     except HMCError as exc:
         if not _rest_create_refused(exc):
             raise
@@ -610,6 +645,7 @@ async def _submit_lpar_creation(
             creation,
             defer_apply=defer_apply,
             native_readback=native_readback,
+            evidence=evidence,
         )
     if creation.apply_profile is True:
         apply_step = WorkflowStep("apply_profile", "skipped", _REST_CREATE_CONFIGURED)
@@ -626,6 +662,7 @@ async def _submit_native_creation(
     *,
     defer_apply: bool,
     native_readback: bool,
+    evidence: CreationEvidence | None,
 ) -> _CreationSubmission:
     """Preserve feature-specific ambiguous-submission diagnostics and causes."""
     role_requested = roles_requested(creation.settings)
@@ -642,6 +679,7 @@ async def _submit_native_creation(
             creation,
             defer_apply=defer_apply,
             native_readback=native_readback,
+            evidence=evidence,
             controller_mode=features.controller_mode,
             memory_admission=features.memory_admission,
             start_admission=features.start_admission,
@@ -703,6 +741,8 @@ async def _complete_lpar_creation(
     creation: LparCreation,
     features: _CreationFeatureCoordinator,
     submission: _CreationSubmission,
+    *,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationCompletion:
     """Confirm, stamp, observe and apply, retaining facts at the TLS cutoff."""
     (
@@ -806,6 +846,8 @@ async def _complete_lpar_creation(
             features.snapshot().observations,
         )
     except HMCTLSFingerprintError:
+        if evidence is not None:
+            evidence.abort()
         observations = features.snapshot()
         return _tls_aborted_creation(
             replace(result, lpar=features.entry),

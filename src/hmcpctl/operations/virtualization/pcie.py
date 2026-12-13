@@ -16,7 +16,10 @@ from hmcpctl.documents.lpar_io import (
     validate_capacity_percent,
 )
 from hmcpctl.errors import HMCOperationError, HMCValidationError
-from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_names
+from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    resolve_and_authorize_lpar_names,
+)
 from hmcpctl.ssh.commands import require_command_safe_text
 from hmcpctl.ssh.io_inventory import list_dedicated_pcie_slot_rows
 from hmcpctl.ssh.profiles import (
@@ -691,6 +694,25 @@ async def require_admitted_environment(config: HMCConfig, system_name: str) -> N
         )
 
 
+async def _profile_ports(config: HMCConfig, system: str, lpar: str, name: str) -> str:
+    row = await read_sriov_profile_ports(config, system, lpar, name)
+    if row.get("name") != name:
+        raise ValueError(
+            "SR-IOV profile differs from the requested name. Refresh inventory."
+        )
+    return row["sriov_eth_logical_ports"]
+
+
+def _port_matches_target(
+    snapshot: SriovLogicalPortSnapshot, adapter: str, target: str | MutationTarget
+) -> bool:
+    if snapshot.adapter_id != adapter:
+        return False
+    if isinstance(target, MutationTarget) and target.number is not None:
+        return snapshot.owner_lpar_id == str(target.number)
+    return True
+
+
 async def _read_assignment_state(
     config: HMCConfig,
     system_name: str,
@@ -714,9 +736,7 @@ async def _read_assignment_state(
     except Exception as caught:  # noqa: BLE001 - captured into the readback result and reconciled by the caller
         effective_error = caught
     try:
-        profile = (
-            await read_sriov_profile_ports(config, system_name, lpar_name, profile_name)
-        )["sriov_eth_logical_ports"]
+        profile = await _profile_ports(config, system_name, lpar_name, profile_name)
     except Exception as caught:  # noqa: BLE001 - captured into the readback result and reconciled by the caller
         profile_error = caught
     return _SriovAssignmentReadback(effective, profile, effective_error, profile_error)
@@ -746,7 +766,11 @@ async def _read_sriov_assignment_inventory(
         for row in await list_sriov_physical_port_rows(config, system_name, adapter_id)
         if row["phys_port_id"] == physical_port_id
     ]
-    if len(physical) != 1 or physical[0]["state"] != "1":
+    if (
+        len(physical) != 1
+        or physical[0]["state"] != "1"
+        or physical[0]["adapter_id"] != adapter_id
+    ):
         raise SriovLogicalPortCapabilityError("physical port is unavailable")
     rows = await list_sriov_configured_logical_port_rows(
         config, system_name, adapter_id
@@ -784,6 +808,20 @@ def require_capacity_granularity(
         )
 
 
+async def _partition_state(
+    config: HMCConfig, system: str, lpar: str, target: str | MutationTarget
+) -> dict[str, str]:
+    state = await read_sriov_lpar_state(config, system, lpar)
+    if state.get("name", lpar) != lpar or (
+        isinstance(target, MutationTarget)
+        and target.number is not None
+        and "lpar_id" in state
+        and state["lpar_id"] != str(target.number)
+    ):
+        raise ValueError("Partition state identity differs. Refresh SR-IOV inventory.")
+    return state
+
+
 async def _require_sriov_assignment_capacity_and_state(
     config: HMCConfig,
     system_name: str,
@@ -794,6 +832,8 @@ async def _require_sriov_assignment_capacity_and_state(
     physical_port: dict[str, str],
     configured_rows: list[dict[str, str]],
     capacity: Decimal,
+    *,
+    target: str | MutationTarget,
 ) -> None:
     """Require an available logical port, sufficient capacity, and mutable LPAR state."""
     require_capacity_granularity(capacity, eth_capacity_granularity(physical_port))
@@ -819,7 +859,7 @@ async def _require_sriov_assignment_capacity_and_state(
         total += validate_capacity_percent(Decimal(row["capacity"]))
     if total + capacity > 100:
         raise ValueError(f"capacity exhausted: {total}% used of 100%")
-    state = await read_sriov_lpar_state(config, system_name, lpar_name)
+    state = await _partition_state(config, system_name, lpar_name, target)
     if state["state"] == "Running" and state["rmc_state"] != "active":
         raise SriovLogicalPortCapabilityError("Running assignment requires active RMC")
     if state["state"] not in {"Running", "Not Activated"}:
@@ -831,7 +871,7 @@ async def _require_sriov_assignment_capacity_and_state(
 async def _preflight_sriov_assignment(
     hmc: HMCClient,
     system_name_or_uuid: str,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     capacity_percent: Decimal,
     profile_name: str,
@@ -857,15 +897,17 @@ async def _preflight_sriov_assignment(
         physical_port_id,
         logical_port_id,
     )
-    profile_before = (
-        await read_sriov_profile_ports(config, system_name, lpar_name, profile_name)
-    )["sriov_eth_logical_ports"]
+    profile_before = await _profile_ports(config, system_name, lpar_name, profile_name)
     if before:
         if before.physical_port_id != physical_port_id:
             raise ValueError("logical port is assigned on a different physical port")
         if before.owner_lpar != lpar_name:
             raise PermissionError(
                 f"logical port {logical_port_id} is already assigned to {before.owner_lpar}"
+            )
+        if not _port_matches_target(before, adapter_id, lpar_name_or_uuid):
+            raise ValueError(
+                "Conflicting SR-IOV adapter or partition identity. Refresh inventory."
             )
         if before.capacity_percent != capacity:
             raise ValueError(
@@ -901,6 +943,7 @@ async def _preflight_sriov_assignment(
         physical,
         rows,
         capacity,
+        target=lpar_name_or_uuid,
     )
     return _SriovAssignmentPreflight(
         config, system_name, lpar_name, selector, capacity, before, profile_before
@@ -967,7 +1010,7 @@ def _raise_sriov_partial_error(
 
 async def assign_sriov_logical_port(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     capacity_percent: Decimal,
     *,
@@ -1042,6 +1085,7 @@ async def assign_sriov_logical_port(
         error
         or readback.error
         or not after
+        or not _port_matches_target(after, adapter_id, lpar_name_or_uuid)
         or after.physical_port_id != physical_port_id
         or after.functional_state != "1"
         or after.owner_lpar != lpar_name
@@ -1070,7 +1114,7 @@ async def assign_sriov_logical_port(
 
 async def unassign_sriov_logical_port(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     *,
     system_name_or_uuid: str,
@@ -1096,14 +1140,12 @@ async def unassign_sriov_logical_port(
     )
     config = hmc.config
     await require_admitted_environment(config, system_name)
-    state = await read_sriov_lpar_state(config, system_name, lpar_name)
+    state = await _partition_state(config, system_name, lpar_name, lpar_name_or_uuid)
     if state["state"] != "Not Activated":
         raise SriovLogicalPortCapabilityError(
             "only Not Activated profile unassign is supported"
         )
-    before = (
-        await read_sriov_profile_ports(config, system_name, lpar_name, profile_name)
-    )["sriov_eth_logical_ports"]
+    before = await _profile_ports(config, system_name, lpar_name, profile_name)
     if before == "none":
         return SriovLogicalPortChangeResult(
             operation="unassign",
@@ -1139,9 +1181,7 @@ async def unassign_sriov_logical_port(
     after = None
     read_error: Exception | None = None
     try:
-        after = (
-            await read_sriov_profile_ports(config, system_name, lpar_name, profile_name)
-        )["sriov_eth_logical_ports"]
+        after = await _profile_ports(config, system_name, lpar_name, profile_name)
     except Exception as caught:  # noqa: BLE001 - captured into the readback result and reconciled by the caller
         read_error = caught
     result = SriovLogicalPortChangeResult(

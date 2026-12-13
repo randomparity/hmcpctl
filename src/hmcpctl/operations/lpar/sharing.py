@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET  # nosec B405 - client supplies defused XML
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from typing import Any, Literal, TypedDict, cast
 from uuid import UUID
 
+from hmcpctl.client.client_contracts import PartitionDocumentParser
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import (
     LparResources,
@@ -252,6 +254,7 @@ async def apply_sharing_change(
     subject: str,
     *,
     pool: PoolAssignment | None = None,
+    parse: PartitionDocumentParser | None = None,
 ) -> SharingChangeResult:
     """Submit once and verify configured and current state independently of its echo.
 
@@ -279,6 +282,11 @@ async def apply_sharing_change(
         }
         return mapping
 
+    read = hmc.read_logical_partition_document
+    update = hmc.update_logical_partition
+    if parse is not None:
+        read = partial(read, _parse=parse)
+        update = partial(update, _parse=parse)
     submission, submission_error = "acknowledged", None
     try:
         if (
@@ -286,11 +294,11 @@ async def apply_sharing_change(
             and pool.source.pool_id == pool.target.pool_id
             and resources == LparResources(shared_processor_pool=pool.target.pool_id)
         ):
-            document, _ = await hmc.read_logical_partition_document(uuid)
+            document, _ = await read(uuid)
             updates(document)
             submission = "not-needed"
         else:
-            await hmc.update_logical_partition(uuid, updates, subject)
+            await update(uuid, updates, subject)
     except LparUpdateError as exc:
         submission, submission_error = exc.submission, str(exc)
     document = None
@@ -298,7 +306,7 @@ async def apply_sharing_change(
     resource: dict[str, Any] = {}
     configuration, runtime = "unavailable", "unavailable"
     try:
-        document, _ = await hmc.read_logical_partition_document(uuid)
+        document, _ = await read(uuid)
         after = _observation(document, uuid, paths)
         configuration, runtime = _verify(after, expected, dedicated)
         projection = element_to_dict(document)

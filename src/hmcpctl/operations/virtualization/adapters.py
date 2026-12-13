@@ -1019,12 +1019,7 @@ async def _verify_network_creation(
     response: dict[str, Any] | None,
     selected: dict[str, Any],
 ) -> NetworkCreationVerification:
-    result: NetworkCreationVerification = {
-        "status": "unavailable",
-        "checked_fields": list(selected),
-        "mismatched_fields": [],
-        "unavailable_fields": list(selected),
-    }
+    result = _network_verification(selected, None)
     identity = _network_identity(response)
     if identity is None or identity in baseline:
         return result
@@ -1040,6 +1035,20 @@ async def _verify_network_creation(
     observed = next(entry for entry in after if _network_identity(entry) == identity)
     resource = observed.get("Resource")
     if not isinstance(resource, dict):
+        return result
+    return _network_verification(selected, resource)
+
+
+def _network_verification(
+    selected: dict[str, Any], resource: dict[str, Any] | None
+) -> NetworkCreationVerification:
+    result: NetworkCreationVerification = {
+        "status": "unavailable",
+        "checked_fields": list(selected),
+        "mismatched_fields": [],
+        "unavailable_fields": list(selected),
+    }
+    if resource is None:
         return result
     result["unavailable_fields"] = []
     for name, expected in selected.items():

@@ -6,9 +6,10 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hmcpctl.audit import records as audit
+from hmcpctl.client.client_contracts import PartitionDocumentParser
 from hmcpctl.client.client_resolution import system_operating
 from hmcpctl.client.core import HMCClient
 from hmcpctl.discovery_limits import (
@@ -32,6 +33,9 @@ from hmcpctl.ssh.lpar import resolve_system_cli_name, stamp_lpar_ownership
 from hmcpctl.ssh.profiles import get_lpar_description, set_lpar_description
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import leaf_text
+
+if TYPE_CHECKING:
+    from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 
 __all__ = ["list_lpar_ownership", "set_lpar_ownership_description"]
 
@@ -204,9 +208,28 @@ async def _discover_owning_system(
     )
 
 
+@dataclass(frozen=True)
+class MutationTarget:
+    """Contained UUID and unique names observed together for one authorized operation."""
+
+    system_uuid: str
+    uuid: str
+    system: str
+    name: str
+    number: int | None
+    state: str | None = field(compare=False)
+    location: ChangeLocation = field(compare=False)
+    parse_document: PartitionDocumentParser = field(compare=False, repr=False)
+
+
+def check_override(value: bool) -> None:
+    if type(value) is not bool:
+        raise ValueError("ownership_override must be a boolean")
+
+
 async def resolve_and_authorize_lpar_mutation(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     *,
     system_name_or_uuid: str | None = None,
     ownership_override: bool,
@@ -231,6 +254,15 @@ async def resolve_and_authorize_lpar_mutation(
     clients that serialise an unset optional string as ``""`` sent it before
     this operation existed, and it was ignored.
     """
+    check_override(ownership_override)
+    if isinstance(lpar_name_or_uuid, MutationTarget):
+        await authorize_lpar_mutation(
+            hmc,
+            lpar_name_or_uuid.system,
+            lpar_name_or_uuid.name,
+            ownership_override=ownership_override,
+        )
+        return lpar_name_or_uuid.uuid
     selector = optional_system_selector(system_name_or_uuid)
     if ownership_override:
         return await _authorize_override(hmc, lpar_name_or_uuid, selector)
@@ -547,12 +579,13 @@ async def resolve_lpar_ownership_names(
 
 async def resolve_and_authorize_lpar_names(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     *,
     system_name_or_uuid: str,
     ownership_override: bool = False,
 ) -> tuple[str, str]:
     """Resolve an LPAR's CLI names, authorize its mutation, and return the names."""
+    check_override(ownership_override)
     names = await _resolve_contained_lpar_names(
         hmc, system_name_or_uuid, lpar_name_or_uuid
     )
@@ -561,9 +594,11 @@ async def resolve_and_authorize_lpar_names(
 
 
 async def _resolve_contained_lpar_names(
-    hmc: HMCClient, system_name_or_uuid: str, lpar_name_or_uuid: str
+    hmc: HMCClient, system_name_or_uuid: str, lpar_name_or_uuid: str | MutationTarget
 ) -> tuple[str, str]:
     """Resolve the CLI names of an LPAR proven to live on the selected system."""
+    if isinstance(lpar_name_or_uuid, MutationTarget):
+        return lpar_name_or_uuid.system, lpar_name_or_uuid.name
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     lpar_uuid = await resolve_lpar_uuid(
         hmc, lpar_name_or_uuid, system_name_or_uuid=system_uuid
@@ -660,7 +695,7 @@ async def stamp_created_lpar_ownership(
 
 async def set_lpar_ownership_description(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     description: str,
     *,
     system_name_or_uuid: str,
@@ -678,6 +713,26 @@ async def set_lpar_ownership_description(
     handover completed between that read and the write is overwritten with it:
     ownership is advisory, and there is no compare-and-set.
     """
+    _, stdout = await _write_ownership_description(
+        hmc,
+        lpar_name_or_uuid,
+        description,
+        system_name_or_uuid=system_name_or_uuid,
+        ownership_override=ownership_override,
+    )
+    return stdout
+
+
+async def _write_ownership_description(
+    hmc: HMCClient,
+    lpar_name_or_uuid: str | MutationTarget,
+    description: str,
+    *,
+    system_name_or_uuid: str,
+    ownership_override: bool,
+) -> tuple[str, str]:
+    """Return the composed description and the command output from one write."""
+    check_override(ownership_override)
     validate_lpar_description(description)
     _require_parseable_stamp(description)
     system_name, lpar_name = await _resolve_contained_lpar_names(
@@ -695,7 +750,8 @@ async def set_lpar_ownership_description(
             hmc, system_name, lpar_name, current, operation="lpar-mutation"
         )
         description = _keep_ownership_prefix(current, description)
-    return await set_lpar_description(hmc.config, system_name, lpar_name, description)
+    stdout = await set_lpar_description(hmc.config, system_name, lpar_name, description)
+    return description, stdout
 
 
 def _require_parseable_stamp(description: str) -> None:
