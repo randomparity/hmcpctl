@@ -966,7 +966,7 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "read_lpar_profile_record",
         "list_fc_ports",
         "list_lpar_memopt_scores",
-        "list_lpar_refcodes",
+        "_list_lpar_refcodes",
         "list_sea_adapters",
         "list_vnics",
         "list_vnic_rows",

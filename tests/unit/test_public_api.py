@@ -38,7 +38,11 @@ def test_public_api_has_only_the_core_contract() -> None:
     check_connection()
 
 
-def test_public_api_does_not_reexport_later_stages() -> None:
+def test_public_api_does_not_reexport_domain_operations() -> None:
+    for name in api.__all__:
+        exported = getattr(api, name)
+        if inspect.isfunction(exported):
+            assert not exported.__module__.startswith("hmcpctl.operations."), name
     assert not hasattr(api, "migrate_lpar")
     assert not hasattr(api, "create_lpar")
     assert not hasattr(api, "JobHandle")
