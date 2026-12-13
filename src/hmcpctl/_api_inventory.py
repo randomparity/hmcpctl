@@ -779,8 +779,8 @@ async def _select_partition(
     system: str | None,
     *,
     unique_name: bool = False,
+    kind: str = "LogicalPartition",
 ) -> _Partition | None:
-    kind = "LogicalPartition"
     rows = await _partitions(
         hmc, system, kind, name=selector if system is None else None
     )

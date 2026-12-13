@@ -256,6 +256,15 @@ def test_new_uuid_builders_preserve_mixed_case_paths(
         requested.append(path)
         return ""
 
+    async def record_response(method, path, **kwargs):
+        requested.append(path)
+        xml = f'<feed xmlns="http://www.w3.org/2005/Atom"><link rel="SELF" href="{path}"/></feed>'
+        return httpx.Response(
+            200, text=xml, request=httpx.Request(method, f"https://hmc.test{path}")
+        )
+
+    monkeypatch.setattr(client, "_request", record_response)
+
     async def operating():
         return [{"UUID": mixed.lower(), "State": "operating"}]
 
@@ -1226,8 +1235,8 @@ _UUID_UOM_REQUEST_SITES = {
     "client_storage.StorageMixin.delete_storage_mapping": "system_uuid vios_uuid",
     "client_storage.StorageMixin.get_media_repository": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.get_volume_group": "vios_uuid vg_uuid",
-    "client_optical_media.OpticalMediaMixin.list_optical_mappings": "vios_uuid",
-    "client_optical_media.OpticalMediaMixin.list_optical_media": "vios_uuid vg_uuid",
+    "client_optical_media.OpticalMediaMixin._mapping_inventory": "vios_uuid",
+    "client_optical_media.OpticalMediaMixin._media_inventory": "vios_uuid vg_uuid",
     "client_storage.StorageMixin.list_storage_mappings": "vios_uuid",
     "client_storage.StorageMixin.list_volume_groups": "vios_uuid",
     "client_storage.StorageMixin.map_storage_to_lpar": "vios_uuid",
@@ -1294,6 +1303,7 @@ _CLASSIFIED_UOM_SITES = (
             "lpar_uuid",
             "comparison",
         ),
+        ("mapping_inventory", "_client", "system", "comparison"),
         # ADR 0379: these local values compare advertised links to verified identities.
         ("volume_group_inventory", "parsed_inventory", "identity", "comparison"),
         # Discovery checks a fixed operation and its validated partition against the
@@ -1430,9 +1440,16 @@ def _uom_path_sites() -> tuple[
                     node.value, ast.JoinedStr
                 ):
                     targets = {ast.unparse(target) for target in node.targets}
-                    if (module == "discovery" and "expected_link" in targets) or (
-                        owner == ("volume_group_inventory", "parsed_inventory")
-                        and targets == {"direct"}
+                    if (
+                        (
+                            owner == ("mapping_inventory", "_client")
+                            and targets == {"prefix"}
+                        )
+                        or (module == "discovery" and "expected_link" in targets)
+                        or (
+                            owner == ("volume_group_inventory", "parsed_inventory")
+                            and targets == {"direct"}
+                        )
                     ):
                         usages[id(node.value)] = "comparison"
                     elif module == "client_network" and "switch_link" in targets:

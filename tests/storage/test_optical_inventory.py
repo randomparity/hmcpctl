@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from conftest import make_config
+from conftest import live_fixture, make_config
+from storage.volume_group_fixtures import optical_inventory
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -16,61 +17,8 @@ VIOS_UUID = "00000000-0000-0000-0000-000000000003"
 LPAR_UUID = "00000000-0000-0000-0000-000000000002"
 SYSTEM_UUID = "00000000-0000-0000-0000-000000000004"
 
-OPTICAL_MAPPINGS_FEED = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<feed xmlns="http://www.w3.org/2005/Atom" xmlns:uom="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
-  <entry>
-    <content>
-      <VirtualIOServer>
-        <VirtualSCSIMappings>
-          <VirtualSCSIMapping>
-            <Metadata><Atom/></Metadata>
-            <ServerAdapter><AdapterName>vhost0</AdapterName></ServerAdapter>
-            <Storage>
-              <VirtualOpticalMedia>
-                <MediaName>aix72.iso</MediaName>
-              </VirtualOpticalMedia>
-            </Storage>
-            <TargetDevice><VirtualOpticalTargetDevice><TargetName>vtopt0</TargetName></VirtualOpticalTargetDevice></TargetDevice>
-            <AssociatedLogicalPartition rel="related" href="https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/00000000-0000-4000-8000-000000000001/LogicalPartition/lpar-uuid-001"/>
-          </VirtualSCSIMapping>
-          <VirtualSCSIMapping>
-            <Metadata><Atom/></Metadata>
-            <ServerAdapter><AdapterName>vhost1</AdapterName></ServerAdapter>
-            <Storage>
-              <VirtualDisk>
-                <DiskName>lv_boot</DiskName>
-              </VirtualDisk>
-            </Storage>
-            <AssociatedLogicalPartition rel="related" href="https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/00000000-0000-4000-8000-000000000001/LogicalPartition/lpar-uuid-002"/>
-          </VirtualSCSIMapping>
-          <VirtualSCSIMapping>
-            <Metadata><Atom/></Metadata>
-            <ServerAdapter><AdapterName>vhost2</AdapterName></ServerAdapter>
-            <Storage>
-              <VirtualOpticalMedia>
-                <MediaName>rhel8.iso</MediaName>
-              </VirtualOpticalMedia>
-            </Storage>
-            <AssociatedLogicalPartition rel="related" href="https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/00000000-0000-4000-8000-000000000001/LogicalPartition/lpar-uuid-001"/>
-          </VirtualSCSIMapping>
-        </VirtualSCSIMappings>
-      </VirtualIOServer>
-    </content>
-  </entry>
-</feed>
-"""
-
-EMPTY_MAPPINGS_FEED = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <content>
-      <VirtualIOServer>
-        <VirtualSCSIMappings/>
-      </VirtualIOServer>
-    </content>
-  </entry>
-</feed>
-"""
+OPTICAL_MAPPINGS_FEED = optical_inventory(VIOS_UUID, LPAR_UUID, SYSTEM_UUID)
+EMPTY_MAPPINGS_FEED = optical_inventory(VIOS_UUID, LPAR_UUID, SYSTEM_UUID, empty=True)
 
 CREATE_MAPPING_RESPONSE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -201,3 +149,51 @@ async def test_create_optical_mapping_submits_document(
         return
     assert resource["UUID"] == "mapping-uuid-new-001"
     assert resource["Storage"]["VirtualOpticalMedia"]["MediaName"] == "test.iso"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["valid", "slot", "contradiction", "misplaced", "page"]
+)
+async def test_admit_only_verified_empty_backings(mock_hmc, case):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import serialized
+
+    xml = live_fixture("rest-vios-scsi-mapping-unmapped-adapter")["body"]
+    root = DET.fromstring(xml)
+    vios = root.findtext("{*}id")
+    path = f"/rest/api/uom/VirtualIOServer/{vios}?group=ViosSCSIMapping"
+    rows = root.find(".//{*}VirtualSCSIMappings")
+    drive, unmapped, _ = rows.findall("{*}VirtualSCSIMapping")
+    if case == "slot":
+        adapter = unmapped.find("{*}ServerAdapter")
+        adapter.remove(adapter.find("{*}RemoteSlotNumber"))
+    elif case == "contradiction":
+        unmapped.append(drive.find("{*}AssociatedLogicalPartition"))
+    elif case == "misplaced":
+        rows.remove(drive)
+        root.append(drive)
+    headers = {"Link": '<?page=2>; rel="next"'} if case == "page" else {}
+    mock_hmc.get(path).respond(200, text=serialized(root), headers=headers)
+    async with HMCClient(make_config()) as hmc:
+        if case == "valid":
+            assert await hmc.list_optical_mappings(vios) == []
+        else:
+            with pytest.raises(HMCError):
+                await hmc.list_optical_mappings(vios)
+
+
+@pytest.mark.asyncio
+async def test_misplaced_backed_mapping_outside_atom_content(mock_hmc):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import serialized
+
+    root = DET.fromstring(OPTICAL_MAPPINGS_FEED)
+    rows = root.find(".//{*}VirtualSCSIMappings")
+    member = rows.findall("{*}VirtualSCSIMapping")[1]
+    rows.remove(member)
+    root.append(member)
+    mock_hmc.get(VIOS_PATH).respond(200, text=serialized(root))
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError):
+            await hmc.list_optical_mappings(VIOS_UUID, LPAR_UUID)

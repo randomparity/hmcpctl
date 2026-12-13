@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -54,6 +54,7 @@ from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
 from hmcpctl.operations.storage.resources import (
     create_virtual_disk,
     resolve_volume_group_uuid,
+    virtual_disk_names,
 )
 from hmcpctl.operations.virtualization.pcie import list_dedicated_slots
 from hmcpctl.resource_identity import is_uuid, resolve_lpar_uuid, resolve_system_uuid
@@ -580,14 +581,6 @@ def validate_provision_storage(storage: ProvisionStorage) -> None:
             "storage.capacity_mib creates a VirtualDisk: pass kind VirtualDisk and vg_uuid"
         )
     validate_virtual_disk(storage.storage_name, storage.capacity_mib)
-
-
-def virtual_disk_names(group: Mapping[str, Any]) -> set[str]:
-    """The virtual-disk names in one parsed VolumeGroup entry."""
-    disks = ((group.get("Resource") or {}).get("VirtualDisks") or {}).get("VirtualDisk")
-    items = disks if isinstance(disks, list) else [disks]
-    names = (leaf_text(d.get("DiskName")) for d in items if isinstance(d, Mapping))
-    return {name for name in names if isinstance(name, str)}
 
 
 async def _check_new_disk_absent(hmc: HMCClient, storage: ProvisionStorage) -> None:

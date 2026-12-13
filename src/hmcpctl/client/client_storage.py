@@ -664,13 +664,15 @@ class StorageMixin:
         present, so we deliberately omit the schema-version header here.
         """
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup"
-        xml = await self._get(
+        from hmcpctl.client.inventory import groups
+
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
             path,
-            "VolumeGroup",
-            include_schema_version=False,
             uuid_path_arguments={"vios_uuid": vios_uuid},
+            headers=self._uom_headers("VolumeGroup", include_schema_version=False),
         )
-        return parse_hmc_feed(xml, path) if xml else []
+        return groups(response)
 
     async def get_volume_group(
         self: StorageClient, vios_uuid: str, vg_uuid: str

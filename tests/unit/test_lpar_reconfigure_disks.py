@@ -666,3 +666,13 @@ def test_pending_force_save_is_only_reconciled_on_resume(
             profile_persist.KIND,
             "uncertain",
         )
+
+
+@pytest.mark.asyncio
+async def test_uncertain_add_requires_disk_inventory(hmc, monkeypatch):
+    async def groups_without_disks(vios):
+        return [{"UUID": VG, "Resource": {"GroupName": "datavg"}}]
+
+    monkeypatch.setattr(hmc, "list_volume_groups", groups_without_disks)
+    with pytest.raises(HMCError, match="VirtualDisks"):
+        await _classify("vios.virtual_disk", "disk:0", _disk_plan())

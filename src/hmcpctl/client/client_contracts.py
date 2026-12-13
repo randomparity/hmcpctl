@@ -511,6 +511,19 @@ class NetworkClient(Protocol):
 
     _rest_base_url: str
 
+    async def _request_with_uuid_path_arguments(
+        self,
+        method: str,
+        path: str,
+        *,
+        uuid_path_arguments: Mapping[str, str],
+        **kwargs: Any,
+    ) -> httpx.Response: ...
+
+    def _uom_headers(
+        self, resource_type: str | None, include_schema_version: bool = True
+    ) -> dict[str, str]: ...
+
     async def _get(
         self,
         path: str,

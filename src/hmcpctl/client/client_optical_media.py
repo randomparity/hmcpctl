@@ -5,7 +5,7 @@ from __future__ import annotations
 # ElementTree builds and serializes documents; defusedxml parses HMC responses.
 import xml.etree.ElementTree as ET  # nosec B405
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from defusedxml import ElementTree as DET
@@ -21,7 +21,6 @@ from hmcpctl.client.client_storage import (
     _UOM_NS,
     _UUID_PATTERN,
     _append_mapping,
-    _mapping_targets_lpar,
     _required_etag,
     _rmw_vios_mapping,
     _whole_gib,
@@ -38,48 +37,8 @@ _WEB_FILE_PATH = "/rest/api/web/File"
 _WEB_FILE_TYPE = "application/vnd.ibm.powervm.web+xml; type=File"
 
 
-def _extract_optical_media(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return media entries from the repository nesting V10R3 sends.
-
-    ``MediaRepositories/VirtualMediaRepository/OpticalMedia/VirtualOpticalMedia``
-    is the only nesting captured (#1202) or documented
-    (docs/refs/hmc-rest-api-p10/virtual-storage-management/215-virtual-media-repository.md).
-    """
-    optical_media: list[dict[str, Any]] = []
-    for entry in entries:
-        resource = entry.get("Resource")
-        if not isinstance(resource, dict):
-            continue
-        repositories = resource.get("MediaRepositories")
-        if not isinstance(repositories, dict):
-            continue
-        repository = repositories.get("VirtualMediaRepository")
-        if not isinstance(repository, dict):
-            continue
-        media_container = repository.get("OpticalMedia")
-        if not isinstance(media_container, dict):
-            continue
-        media = media_container.get("VirtualOpticalMedia", [])
-        if isinstance(media, list):
-            optical_media.extend(item for item in media if isinstance(item, dict))
-        elif isinstance(media, dict):
-            optical_media.append(media)
-    return optical_media
-
-
-def _filter_optical_mappings(
-    mappings: list[dict[str, Any]], lpar_uuid: str | None
-) -> list[dict[str, Any]]:
-    """Keep optical-backed mappings, optionally scoped to one client LPAR."""
-    optical = [
-        mapping
-        for mapping in mappings
-        if isinstance(mapping.get("Storage"), dict)
-        and "VirtualOpticalMedia" in mapping["Storage"]
-    ]
-    if lpar_uuid is None:
-        return optical
-    return [mapping for mapping in optical if _mapping_targets_lpar(mapping, lpar_uuid)]
+if TYPE_CHECKING:
+    from hmcpctl.client.core import HMCClient
 
 
 # The HMC's 500 body when a mapping create names a VTD another mapping holds,
@@ -347,69 +306,55 @@ class OpticalMediaMixin:
         )
 
     async def list_optical_media(
-        self: StorageClient, vios_uuid: str, vg_uuid: str
+        self: HMCClient, vios_uuid: str, vg_uuid: str
     ) -> list[dict[str, Any]]:
-        """List Virtual Optical Media in the Virtual Media Repository.
+        """Return the complete repository contents. A missing repository is unreadable."""
+        return await self._media_inventory(vios_uuid, vg_uuid)
 
-        Returns a list of optical media entries (ISO containers) as the HMC sends
-        them: V10R3 gives MediaName, MediaUDID, MountType and Size (GiB), with no
-        MediaType. Returns empty list if the
-        Volume Group does not exist or has no media repository.
-        """
+    async def _media_inventory(
+        self: StorageClient, vios_uuid: str, vg_uuid: str, group_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        from hmcpctl.client.inventory import media
+
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
-        try:
-            xml = await self._get(
-                path,
-                "VolumeGroup",
-                include_schema_version=False,
-                uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
-            )
-        except HMCError as exc:
-            if exc.status_code == 404:
-                return []
-            raise
-        if not xml:
-            return []
-
-        entries = parse_hmc_feed(xml, path)
-        if not entries:
-            return []
-
-        return _extract_optical_media(entries)
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
+            headers=self._uom_headers("VolumeGroup", include_schema_version=False),
+        )
+        return media(response, group_name)
 
     async def list_optical_mappings(
-        self: StorageClient,
+        self: HMCClient,
         vios_uuid: str,
         lpar_uuid: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List VirtualSCSIMappings for optical media on a VIOS, optionally filtered by LPAR.
+        """Return optical mappings only after checking every grouped VIOS row."""
+        return await self._mapping_inventory(vios_uuid, lpar_uuid)
 
-        Returns only mappings that reference VirtualOpticalMedia backing, with media
-        details and client LPAR information. Use lpar_uuid to scope mappings to a single LPAR.
-        """
+    async def _mapping_inventory(
+        self: StorageClient,
+        vios_uuid: str,
+        lpar_uuid: str | None = None,
+        *,
+        scope: str | None = None,
+        client_id: int | None = None,
+        server_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        from hmcpctl.client.mapping_inventory import optical_mappings
+
+        if lpar_uuid is not None:
+            _reject_non_uuid_path_argument("lpar_uuid", lpar_uuid)
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping"
-        xml = await self._get(
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
             path,
-            "VirtualIOServer",
             uuid_path_arguments={"vios_uuid": vios_uuid},
+            headers=self._uom_headers("VirtualIOServer"),
         )
-        if not xml:
-            return []
-
-        entries = parse_hmc_feed(xml, path)
-        if not entries:
-            return []
-
-        detail = entries[0]
-        mappings = detail.get("Resource", {}).get("VirtualSCSIMappings", {})
-        if not isinstance(mappings, dict):
-            return []
-        mappings = mappings.get("VirtualSCSIMapping", [])
-        if not isinstance(mappings, list):
-            mappings = [mappings] if mappings else []
-
-        return _filter_optical_mappings(
-            [mapping for mapping in mappings if isinstance(mapping, dict)], lpar_uuid
+        return optical_mappings(
+            response, vios_uuid, scope, lpar_uuid, client_id, server_id
         )
 
     async def create_optical_mapping(

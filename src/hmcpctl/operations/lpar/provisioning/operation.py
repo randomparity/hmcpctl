@@ -75,7 +75,6 @@ from hmcpctl.operations.lpar.provisioning.core import (
     validate_provision_assignments,
     validate_provision_install,
     validate_provision_storage,
-    virtual_disk_names,
 )
 from hmcpctl.operations.lpar.provisioning.media import (
     UNVERIFIED,
@@ -98,7 +97,7 @@ from hmcpctl.operations.lpar.workflow_contract import (
 )
 from hmcpctl.operations.storage.iso_upload import upload_iso
 from hmcpctl.operations.storage.optical import mount_optical_media
-from hmcpctl.operations.storage.resources import storage_mapping
+from hmcpctl.operations.storage.resources import storage_mapping, virtual_disk_names
 from hmcpctl.operations.virtualization.pcie import (
     PcieAssignmentUnavailableError,
     SriovLogicalPortCapabilityError,

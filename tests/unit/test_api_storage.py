@@ -1,0 +1,536 @@
+"""Storage observations must reject ambiguous or incomplete captured inventory."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
+
+import pytest
+from conftest import (
+    captured_lpar_entry,
+    live_fixture,
+    make_config,
+    volume_group_with_repository,
+)
+from defusedxml import ElementTree as DET
+from storage.volume_group_fixtures import feed
+
+from hmcpctl import api
+
+pytestmark = pytest.mark.asyncio
+SYSTEM = "00000003-abcd-4ef0-8abc-000000000003"
+CLIENT = "00000004-abcd-4ef0-8abc-000000000004"
+VIOS = "00000005-abcd-4ef0-8abc-000000000005"
+GROUP = "00000050-abcd-4ef0-8abc-000000000050"
+SERVER = f"/rest/api/uom/VirtualIOServer/{VIOS}"
+GROUPS = f"{SERVER}/VolumeGroup"
+SWITCHES = f"/rest/api/uom/ManagedSystem/{SYSTEM}/VirtualSwitch"
+UOM = "{http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/}"
+
+
+def client() -> api.HMCClient:
+    return api.HMCClient(make_config())
+
+
+def groups(router, *entries):
+    xml = feed(GROUPS, *entries)
+    router.get(GROUPS).respond(200, text=xml)
+
+
+def disk_group(case):
+    entry = DET.fromstring(live_fixture("rest-volume-group")["body"])
+    resource = entry.find(".//{*}VolumeGroup")
+    disks = resource.find("{*}VirtualDisks")
+    if case == "absent":
+        resource.remove(disks)
+    elif case == "empty":
+        assert disks is not None
+    elif case == "capacity":
+        resource.find("{*}GroupCapacity").text = "NaN"
+    else:
+        for index in range(2 if case in {"duplicate", "same_id"} else 1):
+            disk = ET.SubElement(disks, UOM + "VirtualDisk")
+            if case != "unnamed":
+                ET.SubElement(disk, UOM + "DiskName").text = (
+                    f"work{index}" if case == "same_id" else "work"
+                )
+            if case != "minimal":
+                ET.SubElement(disk, UOM + "UniqueDeviceID").text = "disk-1"
+                ET.SubElement(disk, UOM + "DiskCapacity").text = (
+                    "bad" if case == "invalid" else "1.0801"
+                )
+    return ET.tostring(entry, encoding="unicode")
+
+
+@pytest.mark.parametrize("case", ["absent", "empty", "minimal", "full"])
+async def test_disk_collection_evidence(mock_hmc, case):
+    groups(mock_hmc, disk_group(case))
+    async with client() as hmc:
+        expected = {
+            "absent": None,
+            "empty": (),
+            "minimal": (api.VirtualDiskIdentity("work", None, None),),
+            "full": (api.VirtualDiskIdentity("work", "disk-1", 1106.0224),),
+        }
+        assert await api.list_volume_groups(hmc, VIOS) == (
+            api.VolumeGroup(GROUP, "clientvg1", 558.5, 558.5, None, expected[case]),
+        )
+
+
+@pytest.mark.parametrize(
+    "case", ["duplicate", "same_id", "unnamed", "invalid", "capacity"]
+)
+async def test_unusable_disks_and_capacity(mock_hmc, case):
+    groups(mock_hmc, disk_group(case))
+    async with client() as hmc:
+        with pytest.raises(
+            ValueError if case in {"invalid", "capacity"} else api.HMCError
+        ):
+            await api.list_volume_groups(hmc, VIOS)
+
+
+@pytest.mark.parametrize("selector", [GROUP.upper(), "clientvg1"])
+async def test_media_name_or_uuid(mock_hmc, selector):
+    xml = volume_group_with_repository()
+    groups(mock_hmc, xml)
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
+    async with client() as hmc:
+        assert await api.list_optical_media(hmc, VIOS, selector) == (
+            api.OpticalMedia("media-1", 928.0512),
+            api.OpticalMedia("media-2", 987.9552),
+        )
+        mock_hmc.get(f"{GROUPS}/{GROUP}").respond(
+            200, text=volume_group_with_repository(media=False)
+        )
+        assert await api.list_optical_media(hmc, VIOS, selector) == ()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "wrong",
+        "duplicate",
+        "size",
+        "absent",
+        "rename",
+        "paged",
+        "duplicate_media",
+    ],
+)
+async def test_media_scope_and_size_fail_closed(mock_hmc, case):
+    xml = volume_group_with_repository()
+    if case == "duplicate":
+        groups(mock_hmc, xml, xml)
+    else:
+        groups(mock_hmc, xml)
+    if case == "size":
+        xml = xml.replace(">0.9063<", ">bad<")
+    elif case == "absent":
+        xml = xml.replace("OpticalMedia", "Unavailable")
+    elif case == "wrong":
+        xml = xml.replace(GROUP, CLIENT)
+    elif case == "rename":
+        xml = xml.replace("clientvg1", "different")
+    elif case == "duplicate_media":
+        xml = xml.replace("media-1", "media-2")
+    headers = {"Link": '<?page=2>; rel="next"'} if case == "paged" else {}
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml, headers=headers)
+    async with client() as hmc:
+        with pytest.raises(ValueError if case in {"size", "missing"} else api.HMCError):
+            await api.list_optical_media(
+                hmc, VIOS, "none" if case == "missing" else GROUP
+            )
+
+
+async def test_switches(mock_hmc):
+    xml = live_fixture("rest-virtual-switch-feed")["body"]
+    mock_hmc.get(SWITCHES).respond(200, text=xml)
+    async with client() as hmc:
+        result = await api.list_virtual_switches(hmc, SYSTEM)
+        assert isinstance(result, tuple)
+        assert result[0] == api.VirtualSwitch(
+            DET.fromstring(xml).findtext(".//{*}entry/{*}id"), 0, "vswitch-1", "Veb"
+        )
+
+
+@pytest.mark.parametrize(
+    "case", ["invalid", "duplicate", "same_number", "partial", "missing"]
+)
+async def test_switch_identity(mock_hmc, case):
+    root = DET.fromstring(live_fixture("rest-virtual-switch-feed")["body"])
+    if case == "duplicate":
+        entry = root.find("{*}entry")
+        root.append(DET.fromstring(ET.tostring(entry)))
+    elif case == "same_number":
+        root.findall(".//{*}SwitchID")[1].text = "00"
+    elif case in {"missing", "invalid"}:
+        root.find(".//{*}SwitchID").text = "bad" if case == "invalid" else ""
+    headers = {"Content-Range": "bytes 0-300/500"} if case == "partial" else {}
+    mock_hmc.get(SWITCHES).respond(200, content=ET.tostring(root), headers=headers)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_virtual_switches(hmc, SYSTEM)
+
+
+def mappings(case):
+    root = DET.fromstring(live_fixture("rest-vios-scsi-mapping")["body"])
+    vios = root.find(".//{*}VirtualIOServer")
+    container = vios.find("{*}VirtualSCSIMappings")
+    row = container.find("{*}VirtualSCSIMapping")
+    if case == "missing":
+        vios.remove(container)
+    elif case == "empty":
+        container.remove(row)
+    elif case == "duplicate":
+        container.append(DET.fromstring(ET.tostring(row)))
+    elif case == "garbled":
+        ET.SubElement(container, UOM + "Unknown")
+    elif case in {"optical", "conflict"}:
+        disk = row.find("{*}Storage/{*}VirtualDisk")
+        disk.tag = UOM + "VirtualOpticalMedia"
+        disk.find("{*}DiskName").tag = UOM + "MediaName"
+        if case == "optical":
+            row.find("{*}TargetDevice/{*}LogicalVolumeVirtualTargetDevice").tag = (
+                UOM + "VirtualOpticalTargetDevice"
+            )
+    else:
+        edit_mapping_row(row, case)
+    return ET.tostring(root)
+
+
+def edit_mapping_row(row, case):
+    if case == "missing_client":
+        row.remove(row.find("{*}AssociatedLogicalPartition"))
+    elif case == "other_host":
+        row.find("{*}AssociatedLogicalPartition").set(
+            "href",
+            f"https://other.test/rest/api/uom/ManagedSystem/{SYSTEM}/LogicalPartition/{CLIENT}",
+        )
+    elif case == "bad_client":
+        row.find("{*}AssociatedLogicalPartition").set(
+            "href", f"https://hmc.test/Unknown/{CLIENT}"
+        )
+    elif case == "no_storage":
+        row.remove(row.find("{*}Storage"))
+    elif case == "no_target":
+        row.remove(row.find("{*}TargetDevice"))
+
+
+async def test_mapping_identity_and_filter(mock_hmc):
+    mock_hmc.get(SERVER).respond(200, content=mappings("optical"))
+    async with client() as hmc:
+        (row,) = await api.list_optical_mappings(hmc, VIOS, CLIENT)
+        assert row.raw["Storage"]
+        assert row.mapping_id == "dev-369/dev-256" and row.target_device == "dev-256"
+        assert row.lpar_uuid.lower() == CLIENT and row.media_name == "dev-297"
+        assert await api.list_optical_mappings(hmc, VIOS, GROUP) == ()
+        for case in ("disk", "empty"):
+            mock_hmc.get(SERVER).respond(200, content=mappings(case))
+            assert await api.list_optical_mappings(hmc, VIOS) == ()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "duplicate",
+        "bad_client",
+        "other_host",
+        "missing_client",
+        "no_storage",
+        "no_target",
+        "garbled",
+        "conflict",
+        "204",
+        "foreign",
+    ],
+)
+async def test_unclassified_rows_cannot_prove_absence(mock_hmc, case):
+    body = mappings(case)
+    if case == "foreign":
+        body = body.replace(VIOS.upper().encode(), CLIENT.upper().encode())
+    mock_hmc.get(SERVER).respond(
+        204 if case == "204" else 200, content=b"" if case == "204" else body
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_optical_mappings(hmc, VIOS, GROUP)
+
+
+@pytest.mark.parametrize(
+    "kind", ["VirtualSCSIMapping", "VirtualDisk", "VirtualOpticalMedia"]
+)
+async def test_misplaced_member_does_not_prove_absence(mock_hmc, kind):
+    sources = {
+        "VirtualSCSIMapping": mappings("optical"),
+        "VirtualDisk": disk_group("full"),
+        "VirtualOpticalMedia": volume_group_with_repository(),
+    }
+    root = DET.fromstring(sources[kind])
+    parent = root.find(f".//{{*}}{kind}/..")
+    member = parent.find(UOM + kind)
+    parent.remove(member)
+    ET.SubElement(parent, UOM + "Metadata").append(member)
+    xml = ET.tostring(root, encoding="unicode")
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            if kind == "VirtualSCSIMapping":
+                mock_hmc.get(SERVER).respond(200, text=xml)
+                await api.list_optical_mappings(hmc, VIOS)
+            elif kind == "VirtualDisk":
+                groups(mock_hmc, xml)
+                await api.list_volume_groups(hmc, VIOS)
+            else:
+                groups(mock_hmc, volume_group_with_repository())
+                mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
+                await api.list_optical_media(hmc, VIOS, GROUP)
+
+
+def partition_feed(kind, identifier, parent=SYSTEM, extra=""):
+    entry = captured_lpar_entry(identifier, "web01").replace(
+        "</LogicalPartition>",
+        f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{parent}"/>{extra}</LogicalPartition>',
+    )
+    return (
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        + entry.replace("LogicalPartition", kind)
+        + "</feed>"
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["client_name", "client_uuid", "client_self", "vios_name", "vios_scope", "valid"],
+)
+async def test_verify_selectors_before_mapping_absence(mock_hmc, case):
+    frame = f"/rest/api/uom/ManagedSystem/{SYSTEM}"
+    scope = None if case.endswith("name") else SYSTEM
+    vios = "other" if case == "vios_name" else VIOS
+    lpar = "other" if case == "client_name" else "web01"
+    server = partition_feed(
+        "VirtualIOServer", VIOS, CLIENT if case == "vios_scope" else SYSTEM
+    )
+    mock_hmc.get(f"{frame}/VirtualIOServer").respond(200, text=server)
+    mock_hmc.get(path__startswith="/rest/api/uom/VirtualIOServer/search/").respond(
+        200, text=server
+    )
+    partition = partition_feed(
+        "LogicalPartition",
+        GROUP if case == "client_uuid" else CLIENT,
+        extra=f"<PartitionUUID>{CLIENT}</PartitionUUID>",
+    )
+    if case == "client_self":
+        partition = partition_feed("LogicalPartition", GROUP).replace(
+            "<entry>",
+            f'<entry><link rel="SELF" href="{frame}/LogicalPartition/{CLIENT}"/>',
+        )
+    mock_hmc.get(f"{frame}/LogicalPartition").respond(200, text=partition)
+    mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(
+        200, text=partition
+    )
+    mock_hmc.get(SERVER).respond(200, content=mappings("optical"))
+    xml = volume_group_with_repository()
+    groups(mock_hmc, xml)
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
+    async with client() as hmc:
+        if case == "valid":
+            rows = await api.list_optical_mappings(
+                hmc, vios, lpar, system_name_or_uuid=scope
+            )
+            assert rows and rows[0].lpar_uuid == CLIENT.upper()
+            return
+        with pytest.raises(api.HMCError):
+            await api.list_optical_mappings(hmc, vios, lpar, system_name_or_uuid=scope)
+        if case.startswith("vios"):
+            with pytest.raises(api.HMCError):
+                await api.list_volume_groups(hmc, vios, system_name_or_uuid=scope)
+            with pytest.raises(api.HMCError):
+                await api.list_optical_media(
+                    hmc, vios, GROUP, system_name_or_uuid=scope
+                )
+
+
+async def test_media_misplaced_outside_repository_is_not_absent(mock_hmc):
+    xml = volume_group_with_repository()
+    groups(mock_hmc, xml)
+    root = DET.fromstring(xml)
+    group = root.find(".//{*}VolumeGroup")
+    media = group.find(".//{*}OpticalMedia")
+    for row in media.findall("{*}VirtualOpticalMedia"):
+        media.remove(row)
+        group.append(row)
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_optical_media(hmc, VIOS, GROUP)
+
+
+async def test_conflicting_optical_association_before_filter(mock_hmc):
+    root = DET.fromstring(mappings("optical"))
+    link = root.find(".//{*}VirtualSCSIMapping/{*}AssociatedLogicalPartition")
+    ET.SubElement(link, UOM + "rel").text = "related"
+    ET.SubElement(
+        link, UOM + "href"
+    ).text = f"/rest/api/uom/ManagedSystem/{SYSTEM}/LogicalPartition/{GROUP}"
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_optical_mappings(hmc, VIOS, CLIENT)
+
+
+@pytest.mark.parametrize("field", ["DiskCapacity", "GroupCapacity", "FreeSpace"])
+async def test_storage_projection_rejects_nested_capacity(mock_hmc, field):
+    root = DET.fromstring(disk_group("full"))
+    value = root.find(f".//{{*}}{field}")
+    ET.SubElement(value, UOM + "text").text = "10"
+    groups(mock_hmc, ET.tostring(root, encoding="unicode"))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_volume_groups(hmc, VIOS)
+
+
+@pytest.mark.parametrize("case", ["client", "different", "wrong-parent", "slot"])
+async def test_scoped_mapping_cross_checks_adapter_and_href_before_filter(
+    mock_hmc, case
+):
+    frame = f"/rest/api/uom/ManagedSystem/{SYSTEM}"
+    mock_hmc.get(f"{frame}/VirtualIOServer").respond(
+        200, text=partition_feed("VirtualIOServer", VIOS)
+    )
+    mock_hmc.get(f"{frame}/LogicalPartition").respond(
+        200,
+        text=partition_feed(
+            "LogicalPartition", CLIENT, extra="<PartitionID>1</PartitionID>"
+        ),
+    )
+    root = DET.fromstring(mappings("optical"))
+    row = root.find(".//{*}VirtualSCSIMapping")
+    link = row.find("{*}AssociatedLogicalPartition")
+    link.set("href", f"{frame}/LogicalPartition/{GROUP}")
+    if case != "client":
+        row.find("{*}ClientAdapter/{*}LocalPartitionID").text = "2"
+        row.find("{*}ServerAdapter/{*}RemoteLogicalPartitionID").text = "2"
+    if case == "wrong-parent":
+        link.set("href", link.get("href").replace(SYSTEM, VIOS))
+    if case == "slot":
+        row.find("{*}ServerAdapter/{*}RemoteSlotNumber").text = "7"
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        result = api.list_optical_mappings(
+            hmc, VIOS, CLIENT, system_name_or_uuid=SYSTEM
+        )
+        if case == "different":
+            assert await result == ()
+        else:
+            with pytest.raises(api.HMCError):
+                await result
+
+
+async def test_annotated_leaves_are_observed(mock_hmc):
+    entry = DET.fromstring(disk_group("full"))
+    for tag in (
+        "DiskName",
+        "DiskCapacity",
+        "GroupName",
+        "UniqueDeviceID",
+        "GroupCapacity",
+    ):
+        entry.find(f".//{{*}}{tag}").set("ksv", "V1_3_0")
+    groups(mock_hmc, ET.tostring(entry, encoding="unicode"))
+    media = DET.fromstring(volume_group_with_repository())
+    for tag in ("Size", "MediaName"):
+        media.find(f".//{{*}}{tag}").set("ksv", "V1_3_0")
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, content=ET.tostring(media))
+    async with client() as hmc:
+        (group,) = await api.list_volume_groups(hmc, VIOS)
+        assert group.name == "clientvg1" and group.capacity_gib == 558.5
+        assert group.disks == (api.VirtualDiskIdentity("work", "disk-1", 1106.0224),)
+        images = await api.list_optical_media(hmc, VIOS, group.name)
+        assert images[0] == api.OpticalMedia("media-1", 928.0512)
+
+
+async def test_excess_free_space_retains_diagnostic(mock_hmc):
+    entry = DET.fromstring(disk_group("empty"))
+    entry.find(".//{*}FreeSpace").text = "600"
+    groups(mock_hmc, ET.tostring(entry, encoding="unicode"))
+    async with client() as hmc:
+        (group,) = await api.list_volume_groups(hmc, VIOS)
+        assert group.free_space_gib is None and group.free_space_diagnostic
+
+
+@pytest.mark.parametrize("kind", ["mapping", "media", "switch", "group"])
+async def test_incomplete_inventory_never_establishes_absence(mock_hmc, kind):
+    if kind == "mapping":
+        row = DET.fromstring(mappings("optical"))
+        ET.SubElement(
+            row, "{http://www.w3.org/2005/Atom}link", rel="next", href="?page=2"
+        )
+        mock_hmc.get(SERVER).respond(200, content=ET.tostring(row))
+    elif kind == "switch":
+        mock_hmc.get(SWITCHES).respond(204)
+    elif kind == "media":
+        groups(mock_hmc, volume_group_with_repository())
+        xml = volume_group_with_repository().replace(
+            "media-id-1", "&lt;REDACTED-DEVID&gt;"
+        )
+        mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
+    else:
+        mock_hmc.get(GROUPS).respond(
+            200, text=feed(GROUPS), headers={"Content-Range": "bytes 0-100/1000"}
+        )
+    async with client() as hmc:
+        call, args = {
+            "mapping": (api.list_optical_mappings, (VIOS,)),
+            "media": (api.list_optical_media, (VIOS, GROUP)),
+            "switch": (api.list_virtual_switches, (SYSTEM,)),
+            "group": (api.list_volume_groups, (VIOS,)),
+        }[kind]
+        with pytest.raises(api.HMCError):
+            await call(hmc, *args)
+        assert hmc.is_logged_on
+
+
+@pytest.mark.parametrize("case", ["unloaded", "adapter", "target", "backing"])
+async def test_misplaced_mapping_evidence_cannot_be_ignored(mock_hmc, case):
+    root = DET.fromstring(mappings("optical"))
+    row = root.find(".//{*}VirtualSCSIMapping")
+    if case == "unloaded":
+        storage = row.find("{*}Storage")
+        row.remove(storage)
+        adapter = row.find("{*}ServerAdapter")
+        adapter.remove(adapter.find("{*}BackingDeviceName"))
+        row.find("{*}Metadata").append(storage[0])
+    elif case == "adapter":
+        server = row.find("{*}ServerAdapter")
+        server.find("{*}AdapterName").text = " dev-369"
+    elif case == "target":
+        row.find("{*}TargetDevice")[0].text = "unreadable"
+    else:
+        row.find("{*}Storage")[0].text = "unreadable"
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_optical_mappings(hmc, VIOS, GROUP)
+
+
+async def test_optional_switch_fields_and_annotated_identity(mock_hmc):
+    root = DET.fromstring(live_fixture("rest-virtual-switch-feed")["body"])
+    switch = root.find(".//{*}VirtualSwitch")
+    switch.find("{*}SwitchID").set("ksv", "V1_3_0")
+    for name in ("SwitchName", "SwitchMode"):
+        switch.remove(switch.find("{*}" + name))
+    mock_hmc.get(SWITCHES).respond(200, content=ET.tostring(root))
+    async with client() as hmc:
+        first, _ = await api.list_virtual_switches(hmc, SYSTEM)
+        assert first.switch_id == 0 and first.name is None and first.mode is None
+
+
+async def test_mapping_keeps_the_installed_client_hold(mock_hmc):
+    from hmcpctl.resource_identity import PartitionGuard, guarding_partitions
+
+    guarded = []
+    mock_hmc.get(SERVER).respond(200, content=mappings("empty"))
+    with guarding_partitions(PartitionGuard(guarded.append, lambda: True)):
+        async with client() as hmc:
+            assert await api.list_optical_mappings(hmc, VIOS, CLIENT) == ()
+    assert guarded == [CLIENT]

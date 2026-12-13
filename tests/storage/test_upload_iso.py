@@ -47,7 +47,10 @@ FILE_RESPONSE = (
     "</content></entry>"
 )
 REPOSITORY = {"Resource": {"MediaRepositories": {"VirtualMediaRepository": {}}}}
-VISIBLE = {"MediaName": MEDIA_NAME, "MediaSize": len(TEST_CONTENT)}
+VISIBLE = {
+    "MediaName": {"@attrs": {"ksv": "V1_3_0"}, "text": MEDIA_NAME},
+    "MediaSize": len(TEST_CONTENT),
+}
 
 
 @dataclass

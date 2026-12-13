@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.xmlutil import leaf_text
 
 from ...config import ISO_URL_ALLOWLIST_HELP
 from ...errors import HMCError, HMCTLSFingerprintError
@@ -269,7 +270,7 @@ async def _refuse_existing_media(
 ) -> None:
     """Refuse a media name the repository already lists."""
     for media in await hmc.list_optical_media(vios_uuid, vg_uuid):
-        if media.get("MediaName") == media_name:
+        if leaf_text(media.get("MediaName")) == media_name:
             raise FileExistsError(
                 f"Media name '{media_name}' already exists in repository. "
                 "Use a different name or delete the existing media first."
@@ -285,7 +286,7 @@ async def _wait_for_media(
             if poll:
                 await asyncio.sleep(VISIBILITY_POLL_SECONDS)
             for media in await hmc.list_optical_media(vios_uuid, vg_uuid):
-                if media.get("MediaName") == media_name:
+                if leaf_text(media.get("MediaName")) == media_name:
                     return media
     except HMCError as exc:
         exc.add_note(_ACCEPTED_NOTE)

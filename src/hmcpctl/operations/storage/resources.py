@@ -19,7 +19,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
 
-from ...documents.storage import StorageKind, storage_items
+from ...documents.storage import StorageKind, named_storage_children, storage_items
 from ...errors import HMCError
 from ...jobs import JobOutcome, job_identifier, job_outcome
 from ...resource_identity import (
@@ -118,7 +118,7 @@ def _resource(entry: Mapping[str, Any], operation: str) -> Mapping[str, Any]:
 
 
 def _required_text(resource: Mapping[str, Any], field: str, operation: str) -> str:
-    value = resource.get(field)
+    value = leaf_text(resource.get(field))
     if isinstance(value, str) and value:
         return value
     raise HMCError(f"{operation} returned no usable {field}")
@@ -146,7 +146,7 @@ def _optional_number(
     rejects a well-formed reply. An integral value is returned as `int` so
     rendered output gains no `.0` suffix.
     """
-    value = resource.get(field)
+    value = leaf_text(resource.get(field))
     if value is None:
         return None
     if isinstance(value, int) and not isinstance(value, bool):
@@ -208,6 +208,66 @@ def storage_mapping(entry: Mapping[str, Any]) -> StorageMapping:
     return StorageMapping(mapping_id, lpar_uuid, None, None)
 
 
+def virtual_disk_names(group: Mapping[str, Any]) -> set[str]:
+    """Only an observed disk inventory can establish that a disk is absent."""
+    resource = _resource(group, "list_volume_groups")
+    if "VirtualDisks" not in resource:
+        raise HMCError(
+            "VirtualDisks unavailable. Refresh the volume group before checking disk names."
+        )
+    return set(
+        named_storage_children(resource["VirtualDisks"], "VirtualDisk", "DiskName")
+    )
+
+
+async def storage_partition(
+    hmc: HMCClient, selector: str, system: str | None, *, vios: bool
+) -> tuple[str, str | None, int | None]:
+    """Keep a selected partition's scope and numeric identity for grouped reads."""
+    from hmcpctl._api_inventory import _select_partition
+    from hmcpctl.client.inventory import number
+    from hmcpctl.client.volume_group_inventory import _UOM
+    from hmcpctl.resource_identity import ResourceNotFoundError, guard_partition
+
+    kind = "VirtualIOServer" if vios else "LogicalPartition"
+    numeric = None
+    if not selector.strip():
+        raise ValueError(f"Provide a {kind} name or UUID.")
+    if system is None and is_uuid(selector):
+        uuid = selector
+    else:
+        item = await _select_partition(hmc, selector, system, kind=kind)
+        if not item or not item[0].uuid:
+            raise ResourceNotFoundError(
+                kind,
+                selector,
+                f"No identified {kind} named {selector!r}. Check inventory.",
+            )
+        summary, node = item
+        uuid, system = item[0].uuid, summary.system_uuid
+        if node.find(_UOM + "PartitionID") is not None:
+            try:
+                numeric = number(node, "PartitionID")
+            except ValueError as exc:
+                raise HMCError(
+                    "Invalid selected PartitionID. Refresh inventory."
+                ) from exc
+    if not vios:
+        guard_partition(uuid)
+    return uuid, system, numeric
+
+
+async def group_inventory(
+    hmc: HMCClient, vios: str, system: str | None
+) -> list[dict[str, Any]]:
+    from hmcpctl._api_inventory import _scope
+
+    uuid, _, _ = await storage_partition(
+        hmc, vios, await _scope(hmc, system), vios=True
+    )
+    return await hmc.list_volume_groups(uuid)
+
+
 async def list_volume_groups(
     hmc: HMCClient,
     vios_name_or_uuid: str,
@@ -221,21 +281,30 @@ async def list_volume_groups(
             be resolved.
         HMCError: If the HMC request fails or returns an invalid resource shape.
     """
-    vios_uuid = await resolve_vios_uuid(
-        hmc, vios_name_or_uuid, system_name_or_uuid=system_name_or_uuid
-    )
-    return [volume_group(entry) for entry in await hmc.list_volume_groups(vios_uuid)]
+    entries = await group_inventory(hmc, vios_name_or_uuid, system_name_or_uuid)
+    return [volume_group(entry) for entry in entries]
 
 
 async def resolve_volume_group_uuid(hmc: HMCClient, vios_uuid: str, value: str) -> str:
     """Resolve one complete VG identity from the selected VIOS's inventory."""
+    uuid, _ = await selected_group(hmc, vios_uuid, value)
+    return uuid
+
+
+async def selected_group(
+    hmc: HMCClient, vios_uuid: str, value: str
+) -> tuple[str, str | None]:
     uuid_selector = is_uuid(value)
     candidates = []
     matches = []
     incomplete = False
     for entry in await hmc.list_volume_groups(vios_uuid):
         resource = entry.get("Resource", entry)
-        name = resource.get("GroupName") if isinstance(resource, Mapping) else None
+        name = (
+            leaf_text(resource.get("GroupName"))
+            if isinstance(resource, Mapping)
+            else None
+        )
         uuid = entry.get("UUID")
         if not isinstance(uuid, str):
             uuid = ""
@@ -249,7 +318,7 @@ async def resolve_volume_group_uuid(hmc: HMCClient, vios_uuid: str, value: str) 
             matched = name == value
         if matched:
             incomplete |= not valid_uuid
-            matches.append(uuid)
+            matches.append((uuid, name if isinstance(name, str) else None))
     if incomplete or len(matches) != 1:
         if incomplete:
             reason = "incomplete identity"

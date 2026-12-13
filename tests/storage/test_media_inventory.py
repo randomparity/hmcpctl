@@ -3,9 +3,10 @@
 import httpx
 import pytest
 from conftest import live_fixture, make_config, volume_group_with_repository
+from storage.volume_group_fixtures import GROUP, GROUP_PATH, VIOS
 
-from hmcpctl.client import client_optical_media
 from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError
 
 VG_ENTRY_WITH_REPO = volume_group_with_repository()
 VG_ENTRY_EMPTY_REPO = volume_group_with_repository(media=False)
@@ -92,99 +93,30 @@ async def test_get_media_repository_absent_from_existing_volume_group(mock_hmc):
 
 
 @pytest.mark.asyncio
-async def test_list_optical_media(mock_hmc):
-    """list_optical_media extracts and returns optical media entries."""
-    route = mock_hmc.get(
-        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222220001"
-    ).mock(return_value=httpx.Response(200, text=VG_ENTRY_WITH_REPO))
-
+@pytest.mark.parametrize("present", [True, False])
+async def test_list_optical_media(mock_hmc, present):
+    xml = VG_ENTRY_WITH_REPO if present else VG_ENTRY_EMPTY_REPO
+    route = mock_hmc.get(GROUP_PATH).respond(200, text=xml)
     async with HMCClient(make_config()) as hmc:
-        media_list = await hmc.list_optical_media(
-            "11111111-1111-1111-1111-111111111111",
-            "22222222-2222-2222-2222-222222220001",
-        )
-
+        media_list = await hmc.list_optical_media(VIOS, GROUP)
     assert route.called
-    # The captured media carry MediaName, MediaUDID, MountType and Size (GiB);
-    # no MediaType.
-    assert [(m["MediaName"], m["Size"]) for m in media_list] == [
-        ("media-1", "0.9063"),
-        ("media-2", "0.9648"),
-    ]
+    expected = [("media-1", "0.9063"), ("media-2", "0.9648")] if present else []
+    assert [(m["MediaName"], m["Size"]) for m in media_list] == expected
     assert all("MediaType" not in m for m in media_list)
 
 
 @pytest.mark.asyncio
-async def test_list_optical_media_empty(mock_hmc):
-    """list_optical_media returns empty list when no media present."""
-    route = mock_hmc.get(
-        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222220002"
-    ).mock(return_value=httpx.Response(200, text=VG_ENTRY_EMPTY_REPO))
-
+@pytest.mark.parametrize(
+    ("status", "xml"),
+    [
+        (200, VG_ENTRY_WITH_REPO.replace(">media-2<", "><")),
+        (200, VG_ENTRY_WITHOUT_REPO),
+        (204, ""),
+        (404, ""),
+    ],
+)
+async def test_list_optical_media_requires_complete_repository(mock_hmc, status, xml):
+    mock_hmc.get(GROUP_PATH).respond(status, text=xml)
     async with HMCClient(make_config()) as hmc:
-        media_list = await hmc.list_optical_media(
-            "11111111-1111-1111-1111-111111111111",
-            "22222222-2222-2222-2222-222222220002",
-        )
-
-    assert route.called
-    assert media_list == []
-
-
-@pytest.mark.asyncio
-async def test_list_optical_media_discards_malformed_response_elements(
-    mock_hmc, monkeypatch
-):
-    """Only mapping-shaped media entries cross the client boundary."""
-    route = mock_hmc.get(
-        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222220001"
-    ).mock(return_value=httpx.Response(200, text="<feed/>"))
-    monkeypatch.setattr(
-        client_optical_media,
-        "parse_hmc_feed",
-        lambda _xml, _path: [
-            {"Resource": "not-a-mapping"},
-            {"Resource": {"MediaRepositories": []}},
-            {
-                "Resource": {
-                    "MediaRepositories": {
-                        "VirtualMediaRepository": {
-                            "OpticalMedia": {
-                                "VirtualOpticalMedia": [
-                                    {"MediaName": "kept.iso"},
-                                    "discarded",
-                                    None,
-                                ]
-                            }
-                        }
-                    }
-                }
-            },
-        ],
-    )
-
-    async with HMCClient(make_config()) as hmc:
-        media_list = await hmc.list_optical_media(
-            "11111111-1111-1111-1111-111111111111",
-            "22222222-2222-2222-2222-222222220001",
-        )
-
-    assert route.called
-    assert media_list == [{"MediaName": "kept.iso"}]
-
-
-@pytest.mark.asyncio
-async def test_list_optical_media_not_found(mock_hmc):
-    """list_optical_media returns empty list when VG doesn't exist."""
-    route = mock_hmc.get(
-        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/99999999-9999-9999-9999-999999999999"
-    ).mock(return_value=httpx.Response(404, text=""))
-
-    async with HMCClient(make_config()) as hmc:
-        media_list = await hmc.list_optical_media(
-            "11111111-1111-1111-1111-111111111111",
-            "99999999-9999-9999-9999-999999999999",
-        )
-
-    assert route.called
-    assert media_list == []
+        with pytest.raises(HMCError):
+            await hmc.list_optical_media(VIOS, GROUP)

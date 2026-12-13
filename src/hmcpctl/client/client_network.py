@@ -25,8 +25,15 @@ class NetworkMixin:
         """
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualSwitch"
-        xml = await self._get(path, "VirtualSwitch")
-        return parse_hmc_feed(xml, path) if xml else []
+        from hmcpctl.client.inventory import switches
+
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"system_uuid": system_uuid},
+            headers=self._uom_headers("VirtualSwitch"),
+        )
+        return switches(response)
 
     async def list_virtual_networks(
         self: NetworkClient, system_uuid: str
