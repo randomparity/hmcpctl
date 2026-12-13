@@ -1,7 +1,10 @@
 """Tests for the Atom/XML parsing helpers."""
 
+from unittest.mock import Mock
+
 import pytest
 from defusedxml import ElementTree as DET
+from defusedxml.common import DTDForbidden
 
 from hmcpctl.xmlutil import (
     _parse_observation,
@@ -232,3 +235,71 @@ def test_distinct_expanded_names_count_tags_and_attributes(monkeypatch, extra):
     monkeypatch.setattr("hmcpctl.xmlutil._MAX_XML_NAME_CHARS", 14)
     with pytest.raises(DET.ParseError, match="Expanded XML names"):
         _parse_observation(start + extra + "</x:a>")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<x:a x:b="1" x:c="2" x:d="3" xmlns:x="ns"/>',
+        '<a xmlns="ns" b="1" c="2" d="3" e="4" f="5" g="6"/>',
+        '<x:a xmlns:x="ns"><x:a xmlns:x="ab"/><x:a x:b="1"/></x:a>',
+        '<a xmlns="ns"><a xmlns="ab"/><a xmlns=""/></a>',
+        '<a xml:lang="en"/>',
+        '<a xmlns:x="&#110;s" xmlns:y="ns"><y:b/><x:c/></a>',
+        '<a xmlns:x="ns&#110;" x:b="1" x:c="2"/>',
+    ],
+)
+@pytest.mark.parametrize("as_bytes", [True, False])
+def test_over_budget_names_never_reach_expanding_parser(monkeypatch, body, as_bytes):
+    monkeypatch.setattr("hmcpctl.xmlutil._MAX_XML_NAME_CHARS", 10)
+    expanding = Mock(wraps=DET.XMLParser)
+    monkeypatch.setattr(DET, "XMLParser", expanding)
+    with pytest.raises(DET.ParseError, match="Expanded XML names"):
+        _parse_observation(body.encode("utf-16") if as_bytes else body)
+    expanding.assert_not_called()
+
+
+def test_dtd_and_excessive_namespace_never_reach_expanding_parser(monkeypatch):
+    monkeypatch.setattr("hmcpctl.xmlutil._MAX_NAMESPACE_CHARS", 2)
+    expanding = Mock(wraps=DET.XMLParser)
+    monkeypatch.setattr(DET, "XMLParser", expanding)
+    with pytest.raises(DTDForbidden):
+        _parse_observation("<!DOCTYPE a><a/>")
+    with pytest.raises(DET.ParseError, match="namespace URI"):
+        _parse_observation('<a xmlns:x="ns&#110;"/>')
+    expanding.assert_not_called()
+
+
+def test_namespace_aliases_restore_outer_bindings_and_count_once(monkeypatch):
+    monkeypatch.setattr("hmcpctl.xmlutil._MAX_XML_NAME_CHARS", 11)
+    body = (
+        '<a xmlns="ns" xmlns:x="ns" xmlns:y="ns" a="1">'
+        '<x:a y:a="2"/><a xmlns=""/><a xmlns:x="ab"><x:a/></a><x:a/>'
+        "</a>"
+    )
+    root = _parse_observation(body)
+    assert [node.tag for node in root.iter()] == [
+        "{ns}a",
+        "{ns}a",
+        "a",
+        "{ns}a",
+        "{ab}a",
+        "{ns}a",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["<unknown:a/>", '<a b:value="x"/>', '<r><a xmlns:b="ns"><b:c/></a><b:d/></r>'],
+)
+def test_invalid_namespaces_are_parse_errors(body):
+    with pytest.raises(DET.ParseError, match="Unbound XML namespace prefix"):
+        _parse_observation(body)
+
+
+@pytest.mark.parametrize("as_bytes", [True, False])
+def test_name_check_and_tree_use_the_same_declared_encoding(monkeypatch, as_bytes):
+    monkeypatch.setattr("hmcpctl.xmlutil._MAX_XML_NAME_CHARS", 5)
+    text = '<?xml version="1.0" encoding="ISO-8859-1"?><a xmlns="éx">café</a>'
+    root = _parse_observation(text.encode("latin-1") if as_bytes else text)
+    assert root.tag == "{éx}a" and root.text == "café"

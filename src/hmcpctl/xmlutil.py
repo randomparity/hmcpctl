@@ -36,12 +36,16 @@ from typing import Any, ParamSpec, cast
 
 # The parser is always defusedxml. TreeBuilder receives its validated events.
 from xml.etree.ElementTree import Element, TreeBuilder  # nosec B405
+from xml.sax import SAXParseException  # nosec B406 -- exception only
+from xml.sax.handler import ContentHandler  # nosec B406 -- receives defusedxml events
 
 # saxutils.escape only serializes; it parses nothing, so the xml.sax parser
 # advisory does not apply. All parsing in this module goes through defusedxml.
 from xml.sax.saxutils import escape  # nosec B406
+from xml.sax.xmlreader import AttributesImpl  # nosec B406 -- annotation only
 
 from defusedxml import ElementTree as DET
+from defusedxml.expatreader import DefusedExpatParser
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 
@@ -59,32 +63,75 @@ _MAX_NAMESPACE_CHARS = 256
 _MAX_XML_NAME_CHARS = 1 << 20
 
 
-class _ObservationTree(TreeBuilder):
+class _NameBudget(ContentHandler):
+    """Count expanded names without asking Expat to construct those strings."""
+
     def __init__(self) -> None:
         super().__init__()
-        self._names: set[str] = set()
+        self._bindings = {"xml": "http://www.w3.org/XML/1998/namespace"}
+        self._depth = 0
+        self._history: list[tuple[int, str, str | None]] = []
+        self._names: set[tuple[str, str]] = set()
         self._remaining = _MAX_XML_NAME_CHARS
 
-    def start_ns(self, prefix: str, uri: str) -> None:
+    def _declare(self, prefix: str, uri: str) -> None:
         if len(uri) > _MAX_NAMESPACE_CHARS:
             raise DET.ParseError("XML namespace URI exceeds the observation limit")
+        self._history.append((self._depth, prefix, self._bindings.get(prefix)))
+        self._bindings[prefix] = uri
 
-    def _count(self, name: str) -> None:
-        if name not in self._names:
-            self._remaining -= len(name)
-            if self._remaining < 0:
-                raise DET.ParseError("Expanded XML names exceed the observation limit")
-            self._names.add(name)
+    def _count(self, name: str, *, attribute: bool) -> None:
+        prefix, colon, local = name.partition(":")
+        if colon:
+            if not prefix or not (uri := self._bindings.get(prefix)):
+                raise DET.ParseError("Unbound XML namespace prefix")
+        else:
+            local = name
+            uri = "" if attribute else self._bindings.get("", "")
+        key = (uri, local)
+        if key in self._names:
+            return
+        self._remaining -= len(local) + (len(uri) + 2 if uri else 0)
+        if self._remaining < 0:
+            raise DET.ParseError("Expanded XML names exceed the observation limit")
+        self._names.add(key)
 
-    def start(self, tag: str, attrs: dict[str, str]) -> Element:
-        self._count(tag)
-        for name in attrs:
-            self._count(name)
-        return super().start(tag, attrs)
+    def startElement(self, name: str, attrs: AttributesImpl) -> None:
+        self._depth += 1
+        keys = attrs.getNames()
+        # Namespace declarations apply to the entire start tag regardless of order.
+        for key in keys:
+            if key == "xmlns" or key.startswith("xmlns:"):
+                self._declare(key.partition(":")[2], attrs[key])
+        self._count(name, attribute=False)
+        for key in keys:
+            if key != "xmlns" and not key.startswith("xmlns:"):
+                self._count(key, attribute=True)
+
+    def endElement(self, name: str) -> None:
+        while self._history and self._history[-1][0] == self._depth:
+            _, prefix, previous = self._history.pop()
+            if previous is None:
+                del self._bindings[prefix]
+            else:
+                self._bindings[prefix] = previous
+        self._depth -= 1
+
+
+def _check_xml_names(payload: bytes | str) -> None:
+    # An expanding parser caches all attributes before TreeBuilder.start runs.
+    parser = DefusedExpatParser(namespaceHandling=0, forbid_dtd=True)
+    parser.setContentHandler(_NameBudget())
+    try:
+        parser.feed(payload)
+        parser.close()
+    except SAXParseException as error:
+        raise DET.ParseError("Malformed XML observation") from error
 
 
 def _parse_observation(payload: bytes | str) -> Element:
-    parser = DET.XMLParser(target=_ObservationTree(), forbid_dtd=True)
+    _check_xml_names(payload)
+    parser = DET.XMLParser(target=TreeBuilder(), forbid_dtd=True)
     parser.feed(payload)
     return parser.close()
 
