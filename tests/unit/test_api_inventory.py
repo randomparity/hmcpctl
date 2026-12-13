@@ -2131,3 +2131,56 @@ async def test_fleet_omission_never_exposes_a_malformed_uuid(
         )
         (row,) = listing.entries
         assert row.system_uuid == SYSTEM and children.call_count == 1
+
+
+@pytest.mark.parametrize("placeholder", ["unknown", f" {SYSTEM} "])
+async def test_repeated_uuid_placeholders_keep_partial_rows_and_healthy_system(
+    mock_hmc, placeholder
+):
+    fleet(mock_hmc)
+    mock_system_summaries(
+        mock_hmc,
+        (placeholder, "first", "power off"),
+        (placeholder, "second", "power off"),
+        (SYSTEM, "frame", "operating"),
+    )
+    mock_hmc.get(FRAME).respond(200, text=feed(captured_system_entry(SYSTEM, "frame")))
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed())
+    async with client() as hmc:
+        first, second, healthy = await api.list_systems(hmc)
+        assert first.uuid is second.uuid is None
+        assert (first.name, second.name) == ("first", "second")
+        assert first == await api.get_system(hmc, "first")
+        assert healthy.uuid == SYSTEM and healthy == await api.get_system(hmc, SYSTEM)
+        (capacity,) = await api.fetch_capacity_report(hmc)
+        assert capacity.system_uuid == SYSTEM
+        for listing in (api.list_lpars, api.list_vios, api.list_lpar_ownership):
+            observed = await listing(hmc)
+            assert observed.unreadable_systems == (
+                api.UnreadableSystem("first", None, "power off", None),
+                api.UnreadableSystem("second", None, "power off", None),
+            )
+
+
+async def test_repeated_placeholder_cannot_disambiguate_a_system_name(mock_hmc):
+    mock_system_summaries(
+        mock_hmc, ("unknown", "same", "power off"), ("unknown", "same", "recovery")
+    )
+    async with client() as hmc:
+        with pytest.raises(ValueError, match="Ambiguous"):
+            await api.get_system(hmc, "same")
+        with pytest.raises(ValueError, match="Ambiguous"):
+            await api.list_lpars(hmc, "same")
+
+
+@pytest.mark.parametrize("uppercase", [False, True])
+async def test_repeated_valid_system_uuid_is_still_ambiguous(mock_hmc, uppercase):
+    valid = "aaaaaaaa-1111-4111-8111-111111111111"
+    mock_system_summaries(
+        mock_hmc,
+        (valid, "first", "power off"),
+        (valid.upper() if uppercase else valid, "second", "power off"),
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="Duplicate managed system identity"):
+            await api.list_systems(hmc)

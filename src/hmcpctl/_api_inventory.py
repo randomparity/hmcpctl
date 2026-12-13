@@ -275,7 +275,7 @@ async def get_system(
     hmc: HMCClient, system_name_or_uuid: str
 ) -> ResourceSnapshot | None:
     """Look up a managed system by exact name or UUID."""
-    summary = summary_matching(await _summaries(hmc), system_name_or_uuid)
+    summary = _select_system_summary(await _summaries(hmc), system_name_or_uuid)
     if summary is None:
         return None
     row = await _system_snapshot(hmc, summary)
@@ -341,9 +341,9 @@ async def _summaries(hmc: HMCClient, *, expand: bool = False) -> list[Any]:
         ):
             raise HMCError("Invalid managed system summary fields. Refresh inventory.")
     ids = [
-        row["UUID"].casefold()
+        uuid.casefold()
         for row in rows
-        if isinstance(row, dict) and isinstance(row.get("UUID"), str) and row["UUID"]
+        if isinstance(row, dict) and (uuid := _observed_system_uuid(row.get("UUID")))
     ]
     if len(ids) != len(set(ids)):
         raise HMCError(
@@ -352,9 +352,27 @@ async def _summaries(hmc: HMCClient, *, expand: bool = False) -> list[Any]:
     return rows
 
 
+def _select_system_summary(rows: list[Any], selector: str) -> dict[str, Any] | None:
+    # Domain selection deduplicates names by raw UUID. Identical placeholders
+    # cannot prove that two rows describe the same managed system.
+    if (
+        not is_uuid(selector)
+        and sum(
+            1
+            for row in rows
+            if isinstance(row, dict) and row.get("SystemName") == selector
+        )
+        > 1
+    ):
+        raise ValueError(
+            f"Ambiguous managed-system name {selector!r}. Use a valid UUID."
+        )
+    return summary_matching(rows, selector)
+
+
 async def _system_uuid(hmc: HMCClient, selector: str) -> str:
     if not is_uuid(selector):
-        summary = summary_matching(await _summaries(hmc), selector)
+        summary = _select_system_summary(await _summaries(hmc), selector)
         if not summary or not is_uuid(summary["UUID"]):
             raise ResourceNotFoundError(
                 "managed system",
@@ -367,9 +385,9 @@ async def _system_uuid(hmc: HMCClient, selector: str) -> str:
 
 async def _system_name(hmc: HMCClient, selector: str) -> str:
     summaries = await _summaries(hmc)
-    summary = summary_matching(summaries, selector)
+    summary = _select_system_summary(summaries, selector)
     name = _text(summary.get("SystemName")) if summary else None
-    if not name or is_uuid(name) or summary_matching(summaries, name) != summary:
+    if not name or is_uuid(name) or _select_system_summary(summaries, name) != summary:
         raise ResourceNotFoundError(
             "managed system",
             selector,

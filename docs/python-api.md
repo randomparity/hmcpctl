@@ -83,7 +83,8 @@ Check `unreadable_systems` before drawing conclusions from an empty fleet listin
 A partial system snapshot or an omitted system can have a missing or invalid
 UUID. In that case the typed `uuid` or `system_uuid` is `None`. Skip the row or
 stop before making an identity-dependent call. Passing `None` as an optional
-system selector can request the whole fleet. Never use the raw value as a selector.
+system selector can request every system on the supplied HMC. Never use the
+raw value as a selector.
 
 For a partition detail, only `profile_source == "ok"` identifies a verified default
 profile. The two SSH reads for partition descriptions and reference codes each limit
