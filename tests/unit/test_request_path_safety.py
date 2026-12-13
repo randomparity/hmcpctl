@@ -1225,7 +1225,7 @@ _UUID_UOM_REQUEST_SITES = {
     "client_storage.StorageMixin._guarded_vios": "vios_uuid",
     "client_storage.StorageMixin._guarded_peers": "system_uuid",
     "client_storage.StorageMixin._get_vg_raw_xml": "vios_uuid vg_uuid",
-    "client_storage.StorageMixin._post_vg_xml": "vios_uuid vg_uuid",
+    "client_storage._post_group": "vios_uuid vg_uuid",
     "client_optical_media.OpticalMediaMixin.create_optical_mapping": "vios_uuid",
     "client_storage.StorageMixin.create_volume_group": "vios_uuid",
     "client_storage.StorageMixin._delete_volume_group": "vios_uuid vg_uuid",
@@ -1498,7 +1498,7 @@ def _matching_argument_check(node: ast.AST, predicate: str, argument: str) -> bo
 
 
 def _mapped_path_arguments(
-    node: ast.AST, path: ast.JoinedStr, bindings: set[str]
+    node: ast.AST, path: ast.JoinedStr, bindings: set[str], *, receiver: str = "self"
 ) -> set[str]:
     """Only literal metadata on an existing request helper receiving this path."""
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -1512,7 +1512,7 @@ def _mapped_path_arguments(
     }
     position = helpers.get(node.func.attr)
     if (
-        ast.unparse(node.func.value) != "self"
+        ast.unparse(node.func.value) != receiver
         or position is None
         or len(node.args) <= position
     ):
@@ -1536,8 +1536,8 @@ def _mapped_path_arguments(
 def test_every_governed_uom_segment_has_policy_evidence():
     """Classification never certifies a missing UUID check or console bound.
 
-    Recognizes current direct declarations, literal request metadata and the two
-    concrete storage closures; not aliases, dataflow or guard dominance.
+    Recognizes current direct declarations, literal request metadata and the
+    volume group dispatch closure; not aliases, dataflow or guard dominance.
     """
     from hmcpctl.client import core as client_module
 
@@ -1549,12 +1549,6 @@ def test_every_governed_uom_segment_has_policy_evidence():
     }
     # This dispatch closure captures one parent-built path. Never lend its
     # direct checks, or another nested function's metadata, to the parent.
-    # (delete_storage_mapping's detach RMW moved into the shared module-level
-    # `_rmw_vios_mapping` helper, ADR 0169 follow-up #1037, so it no longer
-    # builds its own dispatch closure or `post_path` here.)
-    storage_dispatch_paths = {
-        "StorageMixin._post_vg_xml": "path",
-    }
     missing = []
     package = Path(client_module.__file__).parent
     for source in sorted(package.rglob("*.py")):
@@ -1576,20 +1570,17 @@ def test_every_governed_uom_segment_has_policy_evidence():
                 mapped = set().union(
                     *(_mapped_path_arguments(node, path, bindings) for node in nodes)
                 )
-                capture = (
-                    storage_dispatch_paths.get(function)
-                    if module == "client_storage"
-                    else None
-                )
-                if capture in bindings:
-                    mapped.update(
-                        set().union(
-                            *(
-                                _mapped_path_arguments(node, path, {capture})
-                                for node in scopes.get(f"{function}.dispatch", [])
+                if (
+                    module == "client_storage"
+                    and function == "_post_group"
+                    and "path" in bindings
+                ):
+                    for node in scopes.get("_post_group.dispatch", []):
+                        mapped.update(
+                            _mapped_path_arguments(
+                                node, path, {"path"}, receiver="client"
                             )
                         )
-                    )
                 for expression in _uom_segment_expressions(path):
                     # A canonical identity is never encoded data: an
                     # inline-quoted UUID segment is unclassifiable, and the
@@ -1718,14 +1709,9 @@ def test_console_inventory_requires_its_own_bound_and_quote(
         test_every_governed_uom_segment_has_policy_evidence()
 
 
-@pytest.mark.parametrize(
-    "function, binding",
-    [
-        ("_post_vg_xml", "path"),
-    ],
-)
+@pytest.mark.parametrize("incorrect", ["pass", "other", "other_client"])
 def test_storage_dispatch_metadata_certifies_only_its_captured_path(
-    tmp_path, monkeypatch, function, binding
+    tmp_path, monkeypatch, incorrect
 ):
     from hmcpctl.client import core as client_module
 
@@ -1733,20 +1719,24 @@ def test_storage_dispatch_metadata_certifies_only_its_captured_path(
     core_path.write_text("", encoding="utf-8")
     source = tmp_path / "client_storage.py"
     prefix = (
-        "class StorageMixin:\n"
-        f"    def {function}(self, vios_uuid):\n"
-        f'        {binding} = f"/rest/api/uom/VirtualIOServer/{{vios_uuid}}"\n'
-        "        async def dispatch():\n"
+        "def _post_group(client, vios_uuid):\n"
+        '    path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}"\n'
+        "    async def dispatch():\n"
     )
     metadata = (
-        f'            await self._request_with_uuid_path_arguments("POST", {binding}, '
+        '        await client._request_with_uuid_path_arguments("POST", path, '
         'uuid_path_arguments={"vios_uuid": vios_uuid})\n'
     )
     source.write_text(prefix + metadata, encoding="utf-8")
     monkeypatch.setattr(client_module, "__file__", str(core_path))
     test_every_governed_uom_segment_has_policy_evidence()
-    source.write_text(prefix + "            pass\n", encoding="utf-8")
-    with pytest.raises(AssertionError, match=f"client_storage.*{function}.*vios_uuid"):
+    wrong = {
+        "pass": "        pass\n",
+        "other": metadata.replace(", path,", ", other,"),
+        "other_client": metadata.replace("client.", "other_client."),
+    }
+    source.write_text(prefix + wrong[incorrect], encoding="utf-8")
+    with pytest.raises(AssertionError, match="client_storage.*_post_group.*vios_uuid"):
         test_every_governed_uom_segment_has_policy_evidence()
 
 

@@ -669,7 +669,7 @@ async def _post_group(
     operation: str,
     etag: str | None,
     reconcile: bool = True,
-) -> httpx.Response:
+) -> tuple[str, httpx.Response]:
     MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
     path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
     headers = {
@@ -718,7 +718,7 @@ async def _post_group(
         )
     else:
         resp = await dispatch()
-    return resp
+    return path, resp
 
 
 def _insert_disk(vg_elem: ET.Element, disk_name: str, element: ET.Element) -> None:
@@ -1354,10 +1354,9 @@ class StorageMixin:
         The HMC accepts the VolumeGroup element directly as the POST body — not
         wrapped in an Atom feed — with Content-Type: type=VolumeGroup.
         """
-        resp = await _post_group(
+        path, resp = await _post_group(
             self, vios_uuid, vg_uuid, vg_elem, operation, etag, reconcile
         )
-        path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
         if not resp.content:
             return None
         entries = parse_hmc_feed(

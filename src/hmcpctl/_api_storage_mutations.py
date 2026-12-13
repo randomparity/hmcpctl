@@ -392,7 +392,7 @@ async def create_virtual_disk(
     group = await _group(hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid)
     etag, node, _ = await _edit(hmc, group)
     wire._insert_disk(node, name, element)
-    response = await wire._post_group(
+    _, response = await wire._post_group(
         hmc, group.server.uuid, group.uuid, node, "create_virtual_disk", etag
     )
     return _result(hmc, response, "VolumeGroup", removal=False)
@@ -436,7 +436,7 @@ async def delete_virtual_disk(
     collection = _one(node, _UOM + "VirtualDisks")
     [selected] = wire._disks_named(collection, disk_name)
     collection.remove(selected)
-    response = await wire._post_group(
+    _, response = await wire._post_group(
         hmc, group.server.uuid, group.uuid, node, "delete_virtual_disk", etag
     )
     result = _result(hmc, response, "VolumeGroup", removal=True)
