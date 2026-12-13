@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import json
 import re
 from collections.abc import Iterator
 
@@ -76,13 +77,20 @@ def _encoding(response: httpx.Response) -> str | None:
     return _http_charset(response)
 
 
+def checked_text(value: str) -> str:
+    """Reject non-scalar code points left by a codec or JSON unescaping."""
+    if re.search(r"[\ud800-\udfff]", value):
+        raise ValueError("Unpaired Unicode surrogate in HMC response")
+    return value
+
+
 def observed_payload(response: httpx.Response, path: str) -> bytes | str:
     """Leave the XML or JSON parser in charge when the transport is silent."""
     try:
         encoding = _encoding(response)
         if encoding is None:
             return response.content
-        return response.content.decode(encoding)
+        return checked_text(response.content.decode(encoding))
     except (LookupError, ValueError) as error:
         raise HMCError(
             f"Invalid encoding for GET {path}", response.status_code
@@ -91,11 +99,24 @@ def observed_payload(response: httpx.Response, path: str) -> bytes | str:
 
 def observed_text(response: httpx.Response, path: str) -> str:
     try:
-        return response.content.decode(_encoding(response) or "utf-8")
+        return checked_text(response.content.decode(_encoding(response) or "utf-8"))
     except (LookupError, ValueError) as error:
         raise HMCError(
             f"Invalid encoding for GET {path}", response.status_code
         ) from error
+
+
+def observed_property(response: httpx.Response, path: str) -> str | None:
+    """A quick property can be plain text or a JSON string."""
+    value = observed_text(response, path).strip()
+    if value.startswith('"'):
+        try:
+            value = checked_text(json.loads(value))
+        except ValueError as error:
+            raise HMCError(
+                f"Invalid string for GET {path}", response.status_code
+            ) from error
+    return value or None
 
 
 def diagnostic(response: httpx.Response) -> str | None:
@@ -103,6 +124,6 @@ def diagnostic(response: httpx.Response) -> str | None:
     if len(response.content) > _MAX_SANITIZED_CHARS:
         return None
     try:
-        return response.content.decode(_encoding(response) or "utf-8")
+        return checked_text(response.content.decode(_encoding(response) or "utf-8"))
     except (LookupError, ValueError):
         return None

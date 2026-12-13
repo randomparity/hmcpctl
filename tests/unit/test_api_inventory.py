@@ -1978,3 +1978,66 @@ async def test_ambiguous_quoted_header_rejects_observation_but_keeps_status(
             with pytest.raises(api.HMCError) as caught:
                 await api.get_lpar_state(hmc, LPAR)
             assert caught.value.status_code == status and not caught.value.body
+
+
+@pytest.mark.parametrize(
+    "operation,path,args",
+    [
+        (api.list_systems, "/rest/api/uom/ManagedSystem/quick/All", ()),
+        (api.get_lpar_state, PARTITION + "/quick/PartitionState", (LPAR,)),
+        (api.get_job, "/rest/api/uom/jobs/abc", ("abc",)),
+    ],
+)
+@pytest.mark.parametrize("status", [401, 200])
+async def test_lone_surrogate_cannot_hide_status_or_become_data(
+    mock_hmc, operation, path, args, status
+):
+    mock_hmc.get(path).respond(
+        status, content=b"+2AA-", headers={"Content-Type": "text/plain; charset=utf-7"}
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as caught:
+            await operation(hmc, *args)
+    assert caught.value.status_code == status and not caught.value.body
+
+
+@pytest.mark.parametrize("field", ["UUID", "SystemName", "State", "StateDetail"])
+@pytest.mark.parametrize("escaped", [r"\ud800", r"\udfff"])
+async def test_summary_strings_checked_after_json_unescaping(mock_hmc, field, escaped):
+    body = ('[{"' + field + '":"' + escaped + '"}]').encode()
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        200, content=body, headers={"Content-Type": "application/json; charset=utf-8"}
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.list_systems(hmc)
+
+
+@pytest.mark.parametrize("body", [rb'"\ud800"', rb'"\udfff"', b'"missing quote'])
+async def test_invalid_quoted_quick_state(mock_hmc, body):
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, content=body, headers={"Content-Type": "application/json"}
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await api.get_lpar_state(hmc, LPAR)
+
+
+async def test_valid_unicode_survives_transport_and_json_unescaping(mock_hmc):
+    name = "café\U0001f680"
+    body = rb'[{"SystemName":"caf\u00e9\ud83d\ude80"}]'
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, content=body)
+    mock_hmc.get(PARTITION + "/quick/PartitionState").respond(
+        200, content=rb'"caf\u00e9\ud83d\ude80"'
+    )
+    mock_hmc.get(PARTITION).respond(
+        401,
+        content=f"<Error><Message>{name}</Message></Error>".encode("utf-7"),
+        headers={"Content-Type": "text/xml; charset=utf-7"},
+    )
+    async with client() as hmc:
+        assert (await api.list_systems(hmc))[0].name == name
+        assert (await api.get_lpar_state(hmc, LPAR)).value == name
+        with pytest.raises(api.HMCError, match=name) as caught:
+            await api.get_lpar(hmc, LPAR)
+    assert caught.value.status_code == 401

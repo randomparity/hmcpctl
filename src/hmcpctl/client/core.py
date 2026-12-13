@@ -23,7 +23,7 @@ from urllib.parse import quote, unquote, unquote_to_bytes, urlparse, urlsplit
 import httpx
 
 from hmcpctl.client import _tls
-from hmcpctl.client._response_text import diagnostic, observed_text
+from hmcpctl.client._response_text import diagnostic, observed_property
 from hmcpctl.client.client_contracts import (
     _reject_non_uuid_path_argument,
     _reject_unknown_uom_type,
@@ -1081,8 +1081,10 @@ class HMCClient(
             return None
         if resp.status_code != 200:
             raise HMCError(f"GET {path} failed", resp.status_code, diagnostic(resp))
+        if require_complete:
+            return observed_property(resp, path)
         # The HMC sometimes wraps the value in double-quotes; strip them.
-        value = (observed_text(resp, path) if require_complete else resp.text).strip()
+        value = resp.text.strip()
         if value.startswith('"') and value.endswith('"') and len(value) > 1:
             value = value[1:-1]
         return value or None
