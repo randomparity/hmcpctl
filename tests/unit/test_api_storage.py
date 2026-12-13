@@ -539,7 +539,7 @@ async def test_mapping_keeps_the_installed_client_hold(mock_hmc):
 @pytest.mark.parametrize("duplicate", ["id", "name", "neither"])
 async def test_disk_ownership_across_the_vios(mock_hmc, duplicate):
     first = disk_group("full")
-    second = first.replace(GROUP, CLIENT).replace("clientvg1", "other-group")
+    second = other_group(first)
     if duplicate != "id":
         second = second.replace("disk-1", "disk-2")
     if duplicate != "name":
@@ -701,3 +701,71 @@ async def test_mapping_uses_original_client_path(mock_hmc, selector, extra):
             assert [row.lpar_uuid for row in rows] == (
                 [CLIENT.upper()] if selector == CLIENT else []
             )
+
+
+def other_group(xml, duplicate=None):
+    root = DET.fromstring(
+        xml.replace(GROUP, CLIENT).replace("clientvg1", "other-group")
+    )
+    group = root.find(".//{*}VolumeGroup")
+    for field in ("UniqueDeviceID", "GroupSerialID"):
+        node = group.find(UOM + field)
+        if node is not None:
+            if field != duplicate:
+                node.text = f"second-{field}"
+            node.set("ksv", "V1_3_0")
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.parametrize("field", ["GroupSerialID", "UniqueDeviceID"])
+@pytest.mark.parametrize("case", ["same", "missing", "detail", "distinct"])
+async def test_unique_group_backing_across_vios(mock_hmc, field, case):
+    xml = volume_group_with_repository(media=False)
+    second = other_group(xml, field if case in {"same", "detail"} else None)
+
+    def without_id(entry):
+        root = DET.fromstring(entry)
+        node = root.find(".//{*}VolumeGroup")
+        node.remove(node.find(UOM + field))
+        return ET.tostring(root, encoding="unicode")
+
+    first = without_id(xml) if case in {"detail", "missing"} else xml
+    if case == "missing":
+        second = without_id(second)
+    groups(mock_hmc, first, second)
+    detail = mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, text=xml)
+    async with client() as hmc:
+        if case == "same":
+            with pytest.raises(api.HMCError):
+                await api.list_volume_groups(hmc, VIOS)
+        if case in {"same", "detail"}:
+            with pytest.raises(api.HMCError):
+                await api.list_optical_media(hmc, VIOS, GROUP)
+            assert detail.called == (case == "detail")
+        else:
+            assert len(await api.list_volume_groups(hmc, VIOS)) == 2
+            assert await api.list_optical_media(hmc, VIOS, GROUP) == ()
+
+
+@pytest.mark.parametrize("field", ["MediaName", "MediaUDID", "Size", "MountType"])
+@pytest.mark.parametrize("container", ["Resource", "Metadata"])
+async def test_nested_image_evidence_is_rejected_before_projection(
+    mock_hmc, field, container
+):
+    xml = volume_group_with_repository()
+    root = DET.fromstring(xml)
+    image = root.find(".//{*}VirtualOpticalMedia")
+    nested = ET.SubElement(image, UOM + container)
+    ET.SubElement(nested, UOM + field).text = "media-2" if field == "MediaName" else "1"
+    groups(mock_hmc, xml)
+    mock_hmc.get(f"{GROUPS}/{GROUP}").respond(200, content=ET.tostring(root))
+    mapping = DET.fromstring(mappings("optical"))
+    mapping.find(".//{*}VirtualOpticalMedia").append(nested)
+    mock_hmc.get(SERVER).respond(200, content=ET.tostring(mapping))
+    async with client() as hmc:
+        with pytest.raises(api.HMCError):
+            await hmc.list_optical_media(VIOS, GROUP)
+        with pytest.raises(api.HMCError):
+            await api.list_optical_media(hmc, VIOS, GROUP)
+        with pytest.raises(api.HMCError):
+            await api.list_optical_mappings(hmc, VIOS, GROUP)

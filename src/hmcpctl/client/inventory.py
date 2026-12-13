@@ -94,6 +94,10 @@ def _check_content(root: Element) -> None:
             continue
         if len(node):
             require_element_content(node)
+        if node.tag == _UOM + "VirtualOpticalMedia":
+            _placed(node, "Resource", [])
+            for tag in ("MediaName", "Size", "MediaUDID", "MountType"):
+                _placed(node, tag, node.findall(_UOM + tag))
         if (
             localname(node.tag) in _EXACT_NAMES
             and node.text != (node.text or "").strip()
@@ -190,7 +194,9 @@ def _observations(
         seen.add(identity)
         if not collection and path.rsplit("/", 1)[-1] != identity:
             raise ValueError("Unexpected detail identity")
-        result.append((node, flatten(element, node)))
+        row = flatten(element, node)
+        row["UUID"] = row["UUID"] or identity
+        result.append((node, row))
     return result
 
 
@@ -245,6 +251,15 @@ def group_system(rows: list[dict[str, Any]], scope: str | None) -> str | None:
     return scope
 
 
+def _unique_group_backings(resources: Iterable[Mapping[str, Any]]) -> None:
+    _duplicates(
+        (position, value)
+        for resource in resources
+        for position, value in enumerate(group_backing_identifiers(resource))
+        if value is not None
+    )
+
+
 def groups(response: httpx.Response) -> list[dict[str, Any]]:
     try:
         entries = _observations(response, "VolumeGroup", collection=True)
@@ -262,6 +277,7 @@ def groups(response: httpx.Response) -> list[dict[str, Any]]:
         )
         rows = [row for _, row in entries]
         group_system(rows, None)
+        _unique_group_backings(row["Resource"] for row in rows)
         return rows
     except _INVALID as error:
         raise HMCError(
@@ -281,14 +297,30 @@ def _check_group_identity(listed: Mapping[str, Any], detail: Mapping[str, Any]) 
             raise ValueError("Group backing identity changed")
 
 
+def _check_media_detail(listing: list[dict[str, Any]], row: dict[str, Any]) -> None:
+    # Detail can reveal a backing ID that was missing from the selected listing.
+    resources = []
+    selected = None
+    for entry in listing:
+        if entry["UUID"].casefold() == row["UUID"].casefold():
+            selected = entry["Resource"]
+        else:
+            resources.append(entry["Resource"])
+    if selected is None:
+        raise ValueError("Group detail does not match any listed group")
+    _check_group_identity(selected, row["Resource"])
+    resources.append(row["Resource"])
+    _unique_group_backings(resources)
+
+
 def media(
-    response: httpx.Response, listed_group: Mapping[str, Any] | None, system: str | None
+    response: httpx.Response, listing: list[dict[str, Any]] | None, system: str | None
 ) -> list[dict[str, Any]]:
     try:
         [(node, row)] = _observations(response, "VolumeGroup", collection=False)
         group_system([row], system)
-        if listed_group is not None:
-            _check_group_identity(listed_group, row["Resource"])
+        if listing is not None:
+            _check_media_detail(listing, row)
         repositories = _one(node, _UOM + "MediaRepositories")
         repo = _one(repositories, _UOM + "VirtualMediaRepository")
         _one(repo, _UOM + "OpticalMedia")

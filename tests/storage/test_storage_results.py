@@ -63,7 +63,7 @@ class _StorageClient:
         ]
 
     async def _media_inventory(
-        self, _vios_uuid: str, _vg_uuid: str, _listed_group: dict, _system: str | None
+        self, _vios_uuid: str, _vg_uuid: str, _listing: list[dict], _system: str | None
     ):
         return [{"MediaName": "install.iso", "Size": "1"}]
 
@@ -237,7 +237,7 @@ async def test_optical_media_reports_the_gib_size_field_in_mib(
             self,
             _vios_uuid: str,
             _vg_uuid: str,
-            _listed_group: dict,
+            _listing: list[dict],
             _system: str | None,
         ):
             return [{"MediaName": "install.iso", "Size": size_gib}]

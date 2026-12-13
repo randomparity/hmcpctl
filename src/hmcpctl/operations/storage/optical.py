@@ -29,7 +29,6 @@ from .resources import (
     _optional_number,
     _partition_size_reader,
     _required_text,
-    _resource,
     _vios_native_identity,
     resolve_volume_group_uuid,
     selected_group,
@@ -84,9 +83,8 @@ def _optional_gib_as_mib(
     return int(mib) if mib == mib.to_integral_value() else float(mib)
 
 
-def _optical_media(entry: Mapping[str, Any]) -> OpticalMedia:
+def _optical_media(resource: Mapping[str, Any]) -> OpticalMedia:
     operation = "list_optical_media"
-    resource = _resource(entry, operation)
     return OpticalMedia(
         name=_required_text(resource, "MediaName", operation),
         # The live VirtualOpticalMedia carries Size, in GiB (#963).
@@ -348,8 +346,8 @@ async def media_inventory(
     vios_uuid, scope, _ = await storage_partition(
         hmc, vios, await _scope(hmc, system), vios=True
     )
-    uuid, listed_group, system_uuid = await selected_group(hmc, vios_uuid, group, scope)
-    return await hmc._media_inventory(vios_uuid, uuid, listed_group, system_uuid)
+    uuid, listing, system_uuid = await selected_group(hmc, vios_uuid, group, scope)
+    return await hmc._media_inventory(vios_uuid, uuid, listing, system_uuid)
 
 
 async def list_optical_mappings(

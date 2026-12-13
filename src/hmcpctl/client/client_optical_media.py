@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # ElementTree builds and serializes documents; defusedxml parses HMC responses.
 import xml.etree.ElementTree as ET  # nosec B405
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -315,7 +315,7 @@ class OpticalMediaMixin:
         self: StorageClient,
         vios_uuid: str,
         vg_uuid: str,
-        listed_group: Mapping[str, Any] | None = None,
+        listing: list[dict[str, Any]] | None = None,
         system: str | None = None,
     ) -> list[dict[str, Any]]:
         from hmcpctl.client.inventory import media
@@ -327,7 +327,7 @@ class OpticalMediaMixin:
             uuid_path_arguments={"vios_uuid": vios_uuid, "vg_uuid": vg_uuid},
             headers=self._uom_headers("VolumeGroup", include_schema_version=False),
         )
-        return media(response, listed_group, system)
+        return media(response, listing, system)
 
     async def list_optical_mappings(
         self: HMCClient,
