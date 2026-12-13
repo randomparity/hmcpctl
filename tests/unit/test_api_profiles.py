@@ -98,13 +98,16 @@ def prepare(router, monkeypatch, description=STAMP):
     return reader
 
 
-def saved(router, processor=PROCESSORS, io=IO):
-    current = (
+def inactive(processor):
+    return (
         PARTITION.partition("<PartitionProcessorConfiguration>")[0]
         + processor.replace("ProcessorAttributes", "PartitionProcessorConfiguration")
         + "</LogicalPartition></content></entry>"
     )
-    router.get(PART).respond(200, text=current)
+
+
+def saved(router, processor=PROCESSORS, io=IO):
+    router.get(PART).respond(200, text=inactive(processor))
     profile = SAVED.replace(
         "</LogicalPartitionProfile>",
         processor + MEMORY + io + "</LogicalPartitionProfile>",
@@ -501,3 +504,146 @@ async def test_empty_cli_value_with_metadata_is_present(
         result = await save(hmc, "verify", HANDLE)
     assert result.execution == "completed" and result.verification == "verified"
     assert_no_mutating_requests(mock_hmc)
+
+
+ACTIVE_SHARED = """<CurrentHasDedicatedProcessors>false</CurrentHasDedicatedProcessors>
+<CurrentSharingMode>uncapped</CurrentSharingMode><CurrentSharedProcessorConfiguration>
+<CurrentMinimumProcessingUnits>0.25</CurrentMinimumProcessingUnits>
+<CurrentProcessingUnits>0.5</CurrentProcessingUnits>
+<CurrentMaximumProcessingUnits>2.0</CurrentMaximumProcessingUnits>
+<CurrentMinimumVirtualProcessors>1</CurrentMinimumVirtualProcessors>
+<AllocatedVirtualProcessors>1</AllocatedVirtualProcessors>
+<CurrentMaximumVirtualProcessors>3</CurrentMaximumVirtualProcessors>
+<CurrentUncappedWeight>64</CurrentUncappedWeight>
+<CurrentSharedProcessorPoolID>0</CurrentSharedProcessorPoolID>
+</CurrentSharedProcessorConfiguration>"""
+ACTIVE_DEDICATED = """<CurrentHasDedicatedProcessors>true</CurrentHasDedicatedProcessors>
+<CurrentSharingMode>keep idle procs</CurrentSharingMode><CurrentDedicatedProcessorConfiguration>
+<CurrentMinimumProcessors>1</CurrentMinimumProcessors>
+<CurrentProcessors>2</CurrentProcessors>
+<CurrentMaximumProcessors>4</CurrentMaximumProcessors>
+</CurrentDedicatedProcessorConfiguration>"""
+ACTIVE_MEMORY = """<CurrentMinimumMemory>1024</CurrentMinimumMemory>
+<CurrentMemory>4096</CurrentMemory><CurrentMaximumMemory>16384</CurrentMaximumMemory>"""
+
+
+def running(processor):
+    current = ACTIVE_SHARED if processor == PROCESSORS else ACTIVE_DEDICATED
+    return (
+        inactive(processor)
+        .replace("not activated", "running")
+        .replace(
+            "</PartitionMemoryConfiguration>",
+            ACTIVE_MEMORY + "</PartitionMemoryConfiguration>",
+        )
+        .replace(
+            "</PartitionProcessorConfiguration>",
+            current + "</PartitionProcessorConfiguration>",
+        )
+    )
+
+
+async def verify_resources(router, monkeypatch, processor, first, second):
+    prepare(router, monkeypatch)
+    saved(router, processor)
+    router.get(PART).mock(
+        side_effect=[httpx.Response(200, text=body) for body in (first, first, second)]
+    )
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.execution == "completed"
+    assert_no_mutating_requests(router)
+    return result
+
+
+@pytest.mark.parametrize("processor", [PROCESSORS, DEDICATED])
+async def test_running_uses_active_resources_despite_pending_changes(
+    mock_hmc, monkeypatch, processor
+):
+    body = (
+        running(processor)
+        .replace("<DesiredMemory>4096", "<DesiredMemory>8192")
+        .replace("<HasDedicatedProcessors>", "<Pending>")
+        .replace("</HasDedicatedProcessors>", "</Pending>")
+    )
+    result = await verify_resources(mock_hmc, monkeypatch, processor, body, body)
+    assert result.verification == "verified"
+    assert "stable.PartitionState" in result.checked_fields
+
+
+@pytest.mark.parametrize(
+    "processor,field,value,expected",
+    [
+        (PROCESSORS, "CurrentMemory", "8192", "DesiredMemory"),
+        (PROCESSORS, "CurrentMinimumMemory", "2048", "MinimumMemory"),
+        (PROCESSORS, "CurrentMaximumMemory", "32768", "MaximumMemory"),
+        (PROCESSORS, "CurrentProcessingUnits", "0.75", "DesiredProcessingUnits"),
+        (PROCESSORS, "CurrentMinimumProcessingUnits", "0.1", "MinimumProcessingUnits"),
+        (PROCESSORS, "CurrentMaximumProcessingUnits", "3", "MaximumProcessingUnits"),
+        (PROCESSORS, "AllocatedVirtualProcessors", "2", "DesiredVirtualProcessors"),
+        (
+            PROCESSORS,
+            "CurrentMaximumVirtualProcessors",
+            "4",
+            "MaximumVirtualProcessors",
+        ),
+        (PROCESSORS, "CurrentSharedProcessorPoolID", "1", "SharedProcessorPoolID"),
+        (PROCESSORS, "CurrentUncappedWeight", "32", "UncappedWeight"),
+        (PROCESSORS, "CurrentSharingMode", "capped", "SharingMode"),
+        (DEDICATED, "CurrentProcessors", "3", "DesiredProcessors"),
+        (DEDICATED, "CurrentMinimumProcessors", "2", "MinimumProcessors"),
+        (DEDICATED, "CurrentMaximumProcessors", "5", "MaximumProcessors"),
+    ],
+)
+@pytest.mark.parametrize("drift", [True, False])
+async def test_profile_detects_active_mismatch_or_drift(
+    mock_hmc, monkeypatch, processor, field, value, expected, drift
+):
+    body = running(processor)
+    prefix, rest = body.split(f"<{field}>")
+    changed = prefix + f"<{field}>{value}</{field}>" + rest.split(f"</{field}>")[1]
+    result = await verify_resources(
+        mock_hmc, monkeypatch, processor, body if drift else changed, changed
+    )
+    assert result.verification == "mismatched"
+    assert ("stable." if drift else "") + expected in result.mismatched_fields
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "CurrentMemory",
+        "CurrentHasDedicatedProcessors",
+        "CurrentSharedProcessorConfiguration",
+        "AllocatedVirtualProcessors",
+        "CurrentSharingMode",
+        "PartitionState",
+        "running",
+    ],
+)
+@pytest.mark.parametrize("first_read", [True, False])
+async def test_profile_requires_known_state_and_complete_active_values(
+    mock_hmc, monkeypatch, field, first_read
+):
+    body = running(PROCESSORS)
+    changed = body.replace(field, "Unknown")
+    result = await verify_resources(
+        mock_hmc,
+        monkeypatch,
+        PROCESSORS,
+        changed if first_read else body,
+        body if first_read else changed,
+    )
+    assert result.verification == "unavailable" and result.unavailable_fields
+
+
+@pytest.mark.parametrize("first_active", [True, False])
+async def test_profile_refuses_state_drift_even_with_equal_values(
+    mock_hmc, monkeypatch, first_active
+):
+    first, second = running(PROCESSORS), inactive(PROCESSORS)
+    if not first_active:
+        first, second = second, first
+    result = await verify_resources(mock_hmc, monkeypatch, PROCESSORS, first, second)
+    assert result.verification == "mismatched"
+    assert "stable.PartitionState" in result.mismatched_fields

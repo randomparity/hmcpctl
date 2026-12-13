@@ -56,45 +56,45 @@ def _quantity(node: Element, path: str) -> Decimal | None:
     return value
 
 
-def _resources(node: Element, *, saved: bool) -> _Fields:
-    cpu = one(
-        node, "ProcessorAttributes" if saved else "PartitionProcessorConfiguration"
+def _resource_range(node: Element, name: str, active: bool) -> _Fields:
+    """Compare current allocations with the corresponding saved desired values."""
+    keys = ("Minimum" + name, "Desired" + name, "Maximum" + name)
+    if not active:
+        return {key: _quantity(node, key) for key in keys}
+    current = (
+        "AllocatedVirtualProcessors"
+        if name == "VirtualProcessors"
+        else "Current" + name
     )
-    memory = one(node, "ProfileMemory" if saved else "PartitionMemoryConfiguration")
-    mode = scalar(cpu, "HasDedicatedProcessors")
-    sharing = scalar(cpu, "SharingMode")
+    paths = ("CurrentMinimum" + name, current, "CurrentMaximum" + name)
+    return {key: _quantity(node, path) for key, path in zip(keys, paths, strict=True)}
+
+
+def _resources(cpu: Element, memory: Element, *, active: bool) -> _Fields:
+    prefix = "Current" if active else ""
+    mode = scalar(cpu, prefix + "HasDedicatedProcessors")
+    sharing = scalar(cpu, prefix + "SharingMode")
     shared = {"capped", "uncapped"}
     allowed = shared if mode == "false" else set(_REST_SHARING_MODES.values()) - shared
     if mode not in ("true", "false") or sharing not in allowed:
         raise ValueError("Unverified processor mode")
     fields: _Fields = {"HasDedicatedProcessors": mode, "SharingMode": sharing}
-    branch = (
-        "DedicatedProcessorConfiguration"
-        if mode == "true"
-        else "SharedProcessorConfiguration"
-    )
-    if (
-        sum(
-            localname(item.tag)
-            in {"SharedProcessorConfiguration", "DedicatedProcessorConfiguration"}
-            for item in cpu
-        )
-        != 1
-    ):
+    dedicated = prefix + "DedicatedProcessorConfiguration"
+    pooled = prefix + "SharedProcessorConfiguration"
+    if sum(localname(item.tag) in {dedicated, pooled} for item in cpu) != 1:
         raise ValueError("Ambiguous processor configuration")
-    selected = one(cpu, branch)
-    for level in ("Minimum", "Desired", "Maximum"):
-        fields[level + "Memory"] = _quantity(memory, level + "Memory")
-        for name in (
-            ("Processors",)
-            if mode == "true"
-            else ("ProcessingUnits", "VirtualProcessors")
-        ):
-            fields[level + name] = _quantity(selected, level + name)
-    if mode == "false":
-        fields["SharedProcessorPoolID"] = _quantity(selected, "SharedProcessorPoolID")
+    selected = one(cpu, dedicated if mode == "true" else pooled)
+    fields.update(_resource_range(memory, "Memory", active))
+    if mode == "true":
+        fields.update(_resource_range(selected, "Processors", active))
+    else:
+        fields.update(_resource_range(selected, "ProcessingUnits", active))
+        fields.update(_resource_range(selected, "VirtualProcessors", active))
+        fields["SharedProcessorPoolID"] = _quantity(
+            selected, prefix + "SharedProcessorPoolID"
+        )
     if sharing == "uncapped":
-        fields["UncappedWeight"] = _quantity(selected, "UncappedWeight")
+        fields["UncappedWeight"] = _quantity(selected, prefix + "UncappedWeight")
     return fields
 
 
@@ -112,7 +112,9 @@ def _ethernet(
 def _saved(target: MutationTarget, profile: Element) -> _Fields:
     if scalar(profile, "ProfileType") != "REG_LPAR_PROFILE_TYPE":
         raise ValueError("Unsupported profile type")
-    fields = _resources(profile, saved=True)
+    fields = _resources(
+        one(profile, "ProcessorAttributes"), one(profile, "ProfileMemory"), active=False
+    )
     devices = one(profile, "IOConfigurationInstance/ProfileVirtualIOAdapters")
     require_element_content(devices)
     slots = {}
@@ -247,9 +249,17 @@ async def _current(hmc: HMCClient, target: MutationTarget) -> tuple[_Fields, _Fi
     )
     if not detail or number(detail[1], "PartitionID") != target.number:
         raise HMCError("Current partition identity is unavailable.")
-    fields = _resources(detail[1], saved=False)
+    node = detail[1]
+    state = scalar(node, "PartitionState")
+    if state not in {"running", "not activated"}:
+        raise ValueError("Partition state does not support a profile comparison.")
+    fields = _resources(
+        one(node, "PartitionProcessorConfiguration"),
+        one(node, "PartitionMemoryConfiguration"),
+        active=state == "running",
+    )
     slots = {}
-    identities: _Fields = {}
+    identities: _Fields = {"PartitionState": state}
     for row in await network_identities(hmc, target):
         if not row.slot_number or row.slot_number in slots:
             raise ValueError("Missing or duplicate Ethernet slot")
