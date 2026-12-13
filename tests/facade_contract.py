@@ -181,10 +181,25 @@ EXPECTED_EXPORTS = [
 ]
 
 
+class _Annotation(str):
+    """Render only postponed annotations without their outer string quotes."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
 def check_operation(name: str) -> None:
     operation = getattr(api, name)
     assert inspect.iscoroutinefunction(operation)
-    assert str(inspect.signature(operation)).replace("'", "") == OPERATIONS[name]
+    signature = inspect.signature(operation)
+    normalized = signature.replace(
+        parameters=[
+            parameter.replace(annotation=_Annotation(parameter.annotation))
+            for parameter in signature.parameters.values()
+        ],
+        return_annotation=_Annotation(signature.return_annotation),
+    )
+    assert str(normalized) == OPERATIONS[name]
 
 
 def check_model(name: str) -> None:
