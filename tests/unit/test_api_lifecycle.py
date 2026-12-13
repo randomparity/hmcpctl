@@ -368,3 +368,29 @@ async def test_advanced_edit_checks_the_authorized_target(
                 )
     assert_no_mutating_requests(mock_hmc)
     assert documents.calls.last.request.url.params["group"] == "Advanced"
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+@pytest.mark.parametrize("declared", [LPAR, OTHER, None])
+async def test_create_retains_original_resource_identity(
+    mock_hmc, monkeypatch, wrapped, declared
+):
+    stamp = allocation(mock_hmc, monkeypatch)
+    body = PARTITION.replace(f"<id>urn:uuid:{LPAR}</id>", "")
+    if not wrapped:
+        body = body.partition("<content>")[2].partition("</content>")[0]
+    if declared:
+        body = body.replace(
+            "<PartitionName>",
+            f"<PartitionUUID>{declared}</PartitionUUID><PartitionName>",
+        )
+    put = mock_hmc.put(PARTITIONS).respond(201, text=body)
+    async with client() as hmc:
+        result = await create(hmc)
+    assert put.call_count == 1
+    if declared == OTHER:
+        assert result.lpar_uuid is None and not result.workflow_completed
+        stamp.assert_not_awaited()
+    else:
+        assert result.lpar_uuid == LPAR and result.workflow_completed
+        stamp.assert_awaited_once()

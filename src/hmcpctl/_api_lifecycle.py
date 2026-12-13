@@ -138,6 +138,7 @@ async def _submit(
         element, resource = observed
         inventory._check_partition_resource(resource)
         entry = flatten(element, resource)
+        entry["UUID"] = inventory._partition_uuid(entry, resource)
         row = inventory._partition(hmc, entry, system, name)
         if element is not None:
             inventory._checked_links(

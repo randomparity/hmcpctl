@@ -866,6 +866,14 @@ async def _detail(
     return _partition_detail(hmc, selected, system, response, path)
 
 
+def _partition_uuid(entry: dict[str, Any], resource: Element) -> str | None:
+    return (
+        entry["UUID"]
+        or optional_scalar(resource, UOM_NS, "Metadata/Atom/AtomID")
+        or optional_scalar(resource, UOM_NS, "PartitionUUID")
+    )
+
+
 def _partition_detail(
     hmc: HMCClient,
     selected: tuple[str, str | None],
@@ -881,11 +889,7 @@ def _partition_detail(
     try:
         _check_partition_resource(resource)
         entry = flatten(element, resource)
-        observed_uuid = (
-            entry["UUID"]
-            or optional_scalar(resource, UOM_NS, "Metadata/Atom/AtomID")
-            or optional_scalar(resource, UOM_NS, "PartitionUUID")
-        )
+        observed_uuid = _partition_uuid(entry, resource)
     except ValueError as error:
         raise HMCError(
             "Ambiguous logical partition identity. Refresh inventory."
