@@ -29,11 +29,16 @@ The caller retains intent and origin and coordinates writers as #2260 requires.
 Use the supplied configuration's agent identity and the existing ownership and
 hold guards, including unowned admission, malformed and foreign refusal and only
 the documented audited overrides. Keep caller tokens separate from ownership.
+Reject non-boolean overrides before delegation. Verify the type, UUID, scope and
+unique name used for authorization against the target of the actual mutation.
 Preserve plain description prefixes, complete handovers and exact written text.
 Delete only an authorized, inactive partition. Return the acknowledged UUID.
 The separate proof of absence uses the original HMC's unscoped UUID read and
 HTTP 404, never same-name lookup or incomplete inventory.
 
+Check the complete create, add and job response envelopes before first-entry
+projection. Conflicting entries, IDs, names, scope or links cannot identify an
+object or authorize a dependent write. Retain a TLS cutoff through partial results.
 Retain original create response identity through partial stamp and PCIe results.
 A subsequent same-name lookup alone cannot supply the public UUID, including
 after CLI creation. Unproven identity leaves an incomplete result and warning.
@@ -46,14 +51,16 @@ Keep sharing and pool configuration, runtime, membership, saved profile,
 submission and independent observation outcomes distinct. Preserve errors and
 partial results from exact SR-IOV assignment and removal, including effective
 and profile observations. Network add reports one acknowledged write, change
-location, checked extended fields and independently correlated UUID, MAC, slot,
-VLAN and switch. Missing or ambiguous observations cannot verify identity.
+location, checked extended fields and independently correlated UUID, MAC, slot, VLAN and switch.
+For a missing UUID, compare complete inventories before and after even for a
+basic add. Require one new row matching the request without contrary evidence.
+Missing or ambiguous observations cannot verify identity.
 
 ### Storage
 
 Require scoped VIOS, LPAR and backing selection for mapping. Authorize the
 exact client before map or detach. Validate the grouped document being edited,
-including scoped identity, completeness, ETag and unique server/target and
+including HTTP and XML completeness, scoped identity, ETag and unique server/target and
 client binding on detach. Preserve unrelated rows. Require a unique group and
 disk selection, with a fresh name and positive whole GiB expressed in MiB on
 create. Before deletion reject incomplete or mis-scoped grouped inventory,
