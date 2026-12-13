@@ -213,18 +213,39 @@ def observed_document(
         payload = _payload(response, path)
         if payload is None:
             return None
-        root = _root(payload)
-        if root.tag == _ATOM + "feed":
-            rows = _feed(root, tags, str(response.request.url), path)
-            if len(rows) > 1:
-                raise ValueError("Competing entries")
-            return rows[0] if rows else None
-        entry = None if root.tag in tags else root
-        return entry, _document_resource(root, tags)
+        return _single_document(response, path, tags, payload)
     except _INVALID as exc:
         raise HMCError(
             f"Invalid or ambiguous GET {path} response.", response.status_code
         ) from exc
+
+
+def created_document(
+    response: httpx.Response, tag: str
+) -> tuple[Element | None, Element] | None:
+    """Check an entire successful write envelope before projecting an entry."""
+    if "link" in response.headers or "content-range" in response.headers:
+        raise ValueError("Incomplete creation response")
+    if not response.content:
+        return None
+    path = response.request.url.path
+    try:
+        return _single_document(response, path, {tag}, observed_payload(response, path))
+    except _INVALID as exc:
+        raise HMCError("Invalid or ambiguous creation response.") from exc
+
+
+def _single_document(
+    response: httpx.Response, path: str, tags: set[str], payload: bytes | str
+) -> tuple[Element | None, Element] | None:
+    root = _root(payload)
+    if root.tag == _ATOM + "feed":
+        rows = _feed(root, tags, str(response.request.url), path)
+        if len(rows) > 1:
+            raise ValueError("Competing entries")
+        return rows[0] if rows else None
+    entry = None if root.tag in tags else root
+    return entry, _document_resource(root, tags)
 
 
 def flatten(entry: Element | None, resource: Element) -> dict[str, Any]:

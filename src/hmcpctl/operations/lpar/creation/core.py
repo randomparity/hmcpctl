@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple, NoReturn
 
@@ -453,12 +454,25 @@ async def create_and_stamp_lpar(
     return _compose_creation_result(result, observations)
 
 
+@dataclass
+class CreationEvidence:
+    """Submission facts that follow-up reads cannot recover or supersede."""
+
+    submit: Callable[[HMCClient, str, str, str], Awaitable[dict[str, Any] | None]]
+    uuid: str | None = None
+    tls_aborted: bool = False
+
+    def abort(self) -> None:
+        self.tls_aborted = True
+
+
 async def _create_and_stamp_lpar(
     hmc: HMCClient,
     system_name_or_uuid: str,
     creation: LparCreation,
     *,
     preflight_assignments: LparPcieAssignments | None = None,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationCompletion:
     validate_lpar_creation(creation)
     inputs = _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile)
@@ -466,7 +480,7 @@ async def _create_and_stamp_lpar(
         hmc, system_name_or_uuid, creation, inputs, preflight_assignments
     )
     submission = await _submit_lpar_creation(
-        hmc, system_name_or_uuid, creation, features
+        hmc, system_name_or_uuid, creation, features, evidence
     )
     return await _complete_lpar_creation(
         hmc,
@@ -474,6 +488,7 @@ async def _create_and_stamp_lpar(
         creation,
         features,
         submission,
+        evidence=evidence,
     )
 
 
@@ -551,6 +566,7 @@ async def _submit_lpar_creation(
     system_name_or_uuid: str,
     creation: LparCreation,
     features: _CreationFeatureCoordinator,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationSubmission:
     """Select native creation or REST with only the established refusal fallback."""
     system_uuid = features.system_uuid
@@ -594,7 +610,14 @@ async def _submit_lpar_creation(
         max_virtual_slots=creation.max_virtual_slots,
     )
     try:
-        created_lpar = await hmc.create_logical_partition(system_uuid, document)
+        if evidence is None:
+            created_lpar = await hmc.create_logical_partition(system_uuid, document)
+        else:
+            created_lpar = await evidence.submit(
+                hmc, system_uuid, document, creation.name
+            )
+            if created_lpar:
+                evidence.uuid = created_lpar["UUID"]
     except HMCError as exc:
         if not _rest_create_refused(exc):
             raise
@@ -703,6 +726,8 @@ async def _complete_lpar_creation(
     creation: LparCreation,
     features: _CreationFeatureCoordinator,
     submission: _CreationSubmission,
+    *,
+    evidence: CreationEvidence | None = None,
 ) -> _CreationCompletion:
     """Confirm, stamp, observe and apply, retaining facts at the TLS cutoff."""
     (
@@ -806,6 +831,8 @@ async def _complete_lpar_creation(
             features.snapshot().observations,
         )
     except HMCTLSFingerprintError:
+        if evidence is not None:
+            evidence.abort()
         observations = features.snapshot()
         return _tls_aborted_creation(
             replace(result, lpar=features.entry),

@@ -1,0 +1,154 @@
+"""Network identities require independent complete observations."""
+
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from lifecycle_fixtures import (
+    LPAR,
+    OTHER,
+    PART,
+    PROFILE,
+    STAMP,
+    SYSTEM,
+    client,
+    entry,
+    feed,
+    fleet,
+)
+
+from hmcpctl import _api_network as network
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
+from hmcpctl.errors import HMCError, HMCOperationError
+from hmcpctl.operations.virtualization import pcie
+
+pytestmark = pytest.mark.asyncio
+PATH = PART + "/ClientNetworkAdapter"
+ADAPTER = entry(
+    "ClientNetworkAdapter",
+    OTHER,
+    """
+<MACAddress>001122334455</MACAddress><PortVLANID>42</PortVLANID>
+<VirtualSlotNumber>4</VirtualSlotNumber><VirtualSwitchID>0</VirtualSwitchID>
+<TaggedVLANIDs>2 3</TaggedVLANIDs>""",
+)
+OLD = ADAPTER.replace(OTHER, PROFILE)
+
+
+async def add(hmc, **kw):
+    return await network.add_network_adapter(
+        hmc,
+        LPAR,
+        ClientNetworkAdapterSpec(42, tagged=True, **kw),
+        system_name_or_uuid=SYSTEM,
+    )
+
+
+@pytest.mark.parametrize(
+    "body,after,found",
+    [
+        ("", feed(OLD, ADAPTER), True),
+        (ADAPTER, feed(OLD, ADAPTER), True),
+        ("", feed(OLD), False),
+        (OLD, feed(OLD, ADAPTER), False),
+        (ADAPTER.replace(">42<", ">43<"), feed(OLD, ADAPTER), False),
+        (
+            ADAPTER.replace(">001122334455<", ">550011223344<"),
+            feed(OLD, ADAPTER),
+            False,
+        ),
+        (feed(OLD, ADAPTER), feed(OLD, ADAPTER), False),
+        (ADAPTER, feed(OLD, ADAPTER.replace(">42<", ">43<")), False),
+        ("", feed(OLD, ADAPTER, ADAPTER), False),
+    ],
+)
+async def test_correlates_only_one_new_matching_adapter(
+    mock_hmc, monkeypatch, body, after, found
+):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=feed(OLD)),
+            httpx.Response(200, text=after),
+        ]
+    )
+    put = mock_hmc.put(PATH).respond(201, text=body)
+    async with client() as hmc:
+        result = await add(hmc)
+    assert result.lpar_uuid == LPAR and put.call_count == 1
+    assert result.creation_verification is None
+    assert result.adapter == (
+        network.NetworkAdapterIdentity(OTHER, "001122334455", 42, 4, 0)
+        if found
+        else None
+    )
+
+
+@pytest.mark.parametrize(
+    "observed,status",
+    [
+        (ADAPTER, "verified"),
+        (ADAPTER.replace("2 3", "3 4"), "mismatched"),
+        ("", "unavailable"),
+    ],
+)
+async def test_extended_evidence(mock_hmc, monkeypatch, observed, status):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=feed()),
+            httpx.Response(200, text=feed(observed)),
+        ]
+    )
+    mock_hmc.put(PATH).respond(201, text=ADAPTER)
+    async with client() as hmc:
+        result = await add(hmc, addl_vlan_ids=[2, 3])
+    assert result.creation_verification.checked_fields == ("addl_vlan_ids",)
+    assert result.creation_verification.status == status
+
+
+@pytest.mark.parametrize("status", [500, 202])
+async def test_no_speculative_add(mock_hmc, monkeypatch, status):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PATH).respond(200, text=feed())
+    put = mock_hmc.put(PATH).respond(status)
+    async with client() as hmc:
+        with pytest.raises(HMCOperationError if status == 202 else HMCError):
+            await add(hmc)
+    assert put.call_count == 1
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+async def test_sriov_keeps_exact_profile_target_and_ownership(
+    mock_hmc, monkeypatch, foreign
+):
+    fleet(mock_hmc, monkeypatch, STAMP.replace("agent", "other") if foreign else STAMP)
+    env = AsyncMock(
+        return_value=("Version: 10\nRelease: 3\nService Pack: 1060", "8375-42A")
+    )
+    monkeypatch.setattr(pcie, "read_sriov_environment", env)
+    monkeypatch.setattr(
+        pcie,
+        "read_sriov_lpar_state",
+        AsyncMock(return_value={"state": "Not Activated"}),
+    )
+    profiles = AsyncMock(
+        return_value={"name": "saved", "sriov_eth_logical_ports": "none"}
+    )
+    monkeypatch.setattr(pcie, "read_sriov_profile_ports", profiles)
+    selector = pcie.InventorySelector("1", "0", "3")
+    args = {"system_name_or_uuid": SYSTEM, "profile_name": "saved"}
+    async with client() as hmc:
+        if foreign:
+            with pytest.raises(PermissionError):
+                await network.assign_sriov_logical_port(
+                    hmc, LPAR, selector, Decimal(2), **args
+                )
+            env.assert_not_awaited()
+        else:
+            result = await network.unassign_sriov_logical_port(
+                hmc, LPAR, selector, **args
+            )
+            assert result.profile_before == "none" and not result.changed
+            profiles.assert_awaited_once_with(hmc.config, "frame", "lpar", "saved")

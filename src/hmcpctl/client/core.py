@@ -846,6 +846,27 @@ class HMCClient(
         uuid_path_arguments: Mapping[str, str] | None,
         success_codes: tuple[int, ...],
     ) -> str:
+        response = await self._write_uom_response(
+            method,
+            path,
+            body,
+            resource_type,
+            include_schema_version,
+            uuid_path_arguments,
+            success_codes,
+        )
+        return response.text
+
+    async def _write_uom_response(
+        self,
+        method: str,
+        path: str,
+        body: str | bytes,
+        resource_type: str | None,
+        include_schema_version: bool,
+        uuid_path_arguments: Mapping[str, str] | None,
+        success_codes: tuple[int, ...],
+    ) -> httpx.Response:
         """Send a UOM write with an untyped Accept and a typed Content-Type (ADR 0178).
 
         V10R3 answers a typed or generic uom Accept on writes with 406, and a
@@ -863,7 +884,7 @@ class HMCClient(
         )
         if resp.status_code not in success_codes:
             raise HMCError(f"{method} {path} failed", resp.status_code, resp.text)
-        return resp.text
+        return resp
 
     async def _delete(
         self,

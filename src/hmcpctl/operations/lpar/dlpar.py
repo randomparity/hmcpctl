@@ -7,7 +7,10 @@ from typing import Any, cast
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.memory.bounds import require_memory_within_selected_system
-from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
+from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    resolve_and_authorize_lpar_mutation,
+)
 from hmcpctl.operations.lpar.profiles.sync import (
     change_location_of,
     resource_with_change_location,
@@ -211,7 +214,7 @@ def _profile_scope_warnings(entry: dict[str, Any] | None) -> tuple[str, ...]:
 
 async def _apply_dlpar_change(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     resources: LparResources,
     subject: str,
     system_name_or_uuid: str | None,
@@ -270,7 +273,7 @@ def _require_fields(
 
 async def set_lpar_processors(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     resources: LparResources,
     *,
     system_name_or_uuid: str | None = None,
@@ -317,7 +320,7 @@ async def set_lpar_processors(
 
 async def set_lpar_memory(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     resources: LparResources,
     *,
     system_name_or_uuid: str | None = None,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -11,7 +12,7 @@ from hmcpctl.documents.lpar_io import (
     SriovLogicalPortAssignment,
     validate_capacity_percent,
 )
-from hmcpctl.errors import HMCError
+from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.virtualization.pcie import (
     InventorySelector,
     assign_dedicated_pcie_slot,
@@ -326,6 +327,7 @@ async def apply_validated_lpar_pcie_assignments(
     assignments: LparPcieAssignments,
     *,
     dry_run: bool = False,
+    on_tls_abort: Callable[[], None] | None = None,
     ownership_override: bool = False,
 ) -> AssignmentResult:
     """Execute a collection validated by the enclosing atomic workflow."""
@@ -386,6 +388,8 @@ async def apply_validated_lpar_pcie_assignments(
         try:
             steps.append(WorkflowStep(name, "ok", await operation()))
         except (ValueError, PermissionError, HMCError) as error:
+            if isinstance(error, HMCTLSFingerprintError) and on_tls_abort is not None:
+                on_tls_abort()
             result = getattr(error, "result", str(error))
             steps.append(WorkflowStep(name, "error", result))
             steps.extend(

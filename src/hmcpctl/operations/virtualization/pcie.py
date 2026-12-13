@@ -16,7 +16,10 @@ from hmcpctl.documents.lpar_io import (
     validate_capacity_percent,
 )
 from hmcpctl.errors import HMCOperationError, HMCValidationError
-from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_names
+from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    resolve_and_authorize_lpar_names,
+)
 from hmcpctl.ssh.commands import require_command_safe_text
 from hmcpctl.ssh.io_inventory import list_dedicated_pcie_slot_rows
 from hmcpctl.ssh.profiles import (
@@ -831,7 +834,7 @@ async def _require_sriov_assignment_capacity_and_state(
 async def _preflight_sriov_assignment(
     hmc: HMCClient,
     system_name_or_uuid: str,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     capacity_percent: Decimal,
     profile_name: str,
@@ -967,7 +970,7 @@ def _raise_sriov_partial_error(
 
 async def assign_sriov_logical_port(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     capacity_percent: Decimal,
     *,
@@ -1070,7 +1073,7 @@ async def assign_sriov_logical_port(
 
 async def unassign_sriov_logical_port(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     *,
     system_name_or_uuid: str,
