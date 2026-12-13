@@ -37,6 +37,12 @@ from hmcpctl._api_lifecycle import (
     set_lpar_ownership_description,
     set_lpar_processors,
 )
+from hmcpctl._api_media import (
+    delete_optical_media,
+    mount_optical_media,
+    unmount_optical_media,
+    upload_iso,
+)
 from hmcpctl._api_network import (
     AdapterResult,
     NetworkAdapterIdentity,
@@ -115,6 +121,7 @@ from hmcpctl.operations.lpar.processor_pool import InsufficientPoolCapacityError
 from hmcpctl.operations.lpar.profiles.sync import ChangeLivesIn, ChangeLocation
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.operations.partition_state import PartitionState
+from hmcpctl.operations.storage.iso_upload import StorageUploadResult
 from hmcpctl.operations.storage.optical import OpticalMedia
 from hmcpctl.operations.systems.fleet import UnreadableSystem
 from hmcpctl.operations.virtualization.pcie import (
@@ -173,6 +180,10 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "create_virtual_disk",
     "delete_virtual_disk",
     "save_current_partition_profile",
+    "upload_iso",
+    "mount_optical_media",
+    "unmount_optical_media",
+    "delete_optical_media",
     "InventorySelector",
     "InventoryResult",
     "SriovAdapter",
@@ -230,6 +241,7 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "StorageMutationResult",
     "JobHandle",
     "ProfileSaveResult",
+    "StorageUploadResult",
     "CapabilityState",
     "ResourceKind",
     "PartitionState",

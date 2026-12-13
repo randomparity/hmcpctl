@@ -165,6 +165,28 @@ OPERATIONS = {
         " str, exclusive_writer_window: bool = False, phase: Literal['submit', "
         "'verify'] = 'submit', job: JobHandle | None = None) -> ProfileSaveResult"
     ),
+    "upload_iso": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: str, media_name: "
+        "str, iso_source: str, *, system_name_or_uuid: str | None = None, "
+        "expected_sha256: str | None = None, expected_size: int | None = None) "
+        "-> StorageUploadResult"
+    ),
+    "mount_optical_media": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, lpar_name_or_uuid: str, *, "
+        "system_name_or_uuid: str | None = None, media_name: str, "
+        "target_device: str | None = None, ownership_override: bool = False) "
+        "-> StorageMutationResult"
+    ),
+    "unmount_optical_media": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, lpar_name_or_uuid: str, *, "
+        "system_name_or_uuid: str | None = None, media_name: str, "
+        "ownership_override: bool = False) -> StorageMutationResult"
+    ),
+    "delete_optical_media": (
+        "(hmc: HMCClient, vios_name_or_uuid: str, vg_uuid: str, media_name: "
+        "str, *, system_name_or_uuid: str | None = None) -> "
+        "StorageMutationResult"
+    ),
 }
 FIELDS = {
     "InventorySelector": (
@@ -580,6 +602,16 @@ FIELDS = {
         "return_code: str | None = None",
         "diagnostics: tuple[str, ...] = ()",
     ),
+    "StorageUploadResult": (
+        "raw: Any",
+        "job: JobOutcome | None = None",
+        "lpar_uuid: str | None = None",
+        "change_location: ChangeLocation | None = None",
+        "resource: Mapping[str, Any] | None = None",
+        "status: str",
+        "media_size_bytes: int | None = None",
+        "source_sha256: str | None = None",
+    ),
 }
 LITERALS = {
     "CapabilityState": ("available", "capability-unavailable"),
@@ -708,8 +740,17 @@ def check_model(name: str) -> None:
     assert tuple(parameters) == tuple(field.name for field in fields)
     for field in fields:
         parameter = parameters[field.name]
-        assert field.init and not field.kw_only
-        assert parameter.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+        keyword = name == "StorageUploadResult" and field.name in {
+            "status",
+            "media_size_bytes",
+            "source_sha256",
+        }
+        assert field.init and field.kw_only is keyword
+        assert parameter.kind == (
+            inspect.Parameter.KEYWORD_ONLY
+            if keyword
+            else inspect.Parameter.POSITIONAL_OR_KEYWORD
+        )
         assert parameter.annotation == field.type
         if field.default_factory is not dataclasses.MISSING:
             factory = field.default_factory

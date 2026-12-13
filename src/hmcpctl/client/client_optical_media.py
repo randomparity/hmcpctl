@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # ElementTree builds and serializes documents; defusedxml parses HMC responses.
 import xml.etree.ElementTree as ET  # nosec B405
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -62,6 +62,15 @@ def _optical_target_in_use(
         "or, if media is mapped to it, unmount that media first (unmount-optical-media); "
         "loading media into an existing device is not supported yet."
     )
+
+
+def _optical_failure_note(target_device: str | None) -> Callable[[HMCError], str]:
+    def _note(failure: HMCError) -> str:
+        if _VTD_NAME_IN_USE not in (failure.body or ""):
+            return _ADAPTER_SIDE_EFFECT
+        return f"{_optical_target_in_use(target_device)} {_ADAPTER_SIDE_EFFECT}"
+
+    return _note
 
 
 def _refuse_mapped_optical_target(mappings: ET.Element, target_device: str) -> None:
@@ -405,11 +414,6 @@ class OpticalMediaMixin:
                 _refuse_mapped_optical_target(mappings, target_device)
             append(mappings, system_uuid)
 
-        def _note(failure: HMCError) -> str:
-            if _VTD_NAME_IN_USE not in (failure.body or ""):
-                return _ADAPTER_SIDE_EFFECT
-            return f"{_optical_target_in_use(target_device)} {_ADAPTER_SIDE_EFFECT}"
-
         _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping"
         response = await _rmw_vios_mapping(
@@ -418,7 +422,7 @@ class OpticalMediaMixin:
             path,
             {"vios_uuid": vios_uuid},
             _mutate,
-            _note,
+            _optical_failure_note(target_device),
         )
         entries = parse_hmc_feed(response, path) if response else []
         return entries[0] if entries else None

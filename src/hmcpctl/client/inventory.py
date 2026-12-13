@@ -372,6 +372,16 @@ def media(
     system: str | None,
     upload: dict[str, str] | None,
 ) -> list[dict[str, Any]]:
+    return media_document(response, listing, system, upload)[2]
+
+
+def media_document(
+    response: httpx.Response,
+    listing: list[dict[str, Any]] | None,
+    system: str | None,
+    upload: dict[str, str] | None,
+) -> tuple[Element, dict[str, Any], list[dict[str, Any]]]:
+    """Keep the validated XML together with its projections for grouped writes."""
     try:
         [(node, row)] = _observations(response, "VolumeGroup", collection=False)
         parent = group_system([row], system)
@@ -395,7 +405,7 @@ def media(
             for item in items.values()
             if "MediaUDID" in item
         )
-        return [dict(image) for image in items.values()]
+        return node, resource, [dict(image) for image in items.values()]
     except _INVALID as error:
         raise HMCError(
             "Invalid or incomplete optical media inventory. Refresh the volume group."

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -194,7 +194,12 @@ async def _require_backing(
 
 
 async def _write_mapping(
-    hmc: HMCClient, server: _Server, view: _View, operation: str
+    hmc: HMCClient,
+    server: _Server,
+    view: _View,
+    operation: str,
+    *,
+    note: str | Callable[[HMCError], str] = "",
 ) -> httpx.Response:
     ET.register_namespace("", UOM_NS)
     ET.register_namespace("atom", ATOM_NS)
@@ -207,7 +212,7 @@ async def _write_mapping(
         server.uuid,
         view.node,
         view.etag,
-        wire._ADAPTER_SIDE_EFFECT if operation == "map_storage" else "",
+        wire._ADAPTER_SIDE_EFFECT if operation == "map_storage" else note,
     )
 
 
