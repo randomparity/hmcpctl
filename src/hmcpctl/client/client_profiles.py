@@ -2,28 +2,34 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET  # nosec B405 - serializes defusedxml-parsed content
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl.client.client_parse import parse_hmc_feed
-
-from ..documents.partition_profile import (
+from hmcpctl.client._response_text import (
+    _transport_codec,
+    checked_text,
+    observed_payload,
+)
+from hmcpctl.client.client_contracts import _reject_non_uuid_path_argument
+from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.partition_profile import (
     ATOM,
     UOM,
     N,
+    _parse_profile_document,
     compare_profiles,
     one,
-    parse_profile,
 )
-from ..errors import HMCError
-from ..resource_identity import is_uuid
-from .client_contracts import _reject_non_uuid_path_argument
-from .core import HMCClient
+from hmcpctl.errors import HMCError
+from hmcpctl.resource_identity import is_uuid
+from hmcpctl.xmlutil import localname, parse_atom_entry
 
 PartitionKind = Literal["LogicalPartition", "VirtualIOServer"]
 
@@ -111,6 +117,40 @@ def _validate_parent(
         raise ValueError("profile belongs to a different partition or HMC")
 
 
+def _profile_text(response: httpx.Response, path: str) -> str:
+    payload = observed_payload(response, path)
+    if isinstance(payload, str):
+        return payload
+    # No BOM or HTTP charset. Only the XML declaration may override UTF-8.
+    declaration = re.match(
+        rb"""<\?xml\s[^?]*?\sencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']""",
+        payload,
+    )
+    try:
+        codec = (
+            _transport_codec(declaration[1].decode("ascii")) if declaration else "utf-8"
+        )
+        return checked_text(payload.decode(codec))
+    except (LookupError, ValueError) as error:
+        raise HMCError(
+            f"Invalid encoding for GET {path}", response.status_code
+        ) from error
+
+
+def _profile_entry(root: ET.Element, profile: ET.Element) -> dict[str, Any]:
+    ids = [node for node in root if localname(node.tag) == "id"]
+    contents = [node for node in root if localname(node.tag) == "content"]
+    if (
+        len(ids) != 1
+        or ids[0].tag != f"{{{ATOM}}}id"
+        or len(ids[0])
+        or len(contents) != 1
+        or list(contents[0]) != [profile]
+    ):
+        raise ValueError("missing or ambiguous profile entry identity or content")
+    return parse_atom_entry(root)
+
+
 async def read_native_profile(
     hmc: HMCClient, kind: PartitionKind, parent: str, uuid: str, system: str
 ) -> NativeProfile:
@@ -123,17 +163,17 @@ async def read_native_profile(
     )
     if response.status_code != 200:
         raise HMCError("contained profile GET failed", response.status_code)
-    raw = response.text
+    raw = _profile_text(response, path)
     try:
-        element = parse_profile(raw)
+        root, element = _parse_profile_document(raw)
     except ValueError as exc:
         # The document parser chains XML failures through ValueError; semantic
         # profile refusals must keep their separate validation contract.
         if not isinstance(exc.__cause__, (DET.ParseError, DefusedXmlException)):
             raise
         raise HMCError(f"Failed to parse GET {path} response: {exc}") from exc
-    entries = parse_hmc_feed(raw, path)
-    observed_uuid = entries[0].get("UUID") if len(entries) == 1 else None
+    entry = _profile_entry(root, element)
+    observed_uuid = entry["UUID"]
     if (
         not isinstance(observed_uuid, str)
         or not is_uuid(observed_uuid)
@@ -151,7 +191,7 @@ async def read_native_profile(
         response.headers.get("ETag"),
         element,
         raw,
-        entries[0].get("Resource") or {},
+        entry["Resource"],
     )
 
 

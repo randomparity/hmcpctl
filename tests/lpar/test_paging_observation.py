@@ -12,6 +12,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from hmcpctl.client.client_profiles import PartitionIdentity
@@ -358,13 +359,13 @@ async def test_associated_profile_binding(paging_boundary, fault):
             TARGET, TARGET.upper()
         )
         content = content.replace(TARGET, TARGET.upper())
-    response = SimpleNamespace(
+    response = httpx.Response(
         status_code=200,
-        text=entry(
+        content=entry(
             "LogicalPartitionProfile",
             profile_id.upper() if fault == "mixed-case" else profile_id,
             content,
-        ),
+        ).encode("utf-16"),
         headers={"ETag": "profile-etag"},
     )
     b.hmc._request_with_uuid_path_arguments = AsyncMock(return_value=response)
