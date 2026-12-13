@@ -524,3 +524,53 @@ async def test_create_preserves_uuid_shaped_literal_name(mock_hmc, monkeypatch):
             hmc.config, "frame", OTHER, agent_id="agent", caller_token="tenant"
         )
     assert result.workflow_completed and put.call_count == 1
+
+
+@pytest.mark.parametrize("status", [404, 204])
+@pytest.mark.parametrize("memory", [True, False])
+async def test_unscoped_uuid_requires_existence_before_fleet(
+    mock_hmc, monkeypatch, status, memory
+):
+    reader = fleet(mock_hmc, monkeypatch)
+    detail = mock_hmc.get(PART).respond(status)
+    edit = lifecycle.set_lpar_memory if memory else lifecycle.set_lpar_processors
+    resources = (
+        LparResources(desired_memory=8192) if memory else LparResources(desired_procs=1)
+    )
+    async with client() as hmc:
+        with pytest.raises(HMCError) as caught:
+            await edit(hmc, LPAR, resources)
+    if status == 404:
+        assert caught.value.status_code == 404
+    gets = [call for call in mock_hmc.calls if call.request.method == "GET"]
+    assert len(gets) == detail.call_count == 1
+    reader.assert_not_awaited()
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+async def test_unscoped_uuid_still_checks_discovered_parent(
+    mock_hmc, monkeypatch, changed
+):
+    reader = fleet(mock_hmc, monkeypatch)
+    scoped = PARTITION.replace(SYSTEM, OTHER) if changed else PARTITION
+    detail = mock_hmc.get(PART).mock(
+        side_effect=[
+            httpx.Response(200, text=body, headers={"ETag": "one"})
+            for body in (PARTITION, scoped, PARTITION)
+        ]
+    )
+    post = mock_hmc.post(PART).respond(200, text=PARTITION)
+    async with client() as hmc:
+        resources = LparResources(desired_memory=8192)
+        if changed:
+            with pytest.raises(HMCError):
+                await lifecycle.set_lpar_memory(hmc, LPAR, resources)
+            reader.assert_not_awaited()
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            await lifecycle.set_lpar_memory(hmc, LPAR, resources)
+            assert post.call_count == reader.await_count == 1
+    gets = [call for call in mock_hmc.calls if call.request.method == "GET"]
+    assert gets[0].request.url.path == PART
+    assert mock_hmc.get(PARTITIONS).called and detail.call_count >= 2

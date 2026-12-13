@@ -94,7 +94,14 @@ async def mutation_target(
         raise ValueError("Supply system_name_or_uuid for this partition mutation.")
     parent = await inventory._scope(hmc, system)
     if not parent:
-        uuid, _ = await inventory._selection(hmc, partition, None)
+        uuid, name = await inventory._selection(hmc, partition, None)
+        if name is None:
+            # Selection alone cannot prove that a bare UUID exists (ADR 0094).
+            direct = await inventory._detail(hmc, (uuid, None), None)
+            if not direct or not direct[0].name:
+                raise HMCError(
+                    f"Unconfirmed partition {uuid}. Refresh inventory before discovery."
+                )
         parent, _ = await ownership._discover_owning_system(hmc, uuid, partition)
         partition = uuid
     selected = await inventory._selection(hmc, partition, parent, ssh=True)
