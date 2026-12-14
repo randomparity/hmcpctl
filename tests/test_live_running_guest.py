@@ -778,7 +778,9 @@ async def test_scratch_disagreement_never_creates(guest):
     assert all(tool == "hmc_run_command" for tool, _ in guest.scratch.calls)
 
 
-@pytest.mark.parametrize("failure", ["credentials", "settings", "fixture"])
+@pytest.mark.parametrize(
+    "failure", ["credentials", "settings", "fixture", "preflight", "results"]
+)
 def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
     import asyncio
 
@@ -796,11 +798,12 @@ def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
     monkeypatch.setattr(
         runner, "_bootstrap_config", lambda: None if failure == "credentials" else g.hmc
     )
-    if failure == "fixture":
-        g.path.chmod(0o400)
+    if failure in ("fixture", "preflight", "results"):
+        g.path.with_name(f"{failure}.json").chmod(0o400)
     assert live_test_recovery.main(args) == 2
     assert json.loads(g.receipt.read_text()) == {"held": True}
-    g.path.chmod(0o600)
+    if failure in ("fixture", "preflight", "results"):
+        g.path.with_name(f"{failure}.json").chmod(0o600)
     reads = len(g.b.reads)
     monkeypatch.setattr(config.LiveTestConfig, "from_env_file", lambda: g.config)
     monkeypatch.setattr(runner, "_bootstrap_config", lambda: g.hmc)

@@ -518,23 +518,34 @@ def _receipt(results, attempt, document, observations):
     }
 
 
-async def recover(digest, results, *, load_settings):
-    if results.name != "results.json" or results != evidence._physical_destination(
-        results
+def _reserve_recovery(digest, results, receipt):
+    if (
+        not packets.HEX64.fullmatch(digest)
+        or results.name != "results.json"
+        or results != evidence._physical_destination(results)
     ):
         raise ValueError("ST39 recovery requires the authorized private results path")
-    # The private preflight and supplied digest identify the attempt even if
-    # mutable settings, the fixture or credentials have become unreadable.
-    _preflight(results, digest)
-    receipt = results.with_name("recovery.json")
+    # Either private record can identify a failed attempt. Only agreement of
+    # both after reservation can earn a successful receipt.
+    try:
+        document = _read(results, 8 * private_files.LIMIT)
+        identified = document["dlpar_attempt"]["digest"] == digest
+    except ERRORS:
+        identified = False
+    if not identified:
+        _preflight(results, digest)
     try:
         private_files.write(receipt, {"held": True}, fresh=True)
     except (ValueError, FileExistsError):
         if not receipt.exists():
             raise
-        first = False
-    else:
-        first = True
+        return False
+    return identified
+
+
+async def recover(digest, results, *, load_settings):
+    receipt = results.with_name("recovery.json")
+    first = _reserve_recovery(digest, results, receipt)
     config, hmc_config = load_settings()
     if hmc_config is None:
         raise ValueError("Missing ST39 recovery credentials")
