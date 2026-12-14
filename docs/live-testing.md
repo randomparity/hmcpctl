@@ -216,6 +216,11 @@ nonempty reference codes on the inventory target, a supported disposable ISO and
 restorable boot order, scratch capacity, same-system dedicated configuration with three eligible unpinned slots, and
 supported DLPAR changes. A genuine activated DLPAR refusal holds qualification,
 including the documented SMS refusal on V10R3.
+For the [storage arm](#the-storage-arm), arrange explicit operator release of one
+free physical volume for ST42. Set `LIVE_TEST_SCRATCH_PV_NAME` and
+`LIVE_TEST_SCRATCH_VG_NAME` as described there. Without them ST42 skips the
+scratch volume group, which prevents the release window from qualifying.
+
 Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
 Select a VIOS without a repository so ST17 can check the empty media listing.
 Keep existing operator repositories intact. A skipped listing holds qualification.
