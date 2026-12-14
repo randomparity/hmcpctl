@@ -128,6 +128,10 @@ def require_observation_configuration() -> None:
 def _release_binding(
     arm: str, config: live_config.LiveTestConfig, hmc: HMCConfig, candidate: str
 ) -> tuple[Path, str]:
+    connection = (
+        f"{hmc.host}:{hmc.port} account {hmc.user}, "
+        f"verify_ssl={live_config.hmc_identity(hmc)['verify_ssl']}"
+    )
     if arm == "partition-profiles":
         partition_profiles.configured(config)
         if config.partition_profile_kind != "LogicalPartition":
@@ -139,7 +143,7 @@ def _release_binding(
                     "preserve old partition profile results before dispatch"
                 )
         return results, (
-            f"{hmc.host}:{hmc.port} account {hmc.user}, system {config.system_name}, "
+            f"{connection}, system {config.system_name}, "
             f"exclusive writer for LPAR {config.partition_profile_target}, "
             f"scratch memory {config.partition_profile_memory_mib} MiB"
         )
@@ -163,7 +167,7 @@ def _release_binding(
     ):
         private_files.private_path(dest, fresh=True)
     return result, (
-        f"{hmc.host}:{hmc.port} account {hmc.user}, system {config.system_name} {fixture.system}, "
+        f"{connection}, system {config.system_name} {fixture.system}, "
         f"LPAR {config.lp3_name} {fixture.partition}, VIOS {fixture.vios}, "
         f"one directed boot from {fixture.netboot.server_ip_address} with exclusive custody, "
         f"fixture {path} SHA256 {hardware_matrix.digest(fixture.model_dump(mode='json'))}. "

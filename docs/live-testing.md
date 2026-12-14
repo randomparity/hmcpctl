@@ -253,7 +253,9 @@ Dry run validates local configuration but launches no hardware phase or output. 
 JSON contains private mutation descriptions. Save only its `authorization` object in
 a private file; set `authorized` to true and explicitly set `vios_access` to true when
 the listed arms include VIOS baselines. Keep the candidate, entire verification plan,
-arms and mutation boundary unchanged. The authorization must match exactly.
+arms and mutation boundary unchanged. For the profile and netboot arms, check
+the effective HMC TLS verification mode (`verify_ssl`) in the mutation description.
+A changed mode requires fresh authorization. The authorization must match exactly.
 Set `WINDOW_AUTHORIZATION` to that file, then invoke once for that authorized attempt:
 
 ```sh

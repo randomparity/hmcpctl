@@ -1119,6 +1119,27 @@ def directed(window, tmp_path, monkeypatch):
     return prepare
 
 
+def test_named_release_arms_bind_effective_tls_mode(directed, monkeypatch, tmp_path):
+    import run_release_window as command
+
+    monkeypatch.setenv("HMC_VERIFY_SSL", "true")
+    reviewed, _, _ = directed()
+    approval = tmp_path / "authorization.json"
+    approval.write_text(
+        json.dumps(dict(reviewed["authorization"], authorized=True, vios_access=True))
+    )
+    command.authorize(reviewed, approval)
+    monkeypatch.setenv("HMC_VERIFY_SSL", "false")
+    changed, _, _ = directed()
+    with pytest.raises(
+        command.WindowError, match="authorization does not exactly match"
+    ):
+        command.authorize(changed, approval)
+    for arm in reviewed["authorization"]["arms"]:
+        with pytest.raises(command.WindowError, match="configuration changed"):
+            command._command(arm, reviewed)
+
+
 def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(
     directed, monkeypatch
 ):
