@@ -1,0 +1,681 @@
+"""ST39 release attempts against independent scripted transport boundaries."""
+
+import json
+import sys
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from live_connection import offline_hmc_config
+from lpar.test_processor_move import SOURCE, SYSTEM, boundary, set_current  # noqa: F401 — offline REST fixture
+from test_live_lpar_config_arm import DedicatedHMC
+
+from hmcpctl.operations.lpar.profiles.sync import (
+    change_location_of,
+    resource_with_change_location,
+)
+from hmcpctl.ssh.processors import _FIELDS
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import live_test_preflight
+import live_test_recovery
+from live_test import config, evidence, private_files, runner
+from live_test.arms import lpar_config, memory_move, processor_move
+
+REQUIRED = (
+    "small-change-read-back",
+    "large-change-read-back",
+    "no-op-accepted-unchanged",
+    "empty-request-refused",
+    "runtime-increase-read-back",
+    "runtime-restoration-read-back",
+    "independent-recovery-passed",
+)
+
+
+def fixture_data(sha="c" * 40):
+    return {
+        "commit": sha,
+        "tree": "d" * 40,
+        "host": "hmc.test",
+        "system_uuid": SYSTEM,
+        "system_name": "sys-R1",
+        "name": "source-R1",
+        "uuid": SOURCE,
+        "partition_id": 7,
+        "exclusive": True,
+        "disposable": True,
+        "max_writes": 4,
+        "original_mib": 2048,
+        "target_mib": 2304,
+        "original_units": "2.00",
+        "target_units": "2.10",
+    }
+
+
+def guest_file(tmp_path, sha="c" * 40):
+    folder = tmp_path.resolve() / "guest"
+    folder.mkdir(mode=0o700)
+    path = folder / "fixture.json"
+    private_files.write(path, fixture_data(sha), fresh=True)
+    return path
+
+
+def test_fixture_is_file_only_optional_for_retained_reports(monkeypatch, tmp_path):
+    path = guest_file(tmp_path)
+    monkeypatch.setenv("LIVE_TEST_DLPAR_FIXTURE", "other")
+    env = tmp_path / "settings"
+    template = Path(__file__).parents[1] / ".env.example"
+    env.write_text(template.read_text())
+    previous = asdict(config.LiveTestConfig.from_env_file(env))
+    previous.pop("dlpar_fixture", None)
+    assert (
+        getattr(
+            config.decode_saved_config(json.loads(json.dumps(previous))),
+            "dlpar_fixture",
+            "",
+        )
+        == ""
+    )
+    env.write_text(template.read_text() + f"\nLIVE_TEST_DLPAR_FIXTURE={path}\n")
+    assert config.LiveTestConfig.from_env_file(env).dlpar_fixture == str(path)
+
+
+class Guest:
+    def __init__(self, b, path):
+        self.path = path
+        self.results = path.with_name("results.json")
+        self.receipt = path.with_name("recovery.json")
+        self.scratch = DedicatedHMC()
+        self.writes = []
+        self.fault = None
+        self.fault_at = 1
+        self.free = 100000
+        self.units = Decimal("8.00")
+        self.names = "source-R1\ntarget-R2"
+        self.b = b
+        self.entry = b.before[SOURCE]
+        self.row = b.rows[SOURCE]
+        resource = self.entry["Resource"]
+        resource["PartitionCapabilities"]["DynamicLogicalPartitionMemoryCapable"] = (
+            "true"
+        )
+        self.mem = resource["PartitionMemoryConfiguration"]
+        self.proc = resource["PartitionProcessorConfiguration"][
+            "SharedProcessorConfiguration"
+        ]
+
+    async def cli(self, config, command, **kwargs):
+        if "--level lpar" in command:
+            assert "lpar_ids=7 " in command
+            if "-r proc" in command:
+                return ",".join(self.row[key] for key in _FIELDS)
+            current = self.mem["CurrentMemory"]
+            runtime = self.mem["RuntimeMemory"]
+            return f"7,1024,{current},4096,{runtime},ded"
+        if "-r lpar" in command:
+            return self.names
+        if "-r proc" in command:
+            return str(self.units)
+        assert "-r mem" in command and "--level sys" in command
+        return f"{self.free},256"
+
+    def mutate(self, values, fault):
+        if "desired_memory" in values:
+            value = values["desired_memory"]
+            self.mem["DesiredMemory"] = str(value)
+            if fault != "pending":
+                self.free += int(self.mem["CurrentMemory"]) - value
+                self.mem.update(CurrentMemory=str(value), RuntimeMemory=str(value))
+        else:
+            units = f"{values['desired_procs']:.2f}"
+            self.row["pend_proc_units"] = self.proc["DesiredProcessingUnits"] = units
+            if fault != "pending":
+                self.units += Decimal(self.row["curr_proc_units"]) - Decimal(units)
+                set_current(self.entry, self.row, 3, units)
+
+    async def dispatch(self, tool, kwargs):
+        assert "power_" not in tool
+        if kwargs.get("lpar_name_or_uuid") != SOURCE:
+            status, data = self.scratch.answer(tool, kwargs)
+            if tool == "hmc_run_command" and kwargs["cmd"].startswith(
+                "lssyscfg -r lpar"
+            ):
+                data = data.replace("lpar-A", "source-R1\ntarget-R2")
+            return status, data
+        assert self.scratch.deleted
+        assert set(kwargs) == {"system_name_or_uuid", "lpar_name_or_uuid", "resources"}
+        assert kwargs["system_name_or_uuid"] == SYSTEM
+        intent = json.loads(self.results.read_text())
+        assert intent["run"]["partial"]
+        assert intent["results"][-1]["tool"] == "guest intent"
+        assert intent["results"][-1]["data"]["resources"] == kwargs["resources"]
+        self.writes.append((tool, kwargs["resources"]))
+        fault = self.fault if len(self.writes) == self.fault_at else None
+        if fault == "refused":
+            return "FAIL", {}
+        self.mutate(kwargs["resources"], fault)
+        if fault == "lost":
+            raise TimeoutError
+        if fault == "empty":
+            return "PASS", {}
+        if fault == "drift":
+            self.names += "\nother"
+        if fault == "unreadable":
+            self.b.hmc.get_logical_partition.side_effect = OSError()
+        location = change_location_of(self.entry)
+        reply = resource_with_change_location(self.entry, location)
+        reply["warnings"] = [location.summary()]
+        if fault == "unexpected-warning":
+            reply["warnings"] = ["failed"]
+        if fault == "wrong-id":
+            reply["UUID"] = SYSTEM
+        return "PASS", reply
+
+    async def preflight(self):
+        await self.arm.preflight(self.config, self.hmc, self.digest)
+
+    async def run(self):
+        return await runner._execute_run(
+            subtask_filter=None,
+            results_path=str(self.results),
+            group="lpar-config",
+            config=self.config,
+            hmc_config=self.hmc,
+            environment=("V10R3M1060", "POWER10"),
+            detach_probe=False,
+            dlpar_sha256=self.digest,
+        )
+
+    async def recover(self):
+        await self.arm.recover(self.config, self.hmc, self.digest, self.results)
+
+
+def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
+    from live_test.arms import running_guest
+
+    g = Guest(b, guest_file(tmp_path, sha))
+    g.hmc = b.hmc.config = offline_hmc_config(port=443)
+    g.arm = running_guest
+    g.config = config.LiveTestConfig(
+        system_name="sys-R1",
+        dlpar_fixture=str(g.path),
+        dedicated_pcie_system_name="sys-R1",
+        dedicated_pcie_lpar_prefix="hmcpctl-dedicated-",
+    )
+
+    @asynccontextmanager
+    async def connection(*args):
+        yield b.hmc
+
+    async def call(state, client, tool, **kwargs):
+        return await g.dispatch(tool, kwargs)
+
+    def git(repo, *args):
+        output = (
+            str(repo) if "--show-toplevel" in args else sha if "HEAD" in args else ""
+        )
+        return SimpleNamespace(returncode=0, stdout=output)
+
+    monkeypatch.setattr(evidence, "_git", git)
+    monkeypatch.setattr(evidence, "repository_root", lambda: Path(__file__).parents[1])
+    monkeypatch.setattr(runner, "env_var_value", lambda _: "V1_0")
+    monkeypatch.setattr(private_files, "validate_deployed_candidate", lambda _: None)
+    monkeypatch.setattr(running_guest, "HMCClient", connection)
+    monkeypatch.setattr(processor_move, "get_lpar_description", b.owner)
+    monkeypatch.setattr(processor_move, "run_hmc_command", g.cli)
+    monkeypatch.setattr(memory_move, "run_hmc_command", g.cli)
+    monkeypatch.setattr(runner, "served_client", connection)
+    monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    monkeypatch.setattr(runner.RunState, "call", call)
+    for key in (
+        "_ABSENCE_REREAD_DELAY_S",
+        "_STATE_POLL_DELAY_S",
+        "_COMPARE_REREAD_DELAY_S",
+    ):
+        monkeypatch.setattr(lpar_config, key, 0)
+    _, g.digest = g.arm.bind(g.config, g.hmc)
+    return g
+
+
+@pytest.fixture
+def guest(monkeypatch, tmp_path, boundary):  # noqa: F811 — imported fixture
+    return attempt(monkeypatch, tmp_path, boundary)
+
+
+@pytest.mark.asyncio
+async def test_round_trip_and_independent_recovery(guest):
+    g = guest
+    await g.preflight()
+    assert await g.run() == 0
+    assert g.writes == [
+        ("hmc_dlpar_mem", {"desired_memory": 2304}),
+        ("hmc_dlpar_mem", {"desired_memory": 2048}),
+        ("hmc_dlpar_proc", {"desired_procs": 2.1}),
+        ("hmc_dlpar_proc", {"desired_procs": 2.0}),
+    ]
+    before = len(g.b.reads)
+    await g.recover()
+    assert len(g.b.reads) > before and len(g.writes) == 4
+    assert g.receipt.is_file()
+
+
+def test_named_preflight_requires_hardware_and_binding(guest, monkeypatch):
+    g = guest
+    monkeypatch.setattr(
+        live_test_preflight, "_check_configuration", lambda _: (g.config, "")
+    )
+    monkeypatch.setattr(live_test_preflight, "_check_credentials", lambda: (True, {}))
+    monkeypatch.setattr(live_test_preflight, "HMCConfig", lambda: g.hmc)
+    args = ["--group", "lpar-config", "--dlpar-sha256", g.digest]
+    with pytest.raises(SystemExit):
+        live_test_preflight.main([*args, "--skip-hardware"])
+    assert not g.b.reads
+    assert live_test_preflight.main(args) == 0
+    assert g.b.reads
+    assert live_test_preflight.main(args) != 0
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("exclusive", 1),
+        ("disposable", False),
+        ("extra", 0),
+        ("partition_id", True),
+        ("max_writes", 5),
+        ("commit", "c" * 39),
+        ("tree", None),
+        ("system_uuid", SOURCE),
+        ("uuid", SOURCE.upper()),
+        ("host", "other"),
+        ("system_name", "other"),
+        ("name", "hmcpctl-live-lpar-abcd1234"),
+        ("name", " source-R1"),
+        ("original_mib", 2048.0),
+        ("target_mib", 0),
+        ("target_mib", 2048),
+        ("original_units", "NaN"),
+        ("original_units", "2"),
+        ("target_units", 2.1),
+        ("target_units", "2.11"),
+        ("target_units", "2.101"),
+    ],
+)
+def test_invalid_fixture_never_reaches_transport(guest, field, value):
+    g = guest
+    private_files.write(g.path, fixture_data() | {field: value})
+    with pytest.raises((ValueError, TypeError)):
+        g.arm.bind(g.config, g.hmc)
+    assert not g.b.reads
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["symlink", "duplicate", "mode", "directory", "relative", "oversized", "linked"],
+)
+def test_strict_private_fixture(guest, fault):
+    g = guest
+    if fault == "symlink":
+        original = g.path.rename(g.path.with_suffix(".backup"))
+        g.path.symlink_to(original)
+    elif fault == "duplicate":
+        g.path.write_text('{"max_writes":4,' + g.path.read_text()[1:])
+    elif fault == "mode":
+        g.path.chmod(0o640)
+    elif fault == "directory":
+        g.path.parent.chmod(0o750)
+    elif fault == "relative":
+        g.config = replace(g.config, dlpar_fixture="fixture.json")
+    elif fault == "linked":
+        g.path.with_name("alias").hardlink_to(g.path)
+    else:
+        g.path.write_bytes(b" " * (private_files.LIMIT + 1))
+    with pytest.raises(ValueError):
+        g.arm.bind(g.config, g.hmc)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"protected_lpar_names": ("source-R1",)},
+        {"scratch_name": SOURCE.upper()},
+        {"lp3_name": "source-r1"},
+        {"partition_profile_target": "7"},
+        {"dry_run_lpar_name": "source-R1"},
+        {"dedicated_pcie_lpar_prefix": "source-"},
+    ],
+)
+def test_cannot_share_other_targets(guest, settings):
+    with pytest.raises(ValueError):
+        guest.arm.bind(replace(guest.config, **settings), guest.hmc)
+
+
+def test_explicit_port_and_destination_settings_bound(guest):
+    g = guest
+    with pytest.raises(ValueError):
+        g.arm.bind(g.config, offline_hmc_config())
+    for setting in (
+        {"port": 12443},
+        {"verify_ssl": not g.hmc.verify_ssl},
+        {"ssh_verify_host_key": not g.hmc.ssh_verify_host_key},
+        {"agent_id": "second"},
+        {"user": "other"},
+    ):
+        hmc = offline_hmc_config(**({"port": 443} | setting))
+        assert g.arm.bind(g.config, hmc)[1] != g.digest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "rmc",
+        "state",
+        "type",
+        "sync",
+        "operation",
+        "memory",
+        "cpu",
+        "owner",
+        "id",
+        "uuid",
+        "system",
+        "pending",
+        "oracle",
+        "alignment",
+        "capacity",
+        "memory-capacity",
+        "bound",
+        "scratch",
+        "duplicate",
+        "vps",
+    ],
+)
+async def test_preflight_rejects_unsafe_guest(guest, monkeypatch, fault):
+    g = guest
+    resource = g.entry["Resource"]
+    changes = {
+        "rmc": ("ResourceMonitoringControlState", "inactive"),
+        "state": ("PartitionState", "not activated"),
+        "type": ("PartitionType", "IBM i"),
+        "sync": ("CurrentProfileSync", "On"),
+        "operation": ("IsOperationInProgress", "true"),
+        "id": ("PartitionID", "8"),
+    }
+    if fault in changes:
+        key, value = changes[fault]
+        resource[key] = value
+    elif fault in ("memory", "cpu"):
+        key = "Memory" if fault == "memory" else "Processor"
+        resource["PartitionCapabilities"][f"DynamicLogicalPartition{key}Capable"] = (
+            "false"
+        )
+    elif fault == "owner":
+        g.b.fail_owner = "source-R1"
+    elif fault == "uuid":
+        g.entry["UUID"] = SYSTEM
+    elif fault == "system":
+        g.b.hmc.list_system_summaries.return_value = []
+    elif fault == "pending":
+        g.mem["DesiredMemory"] = "2304"
+    elif fault == "oracle":
+        monkeypatch.setattr(
+            processor_move, "run_hmc_command", AsyncMock(return_value="")
+        )
+    elif fault == "alignment":
+        private_files.write(g.path, fixture_data() | {"target_mib": 2560})
+        _, g.digest = g.arm.bind(g.config, g.hmc)
+    elif fault == "capacity":
+        g.units = Decimal("0.09")
+    elif fault == "memory-capacity":
+        g.free = 255
+    elif fault == "bound":
+        g.mem["MaximumMemory"] = g.mem["CurrentMaximumMemory"] = "2048"
+    elif fault == "vps":
+        g.row["pend_procs"] = g.proc["DesiredVirtualProcessors"] = "2"
+        set_current(g.entry, g.row, 2, "2.00")
+    else:
+        g.names += "\n" + (
+            "source-R1" if fault == "duplicate" else "hmcpctl-live-lpar-12345678"
+        )
+    with pytest.raises(g.arm.ERRORS):
+        await g.preflight()
+    assert not g.path.with_name("preflight.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_authority_and_fresh_destination_before_scratch(guest, monkeypatch):
+    g = guest
+    assert await g.run() == 1
+    await g.preflight()
+    for path in (
+        g.results.with_name("other.json"),
+        g.results.parent.parent / "results.json",
+    ):
+        with pytest.raises(ValueError):
+            g.arm.begin(g.config, g.hmc, g.digest, path)
+    with pytest.raises(ValueError):
+        g.arm.begin(g.config, g.hmc, "e" * 64, g.results)
+    with pytest.raises(ValueError):
+        g.arm.begin(replace(g.config, lp3_name="changed"), g.hmc, g.digest, g.results)
+
+    def dirty(candidate):
+        assert candidate == {"commit": "c" * 40, "tree": "d" * 40}
+        raise ValueError("dirty")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(private_files, "validate_deployed_candidate", dirty)
+        assert await g.run() == 1
+    stale = evidence.observations_path(str(g.results))
+    stale.touch()
+    assert await g.run() == 1
+    assert not g.scratch.calls and not g.writes
+
+
+@pytest.mark.asyncio
+async def test_stale_inventory_before_scratch(guest):
+    await guest.preflight()
+    guest.names += "\nnew"
+    with pytest.raises(ValueError):
+        await guest.run()
+    assert all(tool == "hmc_run_command" for tool, _ in guest.scratch.calls)
+    assert not guest.writes
+    assert json.loads(guest.results.read_text())["run"]["partial"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "delete_refused",
+        "set_refused",
+        "ignore_memory_write",
+        "pool_drift",
+        "rename_back_lies",
+    ],
+)
+async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
+    setattr(guest.scratch, fault, True)
+    await guest.preflight()
+    assert await guest.run() == 1
+    assert not guest.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "step"),
+    [
+        ("refused", 1),
+        ("lost", 1),
+        ("empty", 2),
+        ("drift", 2),
+        ("pending", 1),
+        ("pending", 3),
+        ("wrong-id", 3),
+        ("unreadable", 4),
+        ("unexpected-warning", 4),
+    ],
+)
+async def test_uncertainty_never_replays_or_compensates(guest, fault, step):
+    g = guest
+    await g.preflight()
+    g.fault, g.fault_at = fault, step
+    assert await g.run() == 1
+    assert len(g.writes) == step
+    rows = json.loads(g.results.read_text())["results"]
+    assert len([r for r in rows if r["tool"] == "guest intent"]) == step
+    assert len([r for r in rows if r["tool"] == "guest readback"]) == step - 1
+    with pytest.raises(g.arm.ERRORS):
+        await g.recover()
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+    assert await g.run() == 1
+    assert len(g.writes) == step
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["guest intent", "guest readback"])
+async def test_checkpoint_failure_stops_writes(guest, monkeypatch, tool):
+    g = guest
+    await g.preflight()
+    original = evidence.write_results
+
+    def fail(path, document, **kwargs):
+        rows = json.loads(document)["results"] if path == g.results else []
+        if rows and rows[-1]["tool"] == tool:
+            raise OSError("simulated full disk")
+        return original(path, document, **kwargs)
+
+    monkeypatch.setattr(evidence, "write_results", fail)
+    assert await g.run() == 1
+    assert len(g.writes) == (0 if tool == "guest intent" else 1)
+    with pytest.raises(ValueError):
+        await g.recover()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "duplicate",
+        "reordered",
+        "bad-target",
+        "partial",
+        "sidecar",
+        "config",
+        "candidate",
+        "scratch",
+    ],
+)
+async def test_recovery_refuses_tampering_and_residue(guest, fault):
+    g = guest
+    await g.preflight()
+    assert await g.run() == 0
+    doc = json.loads(g.results.read_text())
+    rows = doc["results"]
+    first = next(i for i, row in enumerate(rows) if row["tool"] == "guest intent")
+    if fault == "missing":
+        rows.pop(first)
+    elif fault == "duplicate":
+        rows.append(rows[first])
+    elif fault == "reordered":
+        rows[first], rows[first + 1] = rows[first + 1], rows[first]
+    elif fault == "bad-target":
+        rows[first]["data"]["resources"]["desired_memory"] += 256
+    elif fault == "partial":
+        doc["run"]["partial"] = True
+    elif fault == "config":
+        doc["config"]["lp3_name"] = "changed"
+    elif fault == "candidate":
+        doc["run"]["tested_commit"] = "d" * 40
+    elif fault == "sidecar":
+        evidence.observations_path(str(g.results)).write_text("[]")
+    else:
+        g.names += "\nhmcpctl-live-lpar-11111111"
+    g.results.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        await g.recover()
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+async def test_failed_first_recovery_cannot_be_replaced(guest):
+    g = guest
+    await g.preflight()
+    assert await g.run() == 0
+    g.mem["RuntimeMemory"] = "2304"
+    with pytest.raises(ValueError):
+        await g.recover()
+    reads = len(g.b.reads)
+    g.mem["RuntimeMemory"] = "2048"
+    with pytest.raises(ValueError, match="diagnostic"):
+        await g.recover()
+    assert len(g.b.reads) > reads
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+    assert len(g.writes) == 4
+
+
+@pytest.mark.asyncio
+async def test_success_consumes_preflight_and_binds_every_file(guest):
+    g = guest
+    await g.preflight()
+    assert await g.run() == 0
+    await g.recover()
+    with pytest.raises(ValueError):
+        g.arm.begin(g.config, g.hmc, g.digest, g.results.with_name("other.json"))
+    assert await g.run() == 1
+    doc = json.loads(g.results.read_text())
+    observations = json.loads(evidence.observations_path(str(g.results)).read_text())
+    g.arm.verify_receipt(g.results, doc, observations)
+    with pytest.raises(ValueError):
+        g.arm.verify_receipt(g.results, doc | {"other": True}, observations)
+    with pytest.raises(ValueError):
+        g.arm.verify_receipt(g.results, doc, observations[:-1])
+    private_files.write(g.path, fixture_data() | {"host": "different"})
+    with pytest.raises(ValueError):
+        g.arm.verify_receipt(g.results, doc, observations)
+
+
+def test_recovery_entry_requires_explicit_digest(guest, monkeypatch):
+    import asyncio
+
+    g = guest
+    asyncio.run(g.preflight())
+    assert asyncio.run(g.run()) == 0
+    args = ["--results", str(g.results)]
+    with pytest.raises(SystemExit):
+        live_test_recovery.main(args)
+    monkeypatch.setattr(config.LiveTestConfig, "from_env_file", lambda: g.config)
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: g.hmc)
+    assert live_test_recovery.main([*args, "--dlpar-sha256", g.digest]) == 0
+
+
+@pytest.mark.asyncio
+async def test_scratch_reply_cannot_alias_guest(guest, monkeypatch):
+    g = guest
+    await g.preflight()
+    monkeypatch.setattr(
+        g.scratch,
+        "_hmc_create_lpar",
+        lambda _: ("PASS", {"lpar": {"UUID": SOURCE.upper()}, "steps": []}),
+    )
+    with pytest.raises(ValueError, match="aliases"):
+        await g.run()
+    assert not g.writes
+    assert g.scratch.calls[-1][0] == "hmc_create_lpar"
+    assert json.loads(g.results.read_text())["run"]["partial"]
+
+
+@pytest.mark.asyncio
+async def test_scratch_disagreement_never_creates(guest):
+    guest.names += "\nother"
+    await guest.preflight()
+    with pytest.raises(ValueError, match="scratch reads"):
+        await guest.run()
+    assert not guest.writes
+    assert all(tool == "hmc_run_command" for tool, _ in guest.scratch.calls)

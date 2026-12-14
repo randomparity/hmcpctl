@@ -1,9 +1,9 @@
 """LPAR configuration, DLPAR and boot-order scenarios: the lpar-config arm (#1345).
 
 Subtask 39 creates one run-unique scratch partition, changes its configuration
-through the six operations under test, activates it to SMS for the activated
-DLPAR case, and deletes it. It touches no other partition: every mutating call
-names the scratch partition's UUID.
+through the six operations under test, and deletes it. The standalone diagnostic
+activates scratch to SMS. A bound release run leaves scratch inactive and
+performs the four guest writes after verified cleanup.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from hmcpctl.xmlutil import leaf_text
 from ..observation import Assertion, CallFailure, judge_create_result
 from ..results import field as result_field
 from ..results import resource
-from . import dedicated_pcie
+from . import dedicated_pcie, running_guest
 from .dedicated_pcie import _ABSENCE_REREAD_DELAY_S, partition_not_found
 
 if TYPE_CHECKING:
@@ -204,6 +204,12 @@ class _Run:
     held: dict[str, bool] = field(default_factory=dict)
     data: dict[str, Any] = field(default_factory=dict)
     subtask: int = SUBTASK
+    guest_uuid: str | None = None
+
+    def aliases_guest(self) -> bool:
+        return (
+            self.guest_uuid is not None and (self.uuid or "").lower() == self.guest_uuid
+        )
 
     def hold(self, operation: str, assertion: str, value: bool) -> None:
         self.held[f"{operation}:{assertion}"] = value
@@ -1206,6 +1212,8 @@ async def _create(client: Client, state: RunState, run: _Run) -> bool:
         run.uuid = _uuid_of(created)
     if run.uuid is None and not await _adopt_by_name(client, state, run):
         return False
+    if run.aliases_guest():
+        raise ValueError("ST39 scratch UUID aliases the authorized guest")
     run.created = record_status == "PASS"
     return run.created
 
@@ -1252,6 +1260,8 @@ async def _delete(
             run.deleted = True
             return None
         return "its UUID could not be resolved to a partition carrying this run's token"
+    if run.aliases_guest():
+        return "scratch UUID aliases the authorized guest"
     if await _lpar_state(client, state, run) != _NOT_ACTIVATED:
         if inactive_only:
             return "inactive-only cleanup refused an active or unreadable state; no power action was taken"
@@ -1287,6 +1297,14 @@ async def _teardown(
     if why is None:
         return
     system, name = shlex.quote(run.system), shlex.quote(run.name)
+    if run.aliases_guest():
+        state.record(
+            run.subtask,
+            "scratch partition teardown",
+            "FAIL",
+            "MANUAL RECOVERY REQUIRED: scratch identity ambiguous, no deletion or power authorized.",
+        )
+        return
     state.record(
         run.subtask,
         "scratch partition teardown",
@@ -1330,7 +1348,9 @@ def _pools_data(pools: _Pools) -> dict[str, Any]:
     }
 
 
-def _observe(state: RunState, run: _Run, cleanup: str) -> None:
+def _observe(
+    state: RunState, run: _Run, cleanup: str, *, restored: bool = False
+) -> None:
     """The resource observations, at literal call sites the scenario-gap and
     assertion-id guards can read."""
     state.record_verified(
@@ -1376,6 +1396,14 @@ def _observe(state: RunState, run: _Run, cleanup: str) -> None:
                 "empty-request-refused",
                 run.held.get("lpar.dlpar_mem:empty-request-refused", False),
             ),
+            *(
+                [
+                    Assertion("runtime-increase-read-back", restored),
+                    Assertion("runtime-restoration-read-back", restored),
+                ]
+                if state.dlpar_attempt
+                else []
+            ),
         ],
         cleanup=cleanup,
         data=run.data.get("hmc_dlpar_mem"),
@@ -1401,6 +1429,14 @@ def _observe(state: RunState, run: _Run, cleanup: str) -> None:
             Assertion(
                 "empty-request-refused",
                 run.held.get("lpar.dlpar_proc:empty-request-refused", False),
+            ),
+            *(
+                [
+                    Assertion("runtime-increase-read-back", restored),
+                    Assertion("runtime-restoration-read-back", restored),
+                ]
+                if state.dlpar_attempt
+                else []
             ),
         ],
         cleanup=cleanup,
@@ -1471,6 +1507,37 @@ def _observe_identity(state: RunState, run: _Run, cleanup: str) -> None:
     )
 
 
+async def _release_guest(
+    client: Client, state: RunState, run: _Run, cleanup: str
+) -> bool:
+    required = [
+        f"{op}:{item}"
+        for op in ("lpar.dlpar_mem", "lpar.dlpar_proc")
+        for item in running_guest.INACTIVE
+    ]
+    if (
+        cleanup != "passed"
+        or not all(run.held.values())
+        or not all(run.held.get(key) for key in required)
+        or any(row["status"] != "PASS" for row in state.results)
+    ):
+        state.record(
+            SUBTASK, "scratch gate", "FAIL", "ST39 stopped before guest writes"
+        )
+        return False
+    try:
+        await running_guest.exercise(client, state)
+    except running_guest.ERRORS as error:
+        state.record(
+            SUBTASK,
+            "guest sequence",
+            "FAIL",
+            f"Stopped ({type(error).__name__}). Preserve the journal and reconcile manually.",
+        )
+        return False
+    return True
+
+
 async def exercise_lpar_config(client: Client, state: RunState) -> None:
     print("\n=== ST39: LPAR configuration, DLPAR and boot order (issue #1345) ===")
     if state.group != GROUP:
@@ -1486,6 +1553,8 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
         state.skip(SUBTASK, "lpar-config arm", "the system baseline did not read")
         return
     baseline, region = read
+    if state.dlpar_attempt:
+        await running_guest.before_scratch(state, baseline, region)
     state.record(SUBTASK, "system baseline", "PASS", _pools_data(baseline))
     if stranded := scratch_partitions(baseline.names):
         state.skip(
@@ -1496,6 +1565,8 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
         return
     suffix = uuid.uuid4().hex[:8]
     run = _Run(system, f"{NAME_PREFIX}{suffix}", f"{TOKEN_PREFIX}{suffix}", region)
+    if state.dlpar_attempt:
+        run.guest_uuid = state.dlpar_attempt["fixture"]["uuid"]
     run.dedicated = await _select_dedicated(client, state, run)
     for path in ("SR-IOV", "vNIC"):
         print(
@@ -1510,17 +1581,24 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
             await _processor_cases(client, state, run)
             await _rename_case(client, state, run)
             await _boot_cases(client, state, run)
-            await _activated_cases(client, state, run)
+            if not state.dlpar_attempt:
+                await _activated_cases(client, state, run)
     finally:
-        await _teardown(client, state, run)
+        await _teardown(client, state, run, inactive_only=bool(state.dlpar_attempt))
     same = await _compare(client, state, run, baseline)
     dedicated_same = await _dedicated_compare(client, state, run)
     same = same and dedicated_same
     if run.created:
         cleanup = "passed" if run.deleted and same else "failed"
-        _observe(state, run, cleanup)
-        _observe_identity(state, run, cleanup)
-        _observe_dedicated(state, run, cleanup)
+        if state.dlpar_attempt:
+            _observe_identity(state, run, cleanup)
+            _observe_dedicated(state, run, cleanup)
+            restored = await _release_guest(client, state, run, cleanup)
+            _observe(state, run, cleanup, restored=restored)
+        else:
+            _observe(state, run, cleanup)
+            _observe_identity(state, run, cleanup)
+            _observe_dedicated(state, run, cleanup)
 
 
 async def _settings_cases(client: Client, state: RunState, run: _Run) -> bool:

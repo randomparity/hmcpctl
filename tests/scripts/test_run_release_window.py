@@ -1296,3 +1296,91 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
             == result
         )
         assert list(calls)[-1] == "candidate-coverage"
+
+
+def test_dlpar_attempt_passes_same_binding_to_finally_recovery(tmp_path, monkeypatch):
+    import run_release_window as command
+
+    result = tmp_path / "results.json"
+    digest = ["--dlpar-sha256", "c" * 64]
+    calls = []
+
+    def child(label, arguments, **kwargs):
+        calls.append((label, arguments))
+        return not label.endswith("-arm")
+
+    execution = command.Execution(tmp_path, tmp_path)
+    monkeypatch.setattr(execution, "run", child)
+    monkeypatch.setattr(
+        command,
+        "_command",
+        lambda *_: (
+            result,
+            ["scripts/live_lpar_config.py", "--results-file", result],
+            digest[1],
+        ),
+    )
+    assert command._attempt("lpar-config", {}, execution) is None
+    assert [label for label, _ in calls] == [
+        "lpar-config-preflight",
+        "lpar-config-arm",
+        "lpar-config-recovery",
+    ]
+    assert [args[-2:] for _, args in calls] == [digest] * 3
+
+
+def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    import run_release_window as command
+    from live_test import private_files
+    from test_live_running_guest import fixture_data, guest_file
+
+    root, claims, output, env = window
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("HMC_PORT", "443")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(private_files, "validate_deployed_candidate", lambda _: None)
+    selected = json.loads(claims.read_text())
+    selected["arms"] = ["lpar-config"]
+    claims.write_text(json.dumps(selected))
+    with pytest.raises(ValueError):
+        command.prepare(Namespace(plan=claims))
+    path = guest_file(tmp_path)
+    f = fixture_data(selected["candidate"]) | {
+        "host": env["HMC_HOST"],
+        "tree": git(root, "rev-parse", "HEAD^{tree}"),
+    }
+    private_files.write(path, f)
+    settings = root / ".env"
+    settings.write_text(
+        settings.read_text().replace("example-lt-609-system", "sys-R1")
+        + f"LIVE_TEST_DLPAR_FIXTURE={path}\n"
+    )
+    reviewed = command.prepare(Namespace(plan=claims))
+    boundary = str(reviewed["authorization"]["mutation_boundary"]["lpar-config"])
+    assert all(
+        token in boundary
+        for token in (
+            "source-R1",
+            f["uuid"],
+            f["system_uuid"],
+            "2048",
+            "2304",
+            "2.00",
+            "2.10",
+            "four writes",
+        )
+    )
+    assert "SMS" not in boundary and "no other partition" not in boundary
+    assert sorted(path.parent.iterdir()) == [path]
+    result, arguments, digest = command._command("lpar-config", reviewed)
+    assert result == path.with_name("results.json")
+    assert arguments == ["scripts/live_lpar_config.py", "--results-file", result]
+    assert digest in boundary
+    private_files.write(path, f | {"target_mib": 2560})
+    execution = command.Execution(root, output)
+    with pytest.raises(command.WindowError):
+        command._attempt("lpar-config", reviewed, execution)
+    assert not execution.phases

@@ -24,7 +24,7 @@ import live_test_preflight as preflight
 from capability_evidence import schema as capability_schema
 from live_test import baseline, cli, evidence, private_files, runner
 from live_test import config as live_config
-from live_test.arms import partition_profiles, product_netboot
+from live_test.arms import partition_profiles, product_netboot, running_guest
 from live_test.capture import inside_work_tree
 
 from hmcpctl.client import _tls
@@ -129,7 +129,7 @@ def require_observation_configuration() -> None:
 
 def _release_binding(
     arm: str, config: live_config.LiveTestConfig, hmc: HMCConfig, candidate: str
-) -> tuple[Path, str]:
+) -> tuple[Path, str, str | None]:
     trust, source = _tls.trust_source(hmc)
     fallback = hmc.port == 443 and "port" not in hmc.model_fields_set
     connection = (
@@ -137,6 +137,21 @@ def _release_binding(
         f"verify_ssl={hmc.verify_ssl}, ssh_verify_host_key={hmc.ssh_verify_host_key}, "
         f"TLS trust={trust} sha256={hashlib.sha256(source.encode()).hexdigest()}"
     )
+    if arm == "lpar-config":
+        fixture, digest = running_guest.bind(config, hmc)
+        if fixture["commit"] != candidate:
+            raise WindowError("ST39 fixture must match the release candidate")
+        return (
+            running_guest.fresh(config),
+            (
+                f"{connection}, agent {hmc.agent_id or 'hmcpctl'}, system {fixture['system_name']} {fixture['system_uuid']}, "
+                f"exclusive disposable running AIX/Linux guest {fixture['name']} {fixture['uuid']} ID {fixture['partition_id']}, "
+                f"memory {fixture['original_mib']} to {fixture['target_mib']} MiB and restore, then "
+                f"shared units {fixture['original_units']} to {fixture['target_units']} and restore, "
+                f"four writes maximum, no force or power, manual recovery on uncertainty. SHA256 {digest}"
+            ),
+            digest,
+        )
     if arm == "partition-profiles":
         partition_profiles.configured(config)
         if config.partition_profile_kind != "LogicalPartition":
@@ -147,10 +162,14 @@ def _release_binding(
                 raise WindowError(
                     "preserve old partition profile results before dispatch"
                 )
-        return results, (
-            f"{connection}, system {config.system_name}, "
-            f"exclusive writer for LPAR {config.partition_profile_target}, "
-            f"scratch memory {config.partition_profile_memory_mib} MiB"
+        return (
+            results,
+            (
+                f"{connection}, system {config.system_name}, "
+                f"exclusive writer for LPAR {config.partition_profile_target}, "
+                f"scratch memory {config.partition_profile_memory_mib} MiB"
+            ),
+            None,
         )
     path = Path(config.netboot_fixture)
     fixture = product_netboot.fixture(config.netboot_fixture)
@@ -171,12 +190,16 @@ def _release_binding(
         path.parent / "passive-console.json",
     ):
         private_files.private_path(dest, fresh=True)
-    return result, (
-        f"{connection}, system {config.system_name} {fixture.system}, "
-        f"LPAR {config.lp3_name} {fixture.partition}, VIOS {fixture.vios}, "
-        f"one directed boot from {fixture.netboot.server_ip_address} with exclusive custody, "
-        f"fixture {path} SHA256 {hardware_matrix.digest(fixture.model_dump(mode='json'))}. "
-        "Operator restores the boot assignment and separately restores inactive state after recovery."
+    return (
+        result,
+        (
+            f"{connection}, system {config.system_name} {fixture.system}, "
+            f"LPAR {config.lp3_name} {fixture.partition}, VIOS {fixture.vios}, "
+            f"one directed boot from {fixture.netboot.server_ip_address} with exclusive custody, "
+            f"fixture {path} SHA256 {hardware_matrix.digest(fixture.model_dump(mode='json'))}. "
+            "Operator restores the boot assignment and separately restores inactive state after recovery."
+        ),
+        None,
     )
 
 
@@ -231,7 +254,12 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         require_observation_configuration()
         config = live_config.LiveTestConfig.from_env_file()
         hmc = HMCConfig()
-        verdicts = [preflight.arm_verdicts(config, arm)[0] for arm in arms]
+        verdicts = [
+            preflight._lpar_config_verdict(config, guest=True)
+            if arm == "lpar-config"
+            else preflight.arm_verdicts(config, arm)[0]
+            for arm in arms
+        ]
     if any(not item.runnable for item in verdicts):
         raise WindowError("a claimed arm is not configured; run its normal preflight")
     systems = list(
@@ -246,8 +274,8 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         item.group: [f"HMC {hmc.host}:{hmc.port}, account {hmc.user}", *item.mutates]
         for item in verdicts
     }
-    for arm in {"partition-profiles", "lpar-netboot"} & selected:
-        _, binding = _release_binding(arm, config, hmc, candidate)
+    for arm in {"partition-profiles", "lpar-netboot", "lpar-config"} & selected:
+        _, binding, _ = _release_binding(arm, config, hmc, candidate)
         boundary[arm].append(binding)
     if "round2" in arms:
         boundary["round2"].extend(
@@ -509,16 +537,18 @@ def capture(
     return path
 
 
-def _command(arm: str, plan: dict[str, Any]) -> tuple[Path, list[str | Path]]:
+def _command(
+    arm: str, plan: dict[str, Any]
+) -> tuple[Path, list[str | Path], str | None]:
     arguments: list[str | Path] = ["scripts/" + ARMS[arm]]
-    if arm not in {"partition-profiles", "lpar-netboot"}:
-        return plan["root"] / f"test-results-{arm}.json", arguments
+    if arm not in {"partition-profiles", "lpar-netboot", "lpar-config"}:
+        return plan["root"] / f"test-results-{arm}.json", arguments, None
     authorization = plan["authorization"]
     if git(plan["root"], "rev-parse", "HEAD") != authorization["candidate"] or git(
         plan["root"], "status", "--porcelain", "--untracked-files=all"
     ):
         raise WindowError("check out the authorized clean candidate")
-    result, binding = _release_binding(
+    result, binding, digest = _release_binding(
         arm,
         live_config.LiveTestConfig.from_env_file(),
         HMCConfig(),
@@ -530,7 +560,7 @@ def _command(arm: str, plan: dict[str, Any]) -> tuple[Path, list[str | Path]]:
         arguments.append("--partition-lifecycle")
     else:
         arguments.extend(["--results-file", result])
-    return plan["root"] / result, arguments
+    return plan["root"] / result, arguments, digest
 
 
 def _confirm(execution: Execution, prompt: str, token: str) -> bool:
@@ -544,15 +574,21 @@ def _confirm(execution: Execution, prompt: str, token: str) -> bool:
 
 
 def _attempt(arm: str, plan: dict[str, Any], execution: Execution) -> Path | None:
+    bound = _command(arm, plan) if arm == "lpar-config" else None
+    digest = []
+    if bound:
+        if not bound[2]:
+            raise WindowError("ST39 requires explicit guest authorization")
+        digest = ["--dlpar-sha256", bound[2]]
     if not execution.run(
-        f"{arm}-preflight", ["scripts/live_test_preflight.py", "--group", arm]
+        f"{arm}-preflight", ["scripts/live_test_preflight.py", "--group", arm, *digest]
     ):
         return None
-    result, arguments = _command(arm, plan)
+    result, arguments, _ = bound or _command(arm, plan)
     netboot = arm == "lpar-netboot"
     recovery_ok = False
     try:
-        arm_ok = execution.run(f"{arm}-arm", arguments)
+        arm_ok = execution.run(f"{arm}-arm", [*arguments, *digest])
         if netboot and arm_ok:
             arm_ok = _confirm(
                 execution,
@@ -563,7 +599,7 @@ def _attempt(arm: str, plan: dict[str, Any], execution: Execution) -> Path | Non
         if execution.safe:
             recovery_ok = execution.run(
                 f"{arm}-recovery",
-                ["scripts/live_test_recovery.py", "--results", result],
+                ["scripts/live_test_recovery.py", "--results", result, *digest],
                 recovery=True,
             )
     if not arm_ok or not recovery_ok or execution.cancelled:

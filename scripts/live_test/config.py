@@ -260,6 +260,7 @@ class LiveTestConfig:
     system_profile_activation_action: str = "none"
     system_profile_continue_on_error: bool = False
     system_profile_ownership_override: bool = False
+    dlpar_fixture: str = ""
     # The native boot-started arms' launcher media and their one pinned MAC (#1850).
     netboot_fixture: str = ""
     native_boot_mac: str = ""
@@ -419,6 +420,7 @@ class LiveTestConfig:
         "LIVE_TEST_SYSTEM_PROFILE_ACTIVATION_ACTION": "system_profile_activation_action",
         "LIVE_TEST_SYSTEM_PROFILE_CONTINUE_ON_ERROR": "system_profile_continue_on_error",
         "LIVE_TEST_SYSTEM_PROFILE_OWNERSHIP_OVERRIDE": "system_profile_ownership_override",
+        "LIVE_TEST_DLPAR_FIXTURE": "dlpar_fixture",
         "LIVE_TEST_NETBOOT_FIXTURE": "netboot_fixture",
         "LIVE_TEST_NATIVE_BOOT_MAC": "native_boot_mac",
         "LIVE_TEST_NATIVE_UBUNTU_ISO_PATH": "native_ubuntu_iso_path",
@@ -582,6 +584,7 @@ def decode_saved_config(value: Any) -> LiveTestConfig:
         "system_profile_activation_action",
         "system_profile_continue_on_error",
         "system_profile_ownership_override",
+        "dlpar_fixture",
         "netboot_fixture",
         "native_boot_mac",
         "native_ubuntu_iso_path",

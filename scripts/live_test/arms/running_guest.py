@@ -1,0 +1,497 @@
+"""ST39 private single-use authority, ordered runtime proof and independent recovery."""
+
+from __future__ import annotations
+
+import stat
+import subprocess  # nosec B404 — candidate check failures only
+from copy import deepcopy
+from dataclasses import asdict
+from decimal import Decimal
+from pathlib import Path
+
+from hmcpctl.client import _tls
+from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError
+from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
+from hmcpctl.resource_identity import is_uuid
+
+from .. import capture, evidence, packets, private_files
+from ..config import hmc_identity
+from . import memory_move, processor_move
+
+ERRORS = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    RecursionError,
+    ArithmeticError,
+    HMCError,
+    subprocess.SubprocessError,
+)
+INACTIVE = (
+    "small-change-read-back",
+    "large-change-read-back",
+    "no-op-accepted-unchanged",
+    "empty-request-refused",
+)
+RUNTIME = ("runtime-increase-read-back", "runtime-restoration-read-back")
+RECOVERY = "independent-recovery-passed"
+PROOFS = {
+    "lpar.dlpar_mem": ("st39-hmc-dlpar-mem", (*INACTIVE, *RUNTIME)),
+    "lpar.dlpar_proc": ("st39-hmc-dlpar-proc", (*INACTIVE, *RUNTIME)),
+    "boot_order.set": (
+        "st39-hmc-set-lpar-boot-order",
+        ("pending-boot-string-read-back",),
+    ),
+}
+_FIELDS = {
+    "commit",
+    "tree",
+    "host",
+    "system_name",
+    "system_uuid",
+    "name",
+    "uuid",
+    "partition_id",
+    "exclusive",
+    "disposable",
+    "max_writes",
+    "original_mib",
+    "target_mib",
+    "original_units",
+    "target_units",
+}
+
+
+def _read(path, maximum=private_files.LIMIT):
+    path = private_files.private_path(path, maximum=maximum)
+    if path.stat().st_nlink != 1 or evidence._physical_destination(path) != path:
+        raise ValueError("ST39 requires a private physical file without aliases")
+    with path.open("rb") as stream:
+        raw = stream.read(maximum + 1)
+    if len(raw) > maximum:
+        raise ValueError("ST39 private record exceeds byte bound")
+    return packets._json(raw)
+
+
+def _validate_fixture(f):
+    packets._keys(f, _FIELDS)
+    for key in ("host", "system_name", "name"):
+        if packets._text(f[key]).strip() != f[key]:
+            raise ValueError("ST39 requires exact unpadded names")
+    for key in ("uuid", "system_uuid"):
+        if packets._uuid(f[key]) != f[key]:
+            raise ValueError("ST39 uses lowercase canonical UUIDs")
+    for key in ("commit", "tree"):
+        if not packets.HEX40.fullmatch(packets._text(f[key])):
+            raise ValueError("ST39 requires candidate and tree hashes")
+    for key in ("original_mib", "target_mib", "partition_id", "max_writes"):
+        if processor_move._integer(f[key]) < 1:
+            raise ValueError("ST39 requires positive integer quantities")
+    for key in ("original_units", "target_units"):
+        units = Decimal(processor_move._unit(f[key]))
+        if units <= 0 or units != Decimal(str(float(units))):
+            raise ValueError("ST39 requires exactly dispatchable positive units")
+    if (
+        f["exclusive"] is not True
+        or f["disposable"] is not True
+        or f["max_writes"] != 4
+        or f["uuid"] == f["system_uuid"]
+        or is_uuid(f["name"])
+        or f["target_mib"] <= f["original_mib"]
+        or Decimal(f["target_units"]) - Decimal(f["original_units"]) != Decimal("0.10")
+    ):
+        raise ValueError(
+            "ST39 requires one exclusive disposable guest and four bounded writes"
+        )
+
+
+def _distinct(config, f):
+    reserved = [
+        *config.protected_lpar_names,
+        config.scratch_name,
+        config.lp3_name,
+        config.partition_profile_target,
+        config.dry_run_lpar_name,
+        config.scratch_vios_name,
+    ]
+    if config.netboot_fixture:
+        from . import product_netboot
+
+        reserved.append(product_netboot.fixture(config.netboot_fixture).partition)
+    aliases = {f["name"].casefold(), f["uuid"], str(f["partition_id"])}
+    if (
+        any(value.casefold() in aliases for value in reserved)
+        or f["name"].casefold().startswith("hmcpctl-live-")
+        or (
+            config.dedicated_pcie_lpar_prefix
+            and f["name"].startswith(config.dedicated_pcie_lpar_prefix)
+        )
+    ):
+        raise ValueError(
+            "ST39 requires a guest distinct from protected and other selected fixtures"
+        )
+
+
+def bind(config, hmc_config):
+    path = Path(config.dlpar_fixture)
+    if (
+        not path.is_absolute()
+        or path.name != "fixture.json"
+        or str(path) != config.dlpar_fixture
+        or path.resolve() != path
+        or stat.S_IMODE(path.parent.stat().st_mode) != 0o700
+        or capture.inside_work_tree(path)
+    ):
+        raise ValueError(
+            "Set LIVE_TEST_DLPAR_FIXTURE to an external private fixture.json"
+        )
+    f = _read(path)
+    _validate_fixture(f)
+    if (
+        "port" not in hmc_config.model_fields_set
+        or hmc_config.host != f["host"]
+        or config.system_name != f["system_name"]
+    ):
+        raise ValueError("Check ST39 destination and set the explicit HMC port")
+    _distinct(config, f)
+    private_files.validate_deployed_candidate(
+        {"commit": f["commit"], "tree": f["tree"]}
+    )
+    digest = packets.digest(
+        {
+            "fixture": f,
+            "config": asdict(config),
+            "hmc": private_files.connection(hmc_config),
+            "tls": _tls.trust_source(hmc_config),
+            "ssh_verify_host_key": hmc_config.ssh_verify_host_key,
+            "ssh_key_file": hmc_config.ssh_key_file,
+        }
+    )
+    return f, digest
+
+
+def _authorized(config, hmc_config, digest):
+    f, current = bind(config, hmc_config)
+    if current != digest:
+        raise ValueError("ST39 binding changed, obtain fresh authorization")
+    return f
+
+
+def fresh(config, *, preflight=False):
+    folder = Path(config.dlpar_fixture).parent
+    expected = {"fixture.json", "preflight.json"} if preflight else {"fixture.json"}
+    if {p.name for p in folder.iterdir()} != expected:
+        raise ValueError(
+            "Use a fresh ST39 attempt directory and preserve previous evidence"
+        )
+    return folder / "results.json"
+
+
+def _agreement(peer):
+    pairs = [
+        ("current_minimum_mib", "minimum_memory_mib"),
+        ("current_memory_mib", "desired_memory_mib"),
+        ("current_maximum_mib", "maximum_memory_mib"),
+    ]
+    for quantity in ("processors", "processing_units"):
+        for bound in ("minimum_", "", "maximum_"):
+            pairs.append((f"current_{bound}{quantity}", f"pending_{bound}{quantity}"))
+    if peer["dynamic_memory"] not in (True, "true", "1") or any(
+        peer[a] != peer[b] for a, b in pairs
+    ):
+        raise ValueError("ST39 requires dynamic memory and no pending quantity drift")
+
+
+async def _snapshot(f, hmc_config):
+    async with HMCClient(hmc_config) as hmc:
+        system = f["system_name"]
+        inventory, units, memory = await memory_move.system_oracle(hmc, system)
+        peer = await processor_move.admit_peer(
+            hmc, f["system_uuid"], system, f["uuid"], []
+        )
+        _agreement(peer)
+        observed = await processor_move.oracle(hmc, system, [peer])
+        if observed != processor_move.expected_oracle([peer]):
+            raise ValueError("ST39 independent runtime observations disagree")
+    names = sorted(inventory.splitlines())
+    if (
+        peer["uuid"].lower() != f["uuid"]
+        or peer["name"] != f["name"]
+        or peer["partition_id"] != f["partition_id"]
+        or f["name"] not in names
+        or len(names) != len(set(names))
+        or any(n.startswith("hmcpctl-live-lpar-") for n in names)
+    ):
+        raise ValueError("ST39 guest identity or scratch inventory differs")
+    free, region = map(int, memory.split(","))
+    available = processor_move.bounded_processor_number(units)
+    return {
+        "peer": peer,
+        "names": names,
+        "units": f"{available:.2f}",
+        "free": free,
+        "region": region,
+    }
+
+
+def _capacity(f, baseline):
+    peer = baseline["peer"]
+    region = baseline["region"]
+    target = Decimal(f["target_units"])
+    if (
+        f["original_mib"] != peer["current_memory_mib"]
+        or f["original_units"] != peer["current_processing_units"]
+        or f["target_mib"] != f["original_mib"] + region
+        or f["original_mib"] % region
+        or f["target_mib"] > peer["current_maximum_mib"]
+        or target
+        > min(
+            Decimal(peer["current_maximum_processing_units"]),
+            peer["current_processors"],
+        )
+        or baseline["free"] < region
+        or Decimal(baseline["units"]) < Decimal("0.10")
+    ):
+        raise ValueError(
+            "Check ST39 originals, one-region target and CPU/memory capacity"
+        )
+
+
+async def preflight(config, hmc_config, digest):
+    f = _authorized(config, hmc_config, digest)
+    result = fresh(config)
+    baseline = await _snapshot(f, hmc_config)
+    _capacity(f, baseline)
+    private_files.write(
+        result.with_name("preflight.json"),
+        {
+            "digest": digest,
+            "fixture": f,
+            "baseline": baseline,
+        },
+        fresh=True,
+    )
+
+
+def _attempt(config, hmc_config, digest, results):
+    f = _authorized(config, hmc_config, digest)
+    if results != Path(config.dlpar_fixture).with_name("results.json"):
+        raise ValueError("ST39 requires results.json beside fixture.json")
+    attempt = packets._keys(
+        _read(results.with_name("preflight.json")), {"digest", "fixture", "baseline"}
+    )
+    if attempt["digest"] != digest or not processor_move._same(attempt["fixture"], f):
+        raise ValueError("ST39 preflight binding differs")
+    _capacity(f, attempt["baseline"])
+    return attempt
+
+
+def begin(config, hmc_config, digest, results):
+    attempt = _attempt(config, hmc_config, digest, results)
+    fresh(config, preflight=True)
+    private_files.write(results, {"dlpar_attempt": attempt}, fresh=True)
+    return attempt
+
+
+async def _compare(state, expected):
+    attempt = state.dlpar_attempt
+    f = _authorized(state.config, state.hmc_config, attempt["digest"])
+    actual = await _snapshot(f, state.hmc_config)
+    if not processor_move._same(actual, expected):
+        raise ValueError("ST39 guest resources or system inventory drifted")
+    return actual
+
+
+async def before_scratch(state, pools, region):
+    baseline = state.dlpar_attempt["baseline"]
+    if (
+        sorted(pools.names) != baseline["names"]
+        or region != baseline["region"]
+        or pools.memory != str(baseline["free"])
+        or processor_move.bounded_processor_number(pools.procs)
+        != Decimal(baseline["units"])
+    ):
+        raise ValueError(
+            "ST39 scratch reads disagree with the authorized guest baseline"
+        )
+    await _compare(state, baseline)
+    state.checkpoint()
+
+
+def _transitions(attempt):
+    f, baseline = attempt["fixture"], attempt["baseline"]
+    memory = deepcopy(baseline)
+    memory["free"] -= memory["region"]
+    for key in ("current_memory_mib", "desired_memory_mib", "runtime_memory_mib"):
+        memory["peer"][key] = f["target_mib"]
+    processor = deepcopy(baseline)
+    processor["units"] = f"{Decimal(baseline['units']) - Decimal('0.10'):.2f}"
+    for key in (
+        "current_processing_units",
+        "pending_processing_units",
+        "runtime_processing_units",
+    ):
+        processor["peer"][key] = f["target_units"]
+    processor["peer"]["processors"]["CurrentProcessingUnits"] = f["target_units"]
+    before = baseline
+    for resources, after in (
+        ({"desired_memory": f["target_mib"]}, memory),
+        ({"desired_memory": f["original_mib"]}, baseline),
+        ({"desired_procs": float(f["target_units"])}, processor),
+        ({"desired_procs": float(f["original_units"])}, baseline),
+    ):
+        yield {"resources": resources, "before": before}, after
+        before = after
+
+
+async def _write(client, state, resources):
+    attempt = state.dlpar_attempt
+    f = attempt["fixture"]
+    if "desired_memory" in resources:
+        status, data = await state.call(
+            client,
+            "hmc_dlpar_mem",
+            lpar_name_or_uuid=f["uuid"],
+            system_name_or_uuid=f["system_uuid"],
+            resources=resources,
+        )
+    else:
+        status, data = await state.call(
+            client,
+            "hmc_dlpar_proc",
+            lpar_name_or_uuid=f["uuid"],
+            system_name_or_uuid=f["system_uuid"],
+            resources=resources,
+        )
+    location = attempt["baseline"]["peer"]["change_location"]
+    if (
+        status != "PASS"
+        or not isinstance(data, dict)
+        or not processor_move._same(data.get("UUID"), f["uuid"], "UUID")
+        or data.get("change_location") != location
+        or data.get("warnings", []) not in ([], [ChangeLocation(**location).summary()])
+    ):
+        raise ValueError("ST39 guest write was refused or ambiguous")
+
+
+async def exercise(client, state):
+    for intent, after in _transitions(state.dlpar_attempt):
+        await _compare(state, intent["before"])
+        state.record(39, "guest intent", "PASS", intent)
+        state.checkpoint()
+        await _write(client, state, intent["resources"])
+        observed = await _compare(state, after)
+        state.record(39, "guest readback", "PASS", observed)
+        state.checkpoint()
+
+
+def _proofs(observations, commit):
+    for operation, (identifier, assertions) in PROOFS.items():
+        rows = [
+            item["observation"]
+            for item in observations
+            if item["operation"] == operation
+        ]
+        if len(rows) != 1:
+            raise ValueError("ST39 requires one observation per operation")
+        row = rows[0]
+        if (
+            row["id"] != identifier
+            or row["scenario"] != "st39-lpar-config"
+            or row["tested_commit"] != commit
+            or row["result"] != "passed"
+            or row["cleanup"] != "passed"
+            or row["assertions"] != list(assertions)
+        ):
+            raise ValueError("ST39 scratch or runtime proof differs")
+
+
+def _transcript(document, attempt):
+    run = document["run"]
+    if (
+        run["group"] != "lpar-config"
+        or run["subtasks"] != [39]
+        or run["tested_commit"] != attempt["fixture"]["commit"]
+        or run["tree_clean"] is not True
+        or run["partial"] is not False
+        or not processor_move._same(document["dlpar_attempt"], attempt)
+    ):
+        raise ValueError("ST39 requires a complete candidate-bound result")
+    rows = document["results"]
+    if any(row["subtask"] != 39 or row["status"] != "PASS" for row in rows):
+        raise ValueError("ST39 cannot recover a failed or skipped attempt as proof")
+    expected = []
+    for intent, after in _transitions(attempt):
+        expected.extend([["guest intent", intent], ["guest readback", after]])
+    positions = [
+        i
+        for i, row in enumerate(rows)
+        if isinstance(row["tool"], str) and row["tool"].startswith("guest ")
+    ]
+    recorded = [[rows[i]["tool"], rows[i]["data"]] for i in positions]
+    if (
+        not processor_move._same(recorded, expected)
+        or positions[-1] - positions[0] != 7
+    ):
+        raise ValueError("ST39 requires four exact intent/readback pairs in order")
+
+
+def _receipt(results, attempt, document, observations):
+    _transcript(document, attempt)
+    _proofs(observations, attempt["fixture"]["commit"])
+    return {
+        "digest": attempt["digest"],
+        "results": str(results),
+        "preflight": packets.digest(attempt),
+        "result": packets.digest(document),
+        "sidecar": packets.digest(observations),
+    }
+
+
+async def recover(config, hmc_config, digest, results):
+    if not results.is_absolute() or results != Path(config.dlpar_fixture).with_name(
+        "results.json"
+    ):
+        raise ValueError("ST39 recovery requires the authorized private results path")
+    receipt = results.with_name("recovery.json")
+    try:
+        private_files.write(receipt, {"held": True}, fresh=True)
+    except (ValueError, FileExistsError):
+        if not receipt.exists():
+            raise
+        first = False
+    else:
+        first = True
+    attempt = _attempt(config, hmc_config, digest, results)
+    actual = await _snapshot(attempt["fixture"], hmc_config)
+    if not processor_move._same(actual, attempt["baseline"]):
+        raise ValueError("ST39 original baseline differs, reconcile manually")
+    if not first:
+        raise ValueError(
+            "ST39 baseline agrees but this repeat recovery is diagnostic only"
+        )
+    document = _read(results, 8 * private_files.LIMIT)
+    if packets.digest(document["config"]) != packets.digest(
+        asdict(config)
+    ) or not processor_move._same(document["hmc"], hmc_identity(hmc_config)):
+        raise ValueError("ST39 saved settings differ")
+    observations = _read(evidence.observations_path(str(results)))
+    private_files.write(receipt, _receipt(results, attempt, document, observations))
+
+
+def verify_receipt(results, document, observations):
+    """Re-derive private proof using fixed siblings only, without contacting hardware."""
+    if results.name != "results.json" or results != evidence._physical_destination(
+        results
+    ):
+        raise ValueError("ST39 projection requires the original physical results path")
+    receipt = _read(results.with_name("recovery.json"))
+    attempt = _read(results.with_name("preflight.json"))
+    if packets.digest(attempt["fixture"]) != packets.digest(
+        _read(results.with_name("fixture.json"))
+    ) or not processor_move._same(
+        receipt, _receipt(results, attempt, document, observations)
+    ):
+        raise ValueError("ST39 recovery receipt does not match the evidence")

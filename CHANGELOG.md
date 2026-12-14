@@ -9,6 +9,12 @@ See [release preparation](docs/development.md#docs-and-changelog).
 
 ## [Unreleased]
 
+### Changed
+
+- Release verification now requires ST39 runtime memory and shared processor
+  changes and restoration on a separate authorized guest, followed by independent
+  read-only recovery. The standalone firmware diagnostic is unchanged (#2311).
+
 The Unreleased comparison and 0.3.0 release links depend on publication of v0.3.0.
 Until then, see
 [changes since v0.2.0](https://github.com/randomparity/hmcpctl/compare/v0.2.0...HEAD).

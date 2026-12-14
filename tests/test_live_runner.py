@@ -8831,6 +8831,8 @@ def test_scenarios_declare_their_expected_assertion_ids():
             "large-change-read-back",
             "no-op-accepted-unchanged",
             "empty-request-refused",
+            "runtime-increase-read-back",
+            "runtime-restoration-read-back",
             "renamed-same-uuid",
             "old-name-absent",
             "ownership-stamp-kept",

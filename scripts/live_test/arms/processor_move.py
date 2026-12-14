@@ -261,6 +261,27 @@ def _peers(peers: Any) -> list[dict[str, Any]]:
     return peers
 
 
+async def admit_peer(
+    hmc: HMCClient,
+    system_uuid: str,
+    system_name: str,
+    selector: str,
+    protected_names: list[str],
+) -> dict[str, Any]:
+    kind, raw = await _read_endpoint(hmc, system_uuid, system_name, selector)
+    peer = _snapshot(_encoded(raw))
+    _fixture(peer)
+    if kind != "LogicalPartition" or peer["name"] in protected_names:
+        raise ValueError("ST61 refuses protected or non-LPAR fixtures")
+    description = await get_lpar_description(hmc.config, system_name, peer["name"])
+    owner = authorize_lpar_ownership_description(
+        hmc, system_name, peer["name"], description, operation="lpar-mutation"
+    )
+    if owner != (hmc.config.agent_id or "hmcpctl"):
+        raise ValueError("ST61 requires an explicit matching ownership stamp")
+    return peer
+
+
 async def admit(
     hmc: HMCClient,
     system_uuid: str,
@@ -268,20 +289,10 @@ async def admit(
     selectors: list[str],
     protected_names: list[str],
 ) -> list[dict[str, Any]]:
-    peers = []
-    for selector in selectors:
-        kind, raw = await _read_endpoint(hmc, system_uuid, system_name, selector)
-        peer = _snapshot(_encoded(raw))
-        _fixture(peer)
-        if kind != "LogicalPartition" or peer["name"] in protected_names:
-            raise ValueError("ST61 refuses protected or non-LPAR fixtures")
-        description = await get_lpar_description(hmc.config, system_name, peer["name"])
-        owner = authorize_lpar_ownership_description(
-            hmc, system_name, peer["name"], description, operation="lpar-mutation"
-        )
-        if owner != (hmc.config.agent_id or "hmcpctl"):
-            raise ValueError("ST61 requires an explicit matching ownership stamp")
-        peers.append(peer)
+    peers = [
+        await admit_peer(hmc, system_uuid, system_name, selector, protected_names)
+        for selector in selectors
+    ]
     return _peers(peers)
 
 

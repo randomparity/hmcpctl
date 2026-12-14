@@ -2,8 +2,9 @@
 
 Covers subtask 39: it creates one scratch partition named
 `hmcpctl-live-lpar-<8 hex>`, changes its memory, processors, name and boot
-order, activates it to SMS for the activated DLPAR case, then deletes it
-(issue #1345). It touches no other partition.
+order, then deletes it. The standalone diagnostic activates scratch to SMS.
+The bound release route leaves scratch inactive and tests a distinct running
+guest after cleanup (issue #2311).
 
 Usage:
     uv run --no-sync python scripts/live_lpar_config.py
@@ -15,8 +16,7 @@ different one. Results go to `test-results-lpar-config.json`.
 **This mutates a managed system.** Run `scripts/live_test_preflight.py
 --group lpar-config` first to see what it will touch.
 
-Takes no options: everything else about a run is configuration, and the
-runner itself is there for an invocation this does not cover.
+The release window supplies --dlpar-sha256 and --results-file together.
 """
 
 from __future__ import annotations
@@ -41,12 +41,21 @@ def main(argv: list[str] | None = None) -> int:
     the former. Calling `main` directly would run uncredentialled and write
     every arm's results over `test-results-round2.json`.
     """
-    # Parsed even though there are no options: without this, `--help` would be
-    # ignored and the wrapper would start mutating a managed system instead of
-    # explaining itself.
-    argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    ).parse_args(argv)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument("--dlpar-sha256")
+    parser.add_argument("--results-file")
+    args = parser.parse_args(argv)
+    if args.dlpar_sha256 is not None or args.results_file is not None:
+        if not args.dlpar_sha256 or not args.results_file:
+            parser.error("supply --dlpar-sha256 and --results-file together")
+        return runner._run_from_arguments(
+            ["--group", GROUP, "--results-file", args.results_file],
+            dlpar_sha256=args.dlpar_sha256,
+        )
     return runner._run_from_arguments(["--group", GROUP])
 
 
