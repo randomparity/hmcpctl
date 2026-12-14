@@ -410,7 +410,7 @@ async def test_incomplete_or_conflicting_echo_never_verifies(
     "variant", ["upper", "mixed", "parent", "adapter", "origin", "kind", "query"]
 )
 async def test_scoped_adapter_self_links(
-    mock_hmc, monkeypatch, path, xml, identifier, read, error, variant
+    mock_hmc, monkeypatch, *, path, xml, identifier, read, error, variant
 ):
     prepare(mock_hmc, monkeypatch)
     parent = "ABCDEF12-2222-4222-8222-222222222222"
