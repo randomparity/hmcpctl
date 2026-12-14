@@ -87,24 +87,33 @@ async def mutation_target(
     override: bool,
     *,
     require_system: bool = False,
+    resolved_system_uuid: str | None = None,
 ) -> ownership.MutationTarget:
     """Bind SSH authorization and mutation to the same contained identity."""
     ownership.check_override(override)
     if require_system and (not isinstance(system, str) or not system.strip()):
         raise ValueError("Supply system_name_or_uuid for this partition mutation.")
-    parent = await inventory._scope(hmc, system)
+    parent = await inventory._scope(hmc, resolved_system_uuid or system)
+    expected_system_name = inventory._requested_system_name(system)
+    requested_name = None
     if not parent:
-        uuid, name = await inventory._selection(hmc, partition, None)
-        if name is None:
+        uuid, requested_name = await inventory._selection(hmc, partition, None)
+        if requested_name is None:
             # Selection alone cannot prove that a bare UUID exists (ADR 0094).
             direct = await inventory._detail(hmc, (uuid, None), None)
             if not direct or not direct[0].name:
                 raise HMCError(
                     f"Unconfirmed partition {uuid}. Refresh inventory before discovery."
                 )
-        parent, _ = await ownership._discover_owning_system(hmc, uuid, partition)
+        parent, expected_system_name = await ownership._discover_owning_system(
+            hmc, uuid, partition, raise_on_session_expiry=True
+        )
         partition = uuid
     selected = await inventory._selection(hmc, partition, parent, ssh=True)
+    if requested_name is not None and selected[1] != requested_name:
+        raise HMCError(
+            f"Partition {partition} no longer matches {requested_name!r}. Refresh inventory."
+        )
     detail = await inventory._detail(hmc, selected, parent)
     if not detail or not selected[1]:
         raise HMCError("No verified partition identity. Refresh scoped inventory.")
@@ -121,7 +130,7 @@ async def mutation_target(
     return ownership.MutationTarget(
         parent,
         selected[0],
-        await inventory._system_name(hmc, parent),
+        await inventory._system_name(hmc, parent, expected_name=expected_system_name),
         selected[1],
         number,
         detail[0].state,

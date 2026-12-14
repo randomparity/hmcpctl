@@ -23,6 +23,7 @@ from lifecycle_fixtures import (
     client,
     feed,
     fleet,
+    frame_summaries,
     group,
     vios,
 )
@@ -92,6 +93,41 @@ def prepare(router, operation, after=None, headers=None):
 
     router.get(path).mock(side_effect=read)
     return post
+
+
+@pytest.mark.parametrize("operation", ["map", "detach"])
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_storage_frame_identity(mock_hmc, monkeypatch, operation, conflict):
+    reader = setup_storage(mock_hmc, monkeypatch)
+    summaries = frame_summaries(mock_hmc, conflict)
+    post = prepare(mock_hmc, operation).respond(202, text=JOB)
+    async with client() as hmc:
+        if operation == "map":
+            call = storage.map_storage(
+                hmc,
+                VIOS,
+                LPAR,
+                kind="VirtualDisk",
+                storage_name="work",
+                target="desired",
+                system_name_or_uuid=" frame ",
+            )
+        else:
+            call = storage.detach_storage_mapping(
+                hmc, VIOS, "vhost0/vtscsi0", system_name_or_uuid=" frame "
+            )
+        if conflict:
+            with pytest.raises(HMCError):
+                await call
+            reader.assert_not_awaited()
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            result = await call
+            assert result.lpar_uuid == LPAR
+            reader.assert_awaited_once()
+            assert reader.await_args.args[1:] == ("frame", "lpar")
+            assert post.call_count == 1
+    assert summaries.call_count == 2
 
 
 @pytest.mark.parametrize("operation", ["map", "detach", "create", "delete"])

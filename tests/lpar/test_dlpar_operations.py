@@ -573,7 +573,8 @@ async def test_discovery_reports_frames_it_could_not_read(mock_hmc):
 
 
 @pytest.mark.asyncio
-async def test_an_unhealthy_frame_does_not_block_a_healthy_one(mock_hmc):
+@pytest.mark.parametrize("status", [401, 500])
+async def test_an_unhealthy_frame_does_not_block_a_healthy_one(mock_hmc, status):
     """A frame that errors ahead of the owner is skipped, not fatal.
 
     Before ADR 0094 the selector-less call touched no frame but the partition's
@@ -589,7 +590,7 @@ async def test_an_unhealthy_frame_does_not_block_a_healthy_one(mock_hmc):
     )
     other = mock_hmc.get(
         f"/rest/api/uom/ManagedSystem/{OTHER_SYSTEM_UUID}/LogicalPartition"
-    ).mock(return_value=httpx.Response(500))
+    ).mock(return_value=httpx.Response(status))
     route = _mock_modify(mock_hmc)
     read = _owned_by("hmcpctl")
 
@@ -840,7 +841,10 @@ async def test_an_unreadable_feed_carries_its_error(mock_hmc, operation):
 
 
 @pytest.mark.asyncio
-async def test_an_unavailable_fleet_inventory_names_the_operator_remedy(mock_hmc):
+@pytest.mark.parametrize("status", [401, 503])
+async def test_an_unavailable_fleet_inventory_names_the_operator_remedy(
+    mock_hmc, status
+):
     """A firmware-fragile inventory read still points at the selector.
 
     A selector-less DLPAR call reads the managed-system inventory where it
@@ -849,7 +853,7 @@ async def test_an_unavailable_fleet_inventory_names_the_operator_remedy(mock_hmc
     """
     _mock_lpar_detail(mock_hmc)
     mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
-        return_value=httpx.Response(503)
+        return_value=httpx.Response(status)
     )
     route = _mock_modify(mock_hmc)
 

@@ -217,14 +217,17 @@ async def test_profile_adapter_warnings_are_empty_when_the_profile_has_every_ada
 
 
 @pytest.mark.asyncio
-async def test_profile_adapter_warnings_report_a_failed_feed_read_instead_of_raising():
+@pytest.mark.parametrize("status", [401, 500])
+async def test_profile_adapter_warnings_report_a_failed_feed_read_instead_of_raising(
+    status,
+):
     hmc = AsyncMock()
-    hmc.list_child.side_effect = HMCError("GET feed failed", 500, "")
+    hmc.list_child.side_effect = HMCError("GET feed failed", status, "")
 
     warnings = await profile_adapter_warnings(hmc, LPAR_UUID, _profile())
 
     assert warnings == (
-        "Partition profile adapter check not run: GET feed failed (HTTP 500)",
+        f"Partition profile adapter check not run: GET feed failed (HTTP {status})",
     )
 
 

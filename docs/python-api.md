@@ -21,7 +21,9 @@ only for the CLI and MCP server. Configure the
 ## Stable connection API
 
 `hmcpctl.api` supports six connection exports and 19 read operations, plus
-13 lifecycle mutations and their types and exceptions. The connection exports are `HMCClient`, `HMCConfig`,
+13 lifecycle mutations and eight installation and power operations. All 40
+operations share the caller’s client. Their types and exceptions are part of
+the supported API. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
 `TLSVerificationDisabledWarning`. Entering the client’s async context authenticates
 automatically, and exiting it logs off and closes the transport.
@@ -225,6 +227,62 @@ acknowledges that coordination. The library acquires no lock.
    Ethernet, disk and optical identities against your recorded intent again.
    The library compares saved settings to live configuration and checks for
    drift. Only the caller can establish that those resources are the ones intended.
+
+## Installation and power
+
+### Preparing installation media
+
+- `upload_iso` downloads an allowlisted URL and checks the optional `expected_sha256`
+  and `expected_size` before uploading. A successful result includes the downloaded
+  byte count and digest and confirms the name was visible in the chosen repository.
+  Keep your own ownership record. A visible name cannot prove remote contents.
+  A web File release error can follow a successful import. Check exception notes.
+  If the transfer outcome is lost, an import may still appear after an absence
+  check. Stop for operator reconciliation before replacing or deleting media.
+- `mount_optical_media` and `unmount_optical_media` check ownership of the selected
+  partition on the VIOS system. Confirm the exact client, media and target through
+  `list_optical_mappings` after mounting, even for a synchronous acknowledgement.
+  Unmounting leaves the image in the repository.
+- `delete_optical_media` checks all VIOS mappings for references before removing
+  the selected image. Coordinate mapping and repository writers through readback.
+  The caller must establish that it owns the image. The partition stamp alone
+  cannot establish this.
+
+For each mapping change or deletion, persist any returned job and wait explicitly.
+Check the original binding or absence before proceeding. An unmount or deletion
+that returns without a job includes a fresh absence check. If neither a valid job
+nor the required proof is available, `HMCOperationError` calls for reconciliation.
+
+### Boot selection and job submission
+
+`set_lpar_boot_order` accepts a list of device paths or a raw `boot_string` for
+AIX/Linux. It verifies the pending order after a conditional update. Check profile
+persistence and the eventual boot separately.
+
+`power_on_lpar` and `power_off_lpar` apply the configured
+`authorize_power_operations` guard. Inspect `PowerSubmission.warnings`. Ordinary
+activation can return `already_in_state=True` and no job. Force can submit again
+even on an active partition. Omit the profile UUID to use current configuration.
+For network boot supply `PowerOnActivation` with a contained profile and `Netboot`
+coordinates. An inactive AIX/Linux partition and an allowlisted server are required.
+The adapter waits for device discovery before submitting PowerOn. Discovery
+failure or cancellation stops activation at that step.
+
+Keep the returned `JobHandle` with the HMC and target identity. Resume the wait
+on that HMC with `await wait_for_job(hmc, handle.job_id, job_href=handle.job_href)`.
+Verify the job outcome as described above and recheck `get_lpar_state`. Activation
+cannot prove guest readiness. A repeat of a restart or dump can have another
+effect. Never escalate to immediate shutdown on a timeout.
+
+### Passive console capture
+
+`capture_lpar_console_by_selector` takes duration, byte and idle limits. It sends
+no guest input. A busy console raises `ConsoleHeldError`. Callback exceptions and
+ordinary cancellation propagate after release handling. With `stop_on_cancel=True`,
+cancellation during collection returns the bytes captured so far with
+`stop_reason="interrupted"`. Check `error` and `released` independently. A false
+release flag requires reconciliation. Never take over another holder's session.
+Treat captured bytes as sensitive.
 
 ## TLS default warning
 

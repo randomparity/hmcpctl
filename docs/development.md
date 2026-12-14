@@ -99,7 +99,7 @@ lifecycle all work; everything else uses the same path.
 ```
 src/hmcpctl/
   *.py              # package-level modules and composition roots
-  api.py             # supported connection, inventory and job facade
+  api.py             # connection, inventory, job, lifecycle and installation facade
   config.py          # TOML profiles, environment values, and CLI configuration
   errors.py          # shared HMC error hierarchy
   resource_identity.py # managed-system, LPAR, and VIOS selector resolution

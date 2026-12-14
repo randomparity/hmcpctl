@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,7 +13,7 @@ from defusedxml import ElementTree as DET
 from hmcpctl._api_inventory import _scope
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_storage import VirtualDiskIdentity, _disks
-from hmcpctl._api_submission import acknowledgement
+from hmcpctl._api_submission import acknowledgement, installation_receipt
 from hmcpctl.client import (
     client_storage as wire,
 )
@@ -24,7 +24,7 @@ from hmcpctl.client import (
     mapping_inventory as mappings,
 )
 from hmcpctl.client.core import HMCClient
-from hmcpctl.client.volume_group_inventory import _UOM, _one
+from hmcpctl.client.volume_group_inventory import _UOM, _one, _scalar
 from hmcpctl.client.volume_group_lifecycle import _physical_paths, parent_system
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.storage import (
@@ -60,6 +60,7 @@ class _Server:
     uuid: str
     system: str | None
     number: int | None
+    name: str | None = None
 
     @property
     def path(self) -> str:
@@ -108,6 +109,11 @@ async def _view(
         system = parent_system(entry["Resource"])
         if server.system and system != server.system.casefold():
             raise ValueError("Different managed system")
+        if (
+            server.name is not None
+            and _scalar(node, _UOM + "PartitionName") != server.name
+        ):
+            raise ValueError("Different VIOS name")
         vios_id = mappings._single_id(
             server.number, mappings._optional(node, "PartitionID")
         )
@@ -151,11 +157,13 @@ def _result(
     kind: str,
     *,
     removal: bool,
+    optical: bool = False,
     lpar: str | None = None,
     location: ChangeLocation | None = None,
 ) -> StorageMutationResult:
     try:
-        receipt = acknowledgement(hmc, response, kind)
+        read = installation_receipt if optical else acknowledgement
+        receipt = read(hmc, response, kind)
         raw, job = receipt.raw, receipt.job
     except HMCOperationError as exc:
         if not removal:
@@ -194,7 +202,12 @@ async def _require_backing(
 
 
 async def _write_mapping(
-    hmc: HMCClient, server: _Server, view: _View, operation: str
+    hmc: HMCClient,
+    server: _Server,
+    view: _View,
+    operation: str,
+    *,
+    note: str | Callable[[HMCError], str] = "",
 ) -> httpx.Response:
     ET.register_namespace("", UOM_NS)
     ET.register_namespace("atom", ATOM_NS)
@@ -207,7 +220,7 @@ async def _write_mapping(
         server.uuid,
         view.node,
         view.etag,
-        wire._ADAPTER_SIDE_EFFECT if operation == "map_storage" else "",
+        wire._ADAPTER_SIDE_EFFECT if operation == "map_storage" else note,
     )
 
 
@@ -237,7 +250,11 @@ async def map_storage(
         _name(target)
     server = await _server(hmc, vios_name_or_uuid, system_name_or_uuid)
     owner = await mutation_target(
-        hmc, lpar_name_or_uuid, server.system, ownership_override
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid,
+        ownership_override,
+        resolved_system_uuid=server.system,
     )
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=ownership_override
@@ -289,7 +306,13 @@ async def detach_storage_mapping(
     client = wire.mapping_lpar_uuid(selected)
     if not client:
         raise ValueError("Missing mapping client UUID.")
-    owner = await mutation_target(hmc, client, original.system, ownership_override)
+    owner = await mutation_target(
+        hmc,
+        client,
+        system_name_or_uuid,
+        ownership_override,
+        resolved_system_uuid=original.system,
+    )
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=ownership_override
     )

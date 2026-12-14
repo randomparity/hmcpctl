@@ -352,6 +352,56 @@ async def _resolve_power_target(
     return lpar_uuid
 
 
+def _check_server(hmc: HMCClient, activation: PowerOnActivation) -> None:
+    netboot = activation.netboot
+    if netboot is not None and netboot.server_ip_address not in filter(
+        None, hmc.config.netboot_server_allowlist.split(",")
+    ):
+        raise ValueError(
+            "PowerOn netboot server_ip_address must be listed in HMC_NETBOOT_SERVER_ALLOWLIST"
+        )
+
+
+def _already_active(lpar_uuid: str, state: str | None) -> bool:
+    observed = (state or "").strip().lower()
+    if observed in ACTIVATED_STATES:
+        return True
+    if observed != "not activated":
+        raise HMCError(
+            f"Cannot power on LPAR {lpar_uuid} — current state is {state!r}; "
+            "PowerOn requires 'not activated', so no job was submitted. Wait "
+            "for the partition to settle, or power it off, before retrying.",
+            status_code=409,
+        )
+    return False
+
+
+def _shutdown_document(
+    hmc: HMCClient,
+    lpar_uuid: str,
+    *,
+    operation: PowerOffOperation,
+    immediate: bool,
+    restart: bool,
+    allow_dump_restart: bool,
+) -> str:
+    document = power_off_lpar_job(
+        immediate=immediate,
+        restart=restart,
+        operation=operation,
+        allow_dump_restart=allow_dump_restart,
+    )
+    audit.record_lpar_power_off(
+        lpar=lpar_uuid,
+        host=hmc.config.host,
+        operation=operation,
+        immediate=immediate,
+        restart=restart,
+        agent_id=hmc.config.agent_id or "hmcpctl",
+    )
+    return document
+
+
 async def submit_power_on_lpar(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
@@ -382,12 +432,7 @@ async def submit_power_on_lpar(
     netboot = activation.netboot
     # Netboot polls adapter discovery even when the PowerOn job is not awaited.
     schedule = polling or DEFAULT_POLLING
-    if netboot is not None and netboot.server_ip_address not in filter(
-        None, hmc.config.netboot_server_allowlist.split(",")
-    ):
-        raise ValueError(
-            "PowerOn netboot server_ip_address must be listed in HMC_NETBOOT_SERVER_ALLOWLIST"
-        )
+    _check_server(hmc, activation)
     lpar_uuid = await _resolve_power_target(
         hmc, lpar_name_or_uuid, system_name_or_uuid, ownership_override
     )
@@ -397,12 +442,13 @@ async def submit_power_on_lpar(
         state = await hmc.get_quick_property(
             "LogicalPartition", lpar_uuid, "PartitionState"
         )
-        # REST reports the state in lower case and the CLI in title case; the
-        # guard holds for either rendering.
-        observed = (state or "").strip().lower()
-        if observed in ACTIVATED_STATES:
+        if _already_active(lpar_uuid, state):
             unapplied = _unapplied_activation_clause(activation)
-            described = "running" if observed == "running" else f"active ({state})"
+            described = (
+                "running"
+                if (state or "").strip().lower() == "running"
+                else f"active ({state})"
+            )
             return LparPowerResult(
                 lpar_uuid,
                 {
@@ -412,13 +458,6 @@ async def submit_power_on_lpar(
                         f"No PowerOn job was submitted.{unapplied}"
                     ),
                 },
-            )
-        if observed != "not activated":
-            raise HMCError(
-                f"Cannot power on LPAR {lpar_uuid} — current state is {state!r}; "
-                "PowerOn requires 'not activated', so no job was submitted. Wait "
-                "for the partition to settle, or power it off, before retrying.",
-                status_code=409,
             )
     warnings: tuple[str, ...] = ()
     partition_profile_uuid = activation.partition_profile_uuid
@@ -505,19 +544,13 @@ async def submit_power_off(
     record is written before the submit: a submit that raises may still have reached
     the HMC.
     """
-    document = power_off_lpar_job(
+    document = _shutdown_document(
+        hmc,
+        lpar_uuid,
+        operation=operation,
         immediate=immediate,
         restart=restart,
-        operation=operation,
         allow_dump_restart=allow_dump_restart,
-    )
-    audit.record_lpar_power_off(
-        lpar=lpar_uuid,
-        host=hmc.config.host,
-        operation=operation,
-        immediate=immediate,
-        restart=restart,
-        agent_id=hmc.config.agent_id or "hmcpctl",
     )
     return await hmc.submit_job(
         f"/rest/api/uom/LogicalPartition/{lpar_uuid}/do/PowerOff", document
