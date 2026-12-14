@@ -1088,8 +1088,10 @@ then increase and restore shared processor units. It journals each intent
 durably before transport. Each step requires fresh agreement between partition
 state and independent CLI runtime reads. Guest REST reads must report shared
 configured, current and runtime processor modes and matching current and runtime
-entitlement. A profile-scope warning is expected
-with sync disabled. The settings must still agree at each step.
+entitlement. Guest reads and write responses must preserve the original
+capping mode, shared pool ID and uncapped weight, including agreement across
+configured, current and runtime fields where applicable. A profile-scope
+warning is expected with sync disabled. The settings must still agree at each step.
 
 If interrupted, preserve the entire private directory, including any
 `results-observations.json` sidecar. Inspect the last guest intent, readback

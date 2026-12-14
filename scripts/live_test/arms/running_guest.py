@@ -214,12 +214,12 @@ async def _snapshot(f, hmc_config):
     async with HMCClient(hmc_config) as hmc:
         system = f["system_name"]
         inventory, units, memory = await memory_move.system_oracle(hmc, system)
-        seen = []
+        seen = {}
         with observe(f, hmc_config, seen):
             peer = await processor_move.admit_peer(
                 hmc, f["system_uuid"], system, f["uuid"], []
             )
-        if seen != ["detail"]:
+        if list(seen) != ["detail"]:
             raise ValueError("ST39 requires one original detail observation")
         _agreement(peer)
         observed = await processor_move.oracle(hmc, system, [peer])
@@ -239,6 +239,7 @@ async def _snapshot(f, hmc_config):
     available = processor_move.bounded_processor_number(units)
     return {
         "peer": peer,
+        "cpu_policy": seen["detail"],
         "names": names,
         "units": f"{available:.2f}",
         "free": free,
@@ -467,30 +468,50 @@ def _cpu_leaf(resource, field):
     return value
 
 
-def _check_runtime_cpu(resource, *, read):
-    modes = set()
+def _policy_number(resource, field, *, weight=False):
+    value = _cpu_leaf(resource, field)
+    if value is None and weight:
+        return None
+    number = processor_move.bounded_processor_number(value, whole=True)
+    if weight and number > 255:
+        raise ValueError("ST39 requires an uncapped weight between 0 and 255")
+    return number
+
+
+def _cpu_policy(resource):
+    pending = "SharedProcessorConfiguration/"
+    current = "CurrentSharedProcessorConfiguration/"
+    modes, weights = set(), set()
     for prefix in ("", "Current", "Runtime"):
-        dedicated = _cpu_leaf(resource, prefix + "HasDedicatedProcessors")
-        if (read or dedicated is not None) and dedicated not in ("false", "0"):
+        if _cpu_leaf(resource, prefix + "HasDedicatedProcessors") not in ("false", "0"):
             raise ValueError(
                 "ST39 requires shared configured, current and runtime processors"
             )
-        mode = _cpu_leaf(resource, prefix + "SharingMode")
-        if mode is not None:
-            modes.add(mode)
-    if len(modes) > 1 or modes - {"capped", "uncapped"}:
+        modes.add(_cpu_leaf(resource, prefix + "SharingMode"))
+        branch = current if prefix else pending
+        weights.add(
+            _policy_number(resource, branch + prefix + "UncappedWeight", weight=True)
+        )
+    if len(modes) != 1 or modes - {"capped", "uncapped"}:
         raise ValueError("ST39 reported contradictory processor sharing modes")
+    if len(weights) != 1 or ("uncapped" in modes and None in weights):
+        raise ValueError("ST39 requires consistent uncapped processor weights")
+    pool = _policy_number(resource, pending + "SharedProcessorPoolID")
+    if pool != _policy_number(resource, current + "CurrentSharedProcessorPoolID"):
+        raise ValueError("ST39 processor pool assignment is pending")
+    return {"mode": modes.pop(), "pool": pool, "weight": weights.pop()}
 
+
+def _check_runtime_cpu(resource):
     shared = "CurrentSharedProcessorConfiguration/"
     runtime = _cpu_leaf(resource, shared + "RuntimeProcessingUnits")
-    if read or runtime is not None:
-        current = _cpu_leaf(resource, shared + "CurrentProcessingUnits")
-        if processor_move.bounded_processor_number(
-            runtime
-        ) != processor_move.bounded_processor_number(current):
-            raise ValueError(
-                "ST39 REST runtime entitlement differs from current processing units"
-            )
+    current = _cpu_leaf(resource, shared + "CurrentProcessingUnits")
+    if processor_move.bounded_processor_number(
+        runtime
+    ) != processor_move.bounded_processor_number(current):
+        raise ValueError(
+            "ST39 REST runtime entitlement differs from current processing units"
+        )
 
 
 def _check_original_fields(entry, resource, f, base_url):
@@ -516,7 +537,7 @@ def _original(response, path, f, base_url):
     entry, resource = observed
     assert entry is not None
     _check_original_fields(entry, resource, f, base_url)
-    _check_runtime_cpu(resource, read=response.request.method == "GET")
+    _check_runtime_cpu(resource)
     data = _api_xml.flatten(entry, resource)
     if not processor_move._same(data["UUID"], f["uuid"], "UUID"):
         raise ValueError("ST39 response has a different Atom UUID")
@@ -527,10 +548,7 @@ def _original(response, path, f, base_url):
 _DOCUMENTS = ["detail", "GET", "POST"]
 
 
-def _check_prior(entry, journal):
-    if not journal or journal[-1]["tool"] != "guest intent":
-        raise ValueError("ST39 partition edit requires a current journaled intent")
-    expected = journal[-1]["data"]["before"]["peer"]
+def _check_prior(entry, expected):
     # Reuse the independent CLI quantities from immediately before dispatch.
     # The same ST61 comparison must hold on the exact tree chosen for editing.
     cpu = processor_move.expected_oracle([expected])[0]["processors"]
@@ -546,11 +564,20 @@ def observe(f, hmc_config, seen, *, journal=None):
     def check(response, path):
         checked = _original(response, path, f, hmc_config.base_url)
         stage = response.request.method if "?" in path else "detail"
-        if seen + [stage] != _DOCUMENTS[: len(seen) + 1]:
+        if list(seen) + [stage] != _DOCUMENTS[: len(seen) + 1]:
             raise ValueError("ST39 guest documents are duplicated or out of order")
-        if stage != "POST" and journal is not None:
-            _check_prior(checked[0], journal)
-        seen.append(stage)
+        policy = _cpu_policy(checked[1])
+        if journal is not None:
+            if not journal or journal[-1]["tool"] != "guest intent":
+                raise ValueError(
+                    "ST39 partition edit requires a current journaled intent"
+                )
+            before = journal[-1]["data"]["before"]
+            if policy != before["cpu_policy"]:
+                raise ValueError("ST39 guest CPU policy differs from the baseline")
+            if stage != "POST":
+                _check_prior(checked[0], before["peer"])
+        seen[stage] = policy
         return checked
 
     return _observe_partition(f["uuid"], check)
@@ -579,7 +606,7 @@ async def _write(client, state, resources):
     location = attempt["baseline"]["peer"]["change_location"]
     if (
         status != "PASS"
-        or state.dlpar_documents != _DOCUMENTS
+        or list(state.dlpar_documents) != _DOCUMENTS
         or not isinstance(data, dict)
         or not processor_move._same(data.get("UUID"), f["uuid"], "UUID")
         or data.get("change_location") != location

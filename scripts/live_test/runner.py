@@ -492,7 +492,7 @@ class RunState:
     hmc_config: HMCConfig | None = None
     checkpoint: Callable[[], None] | None = None
     dlpar_attempt: dict[str, Any] | None = None
-    dlpar_documents: list[str] = field(default_factory=list)
+    dlpar_documents: dict[str, dict[str, Any]] = field(default_factory=dict)
     st42_result: str | None = None
     st42_output_owner: str | None = None
     creation_memory_invocation: str | None = None

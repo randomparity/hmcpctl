@@ -100,6 +100,7 @@ class Guest:
     def __init__(self, b, path):
         self.read = b.hmc.get_logical_partition
         self.query = ""
+        self.capped = False
         self.raw_fault = None
         self.raw_calls = []
         self.path = path
@@ -148,13 +149,35 @@ class Guest:
             cpu["HasDedicatedProcessors"] = "true"
             cpu["DedicatedProcessorConfiguration"] = {"DesiredProcessors": "3"}
 
+    def _policy(self, cpu, current, stage):
+        pending = cpu["SharedProcessorConfiguration"]
+        mode, pool, weight = ("capped" if self.capped else "uncapped"), "0", "128"
+        if self.raw_fault == f"{stage}-policy-mode":
+            mode = "capped"
+        elif self.raw_fault == f"{stage}-policy-pool":
+            pool = "1"
+        elif self.raw_fault == f"{stage}-policy-weight":
+            weight = "64"
+        for prefix in ("", "Current", "Runtime"):
+            cpu[prefix + "SharingMode"] = mode
+            branch = current if prefix else pending
+            if not self.capped:
+                branch[prefix + "UncappedWeight"] = weight
+        pending["SharedProcessorPoolID"] = current["CurrentSharedProcessorPoolID"] = (
+            pool
+        )
+        if self.raw_fault == "bad-pool":
+            pending["SharedProcessorPoolID"] = "3"
+        if self.raw_fault == "bad-weight":
+            current["RuntimeUncappedWeight"] = "256"
+        if self.raw_fault == "missing-weight":
+            del current["RuntimeUncappedWeight"]
+
     def _runtime_cpu(self, resource, stage):
         cpu = resource["PartitionProcessorConfiguration"]
         shared = cpu["CurrentSharedProcessorConfiguration"]
         cpu["RuntimeHasDedicatedProcessors"] = "false"
-        cpu["SharingMode"] = cpu["CurrentSharingMode"] = cpu["RuntimeSharingMode"] = (
-            "uncapped"
-        )
+        self._policy(cpu, shared, stage)
         shared["RuntimeProcessingUnits"] = shared["CurrentProcessingUnits"]
         fault = self.raw_fault
         if fault == f"{stage}-runtime":
@@ -360,6 +383,8 @@ class Guest:
             self.raw_fault = "detail-parent"
         if fault == "stale-cpu":
             self.raw_fault = "detail-runtime"
+        if fault == "stale-policy":
+            self.raw_fault = "detail-policy-pool"
         if fault == "lost":
             raise TimeoutError
         if fault == "empty":
@@ -768,6 +793,7 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("duplicate-observation", 1),
         ("post-detail", 1),
         ("stale-cpu", 3),
+        ("stale-policy", 1),
         ("inner-id", 1),
         ("atom", 1),
         ("name", 1),
@@ -1018,6 +1044,9 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
         "detail-runtime-sharing",
         "detail-runtime-invalid",
         "detail-runtime-missing",
+        "bad-pool",
+        "bad-weight",
+        "missing-weight",
     ],
 )
 async def test_original_detail_identity(guest, fault):
@@ -1044,6 +1073,12 @@ async def test_original_detail_identity(guest, fault):
         ("latin1", ""),
         ("GET-duplicate", ""),
         ("GET-runtime", ""),
+        ("GET-policy-mode", ""),
+        ("GET-policy-pool", ""),
+        ("GET-policy-weight", ""),
+        ("POST-policy-mode", ""),
+        ("POST-policy-pool", ""),
+        ("POST-policy-weight", ""),
         ("GET-runtime-mode", ""),
         ("GET-runtime-sharing", ""),
         ("GET-runtime-invalid", ""),
@@ -1086,3 +1121,29 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
         assert writes == expected
         with pytest.raises(g.arm.ERRORS):
             await g.recover()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["mode", "pool", "weight"])
+async def test_recovery_refuses_consistent_cpu_policy_drift(guest, field):
+    g = guest
+    await g.preflight()
+    assert await g.run() == 0
+    g.raw_fault = "detail-policy-" + field
+    with pytest.raises(g.arm.ERRORS):
+        await g.recover()
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+async def test_capped_guest_needs_no_uncapped_weight(guest):
+    guest.capped = True
+    await guest.preflight()
+    assert await guest.run() == 0
+    await guest.recover()
+    attempt = json.loads(guest.results.read_text())["dlpar_attempt"]
+    assert attempt["baseline"]["cpu_policy"] == {
+        "mode": "capped",
+        "pool": 0,
+        "weight": None,
+    }
