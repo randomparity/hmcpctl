@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
@@ -12,7 +13,7 @@ import httpx
 from hmcpctl._api_jobs import _check_handle, _check_results, _job_paths
 from hmcpctl._api_xml import created_document, flatten, scalar
 from hmcpctl.client.core import HMCClient, _requested_job_key
-from hmcpctl.client.discovery import _one
+from hmcpctl.client.discovery import _href, _one
 from hmcpctl.client.volume_group_inventory import _reference
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError, HMCOperationError
@@ -59,13 +60,18 @@ class _Acknowledgement:
     unverified_status: bool = False
 
 
-def _submission_field(resource: Element, namespace: str, name: str) -> str | None:
+def _job_element(resource: Element, namespace: str, name: str) -> Element | None:
     node = _one(resource, namespace, name)
     if any(
-        item is not node and localname(item.tag) == name for item in resource.iter()
+        item is not node and localname(item.tag) == name.rsplit("/", 1)[-1]
+        for item in resource.iter()
     ):
         raise ValueError(f"Misplaced job {name}")
-    if node is None:
+    return node
+
+
+def _submission_field(resource: Element, namespace: str, name: str) -> str | None:
+    if _job_element(resource, namespace, name) is None:
         return None
     value = scalar(resource, name, namespace)
     if not value or value != value.strip():
@@ -128,3 +134,55 @@ def acknowledgement(
             "Unverified acknowledgement. Reconcile the submitted change."
         ) from error
     raise HMCOperationError("No usable job identity. Reconcile the submitted change.")
+
+
+def _check_request_url(hmc: HMCClient, node: Element, request: httpx.URL) -> None:
+    # Some grouped requests echo the selected projection along with the resource.
+    if request.query:
+        node = deepcopy(node)
+        node.set(
+            "href",
+            node.get("href", "").removesuffix("?" + request.query.decode("ascii")),
+        )
+    echoed = _href(node)
+    href = node.attrib["href"]
+    if href.startswith(("/", "https://")):
+        echoed = _reference(href, hmc._rest_base_url, "")
+    else:
+        echoed = "/rest/api/uom/" + echoed
+    if echoed.casefold() != request.path.casefold():
+        raise ValueError("Job request URL differs from the submitted URL")
+
+
+def installation_receipt(
+    hmc: HMCClient, response: httpx.Response, kind: str | None = None
+) -> _Acknowledgement:
+    """Bind optional target and request echoes to this installation submission."""
+    path = response.request.url.path.removeprefix("/rest/api/uom/")
+    target, _, action = path.partition("/do/")
+    group, uuid = target.split("/")[-2:]
+
+    def check(_entry: Element | None, resource: Element) -> None:
+        ns = resource.tag[1:].split("}", 1)[0]
+        for field in (
+            "TargetUuid",
+            "TargetUUID",
+            "PartitionUUID" if action else group + "UUID",
+        ):
+            observed = _submission_field(resource, ns, field)
+            if observed and observed.casefold() != uuid.casefold():
+                raise ValueError("Job target differs from the submitted resource")
+        url = _job_element(resource, ns, "RequestURL")
+        if url is not None:
+            _check_request_url(hmc, url, response.request.url)
+        request = _job_element(resource, ns, "JobRequestInstance")
+        operation = (
+            "JobRequestInstance/" if request is not None else ""
+        ) + "RequestedOperation"
+        _job_element(resource, ns, operation)
+        for key, expected in (("OperationName", action), ("GroupName", group)):
+            value = _submission_field(resource, ns, f"{operation}/{key}")
+            if value is not None and value != expected:
+                raise ValueError("Different installation job operation")
+
+    return acknowledgement(hmc, response, kind, check=check)

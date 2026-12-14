@@ -13,7 +13,7 @@ from defusedxml import ElementTree as DET
 from hmcpctl._api_inventory import _scope
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_storage import VirtualDiskIdentity, _disks
-from hmcpctl._api_submission import acknowledgement
+from hmcpctl._api_submission import acknowledgement, installation_receipt
 from hmcpctl.client import (
     client_storage as wire,
 )
@@ -151,11 +151,13 @@ def _result(
     kind: str,
     *,
     removal: bool,
+    optical: bool = False,
     lpar: str | None = None,
     location: ChangeLocation | None = None,
 ) -> StorageMutationResult:
     try:
-        receipt = acknowledgement(hmc, response, kind)
+        read = installation_receipt if optical else acknowledgement
+        receipt = read(hmc, response, kind)
         raw, job = receipt.raw, receipt.job
     except HMCOperationError as exc:
         if not removal:

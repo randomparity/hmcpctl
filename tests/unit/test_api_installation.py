@@ -6,6 +6,7 @@ from xml.sax.saxutils import escape
 
 import httpx
 import pytest
+from conftest import live_fixture
 from lifecycle_fixtures import (
     JOB,
     JOB_URL,
@@ -354,3 +355,40 @@ async def test_refuse_invalid_control_before_io(mock_hmc, wrong):
     assert not any(
         c.request.url.path.startswith("/rest/api/uom/") for c in mock_hmc.calls
     )
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "target", "url", "origin", "operation", "group", "duplicate"]
+)
+async def test_power_receipt_matches_request(mock_hmc, monkeypatch, case):
+    fleet(mock_hmc, monkeypatch)
+    body = live_fixture("rest-poweron-submit")["body"].replace(
+        "00000001-ABCD-4EF0-8ABC-000000000001", LPAR
+    )
+    if case == "target":
+        body = body.replace(f">{LPAR}<", f">{SYSTEM}<")
+    elif case == "url":
+        body = body.replace("/do/PowerOn", "/do/PowerOff")
+    elif case == "origin":
+        body = body.replace(
+            'href="LogicalPartition/',
+            'href="https://other.test/rest/api/uom/LogicalPartition/',
+        )
+    elif case == "operation":
+        body = body.replace(">PowerOn<", ">PowerOff<")
+    elif case == "group":
+        body = body.replace(">LogicalPartition<", ">VirtualIOServer<")
+    elif case == "duplicate":
+        body = body.replace(
+            "</TargetUuid>", "</TargetUuid><TargetUuid>unknown</TargetUuid>"
+        )
+    put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=body)
+    async with client() as hmc:
+        call = api.power_on_lpar(hmc, LPAR, force=True)
+        if case == "ok":
+            result = await call
+            assert result.job.job_id == "1787837921266"
+        else:
+            with pytest.raises(api.HMCOperationError):
+                await call
+    assert put.call_count == 1

@@ -9,7 +9,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_lifecycle import ResourceChange, mutation_target
 from hmcpctl._api_profiles import JobHandle
-from hmcpctl._api_submission import acknowledgement
+from hmcpctl._api_submission import installation_receipt
 from hmcpctl._api_xml import scalar
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.boot import select_boot_string
@@ -64,7 +64,7 @@ async def _submit(
         schema_version="V1_2_0" if directed else None,
     )
     try:
-        job = acknowledgement(hmc, response).job
+        job = installation_receipt(hmc, response).job
     except HMCOperationError as exc:
         raise HMCOperationError(
             f"{action} for {uuid} unverified. Reconcile the job before retrying."

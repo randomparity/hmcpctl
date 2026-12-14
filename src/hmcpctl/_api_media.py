@@ -142,6 +142,7 @@ async def mount_optical_media(
         response,
         "VirtualIOServer",
         removal=False,
+        optical=True,
         lpar=owner.uuid,
         location=owner.location,
     )
@@ -193,6 +194,7 @@ async def unmount_optical_media(
         response,
         "VirtualIOServer",
         removal=True,
+        optical=True,
         lpar=owner.uuid,
         location=owner.location,
     )
@@ -296,7 +298,7 @@ async def delete_optical_media(
     _, response = await wire._post_group(
         hmc, server.uuid, uuid, node, "delete_optical_media", etag
     )
-    result = storage._result(hmc, response, "VolumeGroup", removal=True)
+    result = storage._result(hmc, response, "VolumeGroup", removal=True, optical=True)
     if result.job is not None:
         return result
     try:

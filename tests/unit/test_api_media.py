@@ -4,6 +4,7 @@ import hashlib
 
 import httpx
 import pytest
+from conftest import live_fixture
 from lifecycle_fixtures import (
     FRAME,
     GROUP,
@@ -348,4 +349,35 @@ async def test_invalid_job_does_not_prove_removal(mock_hmc, monkeypatch, operati
     async with client() as hmc:
         with pytest.raises(api.HMCOperationError):
             await write(hmc, operation)
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["mount", "unmount", "delete"])
+async def test_other_job_cannot_prove_media_submission(
+    mock_hmc, monkeypatch, operation
+):
+    prepare(mock_hmc, monkeypatch, mapping=MOUNT if operation == "unmount" else "")
+    path = VG if operation == "delete" else MAPS
+    post = mock_hmc.post(path).respond(
+        202, text=live_fixture("rest-poweron-submit")["body"]
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCOperationError):
+            await write(hmc, operation)
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize("suffix", ["", "?group=ViosSCSIMapping", "?group=Other"])
+async def test_mapping_job_request_url(mock_hmc, monkeypatch, suffix):
+    prepare(mock_hmc, monkeypatch)
+    href = f"VirtualIOServer/{VIOS}{suffix}"
+    job = JOB.replace("<JobID>", f'<RequestURL href="{href}"/><JobID>')
+    post = mock_hmc.post(MAPS).respond(202, text=job)
+    async with client() as hmc:
+        if suffix == "?group=Other":
+            with pytest.raises(api.HMCOperationError):
+                await write(hmc, "mount")
+        else:
+            result = await write(hmc, "mount")
+            assert result.job.job_id == "J1"
     assert post.call_count == 1
