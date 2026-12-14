@@ -42,6 +42,7 @@ from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
 from unit.test_api_media import IMAGE, MOUNT, repository
 
 from hmcpctl import _api_workflows as workflows
+from hmcpctl._api_storage_mutations import _disk_snapshot
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.operations.logical import engine, store
@@ -430,6 +431,8 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
 
         async def boot(ctx):
             ctx.guard(SYSTEM, LPAR)
+            mock_hmc.get(GROUPS).respond(200, text=feed(group()))
+            original = _disk_snapshot(await hmc.list_volume_groups(VIOS), GROUP)
             _installer_inventory(
                 mock_hmc, provision.media_name_for(ctx.operation_id), fault
             )
@@ -442,7 +445,7 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
                     key, provision.EFFECT_KINDS[key], "lpar:" + LPAR, confirmed
                 )
 
-            await add("disk", {"device_id": "disk-one"})
+            await add("disk", {"device_id": "disk-one", "disk_inventory": original})
             await add("network", {"mac": "02:00:00:00:00:01"})
             await add(
                 "mount",
@@ -952,6 +955,112 @@ async def test_disk_acknowledgement(mock_hmc, monkeypatch, fault):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job,fault",
+    [
+        (job, fault)
+        for job in (False, True)
+        for fault in (
+            "valid",
+            "sparse",
+            "edit_collision",
+            "serial_collision",
+            "id_collision",
+            "old_device",
+            "peer_device",
+            "missing_device",
+            "reordered",
+            "peer_changed",
+            "new_serial_conflict",
+            "unknown_sibling",
+        )
+    ]
+    + [
+        (False, "receipt_only"),
+        (False, "receipt_alias"),
+        (True, "missing_proof"),
+        (True, "altered_proof"),
+        (True, "malformed_proof"),
+    ],
+)
+async def test_disk_inventory_history(mock_hmc, monkeypatch, job, fault):
+    fleet(mock_hmc, monkeypatch)
+    create, listings, _ = _disk_create_inventory(mock_hmc, None)
+    attach = _mapping_inventory(mock_hmc, None)
+
+    old = ("existing", "old-disk")
+    peer = ("other", "peer-disk")
+    new = ("work", "disk-one")
+    second = ("another", "extra-disk")
+    initial = group(old, second) if fault == "reordered" else group(old)
+    previous = group(peer).replace(GROUP, OTHER).replace(">group<", ">peer<")
+    current = group(second, new, old) if fault == "reordered" else group(new, old)
+    sibling = previous
+    field = "UniqueDeviceID" if fault == "id_collision" else "GroupSerialID"
+
+    def marked(xml, value):
+        tag = f"<{field}>{value}</{field}>"
+        return xml.replace("<GroupName>", tag + "<GroupName>")
+
+    if fault in {"serial_collision", "id_collision", "sparse", "new_serial_conflict"}:
+        initial = marked(initial, "selected")
+    detail = group(second, old) if fault == "reordered" else initial
+    if fault == "edit_collision":
+        previous = marked(previous, "collision")
+        detail = marked(detail, "collision")
+    if fault in {"serial_collision", "id_collision"}:
+        sibling = marked(sibling, "selected")
+    if fault == "new_serial_conflict":
+        current = marked(current, "different")
+    if fault == "old_device":
+        current = group(("work", "old-disk"))
+    if fault == "peer_device":
+        sibling = sibling.replace("peer-disk", "different")
+        current = group(("work", "peer-disk"), old)
+    if fault == "missing_device":
+        previous = previous.replace("<UniqueDeviceID>peer-disk</UniqueDeviceID>", "")
+    if fault == "unknown_sibling":
+        previous = previous.replace("VirtualDisks", "NoDisks")
+    if fault == "peer_changed":
+        sibling = sibling.replace("peer-disk", "different")
+    if fault in {"valid", "reordered", "sparse"}:
+        previous = marked(previous, "independent")
+        sibling = previous
+    receipt = current
+    if fault == "receipt_only":
+        receipt = marked(current, "new-identity")
+        sibling = marked(sibling, "new-identity")
+    if fault == "receipt_alias":
+        previous = marked(previous, "old-identity")
+        receipt = marked(current, "old-identity")
+
+    mock_hmc.get(VG).respond(200, text=detail, headers={"ETag": "original"})
+    before = feed(initial, previous)
+    after = feed(sibling, current) if fault == "reordered" else feed(current, sibling)
+    listings.mock(
+        side_effect=lambda _r: httpx.Response(
+            200, text=after if create.called else before
+        )
+    )
+    if job:
+        create.respond(202, text=JOB)
+        mock_hmc.get(JOB_URL).respond(200, text=JOB.replace("RUNNING", "COMPLETED_OK"))
+    else:
+        create.respond(200, text=receipt)
+
+    case = "history_conflict"
+    if fault in {"valid", "reordered", "sparse"}:
+        case = "job_success" if job else None
+    elif fault in {"edit_collision", "missing_device", "unknown_sibling"}:
+        case = "before_conflict"
+    elif fault.endswith("_proof"):
+        case = fault
+    await _exercise_disk_legs(
+        case, create, listings, group(new, old), attach, peer=previous
+    )
+
+
 def _disk_create_inventory(mock_hmc, fault):
     server = vios().replace(VIOS, OTHER) if fault == "other_vios" else vios()
     mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(server))
@@ -1019,7 +1128,28 @@ def _mapping_inventory(mock_hmc, fault):
     return attach
 
 
-async def _exercise_disk_legs(fault, create, listings, full, attach):
+def _change_disk_receipt(first, op, fault):
+    effect = first.effects[-1]
+    identity = dict(effect.identity)
+    if fault == "job_wrong_group":
+        identity["submitted_path"] = VG.replace(GROUP, OTHER)
+    elif fault == "missing_proof":
+        identity.pop("disk_inventory")
+    elif fault == "malformed_proof":
+        identity["disk_inventory"]["selected"] = {"GroupSerialID": []}
+    else:
+        identity["disk_inventory"]["inventory"] = "0" * 64
+    identity["receipt_digest"] = workflows._receipt_digest(
+        first.operation_id, op.arguments, (SYSTEM, LPAR), effect, identity
+    )
+    with store.session() as conn:
+        conn.execute(
+            "UPDATE effects SET identity_json = ? WHERE key = 'disk'",
+            (json.dumps(identity),),
+        )
+
+
+async def _exercise_disk_legs(fault, create, listings, full, attach, peer=""):
     request = dataclasses.replace(
         _PROVISION,
         name="lpar",
@@ -1052,17 +1182,13 @@ async def _exercise_disk_legs(fault, create, listings, full, attach):
             )
         if not create.called or fault == "conflict":
             listings.respond(200, text=feed(full))
-        if fault == "job_wrong_group":
-            effect = first.effects[-1]
-            identity = {**effect.identity, "submitted_path": VG.replace(GROUP, OTHER)}
-            identity["receipt_digest"] = workflows._receipt_digest(
-                first.operation_id, op.arguments, (SYSTEM, LPAR), effect, identity
-            )
-            with store.session() as conn:
-                conn.execute(
-                    "UPDATE effects SET identity_json = ? WHERE key = 'disk'",
-                    (json.dumps(identity),),
-                )
+        if fault in {
+            "job_wrong_group",
+            "missing_proof",
+            "altered_proof",
+            "malformed_proof",
+        }:
+            _change_disk_receipt(first, op, fault)
         if fault == "orphan":
             with store.session() as conn:
                 conn.execute(
@@ -1071,8 +1197,19 @@ async def _exercise_disk_legs(fault, create, listings, full, attach):
         if first.state != "terminal":
             resumed = dataclasses.replace(op, original_operation_id=first.operation_id)
             second = await workflows._run(hmc, resumed, "resume", write, checks)
-            if fault == "conflict":
+            if fault in {
+                "conflict",
+                "before_conflict",
+                "history_conflict",
+                "missing_proof",
+                "altered_proof",
+                "malformed_proof",
+            }:
                 assert second.outcome == "needs_attention"
+                listings.respond(200, text=feed(full, peer))
+                assert (
+                    await workflows._run(hmc, resumed, "resume", write, checks)
+                ).outcome == "needs_attention"
         with store.session() as conn:
             ledger = store.ledger_entries(conn, provision.DISK_LEDGER, SYSTEM)
         assert create.call_count == int(
@@ -1084,6 +1221,7 @@ async def _exercise_disk_legs(fault, create, listings, full, attach):
                 "other_vios",
                 "wrong_system",
                 "missing_etag",
+                "before_conflict",
             }
         )
         assert attach.call_count == int(fault in (None, "job_success"))
@@ -1660,6 +1798,8 @@ async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
     fleet(mock_hmc, monkeypatch)
     mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
     storage = dataclasses.replace(_PROVISION.storage, storage_name="work")
+    if key == "storage":
+        storage = dataclasses.replace(storage, capacity_mib=None)
     request = dataclasses.replace(_PROVISION, storage=storage)
     groups = group(("work", "disk-one"))
     if valid or key == "storage":

@@ -1270,20 +1270,28 @@ class _Run:
 
     async def _write_disk(self, capacity_mib: int) -> dict[str, Any]:
         storage = self.request.storage
-        device_id = None
+        evidence: dict[str, Any] = {}
         if self.ctx.inline:
             from hmcpctl._api_storage_mutations import _provision_disk
+            from hmcpctl._api_workflows import _bind_disk_receipt
 
             if self.ctx.partition is None or not storage.vg_uuid:
                 raise HMCError("Missing guarded partition or disk group.")
-            device_id = await _provision_disk(
-                self.hmc,
-                storage.vios_uuid,
-                storage.vg_uuid,
-                storage.storage_name,
-                capacity_mib,
-                self.ctx.partition[0],
-            )
+            proof: dict[str, Any] = {}
+            try:
+                device_id = await _provision_disk(
+                    self.hmc,
+                    storage.vios_uuid,
+                    storage.vg_uuid,
+                    storage.storage_name,
+                    capacity_mib,
+                    self.ctx.partition[0],
+                    proof,
+                )
+            except engine.AwaitingEvidence as pause:
+                _bind_disk_receipt(self.ctx, pause, proof)
+                raise
+            evidence = {"device_id": device_id, "disk_inventory": proof}
         else:
             await _create_disk(self.hmc, storage, capacity_mib)
         return {
@@ -1291,7 +1299,7 @@ class _Run:
             "vg_uuid": (storage.vg_uuid or "").lower(),
             "disk_name": storage.storage_name,
             "capacity_mib": capacity_mib,
-            **({"device_id": device_id} if device_id is not None else {}),
+            **evidence,
         }
 
     async def _write_storage(self, lpar_uuid: str) -> dict[str, Any]:
@@ -1317,7 +1325,12 @@ class _Run:
         )
         server = await mutations._server(self.hmc, storage.vios_uuid, owner.system_uuid)
         if storage.kind == "VirtualDisk":
-            _, device = await _observed_disk(self.hmc, owner.system_uuid, storage)
+            _, device, _ = await _observed_disk(
+                self.hmc,
+                owner.system_uuid,
+                storage,
+                _recorded_field(self.ctx, "disk", "disk_inventory"),
+            )
             if storage.capacity_mib is not None and (
                 not device or device != _recorded_field(self.ctx, "disk", "device_id")
             ):
@@ -1632,10 +1645,10 @@ def provision_body(
 
 
 async def _observed_disk(
-    hmc: HMCClient, system: str, storage: ProvisionStorage
-) -> tuple[str, str | None]:
+    hmc: HMCClient, system: str, storage: ProvisionStorage, proof: object
+) -> tuple[str, str | None, dict[str, Any] | None]:
     """Bind an unconfirmed disk to one observed name, group, size and device."""
-    from hmcpctl._api_storage_mutations import _collection
+    from hmcpctl._api_storage_mutations import _collection, _disk_snapshot
     from hmcpctl.operations.storage.resources import group_inventory
 
     groups = await group_inventory(hmc, storage.vios_uuid, system)
@@ -1652,7 +1665,10 @@ async def _observed_disk(
         raise HMCError("root disk belongs to a different group")
     if storage.capacity_mib is not None and disk.capacity_mib != storage.capacity_mib:
         raise HMCError("root disk capacity differs from the request")
-    return group, disk.unique_device_id
+    updated = None
+    if storage.capacity_mib is not None:
+        updated = _disk_snapshot(groups, group, created=disk.name, proof=proof)
+    return group, disk.unique_device_id, updated
 
 
 async def _checked_mapping(
@@ -1682,7 +1698,9 @@ async def _checked_mapping(
     if len(matches) != 1 or (mapping_lpar_uuid(matches[0][0]) or "").lower() != lpar:
         return False
     if storage.kind == "VirtualDisk":
-        group, device = await _observed_disk(hmc, system, storage)
+        group, device, _ = await _observed_disk(
+            hmc, system, storage, _recorded_field(ctx, "disk", "disk_inventory")
+        )
         prior = _recorded_field(ctx, "disk", "device_id")
         if prior is not None and device != prior:
             return False
@@ -1790,6 +1808,7 @@ def provision_classifiers(
         storage = request.storage
         vg_uuid = (storage.vg_uuid or "").lower()
         device = None
+        proof = None
         async with client_factory(ctx.connection, ctx.host) as hmc:
             if ctx.inline:
                 if (
@@ -1797,7 +1816,12 @@ def provision_classifiers(
                     or _target_uuid(effect) != storage.vios_uuid.lower()
                 ):
                     return Classification("needs_attention")
-                _, device = await _observed_disk(hmc, ctx.partition[0], storage)
+                _, device, proof = await _observed_disk(
+                    hmc,
+                    ctx.partition[0],
+                    storage,
+                    (effect.identity or {}).get("disk_inventory"),
+                )
                 if not device or not _confirmed_disk(effect, storage, device):
                     return Classification("needs_attention")
             else:
@@ -1811,7 +1835,7 @@ def provision_classifiers(
                     )
                 if storage.storage_name not in virtual_disk_names(group[0]):
                     return Classification("not_applied")
-        identity = {
+        identity: dict[str, Any] = {
             "vios_uuid": storage.vios_uuid.lower(),
             "vg_uuid": vg_uuid,
             "disk_name": storage.storage_name,
@@ -1825,6 +1849,7 @@ def provision_classifiers(
             )
         if device is not None:
             identity["device_id"] = device
+            identity["disk_inventory"] = proof
         return Classification(
             "applied", {**identity, "capacity_mib": storage.capacity_mib}
         )

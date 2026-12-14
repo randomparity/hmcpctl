@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -46,7 +49,6 @@ from hmcpctl.operations.lpar.ownership import (
 )
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.operations.storage.resources import (
-    group_inventory,
     selected_group,
     storage_partition,
 )
@@ -372,6 +374,7 @@ class _Group:
     server: _Server
     uuid: str
     listed: _Row
+    rows: list[_Row]
 
     async def read(
         self, hmc: HMCClient
@@ -421,14 +424,20 @@ async def _group(
             status_code=409,
         )
     listed = next(row for row in rows if row["UUID"] == uuid)
-    return _Group(_Server(server.uuid, scope, server.number), uuid, listed)
+    return _Group(_Server(server.uuid, scope, server.number), uuid, listed, rows)
 
 
 async def _edit(
-    hmc: HMCClient, group: _Group
+    hmc: HMCClient, group: _Group, proof: _Row | None = None
 ) -> tuple[str, ET.Element, tuple[VirtualDiskIdentity, ...]]:
     etag, node, disks = await group.read(hmc)
-    if disks != _collection(group.listed):
+    listed = _collection(group.listed)
+    if proof is not None:
+        detail = element_to_dict(node)
+        if not isinstance(detail, dict) or set(disks) != set(listed):
+            raise HMCError("Unverified edit inventory. Refresh the volume group.")
+        proof.update(_disk_snapshot(group.rows, group.uuid.lower(), detail=detail))
+    elif disks != listed:
         raise HMCError(
             "Disk inventory changed during selection. Refresh the volume group."
         )
@@ -447,20 +456,22 @@ async def create_virtual_disk(
     system_name_or_uuid: str | None = None,
 ) -> StorageMutationResult:
     """Create a fresh disk in a writer-serialized volume group."""
-    _, _, response = await _submit_disk(
+    group, node, etag = await _prepare_disk(
         hmc, vios_name_or_uuid, vg_uuid, name, capacity_mib, system_name_or_uuid
     )
+    response = await _post_disk(hmc, group, node, etag)
     return _result(hmc, response, "VolumeGroup", removal=False)
 
 
-async def _submit_disk(
+async def _prepare_disk(
     hmc: HMCClient,
     vios_name_or_uuid: str,
     vg_uuid: str,
     name: str,
     capacity_mib: int,
     system_name_or_uuid: str | None,
-) -> tuple[_Group, ET.Element, httpx.Response]:
+    proof: _Row | None = None,
+) -> tuple[_Group, ET.Element, str]:
     _name(name)
     if type(capacity_mib) is not int:
         raise ValueError("Pass an integer capacity_mib in whole GiB.")
@@ -469,12 +480,18 @@ async def _submit_disk(
     group = await _group(
         hmc, vios_name_or_uuid, vg_uuid, system_name_or_uuid, fresh_name=name
     )
-    etag, node, _ = await _edit(hmc, group)
+    etag, node, _ = await _edit(hmc, group, proof)
     wire._insert_disk(node, name, element)
+    return group, node, etag
+
+
+async def _post_disk(
+    hmc: HMCClient, group: _Group, node: ET.Element, etag: str
+) -> httpx.Response:
     _, response = await wire._post_group(
         hmc, group.server.uuid, group.uuid, node, "create_virtual_disk", etag
     )
-    return group, node, response
+    return response
 
 
 def _returned_disk(
@@ -508,6 +525,88 @@ def _returned_disk(
     return returned, created
 
 
+def _fingerprint(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _backings(resource: _Row) -> dict[str, str]:
+    values: dict[str, str] = {}
+    inventory._remember_identity(values, None, resource)
+    return {key: _fingerprint(value) for key, value in values.items()}
+
+
+def _prior_backings(proof: object) -> dict[str, str]:
+    known = proof.get("selected") if isinstance(proof, dict) else None
+    if (
+        not isinstance(known, dict)
+        or set(known) - {"GroupSerialID", "UniqueDeviceID"}
+        or any(
+            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+            for value in known.values()
+        )
+    ):
+        raise HMCError("Missing group evidence. Reconcile the original disk creation.")
+    return known
+
+
+def _disk_set(
+    row: _Row, created: str | None, devices: list[str]
+) -> list[tuple[str, str, float | None]]:
+    disks = []
+    for disk in _collection(row):
+        if not disk.unique_device_id:
+            raise ValueError("Disk has no device identity")
+        devices.append(disk.unique_device_id)
+        if disk.name != created:
+            disks.append((disk.name, disk.unique_device_id, disk.capacity_mib))
+    return sorted(disks)
+
+
+def _disk_snapshot(
+    rows: list[_Row],
+    group: str,
+    *,
+    detail: _Row | None = None,
+    created: str | None = None,
+    proof: object = None,
+) -> _Row:
+    """Require the complete original inventory after removing only the new disk.
+
+    Hash the sorted set to bound the journal. A sparse selected group may acquire
+    additional identifiers. Preserve each observation and check it against peers.
+    """
+    prior = _prior_backings(proof) if created is not None else {}
+    known = dict(prior)
+    if detail is not None:
+        inventory._remember_identity(known, None, _backings(detail))
+    groups: dict[str, object] = {}
+    devices: list[str] = []
+    peers: list[dict[str, str]] = []
+    for row in rows:
+        uuid = row["UUID"].lower()
+        resource = row["Resource"]
+        backing = _backings(resource)
+        if uuid == group:
+            inventory._remember_identity(known, None, backing)
+        else:
+            peers.append(backing)
+        groups[uuid] = (
+            leaf_text(resource.get("GroupName")),
+            None if uuid == group else backing,
+            _disk_set(row, created if uuid == group else None, devices),
+        )
+    if len(groups) != len(rows) or group not in groups:
+        raise ValueError("Missing or repeated group")
+    inventory._unique_group_backings([*peers, known])
+    inventory._duplicates(devices)
+    if created is not None and proof != {
+        "selected": prior,
+        "inventory": _fingerprint((groups, prior)),
+    }:
+        raise ValueError("Prior disk inventory changed")
+    return {"selected": known, "inventory": _fingerprint((groups, known))}
+
+
 async def _provision_disk(
     hmc: HMCClient,
     vios: str,
@@ -515,30 +614,22 @@ async def _provision_disk(
     name: str,
     capacity_mib: int,
     system: str,
+    proof: _Row,
 ) -> str:
-    """Require a synchronous receipt and fresh inventory to agree before claiming ownership."""
-    group, edited, response = await _submit_disk(
-        hmc, vios, group_uuid, name, capacity_mib, system
-    )
+    """Bind the actual edit and any synchronous receipt to the before inventory."""
     try:
+        group, edited, etag = await _prepare_disk(
+            hmc, vios, group_uuid, name, capacity_mib, system, proof
+        )
+        uuid = group.uuid.lower()
+        response = await _post_disk(hmc, group, edited, etag)
         returned, created = _returned_disk(response, system, name, capacity_mib)
-        fresh = await group_inventory(hmc, group.server.uuid, system)
-        [current] = [row for row in fresh if row["UUID"].lower() == group.uuid.lower()]
-        known: dict[str, str] = {}
-        for resource in (
-            group.listed["Resource"],
-            element_to_dict(edited),
-            returned["Resource"],
-            current["Resource"],
-        ):
-            if not isinstance(resource, dict):
-                raise HMCError(
-                    "Missing volume group document. Reconcile disk creation."
-                )
-            inventory._check_group_identity(group.listed["Resource"], resource)
-            inventory._remember_identity(known, system, resource)
-        if not created.unique_device_id or created not in _collection(current):
-            raise ValueError("The acknowledged disk differs from fresh inventory.")
+        peers = [row for row in group.rows if row["UUID"].lower() != uuid]
+        proof.update(
+            _disk_snapshot([*peers, returned], uuid, created=name, proof=proof)
+        )
+        if not created.unique_device_id:
+            raise ValueError("Missing returned device identity")
         return created.unique_device_id
     except inventory._INVALID as exc:
         raise HMCError(

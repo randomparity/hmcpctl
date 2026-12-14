@@ -92,7 +92,15 @@ def _receipt_digest(
     receipt: Mapping[str, Any],
 ) -> str:
     """Detect damaged or exchanged receipts, including group queries and dynamic job paths."""
-    fields = ("job_id", "job_href", "submitted_path", "parameters", "next_action")
+    fields: tuple[str, ...] = (
+        "job_id",
+        "job_href",
+        "submitted_path",
+        "parameters",
+        "next_action",
+    )
+    if "disk_inventory" in receipt:
+        fields += ("disk_inventory",)
     evidence = (
         operation_id,
         args,
@@ -103,6 +111,17 @@ def _receipt_digest(
         {key: receipt[key] for key in fields},
     )
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+def _bind_disk_receipt(
+    ctx: engine.OperationContext, pause: engine.AwaitingEvidence, proof: dict[str, Any]
+) -> None:
+    effect = ctx.recorded("disk")
+    if pause.identity and effect and proof:
+        pause.identity["disk_inventory"] = proof
+        pause.identity["receipt_digest"] = _receipt_digest(
+            ctx.operation_id, ctx.arguments, ctx.partition, effect, pause.identity
+        )
 
 
 def _check_receipt_digest(
@@ -415,6 +434,9 @@ def _checked(hmc: HMCClient, check: engine.Classifier) -> engine.Classifier:
         )
         action = "poll_jobs" if observation == "pending" else "operator"
         identity = {**(effect.identity or {}), "next_action": action}
+        if effect.kind == provision.EFFECT_KINDS["disk"] and observation == "success":
+            # If reconciliation fails, a later inventory cannot erase that contradiction.
+            identity.pop("disk_inventory", None)
         if handle:
             identity["receipt_digest"] = _receipt_digest(
                 ctx.operation_id, ctx.arguments, ctx.partition, effect, identity
