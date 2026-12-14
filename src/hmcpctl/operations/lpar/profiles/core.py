@@ -689,6 +689,7 @@ class _FreshSave:
     name: str
     matched: bool = False
     correlated: bool = False
+    consistent: bool = True
 
     def inspect_root(self, root: Element) -> None:
         self.matched = self.correlated = False
@@ -718,8 +719,32 @@ class _FreshSave:
         except ValueError:
             self.matched = False
 
-    def check_submission(self, submitted: dict | None) -> None:
-        resource = (submitted or {}).get("Resource")
+    def check_echo(self, resource: dict) -> None:
+        request = resource.get("JobRequestInstance", resource)
+        url = resource.get("RequestURL", {})
+        if not isinstance(request, dict) or not isinstance(url, dict):
+            raise TypeError("Malformed profile job request echo")
+        operation = request.get("RequestedOperation", {})
+        path = f"LogicalPartition/{self.partition}/do/SaveCurrentConfig"
+        if (
+            url.get("href", path) != path
+            or not isinstance(operation, dict)
+            or operation.get("OperationName", "SaveCurrentConfig")
+            != "SaveCurrentConfig"
+            or operation.get("GroupName", "LogicalPartition") != "LogicalPartition"
+            or (
+                request is not resource
+                and resource.keys() & {"RequestedOperation", "JobParameters"}
+            )
+        ):
+            raise ValueError("Conflicting profile job operation")
+        if "JobParameters" in request and _job_parameters(request["JobParameters"]) != {
+            "PartitionProfileName": self.name
+        }:
+            raise ValueError("Conflicting profile job parameters")
+
+    def check_observation(self, entry: dict | None) -> None:
+        resource = (entry or {}).get("Resource")
         if (
             not isinstance(resource, dict)
             or resource.get("JobID") != self.ident
@@ -730,6 +755,7 @@ class _FreshSave:
             or "errorData" in resource
         ):
             raise ValueError("Fresh save acknowledgement conflicts with terminal job")
+        self.check_echo(resource)
         results = resource.get("Results") or {}
         if not isinstance(results, dict) or results.keys() - {
             "Metadata",
@@ -737,7 +763,7 @@ class _FreshSave:
         }:
             raise ValueError("Fresh save acknowledgement has unexpected results")
         if "JobParameter" in results:
-            values = _result_parameters(submitted)
+            values = _job_parameters(results)
             if (
                 values.get("returnCode") != "0"
                 or values.get("detailedStatus")
@@ -766,27 +792,25 @@ class _FreshSave:
         if entry is not None:
             for link in _children(entry, ATOM_NS, "link"):
                 if link.get("rel", "SELF").casefold() == "self":
-                    link_path = _href(link)
+                    _href(link)
                     href = link.get("href")
-                    if (
-                        not link_path.startswith("/")
-                        and href != f"nulljobs/{self.ident}"
-                    ):
-                        raise ValueError("Ambiguous profile job link")
                     if href != f"nulljobs/{self.ident}":
                         _job_identity(
                             hmc, {"Resource": {"JobID": self.ident}, "link": href}
                         )
-        return flatten(entry, resource)
+        row = flatten(entry, resource)
+        if not self.correlated:
+            try:
+                self.check_observation(row)
+            except (TypeError, ValueError):
+                self.consistent = False
+        return row
 
 
-def _result_parameters(entry: dict | None) -> dict[str, str]:
-    if not isinstance(entry, dict):
-        raise TypeError("profile job results unavailable")
-    resource = entry.get("Resource")
-    if not isinstance(resource, dict) or not isinstance(resource.get("Results"), dict):
+def _job_parameters(container: object) -> dict[str, str]:
+    if not isinstance(container, dict):
         raise TypeError("profile job result structure is unavailable")
-    parameters = resource["Results"].get("JobParameter")
+    parameters = container.get("JobParameter")
     parameters = [parameters] if isinstance(parameters, dict) else parameters
     if not isinstance(parameters, list) or len(json.dumps(parameters).encode()) > LIMIT:
         raise ValueError("profile job result parameters malformed/oversized")
@@ -803,7 +827,12 @@ def _result_parameters(entry: dict | None) -> dict[str, str]:
 
 
 def _result_values(entry: dict | None) -> dict[str, str]:
-    values = _result_parameters(entry)
+    if not isinstance(entry, dict):
+        raise TypeError("profile job results unavailable")
+    resource = entry.get("Resource")
+    values = _job_parameters(
+        resource.get("Results") if isinstance(resource, dict) else None
+    )
     if not all(k in values for k in ("returnCode", "result", "detailedStatus")):
         raise ValueError("profile job lacks CLI returnCode/result/detailedStatus")
     return values
@@ -870,7 +899,11 @@ async def _profile_job(
         ):
             observed = _safe_job(ident, normalized.status)
         if fresh and fresh.matched:
-            fresh.check_submission(submitted)
+            fresh.check_observation(submitted)
+            if not fresh.consistent:
+                raise ValueError(
+                    "Conflicting profile job observations. Reconcile before retrying."
+                )
             return replace(outcome, job=observed, return_code="0")
         values = _result_values(terminal)
         diagnostics = tuple(

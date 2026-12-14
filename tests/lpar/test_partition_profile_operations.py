@@ -1213,6 +1213,12 @@ async def test_profile_mutation_tls_failure_retains_execution_and_stops(
     state.hmc.submit_job.assert_not_awaited()
 
 
+async def fresh_save(service):
+    return await save_current_partition_profile(
+        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
+    )
+
+
 def fresh_xml(name):
     raw = (
         Path(__file__).parents[1] / "fixtures/live/save-current-fresh.xml"
@@ -1267,10 +1273,9 @@ async def test_captured_save(service, old, new):
     if old == "bare":
         xml = "<JobResponse" + xml.split("<JobResponse")[1].split("</content>")[0]
     service.terminal_xml = xml
-    submitted = service.submit
 
     def submit(*args):
-        result = submitted(*args)
+        result = service.submit(*args)
         result["Resource"]["Status"] = "NOT_STARTED"
         if new == "<JobID>other":
             result["Resource"]["Status"] = "FAILED_TO_START"
@@ -1280,31 +1285,20 @@ async def test_captured_save(service, old, new):
         return result
 
     service.hmc.submit_job.side_effect = submit
-    outcome = await save_current_partition_profile(
-        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
-    )
+    outcome = await fresh_save(service)
     assert outcome.execution == ("unknown" if old else "completed")
-    failed = old == "COMPLETED_OK"
-    if new == "<JobID>other":
-        assert (
-            outcome.job.status == "FAILED_TO_START"
-            and outcome.job.error == "Job ended with status FAILED_TO_START"
-        )
-        assert "private" not in str(outcome)
-        return
-    assert outcome.job.job is None
-    assert outcome.job.error == (
-        "Job ended with status COMPLETED_WITH_ERROR" if failed else None
-    )
-    assert outcome.job.status == (
-        "NOT_STARTED"
-        if old == "<JobID>" or "urn:wrong" in new and old == "<Status>"
-        else new
-        if failed
-        else "COMPLETED_OK"
-    )
     assert "private" not in str(outcome)
-    assert len(service.hmc._request.await_args_list) == 1
+    assert outcome.job.job is None and service.hmc._request.await_count == 1
+    if new == "<JobID>other":
+        assert outcome.job.status == "FAILED_TO_START"
+        assert outcome.job.error == "Job ended with status FAILED_TO_START"
+    elif old == "COMPLETED_OK":
+        assert outcome.job.status == new
+        assert outcome.job.error == "Job ended with status COMPLETED_WITH_ERROR"
+    else:
+        ambiguous = old == "<JobID>" or ("urn:wrong" in new and old == "<Status>")
+        assert outcome.job.status == ("NOT_STARTED" if ambiguous else "COMPLETED_OK")
+        assert outcome.job.error is None
     if not old:
         assert outcome.requested_change == "verified" and outcome.return_code == "0"
 
@@ -1313,9 +1307,7 @@ async def test_captured_save(service, old, new):
 async def test_no_contained_readback(service):
     service.terminal_xml = fresh_xml("new")
     service.hmc.list_child.side_effect = lambda *a: []
-    outcome = await save_current_partition_profile(
-        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
-    )
+    outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert "selector" in outcome.error
 
@@ -1355,9 +1347,7 @@ async def test_readback_identity(service, fault):
         return submitted
 
     service.hmc.submit_job.side_effect = submit
-    outcome = await save_current_partition_profile(
-        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
-    )
+    outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and "identity" in outcome.error
 
 
@@ -1404,9 +1394,7 @@ async def test_captured_save_requires_consistent_feed_names(service, duplicate):
         return rows
 
     service.hmc.list_child.side_effect = feed
-    outcome = await save_current_partition_profile(
-        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
-    )
+    outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
     assert service.hmc.list_child.await_count == 3
@@ -1435,9 +1423,53 @@ async def test_captured_save_refuses_contradictory_submission(service, fault):
         return entry
 
     service.hmc.submit_job.side_effect = submit
-    outcome = await save_current_partition_profile(
-        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
-    )
+    outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
     assert "private" not in str(outcome)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interim", [False, True])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("", ""),
+        (">job-1<", ">job-9<"),
+        ("SaveCurrentConfig</", "PowerOn</"),
+        ("LogicalPartition</", "VirtualIOServer</"),
+        ("do/SaveCurrentConfig", "do/PowerOn"),
+        (">new<", ">other<"),
+        (
+            "</JobParameters>",
+            (
+                "<JobParameter><ParameterName>force</ParameterName>"
+                "<ParameterValue>true</ParameterValue></JobParameter></JobParameters>"
+            ),
+        ),
+    ],
+)
+async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new):
+    valid = fresh_xml("new")
+    first = valid.split("<Results>")[0] + "</JobResponse></content></entry>"
+    first = first.replace("COMPLETED_OK", "RUNNING").replace(old, new)
+    service.terminal_xml = valid
+    if interim:
+        monkeypatch.setattr("asyncio.sleep", AsyncMock())
+        request = httpx.Request("GET", "https://hmc.test/rest/api/uom/jobs/job-1")
+        service.hmc._request.side_effect = [
+            httpx.Response(200, text=body, request=request) for body in (first, valid)
+        ]
+    else:
+
+        def submit(*args):
+            service.submit(*args)
+            return parse_hmc_feed(first, "job")[0]
+
+        service.hmc.submit_job.side_effect = submit
+
+    outcome = await fresh_save(service)
+    assert outcome.execution == ("unknown" if old else "completed")
+    if interim or old != ">job-1<":
+        assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+        assert service.hmc._request.await_count == 1 + interim
