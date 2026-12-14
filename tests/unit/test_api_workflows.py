@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import sqlite3
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +18,7 @@ from lifecycle_fixtures import (
     LPAR,
     MAPPING,
     MAPS,
+    OTHER,
     PART,
     PARTITION,
     PARTITIONS,
@@ -37,6 +39,8 @@ from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.store import OperationRefused
+from hmcpctl.operations.lpar.decommission import operation as teardown
+from hmcpctl.operations.lpar.decommission.core import unmap_key
 from hmcpctl.operations.lpar.provisioning import operation as provision
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionAdapters,
@@ -425,6 +429,75 @@ async def test_decommission_power_barrier(mock_hmc, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["disk", "storage"])
+@pytest.mark.parametrize("valid", [True, False])
+async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
+    fleet(mock_hmc, monkeypatch)
+    storage = dataclasses.replace(_PROVISION.storage, storage_name="work")
+    request = dataclasses.replace(_PROVISION, storage=storage)
+    groups = group(("work", "disk-one"))
+    if valid or key == "storage":
+        groups = groups.replace("<DiskCapacity>2", "<DiskCapacity>1")
+    mock_hmc.get(GROUPS).respond(200, text=feed(groups))
+    mock_hmc.get(MAPS).respond(
+        200, text=vios(MAPPING if valid else MAPPING.replace(GROUP, OTHER))
+    )
+
+    async def lost(ctx):
+        ctx.guard(SYSTEM, LPAR)
+
+        async def submitted():
+            raise TimeoutError
+
+        target = "vios:" + VIOS if key == "disk" else "lpar:" + LPAR
+        await ctx.effect(key, provision.EFFECT_KINDS[key], target, submitted)
+
+    prior = engine.submit(_REQUEST, lost)
+    async with client() as hmc:
+        checks = provision.provision_classifiers(request, lambda *_: nullcontext(hmc))
+        resumed = await workflows._run(
+            hmc,
+            dataclasses.replace(_REQUEST, original_operation_id=prior.operation_id),
+            "resume",
+            _done,
+            checks,
+        )
+        assert (resumed.outcome, resumed.effects[0].status) == (
+            ("completed", "applied") if valid else ("needs_attention", "uncertain")
+        )
+
+
+@pytest.mark.asyncio
+async def test_wrong_creation_target(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(FRAME + "/VirtualNetwork").respond(200, text=VLAN_FEED)
+    mock_hmc.get("/rest/api/uom/ManagementConsole").respond(200, text=CONSOLE_FEED)
+    mock_hmc.get(GROUPS).respond(200, text=feed(group()))
+    submitted = mock_hmc.put(PARTITIONS).respond(201, text=PARTITION)
+    stamp = AsyncMock(return_value=None)
+    monkeypatch.setattr("hmcpctl.operations.lpar.ownership.stamp_lpar_ownership", stamp)
+    async with client() as hmc:
+        result = await workflows.provision_lpar(
+            hmc,
+            _PROVISION,
+            request_id="create",
+            system_name_or_uuid=SYSTEM,
+            exclusive_writer_window=True,
+        )
+        assert submitted.call_count == 1
+        stamp.assert_not_awaited()
+        assert result.next_action == "operator" and result.record.partition_uuid is None
+        assert [e.status for e in result.record.effects] == ["uncertain"]
+        retry = await workflows.provision_lpar(
+            hmc,
+            request_id="create",
+            continuation="resume",
+            exclusive_writer_window=True,
+        )
+        assert retry.next_action == "operator" and submitted.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_provision_preview(mock_hmc, monkeypatch):
     fleet(mock_hmc, monkeypatch)
     mock_hmc.get(FRAME + "/VirtualNetwork").respond(200, text=VLAN_FEED)
@@ -555,6 +628,54 @@ async def test_provision_digest_mismatch(mock_hmc, monkeypatch):
                 exclusive_writer_window=True,
             )
         assert not (store.state_dir() / store.DB_NAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_reappearing_mapping_blocks_teardown(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "not activated")
+    _empty_inventory(mock_hmc)
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
+    detail = vios(MAPPING).replace(
+        "</VirtualIOServer>", "<VirtualFibreChannelMappings/></VirtualIOServer>"
+    )
+    mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping").respond(
+        200, text=detail
+    )
+    delete = mock_hmc.delete(PART).respond(204)
+    request = dataclasses.replace(
+        _REQUEST,
+        tool=teardown.TOOL_NAME,
+        arguments=teardown.new_arguments(
+            {
+                "system_name_or_uuid": SYSTEM,
+                "lpar_name_or_uuid": LPAR,
+                "_execution_origin": "https://hmc.test",
+            }
+        ),
+    )
+    mapping = "vhost0/vtscsi0"
+
+    async def paused(ctx):
+        ctx.guard(SYSTEM, LPAR)
+
+        async def unmap():
+            return {"vios_uuid": VIOS, "mapping_id": mapping}
+
+        await ctx.effect(
+            unmap_key(VIOS, mapping),
+            "vios.storage_unmap",
+            f"vios:{VIOS}/mapping:{mapping}",
+            unmap,
+        )
+        return engine.BodyResult("needs_attention")
+
+    assert engine.submit(request, paused).effects[0].status == "applied"
+    async with client() as hmc:
+        result = await workflows.decommission_lpar(
+            hmc, request_id="id", continuation="resume"
+        )
+        assert result.next_action == "operator" and not delete.called
 
 
 @pytest.mark.asyncio

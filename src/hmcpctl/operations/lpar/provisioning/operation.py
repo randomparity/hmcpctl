@@ -40,6 +40,7 @@ from hmcpctl.operations.lpar.assignments import (
 )
 from hmcpctl.operations.lpar.boot_order import read_lpar_boot_order, set_lpar_boot_order
 from hmcpctl.operations.lpar.creation.core import (
+    CreationEvidence,
     LparCreation,
     _create_and_stamp_lpar,
     _creation_followup,
@@ -63,6 +64,7 @@ from hmcpctl.operations.lpar.provisioning.build import run_build_entry
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionRequest,
     ProvisionResult,
+    ProvisionStorage,
     _add_network,
     _create_disk,
     _map_storage,
@@ -924,11 +926,19 @@ class _Run:
                 if request.physical_io.requested
                 else (),
             )
-            creation, observations = await _create_and_stamp_lpar(
-                self.hmc,
-                self.system,
-                creation_request,
-            )
+            if self.ctx.inline:
+                from hmcpctl._api_lifecycle import _creation_lookup, _submit
+
+                creation, observations = await _create_and_stamp_lpar(
+                    self.hmc,
+                    system_uuid,
+                    creation_request,
+                    evidence=CreationEvidence(_submit, _creation_lookup),
+                )
+            else:
+                creation, observations = await _create_and_stamp_lpar(
+                    self.hmc, self.system, creation_request
+                )
         except HMCTLSFingerprintError:
             raise
         except Exception as exc:
@@ -1425,6 +1435,62 @@ def provision_body(
     return body
 
 
+async def _observed_disk(
+    hmc: HMCClient, system: str, storage: ProvisionStorage
+) -> tuple[str, str | None]:
+    """Bind an unconfirmed disk to one observed name, group, size and device."""
+    from hmcpctl._api_storage_mutations import _collection
+    from hmcpctl.client.inventory import group_system
+
+    groups = await hmc.list_volume_groups(storage.vios_uuid)
+    group_system(groups, system)
+    matches = [
+        (str(row["UUID"]).lower(), disk)
+        for row in groups
+        for disk in _collection(row)
+        if disk.name == storage.storage_name
+    ]
+    if len(matches) != 1:
+        raise HMCError("cannot identify one matching root disk")
+    group, disk = matches[0]
+    if storage.vg_uuid and group != storage.vg_uuid.lower():
+        raise HMCError("root disk belongs to a different group")
+    if storage.capacity_mib is not None and disk.capacity_mib != storage.capacity_mib:
+        raise HMCError("root disk capacity differs from the request")
+    return group, disk.unique_device_id
+
+
+async def _checked_mapping(
+    hmc: HMCClient, ctx: OperationContext, storage: ProvisionStorage, lpar: str
+) -> bool:
+    from hmcpctl._api_storage_mutations import scoped_mappings
+    from hmcpctl.client.client_storage import mapping_lpar_uuid
+    from hmcpctl.client.volume_group_lifecycle import _backings
+
+    if ctx.partition is None or ctx.partition[1] != lpar:
+        return False
+    system = ctx.partition[0]
+    vios = storage.vios_uuid.lower()
+    rows = await scoped_mappings(hmc, vios, system=system)
+    matches = [
+        (row, claim)
+        for row in rows
+        for kind, name, _, claim in _backings([row], {}, vios)
+        if kind == storage.kind and name == storage.storage_name
+    ]
+    if len(matches) != 1 or (mapping_lpar_uuid(matches[0][0]) or "").lower() != lpar:
+        return False
+    if storage.kind == "VirtualDisk":
+        group, device = await _observed_disk(hmc, system, storage)
+        prior = _recorded_field(ctx, "disk", "device_id")
+        if prior is not None and device != prior:
+            return False
+        claim = matches[0][1]
+        if claim.get("group") != group or claim.get("UniqueDeviceID", device) != device:
+            return False
+    return True
+
+
 def provision_classifiers(
     request: ProvisionRequest, client_factory: ClientFactory = open_client
 ) -> Mapping[str, engine.Classifier]:
@@ -1500,15 +1566,29 @@ def provision_classifiers(
     async def disk(ctx: OperationContext, effect: EffectRecord) -> Classification:
         storage = request.storage
         vg_uuid = (storage.vg_uuid or "").lower()
+        device = None
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            groups = await hmc.list_volume_groups(_target_uuid(effect))
-        group = [g for g in groups if str(g.get("UUID") or "").lower() == vg_uuid]
-        if len(group) != 1:
-            return Classification(
-                "needs_attention", reason="the volume group is unreadable"
-            )
-        if storage.storage_name not in virtual_disk_names(group[0]):
-            return Classification("not_applied")
+            if ctx.inline:
+                if (
+                    ctx.partition is None
+                    or _target_uuid(effect) != storage.vios_uuid.lower()
+                ):
+                    return Classification("needs_attention")
+                _, device = await _observed_disk(hmc, ctx.partition[0], storage)
+                prior = (effect.identity or {}).get("device_id")
+                if prior is not None and device != prior:
+                    return Classification("needs_attention")
+            else:
+                groups = await hmc.list_volume_groups(_target_uuid(effect))
+                group = [
+                    g for g in groups if str(g.get("UUID") or "").lower() == vg_uuid
+                ]
+                if len(group) != 1:
+                    return Classification(
+                        "needs_attention", reason="the volume group is unreadable"
+                    )
+                if storage.storage_name not in virtual_disk_names(group[0]):
+                    return Classification("not_applied")
         identity = {
             "vios_uuid": storage.vios_uuid.lower(),
             "vg_uuid": vg_uuid,
@@ -1521,6 +1601,8 @@ def provision_classifiers(
             return Classification(
                 "needs_attention", reason="the disk belongs to another operation"
             )
+        if device is not None:
+            identity["device_id"] = device
         return Classification(
             "applied", {**identity, "capacity_mib": storage.capacity_mib}
         )
@@ -1528,7 +1610,11 @@ def provision_classifiers(
     async def mapping(ctx: OperationContext, effect: EffectRecord) -> Classification:
         storage = request.storage
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            mapped = await _root_mappings(hmc, request, _target_uuid(effect))
+            mapped = (
+                await _checked_mapping(hmc, ctx, storage, _target_uuid(effect))
+                if ctx.inline
+                else bool(await _root_mappings(hmc, request, _target_uuid(effect)))
+            )
         if mapped:
             identity = {
                 "vios_uuid": storage.vios_uuid.lower(),

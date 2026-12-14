@@ -712,7 +712,7 @@ class OperationContext:
         self.continuation = continuation
         self.inline = False
         self.observe_write: Callable[[], AbstractContextManager[None]] = nullcontext
-        self.verify_writes = False
+        self.verify_writes: frozenset[str] = frozenset()
         self.arguments: Mapping[str, Any] = json.loads(row["request_json"])["arguments"]
         # The result an earlier run stored, which a body may extend rather than replace.
         self.earlier_result: Mapping[str, Any] = json.loads(row["result_json"] or "{}")
@@ -819,6 +819,15 @@ class OperationContext:
             self._effects[key], status=status, identity=identity
         )
 
+    async def _verify(self, effect: EffectRecord) -> Mapping[str, Any]:
+        """Require current proof before dependent work, even on replay."""
+        if effect.kind not in self.verify_writes:
+            return {}
+        verdict = await self._classifiers[effect.kind](self, effect)
+        if verdict.status != "applied":
+            raise AwaitingEvidence()
+        return verdict.identity or {}
+
     async def effect(
         self,
         key: str,
@@ -839,6 +848,7 @@ class OperationContext:
         ):
             raise AwaitingEvidence()
         if recorded is not None and recorded.status == "applied":
+            await self._verify(recorded)
             return recorded.identity or {}
         if recorded is not None and recorded.status != "not_applied":
             raise HMCValidationError(
@@ -854,10 +864,9 @@ class OperationContext:
         try:
             with self.observe_write():
                 identity = _check_identity(await write())
-            if self.verify_writes:
-                verdict = await self._classifiers[kind](self, self._effects[key])
-                if verdict.status != "applied":
-                    raise AwaitingEvidence()
+            proof = await self._verify(self._effects[key])
+            if proof:
+                identity = _check_identity({**identity, **proof})
         except AwaitingEvidence as pause:
             self._settle(
                 key,

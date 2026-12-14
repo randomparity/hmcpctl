@@ -186,7 +186,7 @@ def _checked(hmc: HMCClient, check: engine.Classifier) -> engine.Classifier:
     async def classify(
         ctx: engine.OperationContext, effect: EffectRecord
     ) -> Classification:
-        handle = _handle(effect)
+        handle = _handle(effect) if effect.status != "applied" else None
         observation = await _observe(hmc, handle) if handle else "reconcile"
         identity = {**(effect.identity or {}), "next_action": "operator"}
         if observation == "pending":
@@ -231,7 +231,12 @@ async def _run(
 ) -> OperationRecord:
     async def attempt(ctx: engine.OperationContext) -> engine.BodyResult:
         ctx.observe_write = partial(hmc._observe_write, partial(_receipt, hmc))
-        ctx.verify_writes = request.tool == teardown.TOOL_NAME
+        if request.tool == teardown.TOOL_NAME:
+            ctx.verify_writes = frozenset(checks)
+        elif request.tool == _PROVISION:
+            ctx.verify_writes = frozenset(
+                provision.EFFECT_KINDS[key] for key in ("disk", "storage")
+            )
         return await body(ctx)
 
     return await engine.run_inline(
