@@ -20,10 +20,10 @@ only for the CLI and MCP server. Configure the
 
 ## Stable connection API
 
-`hmcpctl.api` supports six connection exports and 40 operations, with their
-types and exceptions. The 19 inventory and job reads, 13 lifecycle changes and
-eight installation operations share the same client. The connection exports
-are `HMCClient`, `HMCConfig`,
+`hmcpctl.api` supports six connection exports and 19 read operations, plus
+13 lifecycle mutations and eight installation and power operations. All 40
+operations share the caller’s client. Their types and exceptions are part of
+the supported API. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
 `TLSVerificationDisabledWarning`. Entering the client’s async context authenticates
 automatically, and exiting it logs off and closes the transport.
