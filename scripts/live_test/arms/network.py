@@ -644,8 +644,40 @@ def _client_assertions(
     ]
 
 
+def _label_probe(
+    system: str, vios: str, label: str, port: str | None = None
+) -> tuple[str, str] | None:
+    """Build the exact command echo and device response for the negative probe."""
+    try:
+        if port is not None:
+            operation = "s"
+            record = build_attribute_record(
+                [("resource", "fcport"), ("port_name", port), ("vios_names", vios)]
+            )
+            response = f"port {port} not found"
+        else:
+            operation = "a"
+            record = build_attribute_record(
+                [("resource", "vfc"), ("vios_names", vios)], quoted={"vios_names"}
+            )
+            response = f"label {label} exists"
+    except HMCError:
+        # An unrepresentable selector cannot prove a device refusal. Leave
+        # the failed call in the results and let the arm restore its state.
+        return None
+    command = (
+        f"labelvios -m {shlex.quote(system)} -o {operation} -l {shlex.quote(label)} "
+        f"-i {shlex.quote(record)}"
+    )
+    return command, response
+
+
 def _expected_refusal(
-    tool: str, data: object, expected: str, system_uuid: str, lpar_uuid: str
+    tool: str,
+    data: object,
+    expected: str | tuple[str, str],
+    system_uuid: str,
+    lpar_uuid: str,
 ) -> bool:
     if (
         not isinstance(data, CallFailure)
@@ -659,21 +691,12 @@ def _expected_refusal(
             f"DELETE /rest/api/uom/LogicalPartition/{lpar_uuid}/ClientNetworkAdapter/"
             f"{expected} failed (HTTP 404)"
         )
+    if isinstance(expected, tuple):
+        command, response = expected
+        prefix += f"SSH command {command!r} failed with exit status "
+        refusal = r"[1-9][0-9]*: HSCL[A-Z0-9]{4} " + re.escape(response) + r"\.?"
+        return re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
     refusal = r"HSCL[A-Z0-9]{4} " + re.escape(expected) + r"\.?"
-    if tool in {"hmc_set_vios_fc_port_label", "hmc_create_vios_vfc_group_label"}:
-        # Only a completed remote command can establish an SSH refusal. A
-        # transport error or signal can carry the same partial device output.
-        prefix += "SSH command "
-        return (
-            re.fullmatch(
-                re.escape(prefix)
-                + r"""(?:'labelvios [^'\r\n]+'|"labelvios [^"\r\n]+")"""
-                + r" failed with exit status [1-9][0-9]*: "
-                + refusal,
-                data.message,
-            )
-            is not None
-        )
     resources = {
         "hmc_create_virtual_network": f"ManagedSystem/{system_uuid}/VirtualNetwork",
         "hmc_add_vscsi_adapter": f"LogicalPartition/{lpar_uuid}/VirtualSCSIClientAdapter",
@@ -707,7 +730,7 @@ class _Arm:
         tool: str,
         result: tuple[str, Any],
         *,
-        probe: str | None = None,
+        probe: str | tuple[str, str] | None = None,
     ) -> str:
         """Record one call's row and return its status."""
         status, data = result
@@ -1451,7 +1474,11 @@ class _Arm:
             port_name=port,
             vios_name=boundary.vios,
         )
-        probe = f"port {port} not found" if label == "absent port" else None
+        probe = (
+            _label_probe(self.system, boundary.vios, value, port)
+            if label == "absent port"
+            else None
+        )
         return self.note(label, "hmc_set_vios_fc_port_label", result, probe=probe)
 
     async def remove_port_label(
@@ -1575,7 +1602,11 @@ class _Arm:
             label=name,
             vios_names=[boundary.vios],
         )
-        probe = f"label {name} exists" if label == "duplicate" else None
+        probe = (
+            _label_probe(self.system, boundary.vios, name)
+            if label == "duplicate"
+            else None
+        )
         return self.note(label, "hmc_create_vios_vfc_group_label", result, probe=probe)
 
     async def rename_group(self, name: str, renamed: str) -> str:

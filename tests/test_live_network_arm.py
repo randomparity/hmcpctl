@@ -301,7 +301,7 @@ class FakeHMC:
         if port not in self.fc_labels and not self.absent_port_accepted:
             return "FAIL", _label_refusal(
                 "hmc_set_vios_fc_port_label",
-                f"labelvios -m sys -o s -l {kwargs['label']} -i resource=fcport,port_name={port}",
+                _port_command(kwargs),
                 f"port {port} not found",
             )
         if port in self.fc_labels:
@@ -324,7 +324,7 @@ class FakeHMC:
         if kwargs["label"] in self.groups:
             return "FAIL", _label_refusal(
                 "hmc_create_vios_vfc_group_label",
-                f"labelvios -m sys -o a -l {kwargs['label']} -i resource=vfc",
+                _group_command(kwargs),
                 f"label {kwargs['label']} exists",
             )
         self.groups.add(kwargs["label"])
@@ -422,6 +422,21 @@ def _on_post_add_read(hmc: FakeHMC, adapter_type: str, change) -> None:
         return original(kwargs)
 
     hmc._hmc_list_adapters = read
+
+
+def _port_command(kwargs):
+    return (
+        f"labelvios -m {kwargs['system_name_or_uuid']} -o s -l {kwargs['label']} "
+        f"-i resource=fcport,port_name={kwargs['port_name']},vios_names={kwargs['vios_name']}"
+    )
+
+
+def _group_command(kwargs):
+    (vios,) = kwargs["vios_names"]
+    return (
+        f"labelvios -m {kwargs['system_name_or_uuid']} -o a -l {kwargs['label']} "
+        f"-i resource=vfc,vios_names={vios}"
+    )
 
 
 def _label_refusal(tool, command, response):
@@ -1681,6 +1696,58 @@ async def test_lookup_404_is_not_an_adapter_refusal(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("port", [None, "fcs9999"])
+async def test_label_probe_matches_quoted_product_command(monkeypatch, port):
+    from unittest.mock import AsyncMock
+
+    from hmcpctl.config import HMCConfig
+    from hmcpctl.ssh import vios_labels
+
+    run = AsyncMock(return_value="")
+    monkeypatch.setattr(vios_labels, "run_hmc_command", run)
+    system, vios, label = "system A", "vios A", "hmcl-fixture"
+    config = HMCConfig.from_mapping({})
+    if port is None:
+        await vios_labels.create_vios_vfc_group_label(
+            config, system, label, vios_names=[vios]
+        )
+    else:
+        await vios_labels.set_vios_fc_port_label(
+            config, system, label, port, vios_name=vios
+        )
+    command, _ = network._label_probe(system, vios, label, port)
+    run.assert_awaited_once_with(config, command)
+    assert network._label_probe(system, "bad=name", label, port) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "operation"),
+    [
+        ("hmc_set_vios_fc_port_label", "vios_label.set_fc_port"),
+        ("hmc_create_vios_vfc_group_label", "vios_label.create_vfc_group"),
+    ],
+)
+@pytest.mark.parametrize("wrong", [SYSTEM, VIOS, "-o ", "-l "])
+async def test_ssh_refusal_requires_complete_probe_command(
+    monkeypatch, tool, operation, wrong
+):
+    hmc = FakeHMC()
+    original = getattr(hmc, "_" + tool)
+
+    def mutate_echo(kwargs):
+        status, data = original(kwargs)
+        if status == "FAIL":
+            assert wrong in data.message
+            data = _device_refusal(data.message.replace(wrong, wrong + "other", 1))
+        return status, data
+
+    monkeypatch.setattr(hmc, "_" + tool, mutate_echo)
+    state = await _run(monkeypatch, hmc)
+    assert _results(state)[operation] == "failed"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "detail",
     [
@@ -1701,7 +1768,7 @@ async def test_interrupted_or_ambiguous_port_refusal_fails(monkeypatch, detail):
         if kwargs["port_name"] == "fcs9999":
             return "FAIL", _device_refusal(
                 "ToolError: Error calling tool 'hmc_set_vios_fc_port_label': "
-                "SSH command 'labelvios -m sys -o s -l label -i resource=fcport' "
+                f"SSH command {_port_command(kwargs)!r} "
                 f"failed with {detail} port fcs9999 not found"
             )
         return original(kwargs)
@@ -1728,12 +1795,12 @@ async def test_negative_group_message_cannot_prove_a_duplicate(
             if interrupted:
                 return "FAIL", _device_refusal(
                     "ToolError: Error calling tool 'hmc_create_vios_vfc_group_label': "
-                    "SSH command 'labelvios -m sys -o a' failed with signal TERM: "
+                    f"SSH command {_group_command(kwargs)!r} failed with signal TERM: "
                     f"HSCL1234 label {kwargs['label']} exists"
                 )
             return "FAIL", _label_refusal(
                 "hmc_create_vios_vfc_group_label",
-                f"labelvios -m sys -o a -l {kwargs['label']} -i resource=vfc",
+                _group_command(kwargs),
                 f"label {kwargs['label']} no longer exists",
             )
         return original(kwargs)
