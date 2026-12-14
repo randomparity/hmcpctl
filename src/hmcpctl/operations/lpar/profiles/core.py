@@ -20,17 +20,26 @@ from hmcpctl._api_submission import (
     _submission_field,
     job_binding,
 )
-from hmcpctl._api_xml import created_document, flatten, observed_document, scalar
+from hmcpctl._api_xml import (
+    created_document,
+    flatten,
+    observed_document,
+    observed_feed,
+    scalar,
+)
 from hmcpctl.client.client_profiles import (
     NativeProfile,
     PartitionKind,
+    _validate_parent,
     delete_native_profile,
+    profile_path,
     read_native_profile,
     require_fresh_profile,
     write_native_profile,
 )
 from hmcpctl.client.core import MEDIA_WEB, HMCClient, _job_request_path, _poll_job_entry
-from hmcpctl.client.discovery import _children, _href
+from hmcpctl.client.discovery import _children, _href, _one
+from hmcpctl.client.volume_group_inventory import _check_links, _path
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.partition_profile import (
     ProfileDifference,
@@ -315,23 +324,52 @@ def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
     return cast(list[str], ids)
 
 
+async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str | None]:
+    path = profile_path(target.kind, target.uuid)
+    response = await hmc._request_with_uuid_path_arguments(
+        "GET",
+        path,
+        uuid_path_arguments={"partition_uuid": target.uuid},
+        headers=hmc._uom_headers("LogicalPartitionProfile"),
+    )
+    rows = observed_feed(
+        response, path, f"{{{UOM_NS}}}LogicalPartitionProfile", require_body=True
+    )
+    if len(rows) > _MAX_PROFILES:
+        raise ValueError("Profile inventory exceeds its entry limit")
+    ids = _profile_ids([flatten(atom, profile) for atom, profile in rows])
+    names = {}
+    for uuid, (atom, profile) in zip(ids, rows, strict=True):
+        if (scalar(atom, "id", ATOM_NS) or "").removeprefix("urn:uuid:") != uuid:
+            raise ValueError("Profile feed has ambiguous entry identity")
+        detail = profile_path(target.kind, target.uuid, uuid)
+        _check_links(atom, {_path(detail)}, str(response.request.url))
+        if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
+            inner = scalar(profile, "Metadata/Atom/AtomID")
+            if not inner or inner.casefold() != uuid.casefold():
+                raise ValueError("Profile feed contains conflicting identifiers")
+        if _one(profile, UOM_NS, "AssociatedPartition") is not None:
+            _validate_parent(hmc, profile, target.kind, target.uuid, target.system)
+        names[uuid] = scalar(profile, "ProfileName")
+    return names
+
+
 async def _inventory(
-    hmc: HMCClient, target: _Target, *, verify_feed_names: bool = False
+    hmc: HMCClient, target: _Target, *, fresh_readback: bool = False
 ) -> tuple[NativeProfile, ...]:
-    feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
+    if fresh_readback:
+        names = await _fresh_profile_feed(hmc, target)
+    else:
+        feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
+        names = dict.fromkeys(_profile_ids(feed))
     records = []
     size = 0
-    for uuid, row in zip(_profile_ids(feed), feed, strict=True):
+    for uuid, name in names.items():
         record = await read_native_profile(
             hmc, target.kind, target.uuid, uuid, target.system
         )
-        if verify_feed_names:
-            resource = row.get("Resource", {})
-            if not isinstance(resource, dict) or (
-                "ProfileName" in resource
-                and _text(resource["ProfileName"]) != record.name
-            ):
-                raise ValueError("Profile name differs between feed and detail")
+        if name is not None and name != record.name:
+            raise ValueError("Profile name differs between feed and detail")
         size += len(record.raw.encode())
         if size > hmc.config.max_response_bytes:
             raise ValueError("complete profile inventory exceeds response bound")
@@ -1253,7 +1291,7 @@ async def save_current_partition_profile(
         if outcome.error is not None or outcome.return_code != "0":
             return outcome
         readback = await _inventory(
-            hmc, target, verify_feed_names=outcome.execution != "completed"
+            hmc, target, fresh_readback=outcome.execution != "completed"
         )
         after = _choose(readback, name)
         return _saved_profile(outcome, before, after, previous)

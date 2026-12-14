@@ -3,6 +3,7 @@
 import inspect
 import xml.etree.ElementTree as ET
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -102,6 +103,8 @@ class NativeService:
             ]
         )
         self.hmc._request_with_uuid_path_arguments = AsyncMock(side_effect=self.request)
+        self.hmc._rest_base_url = "https://hmc.test:443"
+        self.feed_transform = lambda xml: xml
         self.hmc._request = AsyncMock(side_effect=self.job_response)
         self.hmc.submit_job = AsyncMock(side_effect=self.submit)
         self.hmc._submit_job_response = AsyncMock(side_effect=self.submit_response)
@@ -129,6 +132,19 @@ class NativeService:
         self.calls.append((method, path, kwargs))
         key = path.rsplit("/", 1)[-1]
         if method == "GET":
+            if key == "LogicalPartitionProfile":
+                rows = "".join(
+                    f"<entry><id>urn:uuid:{ident}</id><content>"
+                    + ET.tostring(profile, encoding="unicode")
+                    + "</content></entry>"
+                    for ident, profile in self.docs.items()
+                )
+                xml = f'<feed xmlns="{A}">{rows}</feed>'
+                return httpx.Response(
+                    200,
+                    text=self.feed_transform(xml) if self.job_number else xml,
+                    request=httpx.Request(method, "https://hmc.test" + path),
+                )
             if self.readback_error and self.wrote:
                 raise HMCError("readback unavailable")
             root = self.docs[key]
@@ -1313,6 +1329,7 @@ async def test_captured_save(service, old, new):
 @pytest.mark.asyncio
 async def test_no_contained_readback(service):
     service.terminal_xml = fresh_xml("new")
+    service.feed_transform = lambda xml: f'<feed xmlns="{A}"/>'
     service.hmc.list_child.side_effect = lambda *a: []
     outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
@@ -1340,6 +1357,12 @@ async def test_readback_identity(service, fault):
     def submit(*args):
         submitted = original_submit(*args)
         if fault == "inner":
+            # Keep the feed consistent so the detail must establish its own identity.
+            service.feed_transform = lambda xml: (
+                ">66666666-6666-4666-8666-666666666666<".join(
+                    xml.rsplit(f">{original}<", 1)
+                )
+            )
             field(
                 service.docs["66666666-6666-4666-8666-666666666666"],
                 "Metadata/Atom/AtomID",
@@ -1388,25 +1411,35 @@ async def test_short_form_requires_fresh_lpar_save(service, operation):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("duplicate", [False, True])
-async def test_captured_save_requires_consistent_feed_names(service, duplicate):
+@pytest.mark.parametrize(
+    "fault", ["duplicate-name", "wrong-name", "pagination", "inner-id"]
+)
+async def test_captured_save_requires_consistent_feed(service, fault):
     service.terminal_xml = fresh_xml("new")
-    read = service.hmc.list_child.side_effect
+    service.hmc.list_child = partial(HMCClient.list_child, service.hmc)
+    service.hmc._get = partial(HMCClient._get, service.hmc)
 
-    def feed(*args):
-        rows = read(*args)
-        if service.job_number:
-            if duplicate:
-                rows[0]["Resource"]["ProfileName"] = "new"
-            else:
-                rows[-1]["Resource"]["ProfileName"] = "different"
-        return rows
+    def transform(xml):
+        if fault == "duplicate-name":
+            return xml.replace(">source<", ">new<")
+        if fault == "wrong-name":
+            return xml.replace(">new<", ">different<")
+        if fault == "pagination":
+            return xml.replace("</feed>", '<link rel="next" href="page2"/></feed>')
+        return xml.replace(">66666666-6666-4666-8666-666666666666<", f">{F}<")
 
-    service.hmc.list_child.side_effect = feed
+    service.feed_transform = transform
     outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
-    assert service.hmc.list_child.await_count == 3
+    assert (
+        sum(
+            path.endswith("/LogicalPartitionProfile")
+            for method, path, _ in service.calls
+            if method == "GET"
+        )
+        == 3
+    )
 
 
 @pytest.mark.asyncio
