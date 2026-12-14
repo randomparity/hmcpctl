@@ -1592,6 +1592,21 @@ lpar-netboot 77 lpar.power_on network-boot-started
 """
 
 
+async def _record_release_properties(state, monkeypatch):
+    from live_test.arms import lpar
+    from test_live_runner import _answer, _st10_answers
+
+    descriptions = iter(["MCP live-test probe R2 safe to clear", "baseline"])
+    _, scripted = _answer(
+        _st10_answers(
+            hmc_get_lpar_description=lambda _kwargs: ("PASS", next(descriptions))
+        )
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(type(state), "call", scripted)
+        await lpar.mutate_lpar_properties(None, state)
+
+
 async def _record_release_jobs(state):
     from unittest.mock import AsyncMock
 
@@ -1646,9 +1661,10 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     git(root, "commit", "-qm", "Real core inventory")
     sha = git(root, "rev-parse", "HEAD")
     from test_live_lpar_config_arm import DedicatedHMC, _run_dedicated
+    from test_live_runner import _st10_state
 
     sites = matrix.registry.discover_observation_sites()
-    states = {}
+    states = {"round2": _st10_state("round2")}
     requirements = []
     for row in _RELEASE_ROUTE.splitlines():
         group, subtask, operation, assertion = row.split()
@@ -1658,7 +1674,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         requirements.append(
             {"operation": operation, "scenario": scenario, "assertions": [assertion]}
         )
-        if int(subtask) in {12, 39}:
+        if int(subtask) in {10, 12, 39}:
             continue
         tool = next(
             name
@@ -1674,6 +1690,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             cleanup="passed",
             data={"private": "unfiltered"},
         )
+    await _record_release_properties(states["round2"], monkeypatch)
     await _record_release_jobs(states["round2"])
     states["lpar-config"] = await _run_dedicated(
         monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""

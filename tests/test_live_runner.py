@@ -2518,6 +2518,7 @@ async def test_other_arms_never_restore_profiles(monkeypatch, group) -> None:
 
     assert _tool_calls(calls, "hmc_backup_lpar_profiles") == []
     assert _tool_calls(calls, "hmc_restore_lpar_profiles") == []
+    assert all(row["status"] != "SKIP" for row in state.results)
     # Only the profiles arm touches the VIOS, the profile mode or the sync setting.
     assert [m["lpar_name_or_uuid"] for m in _tool_calls(calls, "hmc_set_lpar_msp")] == [
         "lpar-name"

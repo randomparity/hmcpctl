@@ -381,9 +381,6 @@ async def _exercise_msp_behavior(client: Client, state: RunState) -> None:
     if environments.get(config.lp3_name) != "vioserver":
         await _check_non_vios_msp_refusal(client, state)
     if state.group != "profiles":
-        state.skip(
-            10, "hmc_set_lpar_msp (VIOS round trip)", "runs only in the profiles arm"
-        )
         return
     vioses = sorted(name for name, env in environments.items() if env == "vioserver")
     if not vioses:
@@ -812,11 +809,9 @@ async def mutate_lpar_properties(client: Client, state: RunState) -> None:
         await _exercise_sync_round_trip(client, state)
         await _exercise_profile_backup_restore(client, state)
     else:
-        state.skip(
-            10,
-            "proc-compat, sync and profile backup/restore round trips",
-            "they change the VIOS, the profile and every profile on the system, so "
-            "they run only in the profiles arm",
+        print(
+            "  VIOS MSP, proc-compat, sync and profile backup/restore round trips "
+            "run only in the profiles arm"
         )
     await _check_memory_pool_removal_refusal(client, state)
 
