@@ -35,7 +35,7 @@ from ..logical.engine import (
 )
 from ..logical.models import EffectRecord
 from .activation import ACTIVATED_STATES, submit_power_off
-from .decommission.core import workflow_partitions
+from .decommission.core import checked_workflow_target, workflow_partitions
 from .ownership import resolve_and_authorize_lpar_mutation
 
 __all__ = ["PowerAction", "PowerMode"]
@@ -121,9 +121,14 @@ async def _resolve_and_authorize_power_target(
     guard_partition(lpar_uuid)
     if hmc.config.authorize_power_operations:
         try:
+            target = (
+                await checked_workflow_target(hmc, system_uuid, system, entry)
+                if strict
+                else lpar_uuid
+            )
             await resolve_and_authorize_lpar_mutation(
                 hmc,
-                lpar_uuid,
+                target,
                 ownership_override=False,
                 system_name_or_uuid=system_uuid,
             )

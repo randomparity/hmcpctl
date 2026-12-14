@@ -32,6 +32,7 @@ from hmcpctl.jobs import (
 from hmcpctl.operations.logical.engine import OperationFailed
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
 from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
     authorize_decommission_lpar_ownership_snapshot,
     resolve_lpar_ownership_names,
 )
@@ -480,6 +481,7 @@ class _ResolvedInventoryIdentity:
     lpar_uuid: str
     lpar_name: str
     owner: str | None
+    target: MutationTarget | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -492,6 +494,37 @@ class _StorageMappingInventory:
     mapping_evidence: tuple[dict[str, str], ...]
 
 
+async def checked_workflow_target(
+    hmc: HMCClient,
+    system_uuid: str,
+    selector: str,
+    child: dict[str, Any],
+) -> MutationTarget:
+    """Keep the original scoped REST identity through unique CLI name resolution."""
+    from hmcpctl._api_lifecycle import mutation_target
+
+    uuid = _text(child.get("UUID"))
+    if not uuid:
+        raise HMCError("Missing partition identity. Refresh scoped inventory.")
+    target = await mutation_target(
+        hmc,
+        uuid,
+        selector,
+        False,
+        require_system=True,
+        resolved_system_uuid=system_uuid,
+    )
+    resource = _resource(child)
+    if (
+        (target.system_uuid.lower(), target.uuid.lower())
+        != (system_uuid.lower(), uuid.lower())
+        or target.name != _text(resource.get("PartitionName"))
+        or target.number != _as_int(resource.get("PartitionID"))
+    ):
+        raise HMCError("Partition identity changed during ownership resolution.")
+    return target
+
+
 async def _resolve_inventory_identity(
     hmc: HMCClient,
     system_name_or_uuid: str,
@@ -499,6 +532,7 @@ async def _resolve_inventory_identity(
     *,
     ownership_override: bool,
     strict: bool,
+    expected: Mapping[str, Any] | None,
 ) -> _ResolvedInventoryIdentity:
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     child = await resolve_target_lpar(
@@ -508,9 +542,22 @@ async def _resolve_inventory_identity(
     if lpar_uuid is None:
         raise ValueError("Resolved LPAR child is missing its UUID.")
 
-    system_name, lpar_name = await resolve_lpar_ownership_names(
-        hmc, system_uuid, system_name_or_uuid, lpar_uuid
-    )
+    target = None
+    if strict:
+        target = await checked_workflow_target(
+            hmc, system_uuid, system_name_or_uuid, child
+        )
+        if expected is not None and (
+            target.name != expected.get("lpar_name")
+            or target.number != expected.get("partition_id")
+            or target.uuid.lower() != str(expected.get("lpar_uuid")).lower()
+        ):
+            raise HMCError("Partition identity differs from the authorized inventory.")
+        system_name, lpar_name = target.system, target.name
+    else:
+        system_name, lpar_name = await resolve_lpar_ownership_names(
+            hmc, system_uuid, system_name_or_uuid, lpar_uuid
+        )
     owner = await authorize_decommission_lpar_ownership_snapshot(
         hmc, system_name, lpar_name, ownership_override=ownership_override
     )
@@ -520,6 +567,7 @@ async def _resolve_inventory_identity(
         lpar_uuid=lpar_uuid,
         lpar_name=lpar_name,
         owner=owner,
+        target=target,
     )
 
 
@@ -535,13 +583,9 @@ async def checked_partition_resource(
 
 
 async def _partition_snapshot(
-    hmc: HMCClient, lpar_uuid: str, fallback_name: str, *, strict_system: str | None
+    hmc: HMCClient, lpar_uuid: str, fallback_name: str
 ) -> tuple[str, int | None, str | None]:
-    resource = (
-        await checked_partition_resource(hmc, strict_system, lpar_uuid, fallback_name)
-        if strict_system
-        else _resource(await hmc.get_logical_partition(lpar_uuid))
-    )
+    resource = _resource(await hmc.get_logical_partition(lpar_uuid))
     partition_name = _text(resource.get("PartitionName")) or fallback_name
     partition_id = _as_int(resource.get("PartitionID"))
     state = _text(resource.get("PartitionState"))
@@ -1019,6 +1063,7 @@ async def _inventory(
     *,
     ownership_override: bool,
     strict: bool = False,
+    expected: Mapping[str, Any] | None = None,
 ) -> _Inventory:
     identity = await _resolve_inventory_identity(
         hmc,
@@ -1026,14 +1071,16 @@ async def _inventory(
         lpar_name_or_uuid,
         ownership_override=ownership_override,
         strict=strict,
+        expected=expected,
     )
     lpar_uuid = identity.lpar_uuid
-    partition_name, partition_id, state = await _partition_snapshot(
-        hmc,
-        lpar_uuid,
-        identity.lpar_name,
-        strict_system=identity.system_uuid if strict else None,
-    )
+    if identity.target is not None:
+        target = identity.target
+        partition_name, partition_id, state = target.name, target.number, target.state
+    else:
+        partition_name, partition_id, state = await _partition_snapshot(
+            hmc, lpar_uuid, identity.lpar_name
+        )
     adapters = await _inventory_adapters(hmc, lpar_uuid)
     storage = await _inventory_storage_mappings(
         hmc, identity.system_uuid, lpar_uuid, partition_id, strict=strict
@@ -1387,6 +1434,33 @@ async def _delete_lpar_step(
     return WorkflowStep("delete_lpar", "ok", {"lpar_uuid": lpar_uuid})
 
 
+async def _reauthorize(
+    hmc: HMCClient, inventory: _Inventory, *, override: bool, strict: bool
+) -> None:
+    if strict:
+        from hmcpctl._api_lifecycle import mutation_target
+
+        target = await mutation_target(
+            hmc,
+            inventory.lpar_uuid,
+            inventory.system_name,
+            override,
+            require_system=True,
+            resolved_system_uuid=inventory.system_uuid,
+        )
+        if (target.name, target.number) != (
+            inventory.ownership_lpar_name,
+            inventory.partition_id,
+        ):
+            raise HMCError("Partition identity changed during decommission.")
+    await authorize_decommission_lpar_ownership_snapshot(
+        hmc,
+        inventory.system_name,
+        inventory.ownership_lpar_name,
+        ownership_override=override,
+    )
+
+
 async def decommission_lpar(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
@@ -1398,6 +1472,7 @@ async def decommission_lpar(
     polling: PollSchedule = DEFAULT_POLLING,
     journal: DecommissionJournal | None = None,
     strict: bool = False,
+    expected: Mapping[str, Any] | None = None,
 ) -> DecommissionResult:
     """Inventory, authorize, and optionally decommission one LPAR.
 
@@ -1412,6 +1487,7 @@ async def decommission_lpar(
         lpar_name_or_uuid,
         ownership_override=ownership_override,
         strict=strict,
+        expected=expected,
     )
     journal.guard(inventory.system_uuid.lower(), inventory.lpar_uuid.lower())
 
@@ -1447,12 +1523,7 @@ async def decommission_lpar(
     steps: list[WorkflowStep] = []
     journal.set_phase("tearing_down")
     if inventory.state != "not activated":
-        await authorize_decommission_lpar_ownership_snapshot(
-            hmc,
-            inventory.system_name,
-            inventory.ownership_lpar_name,
-            ownership_override=ownership_override,
-        )
+        await _reauthorize(hmc, inventory, override=ownership_override, strict=strict)
     power_step = await _power_step_with_errors(
         hmc,
         inventory,
@@ -1465,12 +1536,7 @@ async def decommission_lpar(
         _skip_steps(steps, "detach_storage_mappings", "detach_adapters", "delete_lpar")
         return _incomplete_result(inventory, steps)
 
-    await authorize_decommission_lpar_ownership_snapshot(
-        hmc,
-        inventory.system_name,
-        inventory.ownership_lpar_name,
-        ownership_override=ownership_override,
-    )
+    await _reauthorize(hmc, inventory, override=ownership_override, strict=strict)
     detach_state_error = await _detach_state_error(hmc, inventory)
     if detach_state_error is not None:
         steps.append(
@@ -1490,12 +1556,7 @@ async def decommission_lpar(
         return _incomplete_result(inventory, steps)
 
     try:
-        await authorize_decommission_lpar_ownership_snapshot(
-            hmc,
-            inventory.system_name,
-            inventory.ownership_lpar_name,
-            ownership_override=ownership_override,
-        )
+        await _reauthorize(hmc, inventory, override=ownership_override, strict=strict)
         adapters = await _inventory_adapters(hmc, inventory.lpar_uuid)
         authorized = {
             (item["type"], item["uuid"].lower()) for item in inventory.adapters
@@ -1520,6 +1581,8 @@ async def decommission_lpar(
         steps.append(WorkflowStep("delete_lpar", "skipped"))
         return _incomplete_result(inventory, steps)
 
+    if strict:
+        await _reauthorize(hmc, inventory, override=ownership_override, strict=True)
     delete_step = await _delete_lpar_step(hmc, inventory.lpar_uuid, journal)
     steps.append(delete_step)
     if delete_step.status != "ok":

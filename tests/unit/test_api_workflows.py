@@ -367,6 +367,86 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
             assert result.effects[-1].identity["job_id"] == "J1"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow", ["power", "decommission"])
+@pytest.mark.parametrize(
+    "fault", [None, "sibling", "parent", "duplicate", "unnamed", "foreign"]
+)
+async def test_workflow_authorization_binding(mock_hmc, monkeypatch, workflow, fault):
+    from hmcpctl import api
+
+    ssh = fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    target = PARTITION.replace("not activated", "running")
+    sibling = target.replace(LPAR, OTHER).replace("<PartitionID>2", "<PartitionID>3")
+    if fault != "duplicate":
+        sibling = sibling.replace(">lpar<", ">different<")
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(target, sibling))
+    detail = target
+    if fault == "sibling":
+        detail = target.replace(">lpar<", ">different<")
+    elif fault == "parent":
+        detail = target.replace(SYSTEM, OTHER)
+    elif fault == "unnamed":
+        detail = target.replace("<PartitionName>lpar</PartitionName>", "")
+    mock_hmc.get(PART).respond(200, text=detail)
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+
+    def stamp(_config, system, name):
+        assert system == "frame"
+        foreign = fault in {"sibling", "foreign"} and name == "lpar"
+        owner = "foreign" if foreign else "agent"
+        return f"[hmcpctl owner:{owner} created:2026-01-01]"
+
+    ssh.side_effect = stamp
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        if workflow == "power":
+            result = await api.power_lpar(hmc, **_POWER)
+        else:
+            try:
+                result = await api.decommission_lpar(
+                    hmc, LPAR, system_name_or_uuid=SYSTEM, request_id="id"
+                )
+            except (api.HMCError, ValueError, PermissionError):
+                assert fault is not None and not put.called
+                assert all(call.args[2] == "lpar" for call in ssh.await_args_list)
+                return
+        assert put.call_count == int(fault is None)
+        assert all(call.args[2] == "lpar" for call in ssh.await_args_list)
+        if not fault:
+            assert ssh.await_count and result.next_action == "poll_jobs"
+        else:
+            assert result.record.outcome == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("swap", ["after_preview", "before_delete"])
+async def test_teardown_rechecks_identity(mock_hmc, monkeypatch, swap):
+    ssh = fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "not activated")
+    _empty_inventory(mock_hmc)
+    delete = mock_hmc.delete(PART).respond(204)
+
+    def stamp(*_args):
+        if swap == "after_preview" and ssh.await_count == 1:
+            changed = PARTITION.replace(">lpar<", ">replacement<")
+            mock_hmc.get(PARTITIONS).respond(200, text=feed(changed))
+            mock_hmc.get(PART).respond(200, text=changed)
+        if swap == "before_delete" and ssh.await_count == 4:
+            mock_hmc.get(PART).respond(200, text=PARTITION.replace(SYSTEM, OTHER))
+        return "[hmcpctl owner:agent created:2026-01-01]"
+
+    ssh.side_effect = stamp
+    async with client() as hmc:
+        result = await workflows.decommission_lpar(
+            hmc, LPAR, request_id="id", system_name_or_uuid=SYSTEM
+        )
+        assert result.next_action == "operator"
+        assert not delete.called
+        assert all(call.args[2] == "lpar" for call in ssh.await_args_list)
+
+
 async def _done(ctx):
     return engine.BodyResult("completed")
 

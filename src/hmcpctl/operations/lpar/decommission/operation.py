@@ -177,6 +177,7 @@ def decommission_body(
     client_factory: ClientFactory = open_client,
     *,
     authorized_vios: frozenset[str] = frozenset(),
+    preflight: DecommissionResult | None = None,
 ) -> engine.Body:
     """The operation body for one ``hmc_decommission_lpar`` request.
 
@@ -188,6 +189,13 @@ def decommission_body(
     async def run(ctx: OperationContext, hmc: HMCClient, gone: bool) -> BodyResult:
         result = None
         if not gone:
+            expected = None
+            if ctx.inline:
+                expected = (
+                    preflight.blast_radius
+                    if preflight
+                    else ctx.earlier_result.get("blast_radius")
+                )
             result = await decommission_lpar(
                 hmc,
                 arguments["lpar_name_or_uuid"],
@@ -197,6 +205,7 @@ def decommission_body(
                 polling=_polling(arguments),
                 journal=ctx,
                 strict=ctx.inline,
+                expected=expected,
             )
             if not (cleanup and result.resource_deleted):
                 outcome = (

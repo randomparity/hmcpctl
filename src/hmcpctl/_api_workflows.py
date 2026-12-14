@@ -574,8 +574,9 @@ async def _teardown(
     if owned and continuation != "abandon" and window is not True:
         raise ValueError("delete_owned requires exclusive_writer_window=True")
     target = None
+    preflight = None
     if operation.original_operation_id is None:
-        _, target = await teardown.preview_target(hmc, args, strict=True)
+        preflight, target = await teardown.preview_target(hmc, args, strict=True)
     elif continuation == "resume":
         target = engine.recorded_partition(
             operation.agent_id, operation.request_id, operation.tool
@@ -592,7 +593,10 @@ async def _teardown(
         return nullcontext(hmc)
 
     body = teardown.decommission_body(
-        args, borrow, authorized_vios=teardown.owned_vios(target if owned else None)
+        args,
+        borrow,
+        authorized_vios=teardown.owned_vios(target if owned else None),
+        preflight=preflight,
     )
     return await _run(
         hmc,
