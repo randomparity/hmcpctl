@@ -358,7 +358,7 @@ async def test_refuse_invalid_control_before_io(mock_hmc, wrong):
 
 
 @pytest.mark.parametrize(
-    "case", ["ok", "target", "url", "origin", "operation", "group", "duplicate"]
+    "case", ["ok", "target", "url", "origin", "operation", "group", "duplicate", "boot"]
 )
 async def test_power_receipt_matches_request(mock_hmc, monkeypatch, case):
     fleet(mock_hmc, monkeypatch)
@@ -384,10 +384,53 @@ async def test_power_receipt_matches_request(mock_hmc, monkeypatch, case):
         )
     put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=body)
     async with client() as hmc:
-        call = api.power_on_lpar(hmc, LPAR, force=True)
+        activation = api.PowerOnActivation(boot_mode="sms") if case != "boot" else None
+        call = api.power_on_lpar(hmc, LPAR, force=True, activation=activation)
         if case == "ok":
             result = await call
             assert result.job.job_id == "1787837921266"
+        else:
+            with pytest.raises(api.HMCOperationError):
+                await call
+    assert put.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["match", "restart", "duplicate", "profile", "extra-profile"]
+)
+async def test_contradictory_power_parameters(mock_hmc, monkeypatch, case):
+    fleet(mock_hmc, monkeypatch)
+    boot = case in {"profile", "extra-profile"}
+    parameter = "LogicalPartitionProfile" if boot else "restart"
+    value = SYSTEM if boot else ("false" if case == "restart" else "true")
+    row = (
+        f"<JobParameter><ParameterName>{parameter}</ParameterName>"
+        f"<ParameterValue>{value}</ParameterValue></JobParameter>"
+    )
+    if case == "duplicate":
+        row += row
+    body = JOB.replace(
+        "<JobID>",
+        f"<JobRequestInstance><JobParameters>{row}</JobParameters>"
+        "</JobRequestInstance><JobID>",
+    )
+    put = mock_hmc.put(PART + ("/do/PowerOn" if boot else "/do/PowerOff")).respond(
+        202, text=body
+    )
+    async with client() as hmc:
+        if boot:
+            mock_hmc.get(PART + "/VirtualSCSIClientAdapter").respond(503)
+            activation = (
+                api.PowerOnActivation(partition_profile_uuid=PROFILE)
+                if case == "profile"
+                else None
+            )
+            call = api.power_on_lpar(hmc, LPAR, force=True, activation=activation)
+        else:
+            call = api.power_off_lpar(hmc, LPAR, immediate=True, restart=True)
+        if case == "match":
+            result = await call
+            assert result.job == api.JobHandle("J1", JOB_URL)
         else:
             with pytest.raises(api.HMCOperationError):
                 await call

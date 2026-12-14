@@ -64,7 +64,7 @@ async def _submit(
         schema_version="V1_2_0" if directed else None,
     )
     try:
-        job = installation_receipt(hmc, response).job
+        job = installation_receipt(hmc, response, power_document=document).job
     except HMCOperationError as exc:
         raise HMCOperationError(
             f"{action} for {uuid} unverified. Reconcile the job before retrying."

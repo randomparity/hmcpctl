@@ -9,11 +9,12 @@ from typing import Any
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 import httpx
+from defusedxml import ElementTree as DET
 
 from hmcpctl._api_jobs import _check_handle, _check_results, _job_paths
 from hmcpctl._api_xml import created_document, flatten, scalar
 from hmcpctl.client.core import HMCClient, _requested_job_key
-from hmcpctl.client.discovery import _href, _one
+from hmcpctl.client.discovery import _children, _href, _one
 from hmcpctl.client.volume_group_inventory import _reference
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError, HMCOperationError
@@ -154,8 +155,40 @@ def _check_request_url(hmc: HMCClient, node: Element, request: httpx.URL) -> Non
         raise ValueError("Job request URL differs from the submitted URL")
 
 
+def _power_parameters(container: Element, ns: str) -> dict[str, str]:
+    parameters = {}
+    for item in _children(container, ns, "JobParameter"):
+        key = scalar(item, "ParameterName", ns)
+        value = scalar(item, "ParameterValue", ns)
+        if not key or key in parameters or not value:
+            raise ValueError("Missing or repeated power job parameter")
+        if key in {"LogicalPartitionProfile", "LogicalPartitionProfileUUID"}:
+            value = value.casefold()
+        parameters[key] = value
+    return parameters
+
+
+def _check_power_parameters(
+    resource: Element, ns: str, prefix: str, document: str
+) -> None:
+    echoed = _job_element(resource, ns, prefix + "JobParameters")
+    if echoed is None:
+        return
+    # The original job XML is built locally. A sparse echo may omit parameters,
+    # but cannot change or add one to the submitted intent.
+    sent = _one(DET.fromstring(document), WEB_NS, "JobParameters")
+    assert sent is not None
+    expected = _power_parameters(sent, WEB_NS)
+    if not _power_parameters(echoed, ns).items() <= expected.items():
+        raise ValueError("Power job parameters differ from the submission")
+
+
 def installation_receipt(
-    hmc: HMCClient, response: httpx.Response, kind: str | None = None
+    hmc: HMCClient,
+    response: httpx.Response,
+    kind: str | None = None,
+    *,
+    power_document: str | None = None,
 ) -> _Acknowledgement:
     """Bind optional target and request echoes to this installation submission."""
     path = response.request.url.path.removeprefix("/rest/api/uom/")
@@ -176,9 +209,10 @@ def installation_receipt(
         if url is not None:
             _check_request_url(hmc, url, response.request.url)
         request = _job_element(resource, ns, "JobRequestInstance")
-        operation = (
-            "JobRequestInstance/" if request is not None else ""
-        ) + "RequestedOperation"
+        prefix = "JobRequestInstance/" if request is not None else ""
+        if power_document is not None:
+            _check_power_parameters(resource, ns, prefix, power_document)
+        operation = prefix + "RequestedOperation"
         _job_element(resource, ns, operation)
         for key, expected in (("OperationName", action), ("GroupName", group)):
             value = _submission_field(resource, ns, f"{operation}/{key}")
