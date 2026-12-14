@@ -93,9 +93,10 @@ async def mutation_target(
     if require_system and (not isinstance(system, str) or not system.strip()):
         raise ValueError("Supply system_name_or_uuid for this partition mutation.")
     parent = await inventory._scope(hmc, system)
+    requested_name = None
     if not parent:
-        uuid, name = await inventory._selection(hmc, partition, None)
-        if name is None:
+        uuid, requested_name = await inventory._selection(hmc, partition, None)
+        if requested_name is None:
             # Selection alone cannot prove that a bare UUID exists (ADR 0094).
             direct = await inventory._detail(hmc, (uuid, None), None)
             if not direct or not direct[0].name:
@@ -107,6 +108,10 @@ async def mutation_target(
         )
         partition = uuid
     selected = await inventory._selection(hmc, partition, parent, ssh=True)
+    if requested_name is not None and selected[1] != requested_name:
+        raise HMCError(
+            f"Partition {partition} no longer matches {requested_name!r}. Refresh inventory."
+        )
     detail = await inventory._detail(hmc, selected, parent)
     if not detail or not selected[1]:
         raise HMCError("No verified partition identity. Refresh scoped inventory.")

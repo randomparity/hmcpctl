@@ -4,7 +4,7 @@ import hashlib
 
 import httpx
 import pytest
-from conftest import live_fixture
+from conftest import assert_no_mutating_requests, live_fixture
 from lifecycle_fixtures import (
     FRAME,
     GROUP,
@@ -14,6 +14,10 @@ from lifecycle_fixtures import (
     LPAR,
     MAPPING,
     MAPS,
+    OTHER,
+    PART,
+    PARTITION,
+    PARTITIONS,
     STAMP,
     SYSTEM,
     VG,
@@ -96,6 +100,53 @@ async def write(hmc, operation):
     return await api.unmount_optical_media(
         hmc, VIOS, LPAR, system_name_or_uuid=SYSTEM, media_name=IMAGE
     )
+
+
+@pytest.mark.parametrize("operation", ["PowerOn", "PowerOff", "mount", "unmount"])
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_unscoped_name_must_still_identify_same_partition(
+    mock_hmc, monkeypatch, operation, conflict
+):
+    reader = prepare(
+        mock_hmc, monkeypatch, mapping=MOUNT if operation == "unmount" else ""
+    )
+    search = mock_hmc.get("/rest/api/uom/LogicalPartition/search/(PartitionName==lpar)")
+    search.respond(200, text=feed(PARTITION))
+    if conflict:
+        renamed = PARTITION.replace(">lpar<", ">other<")
+        replacement = PARTITION.replace(LPAR, OTHER).replace(
+            "<PartitionID>2<", "<PartitionID>3<"
+        )
+        mock_hmc.get(PARTITIONS).respond(200, text=feed(renamed, replacement))
+        mock_hmc.get(PART).respond(200, text=renamed)
+    if operation in {"mount", "unmount"}:
+        request = mock_hmc.post(MAPS).respond(202, text=JOB)
+    else:
+        request = mock_hmc.put(PART + "/do/" + operation).respond(202, text=JOB)
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        if operation == "PowerOn":
+            call = api.power_on_lpar(hmc, "lpar", force=True)
+        elif operation == "PowerOff":
+            call = api.power_off_lpar(hmc, "lpar")
+        elif operation == "mount":
+            call = api.mount_optical_media(hmc, VIOS, "lpar", media_name=IMAGE)
+        else:
+            call = api.unmount_optical_media(hmc, VIOS, "lpar", media_name=IMAGE)
+        if conflict:
+            with pytest.raises(api.HMCError):
+                await call
+            reader.assert_not_awaited()
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            result = await call
+            assert result.lpar_uuid == LPAR
+            assert result.job is not None
+            assert result.job.job_id == "J1" and result.job.job_href == JOB_URL
+            reader.assert_awaited_once()
+            assert reader.await_args.args[1:] == ("frame", "lpar")
+            assert request.call_count == 1
+    assert search.call_count == 1
 
 
 @pytest.mark.parametrize("operation", ["delete", "mount", "unmount"])
