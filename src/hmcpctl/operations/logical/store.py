@@ -354,6 +354,42 @@ def session(*, state_dir: Path | None = None) -> Generator[sqlite3.Connection]:
 
 
 @contextmanager
+def lookup_session() -> Generator[sqlite3.Connection]:
+    """Read one existing journal snapshot without repair, migration or admission."""
+    root = _resolve_state_dir(None)
+    db, sentinel = root / DB_NAME, root / SENTINEL_NAME
+    with _translated(root):
+        try:
+            _check_private(root, directory=True)
+            _check_private(db, directory=False)
+        except FileNotFoundError as exc:
+            raise OperationRefused(
+                "store_lost",
+                f"{db} is missing; restore the operation store before lookup",
+            ) from exc
+        if not os.path.lexists(sentinel):
+            raise _corrupt(db, f"missing {SENTINEL_NAME}")
+        _check_private(sentinel, directory=False)
+        conn = sqlite3.connect(
+            f"{db.as_uri()}?mode=ro",
+            uri=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+            isolation_level=None,
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            meta = _read_meta(conn, db)
+            if meta.get("schema_version") != SCHEMA_VERSION:
+                raise _corrupt(db, "lookup needs the current schema")
+            if not meta.get("store_id") or _read_sentinel(sentinel) != meta["store_id"]:
+                raise _corrupt(db, f"{SENTINEL_NAME} does not identify this store")
+            yield conn
+        finally:
+            conn.close()
+
+
+@contextmanager
 def read_session(
     *, state_dir: Path | None = None
 ) -> Generator[sqlite3.Connection | None]:

@@ -96,6 +96,7 @@ class Classification:
 Body = Callable[["OperationContext"], Awaitable[BodyResult]]
 Classifier = Callable[["OperationContext", EffectRecord], Awaitable[Classification]]
 _WORKERS: dict[str, threading.Thread] = {}
+_CALLERS: dict[str, object] = {}
 _WORKERS_GUARD = threading.Lock()
 _ADMISSION = threading.Lock()
 
@@ -158,6 +159,19 @@ def recorded_partition(
     if row is None or row["tool"] != tool or row["partition_uuid"] is None:
         return None
     return row["system_uuid"], row["partition_uuid"]
+
+
+def lookup(request: OperationRequest) -> OperationRecord:
+    """Observe one owner-bound record without taking execution authority."""
+    store.validate_request_id(request.request_id)
+    with store.lookup_session() as conn:
+        row = store.find_operation(conn, request.agent_id, request.request_id)
+        if row is None:
+            raise OperationRefused(
+                "not_found", "no retained operation has this request_id"
+            )
+        _check_binding(row, request, "", "lookup")
+        return store.read_record(conn, row["operation_id"])
 
 
 def admission_record(
@@ -251,6 +265,53 @@ def submit(
     Supply the body's live checks again on each continuation. Their mapping is
     copied before admission; omitted kinds retain unknown outcomes (ADR 0236).
     """
+    execution_classifiers = dict(classifiers) if classifiers is not None else {}
+    with _ADMISSION:
+        operation_id, run = _admit(request, admission, continuation, wait_seconds)
+        if run:
+            _start_worker(operation_id, body, continuation, execution_classifiers)
+    return wait_for_record(operation_id, wait_seconds)
+
+
+async def run_inline(
+    request: OperationRequest,
+    body: Body,
+    *,
+    classifiers: Mapping[str, Classifier],
+    continuation: str,
+    admission: Admission,
+) -> OperationRecord:
+    """Admit a logical operation and await it in this task, without a worker."""
+    owner = object()
+    with _ADMISSION:
+        operation_id, run = _admit(request, admission, continuation, 0, inline=True)
+        if run:
+            with _WORKERS_GUARD:
+                _CALLERS[operation_id] = owner
+    try:
+        if run:
+            await _run(operation_id, body, continuation, dict(classifiers), inline=True)
+        with store.session() as conn:
+            return store.read_record(conn, operation_id)
+    except asyncio.CancelledError:
+        with store.session() as conn, store.write_transaction(conn):
+            store.interrupt_orphan(conn, operation_id)
+        raise
+    finally:
+        with _WORKERS_GUARD:
+            if _CALLERS.get(operation_id) is owner:
+                del _CALLERS[operation_id]
+
+
+def _admit(
+    request: OperationRequest,
+    admission: Admission | None,
+    continuation: str,
+    wait_seconds: int,
+    *,
+    inline: bool = False,
+) -> tuple[str, bool]:
+    """Caller holds _ADMISSION through registration so recovery sees every live run."""
     store.validate_request_id(request.request_id)
     if continuation not in CONTINUATIONS:
         raise OperationRefused(
@@ -258,34 +319,32 @@ def submit(
             f"continuation must be one of {', '.join(CONTINUATIONS)}",
         )
     request_json, digest = validate_request_limits(request, wait_seconds)
-    execution_classifiers = dict(classifiers) if classifiers is not None else {}
-    # Lock recovery, admission and worker start are one step, so no concurrent call in this
-    # process can see a running record whose worker it has not counted and orphan it.
-    with _ADMISSION:
-        with _WORKERS_GUARD:
-            live = frozenset(_WORKERS)
-        store.acquire_execution_lock(live)
-        with store.session() as conn, store.write_transaction(conn):
-            row = store.find_operation(conn, request.agent_id, request.request_id)
+    with _WORKERS_GUARD:
+        live = frozenset(_WORKERS.keys() | _CALLERS.keys())
+    store.acquire_execution_lock(live)
+    with store.session() as conn, store.write_transaction(conn):
+        row = store.find_operation(conn, request.agent_id, request.request_id)
+        if admission is not None:
+            admission.check_record(row)
+        if row is None:
+            operation_id, run = _admit_new(
+                conn, request, request_json, digest, continuation
+            )
             if admission is not None:
-                admission.check_record(row)
-            if row is None:
-                operation_id, run = _admit_new(
-                    conn, request, request_json, digest, continuation
-                )
-                if admission is not None:
-                    admission.record_initial(conn, operation_id)
-            else:
-                operation_id, run = _admit_existing(
-                    conn, row, request, digest, continuation
-                )
-            if run and admission is not None and admission.journal_only:
+                admission.record_initial(conn, operation_id)
+        else:
+            operation_id, run = _admit_existing(
+                conn, row, request, digest, continuation
+            )
+            if inline and continuation != "none" and row["state"] == "terminal":
                 raise OperationRefused(
-                    "request_conflict", "journal-only authority cannot start a worker"
+                    "continuation_not_accepted", "the operation is terminal"
                 )
-        if run:
-            _start_worker(operation_id, body, continuation, execution_classifiers)
-    return wait_for_record(operation_id, wait_seconds)
+        if run and admission is not None and admission.journal_only:
+            raise OperationRefused(
+                "request_conflict", "journal-only authority cannot start a worker"
+            )
+        return operation_id, run
 
 
 def _admit_new(
@@ -421,7 +480,7 @@ def _start_worker(
 
 def _has_worker(operation_id: str) -> bool:
     with _WORKERS_GUARD:
-        return operation_id in _WORKERS
+        return operation_id in _WORKERS or operation_id in _CALLERS
 
 
 def join(operation_id: str, timeout: float | None) -> None:
@@ -495,6 +554,12 @@ def _warning(detail: str, prefix: str = "", suffix: str = "") -> str:
     return prefix + detail[: _MAX_WARNING - len(prefix) - len(suffix)] + suffix
 
 
+def _execution_error(exc: Exception) -> bool:
+    return isinstance(
+        exc, (HMCError, HMCValidationError, PermissionError)
+    ) and not isinstance(exc, OperationRefused)
+
+
 def _failure(exc: BaseException) -> str:
     if isinstance(exc, OperationFailed):
         return f"{type(exc).__name__}: {exc}"
@@ -520,8 +585,11 @@ async def _run(
     body: Body,
     continuation: str,
     classifiers: Mapping[str, Classifier],
+    *,
+    inline: bool = False,
 ) -> None:
     ctx = OperationContext.load(operation_id, continuation, classifiers)
+    ctx.inline = inline
     warnings = await ctx.reconcile()
     if warnings:
         _end(operation_id, "paused", "needs_attention", warnings)
@@ -550,7 +618,9 @@ async def _run(
             stored,
         )
         return
-    except Exception as exc:  # noqa: BLE001 - any body defect pauses for attention
+    except Exception as exc:
+        if inline and not _execution_error(exc):
+            raise
         _end(operation_id, "paused", "needs_attention", (_warning(_failure(exc)),))
         return
     if ctx.has_uncertain():
@@ -591,6 +661,7 @@ class OperationContext:
         self.connection: str = row["connection"]
         self.host: str = row["host"]
         self.continuation = continuation
+        self.inline = False
         self.arguments: Mapping[str, Any] = json.loads(row["request_json"])["arguments"]
         # The result an earlier run stored, which a body may extend rather than replace.
         self.earlier_result: Mapping[str, Any] = json.loads(row["result_json"] or "{}")
@@ -757,7 +828,9 @@ class OperationContext:
                 if verdict.status != "applied"
                 else _check_identity(verdict.identity or {})
             )
-        except Exception as exc:  # noqa: BLE001 - a failing live check stays open
+        except Exception as exc:
+            if self.inline and not _execution_error(exc):
+                raise
             return _warning(
                 _failure(exc),
                 f"effect {effect.key} live check failed (",
