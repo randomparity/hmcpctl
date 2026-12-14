@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal
 
 from hmcpctl.operations.partition_state import PARTITION_STATES
@@ -278,13 +279,19 @@ def _result(
 
 
 def power_body(
-    action: PowerAction, mode: PowerMode, system: str, lpar: str
+    action: PowerAction,
+    mode: PowerMode,
+    system: str,
+    lpar: str,
+    *,
+    client_factory: Callable[[str, str], AbstractAsyncContextManager[HMCClient]]
+    | None = None,
 ) -> engine.Body:
     """The operation body for one ``hmc_power_lpar`` request."""
 
     async def body(ctx: OperationContext) -> BodyResult:
         recorded = ctx.recorded(EFFECT_KEY)
-        async with open_client(ctx.connection, ctx.host) as hmc:
+        async with (client_factory or open_client)(ctx.connection, ctx.host) as hmc:
             replay = recorded is not None and recorded.status == "applied"
             if replay:
                 # Replay after the write: re-resolving could turn a transient read
@@ -315,6 +322,15 @@ def power_body(
                     lambda: _submit(hmc, action, mode, lpar_uuid),
                 )
             result["job_id"] = identity.get("job_id")
+            if ctx.inline:
+                if action == "restart" and not identity.get("job_success"):
+                    return BodyResult("needs_attention", result)
+                state = await _state(hmc, lpar_uuid)
+                result["observed_state"] = state
+                return BodyResult(
+                    "completed" if _reached(action, state) else "needs_attention",
+                    result,
+                )
             return await _finish(hmc, action, lpar_uuid, result, replay=replay)
 
     return body
@@ -325,6 +341,22 @@ def _lpar_uuid(effect: EffectRecord) -> str:
     if prefix != "lpar" or not uuid:
         raise ValueError(f"effect {effect.key} has no partition target")
     return uuid
+
+
+def caller_power_check(
+    hmc: HMCClient, action: PowerAction, system: str, lpar: str
+) -> engine.Classifier:
+    async def check(ctx: OperationContext, effect: EffectRecord) -> Classification:
+        system_uuid, uuid, _ = await _resolve_and_authorize_power_target(
+            hmc, system, lpar
+        )
+        if ctx.partition != (system_uuid, uuid) or _lpar_uuid(effect) != uuid:
+            return Classification("needs_attention")
+        if not _reached(action, await _state(hmc, uuid)):
+            return Classification("needs_attention")
+        return Classification("applied")
+
+    return check
 
 
 async def _classify_power_on(

@@ -337,6 +337,7 @@ def test_hmc_decommission_lpar_delegates_with_one_configured_client() -> None:
         polling=PollSchedule(123, 7),
         system_name_or_uuid="system-a",
         journal=None,
+        strict=False,
     )
 
 

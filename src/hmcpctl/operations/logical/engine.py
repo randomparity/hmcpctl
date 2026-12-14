@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -59,6 +60,18 @@ class OperationFailed(HMCOperationError):
     def __init__(self, message: str, *, result: Mapping[str, Any] | None = None):
         super().__init__(message)
         self.result = result
+
+
+class AwaitingEvidence(Exception):
+    """Stop at a write boundary before a dependent effect can be attempted."""
+
+    def __init__(self, identity: dict[str, Any] | None = None):
+        self.identity = identity
+        super().__init__(
+            "waiting for the submitted job"
+            if identity
+            else "verify the original write before resuming"
+        )
 
 
 class EffectNotApplied(Exception):
@@ -163,6 +176,13 @@ def recorded_partition(
 
 def lookup(request: OperationRequest) -> OperationRecord:
     """Observe one owner-bound record without taking execution authority."""
+    return lookup_snapshot(request)[0]
+
+
+def lookup_snapshot(
+    request: OperationRequest,
+) -> tuple[OperationRecord, Mapping[str, Any]]:
+    """Return the bound record and its immutable request options together."""
     store.validate_request_id(request.request_id)
     with store.lookup_session() as conn:
         row = store.find_operation(conn, request.agent_id, request.request_id)
@@ -171,7 +191,9 @@ def lookup(request: OperationRequest) -> OperationRecord:
                 "not_found", "no retained operation has this request_id"
             )
         _check_binding(row, request, "", "lookup")
-        return store.read_record(conn, row["operation_id"])
+        return store.read_record(conn, row["operation_id"]), store.request_arguments(
+            conn, row
+        )
 
 
 def admission_record(
@@ -555,9 +577,9 @@ def _warning(detail: str, prefix: str = "", suffix: str = "") -> str:
 
 
 def _execution_error(exc: Exception) -> bool:
-    return isinstance(
-        exc, (HMCError, HMCValidationError, PermissionError)
-    ) and not isinstance(exc, OperationRefused)
+    return isinstance(exc, (HMCError, HMCValidationError)) and not isinstance(
+        exc, OperationRefused
+    )
 
 
 def _failure(exc: BaseException) -> str:
@@ -597,6 +619,9 @@ async def _run(
     try:
         result = await body(ctx)
         result_json = _result_json(result)
+    except AwaitingEvidence as pause:
+        _end(operation_id, "paused", "needs_attention", (str(pause),))
+        return
     except (OperationFailed, EffectNotApplied, HoldRefused) as exc:
         definite = not ctx.has_uncertain()
         warnings = [_warning(_failure(exc))]
@@ -662,6 +687,8 @@ class OperationContext:
         self.host: str = row["host"]
         self.continuation = continuation
         self.inline = False
+        self.observe_write: Callable[[], AbstractContextManager[None]] = nullcontext
+        self.verify_writes = False
         self.arguments: Mapping[str, Any] = json.loads(row["request_json"])["arguments"]
         # The result an earlier run stored, which a body may extend rather than replace.
         self.earlier_result: Mapping[str, Any] = json.loads(row["result_json"] or "{}")
@@ -781,6 +808,12 @@ class OperationContext:
         if len(target) > _MAX_TARGET:
             raise ValueError(f"effect target exceeds {_MAX_TARGET} characters")
         recorded = self._effects.get(key)
+        if (
+            self.inline
+            and recorded
+            and (kind, target) != (recorded.kind, recorded.target)
+        ):
+            raise AwaitingEvidence()
         if recorded is not None and recorded.status == "applied":
             return recorded.identity or {}
         if recorded is not None and recorded.status != "not_applied":
@@ -795,7 +828,19 @@ class OperationContext:
             store.record_intent(conn, self.operation_id, key, kind, target)
         self._effects[key] = EffectRecord(key, kind, target, "intended", None)
         try:
-            identity = _check_identity(await write())
+            with self.observe_write():
+                identity = _check_identity(await write())
+            if self.verify_writes:
+                verdict = await self._classifiers[kind](self, self._effects[key])
+                if verdict.status != "applied":
+                    raise AwaitingEvidence()
+        except AwaitingEvidence as pause:
+            self._settle(
+                key,
+                "uncertain",
+                _check_identity(pause.identity) if pause.identity else None,
+            )
+            raise
         except EffectNotApplied:
             self._settle(key, "not_applied", None)
             raise
@@ -808,7 +853,11 @@ class OperationContext:
     async def reconcile(self) -> tuple[str, ...]:
         """Classify every open effect by its live check; return what stays open."""
         warnings = []
-        for effect in [e for e in self._effects.values() if e.status in _OPEN]:
+        for effect in list(self._effects.values()):
+            if effect.status not in _OPEN and not (
+                self.inline and effect.status == "not_applied"
+            ):
+                continue
             warning = await self._classify(effect)
             if warning is not None:
                 warnings.append(warning)
@@ -835,6 +884,12 @@ class OperationContext:
                 _failure(exc),
                 f"effect {effect.key} live check failed (",
                 "); retry resume",
+            )
+        if self.inline and verdict.status != "applied":
+            if verdict.identity is not None:
+                self._settle(effect.key, "uncertain", _check_identity(verdict.identity))
+            return _warning(
+                verdict.reason or "verify the original write", f"effect {effect.key}: "
             )
         if verdict.status == "needs_attention":
             reason = verdict.reason or "live state does not match the record"

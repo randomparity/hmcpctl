@@ -5,13 +5,46 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import sqlite3
+from unittest.mock import AsyncMock
 
 import pytest
+from lifecycle_fixtures import (
+    FRAME,
+    GROUP,
+    GROUPS,
+    JOB,
+    JOB_URL,
+    LPAR,
+    MAPPING,
+    MAPS,
+    PART,
+    PARTITION,
+    PARTITIONS,
+    SYSTEM,
+    VIOS,
+    VIOS_PATH,
+    client,
+    feed,
+    fleet,
+    group,
+    vios,
+)
+from lpar.test_provision_install import REQUEST as INSTALL
+from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
 
+from hmcpctl import _api_workflows as workflows
+from hmcpctl.documents.lpar import LparResources
+from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.store import OperationRefused
+from hmcpctl.operations.lpar.provisioning import operation as provision
+from hmcpctl.operations.lpar.provisioning.core import (
+    ProvisionAdapters,
+    ProvisionRequest,
+    ProvisionStorage,
+)
 
-_REQUEST = engine.OperationRequest("test", "agent", "<default>", "test.hmc", "id", {})
+_REQUEST = engine.OperationRequest("test", "agent", "<default>", "hmc.test", "id", {})
 
 
 async def _done(ctx):
@@ -148,3 +181,488 @@ async def test_inline_defect():
 
     with pytest.raises(RuntimeError, match="defect"):
         await _inline(broken)
+
+
+_POWER = {
+    "lpar_name_or_uuid": LPAR,
+    "system_name_or_uuid": SYSTEM,
+    "request_id": "power",
+    "action": "restart",
+    "mode": "immediate",
+}
+_PROVISION = ProvisionRequest(
+    name="new",
+    adapters=ProvisionAdapters(100),
+    storage=ProvisionStorage(VIOS, "root", vg_uuid=GROUP, capacity_mib=1024),
+    resources=LparResources(min_memory=256, desired_memory=512, max_memory=1024),
+)
+
+
+def _state(router, state):
+    entry = PARTITION.replace("not activated", state)
+    router.get(PARTITIONS).respond(200, text=feed(entry))
+    router.get(PART).respond(200, text=entry)
+    router.get(PART + "/quick/PartitionState").respond(200, text=state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["RUNNING", "COMPLETED_OK", "FAILED", None])
+async def test_power_restart(mock_hmc, monkeypatch, status):
+    fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    poll = mock_hmc.get(JOB_URL).respond(
+        200 if status else 404, text=JOB.replace("RUNNING", status) if status else ""
+    )
+    async with client() as hmc:
+        first = await workflows.power_lpar(hmc, **_POWER)
+        assert first.next_action == "poll_jobs"
+        assert first.pending_jobs[0].job_href == JOB_URL
+        assert await workflows.power_lpar(hmc, **_POWER) == first
+        assert not poll.called
+    store.release_execution_locks()
+    async with client() as hmc:
+        args = {"request_id": "power"}
+        assert await workflows.power_lpar(hmc, **args, continuation="lookup") == first
+        with pytest.raises(OperationRefused, match="request_conflict"):
+            await workflows.power_lpar(
+                hmc, **args, action="stop", continuation="resume"
+            )
+        assert not poll.called
+        result = await workflows.power_lpar(hmc, **args, continuation="resume")
+        assert result.next_action == {
+            "RUNNING": "poll_jobs",
+            "COMPLETED_OK": "complete",
+        }.get(status, "operator")
+        assert result.pending_jobs == (
+            () if status == "COMPLETED_OK" else first.pending_jobs
+        )
+        assert await workflows.power_lpar(hmc, **args, continuation="lookup") == result
+        assert put.call_count == 1
+        assert poll.call_count == (1 if status else 2)
+
+
+@pytest.mark.asyncio
+async def test_power_unidentified(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    put = mock_hmc.put(PART + "/do/PowerOn").respond(202)
+    async with client() as hmc:
+        first = await workflows.power_lpar(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, request_id="start", action="start"
+        )
+        assert first.next_action == "operator" and not first.pending_jobs
+        _state(mock_hmc, "not activated")
+        retry = await workflows.power_lpar(
+            hmc, request_id="start", continuation="resume"
+        )
+        assert retry.next_action == "operator" and put.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["create", "network", "disk", "storage", "upload"])
+async def test_provision_absence(mock_hmc, monkeypatch, key):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PART + "/ClientNetworkAdapter").respond(204)
+    mock_hmc.get(GROUPS).respond(200, text=feed(group()))
+    mock_hmc.get(MAPS).respond(200, text=feed(vios()))
+    request = dataclasses.replace(
+        _REQUEST,
+        tool="hmc_provision_lpar",
+        arguments={
+            **provision.json_value(_PROVISION),
+            "system_name_or_uuid": SYSTEM,
+            "exclusive_writer_window": True,
+        },
+    )
+
+    async def crash(ctx):
+        async def lost():
+            raise TimeoutError
+
+        target = {
+            "create": "system:" + SYSTEM,
+            "disk": "vios:" + VIOS,
+            "upload": "vios:" + VIOS,
+        }.get(key, "lpar:" + LPAR)
+        await ctx.effect(key, provision.EFFECT_KINDS[key], target, lost)
+
+    record = engine.submit(request, crash)
+    async with client() as hmc:
+        with pytest.raises(ValueError, match="exclusive_writer_window"):
+            await workflows.provision_lpar(hmc, request_id="id", continuation="resume")
+        resumed = await workflows.provision_lpar(
+            hmc, request_id="id", continuation="resume", exclusive_writer_window=True
+        )
+        assert resumed.record.operation_id == record.operation_id
+        assert (
+            resumed.record.effects[0].status == "uncertain"
+            and resumed.next_action == "operator"
+        )
+        assert (
+            await workflows.provision_lpar(hmc, request_id="id", continuation="abandon")
+        ).record.outcome == "abandoned"
+
+
+def _empty_inventory(router):
+    for kind in (
+        "ClientNetworkAdapter",
+        "VirtualSCSIClientAdapter",
+        "VirtualFibreChannelClientAdapter",
+        "VirtualNICDedicated",
+    ):
+        router.get(PART + "/" + kind).respond(204)
+    router.get(FRAME + "/VirtualIOServer").respond(200, text=feed())
+
+
+@pytest.mark.asyncio
+async def test_decommission_power_barrier(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    delete = mock_hmc.delete(PART).respond(204)
+    args = {
+        "lpar_name_or_uuid": LPAR,
+        "system_name_or_uuid": SYSTEM,
+        "request_id": "teardown",
+    }
+    async with client() as hmc:
+        preview = await workflows.decommission_lpar(hmc, **args, dry_run=True)
+        assert preview.record is None and preview.result.blast_radius.lpar_uuid == LPAR
+        assert not put.called
+        pending = await workflows.decommission_lpar(hmc, **args)
+        assert pending.next_action == "poll_jobs" and not delete.called
+        _state(mock_hmc, "not activated")
+        mock_hmc.get(JOB_URL).respond(200, text=JOB.replace("RUNNING", "COMPLETED_OK"))
+        stopped = await workflows.decommission_lpar(
+            hmc, request_id="teardown", continuation="resume"
+        )
+        assert not stopped.result.resource_deleted and stopped.next_action == "operator"
+        mock_hmc.get(PARTITIONS).respond(200, text=feed())
+        again = await workflows.decommission_lpar(
+            hmc, request_id="teardown", continuation="resume"
+        )
+        assert again.next_action == "operator"
+        mock_hmc.get(PART).respond(404)
+        done = await workflows.decommission_lpar(
+            hmc, request_id="teardown", continuation="resume"
+        )
+        assert done.result.resource_deleted and done.next_action == "complete"
+        assert put.call_count == delete.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_provision_preview(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(FRAME + "/VirtualNetwork").respond(200, text=VLAN_FEED)
+    mock_hmc.get("/rest/api/uom/ManagementConsole").respond(200, text=CONSOLE_FEED)
+    mock_hmc.get(GROUPS).respond(200, text=feed(group()))
+    request = dataclasses.replace(_PROVISION, dry_run=True)
+    args = {"request_id": "new", "system_name_or_uuid": SYSTEM}
+    async with client() as hmc:
+        with pytest.raises(ValueError, match="physical_io"):
+            await workflows.provision_lpar(
+                hmc,
+                dataclasses.replace(
+                    request, physical_io=LparPhysicalIO(lpar_io_pool_ids=("1",))
+                ),
+                **args,
+                expected_plan_digest="other",
+            )
+        with pytest.raises(ValueError, match="dry_run"):
+            await workflows.provision_lpar(hmc, request, **args, continuation="resume")
+        preview = await workflows.provision_lpar(hmc, request, **args)
+        assert (
+            preview.next_action == "complete"
+            and preview.record is None
+            and preview.result.dry_run
+        )
+        assert not store.state_dir().exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boot", ["immediate", "deferred"])
+async def test_provision_boot_observation(mock_hmc, monkeypatch, boot):
+    fleet(mock_hmc, monkeypatch)
+    install = dataclasses.replace(INSTALL, boot=boot)
+    args = {
+        **provision.json_value(install),
+        "system_name_or_uuid": SYSTEM,
+        "exclusive_writer_window": True,
+    }
+    request = dataclasses.replace(_REQUEST, tool="hmc_provision_lpar", arguments=args)
+    old = {"time_stamp": "11/03/2026 10:00:00", "refcode": "OLD"}
+
+    async def paused(ctx):
+        ctx.guard(SYSTEM, LPAR)
+
+        async def add(key, payload, target="lpar:" + LPAR):
+            async def confirmed():
+                return payload
+
+            await ctx.effect(key, provision.EFFECT_KINDS[key], target, confirmed)
+
+        await add(
+            "create", {"lpar_uuid": LPAR, "name": install.name}, "system:" + SYSTEM
+        )
+        await add("stamp", {"owner": "agent"})
+        await add("profile", {"profile_uuid": "profile"})
+        await add("refcode_baseline", old)
+        await add("power_on", {"job_id": "J1"})
+        return engine.BodyResult("needs_attention")
+
+    engine.submit(request, paused)
+    partition = PARTITION.replace(
+        "<PartitionName>lpar</PartitionName>",
+        f"<PartitionName>{install.name}</PartitionName><Description>[hmcpctl owner:agent created:2026-01-01]</Description>",
+    )
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(partition))
+    read = AsyncMock(
+        side_effect=[
+            [old],
+            [{"time_stamp": "11/03/2026 10:01:00", "refcode": "CA00E105"}, old],
+        ]
+    )
+    monkeypatch.setattr(provision, "list_lpar_refcodes", read)
+    resume = {
+        "request_id": "id",
+        "continuation": "resume",
+        "exclusive_writer_window": True,
+    }
+    async with client() as hmc:
+        waiting = await workflows.provision_lpar(hmc, **resume)
+        assert waiting.next_action == "observe_boot" and not waiting.pending_jobs
+        assert (
+            await workflows.provision_lpar(hmc, request_id="id", continuation="lookup")
+            == waiting
+        )
+        finished = await workflows.provision_lpar(hmc, **resume)
+        assert finished.record.outcome == "boot_started"
+        assert [call.args[-1] for call in read.await_args_list] == [20, 20]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action", ["SaveCurrentConfig", "ChangeDefaultProfileName", "PowerOn"]
+)
+async def test_provision_write_yields(mock_hmc, action):
+    path = PART + "/do/" + action
+    put = mock_hmc.put(path).respond(202, text=JOB)
+    poll = mock_hmc.get(JOB_URL).respond(200, text=JOB)
+    async with client() as hmc, client() as other:
+
+        async def body(ctx):
+            async def write():
+                await asyncio.create_task(hmc.submit_job(path, "<JobRequest/>"))
+                await other.submit_job(path, "<JobRequest/>")
+                await hmc.submit_job(path, "<JobRequest/>")
+                pytest.fail("dependent work was reached")
+
+            await ctx.effect("write", "profile", LPAR, write)
+            pytest.fail("write returned")
+
+        record = await workflows._run(hmc, _REQUEST, "none", body, {})
+        assert record.effects[0].identity["job_id"] == "J1"
+        await hmc.submit_job(path, "<JobRequest/>")
+        assert put.call_count == 4 and not poll.called
+
+
+@pytest.mark.asyncio
+async def test_provision_digest_mismatch(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    async with client() as hmc:
+        with pytest.raises(OperationRefused, match="plan_digest_mismatch"):
+            await workflows.provision_lpar(
+                hmc,
+                _PROVISION,
+                system_name_or_uuid="missing",
+                request_id="new",
+                expected_plan_digest="stale",
+                exclusive_writer_window=True,
+            )
+        assert not (store.state_dir() / store.DB_NAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_decommission_incomplete(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
+    path = VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping"
+    mock_hmc.get(path).respond(200, text=vios(MAPPING))
+    delete = mock_hmc.delete(PART).respond(204)
+    args = {
+        "request_id": "cleanup",
+        "storage_cleanup": "delete_owned",
+        "lpar_name_or_uuid": LPAR,
+        "system_name_or_uuid": SYSTEM,
+    }
+    async with client() as hmc:
+        with pytest.raises(ValueError, match="exclusive_writer_window"):
+            await workflows.decommission_lpar(hmc, **args)
+        result = await workflows.decommission_lpar(
+            hmc, **args, exclusive_writer_window=True
+        )
+        assert result.next_action == "operator" and not delete.called
+        assert result.result.blast_radius.unavailable_storage_source_count == 1
+        with pytest.raises(ValueError, match="exclusive_writer_window"):
+            await workflows.decommission_lpar(
+                hmc, request_id="cleanup", continuation="resume"
+            )
+        assert (
+            await workflows.decommission_lpar(
+                hmc, request_id="cleanup", continuation="lookup"
+            )
+            == result
+        )
+        assert (
+            await workflows.decommission_lpar(
+                hmc, request_id="cleanup", continuation="abandon"
+            )
+        ).record.outcome == "abandoned"
+
+
+@pytest.mark.asyncio
+async def test_power_live_lookup_and_cancellation(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    started = asyncio.Event()
+
+    async def lost(_request):
+        started.set()
+        await asyncio.Event().wait()
+
+    put = mock_hmc.put(PART + "/do/PowerOn").mock(side_effect=lost)
+    async with client() as hmc:
+        task = asyncio.create_task(
+            workflows.power_lpar(
+                hmc, LPAR, system_name_or_uuid=SYSTEM, request_id="on", action="start"
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            before = len(mock_hmc.calls)
+            with pytest.raises(ValueError, match="lookup"):
+                await workflows.power_lpar(
+                    hmc, LPAR, request_id="on", continuation="lookup"
+                )
+            running = await workflows.power_lpar(
+                hmc, request_id="on", continuation="lookup"
+            )
+            assert (
+                running.next_action == "operator" and running.record.state == "running"
+            )
+            assert len(mock_hmc.calls) == before
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert (
+            await workflows.power_lpar(hmc, request_id="on", continuation="lookup")
+        ).record.state == "interrupted"
+        _state(mock_hmc, "running")
+        recovered = await workflows.power_lpar(
+            hmc, request_id="on", continuation="resume"
+        )
+        assert recovered.record.outcome == "completed"
+        put.respond(202, text=JOB)
+        assert await hmc.submit_job(PART + "/do/PowerOn", "<JobRequest/>")
+
+
+@pytest.mark.asyncio
+async def test_power_ownership(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch, "[hmcpctl owner:foreign created:2026-01-01]")
+    put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        result = await workflows.power_lpar(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, action="start", request_id="guarded"
+        )
+        assert result.record.outcome == "failed" and not put.called
+
+
+@pytest.mark.asyncio
+async def test_power_accepted_journal_failure(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    async with client() as hmc:
+
+        def fail(*_args):
+            raise sqlite3.OperationalError("full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "record_outcome", fail)
+            with pytest.raises(OperationRefused, match="store_unreadable"):
+                await workflows.power_lpar(hmc, **_POWER)
+        orphan = await workflows.power_lpar(
+            hmc, request_id="power", continuation="lookup"
+        )
+        assert orphan.record.effects[0].status == "intended"
+        resumed = await workflows.power_lpar(
+            hmc, request_id="power", continuation="resume"
+        )
+        assert resumed.next_action == "operator" and put.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_power_unrelated_uncertainty(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    mock_hmc.get(JOB_URL).respond(200, text=JOB)
+    async with client() as hmc:
+        first = await workflows.power_lpar(hmc, **_POWER)
+        with store.session() as conn, store.write_transaction(conn):
+            store.record_intent(
+                conn, first.record.operation_id, "other", "unknown", "unverified"
+            )
+        for mode in ("lookup", "resume"):
+            result = await workflows.power_lpar(
+                hmc, request_id="power", continuation=mode
+            )
+            assert (
+                result.next_action == "operator"
+                and result.pending_jobs == first.pending_jobs
+            )
+        assert put.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_provision_ready_snapshot_and_missing_continuation(mock_hmc):
+    hmc = client()
+    try:
+        with pytest.raises(OperationRefused, match="not_found"):
+            await workflows.provision_lpar(
+                hmc,
+                request_id="id",
+                continuation="resume",
+                exclusive_writer_window=True,
+            )
+
+        async def ready(ctx):
+            return engine.BodyResult("ready_to_boot")
+
+        args = {
+            **provision.json_value(INSTALL),
+            "system_name_or_uuid": SYSTEM,
+            "exclusive_writer_window": True,
+        }
+        record = engine.submit(
+            dataclasses.replace(_REQUEST, tool="hmc_provision_lpar", arguments=args),
+            ready,
+        )
+        snapshot = await workflows.provision_lpar(
+            hmc, request_id="id", continuation="lookup"
+        )
+        assert snapshot.next_action == "boot" and snapshot.record == record
+        with pytest.raises(OperationRefused, match="continuation_not_accepted"):
+            await workflows.provision_lpar(
+                hmc,
+                request_id="id",
+                continuation="resume",
+                exclusive_writer_window=True,
+            )
+        with pytest.raises(ValueError, match="exclusive_writer_window"):
+            await workflows.provision_lpar(hmc, request_id="id", continuation="boot")
+    finally:
+        await hmc.logoff()

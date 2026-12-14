@@ -1037,6 +1037,16 @@ def _iso(timestamp: float) -> str:
     return moment.replace("+00:00", "Z")
 
 
+def request_arguments(conn: sqlite3.Connection, row: sqlite3.Row) -> Mapping[str, Any]:
+    try:
+        args = json.loads(row["request_json"])["arguments"]
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise _corrupt(conn, "invalid operation request") from exc
+    if not isinstance(args, dict):
+        raise _corrupt(conn, "invalid operation arguments")
+    return args
+
+
 def read_record(conn: sqlite3.Connection, operation_id: str) -> OperationRecord:
     row = get_operation(conn, operation_id)
     newest = conn.execute(

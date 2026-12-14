@@ -12,10 +12,13 @@ from defusedxml.common import DefusedXmlException
 from typing_extensions import TypedDict
 
 from hmcpctl.audit import records as audit
+from hmcpctl.client import inventory as wire
+from hmcpctl.client import mapping_inventory
 from hmcpctl.client.client_contracts import AdapterType
 from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_lifecycle import parent_system
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
     DEFAULT_POLLING,
@@ -775,8 +778,71 @@ def _unavailable_evidence(vios_uuid: str, name: str, reason: str) -> dict[str, s
     }
 
 
+async def checked_storage_detail(
+    hmc: HMCClient,
+    system_uuid: str,
+    vios_uuid: str,
+    lpar_uuid: str,
+    partition_id: int | None,
+) -> dict[str, Any]:
+    """Check grouped identity, completeness and remote ownership before filtering."""
+    response = await hmc._request_with_uuid_path_arguments(
+        "GET",
+        f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping,ViosFCMapping",
+        uuid_path_arguments={"vios_uuid": vios_uuid},
+        headers=hmc._uom_headers("VirtualIOServer"),
+    )
+    try:
+        [(node, entry)] = wire._observations(
+            response, "VirtualIOServer", collection=False
+        )
+        resource = entry["Resource"]
+        system = parent_system(resource)
+        if system != system_uuid.lower():
+            raise ValueError("unexpected parent")
+        rows = mapping_inventory._rows(node)
+        owners = mapping_inventory._check_ownership(
+            rows, str(response.request.url), system
+        )
+        mapping_inventory._checked_rows(
+            rows,
+            owners,
+            vios_uuid,
+            mapping_inventory._optional(node, "PartitionID"),
+            selected=lpar_uuid.lower(),
+            partition_id=partition_id,
+            optical_only=False,
+        )
+        for block, kind in _STORAGE_MAPPING_TYPES:
+            collection = resource.get(block)
+            if collection == "":
+                continue
+            if not isinstance(collection, dict) or any(
+                key not in (kind, "Metadata") and not key.startswith("@")
+                for key in collection
+            ):
+                raise ValueError("missing or malformed group")
+            if kind in collection:
+                value = collection[kind]
+                if not all(
+                    isinstance(row, dict)
+                    for row in (value if isinstance(value, list) else [value])
+                ):
+                    raise ValueError("malformed mapping")
+        return entry
+    except wire._INVALID as exc:
+        raise HMCError(
+            f"VIOS {vios_uuid} returned incomplete grouped storage inventory"
+        ) from exc
+
+
 async def _inventory_storage_mappings(
-    hmc: HMCClient, system_uuid: str, lpar_uuid: str, partition_id: int | None
+    hmc: HMCClient,
+    system_uuid: str,
+    lpar_uuid: str,
+    partition_id: int | None,
+    *,
+    strict: bool = False,
 ) -> _StorageMappingInventory:
     storage_mappings: list[dict[str, str]] = []
     unresolved = 0
@@ -815,7 +881,13 @@ async def _inventory_storage_mappings(
             )
             continue
         try:
-            detail = await hmc.get_vios_storage_detail(vios_uuid)
+            detail = (
+                await checked_storage_detail(
+                    hmc, system_uuid, vios_uuid, lpar_uuid, partition_id
+                )
+                if strict
+                else await hmc.get_vios_storage_detail(vios_uuid)
+            )
         except HMCTLSFingerprintError:
             raise
         except HMCError as exc:
@@ -892,6 +964,7 @@ async def _inventory(
     lpar_name_or_uuid: str,
     *,
     ownership_override: bool,
+    strict: bool = False,
 ) -> _Inventory:
     identity = await _resolve_inventory_identity(
         hmc,
@@ -905,7 +978,7 @@ async def _inventory(
     )
     adapters = await _inventory_adapters(hmc, lpar_uuid)
     storage = await _inventory_storage_mappings(
-        hmc, identity.system_uuid, lpar_uuid, partition_id
+        hmc, identity.system_uuid, lpar_uuid, partition_id, strict=strict
     )
 
     return _Inventory(
@@ -1266,6 +1339,7 @@ async def decommission_lpar(
     immediate: bool = False,
     polling: PollSchedule = DEFAULT_POLLING,
     journal: DecommissionJournal | None = None,
+    strict: bool = False,
 ) -> DecommissionResult:
     """Inventory, authorize, and optionally decommission one LPAR.
 
@@ -1279,6 +1353,7 @@ async def decommission_lpar(
         system_name_or_uuid,
         lpar_name_or_uuid,
         ownership_override=ownership_override,
+        strict=strict,
     )
     journal.guard(inventory.system_uuid.lower(), inventory.lpar_uuid.lower())
 
@@ -1291,7 +1366,9 @@ async def decommission_lpar(
             steps=_dry_run_steps(inventory),
         )
 
-    if inventory.vscsi_inventory_errors:
+    if inventory.vscsi_inventory_errors or (
+        strict and inventory.unresolved_storage_mapping_count
+    ):
         return _incomplete_result(
             inventory,
             [

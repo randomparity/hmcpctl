@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -110,7 +111,7 @@ from hmcpctl.ssh.selectors import resolve_ssh_names
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import leaf_text, localname
 
-ClientFactory = Callable[[str, str], HMCClient]
+ClientFactory = Callable[[str, str], AbstractAsyncContextManager[HMCClient]]
 # Persisted contract (ADR 0313 Decision 3): never change while an operation can be open.
 EFFECT_KINDS: Mapping[str, str] = {
     "create": "lpar.create",
@@ -595,8 +596,20 @@ class _Run:
             f"lpar:{lpar_uuid}",
             lambda: self._write_stamp(system_uuid, lpar_uuid),
         )
+        if self.ctx.inline and self.ctx.continuation != "none":
+            state = await _stamp_state(
+                self.hmc, system_uuid, lpar_uuid, self.request.caller_token
+            )
+            if state != "ours":
+                raise HMCError("the original partition ownership is unconfirmed")
         self.steps.append(WorkflowStep("stamp", "ok", dict(identity)))
         self.ownership_stamped = True
+        if self.ctx.inline and self.request.install and self.ctx.recorded("power_on"):
+            # After activation only the original refcode baseline remains authoritative.
+            profile_uuid = _recorded_field(self.ctx, "profile", "profile_uuid")
+            if not profile_uuid or not self.ctx.recorded("refcode_baseline"):
+                raise engine.AwaitingEvidence()
+            return await self._boot(system_uuid, lpar_uuid, profile_uuid)
         completed = await self._legs(system_uuid, lpar_uuid)
         if completed and self.request.install is not None:
             completed = await self._media(system_uuid, lpar_uuid)
@@ -794,6 +807,8 @@ class _Run:
             "baseline": dict(baseline),
             "observed": wait.observed,
         }
+        if self.ctx.inline:
+            self.ctx.set_phase("observe_boot")
         self.steps.append(WorkflowStep("wait_boot_started", "error", detail))
         return BodyResult("needs_attention", self._result(lpar_uuid, False, UNVERIFIED))
 
@@ -822,6 +837,7 @@ class _Run:
         problem = (
             "the saved profile is missing"
             if profile is None
+            or (self.ctx.inline and profile.uuid != identity.get("profile_uuid"))
             else readback_problem(
                 profile.element,
                 self.request,
@@ -916,6 +932,8 @@ class _Run:
         except HMCTLSFingerprintError:
             raise
         except Exception as exc:
+            if self.ctx.inline:
+                raise
             entries = await self.hmc.list_logical_partitions(system_uuid)
             if not _named(entries, request.name):
                 raise EffectNotApplied(
@@ -977,6 +995,8 @@ class _Run:
         except OperationFailed:
             raise
         except _LEG_ERRORS as exc:
+            if self.ctx.inline and isinstance(exc, store.OperationRefused):
+                raise
             if definite and isinstance(exc, EffectNotApplied):
                 raise
             # Bounded like an engine warning, so a verbose HMC error cannot push the
@@ -1277,7 +1297,9 @@ class _Run:
             )
         except HMCTLSFingerprintError:
             raise
-        except Exception as exc:  # noqa: BLE001 - the by-name read below decides it
+        except Exception as exc:
+            if self.ctx.inline and not isinstance(exc, HMCError):
+                raise
             failure = exc
         if outcome is not None and TLS_IDENTITY_FAILURE in outcome.diagnostics:
             raise HMCTLSFingerprintError(_TLS_PROVISION_ABORTED)

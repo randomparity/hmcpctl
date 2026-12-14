@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Mapping
-from typing import Any
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
 from hmcpctl.client.client_factory import open_client
+from hmcpctl.client.client_storage import storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCOperationError
 from hmcpctl.jobs import PollSchedule
@@ -34,7 +36,9 @@ from hmcpctl.operations.lpar.decommission.core import (
     DecommissionStorage,
     _Direct,
     _inventory_adapters,
+    _records,
     _vscsi_detach_inventory,
+    checked_storage_detail,
     decommission_lpar,
 )
 from hmcpctl.operations.lpar.decommission.storage import (
@@ -50,7 +54,7 @@ from hmcpctl.operations.lpar.decommission.storage import (
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 
 TOOL_NAME = "hmc_decommission_lpar"
-ClientFactory = Callable[[str, str], HMCClient]
+ClientFactory = Callable[[str, str], AbstractAsyncContextManager[HMCClient]]
 # A new operation's recorded arguments start from these (the tool's former defaults).
 DEFAULT_ARGUMENTS: Mapping[str, Any] = {
     "ownership_override": False,
@@ -59,6 +63,7 @@ DEFAULT_ARGUMENTS: Mapping[str, Any] = {
     "poll_interval": 5,
     "storage_cleanup": "retain",
 }
+StorageCleanup = Literal["retain", "delete_owned"]
 STORAGE_CLEANUP = ("retain", "delete_owned")
 _REQUIRED = ("system_name_or_uuid", "lpar_name_or_uuid")
 # The four ADR 0027 steps, in order, and the effects each one reports (ADR 0320 D7).
@@ -127,7 +132,7 @@ def _polling(arguments: Mapping[str, Any]) -> PollSchedule:
 
 
 async def preview_target(
-    hmc: HMCClient, arguments: Mapping[str, Any]
+    hmc: HMCClient, arguments: Mapping[str, Any], *, strict: bool = False
 ) -> tuple[DecommissionResult, tuple[str, str] | None]:
     """The dry-run inventory of *arguments*; it raises what a new request must refuse.
 
@@ -144,10 +149,11 @@ async def preview_target(
         immediate=arguments["immediate"],
         polling=_polling(arguments),
         journal=journal,
+        strict=strict,
     )
     if journal is None or journal.target is None:
         return result, None
-    storage = await plan_storage(hmc, *journal.target)
+    storage = await plan_storage(hmc, *journal.target, strict=strict)
     return dataclasses.replace(result, storage=storage), journal.target
 
 
@@ -188,6 +194,7 @@ def decommission_body(
                 immediate=arguments["immediate"],
                 polling=_polling(arguments),
                 journal=ctx,
+                strict=ctx.inline,
             )
             if not (cleanup and result.resource_deleted):
                 outcome = (
@@ -232,8 +239,17 @@ def decommission_body(
             return BodyResult("completed")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             try:
+                if gone and ctx.inline:
+                    assert deleted is not None
+                    verdict = await decommission_classifiers(client_factory)[
+                        deleted.kind
+                    ](ctx, deleted)
+                    if verdict.status != "applied":
+                        raise engine.AwaitingEvidence()
                 return await run(ctx, hmc, gone)
             except (ValueError, LookupError, PermissionError) as exc:
+                if ctx.inline and isinstance(exc, OperationRefused):
+                    raise
                 lpar = ctx.partition[1] if ctx.partition else "unresolved"
                 raise HMCOperationError(
                     f"decommission of LPAR {lpar} stopped ({type(exc).__name__}); "
@@ -280,13 +296,23 @@ def decommission_classifiers(
         if ctx.partition is None or not mapping_id:
             return Classification("needs_attention", reason="no guarded partition")
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            detail = await hmc.get_vios_storage_detail(vios_uuid)
+            detail = (
+                await checked_storage_detail(
+                    hmc, ctx.partition[0], vios_uuid, ctx.partition[1], None
+                )
+                if getattr(ctx, "inline", False)
+                else await hmc.get_vios_storage_detail(vios_uuid)
+            )
         resource = (detail or {}).get("Resource")
         if not isinstance(resource, dict):
             raise HMCError(f"VIOS {vios_uuid} returned no readable storage detail")
         found, errors = _vscsi_detach_inventory(resource, vios_uuid, ctx.partition[1])
         if errors:
             raise HMCError(f"VIOS {vios_uuid} vSCSI mappings are incomplete")
+        if getattr(ctx, "inline", False):
+            observed = _records(resource["VirtualSCSIMappings"], "VirtualSCSIMapping")
+            if any(storage_mapping_id(item) == mapping_id for item in observed):
+                return Classification("needs_attention")
         if any(item["mapping_id"] == mapping_id for item in found):
             return Classification("not_applied")
         return Classification(
@@ -307,6 +333,16 @@ def decommission_classifiers(
         if ctx.partition is None:
             return Classification("needs_attention", reason="no guarded partition")
         async with client_factory(ctx.connection, ctx.host) as hmc:
+            if getattr(ctx, "inline", False):
+                if ctx.partition[1] != lpar_uuid:
+                    return Classification("needs_attention")
+                try:
+                    await hmc.get_logical_partition(lpar_uuid)
+                except HMCError as exc:
+                    if exc.status_code == 404:
+                        return Classification("applied", {"lpar_uuid": lpar_uuid})
+                    raise
+                return Classification("needs_attention")
             entries = await hmc.list_logical_partitions(ctx.partition[0])
         if any(str(e.get("UUID") or "").lower() == lpar_uuid for e in entries):
             return Classification("not_applied")

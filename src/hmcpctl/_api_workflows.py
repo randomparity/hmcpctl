@@ -1,0 +1,482 @@
+"""Caller-owned logical attempts. The engine alone admits and settles effects."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from contextlib import nullcontext
+from dataclasses import replace
+from functools import partial
+from typing import Any, Literal, TypeVar
+
+import httpx
+
+from hmcpctl import _api_xml
+from hmcpctl._api_installation import PowerSubmission
+from hmcpctl._api_jobs import get_job
+from hmcpctl._api_profiles import JobHandle
+from hmcpctl._api_submission import acknowledgement, installation_receipt
+from hmcpctl._api_workflow_models import (
+    DecommissionResult,
+    LogicalResult,
+    decommission_result,
+)
+from hmcpctl.client._response_text import observed_payload
+from hmcpctl.client.core import HMCClient
+from hmcpctl.errors import HMCError
+from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, TERMINAL_JOB_STATUSES
+from hmcpctl.operations.logical import engine, store
+from hmcpctl.operations.logical.engine import Classification, OperationRequest
+from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
+from hmcpctl.operations.logical.store import OperationRefused
+from hmcpctl.operations.lpar import power
+from hmcpctl.operations.lpar.decommission import operation as teardown
+from hmcpctl.operations.lpar.decommission.operation import StorageCleanup
+from hmcpctl.operations.lpar.plan import plan_lpar, provision_plan
+from hmcpctl.operations.lpar.power import PowerAction, PowerMode
+from hmcpctl.operations.lpar.provisioning import operation as provision
+from hmcpctl.operations.lpar.provisioning.core import (
+    ProvisionRequest,
+    ProvisionResult,
+    preview_provision,
+)
+from hmcpctl.xmlutil import localname
+
+T = TypeVar("T")
+_POWER = "hmc_power_lpar"
+_PROVISION = "hmc_provision_lpar"
+
+
+def _request(
+    hmc: HMCClient, tool: str, request_id: str, continuation: str, **given: Any
+) -> OperationRequest:
+    store.validate_request_id(request_id)
+    if continuation not in (*engine.CONTINUATIONS, "lookup") or (
+        continuation == "boot" and tool != _PROVISION
+    ):
+        raise OperationRefused(
+            "invalid_continuation", f"unsupported continuation for {tool}"
+        )
+    arguments = {k: v for k, v in given.items() if v is not None}
+    if continuation == "lookup" and arguments:
+        raise ValueError("lookup accepts only request_id")
+    return OperationRequest(
+        tool,
+        hmc.config.agent_id or "hmcpctl",
+        store.DEFAULT_CONNECTION,
+        hmc.config.host,
+        request_id,
+        arguments,
+    )
+
+
+def _bind(
+    request: OperationRequest, continuation: str
+) -> tuple[OperationRequest, Mapping[str, Any]]:
+    """Pin the row observed before preflight and recheck inside shared admission."""
+    prior = engine.admission_record(request, continuation)
+    if prior is None:
+        if continuation != "none":
+            raise OperationRefused(
+                "not_found", "no retained operation has this request_id"
+            )
+        return request, request.arguments
+    bound = replace(request, original_operation_id=prior.operation_id)
+    if continuation == "none":
+        return bound, request.arguments
+    _, args = engine.lookup_snapshot(bound)
+    return bound, args
+
+
+def _handle(effect: EffectRecord) -> JobHandle | None:
+    identity = effect.identity or {}
+    job_id = identity.get("job_id")
+    return JobHandle(job_id, identity.get("job_href")) if job_id else None
+
+
+def _logical(record: OperationRecord, result: T | None) -> LogicalResult[T]:
+    if record.state == "terminal":
+        return LogicalResult(record, result, (), "complete")
+    unresolved = [e for e in record.effects if e.status != "applied"]
+    handles = tuple(h for e in unresolved if (h := _handle(e)))
+    if record.state == "paused":
+        if not unresolved and record.outcome == "ready_to_boot":
+            return LogicalResult(record, result, (), "boot")
+        if record.outcome == "needs_attention":
+            if (
+                handles
+                and len(handles) == len(unresolved)
+                and all(
+                    (e.identity or {}).get("next_action") == "poll_jobs"
+                    for e in unresolved
+                )
+            ):
+                return LogicalResult(record, result, handles, "poll_jobs")
+            if not unresolved and record.phase == "observe_boot":
+                return LogicalResult(record, result, (), "observe_boot")
+    return LogicalResult(record, result, handles, "operator")
+
+
+def _job_response(response: httpx.Response) -> bool:
+    if response.status_code == 202:
+        return True
+    if not response.content:
+        return False
+    try:
+        document = _api_xml._root(observed_payload(response, response.request.url.path))
+    except _api_xml._INVALID as exc:
+        raise engine.AwaitingEvidence() from exc
+    return any(
+        localname(node.tag) in {"Job", "JobResponse"} for node in document.iter()
+    )
+
+
+def _receipt(hmc: HMCClient, response: httpx.Response) -> None:
+    path = response.request.url.path
+    try:
+        if "/do/" in path:
+            document = (
+                response.request.content.decode()
+                if path.endswith(("/PowerOn", "/PowerOff"))
+                else None
+            )
+            receipt = installation_receipt(hmc, response, power_document=document)
+        elif _job_response(response):
+            receipt = acknowledgement(hmc, response)
+        else:
+            return
+    except (HMCError, ValueError) as exc:
+        raise engine.AwaitingEvidence() from exc
+    job = receipt.job
+    if job is None:
+        raise engine.AwaitingEvidence()
+    investigate = (
+        receipt.unverified_status
+        or job.status in TERMINAL_JOB_STATUSES - SUCCESSFUL_JOB_STATUSES
+    )
+    raise engine.AwaitingEvidence(
+        {
+            "job_id": job.job_id,
+            "job_href": job.job_href,
+            "next_action": "operator" if investigate else "poll_jobs",
+        }
+    )
+
+
+async def _observe(
+    hmc: HMCClient, handle: JobHandle
+) -> Literal["pending", "success", "reconcile", "unknown"]:
+    try:
+        job = await get_job(hmc, handle.job_id, job_href=handle.job_href)
+    except (HMCError, ValueError):
+        return "unknown"
+    if job.job_id != handle.job_id:
+        return "unknown"
+    if not job.found:
+        return "reconcile"
+    if job.status in {"RUNNING", "NOT_STARTED"}:
+        return "pending"
+    if job.status in SUCCESSFUL_JOB_STATUSES:
+        return "success"
+    return "reconcile" if job.status in TERMINAL_JOB_STATUSES else "unknown"
+
+
+def _checked(hmc: HMCClient, check: engine.Classifier) -> engine.Classifier:
+    async def classify(
+        ctx: engine.OperationContext, effect: EffectRecord
+    ) -> Classification:
+        handle = _handle(effect)
+        observation = await _observe(hmc, handle) if handle else "reconcile"
+        identity = {**(effect.identity or {}), "next_action": "operator"}
+        if observation == "pending":
+            return Classification(
+                "needs_attention",
+                {**identity, "next_action": "poll_jobs"},
+                "waiting for the submitted job",
+            )
+        if observation == "unknown" or (
+            effect.kind == "lpar.restart" and observation != "success"
+        ):
+            return Classification("needs_attention", identity)
+        try:
+            verdict = await check(ctx, effect)
+        except OperationRefused:
+            raise
+        except (HMCError, ValueError, PermissionError):
+            return Classification("needs_attention", identity)
+        if not handle:
+            return verdict
+        if verdict.status != "applied":
+            return Classification("needs_attention", identity, verdict.reason)
+        return Classification(
+            "applied",
+            {
+                **(verdict.identity or {}),
+                "job_id": handle.job_id,
+                "job_href": handle.job_href,
+                "job_success": observation == "success",
+            },
+        )
+
+    return classify
+
+
+async def _run(
+    hmc: HMCClient,
+    request: OperationRequest,
+    continuation: str,
+    body: engine.Body,
+    checks: Mapping[str, engine.Classifier],
+) -> OperationRecord:
+    async def attempt(ctx: engine.OperationContext) -> engine.BodyResult:
+        ctx.observe_write = partial(hmc._observe_write, partial(_receipt, hmc))
+        ctx.verify_writes = request.tool == teardown.TOOL_NAME
+        return await body(ctx)
+
+    return await engine.run_inline(
+        request,
+        attempt,
+        classifiers={kind: _checked(hmc, check) for kind, check in checks.items()},
+        admission=engine.Admission(request.original_operation_id),
+        continuation=continuation,
+    )
+
+
+def _power_result(record: OperationRecord) -> LogicalResult[PowerSubmission]:
+    submission = None
+    if record.partition_uuid:
+        effect = next((e for e in record.effects if e.key == power.EFFECT_KEY), None)
+        submission = PowerSubmission(
+            record.partition_uuid,
+            _handle(effect) if effect else None,
+            bool((record.result or {}).get("already_in_state")),
+            record.warnings,
+        )
+    return _logical(record, submission)
+
+
+async def power_lpar(
+    hmc: HMCClient,
+    lpar_name_or_uuid: str | None = None,
+    *,
+    system_name_or_uuid: str | None = None,
+    action: PowerAction | None = None,
+    mode: PowerMode | None = None,
+    request_id: str,
+    continuation: Literal["none", "lookup", "resume", "abandon"] = "none",
+) -> LogicalResult[PowerSubmission]:
+    """Start, stop or restart one partition. Wait externally and explicitly resume."""
+    request = _request(
+        hmc,
+        _POWER,
+        request_id,
+        continuation,
+        lpar_name_or_uuid=lpar_name_or_uuid,
+        system_name_or_uuid=system_name_or_uuid,
+        action=action,
+        mode=mode,
+    )
+    if continuation == "lookup":
+        return _power_result(engine.lookup(request))
+    if continuation == "none":
+        if not lpar_name_or_uuid or not system_name_or_uuid or not action:
+            raise ValueError("power requires a partition, system and action")
+        request = replace(request, arguments={"mode": "graceful", **request.arguments})
+    request, args = _bind(request, continuation)
+    power.check_inputs(args["action"], args["mode"])
+    system, lpar = args["system_name_or_uuid"], args["lpar_name_or_uuid"]
+    body = power.power_body(
+        args["action"],
+        args["mode"],
+        system,
+        lpar,
+        client_factory=lambda _c, _h: nullcontext(hmc),
+    )
+    checks = {
+        power.EFFECT_KINDS[args["action"]]: power.caller_power_check(
+            hmc, args["action"], system, lpar
+        )
+    }
+    return _power_result(await _run(hmc, request, continuation, body, checks))
+
+
+async def _preview(
+    hmc: HMCClient,
+    system: str,
+    request: ProvisionRequest,
+    expected: str | None,
+    window: bool,
+) -> ProvisionResult:
+    if expected is not None:
+        plan = await plan_lpar(
+            hmc,
+            connection=store.DEFAULT_CONNECTION,
+            admit=lambda _t, _s, _v: None,
+            request=provision_plan(system, request, window),
+        )
+        if plan.plan_digest != expected:
+            raise OperationRefused(
+                "plan_digest_mismatch", "the plan has changed; recompute the plan"
+            )
+    return await preview_provision(hmc, system, request)
+
+
+async def provision_lpar(
+    hmc: HMCClient,
+    request: ProvisionRequest | None = None,
+    *,
+    system_name_or_uuid: str | None = None,
+    request_id: str,
+    exclusive_writer_window: bool | None = None,
+    expected_plan_digest: str | None = None,
+    continuation: Literal["none", "lookup", "resume", "boot", "abandon"] = "none",
+) -> LogicalResult[ProvisionResult]:
+    """Provision on this session with a fresh profile writer window on every attempt."""
+    store.validate_request_id(request_id)
+    dry_run = request is not None and request.dry_run
+    if dry_run and continuation != "none":
+        raise ValueError("dry_run cannot continue an operation")
+    values = provision.json_value(request) if request is not None else {}
+    values.pop("dry_run", None)
+    operation = _request(
+        hmc,
+        _PROVISION,
+        request_id,
+        continuation,
+        system_name_or_uuid=system_name_or_uuid,
+        exclusive_writer_window=exclusive_writer_window,
+        expected_plan_digest=expected_plan_digest,
+        **values,
+    )
+    if continuation == "lookup":
+        record = engine.lookup(operation)
+        return _logical(record, provision.result_from_record(record))
+    if continuation == "none" and (not system_name_or_uuid or request is None):
+        raise ValueError("provision requires a system and ProvisionRequest")
+    window = exclusive_writer_window is True
+    if not dry_run and continuation != "abandon" and not window:
+        raise ValueError("provision requires exclusive_writer_window=True")
+    operation, args = (
+        (operation, operation.arguments) if dry_run else _bind(operation, continuation)
+    )
+    system, validated = provision.request_from_arguments(args)
+    if not operation.original_operation_id:
+        preview = await _preview(hmc, system, validated, expected_plan_digest, window)
+        if dry_run:
+            return LogicalResult(None, preview, (), "complete")
+
+    def borrow(_connection: str, _host: str) -> nullcontext[HMCClient]:
+        return nullcontext(hmc)
+
+    checks = dict(provision.provision_classifiers(validated, borrow))
+
+    # Without a returned UUID, neither absence nor a same-name partition proves creation.
+    async def unproven(
+        _ctx: engine.OperationContext, _effect: EffectRecord
+    ) -> Classification:
+        return Classification("needs_attention")
+
+    for key, kind in provision.EFFECT_KINDS.items():
+        if key == "create" or kind not in checks:
+            checks[kind] = unproven
+    record = await _run(
+        hmc,
+        operation,
+        continuation,
+        provision.provision_body(system, validated, borrow),
+        checks,
+    )
+    return _logical(record, provision.result_from_record(record))
+
+
+async def decommission_lpar(
+    hmc: HMCClient,
+    lpar_name_or_uuid: str | None = None,
+    *,
+    system_name_or_uuid: str | None = None,
+    request_id: str,
+    dry_run: bool = False,
+    ownership_override: bool | None = None,
+    immediate: bool | None = None,
+    storage_cleanup: StorageCleanup | None = None,
+    exclusive_writer_window: bool | None = None,
+    continuation: Literal["none", "lookup", "resume", "abandon"] = "none",
+) -> LogicalResult[DecommissionResult]:
+    """Inventory or remove one guarded partition, retaining backing storage by default."""
+    operation = _request(
+        hmc,
+        teardown.TOOL_NAME,
+        request_id,
+        continuation,
+        lpar_name_or_uuid=lpar_name_or_uuid,
+        system_name_or_uuid=system_name_or_uuid,
+        ownership_override=ownership_override,
+        immediate=immediate,
+        storage_cleanup=storage_cleanup,
+    )
+    if dry_run and continuation != "none":
+        raise ValueError("dry_run cannot continue an operation")
+    if not isinstance(dry_run, bool) or any(
+        value is not None and not isinstance(value, bool)
+        for value in (ownership_override, immediate)
+    ):
+        raise ValueError("dry_run, ownership_override and immediate must be booleans")
+    if continuation == "lookup":
+        if exclusive_writer_window is not None:
+            raise ValueError("lookup accepts only request_id")
+        record, args = engine.lookup_snapshot(operation)
+    else:
+        if (
+            storage_cleanup is not None
+            and storage_cleanup not in teardown.STORAGE_CLEANUP
+        ):
+            raise ValueError("storage_cleanup must be retain or delete_owned")
+        if continuation == "none":
+            if not lpar_name_or_uuid or not system_name_or_uuid:
+                raise ValueError("decommission requires a partition and system")
+            operation = replace(
+                operation, arguments=teardown.new_arguments(operation.arguments)
+            )
+        if dry_run:
+            preview, _ = await teardown.preview_target(
+                hmc, operation.arguments, strict=True
+            )
+            return LogicalResult(None, decommission_result(preview), (), "complete")
+        operation, args = _bind(operation, continuation)
+        record = await _teardown(
+            hmc, operation, args, continuation, exclusive_writer_window
+        )
+    result = teardown.result_from_record(
+        record, delete_owned=teardown.deletes_owned(args)
+    )
+    return _logical(record, decommission_result(result))
+
+
+async def _teardown(
+    hmc: HMCClient,
+    operation: OperationRequest,
+    args: Mapping[str, Any],
+    continuation: str,
+    window: bool | None,
+) -> OperationRecord:
+    owned = teardown.deletes_owned(args)
+    if owned and continuation != "abandon" and window is not True:
+        raise ValueError("delete_owned requires exclusive_writer_window=True")
+    target = None
+    if operation.original_operation_id is None:
+        _, target = await teardown.preview_target(hmc, args, strict=True)
+    elif owned and continuation == "resume":
+        target = engine.recorded_partition(
+            operation.agent_id, operation.request_id, operation.tool
+        )
+        if target is None:
+            _, target = await teardown.preview_target(hmc, args, strict=True)
+
+    def borrow(_connection: str, _host: str) -> nullcontext[HMCClient]:
+        return nullcontext(hmc)
+
+    body = teardown.decommission_body(
+        args, borrow, authorized_vios=teardown.owned_vios(target)
+    )
+    return await _run(
+        hmc, operation, continuation, body, teardown.decommission_classifiers(borrow)
+    )

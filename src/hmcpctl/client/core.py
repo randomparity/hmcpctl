@@ -14,7 +14,8 @@ import logging
 import re
 import ssl
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from functools import partial
 from threading import Lock
 from typing import Any, Literal, Self, cast, get_args
@@ -460,6 +461,9 @@ class HMCClient(
     def __init__(self, config: HMCConfig) -> None:
         config.validate_credentials()
         self.config = config
+        self._write_observers: dict[
+            asyncio.Task[Any], Callable[[httpx.Response], None]
+        ] = {}
         self._session_token: str | None = None
         # Quick-property names per resource type, read once and kept for this
         # client's lifetime; None means a discovery read that yielded no names,
@@ -705,6 +709,20 @@ class HMCClient(
         except httpx.InvalidURL as exc:
             raise _invalid_url(method, exc) from exc
 
+    @contextmanager
+    def _observe_write(
+        self, observer: Callable[[httpx.Response], None]
+    ) -> Generator[None]:
+        """Bind a journalled write to its task. Child tasks never inherit observers."""
+        task = asyncio.current_task()
+        if task is None or task in self._write_observers:
+            raise RuntimeError("a journalled write requires its own caller task")
+        self._write_observers[task] = observer
+        try:
+            yield
+        finally:
+            del self._write_observers[task]
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """Send one REST request and normalize transport failures.
 
@@ -720,9 +738,18 @@ class HMCClient(
         try:
             request = self._build_request(method, path, **kwargs)
             response = await self._http.send(request, stream=True)
-            return await _read_bounded_response(
+            response = await _read_bounded_response(
                 response, self.config.max_response_bytes
             )
+            if (
+                method in {"PUT", "POST", "DELETE"}
+                and response.is_success
+                and self._write_observers
+            ):
+                task = asyncio.current_task()
+                if task is not None and task in self._write_observers:
+                    self._write_observers[task](response)
+            return response
         except httpx.InvalidURL as exc:
             raise _invalid_url(method, exc) from exc
         except httpx.TimeoutException as exc:

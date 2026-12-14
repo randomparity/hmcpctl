@@ -14,6 +14,7 @@ reads the profile by name; absence stays uncertain because a submitted job may l
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
@@ -142,7 +143,7 @@ async def classify_named_profile(
 
 def profile_write_classifier(
     values: Values,
-    open_client: Callable[[str, str], HMCClient],
+    open_client: Callable[[str, str], AbstractAsyncContextManager[HMCClient]],
 ) -> engine.Classifier:
     """Classify an open profile write by reading the profile back (ADR 0314 Decision 5)."""
 
