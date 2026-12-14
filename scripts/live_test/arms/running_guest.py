@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import stat
 import subprocess  # nosec B404 — candidate check failures only
 from copy import deepcopy
@@ -468,11 +469,19 @@ def _cpu_leaf(resource, field):
     return value
 
 
+def _quantity(value, *, units=False):
+    # Decimal also accepts underscores, exponents and Unicode digit aliases.
+    grammar = r"[0-9]+(?:[.][0-9]+)?" if units else r"[0-9]+"
+    if not isinstance(value, str) or not re.fullmatch(grammar, value):
+        raise ValueError("ST39 requires an unsigned ASCII decimal quantity")
+    return processor_move.bounded_processor_number(value, whole=not units)
+
+
 def _policy_number(resource, field, *, weight=False):
     value = _cpu_leaf(resource, field)
     if value is None and weight:
         return None
-    number = processor_move.bounded_processor_number(value, whole=True)
+    number = _quantity(value)
     if weight and number > 255:
         raise ValueError("ST39 requires an uncapped weight between 0 and 255")
     return number
@@ -506,19 +515,27 @@ def _check_runtime_cpu(resource):
     shared = "CurrentSharedProcessorConfiguration/"
     runtime = _cpu_leaf(resource, shared + "RuntimeProcessingUnits")
     current = _cpu_leaf(resource, shared + "CurrentProcessingUnits")
-    if processor_move.bounded_processor_number(
-        runtime
-    ) != processor_move.bounded_processor_number(current):
+    if _quantity(runtime, units=True) != _quantity(current, units=True):
         raise ValueError(
             "ST39 REST runtime entitlement differs from current processing units"
         )
+
+
+def _check_quantity_field(name, value):
+    if name.endswith(("ProcessingUnits", "VirtualProcessors")):
+        _quantity(value, units=name.endswith("ProcessingUnits"))
+    elif name in MEMORY_FIELDS.values() or (
+        name.endswith("EntitledMemory") and value not in (None, "auto")
+    ):
+        _quantity(value)
 
 
 def _check_original_fields(entry, resource, f, base_url):
     inventory._check_partition_resource(resource)
     for prefix, names in _SCALARS.items():
         for name in names:
-            _api_xml.scalar(resource, prefix + name)
+            value = _api_xml.scalar(resource, prefix + name)
+            _check_quantity_field(name, value)
     for link in entry.findall("{http://www.w3.org/2005/Atom}link"):
         if link.get("rel", "SELF").upper() == "SELF":
             _check_link(link.get("href"), f, base_url)

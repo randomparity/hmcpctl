@@ -172,6 +172,10 @@ class Guest:
             current["RuntimeUncappedWeight"] = "256"
         if self.raw_fault == "missing-weight":
             del current["RuntimeUncappedWeight"]
+        if self.raw_fault == f"{stage}-malformed-weight":
+            current["RuntimeUncappedWeight"] = "1_28"
+        if self.raw_fault == f"{stage}-malformed-pool":
+            pending["SharedProcessorPoolID"] = "0e1"
 
     def _runtime_cpu(self, resource, stage):
         cpu = resource["PartitionProcessorConfiguration"]
@@ -192,6 +196,8 @@ class Guest:
             shared["RuntimeProcessingUnits"] = "NaN"
         if fault == f"{stage}-runtime-missing":
             del shared["RuntimeProcessingUnits"]
+        if fault == f"{stage}-malformed-units":
+            shared["RuntimeProcessingUnits"] = "2e0"
 
     def _malformed(self, data, stage):
         fault = self.raw_fault
@@ -205,6 +211,8 @@ class Guest:
                 "<IsOperationInProgress>false</IsOperationInProgress>",
                 '<IsOperationInProgress text="false"/>',
             )
+        if fault == f"{stage}-malformed-memory":
+            data = data.replace("<CurrentMemory>2048", "<CurrentMemory>2_048")
         if fault == f"{stage}-namespace":
             data = data.replace("<CurrentMemory>", '<CurrentMemory xmlns="urn:other">')
         if fault == f"{stage}-processor":
@@ -1047,6 +1055,10 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
         "bad-pool",
         "bad-weight",
         "missing-weight",
+        "detail-malformed-weight",
+        "detail-malformed-pool",
+        "detail-malformed-units",
+        "detail-malformed-memory",
     ],
 )
 async def test_original_detail_identity(guest, fault):
@@ -1072,6 +1084,11 @@ async def test_original_detail_identity(guest, fault):
         (None, "?group=Other"),
         ("latin1", ""),
         ("GET-duplicate", ""),
+        ("GET-malformed-weight", ""),
+        ("GET-malformed-pool", ""),
+        ("GET-malformed-units", ""),
+        ("GET-malformed-memory", ""),
+        ("POST-malformed-weight", ""),
         ("GET-runtime", ""),
         ("GET-policy-mode", ""),
         ("GET-policy-pool", ""),
