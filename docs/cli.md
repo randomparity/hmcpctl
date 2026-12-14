@@ -9,6 +9,12 @@ used over SSH; this guide covers the `hmcpctl` application.
 The [bare-CEC LPAR recipe](recipes/bare-cec-lpar.md) walks a dedicated-I/O partition from
 create to delete.
 
+When a command maps to an operation outside the
+[0.3.0 core](compatibility.md#the-030-core-contract),
+the CLI prints one warning to stderr with its hardware history. If that history is
+unreadable, the warning advises reinstalling and the command continues. JSON stays
+on stdout. Core and unmapped commands omit this warning.
+
 ## Discover commands and repair input
 
 LPAR and storage help starts with inventory, then separates lifecycle, console,

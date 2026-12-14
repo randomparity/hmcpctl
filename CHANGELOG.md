@@ -1,29 +1,156 @@
 # Changelog
 
-All notable user-facing changes to this project are recorded in this file. The format is
-based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): changes collect under
-`[Unreleased]` in its usual categories until a release is cut. Each release's entry keeps those
-itemized changes and adds a scope statement, a **Verified** section naming the operations
-verified live for it, and a **Known issues** section, in the order set out under
-[Docs and changelog](docs/development.md#docs-and-changelog). The entry is also the GitHub
-release body.
-
-0.1.0 is the exception. As the first release it has no itemized changes: nothing shipped before
-it, and its pre-release development history is in the git history, not in this file.
-
-The six-name `hmcpctl.api` facade is defined by ADR 0118; record changes to it under ordinary
-release categories. Domain-module APIs remain pre-release and are not facade movement.
+Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Collect
+user-facing changes under Unreleased, including changes to the supported Python API.
+The first release has no itemized changes. From 0.3.0 onward the
+operator tests the exact candidate commit and publishes results with the
+[GitHub release](https://github.com/randomparity/hmcpctl/releases).
+See [release preparation](docs/development.md#docs-and-changelog).
 
 ## [Unreleased]
 
+The Unreleased comparison and 0.3.0 release links depend on publication of v0.3.0.
+Until then, see
+[changes since v0.2.0](https://github.com/randomparity/hmcpctl/compare/v0.2.0...HEAD).
+
+## [0.3.0] - 2026-12-14
+
+**Candidate prepared on this date.** The publication date and hardware results belong
+to the GitHub release. This entry describes intended coverage.
+
+The [45 core operations](docs/adr/0454-consumer-driven-release-verification.md#decision)
+cover a simple LPAR lifecycle from inventory and ownership through resizing, installation,
+power, console access and deletion. The
+[compatibility guide](docs/compatibility.md#the-030-core-contract)
+explains how the contract applies to Python, MCP and CLI users. Qualification requires
+the full set of scenarios, including a fresh saved profile and directed network boot,
+on the exact commit the operator tags.
+
+### Known issues
+
+- MCP clients restricted to listed tools cannot call the search or invocation gateways.
+  Inventory via `hmc_inventory`, planning, reconfiguration and operation status
+  are also absent from the default list.
+- A successful power job alone says nothing about installer progress. On HMC V10R3,
+  an activated partition in SMS can refuse a dynamic resource change. That refusal
+  blocks qualification of the affected scenario.
+- Creating storage in a volume group can overwrite concurrent changes. Coordinate
+  writers through provisioning and cleanup. Interrupted writes can leave resources
+  allocated. Reconcile them before retrying.
+
+The 177 operations below are outside the core. They remain available subject to their
+guards, with no release promise. The lists group operation IDs by the
+[hardware history](docs/capabilities/hardware-history.md) packaged at preparation.
+For each ID in the first group, an earlier commit has a successful observation.
+The second group has none recorded. Use `hmcpctl capabilities --json` for dates and provenance.
+
+#### hardware-verified (79)
+
+- `adapter.add_vfc`, `adapter.add_vscsi`, `adapter.delete`, `adapter.get`, `adapter.list`
+- `boot_order.clear`
+- `cluster.get_pool`
+- `console.info`, `console.list_resources`
+- `health.fleet`
+- `inventory.logical`
+- `io_slot.list`
+- `lpar.get_memopt_score`, `lpar.get_minimum_affinity_policy`, `lpar.get_msp`,
+  `lpar.get_proc_compat`, `lpar.list_memopt_scores`, `lpar.modify`, `lpar.plan_memopt_scores`,
+  `lpar.plan`, `lpar.reconfigure`, `lpar.rename`, `lpar.set_proc_compat`, `lpar.summary`
+- `lpar_profile.backup`, `lpar_profile.sync`
+- `media.create`, `media.get_repository`, `media.resize_repository`
+- `memory_pool.list`
+- `metrics.aggregated_links`, `metrics.aggregated`, `metrics.processed_links`, `metrics.processed`
+- `network.create_network`, `network.delete_network`, `network.list_bridges`,
+  `network.list_networks`, `network.list_sea`
+- `pcie.assign_dedicated_slot`, `pcie.list_dedicated_slots`, `pcie.list_sriov_physical_ports`,
+  `pcie.unassign_dedicated_slot`
+- `pcm.get_preferences`, `pcm.set_preferences`
+- `placement.find`
+- `pmem.create_volume`, `pmem.delete_volume`, `pmem.get_volume`, `pmem.list_volumes`,
+  `pmem.rename_volume`
+- `processor_pool.get`, `processor_pool.list`
+- `remote_access.get`
+- `resource_group.list_memopt_scores`, `resource_group.plan_memopt_scores`
+- `resource_role.list`
+- `snapshot.capture`
+- `storage.attach_disk`, `storage.extend_disk`, `storage.list_mappings`
+- `system.get_memopt_score`, `system.get_proc_compat_modes`, `system.plan_memopt_score`,
+  `system.summary`
+- `task_role.list`
+- `template.get`, `template.list`
+- `tools.invoke`
+- `user.create`, `user.delete`, `user.get`, `user.list`
+- `vios.backup`, `vios.list_backups`, `vios.restore`
+- `vios_label.create_vfc_group`, `vios_label.remove_vfc_group`, `vios_label.update_vfc_group`
+
+#### never-on-hardware (98)
+
+- `adapter.update_network`
+- `cluster.create_logical_unit`, `cluster.delete_logical_unit`, `cluster.list_pools`,
+  `cluster.list`
+- `command.run`
+- `config.list_hosts`
+- `lpar.configure_reporting`, `lpar.configure_security_policy`, `lpar.configure_vtpm`,
+  `lpar.configure`, `lpar.dump_restart`, `lpar.get_reporting_settings`,
+  `lpar.get_security_policy`, `lpar.get_settings`, `lpar.get_vtpm_settings`, `lpar.migrate_abort`,
+  `lpar.migrate_affinity`, `lpar.migrate_recover`, `lpar.migrate_validate`, `lpar.migrate`,
+  `lpar.move_memory`, `lpar.move_processors`, `lpar.remote_restart`,
+  `lpar.reset_memory_statistics`, `lpar.set_accelerator_qos`, `lpar.set_minimum_affinity_policy`,
+  `lpar.set_msp`, `lpar.switch_paging_vios`
+- `lpar_profile.delete_backup`, `lpar_profile.delete`, `lpar_profile.list_backups`,
+  `lpar_profile.list`, `lpar_profile.read`, `lpar_profile.restore`, `lpar_profile.set_default`,
+  `lpar_profile.update`
+- `media.create_repository`, `media.delete_repository`, `media.load`, `media.unload`
+- `memory_pool.remove`
+- `network.list_fc_ports`
+- `operation.status`
+- `permissions.describe`
+- `processor_pool.update`
+- `remote_access.configure`
+- `snapshot.assess_affinity`, `snapshot.inspect`, `snapshot.validate`
+- `sriov.set_mode`
+- `storage.create_volume_group`, `storage.delete_volume_group`, `storage.extend_volume_group`,
+  `storage.list_physical_volumes`, `storage.reduce_volume_group`
+- `system.modify`, `system.power_off`, `system.power_on`
+- `system_profile.activate`, `system_profile.create`, `system_profile.delete`,
+  `system_profile.list`, `system_profile.update`
+- `template.deploy`
+- `tools.search`
+- `update.console`, `update.firmware`, `update.list_ptfs`, `update.vios`
+- `upgrade.vios`
+- `user.modify`
+- `vios.configure_security_policy`, `vios.configure_vtpm`, `vios.create`, `vios.delete`,
+  `vios.get_security_policy`, `vios.get_vtpm_settings`, `vios.get`, `vios.install`,
+  `vios.power_off`, `vios.power_on`, `vios.read_boot_order`, `vios.set_boot_order`
+- `vios_label.list_fc_ports`, `vios_label.list_vfc_groups`, `vios_label.remove_fc_port`,
+  `vios_label.set_fc_port`
+- `vios_profile.delete`, `vios_profile.list`, `vios_profile.read`, `vios_profile.save_current`,
+  `vios_profile.set_default`, `vios_profile.update`
+- `vnic.add`, `vnic.list`, `vnic.remove`, `vnic.update_policy`
+
 ### Added
 
+- [`hmcpctl.api`](docs/python-api.md) now exposes 45 operations alongside the six
+  connection exports. The 19 reads, 13 lifecycle mutations, eight installation and
+  power operations and five workflows use the caller's authenticated client. Their
+  public types and exceptions are part of the supported API. Keep job handles for
+  explicit waits. For journalled workflows, inspect `next_action` before resuming.
+- `hmcpctl lpars provision --install` takes a JSON installer request. Use
+  `--boot deferred` to attach a console before continuing with the original request ID
+  and `--continuation boot`. Boot and resume require a fresh writer-window assertion.
+- `hmc_power_on_lpar` supports directed static IPv4 network boot on an inactive
+  AIX/Linux partition. It needs a saved profile with a unique matching MAC address,
+  an allowlisted server and an MCP grant that enables `allow_netboot`.
+- `hmc_list_shared_processor_pools`, `hmc_get_shared_processor_pool` and
+  `hmc_update_shared_processor_pool` expose pool inventory and non-default pool updates
+  with readback. The CLI equivalents are `processor-pools list`, `get` and `update`.
+  Creation and modification can assign a shared partition to a configured pool.
 - `hmc_list_physical_volumes`, with CLI `storage list-pvs`, lists a VIOS's physical volumes
   and classifies each disk as `free`, `volume_group`, `mapped` or `unknown` (#2102, ADR 0402).
   It reads only the guarded VIOS, volume-group and mapping GETs. A disk is `free` only when the
   VIOS is running with RMC active, no group or mapping claims it, the VIOS reports it available,
   and it is neither Fibre Channel nor iSCSI backed. Anything the data cannot prove is
-  `unknown` with a reason. It does not check other VIOSes, and it is not verified live yet.
+  `unknown` with a reason. It checks only the selected VIOS.
 - `hmc_extend_virtual_disk` and `hmc_resize_media_repository`, with CLI `storage extend-disk`
   and `storage resize-media-repo`, grow a virtual disk or the media repository to a target
   size in whole GiB (#1979, ADR 0399). Growth is permanent and shrinking is refused. Each
@@ -31,7 +158,7 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
   number of the group's physical partitions, which it reads with `lsvg` over the HMC CLI.
   The result is verified by readback. A failure after the write is sent is reported as
   possibly applied and is never retried. A mapped disk's client partitions must pass the
-  ownership check and must rescan to see the new size. Neither operation is verified live yet.
+  ownership check and must rescan to see the new size.
 - `hmc_extend_volume_group`, `hmc_reduce_volume_group` and `hmc_delete_volume_group`, with CLI
   `storage extend-vg`, `storage reduce-vg` and `storage delete-vg`, change VIOS volume groups
   (#2052, ADR 0379). Extend requires eligible free disks. Reduce and delete require an
@@ -66,8 +193,21 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 
 ### Changed
 
+- MCP `tools/list` now exposes permitted core tools. The full catalog still includes
+  non-core tools. Clients can call permitted tools by name or use `hmc_invoke_tool`
+  for eligible targets. Gateway access still requires a grant.
+- CLI commands mapped to non-core operations warn on stderr with their hardware
+  history. Core commands and unmapped commands omit this warning. JSON stays on stdout.
+- `hmcpctl capabilities` and the tool reference separate implementation from
+  append-only hardware history. Historical results retain their original commit.
+  The published release matrix establishes exact-tag coverage. The old closure
+  fingerprints, age checks and promotion process no longer govern releases.
+- Redirected inventory TSV escapes control and Unicode format characters. Decode
+  field escapes when consuming that output (ADRs 0404 and 0417).
+- LPAR creation now lets the HMC apply its trusted system key rule when a request
+  combines simplified remote restart with a nonzero keystore (ADR 0377).
 - Runtime dependency floors rise to `asyncssh>=2.24.2`, `httpx>=0.29.0`, `pydantic>=2.14.4` and
-  `pydantic-settings>=2.16.4`. The `app` extra now pins `typer==0.29.3`, up from 0.28.0, and
+  `pydantic-settings>=2.16.4`. The `app` extra now pins `typer==0.29.3`, up from 0.27.3, and
   `uvicorn==0.55.0`, up from 0.54.0 (#2196).
 
 - Native IBM i (OS400) creation without `physical_io.console_slot` is refused before any write,
@@ -82,10 +222,15 @@ release categories. Domain-module APIs remain pre-release and are not facade mov
 - `hmc_add_vscsi_adapter` and `hmc_add_vfc_adapter` refuse, before sending anything, a
   `vios_partition_id` that is not exactly one VIOS on the client partition's managed system.
 - The `app` extra now pins `fastmcp-slim[server]==4.2.6`, up from 4.1.4; `mcp` and `mcp-types`
-  stay at 2.3.0, their newest releases.
+  stay at 2.3.0.
 
 ### Fixed
 
+- Provisioning can widen the reference-code search when newer codes crowd out the
+  pre-boot baseline. An incomplete history without boot evidence requires operator
+  attention (ADR 0388).
+- Installer-media detach checks authorization against the provisioned VIOS. A
+  continuation must refer to the original operation (ADR 0392).
 - `hmc_add_vfc_adapter` sends `kb="CUR"` on its connecting fields. V10R3 refused the old
   `kb="CUD"` document with REST0001, so the add never succeeded.
 - `hmcpctl` and `python -m hmcpctl` no longer print `CryptographyDeprecationWarning:
@@ -751,6 +896,7 @@ tool. `just verification-report` prints every operation's current state, and
 - Builds report the static version `0.1.0` regardless of commit; git-derived dev versions are
   planned (#1471).
 
-[unreleased]: https://github.com/randomparity/hmcpctl/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/randomparity/hmcpctl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/randomparity/hmcpctl/releases/tag/v0.3.0
 [0.2.0]: https://github.com/randomparity/hmcpctl/releases/tag/v0.2.0
 [0.1.0]: https://github.com/randomparity/hmcpctl/releases/tag/v0.1.0

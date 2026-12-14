@@ -18,6 +18,10 @@ The bare package includes the Python facade. The `app` extra is needed
 only for the CLI and MCP server. Configure the
 [HMC environment variables](environment-variables.md) before connecting.
 
+The [0.3.0 core contract](compatibility.md#the-030-core-contract) expands the facade
+beyond the connection API in v0.2.0. Use the guide at your installed tag when working
+with an older version.
+
 ## Stable connection API
 
 `hmcpctl.api` supports six connection exports and 19 read operations, plus
@@ -418,5 +422,5 @@ report = await fetch_capacity_report(hmc)
 The consumer-facing domain leaves declare their exports in `__all__`. A star import
 selects those names. Existing explicit imports continue to resolve.
 
-Use `hmcpctl.api` for the supported reads and mutations listed above. The original connection
-boundary is documented in [ADR 0118](adr/0118-core-library-facade.md).
+Use `hmcpctl.api` for the supported reads, mutations and workflows listed above. The original
+connection boundary is documented in [ADR 0118](adr/0118-core-library-facade.md).

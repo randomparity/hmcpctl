@@ -17,11 +17,15 @@ If you are upgrading from the former `hmc-mcp` package, first follow the
 
 ### Until the first project release on PyPI
 
-Install from a [release tag](https://github.com/randomparity/hmcpctl/releases).
+Check the [published releases](https://github.com/randomparity/hmcpctl/releases) first.
+**Use the v0.3.0 examples below only after publication.** Until then, replace
+`v0.3.0` with `v0.2.0` in each command or dependency and follow the README from
+that tag. The older release has a smaller Python API and a different MCP tool list.
+
 For the CLI and MCP server, use [uv](https://docs.astral.sh/uv/) with the app extra:
 
 ```bash
-git clone --branch v0.2.0 https://github.com/randomparity/hmcpctl.git
+git clone --branch v0.3.0 https://github.com/randomparity/hmcpctl.git
 cd hmcpctl
 uv tool install --python 3.11 '.[app]'
 hmcpctl --help
@@ -30,14 +34,15 @@ hmcpctl --help
 If your shell cannot find `hmcpctl`, run `uv tool update-shell` and open a new
 terminal. For development, use [the contributor setup](https://github.com/randomparity/hmcpctl/blob/main/CONTRIBUTING.md).
 
-For the Python library, pin the verified release tag in your project's dependencies.
+For the Python library, pin a published tag in your project's dependencies.
+Use the following v0.3.0 pins after publication.
 The [Python library guide](https://github.com/randomparity/hmcpctl/blob/main/docs/python-api.md) describes the API compatibility contract.
 
 ```toml
-dependencies = ["hmcpctl @ git+https://github.com/randomparity/hmcpctl@v0.2.0"]
+dependencies = ["hmcpctl @ git+https://github.com/randomparity/hmcpctl@v0.3.0"]
 ```
 
-With uv, `uv add --raw "hmcpctl @ git+https://github.com/randomparity/hmcpctl@v0.2.0"`
+With uv, `uv add --raw "hmcpctl @ git+https://github.com/randomparity/hmcpctl@v0.3.0"`
 records the Git dependency in your published metadata. Without `--raw`, uv records the source
 in `[tool.uv.sources]`, which other installers cannot use.
 
@@ -61,9 +66,11 @@ uv tool install 'hmcpctl[app]'   # as an isolated command-line tool
 You need network access to an HMC and an HMC account with permissions for your
 intended operations. The project targets HMC V8–V11; individual operations have
 [version and firmware limits](https://github.com/randomparity/hmcpctl/blob/main/docs/compatibility.md).
-Release 0.2.0 claims nine operations of the logical LPAR workflow, which its MCP server
-lists as primary tools; the [compatibility page](https://github.com/randomparity/hmcpctl/blob/main/docs/compatibility.md#what-020-claims) names them
-and shows how to check whether each, or any other operation, is live-verified.
+The [0.3.0 core contract][030] covers 45 operations for managing an LPAR
+from inventory through deletion.
+Check the published release matrix for hardware results at the exact tag commit.
+
+[030]: https://github.com/randomparity/hmcpctl/blob/main/docs/compatibility.md#the-030-core-contract
 
 For one HMC, set the connection environment in your shell:
 

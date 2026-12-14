@@ -28,3 +28,18 @@ def test_latest_release_tag_has_a_changelog_entry() -> None:
         f"release tag v{version} has no '## [{version}]' entry in CHANGELOG.md; a "
         "release cannot ship unrecorded"
     )
+
+
+def test_v030_candidate_entry() -> None:
+    changelog = (_REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading = "## [0.3.0] - 2026-12-14"
+    assert heading in changelog.splitlines()
+    entry = changelog.split(heading, 1)[1].split("\n## [", 1)[0]
+    assert re.findall(r"^### (.+)$", entry, re.MULTILINE) == [
+        "Known issues",
+        "Added",
+        "Changed",
+        "Fixed",
+    ]
+    repository = "https://github.com/randomparity/hmcpctl"
+    assert f"[0.3.0]: {repository}/releases/tag/v0.3.0" in changelog.splitlines()

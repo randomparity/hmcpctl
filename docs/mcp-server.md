@@ -112,9 +112,11 @@ Work can continue after the call returns. Repeating the request returns the same
 ([Logical operation state](#logical-operation-state)). Each logical tool runs its steps as the
 specialist tools it names, so the policy must permit those too. The sections below and
 [External-management holds](#external-management-holds) describe each tool; the
-[MCP tool reference](tools/index.md) has every parameter. The 0.2.0 release claim names nine
-of these tools; [what 0.2.0 claims](compatibility.md#what-020-claims) lists them and shows how
-to check whether each is live-verified.
+[MCP tool reference](tools/index.md) has every parameter.
+The [0.3.0 core contract](compatibility.md#the-030-core-contract)
+includes provision, power, inspect, host handoff and decommission. Clients that relied
+on [0.2.0 discovery](compatibility.md#what-020-claims) need a way to call unlisted tools
+by name, including the gateways.
 
 ### Tool search and invocation
 

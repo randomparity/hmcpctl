@@ -2,6 +2,32 @@
 
 [Documentation index](index.md)
 
+## The 0.3.0 core contract
+
+The [45 core operation IDs](adr/0454-consumer-driven-release-verification.md#decision)
+cover inventory, creation and ownership, resource changes, ISO and network boot,
+job tracking, power, console capture and teardown. Five logical operations combine
+steps for provisioning, power, inspection, host handoff and decommissioning.
+
+- **Python.** Use [`hmcpctl.api`](python-api.md) for the six connection exports and
+  the 45 operations with their supported types and errors. Pass your authenticated
+  client, retain job handles and wait explicitly. Domain imports remain pre-release.
+- **MCP.** [Default discovery](tools/index.md#listed-by-default) shows the core tools
+  permitted by the active policy. Clients restricted to listed tools lose discovery
+  of planning, reconfiguration, operation status and the gateways themselves.
+  Clients that can call known names can still use permitted unlisted tools.
+  [Gateway restrictions](mcp-server.md#tool-search-and-invocation) still apply.
+- **CLI.** A command mapped to a non-core operation warns on stderr with its hardware
+  history. JSON stays on stdout. Core and unmapped commands give no history warning.
+  Silence alone cannot establish release coverage.
+
+This is intended coverage. Look for the filtered matrix on the
+[GitHub release](https://github.com/randomparity/hmcpctl/releases) for results at the
+exact annotated tag commit. Check the scenarios and postconditions, especially fresh
+profile creation and directed network boot. A successful power job alone cannot
+establish that an installer started or that the guest is ready. Non-core operations
+remain available subject to their guards, without a release promise.
+
 ## What 0.2.0 claims
 
 hmcpctl 0.2.0 serves the logical LPAR workflow through the primary MCP catalog: the tools an
@@ -37,10 +63,10 @@ live run asserted, which the ledger lists for each observation.
 specialist tool ship in 0.2.0 without a live-verification claim. That includes the 15
 system, LPAR, job and dedicated-PCIe operations
 [0.1.0 claimed](https://github.com/randomparity/hmcpctl/blob/v0.1.0/docs/compatibility.md#what-010-supports):
-0.2.0 does not claim them again. Some unclaimed operations may still read `current` in the
-report; the release does not claim them.
+0.2.0 does not claim them again. The old report could mark an unclaimed operation
+`current`. That label belonged to the 0.2.0 evidence policy.
 
-### Check an operation's state
+## Check an operation's state
 
 ```sh
 hmcpctl capabilities
