@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
+from hmcpctl._api_adapter_evidence import prove_empty
 from hmcpctl._api_inventory import _check_identity
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_xml import created_document, flatten, observed_feed, scalar
@@ -110,7 +111,9 @@ def _entry(
     return row
 
 
-async def _inventory(hmc: HMCClient, target: MutationTarget) -> list[_Row]:
+async def _inventory(
+    hmc: HMCClient, target: MutationTarget, *, corroborate: bool = False
+) -> list[_Row]:
     path = _path(target.uuid)
     response = await hmc._request_with_uuid_path_arguments(
         "GET",
@@ -118,12 +121,13 @@ async def _inventory(hmc: HMCClient, target: MutationTarget) -> list[_Row]:
         uuid_path_arguments={"lpar_uuid": target.uuid},
         headers=hmc._uom_headers(_KIND),
     )
+    entries = observed_feed(response, path, _TAG, require_body=not corroborate)
+    if response.status_code == 204:
+        await prove_empty(hmc, target, response, "eth")
     try:
         rows = [
             _entry(element, resource, target, str(response.request.url))
-            for element, resource in observed_feed(
-                response, path, _TAG, require_body=True
-            )
+            for element, resource in entries
         ]
     except ValueError as exc:
         raise HMCError("Ambiguous network inventory. Refresh the partition.") from exc
@@ -144,9 +148,10 @@ def _identity(row: _Row) -> NetworkAdapterIdentity:
 
 
 async def network_identities(
-    hmc: HMCClient, target: MutationTarget
+    hmc: HMCClient, target: MutationTarget, *, corroborate: bool = False
 ) -> tuple[NetworkAdapterIdentity, ...]:
-    return tuple(_identity(row) for row in await _inventory(hmc, target))
+    rows = await _inventory(hmc, target, corroborate=corroborate)
+    return tuple(_identity(row) for row in rows)
 
 
 def _matches(identity: NetworkAdapterIdentity, spec: ClientNetworkAdapterSpec) -> bool:
@@ -265,7 +270,9 @@ async def add_network_adapter(
     await authorize_lpar_mutation(
         hmc, target.system, target.name, ownership_override=ownership_override
     )
-    baseline = adapters._network_inventory_identities(await _inventory(hmc, target))
+    baseline = adapters._network_inventory_identities(
+        await _inventory(hmc, target, corroborate=True)
+    )
     response, consistent = await _add(hmc, target, spec)
     row = (
         await _correlate(hmc, target, spec, baseline, response) if consistent else None

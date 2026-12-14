@@ -8,6 +8,7 @@ from decimal import Decimal
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 from hmcpctl import _api_inventory as inventory
+from hmcpctl._api_adapter_evidence import prove_empty
 from hmcpctl._api_network import check_adapter_owner, network_identities
 from hmcpctl._api_storage_mutations import scoped_mappings
 from hmcpctl._api_xml import flatten, observed_feed, scalar
@@ -148,7 +149,9 @@ def _saved(target: MutationTarget, profile: Element) -> _Fields:
     return fields
 
 
-async def _scsi(hmc: HMCClient, target: MutationTarget) -> dict[int, _Scsi]:
+async def _scsi(
+    hmc: HMCClient, target: MutationTarget, *, corroborate: bool = False
+) -> dict[int, _Scsi]:
     kind = "VirtualSCSIClientAdapter"
     path = f"/rest/api/uom/LogicalPartition/{target.uuid}/{kind}"
     response = await hmc._request_with_uuid_path_arguments(
@@ -157,7 +160,9 @@ async def _scsi(hmc: HMCClient, target: MutationTarget) -> dict[int, _Scsi]:
         uuid_path_arguments={"lpar_uuid": target.uuid},
         headers=hmc._uom_headers(kind),
     )
-    rows = observed_feed(response, path, N + kind, require_body=True)
+    rows = observed_feed(response, path, N + kind, require_body=not corroborate)
+    if response.status_code == 204:
+        await prove_empty(hmc, target, response, "scsi")
     clients = {}
     identities = set()
     for entry, node in rows:
@@ -264,14 +269,15 @@ async def _current(hmc: HMCClient, target: MutationTarget) -> tuple[_Fields, _Fi
     )
     slots = {}
     identities: _Fields = {"PartitionState": state}
-    for row in await network_identities(hmc, target):
+    inactive = state == "not activated"
+    for row in await network_identities(hmc, target, corroborate=inactive):
         if not row.slot_number or row.slot_number in slots:
             raise ValueError("Missing or duplicate Ethernet slot")
         slot = row.slot_number
         slots[slot] = "ethernet"
         identities[f"ethernet[{slot}].uuid"] = row.uuid
         _ethernet(fields, slot, row.mac, row.port_vlan_id, row.virtual_switch_id)
-    clients = await _scsi(hmc, target)
+    clients = await _scsi(hmc, target, corroborate=inactive)
     for slot, (uuid, server, remote) in clients.items():
         identities[f"scsi[{slot}].uuid"] = uuid
         if slot in slots:
