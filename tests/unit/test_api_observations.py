@@ -5,7 +5,10 @@ from lifecycle_fixtures import (
     FRAME,
     LPAR,
     MAPPING,
+    OTHER,
     PART,
+    PARTITION,
+    PARTITIONS,
     SYSTEM,
     VIOS,
     VIOS_PATH,
@@ -32,6 +35,47 @@ def _inventory(router, monkeypatch):
     return router.get(VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping").respond(
         200, text=detail
     )
+
+
+@pytest.mark.parametrize("action", ["inspect", "prepare", "release"])
+async def test_unrelated_parent(mock_hmc, monkeypatch, action):
+    _inventory(mock_hmc, monkeypatch)
+    async with client() as hmc:
+
+        async def prepare():
+            return await api.prepare_host_handoff(
+                hmc,
+                LPAR,
+                action="prepare",
+                system_name_or_uuid=SYSTEM,
+                hold=True,
+                consumer_label="first",
+            )
+
+        held = (await prepare()).hold if action == "release" else None
+        listing = mock_hmc.get(PARTITIONS).respond(
+            200, text=feed(PARTITION.replace(SYSTEM, OTHER))
+        )
+        with pytest.raises(api.HMCError, match="parent"):
+            if held:
+                await api.prepare_host_handoff(
+                    hmc,
+                    LPAR,
+                    action="release",
+                    system_name_or_uuid=SYSTEM,
+                    hold_id=held.hold_id,
+                )
+            elif action == "prepare":
+                await prepare()
+            else:
+                await api.inspect_lpar(
+                    hmc, "lpar", system_name_or_uuid=SYSTEM, include=("rmc",)
+                )
+        listing.respond(200, text=feed(PARTITION))
+        current = await api.prepare_host_handoff(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, action="prepare"
+        )
+        assert current.hold == held
 
 
 async def test_inspect_mapping(mock_hmc, monkeypatch):

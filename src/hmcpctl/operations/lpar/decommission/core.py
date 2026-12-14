@@ -442,10 +442,23 @@ def _guarded(child: dict[str, Any]) -> dict[str, Any]:
     return child
 
 
+async def workflow_partitions(
+    hmc: HMCClient, system_uuid: str, *, strict: bool
+) -> list[dict[str, Any]]:
+    if not strict:
+        return await hmc.list_logical_partitions(system_uuid)
+    from hmcpctl._api_inventory import _partitions
+
+    rows = await _partitions(hmc, system_uuid, "LogicalPartition", require_body=True)
+    if any(not row.uuid for row, _ in rows):
+        raise HMCError("Unidentified logical partition in scoped inventory.")
+    return [dict(row.raw) for row, _ in rows]
+
+
 async def resolve_target_lpar(
-    hmc: HMCClient, system_uuid: str, lpar_name_or_uuid: str
+    hmc: HMCClient, system_uuid: str, lpar_name_or_uuid: str, *, strict: bool = False
 ) -> dict[str, Any]:
-    children = await hmc.list_logical_partitions(system_uuid)
+    children = await workflow_partitions(hmc, system_uuid, strict=strict)
     if is_uuid(lpar_name_or_uuid):
         matches = _children_matching_uuid(children, lpar_name_or_uuid)
         if len(matches) == 1:
@@ -485,9 +498,12 @@ async def _resolve_inventory_identity(
     lpar_name_or_uuid: str,
     *,
     ownership_override: bool,
+    strict: bool,
 ) -> _ResolvedInventoryIdentity:
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
-    child = await resolve_target_lpar(hmc, system_uuid, lpar_name_or_uuid)
+    child = await resolve_target_lpar(
+        hmc, system_uuid, lpar_name_or_uuid, strict=strict
+    )
     lpar_uuid = _text(child.get("UUID"))
     if lpar_uuid is None:
         raise ValueError("Resolved LPAR child is missing its UUID.")
@@ -508,9 +524,17 @@ async def _resolve_inventory_identity(
 
 
 async def _partition_snapshot(
-    hmc: HMCClient, lpar_uuid: str, fallback_name: str
+    hmc: HMCClient, lpar_uuid: str, fallback_name: str, *, strict_system: str | None
 ) -> tuple[str, int | None, str | None]:
-    lpar = await hmc.get_logical_partition(lpar_uuid)
+    if strict_system:
+        from hmcpctl._api_inventory import _detail
+
+        detail = await _detail(hmc, (lpar_uuid, fallback_name), strict_system)
+        if detail is None:
+            raise HMCError("Missing partition detail. Refresh scoped inventory.")
+        lpar = dict(detail[0].raw)
+    else:
+        lpar = await hmc.get_logical_partition(lpar_uuid)
     resource = _resource(lpar)
     partition_name = _text(resource.get("PartitionName")) or fallback_name
     partition_id = _as_int(resource.get("PartitionID"))
@@ -982,10 +1006,14 @@ async def _inventory(
         system_name_or_uuid,
         lpar_name_or_uuid,
         ownership_override=ownership_override,
+        strict=strict,
     )
     lpar_uuid = identity.lpar_uuid
     partition_name, partition_id, state = await _partition_snapshot(
-        hmc, lpar_uuid, identity.lpar_name
+        hmc,
+        lpar_uuid,
+        identity.lpar_name,
+        strict_system=identity.system_uuid if strict else None,
     )
     adapters = await _inventory_adapters(hmc, lpar_uuid)
     storage = await _inventory_storage_mappings(

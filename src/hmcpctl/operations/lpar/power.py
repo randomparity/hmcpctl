@@ -35,6 +35,7 @@ from ..logical.engine import (
 )
 from ..logical.models import EffectRecord
 from .activation import ACTIVATED_STATES, submit_power_off
+from .decommission.core import workflow_partitions
 from .ownership import resolve_and_authorize_lpar_mutation
 
 __all__ = ["PowerAction", "PowerMode"]
@@ -97,13 +98,15 @@ def _match(entries: list[dict[str, Any]], selector: str) -> list[dict[str, Any]]
 
 
 async def _resolve_and_authorize_power_target(
-    hmc: HMCClient, system: str, lpar: str
+    hmc: HMCClient, system: str, lpar: str, *, strict: bool
 ) -> tuple[str, str, dict[str, Any]]:
     """Resolve the target, enforce configured ownership authorization, and return its entry."""
     try:
         # Lower-cased: the guard key must not depend on the caller's spelling (ADR 0094).
         system_uuid = (await resolve_system_uuid(hmc, system)).lower()
-        matches = _match(await hmc.list_logical_partitions(system_uuid), lpar)
+        matches = _match(
+            await workflow_partitions(hmc, system_uuid, strict=strict), lpar
+        )
     except (HMCError, ValueError, LookupError) as exc:
         raise OperationFailed(
             f"the managed system or its partition list could not be read ({type(exc).__name__})"
@@ -307,7 +310,9 @@ def power_body(
                     system_uuid,
                     lpar_uuid,
                     entry,
-                ) = await _resolve_and_authorize_power_target(hmc, system, lpar)
+                ) = await _resolve_and_authorize_power_target(
+                    hmc, system, lpar, strict=ctx.inline
+                )
                 ctx.guard(system_uuid, lpar_uuid)
                 state = _norm((entry.get("Resource") or {}).get("PartitionState"))
                 result = _result(action, mode, system_uuid, lpar_uuid, state)
@@ -348,7 +353,7 @@ def caller_power_check(
 ) -> engine.Classifier:
     async def check(ctx: OperationContext, effect: EffectRecord) -> Classification:
         system_uuid, uuid, _ = await _resolve_and_authorize_power_target(
-            hmc, system, lpar
+            hmc, system, lpar, strict=True
         )
         if ctx.partition != (system_uuid, uuid) or _lpar_uuid(effect) != uuid:
             return Classification("needs_attention")

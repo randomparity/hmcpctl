@@ -276,6 +276,7 @@ async def prepare_host_handoff(
             system=system_name_or_uuid,
             lpar=lpar_name_or_uuid,
             hold_id=hold_id,
+            strict=True,
         )
     else:
         result = await handoff.prepare_handoff(

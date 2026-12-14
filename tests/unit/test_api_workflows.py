@@ -209,6 +209,41 @@ async def test_complete_provision_request(mock_hmc, field):
         assert len(mock_hmc.calls) == calls
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["new", "resume", "decommission", "detail"])
+async def test_wrong_workflow_parent(mock_hmc, monkeypatch, stage):
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    mock_hmc.get(JOB_URL).respond(200, text=JOB.replace("RUNNING", "COMPLETED_OK"))
+    async with client() as hmc:
+        if stage == "resume":
+            first = await api.power_lpar(hmc, **_POWER)
+            assert first.next_action == "poll_jobs"
+        wrong = PARTITION.replace(SYSTEM, OTHER).replace("not activated", "running")
+        if stage == "detail":
+            mock_hmc.get(PART).respond(200, text=wrong)
+        else:
+            mock_hmc.get(PARTITIONS).respond(200, text=feed(wrong))
+        if stage in ("decommission", "detail"):
+            with pytest.raises(api.HMCError, match="parent"):
+                await api.decommission_lpar(
+                    hmc, LPAR, system_name_or_uuid=SYSTEM, request_id="id"
+                )
+        elif stage == "resume":
+            result = await api.power_lpar(
+                hmc, request_id="power", continuation="resume"
+            )
+            assert result.next_action == "operator"
+        else:
+            result = await api.power_lpar(hmc, **_POWER)
+            assert result.record.outcome == "failed"
+        assert put.call_count == int(stage == "resume")
+
+
 async def _done(ctx):
     return engine.BodyResult("completed")
 
@@ -865,6 +900,13 @@ async def test_provision_boot_observation(mock_hmc, monkeypatch, boot):
         "exclusive_writer_window": True,
     }
     async with client() as hmc:
+        mock_hmc.get(PARTITIONS).respond(
+            200, text=feed(partition.replace(SYSTEM, OTHER))
+        )
+        conflict = await workflows.provision_lpar(hmc, **resume)
+        assert conflict.next_action == "operator"
+        read.assert_not_awaited()
+        mock_hmc.get(PARTITIONS).respond(200, text=feed(partition))
         waiting = await workflows.provision_lpar(hmc, **resume)
         assert waiting.next_action == "observe_boot" and not waiting.pending_jobs
         assert (

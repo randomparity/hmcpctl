@@ -45,6 +45,7 @@ from hmcpctl.operations.lpar.creation.core import (
     _create_and_stamp_lpar,
     _creation_followup,
 )
+from hmcpctl.operations.lpar.decommission.core import workflow_partitions
 from hmcpctl.operations.lpar.ownership import (
     lpar_ownership_entry,
     parse_lpar_ownership_caller_token,
@@ -341,10 +342,15 @@ def _named(entries: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
 
 
 async def _stamp_state(
-    hmc: HMCClient, system_uuid: str, lpar_uuid: str, caller_token: str | None
+    hmc: HMCClient,
+    system_uuid: str,
+    lpar_uuid: str,
+    caller_token: str | None,
+    *,
+    strict: bool,
 ) -> str:
     """``ours``, ``absent`` or ``foreign``, from the partition's description."""
-    entries = await hmc.list_logical_partitions(system_uuid)
+    entries = await workflow_partitions(hmc, system_uuid, strict=strict)
     found = [e for e in entries if str(e.get("UUID") or "").lower() == lpar_uuid]
     if len(found) != 1:
         raise HMCError(f"LPAR {lpar_uuid} is not in its system's partition list")
@@ -600,7 +606,7 @@ class _Run:
         )
         if self.ctx.inline and self.ctx.continuation != "none":
             state = await _stamp_state(
-                self.hmc, system_uuid, lpar_uuid, self.request.caller_token
+                self.hmc, system_uuid, lpar_uuid, self.request.caller_token, strict=True
             )
             if state != "ours":
                 raise HMCError("the original partition ownership is unconfirmed")
@@ -970,7 +976,9 @@ class _Run:
 
     async def _write_stamp(self, system_uuid: str, lpar_uuid: str) -> dict[str, Any]:
         token = self.request.caller_token
-        state = await _stamp_state(self.hmc, system_uuid, lpar_uuid, token)
+        state = await _stamp_state(
+            self.hmc, system_uuid, lpar_uuid, token, strict=self.ctx.inline
+        )
         if state == "foreign":
             raise HMCError(f"LPAR {lpar_uuid} carries another agent's ownership stamp")
         if state == "absent":
@@ -981,7 +989,9 @@ class _Run:
                 {"Resource": {"PartitionName": self.request.name}},
                 caller_token=token,
             )
-            state = await _stamp_state(self.hmc, system_uuid, lpar_uuid, token)
+            state = await _stamp_state(
+                self.hmc, system_uuid, lpar_uuid, token, strict=self.ctx.inline
+            )
         if state != "ours":
             raise EffectNotApplied(
                 f"the ownership stamp did not land on LPAR {lpar_uuid}; a stamp is required"
@@ -1532,7 +1542,11 @@ def provision_classifiers(
             return Classification("needs_attention", reason="no guarded partition")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             state = await _stamp_state(
-                hmc, ctx.partition[0], _target_uuid(effect), request.caller_token
+                hmc,
+                ctx.partition[0],
+                _target_uuid(effect),
+                request.caller_token,
+                strict=ctx.inline,
             )
             agent = _agent(hmc)
         if state == "ours":

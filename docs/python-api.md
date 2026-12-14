@@ -290,9 +290,10 @@ Treat captured bytes as sensitive.
 
 Use `inspect_lpar(hmc, lpar, system_name_or_uuid=system)` for RMC state and
 reference codes. Select `include=("resources", "rmc", "profile_drift", "refcodes")`
-for every section. These are separate observations. Check each section's
-`source.status` and the resource section's `storage_source.status`. An unavailable
-source leaves the inventory uncertain. Check `unresolved_mappings` and use the
+for every section. These are separate observations. For included sections, check
+`rmc.source.status`, `refcodes.source.status`, `profile_drift.status` and
+`resources.storage_source.status`. An unavailable source leaves the inventory
+uncertain. Check `resources.unresolved_mappings` and use the
 typed client, adapter, target and backing identities before acting on a mapping.
 
 Call `prepare_host_handoff` with the same selectors and `action="prepare"`.

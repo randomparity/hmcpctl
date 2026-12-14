@@ -171,10 +171,12 @@ async def _read(tool: str, read: Awaitable[_T]) -> tuple[_T | None, SectionSourc
 
 
 async def _partition(
-    hmc: HMCClient, system: str, lpar: str
+    hmc: HMCClient, system: str, lpar: str, *, strict: bool
 ) -> tuple[str, dict[str, Any]]:
     system_uuid = await resolve_system_uuid(hmc, system)
-    return system_uuid.lower(), await resolve_target_lpar(hmc, system_uuid, lpar)
+    return system_uuid.lower(), await resolve_target_lpar(
+        hmc, system_uuid, lpar, strict=strict
+    )
 
 
 def _rmc(resource: dict[str, Any]) -> Rmc:
@@ -349,7 +351,7 @@ async def inspect_lpar(
     strict: bool = False,
 ) -> LparInspection:
     """Inspect one partition: the base read, then each section in *include*."""
-    system_uuid, entry = await _partition(hmc, system, lpar)
+    system_uuid, entry = await _partition(hmc, system, lpar, strict=strict)
     resource = entry.get("Resource") or {}
     uuid = str(entry["UUID"]).lower()
     name = optional_text(resource.get("PartitionName"))

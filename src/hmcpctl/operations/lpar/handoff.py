@@ -223,10 +223,10 @@ def _view(hold: Hold | None, agent_id: str, *, reveal: bool) -> HoldView | None:
 
 
 async def _resolve(
-    hmc: HMCClient, system: str, lpar: str
+    hmc: HMCClient, system: str, lpar: str, *, strict: bool
 ) -> tuple[str, dict[str, Any]]:
     system_uuid = (await resolve_system_uuid(hmc, system)).lower()
-    return system_uuid, await resolve_target_lpar(hmc, system_uuid, lpar)
+    return system_uuid, await resolve_target_lpar(hmc, system_uuid, lpar, strict=strict)
 
 
 def _failure(exc: Exception) -> str:
@@ -341,7 +341,7 @@ async def prepare_handoff(
     strict: bool = False,
 ) -> HandoffResult:
     """Read the handoff document, then place (given *consumer_label*) or find the hold."""
-    system_uuid, entry = await _resolve(hmc, system, lpar)
+    system_uuid, entry = await _resolve(hmc, system, lpar, strict=strict)
     uuid = str(entry["UUID"]).lower()
     resource = entry.get("Resource") or {}
     stamp = lpar_ownership_entry(entry)
@@ -386,10 +386,16 @@ async def prepare_handoff(
 
 
 async def release_handoff(
-    hmc: HMCClient, *, agent_id: str, system: str, lpar: str, hold_id: str | None
+    hmc: HMCClient,
+    *,
+    agent_id: str,
+    system: str,
+    lpar: str,
+    hold_id: str | None,
+    strict: bool = False,
 ) -> HandoffResult:
     """Drop the partition's hold; writes nothing to the HMC (ADR 0193 Decision 1)."""
-    system_uuid, entry = await _resolve(hmc, system, lpar)
+    system_uuid, entry = await _resolve(hmc, system, lpar, strict=strict)
     released = holds.release_hold(
         system_uuid, str(entry["UUID"]).lower(), agent_id=agent_id, hold_id=hold_id
     )
