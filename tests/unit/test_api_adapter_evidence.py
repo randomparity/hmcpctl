@@ -14,6 +14,7 @@ from lifecycle_fixtures import (
     client,
     feed,
     fleet,
+    frame_summaries,
 )
 
 from hmcpctl._api_network import add_network_adapter
@@ -149,4 +150,15 @@ async def test_refuse_conflicting_mtms(mock_hmc, monkeypatch, conflict):
     cli = AsyncMock(return_value="")
     monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
     await refused(mock_hmc)
+    cli.assert_not_awaited()
+
+
+async def test_refuse_reassigned_system_name(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    summaries = frame_summaries(mock_hmc, True)
+    mock_hmc.get(PATH).respond(204)
+    cli = AsyncMock(return_value="")
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    await refused(mock_hmc)
+    assert summaries.call_count == 2
     cli.assert_not_awaited()
