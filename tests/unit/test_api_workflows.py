@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import sqlite3
 from contextlib import nullcontext
 from unittest.mock import AsyncMock
@@ -33,6 +34,7 @@ from lifecycle_fixtures import (
     group,
     vios,
 )
+from lpar.test_provision_install import BUILT_REQUEST
 from lpar.test_provision_install import REQUEST as INSTALL
 from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
 from unit.test_api_media import repository
@@ -125,6 +127,86 @@ async def test_corrupt_request_refusal(data):
                 await workflows.power_lpar(hmc, request_id="id", continuation=mode)
     finally:
         await hmc._http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        ["bad"],
+        {"job_id": 123},
+        {"job_id": " .. "},
+        {"job_id": None},
+        {"job_href": 42},
+        {"job_href": JOB_URL + "0"},
+        {"job_href": "https://other.test" + JOB_URL},
+        {"submitted_path": []},
+        {"parameters": ["broken"]},
+    ],
+)
+async def test_corrupt_job_receipt(mock_hmc, monkeypatch, change):
+    fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    async with client() as hmc:
+        first = await workflows.power_lpar(hmc, **_POWER)
+        assert first.next_action == "poll_jobs"
+        identity = first.record.effects[0].identity
+        damaged = {**identity, **change} if isinstance(change, dict) else change
+        with store.session() as conn:
+            conn.execute("UPDATE effects SET identity_json = ?", (json.dumps(damaged),))
+        calls = len(mock_hmc.calls)
+        for mode in ("lookup", "resume", "abandon"):
+            with pytest.raises(OperationRefused, match="store_corrupt"):
+                await workflows.power_lpar(hmc, request_id="power", continuation=mode)
+        assert len(mock_hmc.calls) == calls
+        with store.session() as conn:
+            conn.execute(
+                "UPDATE effects SET identity_json = ?", (json.dumps(identity),)
+            )
+        assert await workflows.power_lpar(hmc, **_POWER) == first
+        assert put.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["install", "caller_token"])
+async def test_complete_provision_request(mock_hmc, field):
+    original = dataclasses.replace(
+        BUILT_REQUEST, boot="immediate", power_on=False, caller_token="tenant"
+    )
+    changed = dataclasses.replace(original, **{field: None})
+    async with client() as hmc:
+        args = {"system_name_or_uuid": SYSTEM, "exclusive_writer_window": True}
+        for item in (changed, original):
+            provision.request_from_arguments({**args, **provision.json_value(item)})
+        request = workflows._request(
+            hmc,
+            "hmc_provision_lpar",
+            "id",
+            "none",
+            **args,
+            **provision.json_value(original),
+        )
+
+        async def paused(ctx):
+            return engine.BodyResult("needs_attention")
+
+        engine.submit(request, paused)
+        calls = len(mock_hmc.calls)
+        for mode in ("resume", "boot", "abandon"):
+            with pytest.raises(OperationRefused, match="request_conflict"):
+                await workflows.provision_lpar(
+                    hmc,
+                    changed,
+                    request_id="id",
+                    continuation=mode,
+                    exclusive_writer_window=True,
+                )
+        result = await workflows.provision_lpar(
+            hmc, original, request_id="id", continuation="abandon"
+        )
+        assert result.record.outcome == "abandoned"
+        assert len(mock_hmc.calls) == calls
 
 
 async def _done(ctx):

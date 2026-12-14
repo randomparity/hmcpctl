@@ -29,7 +29,12 @@ _JOB_TAGS = {
 
 def checked_job_href(hmc: HMCClient, href: str) -> str:
     """Require the caller's HMC origin as well as a replayable job route."""
-    _reference(href, hmc._rest_base_url, "")
+    return job_id_at(hmc._rest_base_url, href)
+
+
+def job_id_at(origin: str, href: str) -> str:
+    """Resolve a job link against its recorded origin, including before logon."""
+    _reference(href, origin, "")
     return _requested_job_key(href).rsplit(b"/", 1)[-1].decode("utf-8")
 
 

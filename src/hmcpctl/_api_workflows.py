@@ -13,7 +13,12 @@ import httpx
 from hmcpctl import _api_jobs, _api_xml
 from hmcpctl._api_installation import PowerSubmission
 from hmcpctl._api_profiles import JobHandle
-from hmcpctl._api_submission import acknowledgement, job_binding, submitted_parameters
+from hmcpctl._api_submission import (
+    acknowledgement,
+    job_binding,
+    job_id_at,
+    submitted_parameters,
+)
 from hmcpctl._api_workflow_models import (
     DecommissionResult,
     LogicalResult,
@@ -71,8 +76,64 @@ def _request(
     )
 
 
+def _validate_receipt(hmc: HMCClient, effect: EffectRecord, origin: str) -> None:
+    data = effect.identity
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        raise TypeError("Expected an effect identity object")
+    identifier, link = data.get("job_id"), data.get("job_href")
+    if (
+        identifier is None
+        and link is None
+        and data.get("next_action") != "poll_jobs"
+        and "submitted_path" not in data
+    ):
+        return
+    if (
+        not isinstance(identifier, str)
+        or jobs._require_job_id(identifier) != identifier
+    ):
+        raise ValueError("Invalid stored JobID")
+    if link is not None and (
+        not isinstance(link, str) or job_id_at(origin, link) != identifier
+    ):
+        raise ValueError("Conflicting stored job link")
+    _api_jobs._check_handle(hmc, identifier, link)
+    if effect.status != "applied":
+        _validate_submission(data)
+
+
+def _validate_submission(data: Mapping[str, Any]) -> None:
+    path = data.get("submitted_path")
+    if not isinstance(path, str) or not path.startswith("/rest/api/"):
+        raise ValueError("Missing submission target")
+    parameters = data.get("parameters")
+    if parameters is not None and (
+        not isinstance(parameters, dict)
+        or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in parameters.items()
+        )
+    ):
+        raise ValueError("Invalid submission parameters")
+
+
+def _snapshot(
+    hmc: HMCClient, request: OperationRequest
+) -> tuple[OperationRecord, Mapping[str, Any]]:
+    record, args = engine.lookup_snapshot(request)
+    try:
+        for effect in record.effects:
+            _validate_receipt(hmc, effect, args.get("_execution_origin", request.host))
+    except (TypeError, ValueError, HMCError) as exc:
+        raise OperationRefused(
+            "store_corrupt", "Invalid stored effect evidence. Reconcile the journal."
+        ) from exc
+    return record, args
+
+
 def _bind(
-    request: OperationRequest, continuation: str
+    hmc: HMCClient, request: OperationRequest, continuation: str
 ) -> tuple[OperationRequest, Mapping[str, Any]]:
     """Pin the row observed before preflight and recheck inside shared admission."""
     prior = engine.admission_record(request, continuation, inline=True)
@@ -83,10 +144,8 @@ def _bind(
             )
         return request, request.arguments
     bound = replace(request, original_operation_id=prior.operation_id)
-    if continuation == "none":
-        return bound, request.arguments
-    _, args = engine.lookup_snapshot(bound)
-    return bound, args
+    _, args = _snapshot(hmc, bound)
+    return bound, request.arguments if continuation == "none" else args
 
 
 def _handle(effect: EffectRecord) -> JobHandle | None:
@@ -316,12 +375,12 @@ async def power_lpar(
         mode=mode,
     )
     if continuation == "lookup":
-        return _power_result(engine.lookup(request))
+        return _power_result(_snapshot(hmc, request)[0])
     if continuation == "none":
         if not lpar_name_or_uuid or not system_name_or_uuid or not action:
             raise ValueError("power requires a partition, system and action")
         request = replace(request, arguments={"mode": "graceful", **request.arguments})
-    request, args = _bind(request, continuation)
+    request, args = _bind(hmc, request, continuation)
     power.check_inputs(args["action"], args["mode"])
     system, lpar = args["system_name_or_uuid"], args["lpar_name_or_uuid"]
     body = power.power_body(
@@ -388,7 +447,7 @@ async def provision_lpar(
         **values,
     )
     if continuation == "lookup":
-        record = engine.lookup(operation)
+        record, _ = _snapshot(hmc, operation)
         return _logical(record, provision.result_from_record(record))
     if continuation == "none" and (not system_name_or_uuid or request is None):
         raise ValueError("provision requires a system and ProvisionRequest")
@@ -396,11 +455,22 @@ async def provision_lpar(
     if not dry_run and continuation != "abandon" and not window:
         raise ValueError("provision requires exclusive_writer_window=True")
     operation, args = (
-        (operation, operation.arguments) if dry_run else _bind(operation, continuation)
+        (operation, operation.arguments)
+        if dry_run
+        else _bind(hmc, operation, continuation)
     )
     system, validated = provision.request_from_arguments(
         {key: value for key, value in args.items() if key != "_execution_origin"}
     )
+    if (
+        operation.original_operation_id
+        and request is not None
+        and provision.json_value(request) != provision.json_value(validated)
+    ):
+        raise OperationRefused(
+            "request_conflict",
+            "The supplied provision request differs from the retained request.",
+        )
     if not operation.original_operation_id:
         preview = await _preview(hmc, system, validated, expected_plan_digest, window)
         if dry_run:
@@ -465,7 +535,7 @@ async def decommission_lpar(
     if continuation == "lookup":
         if exclusive_writer_window is not None:
             raise ValueError("lookup accepts only request_id")
-        record, args = engine.lookup_snapshot(operation)
+        record, args = _snapshot(hmc, operation)
     else:
         if (
             storage_cleanup is not None
@@ -483,7 +553,7 @@ async def decommission_lpar(
                 hmc, operation.arguments, strict=True
             )
             return LogicalResult(None, decommission_result(preview), (), "complete")
-        operation, args = _bind(operation, continuation)
+        operation, args = _bind(hmc, operation, continuation)
         record = await _teardown(
             hmc, operation, args, continuation, exclusive_writer_window
         )
