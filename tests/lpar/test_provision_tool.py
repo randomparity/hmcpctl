@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -35,7 +36,7 @@ from hmcpctl.operations.affinity.rest import (
     PostActivationAffinityAssessment,
     validate_affinity_request,
 )
-from hmcpctl.operations.logical import store
+from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.store import OperationRefused
 from hmcpctl.operations.lpar import activation
 from hmcpctl.operations.lpar.activation import LparPowerResult
@@ -92,12 +93,20 @@ _REQUEST_IDS = itertools.count()
 
 
 def hmc_provision_lpar(**arguments):
-    """Call the tool handler with permissive gates and a fresh request id."""
+    """Wait for the worker unless the test specifies its own wait."""
     handler = provision_handler(TOOL_SECURITY, lambda _name: True, lambda *_args: None)
     arguments.setdefault("request_id", f"r{next(_REQUEST_IDS)}")
-    arguments.setdefault("wait_seconds", 30)
     arguments.setdefault("exclusive_writer_window", True)
-    return handler(**arguments)
+    if "wait_seconds" in arguments:
+        return handler(**arguments)
+
+    wait_for_record = engine.wait_for_record
+
+    def completed_record(operation_id, timeout):
+        return wait_for_record(operation_id, timeout=None)
+
+    with patch.object(engine, "wait_for_record", completed_record):
+        return handler(wait_seconds=30, **arguments)
 
 
 PROFILE_UUID = "00000000-0000-0000-0000-0000000000c1"
@@ -745,6 +754,50 @@ def test_provision_keeps_its_result_when_the_power_guard_fails(monkeypatch, mock
 # ---------------------------------------------------------------------- #
 # Full happy-path workflow
 # ---------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("wait", "state", "completed"),
+    [({}, "terminal", True), ({"wait_seconds": 0}, "running", False)],
+)
+def test_provision_result_with_delayed_worker(
+    monkeypatch, mock_hmc, wait, state, completed
+):
+    _hmc_env(monkeypatch)
+    _mock_preconditions(mock_hmc)
+    _mock_execution_steps(mock_hmc)
+    release = threading.Event()
+    start_worker = engine._start_worker
+    join = engine.join
+    started = []
+    timeouts = []
+
+    def start_delayed(operation_id, body, continuation, classifiers):
+        async def delayed(ctx):
+            release.wait()
+            return await body(ctx)
+
+        started.append(operation_id)
+        start_worker(operation_id, delayed, continuation, classifiers)
+
+    def join_delayed(operation_id, timeout):
+        timeouts.append(timeout)
+        if timeout is None:
+            release.set()
+        # Model an expired finite wait without spending wall time.
+        join(operation_id, None if timeout is None else 0)
+
+    monkeypatch.setattr(engine, "_start_worker", start_delayed)
+    monkeypatch.setattr(engine, "join", join_delayed)
+    try:
+        result = hmc_provision_lpar(**_provision_args(**wait))
+        assert result.operation.state == state
+        assert result.workflow_completed is completed
+        assert timeouts[0] == wait.get("wait_seconds")
+    finally:
+        release.set()
+        for operation_id in started:
+            join(operation_id, None)
 
 
 def test_provision_lpar_full_workflow(monkeypatch, mock_hmc):
