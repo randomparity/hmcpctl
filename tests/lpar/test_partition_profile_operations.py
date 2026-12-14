@@ -1485,6 +1485,7 @@ async def test_captured_save_requires_consistent_feed(service, fault):
     "old,new",
     [
         ("COMPLETED_OK", "FAILED_TO_START"),
+        ("<Status>", f'<Status xmlns:w="{WEB_NS}" w:ErrorData="private">'),
         ("nulljobs/job-1", "nulljobs/other"),
         (
             "</published>",
@@ -1520,6 +1521,26 @@ async def test_captured_save_refuses_contradictory_submission(service, old, new)
         (">returnCode<", ">wrong<text>returnCode</text><"),
         ("</content>", f'</content><Status xmlns="{WEB_NS}">FAILED_TO_START</Status>'),
         ("feed", f'<Status xmlns="{WEB_NS}">FAILED_TO_START</Status>'),
+        (
+            "</JobRequestInstance>",
+            (
+                "<ParameterName>force</ParameterName><ParameterValue>true</ParameterValue>"
+                "</JobRequestInstance>"
+            ),
+        ),
+        (
+            "</JobRequestInstance>",
+            "<ParameterValue>other</ParameterValue></JobRequestInstance>",
+        ),
+        (
+            "</JobRequestInstance>",
+            "<ParameterName>force</ParameterName></JobRequestInstance>",
+        ),
+        (
+            "<JobRequestInstance>",
+            f'<JobRequestInstance xmlns:w="{WEB_NS}" w:ErrorData="private">',
+        ),
+        ("<Progress>", f'<Progress xmlns:w="{WEB_NS}" w:errorData="private">'),
         (
             "</content>",
             (

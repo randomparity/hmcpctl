@@ -835,8 +835,13 @@ class _FreshSave:
             ):
                 raise ValueError("Different fresh save profile name")
             allowed.add(item)
+        fields = {child for parameter in allowed for child in parameter}
         if any(
-            localname(node.tag) == "JobParameter" and node not in allowed
+            (localname(node.tag) == "JobParameter" and node not in allowed)
+            or (
+                localname(node.tag) in {"ParameterName", "ParameterValue"}
+                and node not in fields
+            )
             for node in resource.iter()
         ):
             raise ValueError("Misplaced fresh save job parameter")
@@ -859,7 +864,10 @@ class _FreshSave:
                 not in (None, "NOT_STARTED", "RUNNING", "COMPLETED_OK")
                 or any(
                     localname(node.tag) in {"ErrorData", "errorData"}
-                    or node.attrib.keys() & {"ErrorData", "errorData"}
+                    or any(
+                        localname(key) in {"ErrorData", "errorData"}
+                        for key in node.attrib
+                    )
                     or (localname(node.tag) == "link" and node not in direct)
                     for node in envelope.iter()
                 )
