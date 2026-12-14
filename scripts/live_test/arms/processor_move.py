@@ -267,6 +267,8 @@ async def admit_peer(
     system_name: str,
     selector: str,
     protected_names: list[str],
+    *,
+    strict_owner: bool = False,
 ) -> dict[str, Any]:
     kind, raw = await _read_endpoint(hmc, system_uuid, system_name, selector)
     peer = _snapshot(_encoded(raw))
@@ -279,6 +281,8 @@ async def admit_peer(
     )
     if owner != (hmc.config.agent_id or "hmcpctl"):
         raise ValueError("ST61 requires an explicit matching ownership stamp")
+    if strict_owner and description.count("[hmcpctl") != 1:
+        raise ValueError("ST39 requires one unambiguous native ownership stamp")
     return peer
 
 

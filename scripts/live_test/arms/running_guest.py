@@ -19,6 +19,7 @@ from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.observation import MEMORY_FIELDS
+from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_owner
 from hmcpctl.operations.lpar.processors import current as processors
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
@@ -218,7 +219,7 @@ async def _snapshot(f, hmc_config):
         seen = {}
         with observe(f, hmc_config, seen):
             peer = await processor_move.admit_peer(
-                hmc, f["system_uuid"], system, f["uuid"], []
+                hmc, f["system_uuid"], system, f["uuid"], [], strict_owner=True
             )
         if list(seen) != ["detail"]:
             raise ValueError("ST39 requires one original detail observation")
@@ -592,6 +593,11 @@ def observe(f, hmc_config, seen, *, state=None):
 
     def check(response, path):
         checked = _original(response, path, f, hmc_config.base_url)
+        description = _api_xml.scalar(checked[1], "Description") or ""
+        if description.count("[hmcpctl") != 1 or parse_lpar_ownership_owner(
+            description
+        ) != (hmc_config.agent_id or "hmcpctl"):
+            raise ValueError("ST39 requires one matching guest ownership stamp")
         stage = response.request.method if "?" in path else "detail"
         if list(seen) + [stage] != _DOCUMENTS[: len(seen) + 1]:
             raise ValueError("ST39 guest documents are duplicated or out of order")

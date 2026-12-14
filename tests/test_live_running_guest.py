@@ -247,6 +247,19 @@ class Guest:
         elif self.raw_fault == "POST-rmc":
             resource["ResourceMonitoringControlState"] = "inactive"
 
+    def _stamp(self, resource, stage):
+        own = "[hmcpctl owner:hmcpctl created:2026-10-26]"
+        foreign = "[hmcpctl owner:foreign created:2026-10-26]"
+        if self.raw_fault == f"{stage}-missing-owner":
+            resource.pop("Description", None)
+            return
+        resource["Description"] = {
+            f"{stage}-foreign-owner": foreign,
+            f"{stage}-duplicate-owner": f"{own} {foreign}",
+            f"{stage}-malformed-owner": "[hmcpctl owner:hmcpctl]",
+            "latin1": own + " café",
+        }.get(self.raw_fault, own)
+
     async def _guest_response(self, method, path, kwargs):
         detail = "?" not in path
         stage = "detail" if detail else method
@@ -256,7 +269,7 @@ class Guest:
             body = kwargs["content"]
             assert kwargs["headers"]["If-Match"] == "etag-1"
             if fault == "latin1":
-                assert "<Description>café</Description>" in body
+                assert " café</Description>" in body
             from xml.etree import ElementTree
 
             key = (
@@ -269,6 +282,7 @@ class Guest:
             self.mutate(self.values, self.effect)
         entry = await self.read(SOURCE)
         self._runtime_cpu(entry["Resource"], stage)
+        self._stamp(entry["Resource"], stage)
         if stage == "GET":
             self.advanced(entry["Resource"], fault)
         if stage == "POST":
@@ -290,10 +304,7 @@ class Guest:
         data = data.replace("<id>", link + "<id>", 1)
         data = self._malformed(data, stage)
         if fault == "latin1":
-            data = '<?xml version="1.0" encoding="ISO-8859-1"?>' + data.replace(
-                "</LogicalPartition>",
-                "<Description>café</Description></LogicalPartition>",
-            )
+            data = '<?xml version="1.0" encoding="ISO-8859-1"?>' + data
         return httpx.Response(
             200,
             content=data.encode("latin-1" if fault == "latin1" else "utf-8"),
@@ -684,6 +695,7 @@ def test_explicit_port_and_destination_settings_bound(guest):
         "memory",
         "cpu",
         "owner",
+        "duplicate-owner",
         "id",
         "uuid",
         "system",
@@ -719,6 +731,12 @@ async def test_preflight_rejects_unsafe_guest(guest, monkeypatch, fault):
         )
     elif fault == "owner":
         g.b.fail_owner = "source-R1"
+    elif fault == "duplicate-owner":
+        g.b.owner.side_effect = None
+        g.b.owner.return_value = (
+            "[hmcpctl owner:hmcpctl created:2026-10-26] "
+            "[hmcpctl owner:foreign created:2026-10-26]"
+        )
     elif fault == "uuid":
         g.entry["UUID"] = SYSTEM
     elif fault == "system":
@@ -1061,6 +1079,10 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
 @pytest.mark.parametrize(
     "fault",
     [
+        "detail-foreign-owner",
+        "detail-malformed-owner",
+        "detail-duplicate-owner",
+        "detail-missing-owner",
         "detail-uuid",
         "detail-parent",
         "detail-duplicate",
@@ -1105,6 +1127,11 @@ async def test_original_detail_identity(guest, fault):
         (None, "?group=Advanced"),
         (None, "?group=Other"),
         ("latin1", ""),
+        ("GET-foreign-owner", ""),
+        ("GET-malformed-owner", ""),
+        ("GET-duplicate-owner", ""),
+        ("GET-missing-owner", ""),
+        ("POST-foreign-owner", ""),
         ("GET-duplicate", ""),
         ("GET-malformed-weight", ""),
         ("GET-malformed-pool", ""),
