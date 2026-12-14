@@ -1231,6 +1231,34 @@ async def test_boot_cleanup_refuses_an_unowned_iso(with_iso):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unmount_fails", [False, True])
+async def test_attributed_media_names_survive_mount_and_teardown(
+    arm, monkeypatch, unmount_fails
+):
+    state, hmc = arm
+    before = hmc.snapshot()
+    original = hmc._raw_optical
+
+    def attributed(row):
+        mapping = original(row)
+        medium = mapping["Storage"]["VirtualOpticalMedia"]
+        medium["MediaName"] = {
+            "@attrs": {"ksv": "V1_3_0"},
+            "text": medium["MediaName"],
+        }
+        return mapping
+
+    monkeypatch.setattr(hmc, "_raw_optical", attributed)
+    hmc.unmount_fails = unmount_fails
+    await _run(state, 16, 19)
+    assert _results(state, "media.list_mappings") == ["passed"]
+    assert _results(state, "media.unmount") == ["failed" if unmount_fails else "passed"]
+    hmc.unmount_fails = False
+    await _run(state, 22)
+    assert hmc.snapshot() == before
+
+
+@pytest.mark.asyncio
 async def test_the_teardown_scopes_its_run_media_unmount_and_delete(arm):
     state, hmc = arm
     hmc.unmount_fails = True

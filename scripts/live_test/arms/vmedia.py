@@ -27,6 +27,7 @@ from fastmcp import Client
 
 from hmcpctl.client.client_storage import storage_mapping_id
 from hmcpctl.documents.boot import join_boot_device_paths
+from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure, ExpectedOutcome
 from ..results import entries
@@ -191,7 +192,9 @@ def _mapping_identity(mapping: object) -> tuple[str, str] | None:
         return None
     storage = mapping.get("Storage")
     optical = storage.get("VirtualOpticalMedia") if isinstance(storage, dict) else None
-    media_name = optical.get("MediaName") if isinstance(optical, dict) else None
+    media_name = (
+        leaf_text(optical.get("MediaName")) if isinstance(optical, dict) else None
+    )
     partition = mapping.get("AssociatedLogicalPartition")
     href = partition.get("href") if isinstance(partition, dict) else None
     lpar = urlparse(href).path.rsplit("/", 1)[-1] if isinstance(href, str) else None
