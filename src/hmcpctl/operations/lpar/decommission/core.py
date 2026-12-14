@@ -523,19 +523,25 @@ async def _resolve_inventory_identity(
     )
 
 
+async def checked_partition_resource(
+    hmc: HMCClient, system_uuid: str, lpar_uuid: str, name: str
+) -> dict[str, Any]:
+    from hmcpctl._api_inventory import _detail
+
+    detail = await _detail(hmc, (lpar_uuid, name), system_uuid)
+    if detail is None:
+        raise HMCError("Missing partition detail. Refresh scoped inventory.")
+    return _resource(dict(detail[0].raw))
+
+
 async def _partition_snapshot(
     hmc: HMCClient, lpar_uuid: str, fallback_name: str, *, strict_system: str | None
 ) -> tuple[str, int | None, str | None]:
-    if strict_system:
-        from hmcpctl._api_inventory import _detail
-
-        detail = await _detail(hmc, (lpar_uuid, fallback_name), strict_system)
-        if detail is None:
-            raise HMCError("Missing partition detail. Refresh scoped inventory.")
-        lpar = dict(detail[0].raw)
-    else:
-        lpar = await hmc.get_logical_partition(lpar_uuid)
-    resource = _resource(lpar)
+    resource = (
+        await checked_partition_resource(hmc, strict_system, lpar_uuid, fallback_name)
+        if strict_system
+        else _resource(await hmc.get_logical_partition(lpar_uuid))
+    )
     partition_name = _text(resource.get("PartitionName")) or fallback_name
     partition_id = _as_int(resource.get("PartitionID"))
     state = _text(resource.get("PartitionState"))
@@ -819,6 +825,8 @@ async def checked_storage_detail(
     vios_uuid: str,
     lpar_uuid: str,
     partition_id: int | None,
+    *,
+    require_clients: bool = False,
 ) -> dict[str, Any]:
     """Check grouped identity, completeness and remote ownership before filtering."""
     response = await hmc._request_with_uuid_path_arguments(
@@ -839,6 +847,17 @@ async def checked_storage_detail(
         owners = mapping_inventory._check_ownership(
             rows, str(response.request.url), system
         )
+        if require_clients:
+            if len(owners) != len(rows):
+                raise ValueError("Unresolved installer SCSI client")
+            group = wire._one(node, _UOM + "VirtualFibreChannelMappings")
+            wire._placed(node, "VirtualFibreChannelMappings", [group])
+            if group.get("group", "ViosFCMapping") != "ViosFCMapping":
+                raise ValueError("Unexpected FC mapping projection")
+            channels = group.findall(_UOM + "VirtualFibreChannelMapping")
+            wire._placed(node, "VirtualFibreChannelMapping", channels)
+            for channel in channels:
+                mapping_inventory._client(channel, str(response.request.url), system)
         mapping_inventory._checked_rows(
             rows,
             owners,

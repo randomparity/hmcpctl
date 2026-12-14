@@ -23,6 +23,7 @@ from hmcpctl.documents.partition_profile import ProfilePatch
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import JobOutcome, job_identifier
 from hmcpctl.operations.affinity.ssh import set_minimum_affinity_policy
+from hmcpctl.operations.inventory.composite import optional_int
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import (
     BodyResult,
@@ -45,7 +46,12 @@ from hmcpctl.operations.lpar.creation.core import (
     _create_and_stamp_lpar,
     _creation_followup,
 )
-from hmcpctl.operations.lpar.decommission.core import workflow_partitions
+from hmcpctl.operations.lpar.decommission.core import (
+    checked_partition_resource,
+    checked_storage_detail,
+    inventory_sources,
+    workflow_partitions,
+)
 from hmcpctl.operations.lpar.ownership import (
     lpar_ownership_entry,
     parse_lpar_ownership_caller_token,
@@ -464,13 +470,29 @@ def _vios_mappings(resource: Mapping[str, Any], block: str, item: str) -> list[A
 
 
 async def _partition_disks(
-    hmc: HMCClient, system_uuid: str, lpar_uuid: str
+    hmc: HMCClient,
+    system_uuid: str,
+    lpar_uuid: str,
+    *,
+    strict: bool,
+    partition_id: int | None,
 ) -> list[tuple[str, str | None]]:
     """``(vios_uuid, backing)`` of every mapping to *lpar_uuid* on the system that is
     not optical media; a virtual Fibre Channel mapping has no backing name."""
     disks: list[tuple[str, str | None]] = []
-    for vios in await hmc.list_vios(system_uuid):
+    for vios in await inventory_sources(hmc, system_uuid, strict=strict):
         vios_uuid = str(vios.get("UUID") or "").lower()
+        if strict:
+            if not vios_uuid:
+                raise HMCError("Unidentified VIOS in installer inventory.")
+            vios = await checked_storage_detail(
+                hmc,
+                system_uuid,
+                vios_uuid,
+                lpar_uuid,
+                partition_id,
+                require_clients=True,
+            )
         resource = vios.get("Resource") or {}
         for kind in ("VirtualSCSIMapping", "VirtualFibreChannelMapping"):
             for mapping in _vios_mappings(resource, f"{kind}s", kind):
@@ -501,7 +523,11 @@ async def boot_problem(
 ) -> str | None:
     """Why the partition is no longer as the run left it before power-on, or None
     (ADR 0191 Decision 1, ADR 0326 Decision 2)."""
-    resource = await _partition_resource(hmc, lpar_uuid)
+    resource = (
+        await checked_partition_resource(hmc, system_uuid, lpar_uuid, request.name)
+        if ctx.inline
+        else await _partition_resource(hmc, lpar_uuid)
+    )
     state = _state(resource)
     if state != "not activated":
         return f"the partition is {state or 'in an unread state'}, not powered off"
@@ -533,9 +559,13 @@ async def boot_problem(
         return (
             "the client adapter on the VLAN no longer carries the MAC the media binds"
         )
-    if await _partition_disks(hmc, system_uuid, lpar_uuid) != [
-        (vios, request.storage.storage_name)
-    ]:
+    if await _partition_disks(
+        hmc,
+        system_uuid,
+        lpar_uuid,
+        strict=ctx.inline,
+        partition_id=optional_int(resource.get("PartitionID")) if ctx.inline else None,
+    ) != [(vios, request.storage.storage_name)]:
         return "the owned root disk is no longer the partition's only disk"
     return None
 

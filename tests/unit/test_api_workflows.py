@@ -24,11 +24,13 @@ from lifecycle_fixtures import (
     PART,
     PARTITION,
     PARTITIONS,
+    PROFILE,
     SYSTEM,
     VG,
     VIOS,
     VIOS_PATH,
     client,
+    entry,
     feed,
     fleet,
     group,
@@ -37,7 +39,7 @@ from lifecycle_fixtures import (
 from lpar.test_provision_install import BUILT_REQUEST
 from lpar.test_provision_install import REQUEST as INSTALL
 from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
-from unit.test_api_media import repository
+from unit.test_api_media import IMAGE, MOUNT, repository
 
 from hmcpctl import _api_workflows as workflows
 from hmcpctl.documents.lpar import LparResources
@@ -242,6 +244,127 @@ async def test_wrong_workflow_parent(mock_hmc, monkeypatch, stage):
             result = await api.power_lpar(hmc, **_POWER)
             assert result.record.outcome == "failed"
         assert put.call_count == int(stage == "resume")
+
+
+def _installer_inventory(router, image, fault):
+    router.get(GROUPS).respond(200, text=feed(repository(image)))
+    router.get(VG).respond(200, text=repository(image))
+    media = (
+        MOUNT.replace(IMAGE, image)
+        .replace(
+            "<ServerAdapter>",
+            "<ClientAdapter><VirtualSlotNumber>7</VirtualSlotNumber></ClientAdapter><ServerAdapter>",
+        )
+        .replace(
+            "<TargetName>",
+            "<LogicalUnitAddress>0x8100000000000000</LogicalUnitAddress><TargetName>",
+        )
+    )
+    root = vios(MAPPING + media)
+    router.get(MAPS).respond(200, text=root)
+    peer = vios().replace(VIOS, OTHER)
+    router.get(FRAME + "/VirtualIOServer").respond(200, text=feed(root, peer))
+    suffix = "?group=ViosSCSIMapping,ViosFCMapping"
+    fc = "<VirtualFibreChannelMappings/>"
+    router.get(VIOS_PATH + suffix).respond(
+        200, text=root.replace("</VirtualIOServer>", fc + "</VirtualIOServer>")
+    )
+    if fault == "substituted":
+        peer = vios()
+    if fault == "missing_fc":
+        fc = ""
+    if fault == "missing_scsi":
+        peer = peer.replace("<VirtualSCSIMappings></VirtualSCSIMappings>", "")
+    if fault == "wrong_group":
+        fc = '<VirtualFibreChannelMappings group="other"/>'
+    if fault in ("unidentified", "extra_fc"):
+        client_link = (
+            f'<AssociatedLogicalPartition rel="related" href="{PARTITIONS}/{LPAR}"/>'
+            if fault == "extra_fc"
+            else "<ServerAdapter/>"
+        )
+        fc = (
+            "<VirtualFibreChannelMappings><VirtualFibreChannelMapping>"
+            f"{client_link}</VirtualFibreChannelMapping></VirtualFibreChannelMappings>"
+        )
+    router.get(VIOS_PATH.replace(VIOS, OTHER) + suffix).respond(
+        200, text=peer.replace("</VirtualIOServer>", fc + "</VirtualIOServer>")
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "missing_fc",
+        "missing_scsi",
+        "wrong_group",
+        "unidentified",
+        "extra_fc",
+        "substituted",
+        "wrong_parent",
+    ],
+)
+async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "not activated")
+    document = PARTITION.replace(
+        "</LogicalPartition>",
+        "<BootListInformation><PendingBootString>boot</PendingBootString>"
+        "</BootListInformation></LogicalPartition>",
+    )
+    if fault == "wrong_parent":
+        document = document.replace(SYSTEM, OTHER)
+    mock_hmc.get(PART).respond(200, text=document, headers={"ETag": "one"})
+    mock_hmc.get(PART + "?group=Advanced").respond(200, text=document)
+    adapter = entry(
+        "ClientNetworkAdapter",
+        OTHER,
+        "<PortVLANID>100</PortVLANID><MACAddress>020000000001</MACAddress>",
+    )
+    mock_hmc.get(PART + "/ClientNetworkAdapter").respond(200, text=feed(adapter))
+    monkeypatch.setattr(provision, "list_lpar_refcodes", AsyncMock(return_value=[]))
+    put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
+    install = dataclasses.replace(
+        INSTALL,
+        name="lpar",
+        storage=ProvisionStorage(VIOS, "work", vg_uuid=GROUP, capacity_mib=1024),
+    )
+    async with client() as hmc:
+
+        async def boot(ctx):
+            ctx.guard(SYSTEM, LPAR)
+            _installer_inventory(
+                mock_hmc, provision.media_name_for(ctx.operation_id), fault
+            )
+
+            async def add(key, payload):
+                async def confirmed():
+                    return payload
+
+                await ctx.effect(
+                    key, provision.EFFECT_KINDS[key], "lpar:" + LPAR, confirmed
+                )
+
+            await add("network", {"mac": "02:00:00:00:00:01"})
+            await add(
+                "mount",
+                {"device_path": "/vdevice/v-scsi@30000007/disk@8100000000000000"},
+            )
+            await add("boot_order", {"pending_boot_string": "boot"})
+            return await provision._Run(ctx, hmc, SYSTEM, install)._boot(
+                SYSTEM, LPAR, PROFILE
+            )
+
+        result = await workflows._run(hmc, _REQUEST, "none", boot, {})
+        assert put.call_count == int(fault is None), result
+        if fault:
+            assert result.outcome == "needs_attention"
+            assert all(effect.key != "power_on" for effect in result.effects)
+        else:
+            assert result.effects[-1].identity["job_id"] == "J1"
 
 
 async def _done(ctx):
