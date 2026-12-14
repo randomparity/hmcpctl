@@ -425,9 +425,10 @@ def _checked(hmc: HMCClient, check: engine.Classifier) -> engine.Classifier:
                 identity,
                 "waiting for the submitted job",
             )
-        if observation == "unknown" or (
-            effect.kind == "lpar.restart" and observation != "success"
-        ):
+        require_success = effect.kind == "lpar.restart" or (
+            effect.kind == provision.EFFECT_KINDS["disk"] and handle is not None
+        )
+        if observation == "unknown" or (require_success and observation != "success"):
             return Classification("needs_attention", identity)
         try:
             verdict = await check(ctx, effect)
@@ -558,7 +559,9 @@ async def _preview(
             raise OperationRefused(
                 "plan_digest_mismatch", "the plan has changed; recompute the plan"
             )
-    return await preview_provision(hmc, system, request)
+    preview = await preview_provision(hmc, system, request)
+    await provision.check_storage_scope(hmc, system, request.storage)
+    return preview
 
 
 async def provision_lpar(

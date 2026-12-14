@@ -879,7 +879,10 @@ class OperationContext:
         try:
             with self.observe_write(self._effects[key]):
                 identity = _check_identity(await write())
-            proof = await self._verify(self._effects[key])
+            # A successful return can prove submission. A recovered intent cannot.
+            proof = await self._verify(
+                dataclasses.replace(self._effects[key], identity=identity)
+            )
             if proof:
                 identity = _check_identity({**identity, **proof})
         except AwaitingEvidence as pause:

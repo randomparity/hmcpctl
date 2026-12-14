@@ -811,6 +811,245 @@ async def test_live_assignment_target(mock_hmc, monkeypatch, fault):
             environment.assert_awaited_once_with(hmc.config, "frame")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_provision_other_system_vios(mock_hmc, monkeypatch, dry_run):
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(FRAME + "/VirtualNetwork").respond(200, text=VLAN_FEED)
+    mock_hmc.get("/rest/api/uom/ManagementConsole").respond(200, text=CONSOLE_FEED)
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed())
+    mock_hmc.get(GROUPS).respond(200, text=feed(group().replace(SYSTEM, OTHER)))
+    create = mock_hmc.put(PARTITIONS).respond(409)
+    async with client() as hmc:
+        with pytest.raises((api.HMCError, ValueError)):
+            await api.provision_lpar(
+                hmc,
+                dataclasses.replace(_PROVISION, dry_run=dry_run),
+                system_name_or_uuid=SYSTEM,
+                request_id="test",
+                exclusive_writer_window=True,
+            )
+        assert not create.called and not store.state_dir().exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "stale",
+        "moved",
+        "partial",
+        "other_vios",
+        "wrong_system",
+        "no_id",
+        "lost",
+        "job_success",
+        "job_wrong_group",
+        "orphan",
+        "missing_etag",
+        "job_failed",
+        "job_missing",
+        "job_running",
+        "replaced",
+        "wrong_mapping",
+        "stale_mapping",
+        "missing_mapping",
+    ],
+)
+async def test_disk_ownership_and_mapping(mock_hmc, monkeypatch, fault):
+    fleet(mock_hmc, monkeypatch)
+    create, listings, full = _disk_create_inventory(mock_hmc, fault)
+    attach = _mapping_inventory(mock_hmc, fault)
+    await _exercise_disk_legs(fault, create, listings, full, attach)
+
+
+def _disk_create_inventory(mock_hmc, fault):
+    server = vios().replace(VIOS, OTHER) if fault == "other_vios" else vios()
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(server))
+    empty = group()
+    full = group(("work", "disk-one"))
+    doc = empty
+    if fault == "stale":
+        doc = full
+    if fault == "moved":
+        doc = doc.replace(GROUP, OTHER)
+    if fault == "partial":
+        doc = doc.replace("<VirtualDisks></VirtualDisks>", "")
+    if fault == "wrong_system":
+        doc = doc.replace(SYSTEM, OTHER)
+    if fault == "no_id":
+        full = full.replace("<UniqueDeviceID>disk-one</UniqueDeviceID>", "")
+    etag = {} if fault == "missing_etag" else {"ETag": "original"}
+    mock_hmc.get(VG).respond(200, text=doc, headers=etag)
+    create = mock_hmc.post(VG).respond(200, text=full)
+    if fault in ("lost", "orphan"):
+        create.respond(500)
+    if fault and fault.startswith("job_"):
+        create.respond(202, text=JOB)
+        statuses = {
+            "job_success": "COMPLETED_OK",
+            "job_wrong_group": "COMPLETED_OK",
+            "job_failed": "FAILED",
+            "job_running": "RUNNING",
+            "job_missing": "MISSING",
+        }
+        mock_hmc.get(JOB_URL).respond(
+            404 if fault == "job_missing" else 200,
+            text=JOB.replace("RUNNING", statuses[fault]),
+        )
+
+    def listing(_request):
+        if not create.called:
+            return httpx.Response(200, text=feed(empty))
+        current = full
+        if fault == "replaced" and listings.call_count >= 2:
+            current = full.replace("disk-one", "disk-two")
+        return httpx.Response(200, text=feed(current))
+
+    listings = mock_hmc.get(GROUPS).mock(side_effect=listing)
+    return create, listings, full
+
+
+def _mapping_inventory(mock_hmc, fault):
+    source = vios()
+    if fault == "wrong_mapping":
+        source = source.replace(SYSTEM, OTHER)
+    if fault == "stale_mapping":
+        source = source.replace(VIOS, OTHER)
+    if fault == "missing_mapping":
+        source = source.replace("<VirtualSCSIMappings></VirtualSCSIMappings>", "")
+    mapped = vios(MAPPING)
+    attach = mock_hmc.post(MAPS).respond(200, text=mapped)
+    mock_hmc.get(MAPS).mock(
+        side_effect=lambda _r: httpx.Response(
+            200, text=mapped if attach.called else source, headers={"ETag": "original"}
+        )
+    )
+    return attach
+
+
+async def _exercise_disk_legs(fault, create, listings, full, attach):
+    request = dataclasses.replace(
+        _PROVISION,
+        name="lpar",
+        storage=ProvisionStorage(VIOS, "work", vg_uuid=GROUP, capacity_mib=2048),
+    )
+    op = dataclasses.replace(_REQUEST, tool="hmc_provision_lpar")
+
+    async with client() as hmc:
+        checks = provision.provision_classifiers(request, lambda *_: nullcontext(hmc))
+
+        async def write(ctx):
+            ctx.guard(SYSTEM, LPAR)
+            run = provision._Run(ctx, hmc, SYSTEM, request)
+
+            async def confirmed():
+                return {"mac": "02:00:00:00:00:01"}
+
+            await ctx.effect(
+                "network", provision.EFFECT_KINDS["network"], "lpar:" + LPAR, confirmed
+            )
+            completed = await run._legs(SYSTEM, LPAR)
+            return engine.BodyResult("completed" if completed else "needs_attention")
+
+        first = await workflows._run(hmc, op, "none", write, checks)
+        if not create.called:
+            listings.respond(200, text=feed(full))
+        if fault == "job_wrong_group":
+            effect = first.effects[-1]
+            identity = {**effect.identity, "submitted_path": VG.replace(GROUP, OTHER)}
+            identity["receipt_digest"] = workflows._receipt_digest(
+                first.operation_id, op.arguments, (SYSTEM, LPAR), effect, identity
+            )
+            with store.session() as conn:
+                conn.execute(
+                    "UPDATE effects SET identity_json = ? WHERE key = 'disk'",
+                    (json.dumps(identity),),
+                )
+        if fault == "orphan":
+            with store.session() as conn:
+                conn.execute(
+                    "UPDATE effects SET status = 'intended', identity_json = NULL WHERE key = 'disk'"
+                )
+        if first.state != "terminal":
+            resumed = dataclasses.replace(op, original_operation_id=first.operation_id)
+            await workflows._run(hmc, resumed, "resume", write, checks)
+        with store.session() as conn:
+            ledger = store.ledger_entries(conn, provision.DISK_LEDGER, SYSTEM)
+        assert create.call_count == int(
+            fault
+            not in {
+                "stale",
+                "moved",
+                "partial",
+                "other_vios",
+                "wrong_system",
+                "missing_etag",
+            }
+        )
+        assert attach.call_count == int(fault in (None, "job_success"))
+        assert bool(ledger) == (
+            fault
+            in (
+                None,
+                "job_success",
+                "replaced",
+                "wrong_mapping",
+                "stale_mapping",
+                "missing_mapping",
+            )
+        )
+        if attach.called:
+            assert create.calls[0].request.headers["If-Match"] == "original"
+            assert attach.calls[0].request.headers["If-Match"] == "original"
+            assert PARTITIONS + "/" + LPAR in attach.calls[0].request.content.decode()
+            assert engine.lookup(op).outcome == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("physical", [True, False])
+@pytest.mark.parametrize("fault", [None, "parent", "missing", "wrong_target"])
+async def test_existing_storage_scope(mock_hmc, monkeypatch, physical, fault):
+    fleet(mock_hmc, monkeypatch)
+    kind = "PhysicalVolume" if physical else "VirtualDisk"
+    server = vios().replace(SYSTEM, OTHER) if fault == "parent" else vios()
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(server))
+    name = "other" if fault == "missing" else "work"
+    groups = group((name, "disk-one"))
+    mock_hmc.get(GROUPS).respond(200, text=feed(groups))
+    media = (
+        f"<PhysicalVolumes><PhysicalVolume><VolumeName>{name}</VolumeName>"
+        "<UniqueDeviceID>disk-one</UniqueDeviceID></PhysicalVolume></PhysicalVolumes>"
+    )
+    mock_hmc.get(MAPS).respond(200, text=vios(), headers={"ETag": "mapping"})
+    mock_hmc.get(VIOS_PATH).respond(
+        200, text=vios().replace("</VirtualIOServer>", media + "</VirtualIOServer>")
+    )
+    post = mock_hmc.post(MAPS).respond(202, text=JOB)
+    request = dataclasses.replace(
+        _PROVISION, name="lpar", storage=ProvisionStorage(VIOS, "work", kind=kind)
+    )
+    async with client() as hmc:
+
+        async def map_disk(ctx):
+            ctx.guard(SYSTEM, LPAR)
+            run = provision._Run(ctx, hmc, SYSTEM, request)
+            selected = OTHER if fault == "wrong_target" else LPAR
+            await run._leg(
+                "storage", "lpar:" + selected, lambda: run._write_storage(selected)
+            )
+            return engine.BodyResult("needs_attention")
+
+        result = await workflows._run(hmc, _REQUEST, "none", map_disk, {})
+        assert post.call_count == int(fault is None)
+        if fault is None:
+            assert result.effects[0].identity["job_id"] == "J1"
+            assert kind in post.calls[0].request.content.decode()
+
+
 async def _done(ctx):
     return engine.BodyResult("completed")
 
@@ -1323,6 +1562,7 @@ async def test_decommission_power_barrier(mock_hmc, monkeypatch):
 @pytest.mark.parametrize("valid", [True, False])
 async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
     fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
     storage = dataclasses.replace(_PROVISION.storage, storage_name="work")
     request = dataclasses.replace(_PROVISION, storage=storage)
     groups = group(("work", "disk-one"))
@@ -1353,7 +1593,9 @@ async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
             checks,
         )
         assert (resumed.outcome, resumed.effects[0].status) == (
-            ("completed", "applied") if valid else ("needs_attention", "uncertain")
+            ("completed", "applied")
+            if valid and key == "storage"
+            else ("needs_attention", "uncertain")
         )
 
 
@@ -1363,6 +1605,7 @@ async def test_wrong_creation_target(mock_hmc, monkeypatch):
     mock_hmc.get(FRAME + "/VirtualNetwork").respond(200, text=VLAN_FEED)
     mock_hmc.get("/rest/api/uom/ManagementConsole").respond(200, text=CONSOLE_FEED)
     mock_hmc.get(GROUPS).respond(200, text=feed(group()))
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
     submitted = mock_hmc.put(PARTITIONS).respond(201, text=PARTITION)
     stamp = AsyncMock(return_value=None)
     monkeypatch.setattr("hmcpctl.operations.lpar.ownership.stamp_lpar_ownership", stamp)
@@ -1393,6 +1636,7 @@ async def test_provision_preview(mock_hmc, monkeypatch):
     mock_hmc.get(FRAME + "/VirtualNetwork").respond(200, text=VLAN_FEED)
     mock_hmc.get("/rest/api/uom/ManagementConsole").respond(200, text=CONSOLE_FEED)
     mock_hmc.get(GROUPS).respond(200, text=feed(group()))
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
     request = dataclasses.replace(_PROVISION, dry_run=True)
     args = {"request_id": "new", "system_name_or_uuid": SYSTEM}
     async with client() as hmc:

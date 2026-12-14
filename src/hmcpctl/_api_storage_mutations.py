@@ -38,7 +38,11 @@ from hmcpctl.documents.storage import (
 )
 from hmcpctl.errors import HMCError, HMCOperationError, HMCTLSFingerprintError
 from hmcpctl.jobs import JobOutcome
-from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation, check_override
+from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    authorize_lpar_mutation,
+    check_override,
+)
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.operations.storage.resources import selected_group, storage_partition
 from hmcpctl.xmlutil import ATOM_NS, leaf_text
@@ -260,6 +264,18 @@ async def map_storage(
         hmc, owner.system, owner.name, ownership_override=ownership_override
     )
     await _require_backing(hmc, server, owner.system_uuid, kind, storage_name)
+    return await _submit_mapping(hmc, server, owner, kind, storage_name, target)
+
+
+async def _submit_mapping(
+    hmc: HMCClient,
+    server: _Server,
+    owner: MutationTarget,
+    kind: StorageKind,
+    storage_name: str,
+    target: str | None,
+) -> StorageMutationResult:
+    """Edit exactly the scoped and versioned VIOS document checked for this client."""
     view = await _view(hmc, server, client=owner.uuid, number=owner.number)
     if view.system != owner.system_uuid.casefold():
         raise HMCError("VIOS and client must belong to the same managed system.")

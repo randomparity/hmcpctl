@@ -54,6 +54,7 @@ from hmcpctl.operations.lpar.decommission.core import (
 )
 from hmcpctl.operations.lpar.ownership import (
     MutationTarget,
+    authorize_lpar_mutation,
     lpar_ownership_entry,
     parse_lpar_ownership_caller_token,
     stamp_created_lpar_ownership,
@@ -113,7 +114,7 @@ from hmcpctl.operations.virtualization.pcie import (
     PcieAssignmentUnavailableError,
     SriovLogicalPortCapabilityError,
 )
-from hmcpctl.resource_identity import resolve_system_uuid
+from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
 from hmcpctl.ssh.affinity import MinimumAffinityPolicy
 from hmcpctl.ssh.lpar import apply_lpar_profile_via_cli
 from hmcpctl.ssh.refcodes import list_lpar_refcodes
@@ -622,6 +623,20 @@ async def boot_problem(
     return None
 
 
+async def check_storage_scope(
+    hmc: HMCClient, system: str, storage: ProvisionStorage
+) -> None:
+    from hmcpctl._api_storage_mutations import _name, _server
+    from hmcpctl.operations.storage.resources import selected_group
+
+    _name(storage.storage_name)
+    if not is_uuid(storage.vios_uuid):
+        raise ValueError("Provide the VIOS UUID for provisioned storage.")
+    server = await _server(hmc, storage.vios_uuid, system)
+    if storage.vg_uuid:
+        await selected_group(hmc, server.uuid, storage.vg_uuid, server.system)
+
+
 class _Run:
     """One execution of the body: the steps so far and the writes still to make."""
 
@@ -678,6 +693,8 @@ class _Run:
                     "dry_run with the same arguments to see which"
                 ) from exc
         system_uuid = (await resolve_system_uuid(self.hmc, self.system)).lower()
+        if self.ctx.inline and created is None:
+            await check_storage_scope(self.hmc, system_uuid, self.request.storage)
         self.ctx.set_phase("creating")
         lpar_uuid = await self._create(system_uuid)
         identity = await self.ctx.effect(
@@ -1209,6 +1226,9 @@ class _Run:
     async def _assignment_target(self) -> str | MutationTarget:
         if not self.ctx.inline:
             return self.request.name
+        return await self._guarded_target()
+
+    async def _guarded_target(self) -> MutationTarget:
         from hmcpctl._api_lifecycle import mutation_target
 
         if self.ctx.partition is None:
@@ -1250,7 +1270,21 @@ class _Run:
 
     async def _write_disk(self, capacity_mib: int) -> dict[str, Any]:
         storage = self.request.storage
-        await _create_disk(self.hmc, storage, capacity_mib)
+        if self.ctx.inline:
+            from hmcpctl._api_storage_mutations import create_virtual_disk
+
+            if self.ctx.partition is None or not storage.vg_uuid:
+                raise HMCError("Missing guarded partition or disk group.")
+            await create_virtual_disk(
+                self.hmc,
+                storage.vios_uuid,
+                storage.vg_uuid,
+                storage.storage_name,
+                capacity_mib,
+                system_name_or_uuid=self.ctx.partition[0],
+            )
+        else:
+            await _create_disk(self.hmc, storage, capacity_mib)
         return {
             "vios_uuid": storage.vios_uuid.lower(),
             "vg_uuid": (storage.vg_uuid or "").lower(),
@@ -1260,11 +1294,41 @@ class _Run:
 
     async def _write_storage(self, lpar_uuid: str) -> dict[str, Any]:
         storage = self.request.storage
-        await _map_storage(self.hmc, storage, lpar_uuid)
+        if self.ctx.inline:
+            await self._map_guarded(storage, lpar_uuid)
+        else:
+            await _map_storage(self.hmc, storage, lpar_uuid)
         return {
             "vios_uuid": storage.vios_uuid.lower(),
             "storage_name": storage.storage_name,
         }
+
+    async def _map_guarded(self, storage: ProvisionStorage, lpar: str) -> None:
+        from hmcpctl import _api_storage_mutations as mutations
+
+        mutations._name(storage.storage_name)
+        owner = await self._guarded_target()
+        if owner.uuid.lower() != lpar.lower():
+            raise HMCError("Guarded partition differs from mapping client.")
+        await authorize_lpar_mutation(
+            self.hmc, owner.system, owner.name, ownership_override=False
+        )
+        server = await mutations._server(self.hmc, storage.vios_uuid, owner.system_uuid)
+        if storage.kind == "VirtualDisk":
+            _, device = await _observed_disk(self.hmc, owner.system_uuid, storage)
+            if storage.capacity_mib is not None and (
+                not device or device != _recorded_field(self.ctx, "disk", "device_id")
+            ):
+                raise HMCError(
+                    "Unverified provisioned disk. Reconcile its identity before mapping."
+                )
+        else:
+            await mutations._require_backing(
+                self.hmc, server, owner.system_uuid, storage.kind, storage.storage_name
+            )
+        await mutations._submit_mapping(
+            self.hmc, server, owner, storage.kind, storage.storage_name, None
+        )
 
     async def _write_build(self, lpar_uuid: str) -> dict[str, Any]:
         """Run the configured build entry once and bind its result (ADR 0324).
@@ -1570,10 +1634,9 @@ async def _observed_disk(
 ) -> tuple[str, str | None]:
     """Bind an unconfirmed disk to one observed name, group, size and device."""
     from hmcpctl._api_storage_mutations import _collection
-    from hmcpctl.client.inventory import group_system
+    from hmcpctl.operations.storage.resources import group_inventory
 
-    groups = await hmc.list_volume_groups(storage.vios_uuid)
-    group_system(groups, system)
+    groups = await group_inventory(hmc, storage.vios_uuid, system)
     matches = [
         (str(row["UUID"]).lower(), disk)
         for row in groups
@@ -1625,6 +1688,27 @@ async def _checked_mapping(
         if claim.get("group") != group or claim.get("UniqueDeviceID") != device:
             return False
     return True
+
+
+def _confirmed_disk(
+    effect: EffectRecord, storage: ProvisionStorage, device: str
+) -> bool:
+    evidence = effect.identity or {}
+    if effect.status == "applied":
+        return evidence.get("device_id") == device
+    if effect.status == "intended":
+        # Only the live post-write verification receives the returned identity.
+        return evidence.get("disk_name") == storage.storage_name
+    # The caller's job check requires a successful completion for a disk creation.
+    prefix = "/rest/api/uom/VirtualIOServer/"
+    path = str(evidence.get("submitted_path"))
+    server, _, group = path.removeprefix(prefix).partition("/VolumeGroup/")
+    return (
+        bool(evidence.get("job_id"))
+        and path == f"{prefix}{server}/VolumeGroup/{group}"
+        and server.lower() == storage.vios_uuid.lower()
+        and group.lower() == (storage.vg_uuid or "").lower()
+    )
 
 
 def provision_classifiers(
@@ -1715,8 +1799,7 @@ def provision_classifiers(
                 ):
                     return Classification("needs_attention")
                 _, device = await _observed_disk(hmc, ctx.partition[0], storage)
-                prior = (effect.identity or {}).get("device_id")
-                if prior is not None and device != prior:
+                if not device or not _confirmed_disk(effect, storage, device):
                     return Classification("needs_attention")
             else:
                 groups = await hmc.list_volume_groups(_target_uuid(effect))
