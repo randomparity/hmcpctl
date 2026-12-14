@@ -2890,6 +2890,41 @@ async def test_facade_console(mock_hmc, monkeypatch, case):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [True, False])
+async def test_facade_console_frame_identity(mock_hmc, monkeypatch, conflict):
+    from lifecycle_fixtures import LPAR, client, fleet, frame_summaries
+
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    summaries = frame_summaries(mock_hmc, conflict)
+    stream = FakeConnection([FakeProcess(BANNER, b"boot")])
+    probe = FakeConnection([FakeProcess(BANNER)])
+    connect, close, bound = _session_patches(stream, probe)
+    async with client() as hmc:
+        with connect as opened, close, bound:
+            call = api.capture_lpar_console_by_selector(
+                hmc,
+                LPAR,
+                system_name_or_uuid=" frame ",
+                duration_seconds=30,
+                max_bytes=512,
+                idle_timeout_seconds=20,
+            )
+            if conflict:
+                with pytest.raises(api.HMCError):
+                    await call
+                opened.assert_not_called()
+            else:
+                result = await call
+                assert result.released and (result.system, result.lpar) == (
+                    "frame",
+                    "lpar",
+                )
+    assert summaries.call_count == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["acquire", "callback"])
 async def test_facade_only_converts_collection_cancellation(
     mock_hmc, monkeypatch, stage

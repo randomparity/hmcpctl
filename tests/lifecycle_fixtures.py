@@ -2,6 +2,7 @@
 
 from unittest.mock import AsyncMock
 
+import httpx
 from conftest import LPAR_RESOURCE_CONFIG, captured_system_entry, mock_system_summaries
 
 from hmcpctl.api import HMCClient, HMCConfig
@@ -64,6 +65,32 @@ SAVED = entry(
 <ProfileName>saved</ProfileName><ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>
 <SettingID>17</SettingID>""",
 )
+
+
+def frame_summaries(router, conflict):
+    """Two systems have identically named partitions. Change only the SSH name binding."""
+    router.get(PARTITIONS.replace(SYSTEM, OTHER)).respond(
+        200, text=feed(PARTITION.replace(LPAR, OTHER).replace(SYSTEM, OTHER))
+    )
+
+    def summary(swapped):
+        rows = [
+            {
+                "UUID": SYSTEM,
+                "SystemName": "other" if swapped else "frame",
+                "State": "operating",
+            },
+            {
+                "UUID": OTHER,
+                "SystemName": "frame" if swapped else "other",
+                "State": "operating",
+            },
+        ]
+        return httpx.Response(200, json=rows)
+
+    return router.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+        side_effect=[summary(False), summary(conflict)]
+    )
 
 
 def fleet(router, monkeypatch, description=STAMP):

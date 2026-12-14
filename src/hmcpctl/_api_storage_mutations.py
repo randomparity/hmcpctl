@@ -250,7 +250,11 @@ async def map_storage(
         _name(target)
     server = await _server(hmc, vios_name_or_uuid, system_name_or_uuid)
     owner = await mutation_target(
-        hmc, lpar_name_or_uuid, server.system, ownership_override
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid,
+        ownership_override,
+        resolved_system_uuid=server.system,
     )
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=ownership_override
@@ -302,7 +306,13 @@ async def detach_storage_mapping(
     client = wire.mapping_lpar_uuid(selected)
     if not client:
         raise ValueError("Missing mapping client UUID.")
-    owner = await mutation_target(hmc, client, original.system, ownership_override)
+    owner = await mutation_target(
+        hmc,
+        client,
+        system_name_or_uuid,
+        ownership_override,
+        resolved_system_uuid=original.system,
+    )
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=ownership_override
     )

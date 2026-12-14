@@ -25,6 +25,7 @@ from lifecycle_fixtures import (
     client,
     feed,
     fleet,
+    frame_summaries,
     group,
     vios,
 )
@@ -147,6 +148,47 @@ async def test_unscoped_name_must_still_identify_same_partition(
             assert reader.await_args.args[1:] == ("frame", "lpar")
             assert request.call_count == 1
     assert search.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["PowerOn", "PowerOff", "mount", "unmount"])
+@pytest.mark.parametrize("system", [None, " frame "])
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_frame_identity_before_authorization(
+    mock_hmc, monkeypatch, operation, system, conflict
+):
+    reader = prepare(
+        mock_hmc, monkeypatch, mapping=MOUNT if operation == "unmount" else ""
+    )
+    summaries = frame_summaries(mock_hmc, conflict)
+    if operation in {"mount", "unmount"}:
+        request = mock_hmc.post(MAPS).respond(202, text=JOB)
+    else:
+        request = mock_hmc.put(PART + "/do/" + operation).respond(202, text=JOB)
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        if operation == "PowerOn":
+            call = api.power_on_lpar(hmc, LPAR, system_name_or_uuid=system, force=True)
+        elif operation == "PowerOff":
+            call = api.power_off_lpar(hmc, LPAR, system_name_or_uuid=system)
+        else:
+            submit = (
+                api.mount_optical_media
+                if operation == "mount"
+                else api.unmount_optical_media
+            )
+            call = submit(hmc, VIOS, LPAR, system_name_or_uuid=system, media_name=IMAGE)
+        if conflict:
+            with pytest.raises(api.HMCError):
+                await call
+            reader.assert_not_awaited()
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            result = await call
+            assert result.lpar_uuid == LPAR
+            reader.assert_awaited_once()
+            assert reader.await_args.args[1:] == ("frame", "lpar")
+            assert request.call_count == 1
+    assert summaries.call_count == 2
 
 
 @pytest.mark.parametrize("operation", ["delete", "mount", "unmount"])

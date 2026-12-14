@@ -393,7 +393,14 @@ async def _system_uuid(hmc: HMCClient, selector: str) -> str:
     return await resolve_system_uuid(hmc, selector)
 
 
-async def _system_name(hmc: HMCClient, selector: str) -> str:
+def _requested_system_name(selector: str | None) -> str | None:
+    value = optional_system_selector(selector)
+    return None if value is None or is_uuid(value) else value
+
+
+async def _system_name(
+    hmc: HMCClient, selector: str, *, expected_name: str | None = None
+) -> str:
     summaries = await _summaries(hmc)
     summary = _select_system_summary(summaries, selector)
     name = _text(summary.get("SystemName")) if summary else None
@@ -402,6 +409,10 @@ async def _system_name(hmc: HMCClient, selector: str) -> str:
             "managed system",
             selector,
             f"No unique system name for {selector!r}. Check list_systems.",
+        )
+    if expected_name is not None and name != expected_name:
+        raise HMCError(
+            f"Managed system {selector} no longer matches {expected_name!r}. Refresh inventory."
         )
     return name
 
@@ -1003,7 +1014,10 @@ async def _contained_names(hmc: HMCClient, system: str, lpar: str) -> tuple[str,
     name = selected[1]
     if not detail or not name:
         raise ValueError(f"Missing name for partition {lpar!r}. Refresh inventory.")
-    return await _system_name(hmc, uuid), name
+    system_name = await _system_name(
+        hmc, uuid, expected_name=_requested_system_name(system)
+    )
+    return system_name, name
 
 
 async def get_lpar_description(

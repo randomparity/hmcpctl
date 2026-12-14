@@ -22,6 +22,7 @@ from lifecycle_fixtures import (
     client,
     feed,
     fleet,
+    frame_summaries,
 )
 
 from hmcpctl import api
@@ -62,6 +63,33 @@ def discovery_entry(location="TEST-C4"):
         f"<ParameterValue>{result}</ParameterValue></JobParameter></Results>"
         "</JobResponse></content></entry>"
     )
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+async def test_boot_frame_identity(mock_hmc, monkeypatch, conflict):
+    reader = fleet(mock_hmc, monkeypatch)
+    summaries = frame_summaries(mock_hmc, conflict)
+    post = mock_hmc.post(PART + "?group=Advanced").respond(200)
+    xml = PARTITION.replace(
+        "</LogicalPartition>",
+        "<BootListInformation><PendingBootString>/disk</PendingBootString>"
+        "</BootListInformation></LogicalPartition>",
+    )
+    mock_hmc.get(PART).respond(200, headers={"ETag": "fresh"}, text=xml)
+    async with client() as hmc:
+        call = api.set_lpar_boot_order(
+            hmc, LPAR, ["/disk"], system_name_or_uuid=" frame "
+        )
+        if conflict:
+            with pytest.raises(api.HMCError):
+                await call
+            reader.assert_not_awaited()
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            await call
+            assert reader.await_args.args[1:] == ("frame", "lpar")
+            assert post.call_count == 1
+    assert summaries.call_count == 2
 
 
 @pytest.mark.parametrize("raw", [True, False])

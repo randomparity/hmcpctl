@@ -67,7 +67,9 @@ async def _authorized(
 ) -> tuple[storage._Server, MutationTarget]:
     check_override(override)
     server = await storage._server(hmc, vios, system)
-    owner = await mutation_target(hmc, lpar, server.system, override)
+    owner = await mutation_target(
+        hmc, lpar, system, override, resolved_system_uuid=server.system
+    )
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=override
     )

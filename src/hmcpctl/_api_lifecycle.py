@@ -87,12 +87,14 @@ async def mutation_target(
     override: bool,
     *,
     require_system: bool = False,
+    resolved_system_uuid: str | None = None,
 ) -> ownership.MutationTarget:
     """Bind SSH authorization and mutation to the same contained identity."""
     ownership.check_override(override)
     if require_system and (not isinstance(system, str) or not system.strip()):
         raise ValueError("Supply system_name_or_uuid for this partition mutation.")
-    parent = await inventory._scope(hmc, system)
+    parent = await inventory._scope(hmc, resolved_system_uuid or system)
+    expected_system_name = inventory._requested_system_name(system)
     requested_name = None
     if not parent:
         uuid, requested_name = await inventory._selection(hmc, partition, None)
@@ -103,7 +105,7 @@ async def mutation_target(
                 raise HMCError(
                     f"Unconfirmed partition {uuid}. Refresh inventory before discovery."
                 )
-        parent, _ = await ownership._discover_owning_system(
+        parent, expected_system_name = await ownership._discover_owning_system(
             hmc, uuid, partition, raise_on_session_expiry=True
         )
         partition = uuid
@@ -128,7 +130,7 @@ async def mutation_target(
     return ownership.MutationTarget(
         parent,
         selected[0],
-        await inventory._system_name(hmc, parent),
+        await inventory._system_name(hmc, parent, expected_name=expected_system_name),
         selected[1],
         number,
         detail[0].state,
