@@ -98,7 +98,9 @@ class _SkippedFrames:
 _MAX_REPORTED_SKIPS = 5
 
 
-async def _fleet_inventory(hmc: HMCClient, lpar_label: str) -> list[Any]:
+async def _fleet_inventory(
+    hmc: HMCClient, lpar_label: str, *, raise_on_session_expiry: bool = False
+) -> list[Any]:
     """Read the fleet, translating an inventory failure into the same remedy.
 
     The systems come from ``ManagedSystem/quick/All``: the full ``ManagedSystem``
@@ -112,6 +114,8 @@ async def _fleet_inventory(hmc: HMCClient, lpar_label: str) -> list[Any]:
     except HMCTLSFingerprintError:
         raise
     except HMCError as exc:
+        if raise_on_session_expiry and exc.status_code == 401:
+            raise
         raise ValueError(
             f"Cannot identify the managed system owning LPAR {lpar_label!r}: "
             f"managed-system inventory is unavailable ({exc}); "
@@ -120,11 +124,19 @@ async def _fleet_inventory(hmc: HMCClient, lpar_label: str) -> list[Any]:
 
 
 async def _search_fleet_for_partition(
-    hmc: HMCClient, lpar_uuid: str, lpar_label: str, skipped: _SkippedFrames
+    hmc: HMCClient,
+    lpar_uuid: str,
+    lpar_label: str,
+    skipped: _SkippedFrames,
+    *,
+    raise_on_session_expiry: bool = False,
 ) -> tuple[str, str] | None:
     """Return the system containing *lpar_uuid*, recording frames it could not read."""
     for system in _fleet_within_discovery_bound(
-        await _fleet_inventory(hmc, lpar_label), lpar_label
+        await _fleet_inventory(
+            hmc, lpar_label, raise_on_session_expiry=raise_on_session_expiry
+        ),
+        lpar_label,
     ):
         candidate = _discovery_candidate(system)
         if candidate is None:
@@ -136,6 +148,8 @@ async def _search_fleet_for_partition(
         except HMCTLSFingerprintError:
             raise
         except HMCError as exc:
+            if raise_on_session_expiry and exc.status_code == 401:
+                raise
             _logger.warning(
                 "Owning-system discovery could not read managed system %s: %s",
                 system_uuid,
@@ -163,7 +177,11 @@ async def _search_fleet_for_partition(
 
 
 async def _discover_owning_system(
-    hmc: HMCClient, lpar_uuid: str, lpar_label: str
+    hmc: HMCClient,
+    lpar_uuid: str,
+    lpar_label: str,
+    *,
+    raise_on_session_expiry: bool = False,
 ) -> tuple[str, str]:
     """Return the UUID and CLI name of the system that contains *lpar_uuid*.
 
@@ -187,12 +205,18 @@ async def _discover_owning_system(
     the search still ends in a raise unless it *positively* matched the
     partition — and the raise names how many frames went unread, so a degraded
     fleet is diagnosed rather than reported as an absent partition.
+    The Python facade treats HTTP 401 as a failure of the shared session
+    and stops discovery before it can try a different frame.
     """
     skipped = _SkippedFrames()
     try:
         async with asyncio.timeout(PARENT_DISCOVERY_TIMEOUT_SECONDS):
             found = await _search_fleet_for_partition(
-                hmc, lpar_uuid, lpar_label, skipped
+                hmc,
+                lpar_uuid,
+                lpar_label,
+                skipped,
+                raise_on_session_expiry=raise_on_session_expiry,
             )
     except TimeoutError as exc:
         raise ValueError(

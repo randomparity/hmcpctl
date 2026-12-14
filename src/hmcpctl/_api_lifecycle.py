@@ -102,7 +102,9 @@ async def mutation_target(
                 raise HMCError(
                     f"Unconfirmed partition {uuid}. Refresh inventory before discovery."
                 )
-        parent, _ = await ownership._discover_owning_system(hmc, uuid, partition)
+        parent, _ = await ownership._discover_owning_system(
+            hmc, uuid, partition, raise_on_session_expiry=True
+        )
         partition = uuid
     selected = await inventory._selection(hmc, partition, parent, ssh=True)
     detail = await inventory._detail(hmc, selected, parent)

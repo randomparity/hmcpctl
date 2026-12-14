@@ -6,16 +6,19 @@ from xml.sax.saxutils import escape
 
 import httpx
 import pytest
-from conftest import live_fixture
+from conftest import assert_no_mutating_requests, live_fixture, mock_system_summaries
 from lifecycle_fixtures import (
     JOB,
     JOB_URL,
     LPAR,
+    OTHER,
     PART,
     PARTITION,
+    PARTITIONS,
     PROFILE,
     STAMP,
     SYSTEM,
+    VIOS,
     client,
     fleet,
 )
@@ -270,6 +273,60 @@ async def test_power_intent(flag, value):
     operation = api.power_on_lpar if flag == "force" else api.power_off_lpar
     with pytest.raises(ValueError, match="bool"):
         await operation(client(), LPAR, **{flag: value})
+
+
+@pytest.mark.parametrize(
+    "failure", ["/rest/api/uom/ManagedSystem/quick/All", PARTITIONS]
+)
+@pytest.mark.parametrize("operation", ["PowerOn", "PowerOff", "mount", "unmount"])
+async def test_discovery_expiry_stops_unscoped_mutation(
+    mock_hmc, monkeypatch, failure, operation
+):
+    reader = fleet(mock_hmc, monkeypatch)
+    expired = mock_hmc.get(failure).respond(401)
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        with pytest.raises(api.HMCError) as caught:
+            if operation == "PowerOn":
+                await api.power_on_lpar(hmc, LPAR, force=True)
+            elif operation == "PowerOff":
+                await api.power_off_lpar(hmc, LPAR)
+            elif operation == "mount":
+                await api.mount_optical_media(hmc, VIOS, LPAR, media_name="seed.iso")
+            else:
+                await api.unmount_optical_media(hmc, VIOS, LPAR, media_name="seed.iso")
+        assert mock_hmc.calls.last.request.url.path == failure
+    assert expired.call_count == 1 and caught.value.status_code == 401
+    reader.assert_not_awaited()
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("status", [401, 503])
+async def test_unscoped_power_with_later_readable_owner(mock_hmc, monkeypatch, status):
+    reader = fleet(mock_hmc, monkeypatch)
+    mock_system_summaries(
+        mock_hmc, (OTHER, "first", "operating"), (SYSTEM, "frame", "operating")
+    )
+    first = mock_hmc.get(
+        f"/rest/api/uom/ManagedSystem/{OTHER}/LogicalPartition"
+    ).respond(status)
+    put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        call = api.power_on_lpar(hmc, LPAR, force=True)
+        if status == 401:
+            with pytest.raises(api.HMCError) as caught:
+                await call
+            assert caught.value.status_code == 401
+            assert mock_hmc.calls.last.request == first.calls.last.request
+            reader.assert_not_awaited()
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            result = await call
+            assert result.job == api.JobHandle("J1", JOB_URL)
+            reader.assert_awaited_once()
+            assert put.call_count == 1
+    assert first.call_count == 1
 
 
 @pytest.mark.parametrize("operation", ["PowerOn", "PowerOff"])
