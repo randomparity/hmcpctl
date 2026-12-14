@@ -144,6 +144,18 @@ async def test_corrupt_request_refusal(data):
         {"job_href": "https://other.test" + JOB_URL},
         {"submitted_path": []},
         {"parameters": ["broken"]},
+        {"parameters": None},
+        {"parameters": {}},
+        {
+            "parameters": {
+                "operation": "shutdown",
+                "restart": "false",
+                "immediate": "true",
+            }
+        },
+        {"submitted_path": PART.replace(LPAR, OTHER) + "/do/PowerOff"},
+        {"submitted_path": PART + "/do/PowerOn"},
+        {"job_id": "J2", "job_href": JOB_URL.replace("J1", "J2")},
     ],
 )
 async def test_corrupt_job_receipt(mock_hmc, monkeypatch, change):
@@ -158,6 +170,8 @@ async def test_corrupt_job_receipt(mock_hmc, monkeypatch, change):
         with store.session() as conn:
             conn.execute("UPDATE effects SET identity_json = ?", (json.dumps(damaged),))
         calls = len(mock_hmc.calls)
+        with pytest.raises(OperationRefused, match="store_corrupt"):
+            await workflows.power_lpar(hmc, **_POWER)
         for mode in ("lookup", "resume", "abandon"):
             with pytest.raises(OperationRefused, match="store_corrupt"):
                 await workflows.power_lpar(hmc, request_id="power", continuation=mode)
@@ -507,6 +521,72 @@ async def test_teardown_rechecks_identity(mock_hmc, monkeypatch, swap):
         assert result.next_action == "operator"
         assert not delete.called
         assert all(call.args[2] == "lpar" for call in ssh.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["parameters", "kind", "guard"])
+async def test_installer_job_receipt(mock_hmc, monkeypatch, change):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "not activated")
+    put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
+    async with client() as hmc:
+
+        async def boot(ctx):
+            ctx.guard(SYSTEM, LPAR)
+
+            async def profile():
+                return {"profile_uuid": PROFILE}
+
+            await ctx.effect(
+                "profile", provision.EFFECT_KINDS["profile"], "lpar:" + LPAR, profile
+            )
+            run = provision._Run(ctx, hmc, SYSTEM, INSTALL)
+            await ctx.effect(
+                "power_on",
+                provision.EFFECT_KINDS["power_on"],
+                "lpar:" + LPAR,
+                lambda: run._write_power(LPAR, PROFILE),
+            )
+            pytest.fail("dependent effect reached")
+
+        request = workflows._request(
+            hmc,
+            "hmc_provision_lpar",
+            "id",
+            "none",
+            **provision.json_value(INSTALL),
+            system_name_or_uuid=SYSTEM,
+            exclusive_writer_window=True,
+        )
+        await workflows._run(hmc, request, "none", boot, {})
+        calls = len(mock_hmc.calls)
+        pending = await workflows.provision_lpar(
+            hmc, request_id="id", continuation="lookup"
+        )
+        assert pending.next_action == "poll_jobs"
+        with store.session() as conn:
+            if change == "guard":
+                conn.execute("UPDATE operations SET partition_uuid = ?", (OTHER,))
+            elif change == "kind":
+                conn.execute(
+                    "UPDATE effects SET kind = 'lpar.restart' WHERE key = 'power_on'"
+                )
+            else:
+                data = {**pending.record.effects[-1].identity, "parameters": {}}
+                conn.execute(
+                    "UPDATE effects SET identity_json = ? WHERE key = 'power_on'",
+                    (json.dumps(data),),
+                )
+        for mode in ("lookup", "resume", "abandon"):
+            with pytest.raises(OperationRefused, match="store_corrupt"):
+                await workflows.provision_lpar(
+                    hmc,
+                    request_id="id",
+                    continuation=mode,
+                    exclusive_writer_window=True if mode == "resume" else None,
+                )
+        assert len(mock_hmc.calls) == calls and put.call_count == 1
 
 
 async def _done(ctx):

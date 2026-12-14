@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import replace
@@ -27,7 +29,13 @@ from hmcpctl._api_workflow_models import (
 from hmcpctl.client._response_text import observed_payload
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
-from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, TERMINAL_JOB_STATUSES
+from hmcpctl.jobs import (
+    SUCCESSFUL_JOB_STATUSES,
+    TERMINAL_JOB_STATUSES,
+    PowerOnActivation,
+    power_off_lpar_job,
+    power_on_lpar_job,
+)
 from hmcpctl.operations import jobs
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import Classification, OperationRequest
@@ -76,12 +84,120 @@ def _request(
     )
 
 
+def _receipt_digest(
+    operation_id: str,
+    args: Mapping[str, Any],
+    guard: tuple[str, str] | None,
+    effect: EffectRecord,
+    receipt: Mapping[str, Any],
+) -> str:
+    """Detect damaged or exchanged receipts, including group queries and dynamic job paths."""
+    fields = ("job_id", "job_href", "submitted_path", "parameters", "next_action")
+    evidence = (
+        operation_id,
+        args,
+        guard,
+        effect.key,
+        effect.kind,
+        effect.target,
+        {key: receipt[key] for key in fields},
+    )
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+def _check_receipt_digest(
+    operation_id: str,
+    args: Mapping[str, Any],
+    guard: tuple[str, str] | None,
+    effect: EffectRecord,
+    data: Mapping[str, Any],
+) -> None:
+    try:
+        digest = _receipt_digest(operation_id, args, guard, effect, data)
+    except KeyError as exc:
+        raise OperationRefused(
+            "store_corrupt", "Incomplete job receipt. Reconcile the journal."
+        ) from exc
+    if data.get("receipt_digest") != digest:
+        raise OperationRefused(
+            "store_corrupt",
+            "Stored submission differs from the original receipt. Reconcile the journal.",
+        )
+
+
+def _power_intent(
+    record: OperationRecord, args: Mapping[str, Any], effect: EffectRecord
+) -> tuple[str, str]:
+    if record.tool == _POWER:
+        action, mode = args["action"], args["mode"]
+        power.check_inputs(action, mode)
+        if effect.key != power.EFFECT_KEY or effect.kind != power.EFFECT_KINDS[action]:
+            raise ValueError("Power effect differs from the retained request")
+        if action == "start":
+            return "PowerOn", power_on_lpar_job()
+        return "PowerOff", power_off_lpar_job(
+            immediate=mode == "immediate",
+            restart=action == "restart",
+            operation="osshutdown" if mode == "graceful" else "shutdown",
+        )
+    if (
+        record.tool == teardown.TOOL_NAME
+        and effect.key == "power_off"
+        and effect.kind == "lpar.power_off"
+    ):
+        return "PowerOff", power_off_lpar_job(immediate=args["immediate"])
+    if (
+        record.tool == _PROVISION
+        and effect.key == "power_on"
+        and effect.kind == "lpar.power_on"
+    ):
+        profile = next(
+            (
+                e.identity
+                for e in record.effects
+                if e.key == "profile" and e.status == "applied"
+            ),
+            None,
+        )
+        if (
+            not isinstance(profile, dict)
+            or not isinstance(profile.get("profile_uuid"), str)
+            or not profile["profile_uuid"]
+        ):
+            raise ValueError("Missing activation profile")
+        return "PowerOn", power_on_lpar_job(
+            PowerOnActivation(partition_profile_uuid=profile["profile_uuid"])
+        )
+    raise ValueError("Power job has no matching workflow effect")
+
+
+def _check_power_receipt(
+    record: OperationRecord,
+    args: Mapping[str, Any],
+    effect: EffectRecord,
+    data: Mapping[str, Any],
+) -> None:
+    action, document = _power_intent(record, args, effect)
+    uuid = record.partition_uuid
+    if (
+        not uuid
+        or not record.system_uuid
+        or effect.target != f"lpar:{uuid}"
+        or data["submitted_path"]
+        != f"/rest/api/uom/LogicalPartition/{uuid}/do/{action}"
+        or data["parameters"] != submitted_parameters(document)
+    ):
+        raise ValueError("Stored submission differs from the guarded power intent")
+
+
 def _validate_receipt(hmc: HMCClient, effect: EffectRecord, origin: str) -> None:
     data = effect.identity
     if data is None:
         return
     if not isinstance(data, dict):
         raise TypeError("Expected an effect identity object")
+    if "receipt_digest" in data and effect.status != "uncertain":
+        raise ValueError("Unexpected receipt on a settled effect")
     identifier, link = data.get("job_id"), data.get("job_href")
     if (
         identifier is None
@@ -123,9 +239,19 @@ def _snapshot(
 ) -> tuple[OperationRecord, Mapping[str, Any]]:
     record, args = engine.lookup_snapshot(request)
     try:
+        guard = (
+            (record.system_uuid, record.partition_uuid)
+            if record.system_uuid and record.partition_uuid
+            else None
+        )
         for effect in record.effects:
             _validate_receipt(hmc, effect, args.get("_execution_origin", request.host))
-    except (TypeError, ValueError, HMCError) as exc:
+            data = effect.identity
+            if data and effect.status != "applied" and data.get("job_id"):
+                if record.tool == _POWER or effect.key in ("power_on", "power_off"):
+                    _check_power_receipt(record, args, effect, data)
+                _check_receipt_digest(record.operation_id, args, guard, effect, data)
+    except (KeyError, TypeError, ValueError, HMCError) as exc:
         raise OperationRefused(
             "store_corrupt", "Invalid stored effect evidence. Reconcile the journal."
         ) from exc
@@ -192,7 +318,10 @@ def _job_response(response: httpx.Response) -> bool:
 
 
 def _receipt(
-    hmc: HMCClient, ctx: engine.OperationContext, response: httpx.Response
+    hmc: HMCClient,
+    ctx: engine.OperationContext,
+    effect: EffectRecord,
+    response: httpx.Response,
 ) -> None:
     url = response.request.url
     path = url.path
@@ -220,17 +349,19 @@ def _receipt(
         receipt.unverified_status
         or job.status in TERMINAL_JOB_STATUSES - SUCCESSFUL_JOB_STATUSES
     )
-    raise engine.AwaitingEvidence(
-        {
-            "job_id": job.job_id,
-            "job_href": job.job_href,
-            "submitted_path": url.raw_path.decode("ascii")
-            if url.query.startswith(b"group=")
-            else path,
-            "parameters": parameters,
-            "next_action": "operator" if investigate else "poll_jobs",
-        }
+    data = {
+        "job_id": job.job_id,
+        "job_href": job.job_href,
+        "submitted_path": url.raw_path.decode("ascii")
+        if url.query.startswith(b"group=")
+        else path,
+        "parameters": parameters,
+        "next_action": "operator" if investigate else "poll_jobs",
+    }
+    data["receipt_digest"] = _receipt_digest(
+        ctx.operation_id, ctx.arguments, ctx.partition, effect, data
     )
+    raise engine.AwaitingEvidence(data)
 
 
 async def _observe(
@@ -240,9 +371,10 @@ async def _observe(
     handle: JobHandle,
 ) -> Literal["pending", "success", "reconcile", "unknown"]:
     identity = effect.identity or {}
-    path = identity.get("submitted_path")
-    if not path:
-        return "unknown"
+    _check_receipt_digest(
+        ctx.operation_id, ctx.arguments, ctx.partition, effect, identity
+    )
+    path = identity["submitted_path"]
     try:
         check = job_binding(
             hmc,
@@ -278,11 +410,16 @@ def _checked(hmc: HMCClient, check: engine.Classifier) -> engine.Classifier:
         observation = (
             await _observe(hmc, ctx, effect, handle) if handle else "reconcile"
         )
-        identity = {**(effect.identity or {}), "next_action": "operator"}
+        action = "poll_jobs" if observation == "pending" else "operator"
+        identity = {**(effect.identity or {}), "next_action": action}
+        if handle:
+            identity["receipt_digest"] = _receipt_digest(
+                ctx.operation_id, ctx.arguments, ctx.partition, effect, identity
+            )
         if observation == "pending":
             return Classification(
                 "needs_attention",
-                {**identity, "next_action": "poll_jobs"},
+                identity,
                 "waiting for the submitted job",
             )
         if observation == "unknown" or (
@@ -322,7 +459,9 @@ async def _run(
     partition: tuple[str, str] | None = None,
 ) -> OperationRecord:
     async def attempt(ctx: engine.OperationContext) -> engine.BodyResult:
-        ctx.observe_write = partial(hmc._observe_write, partial(_receipt, hmc, ctx))
+        ctx.observe_write = lambda effect: hmc._observe_write(
+            partial(_receipt, hmc, ctx, effect)
+        )
         if request.tool == teardown.TOOL_NAME:
             ctx.verify_writes = frozenset(checks)
         elif request.tool == _PROVISION:

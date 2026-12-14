@@ -732,7 +732,9 @@ class OperationContext:
         self.host: str = row["host"]
         self.continuation = continuation
         self.inline = False
-        self.observe_write: Callable[[], AbstractContextManager[None]] = nullcontext
+        self.observe_write: Callable[[EffectRecord], AbstractContextManager[None]] = (
+            lambda _: nullcontext()
+        )
         self.verify_writes: frozenset[str] = frozenset()
         self.arguments: Mapping[str, Any] = json.loads(row["request_json"])["arguments"]
         # The result an earlier run stored, which a body may extend rather than replace.
@@ -875,7 +877,7 @@ class OperationContext:
             store.record_intent(conn, self.operation_id, key, kind, target)
         self._effects[key] = EffectRecord(key, kind, target, "intended", None)
         try:
-            with self.observe_write():
+            with self.observe_write(self._effects[key]):
                 identity = _check_identity(await write())
             proof = await self._verify(self._effects[key])
             if proof:
