@@ -648,14 +648,14 @@ async def provision_lpar(
 
     checks = dict(provision.provision_classifiers(validated, borrow))
 
-    # Without a returned UUID, neither absence nor a same-name partition proves creation.
+    # Neither absence nor a matching name proves partition creation or ISO ownership.
     async def unproven(
         _ctx: engine.OperationContext, _effect: EffectRecord
     ) -> Classification:
         return Classification("needs_attention")
 
     for key, kind in provision.EFFECT_KINDS.items():
-        if key == "create" or kind not in checks:
+        if key in {"create", "upload"} or kind not in checks:
             checks[kind] = unproven
     record = await _run(
         hmc,

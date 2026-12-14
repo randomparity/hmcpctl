@@ -39,6 +39,7 @@ from lifecycle_fixtures import (
 from lpar.test_provision_install import BUILT_REQUEST
 from lpar.test_provision_install import REQUEST as INSTALL
 from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
+from unit import test_api_media as iso
 from unit.test_api_media import IMAGE, MOUNT, repository
 
 from hmcpctl import _api_workflows as workflows
@@ -1737,6 +1738,160 @@ async def test_provision_absence(mock_hmc, monkeypatch, key):
         assert (
             await workflows.provision_lpar(hmc, request_id="id", continuation="abandon")
         ).record.outcome == "abandoned"
+
+
+def _installer_request():
+    media = INSTALL.install.media
+    producer = {
+        **media.producer_result,
+        "iso_sha256": iso.TEST_SHA256,
+        "iso_size": len(iso.TEST_CONTENT),
+    }
+    prepared = dataclasses.replace(media, url=iso.ISO_URL, producer_result=producer)
+    return dataclasses.replace(
+        INSTALL,
+        name="lpar",
+        storage=ProvisionStorage(VIOS, "work", vg_uuid=GROUP, capacity_mib=2048),
+        install=dataclasses.replace(INSTALL.install, media=prepared),
+    )
+
+
+async def _upload_only(hmc, router, install, visible):
+    op = workflows._request(
+        hmc,
+        "hmc_provision_lpar",
+        "id",
+        "none",
+        **provision.json_value(install),
+        system_name_or_uuid=SYSTEM,
+        exclusive_writer_window=True,
+    )
+    router.get(GROUPS).respond(200, text=feed(group()))
+    proof = _disk_snapshot(await hmc.list_volume_groups(VIOS), GROUP)
+
+    async def upload(ctx):
+        ctx.guard(SYSTEM, LPAR)
+
+        async def add(key, identity, target="lpar:" + LPAR):
+            async def applied():
+                return identity
+
+            await ctx.effect(key, provision.EFFECT_KINDS[key], target, applied)
+
+        name = provision.media_name_for(ctx.operation_id)
+
+        def inventory(request):
+            doc = repository(name) if visible() else repository()
+            doc = doc.replace("keep", "work").replace("disk-2", "disk-one")
+            return httpx.Response(
+                200, text=feed(doc) if request.url.path == GROUPS else doc
+            )
+
+        router.get(GROUPS).mock(side_effect=inventory)
+        router.get(VG).mock(side_effect=inventory)
+
+        await add("create", {"lpar_uuid": LPAR, "name": "lpar"}, "system:" + SYSTEM)
+        await add("stamp", {"owner": "agent"})
+        await add("network", {"mac": install.adapters.mac})
+        await add(
+            "disk",
+            {"disk_name": "work", "device_id": "disk-one", "disk_inventory": proof},
+            "vios:" + VIOS,
+        )
+        await add("storage", {"storage_name": "work", "vios_uuid": VIOS})
+        run = provision._Run(ctx, hmc, SYSTEM, install)
+        binding = provision.bind_prepared(install.install, install.adapters.mac)
+        await ctx.effect(
+            "upload",
+            provision.EFFECT_KINDS["upload"],
+            "vios:" + VIOS,
+            lambda: run._write_upload(binding, name),
+        )
+        return engine.BodyResult("needs_attention")
+
+    checks = provision.provision_classifiers(install, lambda *_: nullcontext(hmc))
+    return await workflows._run(hmc, op, "none", upload, checks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["collision", "lost", "settled"])
+async def test_same_name_upload_recovery(mock_hmc, monkeypatch, outcome):
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    owned = PARTITION.replace(
+        "</LogicalPartition>",
+        "<Description>[hmcpctl owner:agent created:2026-01-01]</Description></LogicalPartition>",
+    )
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(owned))
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
+    mock_hmc.get(MAPS).respond(200, text=vios(MAPPING), headers={"ETag": "one"})
+    mount = mock_hmc.post(MAPS).respond(500)
+    boot = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
+    download = mock_hmc.get(iso.ISO_URL).respond(200, content=iso.TEST_CONTENT)
+    create = mock_hmc.put(iso.FILE_PATH).respond(200, text=iso.FILE_RESPONSE)
+    contents = mock_hmc.put(iso.CONTENTS_PATH)
+    if outcome == "lost":
+        contents.mock(side_effect=httpx.ReadTimeout("lost transfer response"))
+    else:
+        contents.respond(204)
+    mock_hmc.delete(iso.DELETE_PATH).respond(204)
+    config = api.HMCConfig.from_mapping(
+        {
+            "host": "hmc.test",
+            "agent_id": "agent",
+            "user": "test",
+            "password": "test",  # pragma: allowlist secret -- mocked HMC
+            "verify_ssl": True,
+            "iso_url_allowlist": iso.ISO_HOST,
+        }
+    )
+    async with api.HMCClient(config) as hmc:
+
+        def visible():
+            return outcome == "collision" or contents.called
+
+        attempt = _upload_only(hmc, mock_hmc, _installer_request(), visible)
+        if outcome == "collision":
+            with pytest.raises(FileExistsError):
+                await attempt
+        else:
+            await attempt
+    assert visible()
+    async with api.HMCClient(config) as restarted:
+        old = await workflows.provision_lpar(
+            restarted, request_id="id", continuation="lookup"
+        )
+        status = "applied" if outcome == "settled" else "uncertain"
+        assert old.record.effects[-1].status == status
+        media = await restarted.list_optical_media(VIOS, GROUP)
+        assert [m["MediaName"] for m in media] == [
+            provision.media_name_for(old.record.operation_id)
+        ]
+        resume = {
+            "request_id": "id",
+            "continuation": "resume",
+            "exclusive_writer_window": True,
+        }
+        result = await api.provision_lpar(restarted, **resume)
+        if outcome != "settled":
+            assert result.next_action == "operator"
+            result = await api.provision_lpar(restarted, **resume)
+        assert result.next_action == "operator"
+        effects = {e.key: e for e in result.record.effects}
+        assert effects["upload"].status == status
+        assert ("mount" in effects) == (outcome == "settled")
+        assert mount.call_count == int(outcome == "settled")
+        assert not boot.called
+        assert (
+            download.call_count
+            == create.call_count
+            == contents.call_count
+            == int(outcome != "collision")
+        )
+        with store.session() as conn:
+            entries = store.ledger_entries(conn, provision.MEDIA_LEDGER, SYSTEM)
+        assert bool(entries) == (outcome == "settled")
 
 
 def _empty_inventory(router, part=PART):
