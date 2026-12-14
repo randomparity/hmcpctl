@@ -381,3 +381,55 @@ async def test_mapping_job_request_url(mock_hmc, monkeypatch, suffix):
             result = await write(hmc, "mount")
             assert result.job.job_id == "J1"
     assert post.call_count == 1
+
+
+async def test_invalid_sibling_size_after_delete(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    before = repository(IMAGE, "keep.iso")
+    mock_hmc.get(GROUPS).respond(200, text=feed(before))
+    after = repository("keep.iso").replace(
+        "</MediaName>", "</MediaName><Size>invalid</Size>"
+    )
+    post = mock_hmc.post(VG).respond(202)
+    mock_hmc.get(VG).mock(
+        side_effect=lambda request: httpx.Response(
+            200, headers=TAG, text=after if post.called else before
+        )
+    )
+    async with client() as hmc:
+        with pytest.raises(api.HMCOperationError):
+            await write(hmc, "delete")
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["mount", "unmount", "delete", "readback"])
+async def test_vios_name_must_still_match(mock_hmc, monkeypatch, operation):
+    prepare(mock_hmc, monkeypatch)
+    before = vios(MOUNT) if operation in {"unmount", "readback"} else vios()
+    post = mock_hmc.post(VG if operation == "delete" else MAPS).respond(202)
+
+    def grouped(request):
+        xml = vios() if post.called else before
+        if operation != "readback" or post.called:
+            xml = xml.replace(">vios<", ">other<")
+        return httpx.Response(200, headers=TAG, text=xml)
+
+    mock_hmc.get(MAPS).mock(side_effect=grouped)
+    async with client() as hmc:
+        with pytest.raises(
+            api.HMCOperationError if operation == "readback" else api.HMCError
+        ):
+            if operation == "delete":
+                await api.delete_optical_media(
+                    hmc, "vios", GROUP, IMAGE, system_name_or_uuid=SYSTEM
+                )
+            else:
+                submit = (
+                    api.mount_optical_media
+                    if operation == "mount"
+                    else api.unmount_optical_media
+                )
+                await submit(
+                    hmc, "vios", LPAR, system_name_or_uuid=SYSTEM, media_name=IMAGE
+                )
+    assert post.call_count == int(operation == "readback")

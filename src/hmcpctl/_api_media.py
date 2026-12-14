@@ -28,6 +28,7 @@ from hmcpctl.operations.lpar.ownership import (
 from hmcpctl.operations.storage import iso_upload, optical
 from hmcpctl.operations.storage.iso_upload import StorageUploadResult
 from hmcpctl.operations.storage.resources import selected_group
+from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.vios_optical import MEDIA_NAME
 from hmcpctl.xmlutil import ATOM_NS, leaf_text
 
@@ -70,7 +71,9 @@ async def _authorized(
     await authorize_lpar_mutation(
         hmc, owner.system, owner.name, ownership_override=override
     )
-    return storage._Server(server.uuid, owner.system_uuid, server.number), owner
+    return storage._Server(
+        server.uuid, owner.system_uuid, server.number, None if is_uuid(vios) else vios
+    ), owner
 
 
 async def _require_image(hmc: HMCClient, server: storage._Server, name: str) -> None:
@@ -113,7 +116,12 @@ async def mount_optical_media(
         ownership_override,
     )
     await _require_image(hmc, server, media_name)
-    view = await storage._view(hmc, server, client=owner.uuid, number=owner.number)
+    view = await storage._view(
+        hmc,
+        server,
+        client=owner.uuid,
+        number=owner.number,
+    )
     mappings = _one(view.node, _UOM + "VirtualSCSIMappings")
     if target_device is not None:
         for device in mappings.findall(
@@ -179,7 +187,12 @@ async def unmount_optical_media(
         system_name_or_uuid,
         ownership_override,
     )
-    view = await storage._view(hmc, server, client=owner.uuid, number=owner.number)
+    view = await storage._view(
+        hmc,
+        server,
+        client=owner.uuid,
+        number=owner.number,
+    )
     matches = _matches(view, owner.uuid, media_name)
     if len(matches) != 1 or not (identity := storage_mapping_id(matches[0])):
         raise ValueError(
@@ -201,7 +214,10 @@ async def unmount_optical_media(
     if result.job is None:
         try:
             after = await storage._view(
-                hmc, server, client=owner.uuid, number=owner.number
+                hmc,
+                server,
+                client=owner.uuid,
+                number=owner.number,
             )
             if _matches(after, owner.uuid, media_name) or any(
                 storage_mapping_id(row) == identity for row in after.rows
@@ -266,6 +282,15 @@ def _remove_image(
     return repository, identifier
 
 
+def _verify_absence(
+    rows: list[dict[str, Any]], name: str, identifier: str | None
+) -> None:
+    for row in rows:
+        optical._optical_media(row)
+        if _same_image(row, name, identifier):
+            raise ValueError("Image still present")
+
+
 async def delete_optical_media(
     hmc: HMCClient,
     vios_name_or_uuid: str,
@@ -289,7 +314,12 @@ async def delete_optical_media(
     _check_siblings(node, resource, listed)
     repository, identifier = _remove_image(node, rows, media_name)
     etag = wire._required_etag(read.headers.get("ETag"))
-    server = storage._Server(server.uuid, known.get("system") or scope, server.number)
+    server = storage._Server(
+        server.uuid,
+        known.get("system") or scope,
+        server.number,
+        None if is_uuid(vios_name_or_uuid) else vios_name_or_uuid,
+    )
     view = await storage._view(hmc, server)
     if any(_same_image(_optical(row), media_name, identifier) for row in view.rows):
         raise HMCError(f"Image {media_name!r} is mapped. Unmount before deletion.")
@@ -310,8 +340,7 @@ async def delete_optical_media(
         )
         if _scalar(_library(after), _UOM + "RepositoryName") != repository:
             raise ValueError("Optical repository changed")
-        if any(_same_image(row, media_name, identifier) for row in remaining):
-            raise ValueError("Image still present")
+        _verify_absence(remaining, media_name, identifier)
     except HMCTLSFingerprintError:
         raise
     except (ValueError, HMCError) as exc:

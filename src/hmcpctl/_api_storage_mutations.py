@@ -24,7 +24,7 @@ from hmcpctl.client import (
     mapping_inventory as mappings,
 )
 from hmcpctl.client.core import HMCClient
-from hmcpctl.client.volume_group_inventory import _UOM, _one
+from hmcpctl.client.volume_group_inventory import _UOM, _one, _scalar
 from hmcpctl.client.volume_group_lifecycle import _physical_paths, parent_system
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.storage import (
@@ -60,6 +60,7 @@ class _Server:
     uuid: str
     system: str | None
     number: int | None
+    name: str | None = None
 
     @property
     def path(self) -> str:
@@ -108,6 +109,11 @@ async def _view(
         system = parent_system(entry["Resource"])
         if server.system and system != server.system.casefold():
             raise ValueError("Different managed system")
+        if (
+            server.name is not None
+            and _scalar(node, _UOM + "PartitionName") != server.name
+        ):
+            raise ValueError("Different VIOS name")
         vios_id = mappings._single_id(
             server.number, mappings._optional(node, "PartitionID")
         )
