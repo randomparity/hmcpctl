@@ -168,30 +168,21 @@ def _power_parameters(container: Element, ns: str) -> dict[str, str]:
     return parameters
 
 
-def _check_power_parameters(
-    resource: Element, ns: str, prefix: str, document: str
-) -> None:
-    echoed = _job_element(resource, ns, prefix + "JobParameters")
-    if echoed is None:
-        return
-    # The original job XML is built locally. A sparse echo may omit parameters,
-    # but cannot change or add one to the submitted intent.
+def submitted_parameters(document: str) -> dict[str, str]:
+    """Read only the locally generated power or profile job parameters."""
     sent = _one(DET.fromstring(document), WEB_NS, "JobParameters")
-    assert sent is not None
-    expected = _power_parameters(sent, WEB_NS)
-    if not _power_parameters(echoed, ns).items() <= expected.items():
-        raise ValueError("Power job parameters differ from the submission")
+    return _power_parameters(sent, WEB_NS) if sent is not None else {}
 
 
-def installation_receipt(
+def job_binding(
     hmc: HMCClient,
-    response: httpx.Response,
-    kind: str | None = None,
+    submitted: httpx.URL,
     *,
-    power_document: str | None = None,
-) -> _Acknowledgement:
-    """Bind optional target and request echoes to this installation submission."""
-    path = response.request.url.path.removeprefix("/rest/api/uom/")
+    parameters: dict[str, str] | None = None,
+    system: str | None = None,
+) -> Callable[[Element | None, Element], None]:
+    """Check optional echoes against the original submission on every read."""
+    path = submitted.path.removeprefix("/rest/api/uom/")
     target, _, action = path.partition("/do/")
     group, uuid = target.split("/")[-2:]
 
@@ -205,13 +196,23 @@ def installation_receipt(
             observed = _submission_field(resource, ns, field)
             if observed and observed.casefold() != uuid.casefold():
                 raise ValueError("Job target differs from the submitted resource")
+        if system is not None:
+            for key in ("ManagedSystemUUID", "SystemUUID"):
+                value = _submission_field(resource, ns, key)
+                if value and value.casefold() != system.casefold():
+                    raise ValueError("Job system differs from the submitted system")
         url = _job_element(resource, ns, "RequestURL")
         if url is not None:
-            _check_request_url(hmc, url, response.request.url)
+            _check_request_url(hmc, url, submitted)
         request = _job_element(resource, ns, "JobRequestInstance")
         prefix = "JobRequestInstance/" if request is not None else ""
-        if power_document is not None:
-            _check_power_parameters(resource, ns, prefix, power_document)
+        if parameters is not None:
+            echoed = _job_element(resource, ns, prefix + "JobParameters")
+            if (
+                echoed is not None
+                and not _power_parameters(echoed, ns).items() <= parameters.items()
+            ):
+                raise ValueError("Power job parameters differ from the submission")
         operation = prefix + "RequestedOperation"
         _job_element(resource, ns, operation)
         for key, expected in (("OperationName", action), ("GroupName", group)):
@@ -219,4 +220,19 @@ def installation_receipt(
             if value is not None and value != expected:
                 raise ValueError("Different installation job operation")
 
+    return check
+
+
+def installation_receipt(
+    hmc: HMCClient,
+    response: httpx.Response,
+    kind: str | None = None,
+    *,
+    power_document: str | None = None,
+) -> _Acknowledgement:
+    """Bind optional target and request echoes to this installation submission."""
+    parameters = (
+        submitted_parameters(power_document) if power_document is not None else None
+    )
+    check = job_binding(hmc, response.request.url, parameters=parameters)
     return acknowledgement(hmc, response, kind, check=check)

@@ -10,11 +10,10 @@ from typing import Any, Literal, TypeVar
 
 import httpx
 
-from hmcpctl import _api_xml
+from hmcpctl import _api_jobs, _api_xml
 from hmcpctl._api_installation import PowerSubmission
-from hmcpctl._api_jobs import get_job
 from hmcpctl._api_profiles import JobHandle
-from hmcpctl._api_submission import acknowledgement, installation_receipt
+from hmcpctl._api_submission import acknowledgement, job_binding, submitted_parameters
 from hmcpctl._api_workflow_models import (
     DecommissionResult,
     LogicalResult,
@@ -24,6 +23,7 @@ from hmcpctl.client._response_text import observed_payload
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, TERMINAL_JOB_STATUSES
+from hmcpctl.operations import jobs
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import Classification, OperationRequest
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
@@ -132,20 +132,26 @@ def _job_response(response: httpx.Response) -> bool:
     )
 
 
-def _receipt(hmc: HMCClient, response: httpx.Response) -> None:
-    path = response.request.url.path
+def _receipt(
+    hmc: HMCClient, ctx: engine.OperationContext, response: httpx.Response
+) -> None:
+    url = response.request.url
+    path = url.path
     try:
-        if "/do/" in path:
-            document = (
-                response.request.content.decode()
-                if path.endswith(("/PowerOn", "/PowerOff"))
-                else None
-            )
-            receipt = installation_receipt(hmc, response, power_document=document)
-        elif _job_response(response):
-            receipt = acknowledgement(hmc, response)
-        else:
+        if "/do/" not in path and not _job_response(response):
             return
+        parameters = None
+        if path.endswith(
+            ("/PowerOn", "/PowerOff", "/SaveCurrentConfig", "/ChangeDefaultProfileName")
+        ):
+            parameters = submitted_parameters(response.request.content.decode())
+        check = job_binding(
+            hmc,
+            url,
+            parameters=parameters,
+            system=ctx.partition[0] if ctx.partition else None,
+        )
+        receipt = acknowledgement(hmc, response, check=check)
     except (HMCError, ValueError) as exc:
         raise engine.AwaitingEvidence() from exc
     job = receipt.job
@@ -159,16 +165,37 @@ def _receipt(hmc: HMCClient, response: httpx.Response) -> None:
         {
             "job_id": job.job_id,
             "job_href": job.job_href,
+            "submitted_path": path,
+            "parameters": parameters,
             "next_action": "operator" if investigate else "poll_jobs",
         }
     )
 
 
 async def _observe(
-    hmc: HMCClient, handle: JobHandle
+    hmc: HMCClient,
+    ctx: engine.OperationContext,
+    effect: EffectRecord,
+    handle: JobHandle,
 ) -> Literal["pending", "success", "reconcile", "unknown"]:
+    identity = effect.identity or {}
+    path = identity.get("submitted_path")
+    if not path:
+        return "unknown"
     try:
-        job = await get_job(hmc, handle.job_id, job_href=handle.job_href)
+        check = job_binding(
+            hmc,
+            httpx.URL(hmc._rest_base_url + path),
+            parameters=identity.get("parameters"),
+            system=ctx.partition[0] if ctx.partition else None,
+        )
+        _api_jobs._check_handle(hmc, handle.job_id, handle.job_href)
+        job = await jobs._observe_job(
+            partial(_api_jobs._job_entry, hmc, check=check),
+            handle.job_id,
+            handle.job_href,
+            partial(_api_jobs._job_observation, hmc),
+        )
     except (HMCError, ValueError):
         return "unknown"
     if job.job_id != handle.job_id:
@@ -187,7 +214,9 @@ def _checked(hmc: HMCClient, check: engine.Classifier) -> engine.Classifier:
         ctx: engine.OperationContext, effect: EffectRecord
     ) -> Classification:
         handle = _handle(effect) if effect.status != "applied" else None
-        observation = await _observe(hmc, handle) if handle else "reconcile"
+        observation = (
+            await _observe(hmc, ctx, effect, handle) if handle else "reconcile"
+        )
         identity = {**(effect.identity or {}), "next_action": "operator"}
         if observation == "pending":
             return Classification(
@@ -230,7 +259,7 @@ async def _run(
     checks: Mapping[str, engine.Classifier],
 ) -> OperationRecord:
     async def attempt(ctx: engine.OperationContext) -> engine.BodyResult:
-        ctx.observe_write = partial(hmc._observe_write, partial(_receipt, hmc))
+        ctx.observe_write = partial(hmc._observe_write, partial(_receipt, hmc, ctx))
         if request.tool == teardown.TOOL_NAME:
             ctx.verify_writes = frozenset(checks)
         elif request.tool == _PROVISION:

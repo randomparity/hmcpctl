@@ -320,6 +320,42 @@ async def test_power_restart(mock_hmc, monkeypatch, status):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "echo",
+    [
+        f"<TargetUuid>{OTHER}</TargetUuid>",
+        f"<ManagedSystemUUID>{OTHER}</ManagedSystemUUID>",
+        "<RequestedOperation><OperationName>PowerOn</OperationName></RequestedOperation>",
+        (
+            "<JobParameters><JobParameter><ParameterName>restart</ParameterName>"
+            "<ParameterValue>false</ParameterValue></JobParameter></JobParameters>"
+        ),
+        f'<RequestURL href="{PART}/do/PowerOn"/>',
+    ],
+)
+async def test_resume_job_binding(mock_hmc, monkeypatch, echo):
+    fleet(mock_hmc, monkeypatch)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    observed = JOB.replace("RUNNING", "COMPLETED_OK").replace(
+        "</JobResponse>", echo + "</JobResponse>"
+    )
+    mock_hmc.get(JOB_URL).respond(200, text=observed)
+    async with client() as hmc:
+        first = await workflows.power_lpar(hmc, **_POWER)
+    async with client() as hmc:
+        second = await workflows.power_lpar(
+            hmc, request_id="power", continuation="resume"
+        )
+        assert second.next_action == "operator" and put.call_count == 1
+        assert second.pending_jobs == first.pending_jobs
+        assert (
+            await workflows.power_lpar(hmc, request_id="power", continuation="lookup")
+            == second
+        )
+
+
+@pytest.mark.asyncio
 async def test_power_unidentified(mock_hmc, monkeypatch):
     fleet(mock_hmc, monkeypatch)
     put = mock_hmc.put(PART + "/do/PowerOn").respond(202)
