@@ -14,7 +14,7 @@ import logging
 import re
 import ssl
 import warnings
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from functools import partial
 from threading import Lock
@@ -324,6 +324,28 @@ def _typed_get_body(response: httpx.Response, path: str) -> bytes:
     if response.status_code != 200:
         raise HMCError(f"GET {path} failed", response.status_code, diagnostic(response))
     return response.content
+
+
+async def _poll_job_entry(
+    read_entry: Callable[[], Awaitable[dict[str, Any] | None]],
+    timeout_seconds: int,
+    poll_interval: int,
+) -> dict[str, Any] | None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    entry = await read_entry()
+    while True:
+        resource = (entry or {}).get("Resource")
+        status = resource.get("Status", "") if isinstance(resource, dict) else ""
+        if status in TERMINAL_JOB_STATUSES:
+            return entry
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return entry
+        await asyncio.sleep(min(poll_interval, remaining))
+        if loop.time() >= deadline:
+            return entry
+        entry = await read_entry()
 
 
 def _job_href_path(href: str) -> str:
@@ -1813,8 +1835,6 @@ class HMCClient(
         When *job_href* is provided it is forwarded to ``get_job_entry`` so polling
         reads that link's jobs path instead of one built from *job_id*.
         """
-        import asyncio
-
         if timeout_seconds < 0:
             raise ValueError("timeout_seconds must be greater than or equal to 0")
         if poll_interval <= 0:
@@ -1823,21 +1843,7 @@ class HMCClient(
         read_entry = partial(self.get_job_entry, job_id, job_href=job_href)
         if discovery is not None:
             read_entry = partial(read_entry, discovery=discovery)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout_seconds
-        entry = await read_entry()
-        while True:
-            resource = (entry or {}).get("Resource")
-            status = resource.get("Status", "") if isinstance(resource, dict) else ""
-            if status in TERMINAL_JOB_STATUSES:
-                return entry
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                return entry
-            await asyncio.sleep(min(poll_interval, remaining))
-            if loop.time() >= deadline:
-                return entry
-            entry = await read_entry()
+        return await _poll_job_entry(read_entry, timeout_seconds, poll_interval)
 
     async def delete_job(
         self,

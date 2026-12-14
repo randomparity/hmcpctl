@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote_to_bytes, urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
@@ -65,6 +66,11 @@ def _payload(response: httpx.Response, path: str) -> bytes | str | None:
 
 def _root(payload: bytes | str) -> Element:
     root = _parse_observation(payload)
+    _check_xml_links(root)
+    return root
+
+
+def _check_xml_links(root: Element) -> None:
     for node in root.iter():
         if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
             raise ValueError("Unexpected XML base")
@@ -73,7 +79,6 @@ def _root(payload: bytes | str) -> Element:
             for key in node.attrib
         ):
             raise ValueError("Qualified link attributes in response")
-    return root
 
 
 def _inline_type(value: str, resource: str) -> None:
@@ -207,13 +212,17 @@ def observed_entry(
 
 
 def observed_document(
-    response: httpx.Response, path: str, tags: set[str]
+    response: httpx.Response,
+    path: str,
+    tags: set[str],
+    *,
+    inspect_root: Callable[[Element], None] | None = None,
 ) -> tuple[Element | None, Element] | None:
     try:
         payload = _payload(response, path)
         if payload is None:
             return None
-        return _single_document(response, path, tags, payload)
+        return _single_document(response, path, tags, payload, inspect_root)
     except _INVALID as exc:
         raise HMCError(
             f"Invalid or ambiguous GET {path} response.", response.status_code
@@ -221,7 +230,10 @@ def observed_document(
 
 
 def created_document(
-    response: httpx.Response, tag: str | set[str]
+    response: httpx.Response,
+    tag: str | set[str],
+    *,
+    inspect_root: Callable[[Element], None] | None = None,
 ) -> tuple[Element | None, Element] | None:
     """Check an entire successful write envelope before projecting an entry."""
     if "link" in response.headers or "content-range" in response.headers:
@@ -235,15 +247,22 @@ def created_document(
             path,
             {tag} if isinstance(tag, str) else tag,
             observed_payload(response, path),
+            inspect_root,
         )
     except _INVALID as exc:
         raise HMCError("Invalid or ambiguous creation response.") from exc
 
 
 def _single_document(
-    response: httpx.Response, path: str, tags: set[str], payload: bytes | str
+    response: httpx.Response,
+    path: str,
+    tags: set[str],
+    payload: bytes | str,
+    inspect_root: Callable[[Element], None] | None = None,
 ) -> tuple[Element | None, Element] | None:
     root = _root(payload)
+    if inspect_root is not None:
+        inspect_root(root)
     if root.tag == _ATOM + "feed":
         rows = _feed(root, tags, str(response.request.url), path)
         if len(rows) > 1:

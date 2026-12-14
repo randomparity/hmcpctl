@@ -9,18 +9,40 @@ import shlex
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
+from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
+from hmcpctl._api_submission import (
+    _JOB_TAGS,
+    _job_element,
+    _submission_field,
+    job_binding,
+)
+from hmcpctl._api_xml import (
+    _check_xml_links,
+    _document_resource,
+    created_document,
+    flatten,
+    observed_document,
+    observed_feed,
+    scalar,
+)
 from hmcpctl.client.client_profiles import (
     NativeProfile,
     PartitionKind,
+    _validate_parent,
     delete_native_profile,
+    profile_path,
     read_native_profile,
     require_fresh_profile,
     write_native_profile,
 )
-from hmcpctl.client.core import HMCClient
+from hmcpctl.client.core import MEDIA_WEB, HMCClient, _job_request_path, _poll_job_entry
+from hmcpctl.client.discovery import _children, _href, _one
+from hmcpctl.client.volume_group_inventory import _check_links, _path
+from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.partition_profile import (
     ProfileDifference,
     ProfilePatch,
@@ -33,6 +55,7 @@ from hmcpctl.documents.partition_profile import (
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
     DEFAULT_POLLING,
+    TERMINAL_JOB_STATUSES,
     JobOutcome,
     PollSchedule,
     build_job_request,
@@ -49,7 +72,14 @@ from hmcpctl.resource_identity import (
     system_name_from_uuid,
 )
 from hmcpctl.ssh.transport import run_hmc_command
-from hmcpctl.xmlutil import console_version, leaf_text
+from hmcpctl.xmlutil import (
+    ATOM_NS,
+    WEB_NS,
+    console_version,
+    leaf_text,
+    localname,
+    require_element_content,
+)
 
 __all__ = [
     "Execution",
@@ -290,20 +320,91 @@ def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
     _check_profile_envelope(feed)
     ids = [e.get("UUID") for e in feed]
     if any(not isinstance(v, str) or not is_uuid(v) for v in ids) or len(
-        set(ids)
+        {v.casefold() for v in ids if isinstance(v, str)}
     ) != len(ids):
         raise ValueError("profile feed has missing/duplicate identities")
     return cast(list[str], ids)
 
 
-async def _inventory(hmc: HMCClient, target: _Target) -> tuple[NativeProfile, ...]:
-    feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
+def _check_fresh_profile_entry(
+    hmc: HMCClient, partition: str, system: str, uuid: str, entry: Element
+) -> None:
+    """Verify the same identity on original readback and retained recovery XML."""
+    _check_xml_links(entry)
+    profile = _document_resource(entry, {f"{{{UOM_NS}}}LogicalPartitionProfile"})
+    _check_profile_identity_fields(profile, uuid)
+    outer = (scalar(entry, "id", ATOM_NS) or "").removeprefix("urn:uuid:")
+    direct = set(entry)
+    if outer.casefold() != uuid.casefold() or any(
+        node not in direct
+        for field in ("id", "link")
+        for node in entry.iter(f"{{{ATOM_NS}}}{field}")
+    ):
+        raise ValueError("Profile entry has conflicting identity")
+    detail = _path(profile_path("LogicalPartition", partition, uuid))
+    scoped = detail.replace("/uom/", f"/uom/ManagedSystem/{system.casefold()}/")
+    _check_links(entry, {detail, scoped}, hmc._rest_base_url)
+
+
+def _check_profile_identity_fields(profile: Element, uuid: str) -> None:
+    scalar(profile, "ProfileName")
+    if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
+        inner = scalar(profile, "Metadata/Atom/AtomID")
+        if not inner or inner.casefold() != uuid.casefold():
+            raise ValueError("Profile entry has conflicting identity")
+    association = _one(profile, UOM_NS, "AssociatedPartition")
+    if association is not None:
+        require_element_content(association)
+        for link in association:
+            require_element_content(link)
+            if len(link):
+                raise ValueError("Nested profile association")
+
+
+async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str | None]:
+    path = profile_path(target.kind, target.uuid)
+    response = await hmc._request_with_uuid_path_arguments(
+        "GET",
+        path,
+        uuid_path_arguments={"partition_uuid": target.uuid},
+        headers=hmc._uom_headers("LogicalPartitionProfile"),
+    )
+    rows = observed_feed(
+        response, path, f"{{{UOM_NS}}}LogicalPartitionProfile", require_body=True
+    )
+    if len(rows) > _MAX_PROFILES:
+        raise ValueError("Profile inventory exceeds its entry limit")
+    ids = _profile_ids([flatten(atom, profile) for atom, profile in rows])
+    names = {}
+    for uuid, (atom, profile) in zip(ids, rows, strict=True):
+        _check_fresh_profile_entry(hmc, target.uuid, target.system, uuid, atom)
+        if _one(profile, UOM_NS, "AssociatedPartition") is not None:
+            _validate_parent(hmc, profile, target.kind, target.uuid, target.system)
+        names[uuid] = scalar(profile, "ProfileName")
+    return names
+
+
+async def _inventory(
+    hmc: HMCClient, target: _Target, *, fresh_readback: bool = False
+) -> tuple[NativeProfile, ...]:
+    if fresh_readback:
+        names = await _fresh_profile_feed(hmc, target)
+    else:
+        feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
+        names = dict.fromkeys(_profile_ids(feed))
     records = []
     size = 0
-    for uuid in _profile_ids(feed):
+    for uuid, name in names.items():
+        validate = None
+        if fresh_readback:
+            validate = partial(
+                _check_fresh_profile_entry, hmc, target.uuid, target.system, uuid
+            )
         record = await read_native_profile(
-            hmc, target.kind, target.uuid, uuid, target.system
+            hmc, target.kind, target.uuid, uuid, target.system, validate_entry=validate
         )
+        if name is not None and name != record.name:
+            raise ValueError("Profile name differs between feed and detail")
         size += len(record.raw.encode())
         if size > hmc.config.max_response_bytes:
             raise ValueError("complete profile inventory exceeds response bound")
@@ -542,6 +643,309 @@ def _job_identity(
     return ident
 
 
+def _save_fields(node: Element, *names: str) -> dict[str, Element]:
+    require_element_content(node)
+    fields = {localname(child.tag): child for child in node}
+    if len(fields) != len(node) or fields.keys() - {"Metadata"} != set(names):
+        raise ValueError("Ambiguous profile job fields")
+    metadata = fields.get("Metadata")
+    if metadata is not None:
+        _check_metadata(metadata)
+    return fields
+
+
+def _check_metadata(metadata: Element) -> None:
+    require_element_content(metadata)
+    if len(metadata) != 1 or localname(metadata[0].tag) != "Atom" or len(metadata[0]):
+        raise ValueError("Ambiguous profile job metadata")
+    require_element_content(metadata[0])
+
+
+def _matches_save_xml(resource: Element, ident: str, partition: str, name: str) -> bool:
+    if resource.tag != f"{{{WEB_NS}}}JobResponse":
+        return False
+    for node in resource.iter():
+        attrs = {"kb", "kxe", "schemaVersion"}
+        if localname(node.tag) == "RequestURL":
+            attrs.update({"href", "rel", "title"})
+        if not node.tag.startswith(f"{{{WEB_NS}}}") or node.attrib.keys() - attrs:
+            return False
+    optional = {"TimeStarted", "TimeCompleted", "Progress"}
+    present = optional.intersection(localname(node.tag) for node in resource)
+    job = _save_fields(
+        resource,
+        "JobID",
+        "TargetUuid",
+        "RequestURL",
+        "Status",
+        "JobRequestInstance",
+        "Results",
+        *present,
+    )
+    if "Progress" in present:
+        _check_save_progress(job["Progress"])
+    request = _save_fields(
+        job["JobRequestInstance"], "RequestedOperation", "JobParameters"
+    )
+    operation = _save_fields(
+        request["RequestedOperation"], "OperationName", "GroupName"
+    )
+    parameters = _save_fields(request["JobParameters"], "JobParameter")
+    profile = _save_fields(
+        parameters["JobParameter"], "ParameterName", "ParameterValue"
+    )
+    results = _save_fields(job["Results"], "JobParameter")
+    code = _save_fields(results["JobParameter"], "ParameterName", "ParameterValue")
+    fields = {
+        job["JobID"]: ident,
+        job["TargetUuid"]: partition,
+        job["Status"]: "COMPLETED_OK",
+        operation["OperationName"]: "SaveCurrentConfig",
+        operation["GroupName"]: "LogicalPartition",
+        profile["ParameterName"]: "PartitionProfileName",
+        profile["ParameterValue"]: name,
+        code["ParameterName"]: "returnCode",
+        code["ParameterValue"]: "0",
+    }
+    _href(job["RequestURL"])
+    return (
+        job["RequestURL"].get("href")
+        == f"LogicalPartition/{partition}/do/SaveCurrentConfig"
+        and job["RequestURL"].get("rel") == "via"
+        and all(not len(job[k]) for k in present - {"Progress"})
+        and all(not len(node) and node.text == value for node, value in fields.items())
+    )
+
+
+def _check_save_progress(node: Element) -> None:
+    progress = _save_fields(node, "CompletedTasks", "LinearProgress")
+    tasks = progress["CompletedTasks"]
+    require_element_content(tasks)
+    if len(progress["LinearProgress"]):
+        raise ValueError("Ambiguous profile job progress")
+    if len(tasks.findall(f"{{{WEB_NS}}}Metadata")) > 1:
+        raise ValueError("Repeated profile job metadata")
+    for item in tasks:
+        if localname(item.tag) == "Metadata":
+            _check_metadata(item)
+            continue
+        if localname(item.tag) != "NLSMessage":
+            raise ValueError("Unexpected profile job progress")
+        message = _save_fields(item, "UntranslatedMessage", "MessageKey")
+        if len(message["UntranslatedMessage"]) or len(message["MessageKey"]):
+            raise ValueError("Ambiguous profile job message")
+
+
+def _clean_envelope(root: Element, ident: str) -> bool:
+    atom = f"{{{ATOM_NS}}}"
+    shape = ("id", "title", "published", "link", "link", "link", "author", "content")
+    if root.attrib or [node.tag for node in root] != [atom + key for key in shape]:
+        return False
+    if any(node.attrib or len(node) for node in root[:3]):
+        return False
+    links = root[3:6]
+    if any(len(link) or link.attrib.keys() != {"href", "rel"} for link in links):
+        return False
+    author = root[6]
+    require_element_content(author)
+    return (
+        [link.get("rel") for link in links] == ["SELF", "SELF", "MANAGEMENT_CONSOLE"]
+        and links[0].get("href") == f"nulljobs/{ident}"
+        and canonical_job_path(_href(links[1])) == f"/rest/api/uom/jobs/{ident}"
+        and not author.attrib
+        and len(author) == 1
+        and author[0].tag == atom + "name"
+        and not author[0].attrib
+        and not len(author[0])
+        and root[7].attrib.keys() == {"type"}
+    )
+
+
+def _clean_prior_root(root: Element) -> bool:
+    """Keep job evidence inside the single selected resource, including on submission."""
+    if root.tag in _JOB_TAGS:
+        return True
+    atom = f"{{{ATOM_NS}}}"
+    if root.tag != atom + "entry" or root.attrib:
+        return False
+    allowed = {
+        atom + "id": set(),
+        atom + "title": set(),
+        atom + "published": set(),
+        atom + "updated": set(),
+        atom + "link": {"href", "rel"},
+        atom + "author": set(),
+        atom + "name": set(),
+        atom + "content": {"type"},
+    }
+    for child in root:
+        nodes = (child,) if child.tag == atom + "content" else child.iter()
+        if any(
+            node.tag not in allowed or node.attrib.keys() - allowed[node.tag]
+            for node in nodes
+        ):
+            return False
+    return True
+
+
+@dataclass
+class _FreshSave:
+    ident: str
+    partition: str
+    name: str
+    matched: bool = False
+    correlated: bool = False
+    consistent: bool = True
+    binding: Callable[[Element | None, Element], None] | None = None
+
+    def inspect_root(self, root: Element) -> None:
+        self.matched = self.correlated = False
+        self.consistent = self.consistent and _clean_prior_root(root)
+        atom = f"{{{ATOM_NS}}}"
+        entry = root.find(atom + "entry") if root.tag == atom + "feed" else root
+        if entry is None:
+            return
+        content = entry.find(atom + "content")
+        resource = content[0] if content is not None and len(content) == 1 else entry
+        namespace = resource.tag[1:].partition("}")[0]
+        if namespace not in (WEB_NS, UOM_NS):
+            return
+        try:
+            self.correlated = (
+                scalar(resource, "JobID", namespace) == self.ident
+                and scalar(resource, "Status", namespace) in TERMINAL_JOB_STATUSES
+                and sum(localname(n.tag) in {"Status", "JobID"} for n in root.iter())
+                == 2
+            )
+            self.matched = (
+                self.correlated
+                and self.consistent
+                and root.tag == atom + "entry"
+                and content is not None
+                and _clean_envelope(root, self.ident)
+                and _matches_save_xml(resource, self.ident, self.partition, self.name)
+            )
+        except ValueError:
+            self.matched = False
+
+    def check_request_echo(self, resource: Element, ns: str) -> None:
+        # Generic bindings allow equivalent URLs and parameter subsets. This save needs exact echoes.
+        url = _job_element(resource, ns, "RequestURL")
+        path = f"LogicalPartition/{self.partition}/do/SaveCurrentConfig"
+        if url is not None and url.get("href") != path:
+            raise ValueError("Different fresh save request URL")
+        request = _job_element(resource, ns, "JobRequestInstance")
+        prefix = "JobRequestInstance/" if request is not None else ""
+        parameters = _job_element(resource, ns, prefix + "JobParameters")
+        results = _job_element(resource, ns, "Results")
+        allowed = _prior_result_parameters(results, ns)
+        if parameters is not None:
+            item = _save_fields(parameters, "JobParameter")["JobParameter"]
+            _save_fields(item, "ParameterName", "ParameterValue")
+            if (
+                scalar(item, "ParameterName", ns) != "PartitionProfileName"
+                or scalar(item, "ParameterValue", ns) != self.name
+            ):
+                raise ValueError("Different fresh save profile name")
+            allowed.add(item)
+        fields = {child for parameter in allowed for child in parameter}
+        if any(
+            (localname(node.tag) == "JobParameter" and node not in allowed)
+            or (
+                localname(node.tag) in {"ParameterName", "ParameterValue"}
+                and node not in fields
+            )
+            for node in resource.iter()
+        ):
+            raise ValueError("Misplaced fresh save job parameter")
+
+    def observe_prior(
+        self, hmc: HMCClient, entry: Element | None, resource: Element
+    ) -> None:
+        if self.binding is None:
+            return
+        ns = resource.tag[1:].partition("}")[0]
+        try:
+            envelope = resource if entry is None else entry
+            direct = set(entry) if entry is not None else set()
+            self.check_links(hmc, entry)
+            self.binding(entry, resource)
+            self.check_request_echo(resource, ns)
+            if (
+                _submission_field(resource, ns, "JobID") != self.ident
+                or _submission_field(resource, ns, "Status")
+                not in (None, "NOT_STARTED", "RUNNING", "COMPLETED_OK")
+                or any(
+                    localname(node.tag) in {"ErrorData", "errorData"}
+                    or any(
+                        localname(key) in {"ErrorData", "errorData"}
+                        for key in node.attrib
+                    )
+                    or (localname(node.tag) == "link" and node not in direct)
+                    for node in envelope.iter()
+                )
+            ):
+                self.consistent = False
+        except (TypeError, ValueError):
+            self.consistent = False
+
+    def check_links(self, hmc: HMCClient, entry: Element | None) -> None:
+        if entry is None:
+            return
+        for link in _children(entry, ATOM_NS, "link"):
+            if link.get("rel", "SELF").casefold() == "self":
+                _href(link)
+                href = link.get("href")
+                if href != f"nulljobs/{self.ident}":
+                    _job_identity(
+                        hmc, {"Resource": {"JobID": self.ident}, "link": href}
+                    )
+
+    async def read(self, hmc: HMCClient) -> dict[str, Any] | None:
+        self.matched = self.correlated = False
+        path = _job_request_path(self.ident, None)
+        response = await hmc._request(
+            "GET", path, headers=hmc._web_headers({"Accept": MEDIA_WEB})
+        )
+        document = observed_document(
+            response, path, _JOB_TAGS, inspect_root=self.inspect_root
+        )
+        if document is None:
+            return None
+        entry, resource = document
+        if self.correlated:
+            self.check_links(hmc, entry)
+        else:
+            self.observe_prior(hmc, entry, resource)
+        return flatten(entry, resource)
+
+
+def _prior_result_parameters(results: Element | None, ns: str) -> set[Element]:
+    if results is None:
+        return set()
+    items = _children(results, ns, "JobParameter")
+    metadata = _children(results, ns, "Metadata")
+    if len(metadata) > 1 or len(results) != len(metadata) + len(items):
+        raise ValueError("Fresh save acknowledgement has unexpected results")
+    if metadata:
+        _check_metadata(metadata[0])
+    values = {}
+    for item in items:
+        _save_fields(item, "ParameterName", "ParameterValue")
+        name = scalar(item, "ParameterName", ns)
+        if not name or name in values:
+            raise ValueError("Ambiguous fresh save result name")
+        values[name] = scalar(item, "ParameterValue", ns)
+    if values and (
+        values.get("returnCode") != "0"
+        or values.get("detailedStatus")
+        or values.keys()
+        not in ({"returnCode"}, {"returnCode", "result", "detailedStatus"})
+    ):
+        raise ValueError("Fresh save acknowledgement has inconsistent results")
+    return set(items)
+
+
 def _result_values(entry: dict | None) -> dict[str, str]:
     if not isinstance(entry, dict):
         raise TypeError("profile job results unavailable")
@@ -564,6 +968,11 @@ def _result_values(entry: dict | None) -> dict[str, str]:
     if not all(k in values for k in ("returnCode", "result", "detailedStatus")):
         raise ValueError("profile job lacks CLI returnCode/result/detailedStatus")
     return values
+
+
+def _safe_job(ident: str, status: str | None) -> JobOutcome:
+    safe = job_outcome(ident, {"Resource": {"JobID": ident, "Status": status}})
+    return replace(safe, job=None)
 
 
 def _tls_aborted_outcome(outcome: PartitionProfileOutcome) -> PartitionProfileOutcome:
@@ -594,16 +1003,60 @@ async def _profile_job(
     polling: PollSchedule,
 ) -> PartitionProfileOutcome:
     path, document = _profile_request(target.kind, target.uuid, operation, parameters)
-    submitted_outcome = None
+    observed = None
     try:
-        submitted = await hmc.submit_job(path, document)
-        ident = _job_identity(hmc, submitted)
-        submitted_outcome = replace(job_outcome(ident, submitted), job=None)
-        terminal = await wait_for_submitted_job(hmc, submitted, polling)
+        fresh = None
+        if (
+            operation == "SaveCurrentConfig"
+            and target.kind == "LogicalPartition"
+            and parameters == {"PartitionProfileName": outcome.profile_name}
+        ):
+            response = await hmc._submit_job_response(path, document)
+            roots: list[Element] = []
+            acknowledgement = created_document(
+                response, _JOB_TAGS, inspect_root=roots.append
+            )
+            if acknowledgement is None:
+                raise ValueError("Missing profile job acknowledgement")
+            atom, resource = acknowledgement
+            submitted = flatten(atom, resource)
+            ident = _job_identity(hmc, submitted)
+            fresh = _FreshSave(
+                ident,
+                target.uuid,
+                outcome.profile_name,
+                consistent=_clean_prior_root(roots[0]),
+                binding=job_binding(
+                    hmc,
+                    response.request.url,
+                    parameters=parameters,
+                    system=target.system,
+                ),
+            )
+            fresh.observe_prior(hmc, atom, resource)
+        else:
+            submitted = await hmc.submit_job(path, document)
+            ident = _job_identity(hmc, submitted)
+        observed = _safe_job(ident, job_outcome(ident, submitted).status)
+        if fresh:
+            terminal = await _poll_job_entry(
+                partial(fresh.read, hmc), polling.timeout_seconds, polling.poll_interval
+            )
+        else:
+            terminal = await wait_for_submitted_job(hmc, submitted, polling)
         _job_identity(hmc, terminal, ident)
         normalized = replace(job_outcome(ident, terminal), job=None)
-        values = _result_values(terminal)
         terminal_resource = cast(dict[str, Any], terminal)["Resource"]
+        if (
+            normalized.status in TERMINAL_JOB_STATUSES
+            and isinstance(terminal_resource, dict)
+            and terminal_resource.get("JobID") == ident
+            and (fresh is None or fresh.correlated)
+        ):
+            observed = _safe_job(ident, normalized.status)
+        if fresh and fresh.matched:
+            return replace(outcome, job=observed, return_code="0")
+        values = _result_values(terminal)
         diagnostics = tuple(
             values[k][:2048] for k in ("result", "detailedStatus") if values[k]
         )
@@ -627,9 +1080,9 @@ async def _profile_job(
             else "profile job did not establish definite CLI success; reconcile before retrying",
         )
     except HMCTLSFingerprintError:
-        return _tls_aborted_outcome(replace(outcome, job=submitted_outcome))
+        return _tls_aborted_outcome(replace(outcome, job=observed))
     except (HMCError, ValueError, TypeError, KeyError, TimeoutError) as error:
-        return replace(outcome, job=submitted_outcome, error=str(error)[:2048])
+        return replace(outcome, job=observed, error=str(error)[:2048])
 
 
 async def _job_version(hmc: HMCClient) -> None:
@@ -801,6 +1254,36 @@ async def _recovery(
         )
 
 
+def _saved_profile(
+    outcome: PartitionProfileOutcome,
+    before: NativeProfile | None,
+    after: NativeProfile,
+    previous: set[str],
+) -> PartitionProfileOutcome:
+    if outcome.execution != "completed" and (
+        after.name != outcome.profile_name
+        or after.uuid.casefold() in previous
+        or _text(one(after.element, "Metadata/Atom/AtomID").text).casefold()
+        != after.uuid.casefold()
+    ):
+        raise ValueError(
+            "Save readback did not establish the requested profile identity"
+        )
+    if before and not _same_identity(before, after):
+        return replace(
+            outcome,
+            error="overwrite destination identity changed; retain verified recovery",
+        )
+    return replace(
+        outcome,
+        execution="completed",
+        profile_uuid=after.uuid,
+        after_etag=after.etag,
+        requested_change="verified",
+        preservation="verified" if outcome.recovery_verified else "not-applicable",
+    )
+
+
 async def save_current_partition_profile(
     hmc: HMCClient,
     lpar_name_or_uuid: str,
@@ -846,6 +1329,7 @@ async def save_current_partition_profile(
     ):
         raise ValueError("overwrite preconditions cannot target a nonexistent profile")
     outcome = _outcome("save", target, before, name)
+    previous: set[str] = set()
     try:
         if before is not None:
             outcome = await _recovery(
@@ -862,7 +1346,9 @@ async def save_current_partition_profile(
             await _unchanged_original(hmc, target, before, ownership_override)
         else:
             await _refresh(hmc, target, ownership_override)
-            if any(r.name == name for r in await _inventory(hmc, target)):
+            current = await _inventory(hmc, target)
+            previous = {r.uuid.casefold() for r in (*records, *current)}
+            if any(r.name == name for r in current):
                 raise ValueError(
                     "new profile name appeared before save; overwrite not submitted"
                 )
@@ -877,21 +1363,13 @@ async def save_current_partition_profile(
             outcome,
             polling,
         )
-        if outcome.execution != "completed":
+        if outcome.error is not None or outcome.return_code != "0":
             return outcome
-        after = _choose(await _inventory(hmc, target), name)
-        if before and not _same_identity(before, after):
-            return replace(
-                outcome,
-                error="overwrite destination identity changed; retain verified recovery",
-            )
-        return replace(
-            outcome,
-            profile_uuid=after.uuid,
-            after_etag=after.etag,
-            requested_change="verified",
-            preservation="verified" if outcome.recovery_verified else "not-applicable",
+        readback = await _inventory(
+            hmc, target, fresh_readback=outcome.execution != "completed"
         )
+        after = _choose(readback, name)
+        return _saved_profile(outcome, before, after, previous)
     except asyncio.CancelledError as error:
         if outcome.recovery_profile:
             error.add_note(

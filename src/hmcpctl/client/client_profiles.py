@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET  # nosec B405 - serializes defusedxml-parsed content
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -152,7 +153,13 @@ def _profile_entry(root: ET.Element, profile: ET.Element) -> dict[str, Any]:
 
 
 async def read_native_profile(
-    hmc: HMCClient, kind: PartitionKind, parent: str, uuid: str, system: str
+    hmc: HMCClient,
+    kind: PartitionKind,
+    parent: str,
+    uuid: str,
+    system: str,
+    *,
+    validate_entry: Callable[[ET.Element], None] | None = None,
 ) -> NativeProfile:
     path = profile_path(kind, parent, uuid)
     response = await hmc._request_with_uuid_path_arguments(
@@ -172,6 +179,10 @@ async def read_native_profile(
         if not isinstance(exc.__cause__, (DET.ParseError, DefusedXmlException)):
             raise
         raise HMCError(f"Failed to parse GET {path} response: {exc}") from exc
+    if validate_entry is not None:
+        if "content-range" in response.headers or "link" in response.headers:
+            raise ValueError("Incomplete profile readback")
+        validate_entry(root)
     entry = _profile_entry(root, element)
     observed_uuid = entry["UUID"]
     if (

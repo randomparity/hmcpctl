@@ -1,0 +1,38 @@
+<entry xmlns="http://www.w3.org/2005/Atom">
+  <id>44444444-4444-4444-8444-444444444444</id>
+  <title>JobResponse</title><published>2026-12-14T12:00:00Z</published>
+  <link rel="SELF" href="nulljobs/J1"/>
+  <link rel="SELF" href="https://hmc.test:443/rest/api/uom/jobs/J1/44444444-4444-4444-8444-444444444444"/>
+  <link rel="MANAGEMENT_CONSOLE" href="https://hmc.test:443/rest/api/uom/ManagementConsole"/>
+  <author><name>operator</name></author>
+  <content type="application/vnd.ibm.powervm.web+xml"><JobResponse xmlns="http://www.ibm.com/xmlns/systems/power/firmware/web/mc/2012_10/">
+    <Metadata><Atom/></Metadata>
+    <RequestURL href="LogicalPartition/22222222-2222-4222-8222-222222222222/do/SaveCurrentConfig" rel="via"/>
+    <TargetUuid>22222222-2222-4222-8222-222222222222</TargetUuid>
+    <JobID>J1</JobID>
+    <TimeStarted>100</TimeStarted><TimeCompleted>101</TimeCompleted>
+    <Status>COMPLETED_OK</Status>
+    <JobRequestInstance><Metadata><Atom/></Metadata>
+      <RequestedOperation><Metadata><Atom/></Metadata>
+        <OperationName>SaveCurrentConfig</OperationName><GroupName>LogicalPartition</GroupName>
+      </RequestedOperation>
+      <JobParameters><Metadata><Atom/></Metadata>
+        <JobParameter><Metadata><Atom/></Metadata>
+          <ParameterName>PartitionProfileName</ParameterName><ParameterValue>saved</ParameterValue>
+        </JobParameter>
+      </JobParameters>
+    </JobRequestInstance>
+    <Progress><Metadata><Atom/></Metadata>
+      <CompletedTasks><Metadata><Atom/></Metadata>
+        <NLSMessage><Metadata><Atom/></Metadata>
+          <UntranslatedMessage>Task</UntranslatedMessage><MessageKey>code</MessageKey>
+        </NLSMessage>
+      </CompletedTasks><LinearProgress>100</LinearProgress>
+    </Progress>
+    <Results><Metadata><Atom/></Metadata>
+      <JobParameter><Metadata><Atom/></Metadata>
+        <ParameterName>returnCode</ParameterName><ParameterValue>0</ParameterValue>
+      </JobParameter>
+    </Results>
+  </JobResponse></content>
+</entry>

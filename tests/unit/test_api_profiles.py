@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -777,3 +778,47 @@ async def test_malformed_status_does_not_override_conflicting_binding(
         result = await save(hmc)
     assert result.execution == "unknown" and result.job is None
     assert put.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "missing",
+        "error",
+        "wrong",
+        "configuration",
+        "duplicate",
+        "feed",
+        "sibling",
+    ],
+)
+async def test_captured_save_proof(mock_hmc, monkeypatch, fault):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    body = (
+        Path(__file__).parents[1] / "fixtures/live/save-current-fresh.xml"
+    ).read_text()
+    if fault == "error":
+        body = body.replace("</Results>", "<ErrorData/></Results>")
+    elif fault == "wrong":
+        body = body.replace("SaveCurrentConfig", "ChangeDefaultProfileName")
+    elif fault == "missing":
+        mock_hmc.get(PROFILES).respond(200, text=feed())
+    elif fault == "configuration":
+        mock_hmc.get(ETH).respond(200, text=feed())
+    elif fault == "duplicate":
+        body = feed(body, body)
+    elif fault == "feed":
+        body = feed(body)
+    elif fault == "sibling":
+        body = body.replace("</content>", "</content><ErrorData/>")
+    mock_hmc.get(JOB_URL).respond(200, text=body)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.execution == (
+        "completed" if fault in {"none", "configuration"} else "unknown"
+    )
+    assert (result.verification == "verified") == (fault == "none")
+    assert result.job == HANDLE and mock_hmc.get(JOB_URL).call_count == 1
+    assert_no_mutating_requests(mock_hmc)

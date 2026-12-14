@@ -3,13 +3,17 @@
 import inspect
 import xml.etree.ElementTree as ET
 from copy import deepcopy
+from functools import partial
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from conftest import live_response
+from lifecycle_fixtures import LPAR
 from lpar.test_partition_profiles import A, field, profile
 
+from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.partition_profile import N, ProfilePatch, compare_profiles
@@ -24,6 +28,7 @@ from hmcpctl.operations.lpar.profiles.core import (
     set_default_partition_profile,
     update_partition_profile,
 )
+from hmcpctl.xmlutil import WEB_NS
 
 S = "22222222-2222-4222-8222-222222222222"
 P = "11111111-1111-4111-8111-111111111111"
@@ -99,7 +104,12 @@ class NativeService:
             ]
         )
         self.hmc._request_with_uuid_path_arguments = AsyncMock(side_effect=self.request)
+        self.hmc._rest_base_url = "https://hmc.test:443"
+        self.feed_transform = lambda xml: xml
+        self.hmc._request = AsyncMock(side_effect=self.job_response)
         self.hmc.submit_job = AsyncMock(side_effect=self.submit)
+        self.hmc._submit_job_response = AsyncMock(side_effect=self.submit_response)
+        self.submitted_xml = None
         self.hmc.wait_for_job_entry = AsyncMock(
             side_effect=lambda *a, **k: deepcopy(self.job)
         )
@@ -123,6 +133,19 @@ class NativeService:
         self.calls.append((method, path, kwargs))
         key = path.rsplit("/", 1)[-1]
         if method == "GET":
+            if key == "LogicalPartitionProfile":
+                rows = "".join(
+                    f"<entry><id>urn:uuid:{ident}</id><content>"
+                    + ET.tostring(profile, encoding="unicode")
+                    + "</content></entry>"
+                    for ident, profile in self.docs.items()
+                )
+                xml = f'<feed xmlns="{A}">{rows}</feed>'
+                return httpx.Response(
+                    200,
+                    text=self.feed_transform(xml) if self.job_number else xml,
+                    request=httpx.Request(method, "https://hmc.test" + path),
+                )
             if self.readback_error and self.wrote:
                 raise HMCError("readback unavailable")
             root = self.docs[key]
@@ -175,6 +198,36 @@ class NativeService:
             self.etags[key] = "new-etag"
             return httpx.Response(201)
         raise AssertionError(method)
+
+    def submit_response(self, path, document):
+        resource = self.submit(path, document)["Resource"]
+        body = self.submitted_xml or (
+            '<JobResponse xmlns="http://www.ibm.com/xmlns/systems/power/firmware/web/mc/2012_10/">'
+            f"<JobID>{resource['JobID']}</JobID><Status>NOT_STARTED</Status></JobResponse>"
+        )
+        return httpx.Response(
+            202, text=body, request=httpx.Request("PUT", "https://hmc.test" + path)
+        )
+
+    def job_response(self, method, path, **kwargs):
+        assert method == "GET"
+        ident = path.rsplit("/", 1)[-1]
+        resource = self.jobs[ident]["Resource"]
+        xml = getattr(self, "terminal_xml", None)
+        if xml is None:
+            params = "".join(
+                f"<JobParameter><ParameterName>{p['ParameterName']}</ParameterName>"
+                f"<ParameterValue>{p['ParameterValue']}</ParameterValue></JobParameter>"
+                for p in resource["Results"]["JobParameter"]
+            )
+            xml = (
+                f'<JobResponse xmlns="http://www.ibm.com/xmlns/systems/power/firmware/web/mc/2012_10/">'
+                f"<JobID>{ident}</JobID><Status>{resource['Status']}</Status>"
+                f"<Results>{params}</Results></JobResponse>"
+            )
+        return httpx.Response(
+            200, text=xml, request=httpx.Request(method, "https://hmc.test" + path)
+        )
 
     def submit(self, path, document):
         self.calls.append(("JOB", path, {}))
@@ -1187,3 +1240,409 @@ async def test_profile_mutation_tls_failure_retains_execution_and_stops(
     assert writes == ["POST" if action == "update" else "DELETE"]
     assert stopped_calls is not None and len(state.hmc.mock_calls) == stopped_calls
     state.hmc.submit_job.assert_not_awaited()
+
+
+async def fresh_save(service):
+    return await save_current_partition_profile(
+        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
+    )
+
+
+def fresh_xml(name):
+    raw = (
+        Path(__file__).parents[1] / "fixtures/live/save-current-fresh.xml"
+    ).read_text()
+    return raw.replace(LPAR, P).replace("J1", "job-1").replace(">saved<", f">{name}<")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("", ""),
+        ("</Results>", "<ErrorData/></Results>"),
+        ("</Progress>", "<errorData/></Progress>"),
+        ("<Status>", "<ErrorData>private</ErrorData><Status>"),
+        ("<TargetUuid>", "<TargetUuid>wrong"),
+        ("<JobID>", "<JobID>other"),
+        ("<RequestURL", "<RequestURLx"),
+        ("SaveCurrentConfig</", "PowerOn</"),
+        ("LogicalPartition</", "VirtualIOServer</"),
+        (">new<", ">wrong<"),
+        (">0<", "> 0 <"),
+        (">0<", ">1<"),
+        ("<Results>", "<Results>text"),
+        ("<Results>", '<Results xmlns="urn:wrong">'),
+        (
+            "</Results>",
+            "<JobParameter><ParameterName>result</ParameterName></JobParameter></Results>",
+        ),
+        ("</JobParameters>", "<JobParameter/></JobParameters>"),
+        (
+            "</Results>",
+            "<JobParameter><ParameterName>returnCode</ParameterName></JobParameter></Results>",
+        ),
+        ("COMPLETED_OK", "COMPLETED_WITH_ERROR"),
+        ("<content ", '<content ErrorData="failed" '),
+        ("</author>", '<link rel="SELF" href="/rest/api/uom/jobs/J2"/></author>'),
+        ('rel="via"', 'rel="other"'),
+        ("<title>", "<title>other</title><title>"),
+        ('rel="SELF"', 'rel="other"'),
+        ("<Atom/>", "<Atom><ErrorData/></Atom>"),
+        ("</CompletedTasks>", "<ErrorData/></CompletedTasks>"),
+        ("bare", "bare"),
+        ("</content>", "</content><ErrorData>private</ErrorData>"),
+        ('Config" rel=', 'Config?#" rel='),
+        ("<Status>", '<Status xmlns="urn:wrong">'),
+        ("<JobID>", "<JobID>wrong</JobID><JobID>"),
+    ],
+)
+async def test_captured_save(service, old, new):
+    xml = fresh_xml("new").replace(old, new)
+    if old == "bare":
+        xml = "<JobResponse" + xml.split("<JobResponse")[1].split("</content>")[0]
+    service.terminal_xml = xml
+    if new == "<JobID>other":
+        service.submitted_xml = (
+            fresh_xml("new")
+            .replace("COMPLETED_OK", "FAILED_TO_START")
+            .replace("returnCode", "ErrorData")
+            .replace(">0<", ">private<")
+        )
+    outcome = await fresh_save(service)
+    assert outcome.execution == ("unknown" if old else "completed")
+    assert "private" not in str(outcome)
+    assert outcome.job.job is None and service.hmc._request.await_count == 1
+    if new == "<JobID>other":
+        assert outcome.job.status == "FAILED_TO_START"
+        assert outcome.job.error == "Job ended with status FAILED_TO_START"
+    elif old == "COMPLETED_OK":
+        assert outcome.job.status == new
+        assert outcome.job.error == "Job ended with status COMPLETED_WITH_ERROR"
+    else:
+        ambiguous = old == "<JobID>" or ("urn:wrong" in new and old == "<Status>")
+        assert outcome.job.status == ("NOT_STARTED" if ambiguous else "COMPLETED_OK")
+        assert outcome.job.error is None
+    if not old:
+        assert outcome.requested_change == "verified" and outcome.return_code == "0"
+
+
+@pytest.mark.asyncio
+async def test_no_contained_readback(service):
+    service.terminal_xml = fresh_xml("new")
+    service.feed_transform = lambda xml: f'<feed xmlns="{A}"/>'
+    service.hmc.list_child.side_effect = lambda *a: []
+    outcome = await fresh_save(service)
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert "selector" in outcome.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["case", "inner", "second"])
+async def test_readback_identity(service, fault):
+    service.terminal_xml = fresh_xml("new")
+    original = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    service.docs[original] = service.docs.pop(G)
+    field(service.docs[original], "Metadata/Atom/AtomID").text = original
+    service.etags[original] = service.etags.pop(G)
+    if fault == "second":
+        read = service.hmc.list_child.side_effect
+        service.hmc.list_child.side_effect = lambda *a: [
+            r
+            for r in read(*a)
+            if service.hmc.list_child.call_count != 1 or r["UUID"] != original
+        ]
+
+    original_submit = service.submit
+
+    def submit(*args):
+        submitted = original_submit(*args)
+        if fault == "inner":
+            # Keep the feed consistent so the detail must establish its own identity.
+            service.feed_transform = lambda xml: (
+                ">66666666-6666-4666-8666-666666666666<".join(
+                    xml.rsplit(f">{original}<", 1)
+                )
+            )
+            field(
+                service.docs["66666666-6666-4666-8666-666666666666"],
+                "Metadata/Atom/AtomID",
+            ).text = original
+            return submitted
+        del service.docs[original]
+        service.docs[original.upper()] = service.docs.pop(
+            "66666666-6666-4666-8666-666666666666"
+        )
+        field(
+            service.docs[original.upper()], "Metadata/Atom/AtomID"
+        ).text = original.upper()
+        service.etags[original.upper()] = "new"
+        return submitted
+
+    service.submit = submit
+    outcome = await fresh_save(service)
+    assert outcome.execution == "unknown" and "identity" in outcome.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["default", "force", "vios"])
+async def test_short_form_requires_fresh_lpar_save(service, operation):
+    if operation == "vios":
+        service = NativeService("VirtualIOServer")
+    name = "new" if operation == "vios" else "source"
+    service.terminal_xml = fresh_xml(name)
+    service.hmc.wait_for_job_entry.return_value = parse_hmc_feed(
+        service.terminal_xml, "job"
+    )[0]
+    service.hmc.wait_for_job_entry.side_effect = None
+    kwargs = {
+        "system_name_or_uuid": S,
+        "exclusive_writer_window": True,
+        "partition_type": service.kind,
+    }
+    if operation == "default":
+        outcome = await set_default_partition_profile(service.hmc, P, name, **kwargs)
+    else:
+        overwrite = ProfileOverwrite("e1") if operation == "force" else None
+        outcome = await save_current_partition_profile(
+            service.hmc, P, name, overwrite=overwrite, **kwargs
+        )
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK"
+
+
+def conflicting_profile(xml, fault):
+    root = ET.fromstring(xml)
+    profile = root.find(f".//{N}LogicalPartitionProfile")
+    association = field(profile, "AssociatedPartition")
+    href = association.get("href")
+    if fault == "mixed":
+        association.text = href.replace(P, F)
+    elif fault == "link":
+        link = ET.SubElement(association, N + "link", href=href)
+        ET.SubElement(link, N + "link", href=href.replace(P, F))
+    else:
+        ET.SubElement(profile, "{urn:other}ProfileName").text = "other"
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["mixed", "link", "name"])
+@pytest.mark.parametrize("feed", [True, False])
+async def test_captured_save_requires_unambiguous_parent_and_name(service, feed, fault):
+    service.terminal_xml = fresh_xml("new")
+
+    def observe(method, path, **kwargs):
+        response = service.request(method, path, **kwargs)
+        suffix = (
+            "LogicalPartitionProfile"
+            if feed
+            else "66666666-6666-4666-8666-666666666666"
+        )
+        if service.job_number and path.endswith(suffix):
+            return httpx.Response(
+                200,
+                text=conflicting_profile(response.text, fault),
+                request=httpx.Request(method, "https://hmc.test" + path),
+            )
+        return response
+
+    service.hmc._request_with_uuid_path_arguments.side_effect = observe
+    outcome = await fresh_save(service)
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["self", "nested", "nested-id", "range", "header", "scoped", "base"]
+)
+async def test_captured_save_requires_complete_detail(service, fault):
+    service.terminal_xml = fresh_xml("new")
+    uuid = "66666666-6666-4666-8666-666666666666"
+
+    def detail(method, path, **kwargs):
+        response = service.request(method, path, **kwargs)
+        if not path.endswith(uuid):
+            return response
+        if fault in {"range", "header"}:
+            if fault == "range":
+                response.headers["Content-Range"] = "bytes 1-30/100"
+            else:
+                response.headers["Link"] = '<page2>; rel="next"'
+            return response
+        kind = f"LogicalPartition/{P}/LogicalPartitionProfile"
+        target = (
+            f"ManagedSystem/{S}/{kind}/{uuid}" if fault == "scoped" else f"{kind}/{F}"
+        )
+        link = f'<link rel="SELF" href="https://hmc.test/rest/api/uom/{target}"/>'
+        if fault == "nested":
+            link = f"<entry><id>urn:uuid:{F}</id></entry>"
+        if fault == "nested-id":
+            direct = f'<link rel="SELF" href="{path}"/>'
+            link = direct * 20 + f"<author><id>urn:uuid:{F}</id></author>"
+        if fault == "base":
+            link = '<author xml:base="https://other.test/"/>'
+        xml = response.text.replace("<content>", link + "<content>")
+        return httpx.Response(200, text=xml, headers={"ETag": "e2"})
+
+    service.hmc._request_with_uuid_path_arguments.side_effect = detail
+    outcome = await fresh_save(service)
+    assert outcome.execution == ("completed" if fault == "scoped" else "unknown")
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+    assert sum(path.endswith(uuid) for _, path, _ in service.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["duplicate-name", "wrong-name", "pagination", "inner-id"]
+)
+async def test_captured_save_requires_consistent_feed(service, fault):
+    service.terminal_xml = fresh_xml("new")
+    service.hmc.list_child = partial(HMCClient.list_child, service.hmc)
+    service.hmc._get = partial(HMCClient._get, service.hmc)
+
+    def transform(xml):
+        if fault == "duplicate-name":
+            return xml.replace(">source<", ">new<")
+        if fault == "wrong-name":
+            return xml.replace(">new<", ">different<")
+        if fault == "pagination":
+            return xml.replace("</feed>", '<link rel="next" href="page2"/></feed>')
+        return xml.replace(">66666666-6666-4666-8666-666666666666<", f">{F}<")
+
+    service.feed_transform = transform
+    outcome = await fresh_save(service)
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+    assert (
+        sum(
+            path.endswith("/LogicalPartitionProfile")
+            for method, path, _ in service.calls
+            if method == "GET"
+        )
+        == 3
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("COMPLETED_OK", "FAILED_TO_START"),
+        ("<Status>", f'<Status xmlns:w="{WEB_NS}" w:ErrorData="private">'),
+        ("nulljobs/job-1", "nulljobs/other"),
+        (
+            "</published>",
+            '</published><link rel="SELF" href="/rest/api/uom/jobs/other"/>',
+        ),
+        (">0<", ">1<"),
+        ("<Status>", "<ErrorData>private</ErrorData><Status>"),
+        (
+            "</Results>",
+            "<JobParameter><ParameterName>result</ParameterName></JobParameter></Results>",
+        ),
+        ("</Results>", "<ErrorData>private</ErrorData></Results>"),
+    ],
+)
+async def test_captured_save_refuses_contradictory_submission(service, old, new):
+    service.terminal_xml = fresh_xml("new")
+    service.submitted_xml = service.terminal_xml.replace(old, new)
+    outcome = await fresh_save(service)
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+    assert "private" not in str(outcome)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interim", [False, True])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("", ""),
+        (">job-1<", ">job-9<"),
+        (">0<", ">1<text>0</text><"),
+        (">0<", "> 0 <"),
+        (">returnCode<", ">wrong<text>returnCode</text><"),
+        ("</content>", f'</content><Status xmlns="{WEB_NS}">FAILED_TO_START</Status>'),
+        ("feed", f'<Status xmlns="{WEB_NS}">FAILED_TO_START</Status>'),
+        (
+            "</JobRequestInstance>",
+            (
+                "<ParameterName>force</ParameterName><ParameterValue>true</ParameterValue>"
+                "</JobRequestInstance>"
+            ),
+        ),
+        (
+            "</JobRequestInstance>",
+            "<ParameterValue>other</ParameterValue></JobRequestInstance>",
+        ),
+        (
+            "</JobRequestInstance>",
+            "<ParameterName>force</ParameterName></JobRequestInstance>",
+        ),
+        (
+            "<JobRequestInstance>",
+            f'<JobRequestInstance xmlns:w="{WEB_NS}" w:ErrorData="private">',
+        ),
+        ("<Progress>", f'<Progress xmlns:w="{WEB_NS}" w:errorData="private">'),
+        (
+            "</content>",
+            (
+                f'</content><JobParameters xmlns="{WEB_NS}">'
+                "<JobParameter><ParameterName>force</ParameterName>"
+                "<ParameterValue>true</ParameterValue></JobParameter></JobParameters>"
+            ),
+        ),
+        ("</author>", '<link rel="SELF" href="/rest/api/uom/jobs/other"/></author>'),
+        ("</content>", "</content><ErrorData>private</ErrorData>"),
+        ("SaveCurrentConfig</", "PowerOn</"),
+        ("LogicalPartition</", "VirtualIOServer</"),
+        ("do/SaveCurrentConfig", "do/PowerOn"),
+        ("do/SaveCurrentConfig", "do/savecurrentconfig"),
+        ("<JobParameters>", "<JobParameters/>"),
+        ("<JobParameter>", "<Wrapper><JobParameter>"),
+        (
+            'do/SaveCurrentConfig" rel="via"/>',
+            'do/PowerOn" rel="via">PowerOn</RequestURL>',
+        ),
+        (">new<", "> new <"),
+        (">new<", ">other<"),
+        (
+            "</JobParameters>",
+            (
+                "<JobParameter><ParameterName>force</ParameterName>"
+                "<ParameterValue>true</ParameterValue></JobParameter></JobParameters>"
+            ),
+        ),
+    ],
+)
+async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new):
+    valid = fresh_xml("new")
+    running = valid.replace("COMPLETED_OK", "RUNNING")
+    first = running.replace(old, new)
+    if old == "feed":
+        first = f'<feed xmlns="{A}">{running}{new}</feed>'
+    elif old == "<JobParameters>":
+        first = running.split(old)[0] + new + running.split("</JobParameters>")[1]
+    elif old == "<JobParameter>":
+        first = first.replace("</JobParameter>", "</JobParameter></Wrapper>").replace(
+            ">new<", ">wrong<"
+        )
+    service.terminal_xml = valid
+    if interim:
+        monkeypatch.setattr("asyncio.sleep", AsyncMock())
+        request = httpx.Request("GET", "https://hmc.test/rest/api/uom/jobs/job-1")
+        service.hmc._request.side_effect = [
+            httpx.Response(200, text=body, request=request)
+            for body in (first, running, valid)
+        ]
+    else:
+        service.submitted_xml = first
+
+    outcome = await fresh_save(service)
+    assert outcome.execution == ("unknown" if old else "completed")
+    assert service.hmc._submit_job_response.await_count == 1
+    if interim or old != ">job-1<":
+        assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+        assert service.hmc._request.await_count == (3 if interim else 1)

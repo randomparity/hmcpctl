@@ -10,7 +10,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from lpar.test_partition_profile_operations import F, G, NativeService, P, S
+from lpar.test_partition_profile_operations import (
+    F,
+    G,
+    NativeService,
+    P,
+    S,
+    conflicting_profile,
+    fresh_xml,
+)
 from lpar.test_partition_profiles import field
 
 from hmcpctl.documents.partition_profile import ProfilePatch
@@ -136,8 +144,12 @@ async def test_finite_profile_arm_restores_originals_and_independent_proof_reque
         }
     assert len(journal["steps"][0]["outcome"]["profile_name"]) <= 31
     service.hmc.get_job_entry.reset_mock()
+    service.hmc._request.reset_mock()
     await arm.recover_document(state.hmc_config, document(state))
-    assert service.hmc.get_job_entry.await_count == 4
+    reads = service.hmc.get_job_entry.await_count
+    if service.kind == "LogicalPartition":
+        reads += service.hmc._request.await_count
+    assert reads == 4
 
 
 @pytest.mark.asyncio
@@ -252,3 +264,70 @@ async def test_live_arm_refuses_unknown_or_active_partition_state(
     with pytest.raises(error, match=message):
         await arm.snapshot(state.hmc_config, state.config)
     assert not [c for c in service.calls if c[0] != "GET"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["LogicalPartition"], indirect=True)
+async def test_captured_create_recovery(environment):
+    service, state, _ = environment
+    await arm.exercise_partition_profiles(None, state)
+    doc = document(state)
+    journal = doc["artifacts"]["partition_profile_lifecycle"]
+    service.terminal_xml = fresh_xml(journal["name"])
+    from hmcpctl.client.client_parse import parse_hmc_feed
+
+    service.jobs["job-1"] = parse_hmc_feed(service.terminal_xml, "job")[0]
+    await arm.recover_document(state.hmc_config, doc)
+    for key in (
+        "partition_uuid",
+        "profile_name",
+        "profile_uuid",
+        "before_etag",
+        "return_code",
+    ):
+        bad = deepcopy(doc)
+        bad["artifacts"]["partition_profile_lifecycle"]["steps"][0]["outcome"][key] = (
+            "wrong"
+        )
+        with pytest.raises(ValueError):
+            await arm.recover_document(state.hmc_config, bad)
+    bad = deepcopy(doc)
+    bad["artifacts"]["partition_profile_lifecycle"]["steps"][0]["outcome"]["job"][
+        "error"
+    ] = "failed"
+    with pytest.raises(ValueError):
+        await arm.recover_document(state.hmc_config, bad)
+    bad = deepcopy(doc)
+    damaged = bad["artifacts"]["partition_profile_lifecycle"]
+    uuid = damaged["steps"][0]["outcome"]["profile_uuid"]
+    damaged["copy_source"] = damaged["copy_source"].replace(
+        "AtomID>" + uuid + "<", "AtomID>" + F + "<"
+    )
+    with pytest.raises(ValueError):
+        await arm.recover_document(state.hmc_config, bad)
+    path = f"/rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{F}"
+    for extra in (
+        f'<link rel="SELF" href="{path}"/>',
+        f"<entry><id>urn:uuid:{F}</id></entry>",
+    ):
+        bad = deepcopy(doc)
+        damaged = bad["artifacts"]["partition_profile_lifecycle"]
+        damaged["copy_source"] = damaged["copy_source"].replace(
+            "<content>", extra + "<content>"
+        )
+        with pytest.raises(ValueError):
+            await arm.recover_document(state.hmc_config, bad)
+    bad = deepcopy(doc)
+    damaged = bad["artifacts"]["partition_profile_lifecycle"]
+    for key in ("copy_source", "copy_witness"):
+        damaged[key] = conflicting_profile(damaged[key], "mixed")
+    with pytest.raises(ValueError):
+        await arm.recover_document(state.hmc_config, bad)
+    for ident in ("job-2", "job-3", "job-4"):
+        original = service.jobs[ident]
+        service.jobs[ident] = parse_hmc_feed(
+            service.terminal_xml.replace("job-1", ident), "job"
+        )[0]
+        with pytest.raises(ValueError):
+            await arm.recover_document(state.hmc_config, doc)
+        service.jobs[ident] = original

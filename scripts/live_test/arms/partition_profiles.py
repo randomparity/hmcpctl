@@ -7,15 +7,23 @@ import json
 import secrets
 from typing import Any
 
-from hmcpctl.client.client_profiles import NativeProfile, require_fresh_profile
+from hmcpctl.client.client_profiles import (
+    NativeProfile,
+    _profile_entry,
+    _validate_parent,
+    require_fresh_profile,
+)
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.partition_profile import (
     ProfilePatch,
+    _parse_profile_document,
     apply_profile_patch,
     compare_profiles,
+    one,
     parse_profile,
 )
 from hmcpctl.operations.lpar.profiles import core as domain
+from hmcpctl.resource_identity import is_uuid
 
 from ..config import decode_saved_config, hmc_identity
 from ..observation import Assertion
@@ -267,7 +275,7 @@ def _check_fresh_save(before, after, name, outcome):
         any(outcome.get(key) != value for key, value in expected.items())
         or not outcome.get("profile_uuid")
         or fresh != [outcome["profile_uuid"]]
-        or fresh[0] in {row["uuid"] for row in before["profiles"]}
+        or fresh[0].casefold() in {row["uuid"].casefold() for row in before["profiles"]}
     ):
         raise ValueError("save did not identify one fresh scratch profile")
 
@@ -367,6 +375,36 @@ async def exercise_partition_profiles(client, state):
         await _exercise(client, state)
 
 
+def _check_create_witness(hmc, journal, outcome):
+    before = journal["before"]
+    root, source = _parse_profile_document(journal["copy_source"])
+    _validate_parent(hmc, source, before["kind"], before["partition"], before["system"])
+    name = journal["name"]
+    uuid = _profile_entry(root, source)["UUID"]
+    if (
+        not name.startswith(PREFIX)
+        or one(source, "ProfileName").text != name
+        or not isinstance(uuid, str)
+        or not is_uuid(uuid)
+        or (one(source, "Metadata/Atom/AtomID").text or "").casefold()
+        != uuid.casefold()
+        or any(row["name"] == name for row in before["profiles"])
+        or outcome.get("before_etag") is not None
+        or outcome.get("return_code") != "0"
+        or outcome["job"].get("status") != "COMPLETED_OK"
+        or outcome["job"].get("error") is not None
+        or outcome["job"].get("found") is not True
+        or outcome["job"].get("timed_out") is not False
+    ):
+        raise ValueError("Unconfirmed fresh profile job")
+    domain._check_fresh_profile_entry(
+        hmc, before["partition"], before["system"], uuid, root
+    )
+    _check_fresh_save(
+        before, {"profiles": [{"name": name, "uuid": uuid}]}, name, outcome
+    )
+
+
 async def recover_document(hmc_config, document):
     if document.get("hmc") != hmc_identity(hmc_config):
         raise ValueError("partition-profile recovery HMC identity differs")
@@ -402,29 +440,47 @@ async def recover_document(hmc_config, document):
     )
     if not comparison.equal or not comparison.complete:
         raise ValueError("retained recovery witness does not match original")
-    jobs = [s["outcome"]["job"]["job_id"] for s in steps if s["outcome"].get("job")]
-    if len(jobs) != 4 or len(set(jobs)) != 4:
-        raise ValueError("finite lifecycle job identities incomplete or repeated")
     pinned = hmc_config.model_copy(update={"port": hmc_config.port})
     async with asyncio.timeout(300), HMCClient(pinned) as hmc:
-        for ident in jobs:
+        await _confirm_jobs(hmc, journal, steps)
+
+
+async def _confirm_jobs(hmc, journal, steps):
+    jobs = {
+        s["stage"]: s["outcome"]["job"]["job_id"]
+        for s in steps
+        if s["outcome"].get("job")
+    }
+    if (
+        set(jobs) != {"create", "overwrite", "default-original", "default-scratch"}
+        or len(set(jobs.values())) != 4
+    ):
+        raise ValueError("finite lifecycle job identities incomplete or repeated")
+    before = journal["before"]
+    for stage, ident in jobs.items():
+        fresh = None
+        if stage == "create" and before["kind"] == "LogicalPartition":
+            fresh = domain._FreshSave(ident, before["partition"], journal["name"])
+            entry = await fresh.read(hmc)
+        else:
             entry = await hmc.get_job_entry(ident)
-            domain._job_identity(hmc, entry, ident)
-            values = domain._result_values(entry)
-            if not isinstance(entry, dict):
-                raise TypeError("native job readback missing")
-            resource = entry["Resource"]
-            if (
-                resource.get("Status") != "COMPLETED_OK"
-                or values["returnCode"] != "0"
-                or values["detailedStatus"]
-                or any(
-                    values.get(k) or resource.get(k) for k in ("ErrorData", "errorData")
-                )
-            ):
-                raise ValueError(
-                    "native profile job is not independently confirmed complete"
-                )
+        domain._job_identity(hmc, entry, ident)
+        if fresh and fresh.matched:
+            _check_create_witness(hmc, journal, steps[0]["outcome"])
+            continue
+        values = domain._result_values(entry)
+        if not isinstance(entry, dict):
+            raise TypeError("native job readback missing")
+        resource = entry["Resource"]
+        if (
+            resource.get("Status") != "COMPLETED_OK"
+            or values["returnCode"] != "0"
+            or values["detailedStatus"]
+            or any(values.get(k) or resource.get(k) for k in ("ErrorData", "errorData"))
+        ):
+            raise ValueError(
+                "native profile job is not independently confirmed complete"
+            )
 
 
 async def dispatch_lpar(client, state, tool, args):
