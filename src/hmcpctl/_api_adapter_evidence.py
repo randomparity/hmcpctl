@@ -11,6 +11,7 @@ import httpx
 
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_xml import scalar
+from hmcpctl.client.client_resolution import system_operating
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_inventory import _check_links
 from hmcpctl.errors import HMCCLIError, HMCError
@@ -22,7 +23,11 @@ from hmcpctl.ssh.commands import HMC_NO_RESULTS
 async def _system_mtms(hmc: HMCClient, target: MutationTarget) -> str:
     uuid = target.system_uuid
     result = await inventory._system_document(hmc, uuid)
-    if not result or scalar(result[1], "SystemName") != target.system:
+    if (
+        not result
+        or scalar(result[1], "SystemName") != target.system
+        or not system_operating(scalar(result[1], "State"))
+    ):
         raise ValueError("Missing or changed managed system")
     entry, node = result
     if entry is not None:
@@ -45,7 +50,11 @@ async def _cli_system(hmc: HMCClient, target: MutationTarget) -> str:
     uuid = target.system_uuid
     summaries = await inventory._summaries(hmc)
     summary = inventory._select_system_summary(summaries, target.system)
-    if not summary or summary["UUID"].casefold() != uuid.casefold():
+    if (
+        not summary
+        or summary["UUID"].casefold() != uuid.casefold()
+        or not system_operating(summary.get("State"))
+    ):
         raise ValueError("Changed managed system summary")
     mtms = await _system_mtms(hmc, target)
     if summary.get("MTMS", mtms) != mtms or any(

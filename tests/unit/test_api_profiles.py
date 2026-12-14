@@ -904,3 +904,29 @@ async def test_current_rejects_unbound_empty_inventory(
     assert result.verification == "unavailable"
     cli.assert_not_awaited()
     assert_no_mutating_requests(mock_hmc)
+
+
+async def test_disconnect_before_second_empty_proof(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    saved(
+        mock_hmc,
+        io="<IOConfigurationInstance><ProfileVirtualIOAdapters/></IOConfigurationInstance>",
+    )
+    mock_hmc.get(ETH).respond(200, text=feed())
+    mock_hmc.get(SCSI).respond(204)
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+        side_effect=[
+            httpx.Response(
+                200, json=[{"UUID": SYSTEM, "SystemName": "frame", "State": state}]
+            )
+            for state in ("operating", "operating", "no connection")
+        ]
+    )
+    identity = f"lpar,2,{LPAR},Not Activated,1"
+    cli = AsyncMock(side_effect=[identity, "No results were found.", identity] * 2)
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == "unavailable"
+    assert cli.await_count == 3
+    assert_no_mutating_requests(mock_hmc)

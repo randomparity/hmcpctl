@@ -112,6 +112,7 @@ async def test_unclean_rest_never_queries_cli(
         (">2</PartitionID>", ">0</PartitionID>"),
         (SYSTEM, OTHER),
         ("frame", "renamed"),
+        ("operating", "recovery"),
         ("SERIAL0", "bad*serial"),
         ("SERIAL0", ""),
     ],
@@ -161,4 +162,18 @@ async def test_refuse_reassigned_system_name(mock_hmc, monkeypatch):
     monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
     await refused(mock_hmc)
     assert summaries.call_count == 2
+    cli.assert_not_awaited()
+
+
+async def test_disconnected_system_blocks_first_add(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    frame = mock_hmc.get(FRAME)
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+        200, json=[{"UUID": SYSTEM, "SystemName": "frame", "State": "no connection"}]
+    )
+    mock_hmc.get(PATH).respond(204)
+    cli = AsyncMock(return_value="")
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    await refused(mock_hmc)
+    assert not frame.called
     cli.assert_not_awaited()
