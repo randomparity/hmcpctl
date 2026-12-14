@@ -259,6 +259,8 @@ async def _run(
     continuation: str,
     body: engine.Body,
     checks: Mapping[str, engine.Classifier],
+    *,
+    partition: tuple[str, str] | None = None,
 ) -> OperationRecord:
     async def attempt(ctx: engine.OperationContext) -> engine.BodyResult:
         ctx.observe_write = partial(hmc._observe_write, partial(_receipt, hmc, ctx))
@@ -274,7 +276,7 @@ async def _run(
         request,
         attempt,
         classifiers={kind: _checked(hmc, check) for kind, check in checks.items()},
-        admission=engine.Admission(request.original_operation_id),
+        admission=engine.Admission(request.original_operation_id, partition=partition),
         continuation=continuation,
     )
 
@@ -504,19 +506,29 @@ async def _teardown(
     target = None
     if operation.original_operation_id is None:
         _, target = await teardown.preview_target(hmc, args, strict=True)
-    elif owned and continuation == "resume":
+    elif continuation == "resume":
         target = engine.recorded_partition(
             operation.agent_id, operation.request_id, operation.tool
         )
-        if target is None:
-            _, target = await teardown.preview_target(hmc, args, strict=True)
+    if target is None and (
+        continuation == "resume" or operation.original_operation_id is None
+    ):
+        raise OperationRefused(
+            "request_conflict",
+            "no guarded decommission target; reconcile the operation",
+        )
 
     def borrow(_connection: str, _host: str) -> nullcontext[HMCClient]:
         return nullcontext(hmc)
 
     body = teardown.decommission_body(
-        args, borrow, authorized_vios=teardown.owned_vios(target)
+        args, borrow, authorized_vios=teardown.owned_vios(target if owned else None)
     )
     return await _run(
-        hmc, operation, continuation, body, teardown.decommission_classifiers(borrow)
+        hmc,
+        operation,
+        continuation,
+        body,
+        teardown.decommission_classifiers(borrow),
+        partition=target,
     )

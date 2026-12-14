@@ -227,6 +227,18 @@ class ConcurrentAdmission(OperationRefused):
         self.operation_id = operation_id
 
 
+def _guard_partition(
+    conn: sqlite3.Connection, operation_id: str, system_uuid: str, partition_uuid: str
+) -> None:
+    holder = store.guard_holder(conn, operation_id, system_uuid, partition_uuid)
+    if holder is not None:
+        raise OperationFailed(
+            f"partition_busy: operation {holder} holds this partition; "
+            "wait for it or abandon it"
+        )
+    store.set_partition(conn, operation_id, system_uuid, partition_uuid)
+
+
 @dataclass(frozen=True)
 class Admission:
     """The operation observed when resolving authority and what it admitted."""
@@ -234,6 +246,7 @@ class Admission:
     operation_id: str | None
     initial_effect: EffectRecord | None = None
     journal_only: bool = False
+    partition: tuple[str, str] | None = None
 
     def check_record(self, row: sqlite3.Row | None) -> None:
         actual = None if row is None else row["operation_id"]
@@ -250,6 +263,13 @@ class Admission:
             )
 
     def record_initial(self, conn: sqlite3.Connection, operation_id: str) -> None:
+        if self.partition is not None:
+            try:
+                _guard_partition(conn, operation_id, *self.partition)
+            except OperationFailed as exc:
+                raise OperationRefused(
+                    "partition_busy", str(exc).removeprefix("partition_busy: ")
+                ) from exc
         effect = self.initial_effect
         if effect is not None:
             identity = _check_identity(effect.identity or {})
@@ -768,15 +788,7 @@ class OperationContext:
                 f"operation {self.operation_id} already guards another partition"
             )
         with store.session() as conn, store.write_transaction(conn):
-            holder = store.guard_holder(
-                conn, self.operation_id, system_uuid, partition_uuid
-            )
-            if holder is not None:
-                raise OperationFailed(
-                    f"partition_busy: operation {holder} holds this partition; "
-                    "wait for it or abandon it"
-                )
-            store.set_partition(conn, self.operation_id, system_uuid, partition_uuid)
+            _guard_partition(conn, self.operation_id, system_uuid, partition_uuid)
         self._partition = wanted
 
     def ledger_add(

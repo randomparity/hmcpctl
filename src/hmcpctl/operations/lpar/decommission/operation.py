@@ -136,10 +136,10 @@ async def preview_target(
 ) -> tuple[DecommissionResult, tuple[str, str] | None]:
     """The dry-run inventory of *arguments*; it raises what a new request must refuse.
 
-    With ``delete_owned`` the result carries the storage plan (ADR 0323 Decision 6) and
-    the (system, partition) UUIDs the inventory resolved come back too; else None.
+    Return the guarded preflight target for inline admission or delete-owned planning.
+    Only delete-owned previews include a storage plan (ADR 0323 Decision 6).
     """
-    journal = _Target() if deletes_owned(arguments) else None
+    journal = _Target() if strict or deletes_owned(arguments) else None
     result = await decommission_lpar(
         hmc,
         arguments["lpar_name_or_uuid"],
@@ -153,6 +153,8 @@ async def preview_target(
     )
     if journal is None or journal.target is None:
         return result, None
+    if not deletes_owned(arguments):
+        return result, journal.target
     storage = await plan_storage(hmc, *journal.target, strict=strict)
     return dataclasses.replace(result, storage=storage), journal.target
 

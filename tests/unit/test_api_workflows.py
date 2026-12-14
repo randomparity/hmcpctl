@@ -8,6 +8,7 @@ import sqlite3
 from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from lifecycle_fixtures import (
     FRAME,
@@ -472,6 +473,56 @@ def _empty_inventory(router):
     ):
         router.get(PART + "/" + kind).respond(204)
     router.get(FRAME + "/VirtualIOServer").respond(200, text=feed())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup", ["retain", "delete_owned"])
+async def test_cancelled_inventory_keeps_preflight_target(
+    mock_hmc, monkeypatch, cleanup
+):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "not activated")
+    path = PART + "/ClientNetworkAdapter"
+
+    def cancel(_request):
+        raise asyncio.CancelledError
+
+    reads = mock_hmc.get(path).mock(side_effect=[httpx.Response(204), cancel])
+    args = {
+        "system_name_or_uuid": SYSTEM,
+        "storage_cleanup": cleanup,
+        "exclusive_writer_window": True,
+    }
+    async with client() as hmc:
+        with pytest.raises(asyncio.CancelledError):
+            await workflows.decommission_lpar(hmc, "lpar", request_id="id", **args)
+        interrupted = await workflows.decommission_lpar(
+            hmc, request_id="id", continuation="lookup"
+        )
+        assert interrupted.record.state == "interrupted"
+        assert interrupted.record.partition_uuid == LPAR
+        reads.respond(204)
+        with pytest.raises(OperationRefused, match="partition_busy"):
+            await workflows.decommission_lpar(hmc, "lpar", request_id="other", **args)
+        replacement = PARTITION.replace(LPAR, OTHER)
+        mock_hmc.get(PARTITIONS).respond(200, text=feed(replacement))
+        other = PART.replace(LPAR, OTHER)
+        mock_hmc.get(other).respond(200, text=replacement)
+        for kind in (
+            "ClientNetworkAdapter",
+            "VirtualSCSIClientAdapter",
+            "VirtualFibreChannelClientAdapter",
+            "VirtualNICDedicated",
+        ):
+            mock_hmc.get(other + "/" + kind).respond(204)
+        mock_hmc.get(other + "/quick/PartitionState").respond(200, text="not activated")
+        delete = mock_hmc.delete(other).respond(204)
+        resumed = await workflows.decommission_lpar(
+            hmc, request_id="id", continuation="resume", exclusive_writer_window=True
+        )
+        assert resumed.record.partition_uuid == LPAR
+        assert resumed.next_action == "operator" and not delete.called
 
 
 @pytest.mark.asyncio
