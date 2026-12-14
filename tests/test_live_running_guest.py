@@ -221,6 +221,31 @@ class Guest:
         location = change_location_of(self.entry)
         reply = resource_with_change_location(self.entry, location)
         reply["warnings"] = [location.summary()]
+        reply["ResourceType"] = (
+            "VirtualIOServer" if fault == "kind" else "LogicalPartition"
+        )
+        reply["link"] = (
+            f"/rest/api/uom/LogicalPartition/{SYSTEM if fault == 'link' else SOURCE}"
+        )
+        # The POST echo can contradict the request even when the next read is accurate.
+        reply["Resource"] = {
+            **reply["Resource"],
+            "PartitionUUID": SYSTEM if fault == "inner-id" else SOURCE,
+            "Metadata": {"Atom": {"AtomID": SYSTEM if fault == "atom" else SOURCE}},
+            "AssociatedManagedSystem": {
+                "rel": "related",
+                "href": f"/rest/api/uom/ManagedSystem/{SOURCE if fault == 'parent' else SYSTEM}",
+            },
+        }
+        changes = {
+            "name": ("PartitionName", "other"),
+            "number": ("PartitionID", "42"),
+            "malformed": ("PartitionID", ["7"]),
+            "type": ("PartitionType", "Virtual IO Server"),
+        }
+        if fault in changes:
+            key, value = changes[fault]
+            reply["Resource"][key] = value
         if fault == "unexpected-warning":
             reply["warnings"] = ["failed"]
         if fault == "wrong-id":
@@ -576,6 +601,15 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("pending", 1),
         ("pending", 3),
         ("wrong-id", 3),
+        ("inner-id", 1),
+        ("atom", 1),
+        ("name", 1),
+        ("kind", 1),
+        ("number", 1),
+        ("malformed", 1),
+        ("type", 1),
+        ("parent", 1),
+        ("link", 1),
         ("unreadable", 4),
         ("unexpected-warning", 4),
     ],

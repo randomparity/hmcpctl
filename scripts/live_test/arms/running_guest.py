@@ -9,6 +9,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
+from hmcpctl import _api_inventory as inventory
 from hmcpctl import _api_lifecycle
 from hmcpctl.client import _tls
 from hmcpctl.client.core import HMCClient
@@ -384,6 +385,31 @@ def _transitions(attempt):
         before = after
 
 
+def _check_reply(data, f, base_url):
+    resource = inventory._resource(data)
+    inventory._check_identity(resource, f["uuid"], "PartitionUUID")
+    inventory._parent(resource, f["system_uuid"], base_url)
+    if (
+        data.get("ResourceType") != "LogicalPartition"
+        or inventory._text(resource.get("PartitionName")) != f["name"]
+        or inventory._text(resource.get("PartitionID")) != str(f["partition_id"])
+        or inventory._text(resource.get("PartitionType")) != "AIX/Linux"
+    ):
+        raise ValueError("ST39 guest write echoed a different or ambiguous partition")
+    link = data.get("link")
+    if link is not None:
+        suffix = f"LogicalPartition/{f['uuid']}"
+        paths = {
+            f"/rest/api/uom/{suffix}",
+            f"/rest/api/uom/ManagedSystem/{f['system_uuid']}/{suffix}",
+        }
+        if (
+            not isinstance(link, str)
+            or inventory._reference(link, base_url, "") not in paths
+        ):
+            raise ValueError("ST39 guest write echoed an unrelated partition link")
+
+
 async def _write(client, state, resources):
     attempt = state.dlpar_attempt
     f = attempt["fixture"]
@@ -412,6 +438,7 @@ async def _write(client, state, resources):
         or data.get("warnings", []) not in ([], [ChangeLocation(**location).summary()])
     ):
         raise ValueError("ST39 guest write was refused or ambiguous")
+    _check_reply(data, f, state.hmc_config.base_url)
 
 
 async def exercise(client, state):
