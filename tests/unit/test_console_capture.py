@@ -2887,3 +2887,43 @@ async def test_facade_console(mock_hmc, monkeypatch, case):
                     and result.lpar == "lpar"
                 )
     assert stream.closed and probe.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["acquire", "callback"])
+async def test_facade_only_converts_collection_cancellation(
+    mock_hmc, monkeypatch, stage
+):
+    from lifecycle_fixtures import LPAR, SYSTEM, client, fleet
+
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    failure = asyncio.CancelledError(stage)
+    stream = FakeConnection([FakeProcess(BANNER, b"boot")])
+    probe = FakeConnection([FakeProcess(BANNER)])
+
+    def cancelled(chunk):
+        raise failure
+
+    connect, close, bound = _session_patches(stream, probe)
+    async with client() as hmc:
+        with connect as opened, close as release, bound:
+            if stage == "acquire":
+                opened.side_effect = failure
+            with pytest.raises(asyncio.CancelledError) as caught:
+                await api.capture_lpar_console_by_selector(
+                    hmc,
+                    LPAR,
+                    system_name_or_uuid=SYSTEM,
+                    duration_seconds=5,
+                    max_bytes=512,
+                    idle_timeout_seconds=1,
+                    on_chunk=cancelled,
+                    stop_on_cancel=True,
+                )
+    assert caught.value is failure
+    if stage == "callback":
+        assert stream.closed and probe.closed
+    else:
+        assert not release.called

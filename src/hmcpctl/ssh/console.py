@@ -1564,6 +1564,7 @@ async def _capture_with_observer(
     on_chunk: Callable[[bytes], None] | None,
     stop_on_cancel: bool,
     on_end: Callable[[], None] | None,
+    collection_only: bool = False,
 ) -> ConsoleCapture:
     """Signal collection end synchronously before verifying session release."""
     _validate_bounds(duration_seconds, max_bytes, idle_timeout_seconds)
@@ -1584,7 +1585,9 @@ async def _capture_with_observer(
                 if on_end is not None:
                     on_end()
     except asyncio.CancelledError:
-        if not stop_on_cancel:
+        # The CLI also converts interrupts outside collection. The facade only
+        # converts cancellation of a blocked read inside _collect_output.
+        if not stop_on_cancel or collection_only:
             raise
         stop_reason, error = "interrupted", None
     if session._state == "lost" and stop_reason != "error":

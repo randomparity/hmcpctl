@@ -23,7 +23,7 @@ from hmcpctl.jobs import (
 from hmcpctl.operations.lpar import activation as power
 from hmcpctl.operations.lpar import netboot, ownership
 from hmcpctl.operations.lpar.profiles.sync import profile_adapter_warnings
-from hmcpctl.ssh.console import ConsoleCapture, capture_lpar_console
+from hmcpctl.ssh.console import ConsoleCapture, _capture_with_observer
 from hmcpctl.xmlutil import element_to_dict
 
 
@@ -234,7 +234,7 @@ async def capture_lpar_console_by_selector(
     names = await inventory._contained_names(
         hmc, system_name_or_uuid, lpar_name_or_uuid
     )
-    return await capture_lpar_console(
+    return await _capture_with_observer(
         hmc,
         *names,
         duration_seconds=duration_seconds,
@@ -242,4 +242,6 @@ async def capture_lpar_console_by_selector(
         idle_timeout_seconds=idle_timeout_seconds,
         on_chunk=on_chunk,
         stop_on_cancel=stop_on_cancel,
+        on_end=None,
+        collection_only=True,
     )
