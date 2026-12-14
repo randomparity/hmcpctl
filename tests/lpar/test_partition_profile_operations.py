@@ -28,6 +28,7 @@ from hmcpctl.operations.lpar.profiles.core import (
     set_default_partition_profile,
     update_partition_profile,
 )
+from hmcpctl.xmlutil import WEB_NS
 
 S = "22222222-2222-4222-8222-222222222222"
 P = "11111111-1111-4111-8111-111111111111"
@@ -1480,6 +1481,16 @@ async def test_captured_save_refuses_contradictory_submission(service, old, new)
         (">0<", ">1<text>0</text><"),
         (">0<", "> 0 <"),
         (">returnCode<", ">wrong<text>returnCode</text><"),
+        ("</content>", f'</content><Status xmlns="{WEB_NS}">FAILED_TO_START</Status>'),
+        ("feed", f'<Status xmlns="{WEB_NS}">FAILED_TO_START</Status>'),
+        (
+            "</content>",
+            (
+                f'</content><JobParameters xmlns="{WEB_NS}">'
+                "<JobParameter><ParameterName>force</ParameterName>"
+                "<ParameterValue>true</ParameterValue></JobParameter></JobParameters>"
+            ),
+        ),
         ("</author>", '<link rel="SELF" href="/rest/api/uom/jobs/other"/></author>'),
         ("</content>", "</content><ErrorData>private</ErrorData>"),
         ("SaveCurrentConfig</", "PowerOn</"),
@@ -1507,7 +1518,9 @@ async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new
     valid = fresh_xml("new")
     running = valid.replace("COMPLETED_OK", "RUNNING")
     first = running.replace(old, new)
-    if old == "<JobParameters>":
+    if old == "feed":
+        first = f'<feed xmlns="{A}">{running}{new}</feed>'
+    elif old == "<JobParameters>":
         first = running.split(old)[0] + new + running.split("</JobParameters>")[1]
     elif old == "<JobParameter>":
         first = first.replace("</JobParameter>", "</JobParameter></Wrapper>").replace(

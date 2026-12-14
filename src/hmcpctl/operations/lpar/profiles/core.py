@@ -726,6 +726,33 @@ def _clean_envelope(root: Element, ident: str) -> bool:
     )
 
 
+def _clean_prior_root(root: Element) -> bool:
+    """Keep job evidence inside the single selected resource, including on submission."""
+    if root.tag in _JOB_TAGS:
+        return True
+    atom = f"{{{ATOM_NS}}}"
+    if root.tag != atom + "entry" or root.attrib:
+        return False
+    allowed = {
+        atom + "id": set(),
+        atom + "title": set(),
+        atom + "published": set(),
+        atom + "updated": set(),
+        atom + "link": {"href", "rel"},
+        atom + "author": set(),
+        atom + "name": set(),
+        atom + "content": {"type"},
+    }
+    for child in root:
+        nodes = (child,) if child.tag == atom + "content" else child.iter()
+        if any(
+            node.tag not in allowed or node.attrib.keys() - allowed[node.tag]
+            for node in nodes
+        ):
+            return False
+    return True
+
+
 @dataclass
 class _FreshSave:
     ident: str
@@ -738,6 +765,7 @@ class _FreshSave:
 
     def inspect_root(self, root: Element) -> None:
         self.matched = self.correlated = False
+        self.consistent = self.consistent and _clean_prior_root(root)
         atom = f"{{{ATOM_NS}}}"
         entry = root.find(atom + "entry") if root.tag == atom + "feed" else root
         if entry is None:
@@ -941,7 +969,10 @@ async def _profile_job(
             and parameters == {"PartitionProfileName": outcome.profile_name}
         ):
             response = await hmc._submit_job_response(path, document)
-            acknowledgement = created_document(response, _JOB_TAGS)
+            roots: list[Element] = []
+            acknowledgement = created_document(
+                response, _JOB_TAGS, inspect_root=roots.append
+            )
             if acknowledgement is None:
                 raise ValueError("Missing profile job acknowledgement")
             atom, resource = acknowledgement
@@ -951,6 +982,7 @@ async def _profile_job(
                 ident,
                 target.uuid,
                 outcome.profile_name,
+                consistent=_clean_prior_root(roots[0]),
                 binding=job_binding(
                     hmc,
                     response.request.url,
