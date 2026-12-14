@@ -176,7 +176,7 @@ class FakeHMC:
         taken = any(v == vlan for v, _ in self.networks.values())
         if taken and not self.duplicate_vlan_accepted:
             return "FAIL", _device_refusal(
-                f"HSCL VLAN {kwargs['vlan_id']} already in use"
+                f"HSCL1234 VLAN {kwargs['vlan_id']} already in use"
             )
         if self.create_takes_effect:
             self.networks[self._new_uuid()] = (vlan, kwargs["name"])
@@ -220,7 +220,9 @@ class FakeHMC:
         if str(kwargs.get("slot_number")) in used and not self.collision_accepted:
             if self.collision_fails_but_applies:
                 self.adapters[adapter_type][self._new_uuid()] = {partition: "1"}
-            return "FAIL", _device_refusal(f"HSCL slot {kwargs['slot_number']} in use")
+            return "FAIL", _device_refusal(
+                f"HSCL1234 slot {kwargs['slot_number']} in use"
+            )
         if self.servers_change_on_add:
             self.scsi += "vios-A,1,99,server,any,any\n"
             self.fc.append({**FC_SERVER, "slot_num": "99"})
@@ -281,7 +283,11 @@ class FakeHMC:
     def _hmc_set_vios_fc_port_label(self, kwargs):
         port = kwargs["port_name"]
         if port not in self.fc_labels and not self.absent_port_accepted:
-            return "FAIL", _device_refusal(f"HSCL port {kwargs['port_name']} not found")
+            return "FAIL", _label_refusal(
+                "hmc_set_vios_fc_port_label",
+                f"labelvios -m sys -o s -l {kwargs['label']} -i resource=fcport,port_name={port}",
+                f"port {port} not found",
+            )
         if port in self.fc_labels:
             self.fc_labels[port] = kwargs["label"]
         return "PASS", {}
@@ -300,7 +306,11 @@ class FakeHMC:
         if len(kwargs["label"]) > 16:
             return "FAIL", "HSCLC3A4 The VIOS group label is too long"
         if kwargs["label"] in self.groups:
-            return "FAIL", _device_refusal(f"HSCL label {kwargs['label']} exists")
+            return "FAIL", _label_refusal(
+                "hmc_create_vios_vfc_group_label",
+                f"labelvios -m sys -o a -l {kwargs['label']} -i resource=vfc",
+                f"label {kwargs['label']} exists",
+            )
         self.groups.add(kwargs["label"])
         return "PASS", {}
 
@@ -396,6 +406,13 @@ def _on_post_add_read(hmc: FakeHMC, adapter_type: str, change) -> None:
         return original(kwargs)
 
     hmc._hmc_list_adapters = read
+
+
+def _label_refusal(tool, command, response):
+    return _device_refusal(
+        f"ToolError: Error calling tool '{tool}': SSH command {command!r} "
+        f"failed with exit status 1: HSCL1234 {response}"
+    )
 
 
 def _device_refusal(message):
@@ -1600,14 +1617,60 @@ async def test_lookup_404_is_not_an_adapter_refusal(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_negative_group_message_cannot_prove_a_duplicate(monkeypatch):
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "signal TERM: HSCL1234",
+        "signal TERM: 'interrupted' failed with exit status 1: HSCL1234",
+        "return code 1: HSCL1234",
+        "exit status 0: HSCL1234",
+        "exit status 1: HSCL",
+        "exit status 1: partial reply\nHSCL1234",
+        "exit status 1: HSCL1234 port fcs9999 not found\nHSCL0000",
+    ],
+)
+async def test_interrupted_or_ambiguous_port_refusal_fails(monkeypatch, detail):
+    hmc = FakeHMC()
+    original = hmc._hmc_set_vios_fc_port_label
+
+    def set_label(kwargs):
+        if kwargs["port_name"] == "fcs9999":
+            return "FAIL", _device_refusal(
+                "ToolError: Error calling tool 'hmc_set_vios_fc_port_label': "
+                "SSH command 'labelvios -m sys -o s -l label -i resource=fcport' "
+                f"failed with {detail} port fcs9999 not found"
+            )
+        return original(kwargs)
+
+    hmc._hmc_set_vios_fc_port_label = set_label
+    state = await _run(monkeypatch, hmc)
+    assert _results(state)["vios_label.set_fc_port"] == "failed"
+    assert any(
+        row["status"] == "FAIL" and "(absent port)" in row["tool"]
+        for row in state.results
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_negative_group_message_cannot_prove_a_duplicate(
+    monkeypatch, interrupted
+):
     hmc = FakeHMC()
     original = hmc._hmc_create_vios_vfc_group_label
 
     def create(kwargs):
         if kwargs["label"] in hmc.groups:
-            return "FAIL", _device_refusal(
-                f"HSCL label {kwargs['label']} no longer exists"
+            if interrupted:
+                return "FAIL", _device_refusal(
+                    "ToolError: Error calling tool 'hmc_create_vios_vfc_group_label': "
+                    "SSH command 'labelvios -m sys -o a' failed with signal TERM: "
+                    f"HSCL1234 label {kwargs['label']} exists"
+                )
+            return "FAIL", _label_refusal(
+                "hmc_create_vios_vfc_group_label",
+                f"labelvios -m sys -o a -l {kwargs['label']} -i resource=vfc",
+                f"label {kwargs['label']} no longer exists",
             )
         return original(kwargs)
 

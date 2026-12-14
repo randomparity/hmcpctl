@@ -644,7 +644,7 @@ def _client_assertions(
     ]
 
 
-def _expected_refusal(data: object, expected: str) -> bool:
+def _expected_refusal(tool: str, data: object, expected: str) -> bool:
     if (
         not isinstance(data, CallFailure)
         or data.denied
@@ -656,14 +656,22 @@ def _expected_refusal(data: object, expected: str) -> bool:
             data.http_status == 404
             and re.search(expected, data.message, re.IGNORECASE) is not None
         )
-    return (
-        re.search(
-            r"\bHSCL[A-Z0-9]{0,4}\s+" + re.escape(expected) + r"\.?(?:$|\n)",
-            data.message,
-            re.IGNORECASE,
+    refusal = r"HSCL[A-Z0-9]{4} " + re.escape(expected) + r"\.?"
+    if tool in {"hmc_set_vios_fc_port_label", "hmc_create_vios_vfc_group_label"}:
+        # Only a completed remote command can establish an SSH refusal. A
+        # transport error or signal can carry the same partial device output.
+        prefix = f"ToolError: Error calling tool '{tool}': SSH command "
+        return (
+            re.fullmatch(
+                re.escape(prefix)
+                + r"""(?:'labelvios [^'\r\n]+'|"labelvios [^"\r\n]+")"""
+                + r" failed with exit status [1-9][0-9]*: "
+                + refusal,
+                data.message,
+            )
+            is not None
         )
-        is not None
-    )
+    return re.search(r"\b" + refusal + r"\Z", data.message) is not None
 
 
 class _Arm:
@@ -690,7 +698,7 @@ class _Arm:
     ) -> str:
         """Record one call's row and return its status."""
         status, data = result
-        if probe and status == "FAIL" and _expected_refusal(data, probe):
+        if probe and status == "FAIL" and _expected_refusal(tool, data, probe):
             # This records only the device refusal. The verified scenario separately
             # requires an unchanged independent readback before it can pass.
             self.state.record(
