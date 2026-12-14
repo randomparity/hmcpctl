@@ -20,6 +20,7 @@ from lifecycle_fixtures import (
     SYSTEM,
     VIOS,
     client,
+    feed,
     fleet,
 )
 
@@ -327,6 +328,51 @@ async def test_unscoped_power_with_later_readable_owner(mock_hmc, monkeypatch, s
             reader.assert_awaited_once()
             assert put.call_count == 1
     assert first.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["PowerOn", "PowerOff"])
+@pytest.mark.parametrize(
+    "case", ["search", "name", "uuid", "parent", "missing", "unscoped", "scoped"]
+)
+async def test_power_override_verifies_target_before_audit(
+    mock_hmc, monkeypatch, operation, case
+):
+    reader = fleet(mock_hmc, monkeypatch)
+    audit = Mock()
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.ownership.audit.record_ownership_override", audit
+    )
+    scope = SYSTEM if case in {"parent", "scoped"} else None
+    renamed = PARTITION.replace(">lpar<", ">other<")
+    mock_hmc.get(path__startswith="/rest/api/uom/LogicalPartition/search/").respond(
+        200, text=feed(renamed if case == "search" else PARTITION)
+    )
+    detail = {
+        "name": renamed,
+        "uuid": PARTITION.replace(LPAR, OTHER),
+        "parent": PARTITION.replace(SYSTEM, OTHER),
+        "missing": "",
+    }.get(case, PARTITION)
+    read = mock_hmc.get(PART).respond(200, text=detail)
+    mock_hmc.get(PART + "/quick/PartitionState").respond(200, text="not activated")
+    put = mock_hmc.put(PART + "/do/" + operation).respond(202, text=JOB)
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "authorize_power_operations", True)
+        submit = api.power_on_lpar if operation == "PowerOn" else api.power_off_lpar
+        call = submit(hmc, "lpar", system_name_or_uuid=scope, ownership_override=True)
+        if case in {"unscoped", "scoped"}:
+            result = await call
+            assert result.job == api.JobHandle("J1", JOB_URL)
+            audit.assert_called_once_with(
+                system=scope or "", lpar="lpar", host="hmc.test", agent_id="agent"
+            )
+            assert put.call_count == read.call_count == 1
+        else:
+            with pytest.raises(api.HMCError):
+                await call
+            audit.assert_not_called()
+            assert_no_mutating_requests(mock_hmc)
+    reader.assert_not_awaited()
 
 
 @pytest.mark.parametrize("operation", ["PowerOn", "PowerOff"])

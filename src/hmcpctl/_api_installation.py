@@ -23,6 +23,7 @@ from hmcpctl.jobs import (
 from hmcpctl.operations.lpar import activation as power
 from hmcpctl.operations.lpar import netboot, ownership
 from hmcpctl.operations.lpar.profiles.sync import profile_adapter_warnings
+from hmcpctl.resource_identity import optional_system_selector
 from hmcpctl.ssh.console import ConsoleCapture, _capture_with_observer
 from hmcpctl.xmlutil import element_to_dict
 
@@ -39,18 +40,28 @@ async def _target(
     hmc: HMCClient, partition: str, system: str | None, override: bool
 ) -> tuple[str, str | None]:
     ownership.check_override(override)
-    if hmc.config.authorize_power_operations and override:
-        uuid = await power._resolve_power_target(hmc, partition, system, override)
-        return uuid, await inventory._scope(hmc, system)
-    if hmc.config.authorize_power_operations:
+    guarded = hmc.config.authorize_power_operations
+    if guarded and not override:
         target = await mutation_target(hmc, partition, system, override)
         await ownership.authorize_lpar_mutation(
             hmc, target.system, target.name, ownership_override=override
         )
         return target.uuid, target.system_uuid
     scope = await inventory._scope(hmc, system)
-    uuid, _ = await inventory._selection(hmc, partition, scope)
-    return uuid, scope
+    selected = await inventory._selection(hmc, partition, scope)
+    if guarded:
+        detail = await inventory._detail(hmc, selected, scope)
+        if not detail or not detail[0].name:
+            raise HMCError(
+                "Cannot verify the power override target. Refresh partition inventory."
+            )
+        await ownership.authorize_lpar_mutation(
+            hmc,
+            optional_system_selector(system) or "",
+            detail[0].name,
+            ownership_override=True,
+        )
+    return selected[0], scope
 
 
 async def _submit(
