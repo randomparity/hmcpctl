@@ -814,13 +814,14 @@ def test_a_stranded_run_partition_stops_the_arm_before_any_write(schemas):
     assert "already exist" in _rows(state, "lpar-power arm")[0]["note"]
 
 
-def test_gap_rows_name_their_prerequisite_and_make_no_call(schemas):
+def test_static_gaps_name_their_prerequisite_without_attempts(schemas, capsys):
     world = World()
     state = _run(schemas, world)
 
-    for tool, _ in lpar_power.GAPS:
-        (row,) = _rows(state, tool)
-        assert row["status"] == "SKIP" and row["note"].startswith("gap: needs")
+    output = capsys.readouterr().out
+    for tool, reason in lpar_power.GAPS:
+        assert not _rows(state, tool)
+        assert reason in output
     assert not {"hmc_dump_restart_lpar", "hmc_power_on_system"} & set(world.tools())
     assert "hmc_power_off_system" not in world.tools()
 

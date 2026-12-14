@@ -1393,7 +1393,11 @@ async def test_lpar_lifecycle_captures_jobs_and_clears_scratch_identity() -> Non
             ("hmc_get_lpar", "PASS", {"UUID": "scratch-uuid"}),
             ("hmc_modify_lpar", "PASS", {}),
             ("hmc_lpar_summary", "PASS", {}),
-            ("hmc_power_on_lpar", "PASS", {"job_uuid": "boot-job"}),
+            (
+                "hmc_power_on_lpar",
+                "PASS",
+                {"job": {"Resource": {"JobID": "boot-job"}, "UUID": "entry"}},
+            ),
             ("hmc_power_off_lpar", "PASS", {}),
             ("hmc_delete_lpar", "PASS", {}),
             ("hmc_list_lpars", "PASS", {"entries": []}),
@@ -7738,7 +7742,7 @@ async def test_lpar_lifecycle_sequences_create_power_and_cleanup(monkeypatch):
         if tool == "hmc_create_lpar":
             return "PASS", {"UUID": "scratch-uuid"}
         if tool in {"hmc_power_on_lpar", "hmc_power_off_lpar"}:
-            return "PASS", {"UUID": "job-uuid"}
+            return "PASS", {"Resource": {"JobID": "job-uuid"}, "UUID": "entry"}
         return "PASS", {}
 
     monkeypatch.setattr(runner.RunState, "call", scripted_call)
@@ -8437,7 +8441,12 @@ def test_scenarios_declare_their_expected_assertion_ids():
             "scratch-absence-read-back",
         },
         "st16-repository-read": {"repository-named", "repository-size-positive"},
-        "st18-iso-upload": {"upload-accepted", "media-listed", "reupload-refused"},
+        "st18-iso-upload": {
+            "uploaded-media-listed",
+            "upload-accepted",
+            "media-listed",
+            "reupload-refused",
+        },
         "st19-optical-round-trip": {
             "media-entries-named",
             "create-accepted",
@@ -8656,6 +8665,8 @@ def test_scenarios_declare_their_expected_assertion_ids():
             "system-summary-returned",
         },
         "st1-lpar-inventory": {
+            "partition-state-returned",
+            "partition-refcodes-returned",
             "lpar-list-non-empty",
             "lpar-uuid-present",
             "lpar-summary-returned",
@@ -10691,3 +10702,32 @@ def test_live_observations_have_no_currency_cache_interface():
     assert "gaps" not in runner.RunState.__dataclass_fields__
     assert "transient" not in observation.ExpectedOutcome.__dataclass_fields__
     assert not hasattr(evidence, "load_known_gaps")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["", "foreign", "missing", "blank", "state"])
+async def test_partition_inventory_records_same_target_and_actual_state(fault):
+    state = runner.RunState(group="round2")
+    row = {"lpar_name": "foreign" if fault == "foreign" else state.config.lp3_name}
+    if fault != "missing":
+        row["refcode"] = " " if fault == "blank" else "CA000001"
+    answers = {
+        "hmc_get_lpar_state": "" if fault == "state" else "running",
+        "hmc_read_lpar_refcodes": [row],
+    }
+
+    async def scripted(client, tool, **kwargs):
+        if tool in answers:
+            assert kwargs["lpar_name_or_uuid"] == state.config.lp3_name
+            assert kwargs["system_name_or_uuid"] == state.config.system_name
+        return "PASS", answers.get(tool, {})
+
+    state.call = scripted
+    await connectivity.inventory_connectivity(None, state)
+    assert {"lpar.get_state", "lpar.list_refcodes"} <= {
+        r["operation"] for r in state.observations
+    }
+    assert [r["status"] for r in state.results if r["tool"] in answers] == [
+        "FAIL" if fault == "state" else "PASS",
+        "PASS" if fault in {"", "state"} else "FAIL",
+    ]

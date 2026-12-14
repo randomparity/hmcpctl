@@ -1940,7 +1940,7 @@ async def exercise_lpar_power(client: Client, state: RunState) -> None:
         await _teardown(client, state, run)
     same = await _compare(client, state, run, baseline)
     for tool, reason in GAPS:
-        state.skip(SUBTASK, tool, reason)
+        print(f"ST41 {tool}: {reason}")
     cleanup = "passed" if run.clean and same else "failed"
     _observe_a(state, run, cleanup)
     _observe_lifecycle(state, run, cleanup)

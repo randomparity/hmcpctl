@@ -118,6 +118,23 @@ async def test_finite_profile_arm_restores_originals_and_independent_proof_reque
     for stage in arm.STAGES:
         assert "pending:" + stage in pending
     assert len(state.observations) == 6
+    if state.config.partition_profile_kind == "LogicalPartition":
+        (save,) = [
+            r
+            for r in state.results
+            if r["tool"] == "hmc_save_current_partition_profile"
+        ]
+        assert save["data"] == journal["steps"][0]["outcome"]
+        (proof,) = [
+            r["observation"]
+            for r in state.observations
+            if r["operation"] == "lpar_profile.save_current"
+        ]
+        assert set(proof["assertions"]) == {
+            "original-baseline-restored",
+            "fresh-profile-saved",
+        }
+    assert len(journal["steps"][0]["outcome"]["profile_name"]) <= 31
     service.hmc.get_job_entry.reset_mock()
     await arm.recover_document(state.hmc_config, document(state))
     assert service.hmc.get_job_entry.await_count == 4

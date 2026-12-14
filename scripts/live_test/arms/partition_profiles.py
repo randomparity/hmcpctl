@@ -252,13 +252,33 @@ async def _reads(client, state, before):
     return values
 
 
+def _check_fresh_save(before, after, name, outcome):
+    expected = {
+        "action": "save",
+        "partition_type": "LogicalPartition",
+        "system_uuid": before["system"],
+        "partition_uuid": before["partition"],
+        "profile_name": name,
+        "preservation": "not-applicable",
+        "recovery_profile": None,
+    }
+    fresh = [row["uuid"] for row in after["profiles"] if row["name"] == name]
+    if (
+        any(outcome.get(key) != value for key, value in expected.items())
+        or not outcome.get("profile_uuid")
+        or fresh != [outcome["profile_uuid"]]
+        or fresh[0] in {row["uuid"] for row in before["profiles"]}
+    ):
+        raise ValueError("save did not identify one fresh scratch profile")
+
+
 async def _exercise(client, state):
     before = await snapshot(state.hmc_config, state.config)
     if any(p["name"].startswith((PREFIX, "hmcprec-")) for p in before["profiles"]):
         raise ValueError("reserved scratch/recovery namespace is not empty")
     journal: dict[str, Any] = {
         "before": before,
-        "name": PREFIX + secrets.token_hex(8),
+        "name": PREFIX + secrets.token_hex(4),
         "steps": [],
         "phase": "prepared",
     }
@@ -287,6 +307,8 @@ async def _exercise(client, state):
         after = await snapshot(state.hmc_config, state.config)
         if stage == "create":
             owned.add(journal["name"])
+            if before["kind"] == "LogicalPartition":
+                _check_fresh_save(before, after, journal["name"], outcome)
         elif stage == "overwrite":
             journal["recovery"] = outcome["recovery_profile"]
             owned.add(journal["recovery"]["name"])
@@ -314,10 +336,11 @@ async def _exercise(client, state):
                 else journal["recovery"]["name"]
             )
         _baseline(before, after, owned, default)
-        if stage in {"patch", "overwrite", "default-original", "delete-recovery"}:
+        save_stage = "create" if before["kind"] == "LogicalPartition" else "overwrite"
+        if stage in {"patch", save_stage, "default-original", "delete-recovery"}:
             action = {
                 "patch": "update",
-                "overwrite": "save_current",
+                save_stage: "save_current",
                 "default-original": "set_default",
                 "delete-recovery": "delete",
             }[stage]
@@ -506,7 +529,7 @@ def record_lpar(state, tool, action, data):
             tool,
             operation="lpar_profile.save_current",
             scenario=SCENARIO,
-            assertions=assertions,
+            assertions=[*assertions, Assertion("fresh-profile-saved", True)],
             cleanup="passed",
             data=data,
         )

@@ -175,7 +175,9 @@ class FakeHMC:
         vlan = kwargs["vlan_id"]
         taken = any(v == vlan for v, _ in self.networks.values())
         if taken and not self.duplicate_vlan_accepted:
-            return "FAIL", "HSCL VLAN already in use"
+            return "FAIL", _device_refusal(
+                f"HSCL VLAN {kwargs['vlan_id']} already in use"
+            )
         if self.create_takes_effect:
             self.networks[self._new_uuid()] = (vlan, kwargs["name"])
         return self.create_status, {} if self.create_status == "PASS" else "timed out"
@@ -218,7 +220,7 @@ class FakeHMC:
         if str(kwargs.get("slot_number")) in used and not self.collision_accepted:
             if self.collision_fails_but_applies:
                 self.adapters[adapter_type][self._new_uuid()] = {partition: "1"}
-            return "FAIL", "HSCL slot in use"
+            return "FAIL", _device_refusal(f"HSCL slot {kwargs['slot_number']} in use")
         if self.servers_change_on_add:
             self.scsi += "vios-A,1,99,server,any,any\n"
             self.fc.append({**FC_SERVER, "slot_num": "99"})
@@ -255,7 +257,9 @@ class FakeHMC:
         if kwargs["adapter_uuid"] not in listed:
             if self.unknown_delete_fails_but_applies:
                 listed[self._new_uuid()] = {"PortVLANID": "9"}
-            return "FAIL", "HTTP 404"
+            return "FAIL", _device_refusal(
+                f"DELETE /rest/api/uom/LogicalPartition/{FOREIGN}/ClientNetworkAdapter/{kwargs['adapter_uuid']} failed (HTTP 404)"
+            )
         if self.adapter_delete_fails:
             return "FAIL", "refused"
         del listed[kwargs["adapter_uuid"]]
@@ -277,7 +281,7 @@ class FakeHMC:
     def _hmc_set_vios_fc_port_label(self, kwargs):
         port = kwargs["port_name"]
         if port not in self.fc_labels and not self.absent_port_accepted:
-            return "FAIL", "HSCL port not found"
+            return "FAIL", _device_refusal(f"HSCL port {kwargs['port_name']} not found")
         if port in self.fc_labels:
             self.fc_labels[port] = kwargs["label"]
         return "PASS", {}
@@ -296,7 +300,7 @@ class FakeHMC:
         if len(kwargs["label"]) > 16:
             return "FAIL", "HSCLC3A4 The VIOS group label is too long"
         if kwargs["label"] in self.groups:
-            return "FAIL", "HSCL label exists"
+            return "FAIL", _device_refusal(f"HSCL label {kwargs['label']} exists")
         self.groups.add(kwargs["label"])
         return "PASS", {}
 
@@ -394,6 +398,14 @@ def _on_post_add_read(hmc: FakeHMC, adapter_type: str, change) -> None:
     hmc._hmc_list_adapters = read
 
 
+def _device_refusal(message):
+    from live_test.observation import CallFailure
+
+    return CallFailure(
+        "ToolError", message, "", 404 if "HTTP 404" in message else None, False
+    )
+
+
 ST9_OPERATIONS = {
     "network.create_network",
     "network.delete_network",
@@ -416,7 +428,7 @@ async def test_other_groups_skip_without_any_call(monkeypatch):
     state = await _run(monkeypatch, hmc, group="round2")
 
     assert hmc.calls == []
-    assert [row["status"] for row in state.results] == ["SKIP"]
+    assert not state.results
 
 
 @pytest.mark.asyncio
@@ -438,6 +450,7 @@ async def test_round_trips_promote_every_st9_operation_and_restore_the_baseline(
     state = await _run(monkeypatch, hmc)
 
     assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
+    assert all(row["status"] == "PASS" for row in state.results)
     assert hmc.networks == EXISTING
     assert hmc.adapters == _pre_existing()
     assert hmc.fc_labels == {"fcs0": "prod-a", "fcs1": ""}
@@ -1551,3 +1564,56 @@ async def test_an_unparsable_adapter_vlan_keeps_the_network(monkeypatch, fields)
 
     assert "hmc_delete_virtual_network" not in hmc.mutations()
     assert any("networks named" in text for text in _manual(state))
+
+
+@pytest.mark.asyncio
+async def test_duplicate_vlan_transport_error_cannot_pass(monkeypatch):
+    hmc = FakeHMC()
+    original = hmc._hmc_create_virtual_network
+
+    def create(kwargs):
+        if kwargs["name"].endswith("-dup"):
+            return "FAIL", _device_refusal("transport timed out")
+        return original(kwargs)
+
+    hmc._hmc_create_virtual_network = create
+    state = await _run(monkeypatch, hmc)
+    assert any(
+        row["status"] == "FAIL" and "(duplicate VLAN)" in row["tool"]
+        for row in state.results
+    )
+    assert _results(state)["network.create_network"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_lookup_404_is_not_an_adapter_refusal(monkeypatch):
+    hmc = FakeHMC()
+    hmc._hmc_delete_adapter = lambda kwargs: (
+        "FAIL",
+        _device_refusal("GET /rest/api/uom/LogicalPartition/unknown failed (HTTP 404)"),
+    )
+    state = await _run(monkeypatch, hmc)
+    assert any(
+        row["status"] == "FAIL" and "(unknown UUID)" in row["tool"]
+        for row in state.results
+    )
+
+
+@pytest.mark.asyncio
+async def test_negative_group_message_cannot_prove_a_duplicate(monkeypatch):
+    hmc = FakeHMC()
+    original = hmc._hmc_create_vios_vfc_group_label
+
+    def create(kwargs):
+        if kwargs["label"] in hmc.groups:
+            return "FAIL", _device_refusal(
+                f"HSCL label {kwargs['label']} no longer exists"
+            )
+        return original(kwargs)
+
+    hmc._hmc_create_vios_vfc_group_label = create
+    state = await _run(monkeypatch, hmc)
+    assert any(
+        row["status"] == "FAIL" and "(duplicate)" in row["tool"]
+        for row in state.results
+    )

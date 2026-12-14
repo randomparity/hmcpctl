@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, get_args
 from fastmcp import Client
 
 from hmcpctl.documents.native_records import build_filter
+from hmcpctl.jobs import job_identifier
 from hmcpctl.operations.lpar.configuration import ProcessorCompatibilityMode
 from hmcpctl.ssh.commands import parse_hmc_result_rows
 from hmcpctl.ssh.lpar import validate_lpar_description
@@ -140,10 +141,8 @@ async def _power_off_and_delete_scratch_lpar(client: Client, state: RunState) ->
         data,
         "boot failure expected — no OS installed",
     )
-    if status == "PASS" and isinstance(data, dict):
-        artifacts.job_uuid_sample = (
-            data.get("job_uuid") or data.get("UUID") or artifacts.job_uuid_sample
-        )
+    job = data.get("job") if status == "PASS" and isinstance(data, dict) else None
+    artifacts.job_uuid_sample = job_identifier(job) if isinstance(job, dict) else None
 
     status, data = await state.call(
         client,
@@ -154,7 +153,7 @@ async def _power_off_and_delete_scratch_lpar(client: Client, state: RunState) ->
     )
     state.record(8, "hmc_power_off_lpar", status, data)
     if status == "PASS" and isinstance(data, dict) and not artifacts.job_uuid_sample:
-        artifacts.job_uuid_sample = data.get("job_uuid") or data.get("UUID")
+        artifacts.job_uuid_sample = job_identifier(data)
 
     status, data = await state.call(
         client,

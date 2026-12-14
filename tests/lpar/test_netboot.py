@@ -1012,9 +1012,9 @@ def _st77_state(arm, cfg, fixture_path, events, fault):
     )
     actual_record = state.record
 
-    def record(subtask, tool, status, data):
+    def record(subtask, tool, status, data, *args, **kwargs):
         events.append(tool)
-        actual_record(subtask, tool, status, data)
+        actual_record(subtask, tool, status, data, *args, **kwargs)
         if (
             fault in {"cancel-capture", "cancel-capture-write", "cancel-capture-close"}
             and tool == "passive console ready"
@@ -1318,6 +1318,16 @@ async def test_st77_real_product_sequence(
     else:
         await arm.exercise_product_netboot(None, state)
     _assert_st77_delegations(arm, fixture, events, routes, fault)
+    if (
+        state.results[-1]["tool"] == arm.WITNESS
+        and state.results[-1]["status"] == "PASS"
+    ):
+        assert len(state.observations) == 1
+        (proof,) = state.observations
+        assert proof["operation"] == "lpar.power_on"
+        assert proof["observation"]["assertions"] == ["network-boot-started"]
+    else:
+        assert not state.observations
     facts = _assert_st77_recovery(
         arm, cfg, fixture, directory, state.results, routes[-1], fault
     )

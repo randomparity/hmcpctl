@@ -775,3 +775,13 @@ def test_every_registered_storage_stage_is_covered_here():
     assert runner.SUBTASK_GROUPS["storage"] == [0, 3, storage_lifecycle.SUBTASK, 42]
     assert runner.SUBTASKS[40] is storage_lifecycle.exercise_disk_lifecycle
     assert 40 not in runner.SUBTASK_GROUPS["all"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False])
+async def test_mapped_guard_needs_refusal_and_preserved_disk(arm, refused):
+    state, hmc = arm
+    hmc.guarded_delete_errors = not refused
+    await _run(state, 0, 40)
+    (guard,) = [row for row in state.results if row["tool"].endswith("(while mapped)")]
+    assert guard["status"] == ("PASS" if refused else "FAIL")
