@@ -356,6 +356,52 @@ async def test_resume_job_binding(mock_hmc, monkeypatch, echo):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("matching", [False, True])
+async def test_grouped_job_projection_survives_restart(mock_hmc, matching):
+    def job(group):
+        return JOB.replace(
+            "</JobResponse>",
+            f'<RequestURL href="{VIOS_PATH}?group={group}"/></JobResponse>',
+        )
+
+    original = job("ViosSCSIMapping")
+    write = mock_hmc.post(MAPS).respond(202, text=original)
+    observed = original if matching else job("ViosFCMapping")
+    mock_hmc.get(JOB_URL).respond(200, text=observed)
+    async with client() as hmc:
+
+        async def body(ctx):
+            ctx.guard(SYSTEM, LPAR)
+
+            async def detach():
+                await hmc._request("POST", MAPS, content=b"<VirtualIOServer/>")
+                pytest.fail("resumed before checking job")
+
+            await ctx.effect(
+                "unmap.test",
+                "vios.storage_unmap",
+                f"vios:{VIOS}/mapping:vhost0/vtscsi0",
+                detach,
+            )
+
+        first = await workflows._run(hmc, _REQUEST, "none", body, {})
+        assert first.effects[0].identity["job_id"] == "J1"
+    async with client() as other:
+        checks = teardown.decommission_classifiers(lambda *_: nullcontext(other))
+        resumed = await workflows._run(
+            other,
+            dataclasses.replace(_REQUEST, original_operation_id=first.operation_id),
+            "resume",
+            _done,
+            checks,
+        )
+        assert resumed.effects[0].identity["next_action"] == (
+            "poll_jobs" if matching else "operator"
+        )
+        assert write.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_power_unidentified(mock_hmc, monkeypatch):
     fleet(mock_hmc, monkeypatch)
     put = mock_hmc.put(PART + "/do/PowerOn").respond(202)

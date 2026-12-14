@@ -165,7 +165,9 @@ def _receipt(
         {
             "job_id": job.job_id,
             "job_href": job.job_href,
-            "submitted_path": path,
+            "submitted_path": url.raw_path.decode("ascii")
+            if url.query.startswith(b"group=")
+            else path,
             "parameters": parameters,
             "next_action": "operator" if investigate else "poll_jobs",
         }
