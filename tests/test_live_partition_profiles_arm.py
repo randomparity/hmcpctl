@@ -297,6 +297,18 @@ async def test_captured_create_recovery(environment):
     )
     with pytest.raises(ValueError):
         await arm.recover_document(state.hmc_config, bad)
+    path = f"/rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{F}"
+    for extra in (
+        f'<link rel="SELF" href="{path}"/>',
+        f"<entry><id>urn:uuid:{F}</id></entry>",
+    ):
+        bad = deepcopy(doc)
+        damaged = bad["artifacts"]["partition_profile_lifecycle"]
+        damaged["copy_source"] = damaged["copy_source"].replace(
+            "<content>", extra + "<content>"
+        )
+        with pytest.raises(ValueError):
+            await arm.recover_document(state.hmc_config, bad)
     for ident in ("job-2", "job-3", "job-4"):
         original = service.jobs[ident]
         service.jobs[ident] = parse_hmc_feed(

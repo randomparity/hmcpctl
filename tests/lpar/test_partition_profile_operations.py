@@ -1413,6 +1413,43 @@ async def test_short_form_requires_fresh_lpar_save(service, operation):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "fault", ["self", "nested", "range", "header", "scoped", "base"]
+)
+async def test_captured_save_requires_complete_detail(service, fault):
+    service.terminal_xml = fresh_xml("new")
+    uuid = "66666666-6666-4666-8666-666666666666"
+
+    def detail(method, path, **kwargs):
+        response = service.request(method, path, **kwargs)
+        if not path.endswith(uuid):
+            return response
+        if fault in {"range", "header"}:
+            if fault == "range":
+                response.headers["Content-Range"] = "bytes 1-30/100"
+            else:
+                response.headers["Link"] = '<page2>; rel="next"'
+            return response
+        kind = f"LogicalPartition/{P}/LogicalPartitionProfile"
+        target = (
+            f"ManagedSystem/{S}/{kind}/{uuid}" if fault == "scoped" else f"{kind}/{F}"
+        )
+        link = f'<link rel="SELF" href="https://hmc.test/rest/api/uom/{target}"/>'
+        if fault == "nested":
+            link = f"<entry><id>urn:uuid:{F}</id></entry>"
+        if fault == "base":
+            link = '<author xml:base="https://other.test/"/>'
+        xml = response.text.replace("<content>", link + "<content>")
+        return httpx.Response(200, text=xml, headers={"ETag": "e2"})
+
+    service.hmc._request_with_uuid_path_arguments.side_effect = detail
+    outcome = await fresh_save(service)
+    assert outcome.execution == ("completed" if fault == "scoped" else "unknown")
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+    assert sum(path.endswith(uuid) for _, path, _ in service.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "fault", ["duplicate-name", "wrong-name", "pagination", "inner-id"]
 )
 async def test_captured_save_requires_consistent_feed(service, fault):

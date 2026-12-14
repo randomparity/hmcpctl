@@ -397,6 +397,9 @@ def _check_create_witness(hmc, journal, outcome):
         or outcome["job"].get("timed_out") is not False
     ):
         raise ValueError("Unconfirmed fresh profile job")
+    domain._check_fresh_profile_entry(
+        hmc, before["partition"], before["system"], uuid, root
+    )
     _check_fresh_save(
         before, {"profiles": [{"name": name, "uuid": uuid}]}, name, outcome
     )

@@ -66,6 +66,11 @@ def _payload(response: httpx.Response, path: str) -> bytes | str | None:
 
 def _root(payload: bytes | str) -> Element:
     root = _parse_observation(payload)
+    _check_xml_links(root)
+    return root
+
+
+def _check_xml_links(root: Element) -> None:
     for node in root.iter():
         if "{http://www.w3.org/XML/1998/namespace}base" in node.attrib:
             raise ValueError("Unexpected XML base")
@@ -74,7 +79,6 @@ def _root(payload: bytes | str) -> Element:
             for key in node.attrib
         ):
             raise ValueError("Qualified link attributes in response")
-    return root
 
 
 def _inline_type(value: str, resource: str) -> None:

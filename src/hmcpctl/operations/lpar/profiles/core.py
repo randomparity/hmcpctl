@@ -21,6 +21,8 @@ from hmcpctl._api_submission import (
     job_binding,
 )
 from hmcpctl._api_xml import (
+    _check_xml_links,
+    _document_resource,
     created_document,
     flatten,
     observed_document,
@@ -324,6 +326,24 @@ def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
     return cast(list[str], ids)
 
 
+def _check_fresh_profile_entry(
+    hmc: HMCClient, partition: str, system: str, uuid: str, entry: Element
+) -> None:
+    """Verify the same identity on original readback and retained recovery XML."""
+    _check_xml_links(entry)
+    _document_resource(entry, {f"{{{UOM_NS}}}LogicalPartitionProfile"})
+    outer = (scalar(entry, "id", ATOM_NS) or "").removeprefix("urn:uuid:")
+    if outer.casefold() != uuid.casefold() or any(
+        node not in entry
+        for field in ("id", "link")
+        for node in entry.iter(f"{{{ATOM_NS}}}{field}")
+    ):
+        raise ValueError("Profile entry has conflicting identity")
+    detail = _path(profile_path("LogicalPartition", partition, uuid))
+    scoped = detail.replace("/uom/", f"/uom/ManagedSystem/{system.casefold()}/")
+    _check_links(entry, {detail, scoped}, hmc._rest_base_url)
+
+
 async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str | None]:
     path = profile_path(target.kind, target.uuid)
     response = await hmc._request_with_uuid_path_arguments(
@@ -340,10 +360,7 @@ async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str 
     ids = _profile_ids([flatten(atom, profile) for atom, profile in rows])
     names = {}
     for uuid, (atom, profile) in zip(ids, rows, strict=True):
-        if (scalar(atom, "id", ATOM_NS) or "").removeprefix("urn:uuid:") != uuid:
-            raise ValueError("Profile feed has ambiguous entry identity")
-        detail = profile_path(target.kind, target.uuid, uuid)
-        _check_links(atom, {_path(detail)}, str(response.request.url))
+        _check_fresh_profile_entry(hmc, target.uuid, target.system, uuid, atom)
         if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
             inner = scalar(profile, "Metadata/Atom/AtomID")
             if not inner or inner.casefold() != uuid.casefold():
@@ -365,8 +382,13 @@ async def _inventory(
     records = []
     size = 0
     for uuid, name in names.items():
+        validate = None
+        if fresh_readback:
+            validate = partial(
+                _check_fresh_profile_entry, hmc, target.uuid, target.system, uuid
+            )
         record = await read_native_profile(
-            hmc, target.kind, target.uuid, uuid, target.system
+            hmc, target.kind, target.uuid, uuid, target.system, validate_entry=validate
         )
         if name is not None and name != record.name:
             raise ValueError("Profile name differs between feed and detail")
