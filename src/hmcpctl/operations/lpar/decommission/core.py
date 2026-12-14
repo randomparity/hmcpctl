@@ -864,7 +864,7 @@ async def inventory_sources(
     return [dict(row.raw) for row, _ in rows]
 
 
-def _check_installer_fc(
+def _check_fc_clients(
     node: Element, request: str, system: str, selected: str, partition_id: int | None
 ) -> None:
     """A different client link cannot hide a mapping to the selected partition number."""
@@ -930,12 +930,11 @@ async def checked_storage_detail(
         owners = mapping_inventory._check_ownership(
             rows, str(response.request.url), system
         )
-        if require_clients:
-            if len(owners) != len(rows):
-                raise ValueError("Unresolved installer SCSI client")
-            _check_installer_fc(
-                node, str(response.request.url), system, lpar_uuid.lower(), partition_id
-            )
+        if require_clients and len(owners) != len(rows):
+            raise ValueError("Unresolved installer SCSI client")
+        _check_fc_clients(
+            node, str(response.request.url), system, lpar_uuid.lower(), partition_id
+        )
         mapping_inventory._checked_rows(
             rows,
             owners,

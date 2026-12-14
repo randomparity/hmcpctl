@@ -614,6 +614,41 @@ async def test_installer_job_receipt(mock_hmc, monkeypatch, change):
         assert len(mock_hmc.calls) == calls and put.call_count == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["conflict", "mismatched", "unrelated"])
+async def test_strict_fc_identity(mock_hmc, monkeypatch, fault):
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "not activated")
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
+    detail = vios().replace(
+        "</VirtualIOServer>", _peer_fc(fault) + "</VirtualIOServer>"
+    )
+    mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping").respond(
+        200, text=detail
+    )
+    delete = mock_hmc.delete(PART).respond(204)
+    async with client() as hmc:
+        inspected = await api.inspect_lpar(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, include=("resources",)
+        )
+        handoff = await api.prepare_host_handoff(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, action="prepare"
+        )
+        valid = fault == "unrelated"
+        expected = "ok" if valid else "unavailable"
+        result = await api.decommission_lpar(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, request_id="id"
+        )
+        if not valid:
+            assert result.next_action == "operator"
+        assert delete.call_count == int(valid)
+        assert inspected.resources.storage_source.status == expected
+        assert handoff.document.observed.resources.storage_source.status == expected
+
+
 async def _done(ctx):
     return engine.BodyResult("completed")
 
