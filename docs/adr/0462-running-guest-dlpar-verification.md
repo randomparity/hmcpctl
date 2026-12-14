@@ -21,6 +21,11 @@ cleanup first. Require ordinary ownership and active RMC through the guest
 sequence. Increase memory by one region and restore it. Then increase shared
 entitlement by 0.10 units and restore it.
 
+The ordinary tool result loses duplicate Atom identities during parsing.
+Use a private observer for this guest on the original MCP read and write
+documents and on independent reads. Require one consistent partition identity
+before reducing any of these documents. Public tool signatures stay unchanged.
+
 Persist intent before each request. Require agreement between fresh partition
 and runtime reads at each step. Stop on uncertainty, even if a later read
 shows the intended value. Recovery reads state independently and never writes

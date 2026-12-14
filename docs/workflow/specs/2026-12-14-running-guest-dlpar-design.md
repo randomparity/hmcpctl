@@ -46,6 +46,17 @@ other selected release targets. Require one aligned memory region and 0.10
 additional units within guest bounds, virtual processors and free capacity.
 Require a stable system inventory with no reserved scratch names.
 
+### Original response identity
+
+Install a private observer on the existing in-process MCP client path before
+starting the server. Scope it to the guest UUID and this run. Check each original
+detail document before reducing quantities and each Advanced ETag read and write
+reply before extracting the resource. Require one typed partition entry, agreeing
+UUIDs, name, numeric ID, type and any parent or SELF links. A matching SELF link
+may be bare or carry exactly `group=Advanced`. Reject duplicate or missing
+observations. Exercise real FastMCP dispatch with offline transport fixtures.
+Ordinary clients and the public signatures are unchanged.
+
 ### Effects
 
 Exclusively reserve results.json beside the fixture before effects.
