@@ -710,6 +710,8 @@ def test_recovery_entry_requires_explicit_digest(guest, monkeypatch):
         live_test_recovery.main(args)
     monkeypatch.setattr(config.LiveTestConfig, "from_env_file", lambda: g.config)
     monkeypatch.setattr(runner, "_bootstrap_config", lambda: g.hmc)
+    assert live_test_recovery.main([*args, "--dlpar-sha256", "f" * 64]) == 2
+    assert not g.receipt.exists()
     assert live_test_recovery.main([*args, "--dlpar-sha256", g.digest]) == 0
 
 
@@ -741,7 +743,7 @@ async def test_scratch_disagreement_never_creates(guest):
     assert all(tool == "hmc_run_command" for tool, _ in guest.scratch.calls)
 
 
-@pytest.mark.parametrize("failure", ["credentials", "settings"])
+@pytest.mark.parametrize("failure", ["credentials", "settings", "fixture"])
 def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
     import asyncio
 
@@ -756,9 +758,14 @@ def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
         return g.config
 
     monkeypatch.setattr(config.LiveTestConfig, "from_env_file", settings)
-    monkeypatch.setattr(runner, "_bootstrap_config", lambda: None)
+    monkeypatch.setattr(
+        runner, "_bootstrap_config", lambda: None if failure == "credentials" else g.hmc
+    )
+    if failure == "fixture":
+        g.path.chmod(0o400)
     assert live_test_recovery.main(args) == 2
     assert json.loads(g.receipt.read_text()) == {"held": True}
+    g.path.chmod(0o600)
     reads = len(g.b.reads)
     monkeypatch.setattr(config.LiveTestConfig, "from_env_file", lambda: g.config)
     monkeypatch.setattr(runner, "_bootstrap_config", lambda: g.hmc)

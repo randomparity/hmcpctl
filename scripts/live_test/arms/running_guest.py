@@ -137,12 +137,12 @@ def _distinct(config, f):
         )
 
 
-def _fixture(filename):
-    path = Path(filename)
+def bind(config, hmc_config):
+    path = Path(config.dlpar_fixture)
     if (
         not path.is_absolute()
         or path.name != "fixture.json"
-        or str(path) != filename
+        or str(path) != config.dlpar_fixture
         or path.resolve() != path
         or stat.S_IMODE(path.parent.stat().st_mode) != 0o700
         or capture.inside_work_tree(path)
@@ -152,11 +152,6 @@ def _fixture(filename):
         )
     f = _read(path)
     _validate_fixture(f)
-    return f
-
-
-def bind(config, hmc_config):
-    f = _fixture(config.dlpar_fixture)
     if (
         "port" not in hmc_config.model_fields_set
         or hmc_config.host != f["host"]
@@ -283,19 +278,22 @@ async def preflight(config, hmc_config, digest):
     )
 
 
+def _preflight(results, digest):
+    attempt = packets._keys(
+        _read(results.with_name("preflight.json")), {"digest", "fixture", "baseline"}
+    )
+    if not packets.HEX64.fullmatch(digest) or attempt["digest"] != digest:
+        raise ValueError("ST39 preflight binding differs")
+    return attempt
+
+
 def _attempt(config, hmc_config, digest, results):
     f = _authorized(config, hmc_config, digest)
     if results != Path(config.dlpar_fixture).with_name("results.json"):
         raise ValueError("ST39 requires results.json beside fixture.json")
-    return _preflight(results, digest, f)
-
-
-def _preflight(results, digest, f):
-    attempt = packets._keys(
-        _read(results.with_name("preflight.json")), {"digest", "fixture", "baseline"}
-    )
-    if attempt["digest"] != digest or not processor_move._same(attempt["fixture"], f):
-        raise ValueError("ST39 preflight binding differs")
+    attempt = _preflight(results, digest)
+    if not processor_move._same(attempt["fixture"], f):
+        raise ValueError("ST39 preflight fixture differs")
     _capacity(f, attempt["baseline"])
     return attempt
 
@@ -500,9 +498,9 @@ async def recover(digest, results, *, load_settings):
         results
     ):
         raise ValueError("ST39 recovery requires the authorized private results path")
-    fixture = _fixture(str(results.with_name("fixture.json")))
-    _preflight(results, digest, fixture)
-    # Once the attempt is identified, even a failed credential load consumes recovery.
+    # The private preflight and supplied digest identify the attempt even if
+    # mutable settings, the fixture or credentials have become unreadable.
+    _preflight(results, digest)
     receipt = results.with_name("recovery.json")
     try:
         private_files.write(receipt, {"held": True}, fresh=True)
