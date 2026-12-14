@@ -718,6 +718,34 @@ class _FreshSave:
         except ValueError:
             self.matched = False
 
+    def check_submission(self, submitted: dict | None) -> None:
+        resource = (submitted or {}).get("Resource")
+        if (
+            not isinstance(resource, dict)
+            or resource.get("JobID") != self.ident
+            or resource.get("Status")
+            not in (None, "NOT_STARTED", "RUNNING", "COMPLETED_OK")
+            or resource.get("TargetUuid", self.partition) != self.partition
+            or "ErrorData" in resource
+            or "errorData" in resource
+        ):
+            raise ValueError("Fresh save acknowledgement conflicts with terminal job")
+        results = resource.get("Results") or {}
+        if not isinstance(results, dict) or results.keys() - {
+            "Metadata",
+            "JobParameter",
+        }:
+            raise ValueError("Fresh save acknowledgement has unexpected results")
+        if "JobParameter" in results:
+            values = _result_parameters(submitted)
+            if (
+                values.get("returnCode") != "0"
+                or values.get("detailedStatus")
+                or values.keys()
+                not in ({"returnCode"}, {"returnCode", "result", "detailedStatus"})
+            ):
+                raise ValueError("Fresh save acknowledgement has inconsistent results")
+
     async def read(self, hmc: HMCClient) -> dict[str, Any] | None:
         self.matched = self.correlated = False
         path = _job_request_path(self.ident, None)
@@ -752,7 +780,7 @@ class _FreshSave:
         return flatten(entry, resource)
 
 
-def _result_values(entry: dict | None) -> dict[str, str]:
+def _result_parameters(entry: dict | None) -> dict[str, str]:
     if not isinstance(entry, dict):
         raise TypeError("profile job results unavailable")
     resource = entry.get("Resource")
@@ -771,6 +799,11 @@ def _result_values(entry: dict | None) -> dict[str, str]:
             raise ValueError("profile job result parameter duplicated/missing")
         value = parameter.get("ParameterValue")
         values[name] = "" if value is None else _text(value)
+    return values
+
+
+def _result_values(entry: dict | None) -> dict[str, str]:
+    values = _result_parameters(entry)
     if not all(k in values for k in ("returnCode", "result", "detailedStatus")):
         raise ValueError("profile job lacks CLI returnCode/result/detailedStatus")
     return values
@@ -836,13 +869,8 @@ async def _profile_job(
             and (fresh is None or fresh.correlated)
         ):
             observed = _safe_job(ident, normalized.status)
-        if (
-            fresh
-            and fresh.matched
-            and submitted
-            and isinstance(submitted.get("Resource"), dict)
-            and submitted["Resource"].get("JobID") == ident
-        ):
+        if fresh and fresh.matched:
+            fresh.check_submission(submitted)
             return replace(outcome, job=observed, return_code="0")
         values = _result_values(terminal)
         diagnostics = tuple(

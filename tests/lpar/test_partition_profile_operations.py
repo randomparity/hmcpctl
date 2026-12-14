@@ -1410,3 +1410,34 @@ async def test_captured_save_requires_consistent_feed_names(service, duplicate):
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
     assert service.hmc.list_child.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["failed", "code", "error", "partial", "nested-error"]
+)
+async def test_captured_save_refuses_contradictory_submission(service, fault):
+    service.terminal_xml = fresh_xml("new")
+
+    def submit(*args):
+        entry = service.submit(*args)
+        resource = entry["Resource"]
+        if fault == "failed":
+            resource["Status"] = "FAILED_TO_START"
+        elif fault == "code":
+            resource["Results"]["JobParameter"][0]["ParameterValue"] = "1"
+        elif fault == "partial":
+            resource["Results"]["JobParameter"].pop()
+        elif fault == "nested-error":
+            resource["Results"]["ErrorData"] = "private"
+        else:
+            resource["ErrorData"] = "private"
+        return entry
+
+    service.hmc.submit_job.side_effect = submit
+    outcome = await save_current_partition_profile(
+        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
+    )
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+    assert "private" not in str(outcome)
