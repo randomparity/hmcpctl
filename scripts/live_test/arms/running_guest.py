@@ -10,9 +10,11 @@ from decimal import Decimal
 from pathlib import Path
 
 from hmcpctl import _api_inventory as inventory
-from hmcpctl import _api_lifecycle
+from hmcpctl import _api_lifecycle, _api_xml
 from hmcpctl.client import _tls
+from hmcpctl.client.client_lpars import _observe_partition
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
@@ -210,9 +212,13 @@ async def _snapshot(f, hmc_config):
     async with HMCClient(hmc_config) as hmc:
         system = f["system_name"]
         inventory, units, memory = await memory_move.system_oracle(hmc, system)
-        peer = await processor_move.admit_peer(
-            hmc, f["system_uuid"], system, f["uuid"], []
-        )
+        seen = []
+        with observe(f, hmc_config, seen):
+            peer = await processor_move.admit_peer(
+                hmc, f["system_uuid"], system, f["uuid"], []
+            )
+        if seen != ["detail"]:
+            raise ValueError("ST39 requires one original detail observation")
         _agreement(peer)
         observed = await processor_move.oracle(hmc, system, [peer])
         if observed != processor_move.expected_oracle([peer]):
@@ -385,6 +391,19 @@ def _transitions(attempt):
         before = after
 
 
+def _check_link(link, f, base_url):
+    suffix = f"LogicalPartition/{f['uuid']}"
+    paths = {
+        f"/rest/api/uom/{suffix}",
+        f"/rest/api/uom/ManagedSystem/{f['system_uuid']}/{suffix}",
+    }
+    if not isinstance(link, str):
+        raise TypeError("ST39 guest partition link is malformed")
+    query = "group=Advanced" if link.endswith("?group=Advanced") else ""
+    if inventory._reference(link, base_url, query) not in paths:
+        raise ValueError("ST39 guest response has an unrelated partition link")
+
+
 def _check_reply(data, f, base_url):
     resource = inventory._resource(data)
     inventory._check_identity(resource, f["uuid"], "PartitionUUID")
@@ -398,21 +417,52 @@ def _check_reply(data, f, base_url):
         raise ValueError("ST39 guest write echoed a different or ambiguous partition")
     link = data.get("link")
     if link is not None:
-        suffix = f"LogicalPartition/{f['uuid']}"
-        paths = {
-            f"/rest/api/uom/{suffix}",
-            f"/rest/api/uom/ManagedSystem/{f['system_uuid']}/{suffix}",
-        }
-        if (
-            not isinstance(link, str)
-            or inventory._reference(link, base_url, "") not in paths
-        ):
-            raise ValueError("ST39 guest write echoed an unrelated partition link")
+        _check_link(link, f, base_url)
+
+
+def _original(response, path, f, base_url):
+    tag = f"{{{UOM_NS}}}LogicalPartition"
+    if response.request.method == "POST":
+        if response.status_code not in (200, 201):
+            raise ValueError("ST39 requires a completed partition response")
+        observed = _api_xml.created_document(response, tag)
+    else:
+        observed = _api_xml.observed_document(response, path, {tag})
+    if not observed or observed[0] is None:
+        raise ValueError("ST39 requires a single typed Atom partition")
+    entry, resource = observed
+    assert entry is not None
+    inventory._check_partition_resource(resource)
+    for field in ("PartitionID", "PartitionType"):
+        _api_xml.scalar(resource, field)
+    for link in entry.findall("{http://www.w3.org/2005/Atom}link"):
+        if link.get("rel", "SELF").upper() == "SELF":
+            _check_link(link.get("href"), f, base_url)
+    data = _api_xml.flatten(entry, resource)
+    if not processor_move._same(data["UUID"], f["uuid"], "UUID"):
+        raise ValueError("ST39 response has a different Atom UUID")
+    _check_reply(data, f, base_url)
+    return data
+
+
+def observe(f, hmc_config, seen):
+    """Share one ordered response witness with the in-process MCP server."""
+
+    def check(response, path):
+        data = _original(response, path, f, hmc_config.base_url)
+        stage = response.request.method if "?" in path else "detail"
+        if stage in seen or (stage == "POST" and seen[-1:] != ["GET"]):
+            raise ValueError("ST39 guest documents are duplicated or out of order")
+        seen.append(stage)
+        return data
+
+    return _observe_partition(f["uuid"], check)
 
 
 async def _write(client, state, resources):
     attempt = state.dlpar_attempt
     f = attempt["fixture"]
+    state.dlpar_documents.clear()
     if "desired_memory" in resources:
         status, data = await state.call(
             client,
@@ -432,6 +482,7 @@ async def _write(client, state, resources):
     location = attempt["baseline"]["peer"]["change_location"]
     if (
         status != "PASS"
+        or state.dlpar_documents not in (["GET", "POST"], ["detail", "GET", "POST"])
         or not isinstance(data, dict)
         or not processor_move._same(data.get("UUID"), f["uuid"], "UUID")
         or data.get("change_location") != location

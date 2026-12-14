@@ -60,7 +60,7 @@ import json
 import os
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -492,6 +492,7 @@ class RunState:
     hmc_config: HMCConfig | None = None
     checkpoint: Callable[[], None] | None = None
     dlpar_attempt: dict[str, Any] | None = None
+    dlpar_documents: list[str] = field(default_factory=list)
     st42_result: str | None = None
     st42_output_owner: str | None = None
     creation_memory_invocation: str | None = None
@@ -1368,17 +1369,25 @@ async def _execute_run(
     state.checkpoint = lambda: write_results(partial=True)
 
     try:
-        async with served_client() as client:
-            state.schemas = await served_schemas(client)
-            for n in tasks:
-                fn = SUBTASKS.get(n)
-                if fn:
-                    if detach_probe and n == 41:
-                        await exercise_detach_probe(client, state)
+        observer = (
+            running_guest.observe(
+                state.dlpar_attempt["fixture"], hmc_config, state.dlpar_documents
+            )
+            if state.dlpar_attempt
+            else nullcontext()
+        )
+        with observer:
+            async with served_client() as client:
+                state.schemas = await served_schemas(client)
+                for n in tasks:
+                    fn = SUBTASKS.get(n)
+                    if fn:
+                        if detach_probe and n == 41:
+                            await exercise_detach_probe(client, state)
+                        else:
+                            await fn(client, state)
                     else:
-                        await fn(client, state)
-                else:
-                    state.record(n, "runner", "FAIL", f"Unknown sub-task {n}")
+                        state.record(n, "runner", "FAIL", f"Unknown sub-task {n}")
     except BaseException:
         # An interrupted run is the one whose operator needs the ST0 baseline and
         # the run marker to restore by hand, so persist what was gathered before

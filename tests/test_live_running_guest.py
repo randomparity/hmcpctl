@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -16,6 +16,8 @@ from live_connection import offline_hmc_config
 from lpar.test_processor_move import SOURCE, SYSTEM, boundary, set_current  # noqa: F401 — offline REST fixture
 from test_live_lpar_config_arm import SCRATCH_UUID, DedicatedHMC
 
+from hmcpctl.client.client_lpars import LparsMixin
+from hmcpctl.documents.lpar import LparResources, partition_updates
 from hmcpctl.operations.lpar.profiles.sync import (
     change_location_of,
     resource_with_change_location,
@@ -87,8 +89,19 @@ def test_fixture_is_file_only_optional_for_retained_reports(monkeypatch, tmp_pat
     assert config.LiveTestConfig.from_env_file(env).dlpar_fixture == str(path)
 
 
+def _elements(values):
+    return "".join(
+        f"<{key}>{_elements(value) if isinstance(value, dict) else value}</{key}>"
+        for key, value in values.items()
+    )
+
+
 class Guest:
     def __init__(self, b, path):
+        self.read = b.hmc.get_logical_partition
+        self.query = ""
+        self.raw_fault = None
+        self.raw_calls = []
         self.path = path
         self.results = path.with_name("results.json")
         self.receipt = path.with_name("recovery.json")
@@ -121,7 +134,50 @@ class Guest:
             .replace(">lpar<", f">{name}<")
         )
 
+    async def _guest_response(self, method, path, kwargs):
+        detail = "?" not in path
+        stage = "detail" if detail else method
+        self.raw_calls.append(stage)
+        fault = self.raw_fault
+        if method == "POST":
+            body = kwargs["content"]
+            assert kwargs["headers"]["If-Match"] == "etag-1"
+            from xml.etree import ElementTree
+
+            key = (
+                "DesiredMemory"
+                if "desired_memory" in self.values
+                else "DesiredProcessingUnits"
+            )
+            actual = ElementTree.fromstring(body).findtext(".//{*}" + key)
+            assert Decimal(actual) == Decimal(str(next(iter(self.values.values()))))
+            self.mutate(self.values, self.effect)
+        entry = await self.read(SOURCE)
+        parent = SOURCE if fault == f"{stage}-parent" else SYSTEM
+        inner = SYSTEM if fault == f"{stage}-uuid" else SOURCE
+        data = xml.entry(
+            "LogicalPartition",
+            entry["UUID"],
+            f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{parent}"/>'
+            f"<PartitionUUID>{inner}</PartitionUUID>" + _elements(entry["Resource"]),
+        )
+        query = "" if detail else self.query
+        link = (
+            f'<link rel="SELF" href="/rest/api/uom/LogicalPartition/{SOURCE}{query}"/>'
+        )
+        if fault == f"{stage}-duplicate":
+            link += f"<id>{SYSTEM}</id>"
+        data = data.replace("<id>", link + "<id>", 1)
+        return httpx.Response(
+            200,
+            text=data,
+            headers={"ETag": "etag-1"},
+            request=httpx.Request(method, "https://hmc.test:443" + path),
+        )
+
     async def rest_inventory(self, method, path, **kwargs):
+        if path.startswith(f"/rest/api/uom/LogicalPartition/{SOURCE}"):
+            return await self._guest_response(method, path, kwargs)
         assert method == "GET"
         entries = [self.partition("source-R1", SOURCE)]
         if self.scratch.exists():
@@ -189,7 +245,7 @@ class Guest:
                 self.units += Decimal(self.row["curr_proc_units"]) - Decimal(units)
                 set_current(self.entry, self.row, 3, units)
 
-    async def dispatch(self, tool, kwargs):
+    async def dispatch(self, state, client, tool, kwargs):
         assert "power_" not in tool
         if kwargs.get("lpar_name_or_uuid") != SOURCE:
             status, data = self.scratch.answer(tool, kwargs)
@@ -209,7 +265,22 @@ class Guest:
         fault = self.fault if len(self.writes) == self.fault_at else None
         if fault == "refused":
             return "FAIL", {}
-        self.mutate(kwargs["resources"], fault)
+        self.values, self.effect = kwargs["resources"], fault
+        if self.use_mcp:
+            return await self.real_call(state, client, tool, **kwargs)
+        if fault == "unobserved":
+            self.mutate(self.values, fault)
+        else:
+            values = LparResources(**self.values)
+            await self.b.hmc.update_logical_partition(
+                SOURCE,
+                lambda row: partition_updates(row, resources=values),
+                "ST39 test",
+            )
+        if fault == "duplicate-observation":
+            await self.b.hmc.read_logical_partition_document(SOURCE)
+        if fault == "post-detail":
+            self.raw_fault = "detail-parent"
         if fault == "lost":
             raise TimeoutError
         if fault == "empty":
@@ -217,7 +288,7 @@ class Guest:
         if fault == "drift":
             self.names += "\nother"
         if fault == "unreadable":
-            self.b.hmc.get_logical_partition.side_effect = OSError()
+            self.read.side_effect = OSError()
         location = change_location_of(self.entry)
         reply = resource_with_change_location(self.entry, location)
         reply["warnings"] = [location.summary()]
@@ -246,6 +317,7 @@ class Guest:
         if fault in changes:
             key, value = changes[fault]
             reply["Resource"][key] = value
+        reply["link"] += self.query
         if fault == "unexpected-warning":
             reply["warnings"] = ["failed"]
         if fault == "wrong-id":
@@ -281,7 +353,18 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     g.arm = running_guest
     b.hmc._rest_base_url = "https://hmc.test:443"
     b.hmc._request_with_uuid_path_arguments = g.rest_inventory
-    b.hmc._uom_headers = lambda _: {}
+    b.hmc._uom_headers = lambda *args, **kwargs: {}
+    g.real_call = runner.RunState.call
+    g.real_client = runner.served_client
+    g.real_schemas = runner.served_schemas
+    g.use_mcp = False
+    for name in (
+        "get_logical_partition",
+        "read_logical_partition_document",
+        "update_logical_partition",
+    ):
+        setattr(b.hmc, name, MethodType(getattr(LparsMixin, name), b.hmc))
+    b.hmc.get_uom = lambda kind, uuid: g.read(uuid)
     b.hmc._write_uom_response = g.create
     monkeypatch.setattr("hmcpctl.ssh.lpar.stamp_lpar_ownership", g.stamp)
     g.config = config.LiveTestConfig(
@@ -296,7 +379,7 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
         yield b.hmc
 
     async def call(state, client, tool, **kwargs):
-        return await g.dispatch(tool, kwargs)
+        return await g.dispatch(state, client, tool, kwargs)
 
     def git(repo, *args):
         output = (
@@ -312,6 +395,7 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     monkeypatch.setattr(processor_move, "get_lpar_description", b.owner)
     monkeypatch.setattr(processor_move, "run_hmc_command", g.cli)
     monkeypatch.setattr(memory_move, "run_hmc_command", g.cli)
+    monkeypatch.setattr("hmcpctl._app.client_from_env", connection)
     monkeypatch.setattr(runner, "served_client", connection)
     monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
     monkeypatch.setattr(runner.RunState, "call", call)
@@ -601,6 +685,9 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("pending", 1),
         ("pending", 3),
         ("wrong-id", 3),
+        ("unobserved", 1),
+        ("duplicate-observation", 1),
+        ("post-detail", 1),
         ("inner-id", 1),
         ("atom", 1),
         ("name", 1),
@@ -832,3 +919,50 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
     with pytest.raises(ValueError):
         await g.recover()
     assert json.loads(g.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["detail-uuid", "detail-parent", "detail-duplicate"])
+async def test_original_detail_identity(guest, fault):
+    g = guest
+    g.raw_fault = fault
+    with pytest.raises(g.arm.ERRORS):
+        await g.preflight()
+    g.raw_fault = None
+    await g.preflight()
+    assert await g.run() == 0
+    g.raw_fault = fault
+    with pytest.raises(g.arm.ERRORS):
+        await g.recover()
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "query"),
+    [
+        (None, ""),
+        (None, "?group=Advanced"),
+        (None, "?group=Other"),
+        ("GET-duplicate", ""),
+        ("POST-duplicate", ""),
+        ("POST-parent", ""),
+    ],
+)
+async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, query):
+    g = guest
+    await g.preflight()
+    g.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", g.real_client)
+    monkeypatch.setattr(runner, "served_schemas", g.real_schemas)
+    g.raw_fault, g.query = fault, query
+    succeeds = not fault and query != "?group=Other"
+    assert await g.run() == (0 if succeeds else 1)
+    writes = g.raw_calls.count("POST")
+    if succeeds:
+        assert writes == 4
+        await g.recover()
+    else:
+        assert writes == (1 if fault and fault.startswith("POST") else 0)
+        with pytest.raises(g.arm.ERRORS):
+            await g.recover()
