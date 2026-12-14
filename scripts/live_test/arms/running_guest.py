@@ -9,11 +9,14 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
+from hmcpctl import _api_lifecycle
 from hmcpctl.client import _tls
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
-from hmcpctl.resource_identity import is_uuid
+from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
+from hmcpctl.ssh import lpar
 
 from .. import capture, evidence, packets, private_files
 from ..config import hmc_identity
@@ -318,6 +321,36 @@ async def before_scratch(state, pools, region):
         )
     await _compare(state, baseline)
     state.checkpoint()
+
+
+async def create_scratch(state, run, resources):
+    """Verify the original REST identity before stamping the exact requested name."""
+    f = state.dlpar_attempt["fixture"]
+    system = f["system_uuid"]
+    document = build_lpar_document(run.name, resources=LparResources(**resources))
+    async with HMCClient(state.hmc_config) as hmc:
+        if await _api_lifecycle._creation_lookup(hmc, system, run.name):
+            raise ValueError("ST39 scratch already exists")
+        result = await _api_lifecycle._submit(hmc, system, document, run.name)
+        if not result or result["UUID"].lower() == f["uuid"]:
+            raise ValueError("ST39 scratch creation identity ambiguous")
+        fresh = await _api_lifecycle._creation_lookup(hmc, system, run.name)
+        if (
+            not fresh
+            or fresh["UUID"].lower() != result["UUID"].lower()
+            or fresh["Resource"]["PartitionState"].casefold() != "not activated"
+            or (await resolve_system_uuid(hmc, run.system)).lower() != system
+        ):
+            raise ValueError("ST39 scratch identity changed after creation")
+        if not await lpar.stamp_lpar_ownership(
+            hmc.config,
+            run.system,
+            run.name,
+            agent_id=hmc.config.agent_id,
+            caller_token=run.token,
+        ):
+            raise ValueError("ST39 scratch ownership stamp failed")
+        return result["UUID"]
 
 
 def _transitions(attempt):

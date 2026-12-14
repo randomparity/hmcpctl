@@ -9,10 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
+import lifecycle_fixtures as xml
 import pytest
 from live_connection import offline_hmc_config
 from lpar.test_processor_move import SOURCE, SYSTEM, boundary, set_current  # noqa: F401 — offline REST fixture
-from test_live_lpar_config_arm import DedicatedHMC
+from test_live_lpar_config_arm import SCRATCH_UUID, DedicatedHMC
 
 from hmcpctl.operations.lpar.profiles.sync import (
     change_location_of,
@@ -91,6 +93,9 @@ class Guest:
         self.results = path.with_name("results.json")
         self.receipt = path.with_name("recovery.json")
         self.scratch = DedicatedHMC()
+        self.create_fault = None
+        self.stamps = []
+        self.puts = []
         self.writes = []
         self.fault = None
         self.fault_at = 1
@@ -108,6 +113,52 @@ class Guest:
         self.proc = resource["PartitionProcessorConfiguration"][
             "SharedProcessorConfiguration"
         ]
+
+    def partition(self, name, uuid):
+        return (
+            xml.PARTITION.replace(xml.SYSTEM, SYSTEM)
+            .replace(xml.LPAR, uuid)
+            .replace(">lpar<", f">{name}<")
+        )
+
+    async def rest_inventory(self, method, path, **kwargs):
+        assert method == "GET"
+        entries = [self.partition("source-R1", SOURCE)]
+        if self.scratch.exists():
+            entries.append(self.partition(self.scratch.name, SCRATCH_UUID))
+        return httpx.Response(
+            200,
+            text=xml.feed(*entries),
+            request=httpx.Request(method, "https://hmc.test:443" + path),
+        )
+
+    async def create(self, method, path, document, *args):
+        from xml.etree import ElementTree
+
+        assert method == "PUT" and SYSTEM in path
+        name = ElementTree.fromstring(document).findtext(".//{*}PartitionName")
+        self.puts.append(name)
+        self.scratch.name = name
+        self.scratch.values = {
+            key: float(value) for key, value in lpar_config.RESOURCES.items()
+        }
+        returned_name = "source-R1" if self.create_fault == "wrong-name" else name
+        uuid = {
+            "guest": SOURCE.upper(),
+            "malformed": "source-R1",
+            "wrong-id": xml.OTHER,
+        }.get(self.create_fault, SCRATCH_UUID)
+        return httpx.Response(
+            201,
+            text=self.partition(returned_name, uuid),
+            request=httpx.Request(method, "https://hmc.test:443" + path),
+        )
+
+    async def stamp(self, config, system, name, *, agent_id, caller_token):
+        assert system == "sys-R1" and name == self.scratch.name
+        self.stamps.append(name)
+        self.scratch.token = caller_token
+        return "stamped"
 
     async def cli(self, config, command, **kwargs):
         if "--level lpar" in command:
@@ -201,6 +252,11 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     g = Guest(b, guest_file(tmp_path, sha))
     g.hmc = b.hmc.config = offline_hmc_config(port=443)
     g.arm = running_guest
+    b.hmc._rest_base_url = "https://hmc.test:443"
+    b.hmc._request_with_uuid_path_arguments = g.rest_inventory
+    b.hmc._uom_headers = lambda _: {}
+    b.hmc._write_uom_response = g.create
+    monkeypatch.setattr("hmcpctl.ssh.lpar.stamp_lpar_ownership", g.stamp)
     g.config = config.LiveTestConfig(
         system_name="sys-R1",
         dlpar_fixture=str(g.path),
@@ -656,19 +712,21 @@ def test_recovery_entry_requires_explicit_digest(guest, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_scratch_reply_cannot_alias_guest(guest, monkeypatch):
+@pytest.mark.parametrize("fault", ["guest", "malformed", "wrong-name", "wrong-id"])
+async def test_scratch_reply_cannot_alias_guest(guest, fault):
     g = guest
+    g.config = replace(g.config, dedicated_pcie_system_name="")
+    _, g.digest = g.arm.bind(g.config, g.hmc)
     await g.preflight()
-    monkeypatch.setattr(
-        g.scratch,
-        "_hmc_create_lpar",
-        lambda _: ("PASS", {"lpar": {"UUID": SOURCE.upper()}, "steps": []}),
+    g.create_fault = fault
+    assert await g.run() == 1
+    assert len(g.puts) == 1
+    assert not g.writes and not g.stamps
+    assert not any(
+        tool.startswith(("hmc_modify", "hmc_delete", "hmc_dlpar"))
+        for tool, _ in g.scratch.calls
     )
-    with pytest.raises(ValueError, match="aliases"):
-        await g.run()
-    assert not g.writes
-    assert g.scratch.calls[-1][0] == "hmc_create_lpar"
-    assert json.loads(g.results.read_text())["run"]["partial"]
+    assert not g.scratch.deleted
 
 
 @pytest.mark.asyncio

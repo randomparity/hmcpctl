@@ -204,12 +204,6 @@ class _Run:
     held: dict[str, bool] = field(default_factory=dict)
     data: dict[str, Any] = field(default_factory=dict)
     subtask: int = SUBTASK
-    guest_uuid: str | None = None
-
-    def aliases_guest(self) -> bool:
-        return (
-            self.guest_uuid is not None and (self.uuid or "").lower() == self.guest_uuid
-        )
 
     def hold(self, operation: str, assertion: str, value: bool) -> None:
         self.held[f"{operation}:{assertion}"] = value
@@ -1195,7 +1189,38 @@ def _accept_inactive_fixture(
     run.created = True
 
 
+async def _bound_scratch(client: Client, state: RunState, run: _Run) -> bool:
+    state.record(
+        SUBTASK, "scratch intent", "PASS", {"name": run.name, "caller_token": run.token}
+    )
+    assert state.checkpoint is not None
+    state.checkpoint()
+    try:
+        run.uuid = await running_guest.create_scratch(state, run, RESOURCES)
+        if (
+            not run.uuid
+            or await _token_of(client, state, run, run.uuid) != run.token
+            or await _token_of(client, state, run, run.name) != run.token
+            or await _lpar_state(client, state, run) != _NOT_ACTIVATED
+        ):
+            raise ValueError("ST39 scratch verification failed")
+    except running_guest.ERRORS as error:
+        state.record(
+            SUBTASK,
+            "scratch creation",
+            "FAIL",
+            f"MANUAL RECOVERY REQUIRED: inspect the scratch intent ({type(error).__name__})",
+        )
+        return False
+    # Only a proven identity may reach teardown. Never adopt by name on uncertainty.
+    run.create_attempted = run.created = True
+    state.record(SUBTASK, "scratch creation", "PASS", {"uuid": run.uuid})
+    return True
+
+
 async def _create(client: Client, state: RunState, run: _Run) -> bool:
+    if state.dlpar_attempt:
+        return await _bound_scratch(client, state, run)
     run.create_attempted = True
     st, data = await state.call(
         client,
@@ -1212,8 +1237,6 @@ async def _create(client: Client, state: RunState, run: _Run) -> bool:
         run.uuid = _uuid_of(created)
     if run.uuid is None and not await _adopt_by_name(client, state, run):
         return False
-    if run.aliases_guest():
-        raise ValueError("ST39 scratch UUID aliases the authorized guest")
     run.created = record_status == "PASS"
     return run.created
 
@@ -1260,8 +1283,6 @@ async def _delete(
             run.deleted = True
             return None
         return "its UUID could not be resolved to a partition carrying this run's token"
-    if run.aliases_guest():
-        return "scratch UUID aliases the authorized guest"
     if await _lpar_state(client, state, run) != _NOT_ACTIVATED:
         if inactive_only:
             return "inactive-only cleanup refused an active or unreadable state; no power action was taken"
@@ -1297,14 +1318,6 @@ async def _teardown(
     if why is None:
         return
     system, name = shlex.quote(run.system), shlex.quote(run.name)
-    if run.aliases_guest():
-        state.record(
-            run.subtask,
-            "scratch partition teardown",
-            "FAIL",
-            "MANUAL RECOVERY REQUIRED: scratch identity ambiguous, no deletion or power authorized.",
-        )
-        return
     state.record(
         run.subtask,
         "scratch partition teardown",
@@ -1565,8 +1578,6 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
         return
     suffix = uuid.uuid4().hex[:8]
     run = _Run(system, f"{NAME_PREFIX}{suffix}", f"{TOKEN_PREFIX}{suffix}", region)
-    if state.dlpar_attempt:
-        run.guest_uuid = state.dlpar_attempt["fixture"]["uuid"]
     run.dedicated = await _select_dedicated(client, state, run)
     for path in ("SR-IOV", "vNIC"):
         print(

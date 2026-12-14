@@ -1078,7 +1078,11 @@ and read-only recovery. Preflight writes `preflight.json`. The arm exclusively
 reserves `results.json` beside it via `--results-file`. No configuration-only
 preflight can authorize dispatch.
 
-ST39 runs the inactive cases above and deletes scratch without power actions.
+For this route ST39 creates scratch with one REST request. It requires the
+requested name and a distinct UUID in both the reply and a fresh scoped read
+before stamping ownership. Uncertain identity or ownership leaves the scratch
+intent for manual inspection. ST39 runs the inactive cases above and deletes
+the confirmed scratch partition without power actions.
 Only after cleanup and baseline comparison does it increase and restore memory,
 then increase and restore shared processor units. It journals each intent
 durably before transport. Each step requires fresh agreement between partition
