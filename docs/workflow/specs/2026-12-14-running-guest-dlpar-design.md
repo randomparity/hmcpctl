@@ -28,7 +28,8 @@ an absolute physical mode-0600 regular JSON file in a fresh operator-owned
 mode-0700 directory outside Git. Bind that directory to one attempt. Use bounded,
 strict parsing, exact keys and types, canonical UUIDs and finite quantities.
 Bind the clean deployed commit and tree, effective HMC account, endpoint, agent
-and trust settings, system name and UUID, guest name, UUID and numeric ID,
+and trust settings (explicit REST port to exclude fallback), system name
+and UUID, guest name, UUID and numeric ID,
 explicit exclusive and disposable permissions, original and target values,
 and exactly four authorized writes. The release window describes the exact
 boundary and binds its digest in authorization. Pass the authorized digest
@@ -47,7 +48,8 @@ Require a stable system inventory with no reserved scratch names.
 
 ### Effects
 
-Exclusively reserve the result before effects. Compare a new read with preflight
+Exclusively reserve results.json beside the fixture before effects.
+No other result basename may consume this preflight. Compare a new read with preflight
 before scratch work. Keep the inactive cases, rename, optional dedicated work
 and boot-order proof, skip SMS entirely and use inactive-only scratch teardown.
 Require successful scratch assertions, cleanup and baseline comparison before
@@ -58,7 +60,8 @@ resource vector and capacity before each of four UUID-scoped ordinary MCP calls.
 Change only desired memory, first to target then to original. Next change only
 desired processor units, first to target then to original. Before each call,
 durably checkpoint the intended target and prior state. Require an unambiguous
-successful reply and fresh agreeing HMC and independent CLI current and runtime
+successful reply with matching UUID and profile sync context. A normal
+profile-scope warning is allowed. Require fresh agreeing HMC and CLI runtime
 reads. Compare the expected resource vector, including desired values, with
 unrelated quantities unchanged. Record the readback before continuing. Refusal,
 uncertain outcome, checkpoint failure or drift stops subsequent guest writes.
@@ -71,7 +74,9 @@ original guest and system baseline against the preflight record, independent
 of the arm's success report. A partial or ambiguous attempt remains unqualified
 even after manual restoration. Validate the ordered four intent and observation
 pairs against the authorized values, candidate, result and private baseline.
-Only a complete clean attempt earns a fresh private receipt binding the digest,
+Reserve the recovery verdict before independent reads. A failed or interrupted
+recovery permanently prevents a success receipt for that attempt. Subsequent
+reads are diagnostic only. A complete first recovery earns a receipt binding the digest,
 result and sidecar. A missing or invalid receipt cannot supply recovery proof.
 
 Use the existing asserted ST39 recording sites for both resources. Add explicit
