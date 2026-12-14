@@ -602,9 +602,9 @@ def _check_configuration(entry, expected):
 def observe(f, hmc_config, seen, *, state=None):
     """Share one ordered response witness with the in-process MCP server."""
 
-    def require_owner(description):
-        owner = parse_lpar_ownership_owner(description)
-        if description.count("[hmcpctl") != 1 or owner != (
+    def require_owner(description, *, native):
+        processor_move.require_owner_row(description, native=native)
+        if parse_lpar_ownership_owner(description) != (
             hmc_config.agent_id or "hmcpctl"
         ):
             raise ValueError("ST39 requires one matching guest ownership stamp")
@@ -612,12 +612,12 @@ def observe(f, hmc_config, seen, *, state=None):
     def native_owner(description):
         if list(seen) != ["detail"]:
             raise ValueError("ST39 requires one native ownership read after detail")
-        require_owner(description)
+        require_owner(description, native=True)
         seen["owner"] = {}
 
     def check(response, path):
         checked = _original(response, path, f, hmc_config.base_url)
-        require_owner(_api_xml.scalar(checked[1], "Description") or "")
+        require_owner(_api_xml.scalar(checked[1], "Description") or "", native=False)
         stage = response.request.method if "?" in path else "detail"
         if list(seen) + [stage] != _OBSERVATIONS[: len(seen) + 1]:
             raise ValueError("ST39 guest observations are duplicated or out of order")

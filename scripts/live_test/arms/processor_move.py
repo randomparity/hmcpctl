@@ -262,6 +262,18 @@ def _peers(peers: Any) -> list[dict[str, Any]]:
     return peers
 
 
+def require_owner_row(description: str, *, native: bool) -> None:
+    if native:
+        suffix = "\r\n" if description.endswith("\r\n") else "\n"
+        description = description.removesuffix(suffix)
+    if (
+        not description.isprintable()
+        or (native and not description.isascii())
+        or description.count("[hmcpctl") != 1
+    ):
+        raise ValueError("ST39 requires one matching guest ownership stamp on one line")
+
+
 async def admit_peer(
     hmc: HMCClient,
     system_name: str,
@@ -281,8 +293,8 @@ async def admit_peer(
     )
     if owner != (hmc.config.agent_id or "hmcpctl"):
         raise ValueError("ST61 requires an explicit matching ownership stamp")
-    if strict_owner and description.count("[hmcpctl") != 1:
-        raise ValueError("ST39 requires one unambiguous native ownership stamp")
+    if strict_owner:
+        require_owner_row(description, native=True)
     return peer
 
 

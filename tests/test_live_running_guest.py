@@ -271,6 +271,7 @@ class Guest:
             return
         resource["Description"] = {
             f"{stage}-foreign-owner": foreign,
+            f"{stage}-extra-line": "another\n" + own,
             f"{stage}-duplicate-owner": f"{own} {foreign}",
             f"{stage}-malformed-owner": "[hmcpctl owner:hmcpctl]",
             "latin1": own + " café",
@@ -1146,6 +1147,7 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
     "fault",
     [
         "detail-foreign-owner",
+        "detail-extra-line",
         "detail-malformed-owner",
         "detail-duplicate-owner",
         "detail-missing-owner",
@@ -1195,6 +1197,9 @@ async def test_original_detail_identity(guest, fault):
         ("latin1", ""),
         ("native-blank", ""),
         ("native-duplicate", ""),
+        ("native-extra-line", ""),
+        ("native-terminator", ""),
+        ("GET-extra-line", ""),
         ("GET-foreign-owner", ""),
         ("GET-malformed-owner", ""),
         ("GET-duplicate-owner", ""),
@@ -1243,15 +1248,14 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
     g = guest
     await g.preflight()
     g.use_mcp = True
-    if fault in ("native-blank", "native-duplicate"):
-        description = (
-            ""
-            if fault == "native-blank"
-            else (
-                "[hmcpctl owner:hmcpctl created:2026-10-26] "
-                "[hmcpctl owner:foreign created:2026-10-26]"
-            )
-        )
+    if fault and fault.startswith("native-"):
+        own = "[hmcpctl owner:hmcpctl created:2026-10-26]"
+        description = {
+            "native-blank": "",
+            "native-duplicate": own + " [hmcpctl owner:foreign created:2026-10-26]",
+            "native-extra-line": "another\n" + own + "\n",
+            "native-terminator": own + "\r\n",
+        }[fault]
         monkeypatch.setattr(
             "hmcpctl.operations.lpar.ownership.get_lpar_description",
             AsyncMock(return_value=description),
@@ -1259,7 +1263,9 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
     monkeypatch.setattr(runner, "served_client", g.real_client)
     monkeypatch.setattr(runner, "served_schemas", g.real_schemas)
     g.raw_fault, g.query = fault, query
-    succeeds = fault in (None, "latin1") and query != "?group=Other"
+    succeeds = (
+        fault in (None, "latin1", "native-terminator") and query != "?group=Other"
+    )
     assert await g.run() == (0 if succeeds else 1)
     writes = g.raw_calls.count("POST")
     if succeeds:
@@ -1302,6 +1308,26 @@ async def test_strict_native_quantities(guest, fault):
     assert await guest.run() == 0
     guest.native_fault = fault
     with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad", ["another\n{}", "\n{}", "{}\n\n", "{}\rother", "{}\x00"]
+)
+async def test_native_owner_requires_one_row(guest, bad):
+    owner = guest.b.owner
+    owner.side_effect = None
+    stamp = "[hmcpctl owner:hmcpctl created:2026-10-26]"
+    owner.return_value = bad.format(stamp)
+    with pytest.raises(ValueError):
+        await guest.preflight()
+    owner.return_value = stamp + "\n"
+    await guest.preflight()
+    assert await guest.run() == 0
+    owner.return_value = bad.format(stamp)
+    with pytest.raises(ValueError):
         await guest.recover()
     assert json.loads(guest.receipt.read_text()) == {"held": True}
 
