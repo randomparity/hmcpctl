@@ -1119,17 +1119,45 @@ def directed(window, tmp_path, monkeypatch):
     return prepare
 
 
-def test_named_release_arms_bind_effective_tls_mode(directed, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("setting", "before", "after"),
+    [
+        ("HMC_VERIFY_SSL", "true", "false"),
+        ("HMC_SSH_VERIFY_HOST_KEY", "true", "false"),
+        ("HMC_PORT", "443", None),
+        ("HMC_CERT_FINGERPRINT", ":".join(["ba"] * 32), None),
+        ("HMC_CA_BUNDLE", "approved.pem", "changed.pem"),
+        ("HMC_TRUST_SYSTEM_STORE", "true", "false"),
+        ("SSL_CERT_FILE", "approved.pem", "changed.pem"),
+        ("SSL_CERT_DIR", "approved-certs", "changed-certs"),
+    ],
+)
+def test_named_release_arms_bind_effective_connection(
+    directed, monkeypatch, tmp_path, window, setting, before, after
+):
     import run_release_window as command
 
+    for key in (
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "HMC_CA_BUNDLE",
+        "HMC_CERT_FINGERPRINT",
+    ):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HMC_VERIFY_SSL", "true")
+    monkeypatch.setenv("HMC_PASSWORD", "offline-private-value")
+    monkeypatch.setenv(setting, before)
     reviewed, _, _ = directed()
+    assert "offline-private-value" not in json.dumps(reviewed["authorization"])
     approval = tmp_path / "authorization.json"
     approval.write_text(
         json.dumps(dict(reviewed["authorization"], authorized=True, vios_access=True))
     )
     command.authorize(reviewed, approval)
-    monkeypatch.setenv("HMC_VERIFY_SSL", "false")
+    if after is None:
+        monkeypatch.delenv(setting)
+    else:
+        monkeypatch.setenv(setting, after)
     changed, _, _ = directed()
     with pytest.raises(
         command.WindowError, match="authorization does not exactly match"
@@ -1138,6 +1166,24 @@ def test_named_release_arms_bind_effective_tls_mode(directed, monkeypatch, tmp_p
     for arm in reviewed["authorization"]["arms"]:
         with pytest.raises(command.WindowError, match="configuration changed"):
             command._command(arm, reviewed)
+    _, claims, output, _ = window
+    monkeypatch.setattr(
+        command.Execution, "run", lambda *a, **kw: pytest.fail("unexpected phase")
+    )
+    assert (
+        command.main(
+            [
+                "--plan",
+                str(claims),
+                "--output-dir",
+                str(output),
+                "--authorization",
+                str(approval),
+            ]
+        )
+        == 2
+    )
+    assert not list(output.iterdir())
 
 
 def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -26,6 +27,7 @@ from live_test import config as live_config
 from live_test.arms import partition_profiles, product_netboot
 from live_test.capture import inside_work_tree
 
+from hmcpctl.client import _tls
 from hmcpctl.config import HMCConfig
 
 ARMS = {
@@ -128,9 +130,12 @@ def require_observation_configuration() -> None:
 def _release_binding(
     arm: str, config: live_config.LiveTestConfig, hmc: HMCConfig, candidate: str
 ) -> tuple[Path, str]:
+    trust, source = _tls.trust_source(hmc)
+    fallback = hmc.port == 443 and "port" not in hmc.model_fields_set
     connection = (
-        f"{hmc.host}:{hmc.port} account {hmc.user}, "
-        f"verify_ssl={live_config.hmc_identity(hmc)['verify_ssl']}"
+        f"{hmc.host}:{hmc.port} account {hmc.user}, fallback_12443={fallback}, "
+        f"verify_ssl={hmc.verify_ssl}, ssh_verify_host_key={hmc.ssh_verify_host_key}, "
+        f"TLS trust={trust} sha256={hashlib.sha256(source.encode()).hexdigest()}"
     )
     if arm == "partition-profiles":
         partition_profiles.configured(config)
