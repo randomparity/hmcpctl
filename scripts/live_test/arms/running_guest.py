@@ -444,10 +444,6 @@ _SCALARS = {
         "CurrentEntitledMemory",
         "RuntimeEntitledMemory",
     ),
-    "PartitionProcessorConfiguration/": (
-        "HasDedicatedProcessors",
-        "CurrentHasDedicatedProcessors",
-    ),
     "PartitionProcessorConfiguration/SharedProcessorConfiguration/": tuple(
         field
         for _, field, _ in processors._SHARED_PENDING_PROCESSORS
@@ -459,6 +455,42 @@ _SCALARS = {
         + processors._SHARED_CURRENT_UNITS
     ),
 }
+
+
+def _cpu_leaf(resource, field):
+    path = "PartitionProcessorConfiguration/" + field
+    if inventory.optional_element(resource, UOM_NS, path) is None:
+        return None
+    value = _api_xml.scalar(resource, path)
+    if not value or value != value.strip():
+        raise ValueError("ST39 requires a nonempty processor scalar")
+    return value
+
+
+def _check_runtime_cpu(resource, *, read):
+    modes = set()
+    for prefix in ("", "Current", "Runtime"):
+        dedicated = _cpu_leaf(resource, prefix + "HasDedicatedProcessors")
+        if (read or dedicated is not None) and dedicated not in ("false", "0"):
+            raise ValueError(
+                "ST39 requires shared configured, current and runtime processors"
+            )
+        mode = _cpu_leaf(resource, prefix + "SharingMode")
+        if mode is not None:
+            modes.add(mode)
+    if len(modes) > 1 or modes - {"capped", "uncapped"}:
+        raise ValueError("ST39 reported contradictory processor sharing modes")
+
+    shared = "CurrentSharedProcessorConfiguration/"
+    runtime = _cpu_leaf(resource, shared + "RuntimeProcessingUnits")
+    if read or runtime is not None:
+        current = _cpu_leaf(resource, shared + "CurrentProcessingUnits")
+        if processor_move.bounded_processor_number(
+            runtime
+        ) != processor_move.bounded_processor_number(current):
+            raise ValueError(
+                "ST39 REST runtime entitlement differs from current processing units"
+            )
 
 
 def _check_original_fields(entry, resource, f, base_url):
@@ -484,6 +516,7 @@ def _original(response, path, f, base_url):
     entry, resource = observed
     assert entry is not None
     _check_original_fields(entry, resource, f, base_url)
+    _check_runtime_cpu(resource, read=response.request.method == "GET")
     data = _api_xml.flatten(entry, resource)
     if not processor_move._same(data["UUID"], f["uuid"], "UUID"):
         raise ValueError("ST39 response has a different Atom UUID")

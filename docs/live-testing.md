@@ -1086,7 +1086,9 @@ the confirmed scratch partition without power actions.
 Only after cleanup and baseline comparison does it increase and restore memory,
 then increase and restore shared processor units. It journals each intent
 durably before transport. Each step requires fresh agreement between partition
-state and independent CLI runtime reads. A profile-scope warning is expected
+state and independent CLI runtime reads. Guest REST reads must report shared
+configured, current and runtime processor modes and matching current and runtime
+entitlement. A profile-scope warning is expected
 with sync disabled. The settings must still agree at each step.
 
 If interrupted, preserve the entire private directory, including any

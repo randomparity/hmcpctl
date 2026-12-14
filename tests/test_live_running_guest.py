@@ -148,6 +148,28 @@ class Guest:
             cpu["HasDedicatedProcessors"] = "true"
             cpu["DedicatedProcessorConfiguration"] = {"DesiredProcessors": "3"}
 
+    def _runtime_cpu(self, resource, stage):
+        cpu = resource["PartitionProcessorConfiguration"]
+        shared = cpu["CurrentSharedProcessorConfiguration"]
+        cpu["RuntimeHasDedicatedProcessors"] = "false"
+        cpu["SharingMode"] = cpu["CurrentSharingMode"] = cpu["RuntimeSharingMode"] = (
+            "uncapped"
+        )
+        shared["RuntimeProcessingUnits"] = shared["CurrentProcessingUnits"]
+        fault = self.raw_fault
+        if fault == f"{stage}-runtime":
+            shared["RuntimeProcessingUnits"] = (
+                "2.00" if self.row["run_proc_units"] == "2.10" else "2.10"
+            )
+        if fault == f"{stage}-runtime-mode":
+            cpu["RuntimeHasDedicatedProcessors"] = "true"
+        if fault == f"{stage}-runtime-sharing":
+            cpu["RuntimeSharingMode"] = "capped"
+        if fault == f"{stage}-runtime-invalid":
+            shared["RuntimeProcessingUnits"] = "NaN"
+        if fault == f"{stage}-runtime-missing":
+            del shared["RuntimeProcessingUnits"]
+
     def _malformed(self, data, stage):
         fault = self.raw_fault
         if fault == f"{stage}-nested":
@@ -195,6 +217,7 @@ class Guest:
             assert Decimal(actual) == Decimal(str(next(iter(self.values.values()))))
             self.mutate(self.values, self.effect)
         entry = await self.read(SOURCE)
+        self._runtime_cpu(entry["Resource"], stage)
         if stage == "GET":
             self.advanced(entry["Resource"], fault)
         parent = SOURCE if fault == f"{stage}-parent" else SYSTEM
@@ -335,6 +358,8 @@ class Guest:
             await self.b.hmc.read_logical_partition_document(SOURCE)
         if fault == "post-detail":
             self.raw_fault = "detail-parent"
+        if fault == "stale-cpu":
+            self.raw_fault = "detail-runtime"
         if fault == "lost":
             raise TimeoutError
         if fault == "empty":
@@ -742,6 +767,7 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("unobserved", 1),
         ("duplicate-observation", 1),
         ("post-detail", 1),
+        ("stale-cpu", 3),
         ("inner-id", 1),
         ("atom", 1),
         ("name", 1),
@@ -987,6 +1013,11 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
         "detail-namespace",
         "detail-processor",
         "detail-capability",
+        "detail-runtime",
+        "detail-runtime-mode",
+        "detail-runtime-sharing",
+        "detail-runtime-invalid",
+        "detail-runtime-missing",
     ],
 )
 async def test_original_detail_identity(guest, fault):
@@ -1012,6 +1043,11 @@ async def test_original_detail_identity(guest, fault):
         (None, "?group=Other"),
         ("latin1", ""),
         ("GET-duplicate", ""),
+        ("GET-runtime", ""),
+        ("GET-runtime-mode", ""),
+        ("GET-runtime-sharing", ""),
+        ("GET-runtime-invalid", ""),
+        ("POST-runtime", ""),
         ("GET-nested", ""),
         ("GET-attribute", ""),
         ("GET-namespace", ""),
