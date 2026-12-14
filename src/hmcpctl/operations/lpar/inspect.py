@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from hmcpctl.operations.lpar.decommission.core import (
+    _mapping_evidence,
+    checked_storage_detail,
     collect_storage_records,
     resolve_target_lpar,
 )
@@ -208,6 +210,7 @@ async def _vios_reads(
     system: str,
     entries: list[dict[str, Any]],
     target: tuple[str, str | None],
+    strict_system: str | None = None,
 ) -> tuple[list[ViosRead], list[dict[str, str]], int]:
     """Read each VIOS's mappings for *target*, stopping once the HMC stops answering."""
     reads: list[ViosRead] = []
@@ -226,7 +229,13 @@ async def _vios_reads(
             reads.append(ViosRead(uuid, "denied", _detail(denial)))
             continue
         try:
-            detail = await hmc.get_vios_storage_detail(uuid)
+            detail = (
+                await checked_storage_detail(
+                    hmc, strict_system, uuid, target[0], optional_int(target[1])
+                )
+                if strict_system
+                else await hmc.get_vios_storage_detail(uuid)
+            )
         except HMCTransportError:
             stalled = True
             reads.append(ViosRead(uuid, "unavailable", _STALLED))
@@ -243,6 +252,9 @@ async def _vios_reads(
         found, unmatched = collect_storage_records(
             detail.get("Resource") or {}, uuid, *target
         )
+        if strict_system:
+            evidence = _mapping_evidence(detail["Resource"], uuid, *target)
+            found = tuple(row for row in evidence if row["relationship"] == "target")
         mappings.extend(found)
         unresolved += unmatched
     return reads, mappings, unresolved
@@ -272,6 +284,8 @@ async def read_resources(
     system: str,
     system_uuid: str,
     entry: dict[str, Any],
+    *,
+    strict: bool = False,
 ) -> Resources:
     """The resources section: figures from *entry*, then each admitted VIOS's mappings."""
     resource = entry.get("Resource") or {}
@@ -290,7 +304,7 @@ async def read_resources(
         extra = len(entries) > MAX_VIOS
         target = (str(entry["UUID"]), optional_text(resource.get("PartitionID")))
         reads, mappings, unresolved = await _vios_reads(
-            hmc, admit, system, entries, target
+            hmc, admit, system, entries, target, system_uuid if strict else None
         )
     return Resources(
         current_memory_mib=optional_int(memory.get("CurrentMemory")),
@@ -329,6 +343,7 @@ async def inspect_lpar(
     system: str,
     lpar: str,
     include: Sequence[Section],
+    strict: bool = False,
 ) -> LparInspection:
     """Inspect one partition: the base read, then each section in *include*."""
     system_uuid, entry = await _partition(hmc, system, lpar)
@@ -347,7 +362,7 @@ async def inspect_lpar(
         state=state,
         rmc=rmc,
         resources=(
-            await read_resources(hmc, admit, system, system_uuid, entry)
+            await read_resources(hmc, admit, system, system_uuid, entry, strict=strict)
             if "resources" in include
             else None
         ),

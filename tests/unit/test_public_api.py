@@ -44,7 +44,7 @@ def test_public_api_does_not_reexport_domain_operations() -> None:
         if inspect.isfunction(exported):
             assert not exported.__module__.startswith("hmcpctl.operations."), name
     assert not hasattr(api, "migrate_lpar")
-    assert not hasattr(api, "provision_lpar")
+    assert api.provision_lpar.__module__ == "hmcpctl._api_workflows"
     assert not hasattr(api, "ProfileOverwrite")
     assert not hasattr(api, "create_volume_group")
     assert not hasattr(api, "list_sriov_physical_ports")
@@ -195,7 +195,7 @@ def test_lifecycle_input_factories_and_frozen_results():
 
 
 def test_installation_contract():
-    assert len(OPERATIONS) == 40
+    assert len(OPERATIONS) == 45
     assert api.PowerOnActivation().netboot is None
     assert api.ConsoleCapture("s", "p", b"", "idle", True).error is None
     result = api.StorageUploadResult({}, status="uploaded")

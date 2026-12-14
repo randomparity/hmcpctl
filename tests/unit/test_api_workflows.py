@@ -666,3 +666,48 @@ async def test_provision_ready_snapshot_and_missing_continuation(mock_hmc):
             await workflows.provision_lpar(hmc, request_id="id", continuation="boot")
     finally:
         await hmc.logoff()
+
+
+@pytest.mark.asyncio
+async def test_session_end_to_end(mock_hmc, monkeypatch):
+    from hmcpctl import api
+
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "running")
+    put = mock_hmc.put(PART + "/do/PowerOff").respond(202, text=JOB)
+    mock_hmc.get(JOB_URL).respond(200, text=JOB.replace("RUNNING", "COMPLETED_OK"))
+    async with client() as hmc:
+        started = await api.power_lpar(hmc, **_POWER)
+        (handle,) = started.pending_jobs
+        waited = await api.wait_for_job(hmc, handle.job_id, job_href=handle.job_href)
+        assert waited.status == "COMPLETED_OK" and hmc.is_logged_on
+        done = await api.power_lpar(hmc, request_id="power", continuation="resume")
+        assert done.record.outcome == "completed" and done.result.job == handle
+        inspected = await api.inspect_lpar(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, include=()
+        )
+        assert inspected.uuid == done.result.lpar_uuid
+        assert (
+            await api.prepare_host_handoff(
+                hmc, LPAR, system_name_or_uuid=SYSTEM, action="prepare"
+            )
+        ).document.identity.partition_uuid == LPAR
+        assert (
+            await api.decommission_lpar(
+                hmc,
+                LPAR,
+                system_name_or_uuid=SYSTEM,
+                request_id="preview",
+                dry_run=True,
+            )
+        ).record is None
+        with pytest.raises(api.OperationRefused, match="request_conflict"):
+            await api.provision_lpar(hmc, request_id="power", continuation="lookup")
+        assert put.call_count == 1
+    logons = [
+        request.method
+        for request, _ in mock_hmc.calls
+        if request.url.path.endswith("/Logon")
+    ]
+    assert logons == ["PUT", "DELETE"]

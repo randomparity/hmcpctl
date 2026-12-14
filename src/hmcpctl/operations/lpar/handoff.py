@@ -12,12 +12,15 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from hmcpctl.call_context import HOLD_EXEMPT_TOOLS
 from hmcpctl.operations.lpar.decommission.core import resolve_target_lpar
 from hmcpctl.operations.lpar.workflow_contract import PARTITION_LEDGER
+from hmcpctl.tool_catalog import hold_guarded
+from hmcpctl.tool_security import ToolSecurity
 
 from ...errors import HMCError, HMCTLSFingerprintError
 from ...resource_identity import resolve_system_uuid
@@ -176,6 +179,23 @@ class HandoffResult:
     document: HandoffDocument | None
 
 
+def unchecked_tools(tool_security: Mapping[str, ToolSecurity]) -> list[str]:
+    """The non-read tools the hold hook never checks (ADR 0327 Decision 5, ADR 0343).
+
+    The exempt tools are named on their own in the document, and ``hmc_invoke_tool`` is
+    left out because the tool it dispatches is checked as if called directly.
+    """
+    return sorted(
+        name
+        for name, security in tool_security.items()
+        if security.effect != "read"
+        and not hold_guarded(name, security)
+        and not security.system_partition_write
+        and name not in HOLD_EXEMPT_TOOLS
+        and name != "hmc_invoke_tool"
+    )
+
+
 def check_inputs(
     action: str, hold: bool, consumer_label: str | None, hold_id: str | None
 ) -> None:
@@ -273,7 +293,9 @@ def _from_install(
     )
 
 
-def read_declared(system_uuid: str, partition_uuid: str) -> Declared:
+def read_declared(
+    system_uuid: str, partition_uuid: str, *, strict: bool = False
+) -> Declared:
     """The install this host's provision recorded for the partition (ADR 0329 Decision 2)."""
     try:
         with store.read_session() as conn:
@@ -295,7 +317,15 @@ def read_declared(system_uuid: str, partition_uuid: str) -> Declared:
             "the provision record was pruned after retention",
             operation_id,
         )
-    return _from_install((operation_id, state, outcome), arguments.get("install"))
+    install = arguments.get("install")
+    if (
+        strict
+        and isinstance(install, dict)
+        and install.get("network") is not None
+        and not isinstance(install["network"], dict)
+    ):
+        return Declared("unavailable", "invalid recorded network", operation_id)
+    return _from_install((operation_id, state, outcome), install)
 
 
 async def prepare_handoff(
@@ -308,6 +338,7 @@ async def prepare_handoff(
     lpar: str,
     consumer_label: str | None,
     unchecked_tools: Sequence[str],
+    strict: bool = False,
 ) -> HandoffResult:
     """Read the handoff document, then place (given *consumer_label*) or find the hold."""
     system_uuid, entry = await _resolve(hmc, system, lpar)
@@ -317,11 +348,13 @@ async def prepare_handoff(
     observed = Observed(
         state=optional_text(resource.get("PartitionState")),
         rmc_state=optional_text(resource.get("ResourceMonitoringControlState")),
-        resources=await read_resources(hmc, admit, system, system_uuid, entry),
+        resources=await read_resources(
+            hmc, admit, system, system_uuid, entry, strict=strict
+        ),
         ownership=Ownership(stamp["owned"], stamp["owner"], stamp["unparsed"]),
         adapters=await _adapters(hmc, admit, system, lpar, uuid),
     )
-    declared = read_declared(system_uuid, uuid)
+    declared = read_declared(system_uuid, uuid, strict=strict)
     held = (
         holds.find_hold(uuid)
         if consumer_label is None
