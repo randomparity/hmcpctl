@@ -649,6 +649,168 @@ async def test_strict_fc_identity(mock_hmc, monkeypatch, fault):
         assert handoff.document.observed.resources.storage_source.status == expected
 
 
+def _resumed_target(router, monkeypatch, fault):
+    fleet(router, monkeypatch)
+    target = PARTITION.replace(
+        "</LogicalPartition>",
+        "<Description>[hmcpctl owner:agent created:2026-01-01]</Description></LogicalPartition>",
+    )
+    sibling = target.replace(LPAR, OTHER).replace("<PartitionID>2", "<PartitionID>3")
+    if fault == "renamed":
+        target = target.replace(">lpar<", ">renamed<")
+    doc = feed(target, sibling) if fault in {"renamed", "duplicate"} else feed(target)
+    router.get(PARTITIONS).respond(200, text=doc)
+    if fault == "changed":
+        target = target.replace(">lpar<", ">changed<")
+    router.get(PART).respond(200, text=target)
+    router.get(PART.replace(LPAR, OTHER)).respond(200, text=sibling)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "renamed", "duplicate", "changed"])
+async def test_resumed_affinity_target(mock_hmc, monkeypatch, fault):
+    from hmcpctl.operations.affinity import ssh
+
+    _resumed_target(mock_hmc, monkeypatch, fault)
+    policy = provision.MinimumAffinityPolicy(90, "fail")
+    request = dataclasses.replace(
+        _PROVISION, name="lpar", minimum_affinity_policy=policy
+    )
+    write = AsyncMock(return_value="changed")
+    monkeypatch.setattr(ssh, "set_minimum_affinity_policy_cli", write)
+    network = mock_hmc.put(PART + "/ClientNetworkAdapter").respond(409)
+    prior = dataclasses.replace(
+        _REQUEST,
+        tool="hmc_provision_lpar",
+        arguments={
+            **provision.json_value(request),
+            "_execution_origin": "https://hmc.test",
+            "system_name_or_uuid": SYSTEM,
+            "exclusive_writer_window": True,
+        },
+    )
+
+    async def interrupted(ctx):
+        async def created():
+            return {"lpar_uuid": LPAR, "name": "lpar"}
+
+        async def stamp():
+            raise TimeoutError
+
+        ctx.guard(SYSTEM, LPAR)
+        await ctx.effect(
+            "create", provision.EFFECT_KINDS["create"], "system:" + SYSTEM, created
+        )
+        await ctx.effect(
+            "stamp", provision.EFFECT_KINDS["stamp"], "lpar:" + LPAR, stamp
+        )
+
+    engine.submit(prior, interrupted)
+    async with client() as hmc:
+        result = await workflows.provision_lpar(
+            hmc, request_id="id", continuation="resume", exclusive_writer_window=True
+        )
+        assert result.next_action == "operator"
+        if fault:
+            write.assert_not_awaited()
+            assert not network.called
+        else:
+            write.assert_awaited_once_with(hmc.config, "frame", "lpar", policy)
+            assert network.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "renamed", "duplicate", "changed", "number"])
+async def test_dedicated_target(mock_hmc, monkeypatch, fault):
+    from hmcpctl.operations.lpar.assignments import DedicatedPcieAssignment
+    from hmcpctl.operations.virtualization import pcie
+
+    _resumed_target(mock_hmc, monkeypatch, fault)
+    slot = DedicatedPcieAssignment("default_profile", "21010020")
+    assignments = provision.LparPcieAssignments(dedicated=(slot,))
+    request = dataclasses.replace(_PROVISION, name="lpar", assignments=assignments)
+    write = AsyncMock()
+    monkeypatch.setattr(pcie, "assign_profile_io_slot", write)
+    monkeypatch.setattr(
+        pcie,
+        "read_sriov_environment",
+        AsyncMock(
+            return_value=("Version: 10\nRelease: 3\nService Pack: 1060", "8375-42A")
+        ),
+    )
+    state = {
+        "state": "Not Activated",
+        "name": "lpar",
+        "lpar_id": "3" if fault == "number" else "2",
+    }
+    monkeypatch.setattr(pcie, "read_sriov_lpar_state", AsyncMock(return_value=state))
+    before = {"lpar_name": "lpar", "name": "saved", "io_slots": "none"}
+    after = {**before, "io_slots": "21010020/none/0"}
+    monkeypatch.setattr(
+        pcie, "read_profile_io_slot_rows", AsyncMock(side_effect=[[before], [after]])
+    )
+    async with client() as hmc:
+
+        async def assign(ctx):
+            ctx.guard(SYSTEM, LPAR)
+            run = provision._Run(ctx, hmc, SYSTEM, request)
+            await ctx.effect(
+                "dedicated",
+                provision.EFFECT_KINDS["dedicated"],
+                "lpar:" + LPAR,
+                lambda: run._write_dedicated("saved"),
+            )
+            return engine.BodyResult("completed")
+
+        record = await workflows._run(hmc, _REQUEST, "none", assign, {})
+        if fault:
+            write.assert_not_awaited()
+            assert record.outcome == "needs_attention"
+        else:
+            write.assert_awaited_once_with(
+                hmc.config, "frame", "lpar", "saved", slot.drc_index
+            )
+            assert record.outcome == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", [None, "renamed", "duplicate", "changed", "unguarded"]
+)
+async def test_live_assignment_target(mock_hmc, monkeypatch, fault):
+    from decimal import Decimal
+
+    from hmcpctl.documents.lpar_io import SriovLogicalPortAssignment
+    from hmcpctl.operations.virtualization import pcie
+
+    _resumed_target(mock_hmc, monkeypatch, fault)
+    port = SriovLogicalPortAssignment("default_profile", "1", "2", "3", Decimal(2))
+    assignments = provision.LparPcieAssignments(sriov=(port,))
+    request = dataclasses.replace(_PROVISION, name="lpar", assignments=assignments)
+    environment = AsyncMock(return_value=("unsupported", "unknown"))
+    monkeypatch.setattr(pcie, "read_sriov_environment", environment)
+    async with client() as hmc:
+
+        async def assign(ctx):
+            if fault != "unguarded":
+                ctx.guard(SYSTEM, LPAR)
+            run = provision._Run(ctx, hmc, SYSTEM, request)
+            await ctx.effect(
+                "assignments",
+                provision.EFFECT_KINDS["assignments"],
+                "lpar:" + LPAR,
+                run._write_assignments,
+            )
+            pytest.fail("unsupported hardware")
+
+        record = await workflows._run(hmc, _REQUEST, "none", assign, {})
+        assert record.outcome == "needs_attention"
+        if fault:
+            environment.assert_not_awaited()
+        else:
+            environment.assert_awaited_once_with(hmc.config, "frame")
+
+
 async def _done(ctx):
     return engine.BodyResult("completed")
 

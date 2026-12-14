@@ -53,6 +53,7 @@ from hmcpctl.operations.lpar.decommission.core import (
     workflow_partitions,
 )
 from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
     lpar_ownership_entry,
     parse_lpar_ownership_caller_token,
     stamp_created_lpar_ownership,
@@ -353,13 +354,19 @@ async def _stamp_state(
     lpar_uuid: str,
     caller_token: str | None,
     *,
-    strict: bool,
+    expected_name: str | None,
 ) -> str:
     """``ours``, ``absent`` or ``foreign``, from the partition's description."""
-    entries = await workflow_partitions(hmc, system_uuid, strict=strict)
+    entries = await workflow_partitions(
+        hmc, system_uuid, strict=expected_name is not None
+    )
     found = [e for e in entries if str(e.get("UUID") or "").lower() == lpar_uuid]
     if len(found) != 1:
         raise HMCError(f"LPAR {lpar_uuid} is not in its system's partition list")
+    if expected_name is not None and _named(entries, expected_name) != found:
+        raise HMCError(
+            "The guarded partition no longer has its unique provisioned name."
+        )
     facts = lpar_ownership_entry(found[0])
     if facts["owner"] is None:
         return "absent"
@@ -681,7 +688,11 @@ class _Run:
         )
         if self.ctx.inline and self.ctx.continuation != "none":
             state = await _stamp_state(
-                self.hmc, system_uuid, lpar_uuid, self.request.caller_token, strict=True
+                self.hmc,
+                system_uuid,
+                lpar_uuid,
+                self.request.caller_token,
+                expected_name=self.request.name,
             )
             if state != "ours":
                 raise HMCError("the original partition ownership is unconfirmed")
@@ -1052,7 +1063,11 @@ class _Run:
     async def _write_stamp(self, system_uuid: str, lpar_uuid: str) -> dict[str, Any]:
         token = self.request.caller_token
         state = await _stamp_state(
-            self.hmc, system_uuid, lpar_uuid, token, strict=self.ctx.inline
+            self.hmc,
+            system_uuid,
+            lpar_uuid,
+            token,
+            expected_name=self.request.name if self.ctx.inline else None,
         )
         if state == "foreign":
             raise HMCError(f"LPAR {lpar_uuid} carries another agent's ownership stamp")
@@ -1065,7 +1080,11 @@ class _Run:
                 caller_token=token,
             )
             state = await _stamp_state(
-                self.hmc, system_uuid, lpar_uuid, token, strict=self.ctx.inline
+                self.hmc,
+                system_uuid,
+                lpar_uuid,
+                token,
+                expected_name=self.request.name if self.ctx.inline else None,
             )
         if state != "ours":
             raise EffectNotApplied(
@@ -1187,9 +1206,32 @@ class _Run:
         if self.assignment_steps and self.steps[-1].step in _ASSIGNMENT_KEYS:
             self.steps[-1:] = list(self.assignment_steps)
 
+    async def _assignment_target(self) -> str | MutationTarget:
+        if not self.ctx.inline:
+            return self.request.name
+        from hmcpctl._api_lifecycle import mutation_target
+
+        if self.ctx.partition is None:
+            raise HMCError("No guarded partition for provisioned hardware changes.")
+        system, partition = self.ctx.partition
+        target = await mutation_target(
+            self.hmc,
+            partition,
+            self.system,
+            False,
+            require_system=True,
+            resolved_system_uuid=system,
+        )
+        if target.name != self.request.name:
+            raise HMCError("The guarded partition no longer has its provisioned name.")
+        return target
+
     async def _write_policy(self, policy: MinimumAffinityPolicy) -> dict[str, Any]:
         await set_minimum_affinity_policy(
-            self.hmc, self.request.name, policy, system_name_or_uuid=self.system
+            self.hmc,
+            await self._assignment_target(),
+            policy,
+            system_name_or_uuid=self.system,
         )
         return {}
 
@@ -1334,7 +1376,7 @@ class _Run:
 
     async def _write_assignments(self) -> dict[str, Any]:
         result = await apply_validated_lpar_pcie_assignments(
-            self.hmc, self.system, self.request.name, self._assignments()
+            self.hmc, self.system, await self._assignment_target(), self._assignments()
         )
         self.assignment_steps = result.steps
         if not result.workflow_completed:
@@ -1349,7 +1391,10 @@ class _Run:
             for item in self.request.assignments.dedicated
         )
         result = await apply_validated_lpar_pcie_assignments(
-            self.hmc, self.system, self.request.name, LparPcieAssignments(dedicated)
+            self.hmc,
+            self.system,
+            await self._assignment_target(),
+            LparPcieAssignments(dedicated),
         )
         self.assignment_steps = result.steps
         if not result.workflow_completed:
@@ -1627,7 +1672,7 @@ def provision_classifiers(
                 ctx.partition[0],
                 _target_uuid(effect),
                 request.caller_token,
-                strict=ctx.inline,
+                expected_name=request.name if ctx.inline else None,
             )
             agent = _agent(hmc)
         if state == "ours":

@@ -98,6 +98,7 @@ def _classify(hmc: FakeHMC, key: str, target: str, *, request=REQUEST, ctx=None)
         effect.kind
     ]
     context = ctx or SimpleNamespace(
+        inline=False,
         host="hmc.test",
         connection="<default>",
         operation_id=OPERATION,

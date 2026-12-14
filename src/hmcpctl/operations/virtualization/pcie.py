@@ -250,7 +250,7 @@ def require_drc_index(value: str) -> str:
 
 async def assign_dedicated_pcie_slot(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     profile_name: str,
     drc_index: str,
     *,
@@ -304,7 +304,7 @@ async def unassign_dedicated_pcie_slot(
 async def _authorize_pcie_profile_request(
     hmc: HMCClient,
     system_name_or_uuid: str,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     profile_name: str,
     drc_index: str,
     *,
@@ -323,7 +323,12 @@ async def _authorize_pcie_profile_request(
     await require_dedicated_pcie_environment(config, system_name)
     # The state matrix admits profile-only mutation for a Not Activated LPAR alone;
     # on a running one the change would report success and not take effect.
-    state = (await read_sriov_lpar_state(config, system_name, lpar_name))["state"]
+    observed = (
+        await _partition_state(config, system_name, lpar_name, lpar_name_or_uuid)
+        if isinstance(lpar_name_or_uuid, MutationTarget)
+        else await read_sriov_lpar_state(config, system_name, lpar_name)
+    )
+    state = observed["state"]
     if state != "Not Activated":
         raise ValueError(
             "dedicated PCIe profile assignment requires a Not Activated LPAR; "
