@@ -1455,7 +1455,7 @@ async def test_captured_save_requires_unambiguous_parent_and_name(service, feed,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fault", ["self", "nested", "range", "header", "scoped", "base"]
+    "fault", ["self", "nested", "nested-id", "range", "header", "scoped", "base"]
 )
 async def test_captured_save_requires_complete_detail(service, fault):
     service.terminal_xml = fresh_xml("new")
@@ -1478,6 +1478,9 @@ async def test_captured_save_requires_complete_detail(service, fault):
         link = f'<link rel="SELF" href="https://hmc.test/rest/api/uom/{target}"/>'
         if fault == "nested":
             link = f"<entry><id>urn:uuid:{F}</id></entry>"
+        if fault == "nested-id":
+            direct = f'<link rel="SELF" href="{path}"/>'
+            link = direct * 20 + f"<author><id>urn:uuid:{F}</id></author>"
         if fault == "base":
             link = '<author xml:base="https://other.test/"/>'
         xml = response.text.replace("<content>", link + "<content>")

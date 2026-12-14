@@ -334,8 +334,9 @@ def _check_fresh_profile_entry(
     profile = _document_resource(entry, {f"{{{UOM_NS}}}LogicalPartitionProfile"})
     _check_profile_identity_fields(profile, uuid)
     outer = (scalar(entry, "id", ATOM_NS) or "").removeprefix("urn:uuid:")
+    direct = set(entry)
     if outer.casefold() != uuid.casefold() or any(
-        node not in entry
+        node not in direct
         for field in ("id", "link")
         for node in entry.iter(f"{{{ATOM_NS}}}{field}")
     ):
