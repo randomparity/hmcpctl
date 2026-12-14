@@ -462,19 +462,22 @@ def _transcript(document, attempt):
     ):
         raise ValueError("ST39 requires a complete candidate-bound result")
     rows = document["results"]
-    if any(row["subtask"] != 39 or row["status"] != "PASS" for row in rows):
+    if any(
+        row["subtask"] != 39
+        or row["status"] != "PASS"
+        or not isinstance(row["tool"], str)
+        or row.get("result") not in ("observed", "passed")
+        for row in rows
+    ):
         raise ValueError("ST39 cannot recover a failed or skipped attempt as proof")
     expected = []
     for intent, after in _transitions(attempt):
         expected.extend([["guest intent", intent], ["guest readback", after]])
-    positions = [
-        i
-        for i, row in enumerate(rows)
-        if isinstance(row["tool"], str) and row["tool"].startswith("guest ")
-    ]
+    positions = [i for i, row in enumerate(rows) if row["tool"].startswith("guest ")]
     recorded = [[rows[i]["tool"], rows[i]["data"]] for i in positions]
     if (
         not processor_move._same(recorded, expected)
+        or any(rows[i]["result"] != "observed" for i in positions)
         or positions[-1] - positions[0] != 7
     ):
         raise ValueError("ST39 requires four exact intent/readback pairs in order")

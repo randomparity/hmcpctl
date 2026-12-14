@@ -768,3 +768,22 @@ def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
     observations = json.loads(evidence.observations_path(str(g.results)).read_text())
     with pytest.raises(ValueError, match="receipt"):
         g.arm.verify_receipt(g.results, doc, observations)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["guest intent", "guest readback"])
+@pytest.mark.parametrize("result", [None, "failed", "skipped", "passed"])
+async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
+    g = guest
+    await g.preflight()
+    assert await g.run() == 0
+    doc = json.loads(g.results.read_text())
+    step = next(row for row in reversed(doc["results"]) if row["tool"] == tool)
+    if result is None:
+        del step["result"]
+    else:
+        step["result"] = result
+    g.results.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        await g.recover()
+    assert json.loads(g.receipt.read_text()) == {"held": True}
