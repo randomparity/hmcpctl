@@ -63,6 +63,7 @@ async def _job_entry(
     *,
     job_href: str | None,
     check: Callable[[Element | None, Element], None] | None = None,
+    inspect_root: Callable[[Element], None] | None = None,
 ) -> dict[str, Any] | None:
     path = _job_request_path(job_id, job_href)
     headers = (
@@ -76,7 +77,7 @@ async def _job_entry(
         for namespace in (UOM_NS, WEB_NS)
         for kind in ("Job", "JobResponse")
     }
-    document = observed_document(response, path, tags)
+    document = observed_document(response, path, tags, inspect_root=inspect_root)
     if document is None:
         return None
     entry, resource = document

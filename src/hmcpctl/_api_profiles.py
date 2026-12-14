@@ -254,8 +254,12 @@ async def _execution(hmc: HMCClient, result: ProfileSaveResult) -> ProfileSaveRe
     handle = result.job
     if handle is None:
         return result
+    fresh = core._FreshSave(handle.job_id, result.lpar_uuid, result.profile_name)
     read = partial(
-        _api_jobs._job_entry, hmc, check=partial(_check_binding, hmc, result)
+        _api_jobs._job_entry,
+        hmc,
+        check=partial(_check_binding, hmc, result),
+        inspect_root=fresh.inspect_root,
     )
     job = await jobs._observe_job(
         read, handle.job_id, handle.job_href, partial(_api_jobs._job_observation, hmc)
@@ -269,6 +273,8 @@ async def _execution(hmc: HMCClient, result: ProfileSaveResult) -> ProfileSaveRe
             verification="not_checked",
             unavailable_fields=(),
         )
+    if fresh.matched:
+        return replace(result, return_code="0", unavailable_fields=("profile",))
     try:
         values = core._result_values(job.job)
     except (ValueError, TypeError):
@@ -311,9 +317,11 @@ async def _verify(
         uuid, node = records[result.profile_name]
         identity = PartitionProfileIdentity(uuid, result.profile_name, target.uuid)
         result = replace(result, profile=identity)
-        if result.execution != "completed":
+        if result.unavailable_fields != ("profile",):
             return result
-        result = replace(result, unavailable_fields=("configuration",))
+        result = replace(
+            result, execution="completed", unavailable_fields=("configuration",)
+        )
         proof = await compare(hmc, target, node)
         return replace(
             result,

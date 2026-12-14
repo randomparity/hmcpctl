@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote_to_bytes, urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
@@ -207,13 +208,17 @@ def observed_entry(
 
 
 def observed_document(
-    response: httpx.Response, path: str, tags: set[str]
+    response: httpx.Response,
+    path: str,
+    tags: set[str],
+    *,
+    inspect_root: Callable[[Element], None] | None = None,
 ) -> tuple[Element | None, Element] | None:
     try:
         payload = _payload(response, path)
         if payload is None:
             return None
-        return _single_document(response, path, tags, payload)
+        return _single_document(response, path, tags, payload, inspect_root)
     except _INVALID as exc:
         raise HMCError(
             f"Invalid or ambiguous GET {path} response.", response.status_code
@@ -241,9 +246,15 @@ def created_document(
 
 
 def _single_document(
-    response: httpx.Response, path: str, tags: set[str], payload: bytes | str
+    response: httpx.Response,
+    path: str,
+    tags: set[str],
+    payload: bytes | str,
+    inspect_root: Callable[[Element], None] | None = None,
 ) -> tuple[Element | None, Element] | None:
     root = _root(payload)
+    if inspect_root is not None:
+        inspect_root(root)
     if root.tag == _ATOM + "feed":
         rows = _feed(root, tags, str(response.request.url), path)
         if len(rows) > 1:
