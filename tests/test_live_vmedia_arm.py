@@ -55,6 +55,14 @@ MUTATIONS = {
 }
 
 
+def _local_refusal(tool, text):
+    from fastmcp.exceptions import ToolError
+
+    return observation.classify_failure(
+        ToolError(f"Error calling tool '{tool}': {text}")
+    )
+
+
 def _failure(text: str) -> observation.CallFailure:
     return observation.classify_failure(RuntimeError(text))
 
@@ -171,9 +179,11 @@ class FakeHMC:
         if mounted and not self.guarded_delete_allowed:
             if self.guarded_refusal_drops_media:
                 self.media.pop(name)
-            return "FAIL", _failure(
-                f"HMCError: Cannot delete optical media {name!r}: it is mounted on "
-                f"1 LPAR(s): '{LPAR_UUID}'. Unmount the media first."
+            return "FAIL", _local_refusal(
+                "hmc_delete_optical_media",
+                f"Cannot delete optical media {name!r}: it is mounted on "
+                f"1 LPAR(s): 'https://hmc.example.test/rest/api/uom/LogicalPartition/{LPAR_UUID}'. "
+                "Unmount the media first.",
             )
         self.media.pop(name, None)
         return "PASS", {}
@@ -213,8 +223,10 @@ class FakeHMC:
         if tool == "hmc_upload_iso":
             name = kwargs["media_name"]
             if name in self.media:
-                return "FAIL", _failure(
-                    f"FileExistsError: Media name '{name}' already exists in repository."
+                return "FAIL", _local_refusal(
+                    "hmc_upload_iso",
+                    f"Media name '{name}' already exists in repository. "
+                    "Use a different name or delete the existing media first.",
                 )
             self.media[name] = 1024
             self.uploads += 1
@@ -572,7 +584,7 @@ async def test_a_protected_test_partition_is_a_gap_and_the_arm_continues(arm, tm
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reply", ["foreign", "missing", "other-medium"])
+@pytest.mark.parametrize("reply", ["foreign", "missing", "other-medium", "duplicate"])
 async def test_st19_rejects_unconfirmed_mount(arm, monkeypatch, reply):
     state, hmc = arm
     hmc.mappings = {DISK_MAPPING}
@@ -586,6 +598,8 @@ async def test_st19_rejects_unconfirmed_mount(arm, monkeypatch, reply):
                 )
             elif reply == "missing":
                 data = []
+            elif reply == "duplicate":
+                data *= 2
             else:
                 data[0]["Storage"]["VirtualOpticalMedia"]["MediaName"] = "foreign.iso"
         return status, data
@@ -1669,6 +1683,28 @@ async def test_st20_requires_confirmed_or_successfully_restored_inactive_state(
         assert any(
             r["status"] == "FAIL" and "(pre-boot)" in r["tool"] for r in state.results
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subtask", [18, 19])
+@pytest.mark.parametrize("diagnostic", ["GET failed (HTTP 500): ", "mixed message: "])
+async def test_quoted_media_guard_does_not_prove_a_refusal(
+    with_iso, monkeypatch, subtask, diagnostic
+):
+    state, hmc = with_iso
+
+    async def call(_state, client, tool, **kwargs):
+        status, data = await hmc.call(client, tool, **kwargs)
+        if status == "FAIL" and tool in {"hmc_upload_iso", "hmc_delete_optical_media"}:
+            message = data.message.split(f"'{tool}': ")[1]
+            return status, _local_refusal(tool, diagnostic + message)
+        return status, data
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    await _run(state, 16, subtask)
+    label = "(while mounted)" if subtask == 19 else "(same-name reupload)"
+    (guard,) = [row for row in state.results if row["tool"].endswith(label)]
+    assert guard["status"] == "FAIL"
 
 
 @pytest.mark.asyncio

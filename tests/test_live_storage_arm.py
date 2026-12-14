@@ -70,6 +70,8 @@ class FakeHMC:
     guarded_delete_allowed: bool = False
     guarded_delete_ignored: bool = False
     guarded_delete_errors: bool = False
+    guard_diagnostic: str = ""
+    guard_lpar: str = LPAR
     detach_fails: bool = False
     detach_leaves_adapter: bool = False
     attach_map_fails: bool = False
@@ -118,10 +120,14 @@ class FakeHMC:
         if mapped and self.guarded_delete_ignored:
             return "PASS", {}
         if mapped and not self.guarded_delete_allowed:
-            return "FAIL", _failure(
-                f"HMCError: Cannot delete virtual disk {name!r}: it is mapped to "
-                "LPAR 'sys-A-lp3'. Use detach_storage_mapping first to remove the "
-                "mapping."
+            from fastmcp.exceptions import ToolError
+
+            return "FAIL", observation.classify_failure(
+                ToolError(
+                    f"Error calling tool 'hmc_delete_virtual_disk': {self.guard_diagnostic}"
+                    f"Cannot delete virtual disk {name!r}: it is mapped to "
+                    f"LPAR {self.guard_lpar!r}. Use detach_storage_mapping first to remove the mapping."
+                )
             )
         if name not in self.volumes:
             return "FAIL", _failure("HMCError: HTTP 404")
@@ -488,6 +494,26 @@ async def test_a_guarded_delete_accepted_without_effect_is_not_a_refusal(arm):
     (delete,) = _observations(state)["storage.delete_disk"]
     assert delete["result"] == "failed"
     assert "refused-while-mapped" not in delete["assertions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("diagnostic", ["GET failed (HTTP 500): ", "mixed message: "])
+async def test_quoted_mapped_disk_refusal_fails(arm, diagnostic):
+    state, hmc = arm
+    hmc.guard_diagnostic = diagnostic
+    await _run(state, 0, 40)
+    assert "refused-while-mapped" not in _held(state, "storage.delete_disk")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [LPAR_UUID, "unrelated"])
+async def test_mapped_disk_guard_must_name_the_mapped_partition(arm, target):
+    state, hmc = arm
+    hmc.guard_lpar = f"https://hmc.example.test/rest/api/uom/LogicalPartition/{target}"
+    await _run(state, 0, 40)
+    assert ("refused-while-mapped" in _held(state, "storage.delete_disk")) == (
+        target == LPAR_UUID
+    )
 
 
 @pytest.mark.asyncio

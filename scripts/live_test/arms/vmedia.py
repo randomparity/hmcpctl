@@ -586,9 +586,15 @@ async def _check_iso_collision(client: Client, state: RunState, name: str) -> bo
     refused = (
         status == "FAIL"
         and isinstance(data, CallFailure)
-        and data.exception_type != "InvalidDispatch"
+        and data.exception_type == "ToolError"
         and not data.denied
-        and f"Media name '{name}' already exists in repository." in data.message
+        and data.http_status is None
+        and data.message
+        == (
+            "ToolError: Error calling tool 'hmc_upload_iso': "
+            f"Media name '{name}' already exists in repository. "
+            "Use a different name or delete the existing media first."
+        )
     )
     after = await _list_media(client, state, 18, "after the collision")
     held = refused and after is not None and name in after
@@ -721,6 +727,7 @@ class _RoundTrip:
         self.vios = str(state.artifacts.vios_uuid)
         self.vg = str(state.artifacts.vmedia_vg_uuid)
         self.name = f"{BLANK_PREFIX}{_run_tag()}"
+        self.mounted_href: str | None = None
 
     def note(self, tool: str, label: str, result: tuple[str, Any]) -> tuple[str, Any]:
         """Record one call's row and hand its result back."""
@@ -927,6 +934,22 @@ class _RoundTrip:
         )
         return False
 
+    def _check_mapping(self, rows: object) -> bool | None:
+        """Retain the exact client reference used by the mounted-media guard."""
+        if not isinstance(rows, list):
+            return None
+        href = None
+        for row in rows:
+            pair = _mapping_identity(row)
+            if not pair or not _same_lpar(pair[0], self.artifacts.lp3_uuid):
+                return None
+            if pair[1] == self.name:
+                if href is not None:
+                    return None
+                href = row["AssociatedLogicalPartition"]["href"]
+        self.mounted_href = href
+        return href is not None
+
     async def mapped(self, *, after_mount: bool = False) -> bool | None:
         config = self.config
         st, data = self.note(
@@ -939,14 +962,7 @@ class _RoundTrip:
                 lpar_name_or_uuid=config.lp3_name,
             ),
         )
-        mapped = None
-        if st == "PASS" and isinstance(data, list):
-            identities = [_mapping_identity(entry) for entry in data]
-            if all(
-                pair and _same_lpar(pair[0], self.artifacts.lp3_uuid)
-                for pair in identities
-            ):
-                mapped = any(pair and pair[1] == self.name for pair in identities)
+        mapped = self._check_mapping(data) if st == "PASS" else None
         if after_mount:
             self.state.record_verified(
                 19,
@@ -1076,10 +1092,16 @@ class _RoundTrip:
         if (
             st_d == "FAIL"
             and isinstance(data_d, CallFailure)
-            and data_d.exception_type != "InvalidDispatch"
+            and data_d.exception_type == "ToolError"
             and not data_d.denied
-            and f"Cannot delete optical media {self.name!r}: it is mounted on "
-            in data_d.message
+            and data_d.http_status is None
+            and self.mounted_href is not None
+            and data_d.message
+            == (
+                "ToolError: Error calling tool 'hmc_delete_optical_media': "
+                f"Cannot delete optical media {self.name!r}: it is mounted on "
+                f"1 LPAR(s): {self.mounted_href!r}. Unmount the media first."
+            )
         ):
             refused = None if still is None else self.name in still
         self.state.record(
