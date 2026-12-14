@@ -14,7 +14,8 @@ from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
-from hmcpctl._api_xml import flatten, observed_document, scalar
+from hmcpctl._api_submission import _JOB_TAGS, _submission_field, job_binding
+from hmcpctl._api_xml import created_document, flatten, observed_document, scalar
 from hmcpctl.client.client_profiles import (
     NativeProfile,
     PartitionKind,
@@ -690,6 +691,7 @@ class _FreshSave:
     matched: bool = False
     correlated: bool = False
     consistent: bool = True
+    binding: Callable[[Element | None, Element], None] | None = None
 
     def inspect_root(self, root: Element) -> None:
         self.matched = self.correlated = False
@@ -711,6 +713,7 @@ class _FreshSave:
             )
             self.matched = (
                 self.correlated
+                and self.consistent
                 and root.tag == atom + "entry"
                 and content is not None
                 and _clean_envelope(root, self.ident)
@@ -719,43 +722,29 @@ class _FreshSave:
         except ValueError:
             self.matched = False
 
-    def check_echo(self, resource: dict) -> None:
-        request = resource.get("JobRequestInstance", resource)
-        url = resource.get("RequestURL", {})
-        if not isinstance(request, dict) or not isinstance(url, dict):
-            raise TypeError("Malformed profile job request echo")
-        operation = request.get("RequestedOperation", {})
-        path = f"LogicalPartition/{self.partition}/do/SaveCurrentConfig"
-        if (
-            url.get("href", path) != path
-            or not isinstance(operation, dict)
-            or operation.get("OperationName", "SaveCurrentConfig")
-            != "SaveCurrentConfig"
-            or operation.get("GroupName", "LogicalPartition") != "LogicalPartition"
-            or (
-                request is not resource
-                and resource.keys() & {"RequestedOperation", "JobParameters"}
-            )
-        ):
-            raise ValueError("Conflicting profile job operation")
-        if "JobParameters" in request and _job_parameters(request["JobParameters"]) != {
-            "PartitionProfileName": self.name
-        }:
-            raise ValueError("Conflicting profile job parameters")
+    def observe_prior(self, resource: Element, fields: dict) -> None:
+        if self.binding is None:
+            return
+        ns = resource.tag[1:].partition("}")[0]
+        try:
+            self.binding(None, resource)
+            if (
+                _submission_field(resource, ns, "JobID") != self.ident
+                or _submission_field(resource, ns, "Status")
+                not in (None, "NOT_STARTED", "RUNNING", "COMPLETED_OK")
+                or any(
+                    localname(node.tag) in {"ErrorData", "errorData"}
+                    for node in resource.iter()
+                )
+            ):
+                self.consistent = False
+            self.check_results(fields)
+        except (TypeError, ValueError):
+            self.consistent = False
 
-    def check_observation(self, entry: dict | None) -> None:
-        resource = (entry or {}).get("Resource")
-        if (
-            not isinstance(resource, dict)
-            or resource.get("JobID") != self.ident
-            or resource.get("Status")
-            not in (None, "NOT_STARTED", "RUNNING", "COMPLETED_OK")
-            or resource.get("TargetUuid", self.partition) != self.partition
-            or "ErrorData" in resource
-            or "errorData" in resource
-        ):
-            raise ValueError("Fresh save acknowledgement conflicts with terminal job")
-        self.check_echo(resource)
+    def check_results(self, resource: dict) -> None:
+        if not isinstance(resource, dict):
+            raise TypeError("Malformed fresh save acknowledgement")
         results = resource.get("Results") or {}
         if not isinstance(results, dict) or results.keys() - {
             "Metadata",
@@ -778,13 +767,8 @@ class _FreshSave:
         response = await hmc._request(
             "GET", path, headers=hmc._web_headers({"Accept": MEDIA_WEB})
         )
-        tags = {
-            f"{{{ns}}}{kind}"
-            for ns in (WEB_NS, UOM_NS)
-            for kind in ("Job", "JobResponse")
-        }
         document = observed_document(
-            response, path, tags, inspect_root=self.inspect_root
+            response, path, _JOB_TAGS, inspect_root=self.inspect_root
         )
         if document is None:
             return None
@@ -800,10 +784,7 @@ class _FreshSave:
                         )
         row = flatten(entry, resource)
         if not self.correlated:
-            try:
-                self.check_observation(row)
-            except (TypeError, ValueError):
-                self.consistent = False
+            self.observe_prior(resource, row["Resource"])
         return row
 
 
@@ -873,16 +854,36 @@ async def _profile_job(
     path, document = _profile_request(target.kind, target.uuid, operation, parameters)
     observed = None
     try:
-        submitted = await hmc.submit_job(path, document)
-        ident = _job_identity(hmc, submitted)
-        observed = _safe_job(ident, job_outcome(ident, submitted).status)
         fresh = None
         if (
             operation == "SaveCurrentConfig"
             and target.kind == "LogicalPartition"
             and parameters == {"PartitionProfileName": outcome.profile_name}
         ):
-            fresh = _FreshSave(ident, target.uuid, outcome.profile_name)
+            response = await hmc._submit_job_response(path, document)
+            acknowledgement = created_document(response, _JOB_TAGS)
+            if acknowledgement is None:
+                raise ValueError("Missing profile job acknowledgement")
+            atom, resource = acknowledgement
+            submitted = flatten(atom, resource)
+            ident = _job_identity(hmc, submitted)
+            fresh = _FreshSave(
+                ident,
+                target.uuid,
+                outcome.profile_name,
+                binding=job_binding(
+                    hmc,
+                    response.request.url,
+                    parameters=parameters,
+                    system=target.system,
+                ),
+            )
+            fresh.observe_prior(resource, submitted["Resource"])
+        else:
+            submitted = await hmc.submit_job(path, document)
+            ident = _job_identity(hmc, submitted)
+        observed = _safe_job(ident, job_outcome(ident, submitted).status)
+        if fresh:
             terminal = await _poll_job_entry(
                 partial(fresh.read, hmc), polling.timeout_seconds, polling.poll_interval
             )
@@ -899,11 +900,6 @@ async def _profile_job(
         ):
             observed = _safe_job(ident, normalized.status)
         if fresh and fresh.matched:
-            fresh.check_observation(submitted)
-            if not fresh.consistent:
-                raise ValueError(
-                    "Conflicting profile job observations. Reconcile before retrying."
-                )
             return replace(outcome, job=observed, return_code="0")
         values = _result_values(terminal)
         diagnostics = tuple(

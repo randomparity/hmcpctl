@@ -104,6 +104,8 @@ class NativeService:
         self.hmc._request_with_uuid_path_arguments = AsyncMock(side_effect=self.request)
         self.hmc._request = AsyncMock(side_effect=self.job_response)
         self.hmc.submit_job = AsyncMock(side_effect=self.submit)
+        self.hmc._submit_job_response = AsyncMock(side_effect=self.submit_response)
+        self.submitted_xml = None
         self.hmc.wait_for_job_entry = AsyncMock(
             side_effect=lambda *a, **k: deepcopy(self.job)
         )
@@ -179,6 +181,16 @@ class NativeService:
             self.etags[key] = "new-etag"
             return httpx.Response(201)
         raise AssertionError(method)
+
+    def submit_response(self, path, document):
+        resource = self.submit(path, document)["Resource"]
+        body = self.submitted_xml or (
+            '<JobResponse xmlns="http://www.ibm.com/xmlns/systems/power/firmware/web/mc/2012_10/">'
+            f"<JobID>{resource['JobID']}</JobID><Status>NOT_STARTED</Status></JobResponse>"
+        )
+        return httpx.Response(
+            202, text=body, request=httpx.Request("PUT", "https://hmc.test" + path)
+        )
 
     def job_response(self, method, path, **kwargs):
         assert method == "GET"
@@ -1273,18 +1285,13 @@ async def test_captured_save(service, old, new):
     if old == "bare":
         xml = "<JobResponse" + xml.split("<JobResponse")[1].split("</content>")[0]
     service.terminal_xml = xml
-
-    def submit(*args):
-        result = service.submit(*args)
-        result["Resource"]["Status"] = "NOT_STARTED"
-        if new == "<JobID>other":
-            result["Resource"]["Status"] = "FAILED_TO_START"
-            result["Resource"]["Results"]["JobParameter"].append(
-                {"ParameterName": "ErrorData", "ParameterValue": "private"}
-            )
-        return result
-
-    service.hmc.submit_job.side_effect = submit
+    if new == "<JobID>other":
+        service.submitted_xml = (
+            fresh_xml("new")
+            .replace("COMPLETED_OK", "FAILED_TO_START")
+            .replace("returnCode", "ErrorData")
+            .replace(">0<", ">private<")
+        )
     outcome = await fresh_save(service)
     assert outcome.execution == ("unknown" if old else "completed")
     assert "private" not in str(outcome)
@@ -1328,8 +1335,10 @@ async def test_readback_identity(service, fault):
             if service.hmc.list_child.call_count != 1 or r["UUID"] != original
         ]
 
+    original_submit = service.submit
+
     def submit(*args):
-        submitted = service.submit(*args)
+        submitted = original_submit(*args)
         if fault == "inner":
             field(
                 service.docs["66666666-6666-4666-8666-666666666666"],
@@ -1346,7 +1355,7 @@ async def test_readback_identity(service, fault):
         service.etags[original.upper()] = "new"
         return submitted
 
-    service.hmc.submit_job.side_effect = submit
+    service.submit = submit
     outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and "identity" in outcome.error
 
@@ -1402,27 +1411,21 @@ async def test_captured_save_requires_consistent_feed_names(service, duplicate):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fault", ["failed", "code", "error", "partial", "nested-error"]
+    "old,new",
+    [
+        ("COMPLETED_OK", "FAILED_TO_START"),
+        (">0<", ">1<"),
+        ("<Status>", "<ErrorData>private</ErrorData><Status>"),
+        (
+            "</Results>",
+            "<JobParameter><ParameterName>result</ParameterName></JobParameter></Results>",
+        ),
+        ("</Results>", "<ErrorData>private</ErrorData></Results>"),
+    ],
 )
-async def test_captured_save_refuses_contradictory_submission(service, fault):
+async def test_captured_save_refuses_contradictory_submission(service, old, new):
     service.terminal_xml = fresh_xml("new")
-
-    def submit(*args):
-        entry = service.submit(*args)
-        resource = entry["Resource"]
-        if fault == "failed":
-            resource["Status"] = "FAILED_TO_START"
-        elif fault == "code":
-            resource["Results"]["JobParameter"][0]["ParameterValue"] = "1"
-        elif fault == "partial":
-            resource["Results"]["JobParameter"].pop()
-        elif fault == "nested-error":
-            resource["Results"]["ErrorData"] = "private"
-        else:
-            resource["ErrorData"] = "private"
-        return entry
-
-    service.hmc.submit_job.side_effect = submit
+    service.submitted_xml = service.terminal_xml.replace(old, new)
     outcome = await fresh_save(service)
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
@@ -1439,6 +1442,11 @@ async def test_captured_save_refuses_contradictory_submission(service, fault):
         ("SaveCurrentConfig</", "PowerOn</"),
         ("LogicalPartition</", "VirtualIOServer</"),
         ("do/SaveCurrentConfig", "do/PowerOn"),
+        (
+            'do/SaveCurrentConfig" rel="via"/>',
+            'do/PowerOn" rel="via">PowerOn</RequestURL>',
+        ),
+        (">new<", "> new <"),
         (">new<", ">other<"),
         (
             "</JobParameters>",
@@ -1452,24 +1460,22 @@ async def test_captured_save_refuses_contradictory_submission(service, fault):
 async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new):
     valid = fresh_xml("new")
     first = valid.split("<Results>")[0] + "</JobResponse></content></entry>"
-    first = first.replace("COMPLETED_OK", "RUNNING").replace(old, new)
+    running = first.replace("COMPLETED_OK", "RUNNING")
+    first = running.replace(old, new)
     service.terminal_xml = valid
     if interim:
         monkeypatch.setattr("asyncio.sleep", AsyncMock())
         request = httpx.Request("GET", "https://hmc.test/rest/api/uom/jobs/job-1")
         service.hmc._request.side_effect = [
-            httpx.Response(200, text=body, request=request) for body in (first, valid)
+            httpx.Response(200, text=body, request=request)
+            for body in (first, running, valid)
         ]
     else:
-
-        def submit(*args):
-            service.submit(*args)
-            return parse_hmc_feed(first, "job")[0]
-
-        service.hmc.submit_job.side_effect = submit
+        service.submitted_xml = first
 
     outcome = await fresh_save(service)
     assert outcome.execution == ("unknown" if old else "completed")
+    assert service.hmc._submit_job_response.await_count == 1
     if interim or old != ">job-1<":
         assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
-        assert service.hmc._request.await_count == 1 + interim
+        assert service.hmc._request.await_count == (3 if interim else 1)
