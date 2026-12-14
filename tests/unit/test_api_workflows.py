@@ -35,6 +35,7 @@ from lifecycle_fixtures import (
 )
 from lpar.test_provision_install import REQUEST as INSTALL
 from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
+from unit.test_api_media import repository
 
 from hmcpctl import _api_workflows as workflows
 from hmcpctl.documents.lpar import LparResources
@@ -42,6 +43,7 @@ from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.store import OperationRefused
 from hmcpctl.operations.lpar.decommission import operation as teardown
+from hmcpctl.operations.lpar.decommission import storage as cleanup
 from hmcpctl.operations.lpar.decommission.core import unmap_key
 from hmcpctl.operations.lpar.provisioning import operation as provision
 from hmcpctl.operations.lpar.provisioning.core import (
@@ -933,6 +935,79 @@ async def test_delete_owned_disk_proof(mock_hmc, valid):
         assert (resumed.outcome, resumed.effects[0].status) == (
             ("completed", "applied") if valid else ("needs_attention", "uncertain")
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media", [False, True])
+@pytest.mark.parametrize("mutation", ["partial", "different", "changed", "success"])
+async def test_cleanup_checks_actual_group_document(
+    mock_hmc, monkeypatch, media, mutation
+):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
+    complete = vios().replace(
+        "</VirtualIOServer>", "<VirtualFibreChannelMappings/></VirtualIOServer>"
+    )
+    mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping").respond(
+        200, text=complete
+    )
+    mock_hmc.get(MAPS).respond(200, text=vios())
+    target = (
+        cleanup.OwnedItem(cleanup.MEDIA_LEDGER, VIOS, "seed.iso")
+        if media
+        else cleanup.OwnedItem(cleanup.DISK_LEDGER, VIOS, "work", GROUP)
+    )
+    keep = ("keep", "disk-two")
+    source = repository("seed.iso") if media else group(("work", "disk-one"), keep)
+    after = repository() if media else group(keep)
+    mock_hmc.get(GROUPS).respond(200, text=feed(source))
+    post = mock_hmc.post(VG).respond(200)
+    reads = 0
+
+    def detail(_request):
+        nonlocal reads
+        reads += 1
+        headers = {"ETag": "current"}
+        body = source
+        if post.called:
+            body = after
+        elif reads > 1:
+            if mutation == "partial":
+                headers["Content-Range"] = "items 0-0/2"
+            elif mutation == "different":
+                body = source.replace(GROUP, OTHER)
+            elif mutation == "changed":
+                body = source.replace("disk-2" if media else "disk-one", "replacement")
+        return httpx.Response(200, text=body, headers=headers)
+
+    mock_hmc.get(VG).mock(side_effect=detail)
+
+    async def body(ctx):
+        ctx.guard(SYSTEM, LPAR)
+        ctx.ledger_add("test", target.kind, SYSTEM, LPAR, target.identity())
+        retained, _ = await cleanup.clean_storage(
+            hmc, ctx, SYSTEM, LPAR, authorized_vios=frozenset({VIOS})
+        )
+        assert not retained
+        return engine.BodyResult("completed")
+
+    async with client() as hmc:
+        checks = teardown.decommission_classifiers(lambda *_: nullcontext(hmc))
+        result = await workflows._run(
+            hmc,
+            dataclasses.replace(_REQUEST, tool=teardown.TOOL_NAME),
+            "none",
+            body,
+            checks,
+        )
+        assert reads >= 2
+        if mutation == "success":
+            assert result.outcome == "completed"
+            assert post.call_count == 1 and b"keep" in post.calls[0].request.content
+            assert target.name.encode() not in post.calls[0].request.content
+        else:
+            assert not post.called and result.outcome == "needs_attention"
+        assert bool(cleanup.owned_items(SYSTEM, LPAR)[0]) == (mutation != "success")
 
 
 @pytest.mark.asyncio

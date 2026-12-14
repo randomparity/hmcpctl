@@ -381,12 +381,31 @@ async def assess(
     return Assessment(tuple(plans), tuple(retained))
 
 
-def _delete_write(hmc: HMCClient, plan: Plan) -> Write:
+def _delete_write(
+    hmc: HMCClient, plan: Plan, *, strict_system: str | None = None
+) -> Write:
     item = plan.item
 
     async def write() -> Mapping[str, Any]:
         try:
-            if item.kind == DISK_LEDGER:
+            if strict_system is not None:
+                from hmcpctl._api_media import delete_optical_media
+                from hmcpctl._api_storage_mutations import delete_virtual_disk
+
+                # The exact group edited for POST must still match its fresh listing.
+                delete = (
+                    delete_virtual_disk
+                    if item.kind == DISK_LEDGER
+                    else delete_optical_media
+                )
+                await delete(
+                    hmc,
+                    item.vios_uuid,
+                    plan.vg_uuid,
+                    item.name,
+                    system_name_or_uuid=strict_system,
+                )
+            elif item.kind == DISK_LEDGER:
                 await hmc.delete_virtual_disk(item.vios_uuid, plan.vg_uuid, item.name)
             else:
                 await hmc.delete_optical_media(item.vios_uuid, plan.vg_uuid, item.name)
@@ -431,12 +450,13 @@ async def clean_storage(
     allowed = tuple(i for i in items if i.vios_uuid in authorized_vios)
     kept = [*retained]
     kept.extend(i.entry(reason="not_authorized") for i in items if i not in allowed)
+    strict = getattr(journal, "inline", False)
     assessment = await assess(
         hmc,
         system_uuid,
         partition_uuid,
         allowed,
-        strict=getattr(journal, "inline", False),
+        strict=strict,
     )
     kept.extend(assessment.retained)
     refused = []
@@ -454,7 +474,7 @@ async def clean_storage(
                 delete_key(item),
                 DELETE_KINDS[item.kind],
                 _target(item, plan.vg_uuid),
-                _delete_write(hmc, plan),
+                _delete_write(hmc, plan, strict_system=system_uuid if strict else None),
             )
         except EffectNotApplied:
             refused.append(item)
