@@ -11,6 +11,13 @@ call_6d051ffaf437410caef78c8c140679bb; that authority is not technical feasibili
 Reserved by the campaign for #1724 before creation; reservation unchanged under design-only
 claim q1724-bf8fb6bd and WORK:SCOPE comment 6334528021.
 
+Clarified 2026-12-14 for [#1867](https://github.com/randomparity/hmcpctl/issues/1867).
+The [fresh-save decision](../workflow/specs/2026-12-14-fresh-profile-job-design.md)
+accepts the captured V10R3 zero-only result only with a fully bound fresh LPAR save and
+unique contained readback. Configuration verification remains independent. The observed
+response does not establish this contract for force-save, VIOS or default changes.
+Fixed-revision hardware proof remains open.
+
 ## Context
 
 Saved profiles, running configuration and persistent profile synchronization are distinct
