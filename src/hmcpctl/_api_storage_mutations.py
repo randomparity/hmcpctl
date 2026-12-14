@@ -23,8 +23,9 @@ from hmcpctl.client import (
 from hmcpctl.client import (
     mapping_inventory as mappings,
 )
+from hmcpctl.client._response_text import observed_payload
 from hmcpctl.client.core import HMCClient
-from hmcpctl.client.volume_group_inventory import _UOM, _one, _scalar
+from hmcpctl.client.volume_group_inventory import _UOM, _one, _path, _reference, _scalar
 from hmcpctl.client.volume_group_lifecycle import _physical_paths, parent_system
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.storage import (
@@ -44,8 +45,12 @@ from hmcpctl.operations.lpar.ownership import (
     check_override,
 )
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
-from hmcpctl.operations.storage.resources import selected_group, storage_partition
-from hmcpctl.xmlutil import ATOM_NS, leaf_text
+from hmcpctl.operations.storage.resources import (
+    group_inventory,
+    selected_group,
+    storage_partition,
+)
+from hmcpctl.xmlutil import ATOM_NS, element_to_dict, leaf_text
 
 _Row = dict[str, Any]
 
@@ -442,6 +447,20 @@ async def create_virtual_disk(
     system_name_or_uuid: str | None = None,
 ) -> StorageMutationResult:
     """Create a fresh disk in a writer-serialized volume group."""
+    _, _, response = await _submit_disk(
+        hmc, vios_name_or_uuid, vg_uuid, name, capacity_mib, system_name_or_uuid
+    )
+    return _result(hmc, response, "VolumeGroup", removal=False)
+
+
+async def _submit_disk(
+    hmc: HMCClient,
+    vios_name_or_uuid: str,
+    vg_uuid: str,
+    name: str,
+    capacity_mib: int,
+    system_name_or_uuid: str | None,
+) -> tuple[_Group, ET.Element, httpx.Response]:
     _name(name)
     if type(capacity_mib) is not int:
         raise ValueError("Pass an integer capacity_mib in whole GiB.")
@@ -455,7 +474,76 @@ async def create_virtual_disk(
     _, response = await wire._post_group(
         hmc, group.server.uuid, group.uuid, node, "create_virtual_disk", etag
     )
-    return _result(hmc, response, "VolumeGroup", removal=False)
+    return group, node, response
+
+
+def _returned_disk(
+    response: httpx.Response, system: str, name: str, capacity_mib: int
+) -> tuple[_Row, VirtualDiskIdentity]:
+    url = response.request.url
+    if (
+        response.status_code not in (200, 201)
+        or "link" in response.headers
+        or "content-range" in response.headers
+    ):
+        raise ValueError("Incomplete disk acknowledgement")
+    for header in ("location", "content-location"):
+        if header in response.headers and _reference(
+            response.headers[header], str(url), ""
+        ) != _path(url.path):
+            raise ValueError("Unexpected volume group in disk acknowledgement")
+    [(node, returned)] = inventory._document_rows(
+        response,
+        "VolumeGroup",
+        observed_payload(response, url.path),
+        collection=False,
+    )
+    inventory.group_system([returned], system)
+    inventory._disks(node, returned["Resource"])
+    disks = _collection(returned)
+    inventory._duplicates(d.unique_device_id for d in disks if d.unique_device_id)
+    [created] = [disk for disk in disks if disk.name == name]
+    if created.capacity_mib != capacity_mib:
+        raise ValueError("Conflicting disk capacity")
+    return returned, created
+
+
+async def _provision_disk(
+    hmc: HMCClient,
+    vios: str,
+    group_uuid: str,
+    name: str,
+    capacity_mib: int,
+    system: str,
+) -> str:
+    """Require a synchronous receipt and fresh inventory to agree before claiming ownership."""
+    group, edited, response = await _submit_disk(
+        hmc, vios, group_uuid, name, capacity_mib, system
+    )
+    try:
+        returned, created = _returned_disk(response, system, name, capacity_mib)
+        fresh = await group_inventory(hmc, group.server.uuid, system)
+        [current] = [row for row in fresh if row["UUID"].lower() == group.uuid.lower()]
+        known: dict[str, str] = {}
+        for resource in (
+            group.listed["Resource"],
+            element_to_dict(edited),
+            returned["Resource"],
+            current["Resource"],
+        ):
+            if not isinstance(resource, dict):
+                raise HMCError(
+                    "Missing volume group document. Reconcile disk creation."
+                )
+            inventory._check_group_identity(group.listed["Resource"], resource)
+            inventory._remember_identity(known, system, resource)
+        if not created.unique_device_id or created not in _collection(current):
+            raise ValueError("The acknowledged disk differs from fresh inventory.")
+        return created.unique_device_id
+    except inventory._INVALID as exc:
+        raise HMCError(
+            "Unverified disk creation. Reconcile the volume group before continuing."
+        ) from exc
 
 
 def _reject_references(rows: tuple[_Row, ...], disk: VirtualDiskIdentity) -> None:

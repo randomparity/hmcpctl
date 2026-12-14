@@ -139,7 +139,9 @@ wheel. Run the local verification recipes and all-files hooks.
     Use existing typed errors and curated journal warnings.
   - Execute the producer directly with a mode-0600 request file in a private
     mode-0700 directory. Remove `HMC_*` variables from its environment,
-    limit stdout to 64 KiB and terminate a build that exceeds one hour.
+    limit stdout to 64 KiB and fail the operation after one hour. The
+    timeout targets the local producer process group. A separately managed
+    build can continue publishing the ISO after timeout under ADR 0324.
   - Require an allowlisted HTTP(S) source and reject redirects. Bound the
     download and compare its SHA-256 and byte count with the values bound
     to the installation request before uploading. The operator remains

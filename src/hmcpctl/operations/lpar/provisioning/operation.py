@@ -1270,18 +1270,19 @@ class _Run:
 
     async def _write_disk(self, capacity_mib: int) -> dict[str, Any]:
         storage = self.request.storage
+        device_id = None
         if self.ctx.inline:
-            from hmcpctl._api_storage_mutations import create_virtual_disk
+            from hmcpctl._api_storage_mutations import _provision_disk
 
             if self.ctx.partition is None or not storage.vg_uuid:
                 raise HMCError("Missing guarded partition or disk group.")
-            await create_virtual_disk(
+            device_id = await _provision_disk(
                 self.hmc,
                 storage.vios_uuid,
                 storage.vg_uuid,
                 storage.storage_name,
                 capacity_mib,
-                system_name_or_uuid=self.ctx.partition[0],
+                self.ctx.partition[0],
             )
         else:
             await _create_disk(self.hmc, storage, capacity_mib)
@@ -1290,6 +1291,7 @@ class _Run:
             "vg_uuid": (storage.vg_uuid or "").lower(),
             "disk_name": storage.storage_name,
             "capacity_mib": capacity_mib,
+            **({"device_id": device_id} if device_id is not None else {}),
         }
 
     async def _write_storage(self, lpar_uuid: str) -> dict[str, Any]:
@@ -1694,11 +1696,8 @@ def _confirmed_disk(
     effect: EffectRecord, storage: ProvisionStorage, device: str
 ) -> bool:
     evidence = effect.identity or {}
-    if effect.status == "applied":
+    if effect.status in ("applied", "intended"):
         return evidence.get("device_id") == device
-    if effect.status == "intended":
-        # Only the live post-write verification receives the returned identity.
-        return evidence.get("disk_name") == storage.storage_name
     # The caller's job check requires a successful completion for a disk creation.
     prefix = "/rest/api/uom/VirtualIOServer/"
     path = str(evidence.get("submitted_path"))

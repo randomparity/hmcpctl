@@ -866,6 +866,92 @@ async def test_disk_ownership_and_mapping(mock_hmc, monkeypatch, fault):
     await _exercise_disk_legs(fault, create, listings, full, attach)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "matching",
+        "created",
+        "group",
+        "vios",
+        "system",
+        "disk",
+        "size",
+        "name",
+        "missing",
+        "no_body",
+        "missing_id",
+        "duplicate",
+        "wrong_link",
+        "location",
+        "partial",
+        "serial",
+        "renamed_group",
+        "fresh_name",
+        "fresh_serial",
+    ],
+)
+async def test_disk_acknowledgement(mock_hmc, monkeypatch, fault):
+    fleet(mock_hmc, monkeypatch)
+    create, listings, full = _disk_create_inventory(mock_hmc, None)
+    attach = _mapping_inventory(mock_hmc, None)
+    serial = "<GroupSerialID>serial-one</GroupSerialID>"
+    with_serial = full.replace("<GroupName>", serial + "<GroupName>")
+    bodies = {
+        "group": full.replace(GROUP, OTHER),
+        "vios": full.replace(VIOS, OTHER),
+        "system": full.replace(SYSTEM, OTHER),
+        "disk": full.replace("disk-one", "another"),
+        "size": full.replace("<DiskCapacity>2", "<DiskCapacity>3"),
+        "name": full.replace("work", "another"),
+        "missing": group(),
+        "no_body": "",
+        "missing_id": full.replace("<UniqueDeviceID>disk-one</UniqueDeviceID>", ""),
+        "duplicate": group(("work", "disk-one"), ("work", "disk-two")),
+        "wrong_link": full.replace(
+            "<content>",
+            f'<link rel="SELF" href="{VG.replace(GROUP, OTHER)}"/><content>',
+        ),
+        "serial": with_serial,
+        "renamed_group": full.replace(">group<", ">another<"),
+        "fresh_serial": with_serial,
+    }
+    response = bodies.get(fault, full)
+    if fault == "serial":
+        mock_hmc.get(VG).respond(
+            200,
+            text=group().replace(
+                "<GroupName>", serial.replace("one", "two") + "<GroupName>"
+            ),
+            headers={"ETag": "before"},
+        )
+    if fault in {"fresh_name", "fresh_serial"}:
+        changed = (
+            full.replace(">group<", ">new<")
+            if fault == "fresh_name"
+            else with_serial.replace("serial-one", "serial-two")
+        )
+        listings.mock(
+            side_effect=lambda _r: httpx.Response(
+                200, text=feed(changed if create.called else group())
+            )
+        )
+    headers = {
+        "location": {"Location": VG.replace(GROUP, OTHER)},
+        "created": {"Location": VG},
+        "partial": {"Content-Range": "bytes 1-100/200"},
+    }
+    create.respond(
+        201 if fault == "created" else 200,
+        text=response,
+        headers=headers.get(fault, {}),
+    )
+    valid = fault in ("matching", "created")
+    await _exercise_disk_legs(
+        None if valid else "conflict", create, listings, full, attach
+    )
+
+
 def _disk_create_inventory(mock_hmc, fault):
     server = vios().replace(VIOS, OTHER) if fault == "other_vios" else vios()
     mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(server))
@@ -905,8 +991,10 @@ def _disk_create_inventory(mock_hmc, fault):
         if not create.called:
             return httpx.Response(200, text=feed(empty))
         current = full
-        if fault == "replaced" and listings.call_count >= 2:
-            current = full.replace("disk-one", "disk-two")
+        if fault == "replaced":
+            with store.session() as conn:
+                if store.ledger_entries(conn, provision.DISK_LEDGER, SYSTEM):
+                    current = full.replace("disk-one", "disk-two")
         return httpx.Response(200, text=feed(current))
 
     listings = mock_hmc.get(GROUPS).mock(side_effect=listing)
@@ -956,7 +1044,13 @@ async def _exercise_disk_legs(fault, create, listings, full, attach):
             return engine.BodyResult("completed" if completed else "needs_attention")
 
         first = await workflows._run(hmc, op, "none", write, checks)
-        if not create.called:
+        if fault == "conflict":
+            assert first.outcome == "needs_attention"
+            assert (
+                first.effects[-1].key == "disk"
+                and first.effects[-1].status == "uncertain"
+            )
+        if not create.called or fault == "conflict":
             listings.respond(200, text=feed(full))
         if fault == "job_wrong_group":
             effect = first.effects[-1]
@@ -976,7 +1070,9 @@ async def _exercise_disk_legs(fault, create, listings, full, attach):
                 )
         if first.state != "terminal":
             resumed = dataclasses.replace(op, original_operation_id=first.operation_id)
-            await workflows._run(hmc, resumed, "resume", write, checks)
+            second = await workflows._run(hmc, resumed, "resume", write, checks)
+            if fault == "conflict":
+                assert second.outcome == "needs_attention"
         with store.session() as conn:
             ledger = store.ledger_entries(conn, provision.DISK_LEDGER, SYSTEM)
         assert create.call_count == int(
