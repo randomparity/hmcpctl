@@ -913,6 +913,7 @@ def test_the_scan_finds_every_known_site(scanned_modules):
 
     assert by_label["-i"] == {
         "_fixture_commands",
+        "_label_probe",
         "set_vios_boot_order",
         "admit_boot_payloads",
         "_native",
