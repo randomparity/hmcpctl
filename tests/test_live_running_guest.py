@@ -442,7 +442,12 @@ class Guest:
         if fault == "unobserved":
             self.mutate(self.values, fault)
         else:
+            from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
+
             await self.b.hmc.get_logical_partition(SOURCE)
+            count = {"no-guard": 0, "two-guards": 2}.get(fault, 1)
+            for _ in range(count):
+                await authorize_lpar_mutation(self.b.hmc, "sys-R1", "source-R1")
             values = LparResources(**self.values)
             await self.b.hmc.update_logical_partition(
                 SOURCE,
@@ -858,6 +863,8 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("pending", 3),
         ("wrong-id", 3),
         ("unobserved", 1),
+        ("no-guard", 1),
+        ("two-guards", 1),
         ("duplicate-observation", 1),
         ("post-detail", 1),
         ("stale-cpu", 3),
@@ -882,6 +889,8 @@ async def test_uncertainty_never_replays_or_compensates(guest, fault, step):
     g.fault, g.fault_at = fault, step
     assert await g.run() == 1
     assert len(g.writes) == step
+    if fault in ("no-guard", "two-guards"):
+        assert "POST" not in g.raw_calls
     rows = json.loads(g.results.read_text())["results"]
     assert len([r for r in rows if r["tool"] == "guest intent"]) == step
     assert len([r for r in rows if r["tool"] == "guest readback"]) == step - 1
@@ -1148,6 +1157,8 @@ async def test_original_detail_identity(guest, fault):
         (None, "?group=Advanced"),
         (None, "?group=Other"),
         ("latin1", ""),
+        ("native-blank", ""),
+        ("native-duplicate", ""),
         ("GET-foreign-owner", ""),
         ("GET-malformed-owner", ""),
         ("GET-duplicate-owner", ""),
@@ -1196,6 +1207,19 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
     g = guest
     await g.preflight()
     g.use_mcp = True
+    if fault in ("native-blank", "native-duplicate"):
+        description = (
+            ""
+            if fault == "native-blank"
+            else (
+                "[hmcpctl owner:hmcpctl created:2026-10-26] "
+                "[hmcpctl owner:foreign created:2026-10-26]"
+            )
+        )
+        monkeypatch.setattr(
+            "hmcpctl.operations.lpar.ownership.get_lpar_description",
+            AsyncMock(return_value=description),
+        )
     monkeypatch.setattr(runner, "served_client", g.real_client)
     monkeypatch.setattr(runner, "served_schemas", g.real_schemas)
     g.raw_fault, g.query = fault, query
@@ -1244,6 +1268,21 @@ async def test_strict_native_quantities(guest, fault):
     with pytest.raises(guest.arm.ERRORS):
         await guest.recover()
     assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+async def test_owner_witness_is_limited_to_one_guest_and_attempt(guest):
+    from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
+
+    hmc = guest.b.hmc
+    guest.b.owner.side_effect = None
+    guest.b.owner.return_value = ""
+    with guest.arm.observe(fixture_data(), guest.hmc, {"detail": {}}):
+        await authorize_lpar_mutation(hmc, "elsewhere", "source-R1")
+        await authorize_lpar_mutation(hmc, "sys-R1", "another")
+        with pytest.raises(ValueError, match="matching guest ownership"):
+            await authorize_lpar_mutation(hmc, "sys-R1", "source-R1")
+    await authorize_lpar_mutation(hmc, "sys-R1", "source-R1")
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import stat
 import subprocess  # nosec B404 — candidate check failures only
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from decimal import Decimal
@@ -18,7 +19,10 @@ from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.observation import MEMORY_FIELDS, contained_partition
-from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_owner
+from hmcpctl.operations.lpar.ownership import (
+    _observe_mutation_owner,
+    parse_lpar_ownership_owner,
+)
 from hmcpctl.operations.lpar.processors import current as processors
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
@@ -570,7 +574,7 @@ def _original(response, path, f, base_url):
     return data, resource
 
 
-_DOCUMENTS = ["detail", "GET", "POST"]
+_OBSERVATIONS = ["detail", "owner", "GET", "POST"]
 
 
 def _expected_state(state, stage):
@@ -595,19 +599,29 @@ def _check_configuration(entry, expected):
         )
 
 
+@contextmanager
 def observe(f, hmc_config, seen, *, state=None):
     """Share one ordered response witness with the in-process MCP server."""
 
+    def require_owner(description):
+        owner = parse_lpar_ownership_owner(description)
+        if description.count("[hmcpctl") != 1 or owner != (
+            hmc_config.agent_id or "hmcpctl"
+        ):
+            raise ValueError("ST39 requires one matching guest ownership stamp")
+
+    def native_owner(description):
+        if list(seen) != ["detail"]:
+            raise ValueError("ST39 requires one native ownership read after detail")
+        require_owner(description)
+        seen["owner"] = {}
+
     def check(response, path):
         checked = _original(response, path, f, hmc_config.base_url)
-        description = _api_xml.scalar(checked[1], "Description") or ""
-        if description.count("[hmcpctl") != 1 or parse_lpar_ownership_owner(
-            description
-        ) != (hmc_config.agent_id or "hmcpctl"):
-            raise ValueError("ST39 requires one matching guest ownership stamp")
+        require_owner(_api_xml.scalar(checked[1], "Description") or "")
         stage = response.request.method if "?" in path else "detail"
-        if list(seen) + [stage] != _DOCUMENTS[: len(seen) + 1]:
-            raise ValueError("ST39 guest documents are duplicated or out of order")
+        if list(seen) + [stage] != _OBSERVATIONS[: len(seen) + 1]:
+            raise ValueError("ST39 guest observations are duplicated or out of order")
         policy = _cpu_policy(checked[1])
         if state is not None:
             expected = _expected_state(state, stage)
@@ -617,7 +631,11 @@ def observe(f, hmc_config, seen, *, state=None):
         seen[stage] = policy
         return checked
 
-    return _observe_partition(f["uuid"], check)
+    with (
+        _observe_partition(f["uuid"], check),
+        _observe_mutation_owner(f["system_name"], f["name"], native_owner),
+    ):
+        yield
 
 
 async def _write(client, state, resources):
@@ -643,7 +661,7 @@ async def _write(client, state, resources):
     location = attempt["baseline"]["peer"]["change_location"]
     if (
         status != "PASS"
-        or list(state.dlpar_documents) != _DOCUMENTS
+        or list(state.dlpar_documents) != _OBSERVATIONS
         or not isinstance(data, dict)
         or not processor_move._same(data.get("UUID"), f["uuid"], "UUID")
         or data.get("change_location") != location

@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +43,22 @@ if TYPE_CHECKING:
 __all__ = ["list_lpar_ownership", "set_lpar_ownership_description"]
 
 _logger = logging.getLogger(__name__)
+
+_OWNER_WITNESS: ContextVar[tuple[str, str, Callable[[str], None]] | None] = ContextVar(
+    "hmcpctl_owner_witness", default=None
+)
+
+
+@contextmanager
+def _observe_mutation_owner(
+    system: str, name: str, witness: Callable[[str], None]
+) -> Generator[None]:
+    """Allow an in-process verifier to require stronger evidence for one guest."""
+    token = _OWNER_WITNESS.set((system, name, witness))
+    try:
+        yield
+    finally:
+        _OWNER_WITNESS.reset(token)
 
 
 def _fleet_within_discovery_bound(systems: list[Any], lpar_label: str) -> list[Any]:
@@ -585,6 +604,9 @@ async def authorize_lpar_mutation(
     authorize_lpar_ownership_description(
         hmc, system_name, lpar_name, description, operation="lpar-mutation"
     )
+    witness = _OWNER_WITNESS.get()
+    if witness and witness[:2] == (system_name, lpar_name):
+        witness[2](description)
 
 
 async def resolve_lpar_ownership_names(

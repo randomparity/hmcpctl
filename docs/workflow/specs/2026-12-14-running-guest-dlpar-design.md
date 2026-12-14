@@ -54,8 +54,11 @@ detail document before reducing quantities and each Advanced ETag read and write
 reply before extracting the resource. Require one typed partition entry, agreeing
 UUIDs, name, numeric ID, type and any parent or SELF links. A matching SELF link
 may be bare or carry exactly `group=Advanced`. Reject duplicate or missing
-observations. Exercise real FastMCP dispatch with offline transport fixtures.
-Ordinary clients and the public signatures are unchanged.
+observations. A private witness on the existing ownership guard checks the
+guest's native description between the detail and Advanced reads. Require
+one matching ownership stamp on each document and that native read. No new
+SSH request is needed. Exercise real FastMCP dispatch with offline transport
+fixtures. Ordinary clients and the public signatures are unchanged.
 
 ### Effects
 
