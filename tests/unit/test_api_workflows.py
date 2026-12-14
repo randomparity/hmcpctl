@@ -661,6 +661,76 @@ async def test_provision_preview(mock_hmc, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["failure", "cancelled", "prior_power"])
+async def test_boot_baseline_recovery(mock_hmc, monkeypatch, fault):
+    reads = AsyncMock(
+        side_effect=[
+            asyncio.CancelledError()
+            if fault == "cancelled"
+            else ValueError("lost baseline"),
+            [],
+        ]
+    )
+    monkeypatch.setattr(provision, "list_lpar_refcodes", reads)
+    path = PART + "/do/PowerOn"
+    put = mock_hmc.put(path).respond(202, text=JOB)
+    async with client() as hmc:
+        checks = provision.provision_classifiers(INSTALL, lambda *_: nullcontext(hmc))
+
+        async def boot(ctx):
+            ctx.guard(SYSTEM, LPAR)
+            run = provision._Run(ctx, hmc, SYSTEM, INSTALL)
+
+            async def power():
+                await hmc.submit_job(path, "<JobRequest/>")
+                pytest.fail("power job not yielded")
+
+            async def recorded():
+                return {"job_id": "prior"}
+
+            key = "refcode_baseline"
+            target = "lpar:" + LPAR
+            if fault == "prior_power":
+                await ctx.effect(
+                    "power_on", provision.EFFECT_KINDS["power_on"], target, recorded
+                )
+            try:
+                await ctx.effect(
+                    key,
+                    provision.EFFECT_KINDS[key],
+                    target,
+                    lambda: run._write_baseline("frame", "lpar"),
+                )
+            except engine.EffectNotApplied:
+                return engine.BodyResult("needs_attention")
+            await ctx.effect(
+                "power_on", provision.EFFECT_KINDS["power_on"], target, power
+            )
+            pytest.fail("unexpected progress")
+
+        if fault == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await workflows._run(hmc, _REQUEST, "none", boot, checks)
+        else:
+            await workflows._run(hmc, _REQUEST, "none", boot, checks)
+        prior = engine.lookup(_REQUEST)
+        resumed = await workflows._run(
+            hmc,
+            dataclasses.replace(_REQUEST, original_operation_id=prior.operation_id),
+            "resume",
+            boot,
+            checks,
+        )
+        if fault == "prior_power":
+            assert reads.await_count == 1 and not put.called
+            assert resumed.outcome == "needs_attention"
+        else:
+            assert reads.await_count == 2 and put.call_count == 1
+            assert resumed.effects[0].status == "applied"
+            assert resumed.effects[1].identity["job_id"] == "J1"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("boot", ["immediate", "deferred"])
 async def test_provision_boot_observation(mock_hmc, monkeypatch, boot):
     fleet(mock_hmc, monkeypatch)

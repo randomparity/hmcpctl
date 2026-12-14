@@ -104,6 +104,7 @@ class Classification:
     status: Literal["applied", "not_applied", "needs_attention"]
     identity: Mapping[str, Any] | None = None
     reason: str | None = None
+    retry_read: bool = False
 
 
 Body = Callable[["OperationContext"], Awaitable[BodyResult]]
@@ -930,7 +931,7 @@ class OperationContext:
                 f"effect {effect.key} live check failed (",
                 "); retry resume",
             )
-        if self.inline and verdict.status != "applied":
+        if self.inline and verdict.status != "applied" and not verdict.retry_read:
             if verdict.identity is not None:
                 self._settle(effect.key, "uncertain", _check_identity(verdict.identity))
             return _warning(

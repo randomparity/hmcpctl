@@ -1704,9 +1704,18 @@ def provision_classifiers(
             )
         return Classification("applied", _mount_identity(vios, name, paths[0]))
 
-    async def baseline(_ctx: OperationContext, _effect: EffectRecord) -> Classification:
-        # A read: the power-on is recorded only after it settles (ADR 0326 Decision 3).
-        return Classification("not_applied")
+    async def baseline(ctx: OperationContext, effect: EffectRecord) -> Classification:
+        # An unsettled read may be repeated only before PowerOn intent (ADR 0326 D3).
+        if not ctx.inline:
+            return Classification("not_applied")
+        if (
+            effect.key != "refcode_baseline"
+            or ctx.partition is None
+            or effect.target != f"lpar:{ctx.partition[1]}"
+            or ctx.recorded("power_on") is not None
+        ):
+            return Classification("needs_attention")
+        return Classification("not_applied", retry_read=True)
 
     async def boot_order(ctx: OperationContext, effect: EffectRecord) -> Classification:
         mount = ctx.recorded("mount")
