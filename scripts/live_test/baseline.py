@@ -13,6 +13,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict, cast
+from xml.etree.ElementTree import Element
 
 from defusedxml import ElementTree as ET
 
@@ -28,7 +29,7 @@ from hmcpctl.ssh.sriov import (
     list_sriov_physical_port_rows,
 )
 from hmcpctl.ssh.transport import run_hmc_command
-from hmcpctl.xmlutil import ATOM_NS, leaf_text, parse_feed
+from hmcpctl.xmlutil import ATOM_NS, leaf_text, parse_atom_entry, parse_feed
 from live_test.arms.storage_lifecycle import volume_listing
 
 # Each table has exact fields and a structural identity; row order is immaterial.
@@ -306,18 +307,8 @@ async def read_resources(hmc: HMCClient, path: str, kind: str) -> list[_Resource
         ):
             raise ValueError("REST feed is malformed or incomplete")
     if kind == "VirtualIOServer":
-        # Conversion to a dictionary can alias a nested <text> element to the
-        # text of an attributed leaf, losing the original direct text.
-        path_to_media = ".//{*}VirtualSCSIMapping/{*}Storage/{*}VirtualOpticalMedia"
-        for medium in root.findall(path_to_media):
-            names = medium.findall("{*}MediaName")
-            if len(names) != 1 or len(names[0]) or not (names[0].text or "").strip():
-                raise ValueError(
-                    "VIOS optical mapping requires one nonblank MediaName leaf"
-                )
+        return [_vios_entry(root)]
     entries = parse_feed(raw)
-    if kind == "VirtualIOServer" and len(entries) != 1:
-        raise ValueError("VIOS read has no unique resource")
     if any(
         entry.get("ResourceType") != kind or not isinstance(entry.get("Resource"), dict)
         for entry in entries
@@ -326,7 +317,7 @@ async def read_resources(hmc: HMCClient, path: str, kind: str) -> list[_Resource
     return cast(list[_ResourceEntry], entries)
 
 
-def mapping_rows(resource: Mapping[str, object], vios_id: str) -> list[dict[str, str]]:
+def _mappings(resource: Mapping[str, object]) -> list[dict[str, object]]:
     collection = resource.get("VirtualSCSIMappings")
     if not isinstance(collection, dict):
         raise ValueError("VIOS read has no mapping container")  # noqa: TRY004 — invalid external document
@@ -335,11 +326,56 @@ def mapping_rows(resource: Mapping[str, object], vios_id: str) -> list[dict[str,
     mappings = collection.get("VirtualSCSIMapping", [])
     if isinstance(mappings, dict):
         mappings = [mappings]
-    if not isinstance(mappings, list):
-        raise ValueError("VIOS mapping collection is malformed")  # noqa: TRY004 — invalid external document
+    if not isinstance(mappings, list) or not all(
+        isinstance(item, dict) for item in mappings
+    ):
+        raise ValueError("VIOS mapping collection is malformed")
+    return mappings
+
+
+def _retain_optical_name(raw: Element, mapping: dict[str, object]) -> None:
+    media = raw.findall("{*}Storage/{*}VirtualOpticalMedia")
+    if not media:
+        return
+    if len(media) != 1:
+        raise ValueError("VIOS optical mapping requires a unique backing")
+    names = media[0].findall("{*}MediaName")
+    if len(names) != 1 or len(names[0]) or not (names[0].text or "").strip():
+        raise ValueError("VIOS optical mapping requires one nonblank MediaName leaf")
+    storage = mapping.get("Storage")
+    medium = storage.get("VirtualOpticalMedia") if isinstance(storage, dict) else None
+    if not isinstance(medium, dict):
+        raise ValueError("VIOS optical mapping requires a unique backing")  # noqa: TRY004 — invalid external document
+    # Normal XML projection drops bookkeeping attributes and trims text.
+    # Even those differences count in an independent before/after snapshot.
+    name = names[0]
+    medium["MediaName"] = (
+        {"@attrs": dict(name.attrib), "text": name.text} if name.attrib else name.text
+    )
+
+
+def _vios_entry(root: Element) -> _ResourceEntry:
+    entries = [root] if root.tag == f"{{{ATOM_NS}}}entry" else root.findall("{*}entry")
+    if len(entries) != 1:
+        raise ValueError("VIOS read has no unique resource")
+    contents = entries[0].findall("{*}content")
+    if len(contents) != 1 or len(contents[0]) != 1:
+        raise ValueError("VIOS read has no unique resource")
+    entry = parse_atom_entry(entries[0])
+    resource = entry["Resource"]
+    if entry["ResourceType"] != "VirtualIOServer" or not isinstance(resource, dict):
+        raise ValueError("REST read has incomplete resources")
+    # parse_atom_entry groups repeated child elements in document order.
+    raw = contents[0][0].findall("{*}VirtualSCSIMappings/{*}VirtualSCSIMapping")
+    for original, mapping in zip(raw, _mappings(resource), strict=True):
+        _retain_optical_name(original, mapping)
+    return cast(_ResourceEntry, entry)
+
+
+def mapping_rows(resource: Mapping[str, object], vios_id: str) -> list[dict[str, str]]:
     rows = []
-    for mapping in mappings:
-        server = mapping.get("ServerAdapter") if isinstance(mapping, dict) else None
+    for mapping in _mappings(resource):
+        server = mapping.get("ServerAdapter")
         required = (
             "AdapterName",
             "VirtualSlotNumber",
