@@ -565,17 +565,29 @@ def _original(response, path, f, base_url):
 _DOCUMENTS = ["detail", "GET", "POST"]
 
 
-def _check_prior(entry, expected):
-    # Reuse the independent CLI quantities from immediately before dispatch.
-    # The same ST61 comparison must hold on the exact tree chosen for editing.
+def _expected_state(state, stage):
+    if not state.results or state.results[-1]["tool"] != "guest intent":
+        raise ValueError("ST39 partition edit requires a current journaled intent")
+    recorded = state.results[-1]["data"]
+    for intent, after in _transitions(state.dlpar_attempt):
+        if processor_move._same(recorded, intent):
+            return after if stage == "POST" else intent["before"]
+    raise ValueError("ST39 guest request differs from the authorized transitions")
+
+
+def _check_configuration(entry, expected):
+    # Compare the observed REST fields against the journaled transition.
+    # The echo cannot replace the subsequent independent CLI and REST reads.
     cpu = processor_move.expected_oracle([expected])[0]["processors"]
     row = {key: str(value) for key, value in cpu.items()}
     actual = processors._snapshot(entry, expected["uuid"], row)
     if not processor_move._same(processor_move._encoded(actual), expected):
-        raise ValueError("ST39 guest configuration changed before the edit")
+        raise ValueError(
+            "ST39 guest configuration differs from the authorized transition"
+        )
 
 
-def observe(f, hmc_config, seen, *, journal=None):
+def observe(f, hmc_config, seen, *, state=None):
     """Share one ordered response witness with the in-process MCP server."""
 
     def check(response, path):
@@ -584,16 +596,11 @@ def observe(f, hmc_config, seen, *, journal=None):
         if list(seen) + [stage] != _DOCUMENTS[: len(seen) + 1]:
             raise ValueError("ST39 guest documents are duplicated or out of order")
         policy = _cpu_policy(checked[1])
-        if journal is not None:
-            if not journal or journal[-1]["tool"] != "guest intent":
-                raise ValueError(
-                    "ST39 partition edit requires a current journaled intent"
-                )
-            before = journal[-1]["data"]["before"]
-            if policy != before["cpu_policy"]:
+        if state is not None:
+            expected = _expected_state(state, stage)
+            if policy != expected["cpu_policy"]:
                 raise ValueError("ST39 guest CPU policy differs from the baseline")
-            if stage != "POST":
-                _check_prior(checked[0], before["peer"])
+            _check_configuration(checked[0], expected["peer"])
         seen[stage] = policy
         return checked
 

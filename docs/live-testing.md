@@ -1085,7 +1085,9 @@ intent for manual inspection. ST39 runs the inactive cases above and deletes
 the confirmed scratch partition without power actions.
 Only after cleanup and baseline comparison does it increase and restore memory,
 then increase and restore shared processor units. It journals each intent
-durably before transport. Each step requires fresh agreement between partition
+durably before transport. The response must already agree with the intended
+resource values. A delayed or contradictory reply stops the sequence even if a
+later read agrees. Each step requires fresh agreement between partition
 state and independent CLI runtime reads. Guest REST reads must report shared
 configured, current and runtime processor modes and matching current and runtime
 entitlement. Guest reads and write responses must preserve the original

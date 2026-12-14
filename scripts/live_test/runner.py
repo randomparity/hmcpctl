@@ -1374,7 +1374,7 @@ async def _execute_run(
                 state.dlpar_attempt["fixture"],
                 hmc_config,
                 state.dlpar_documents,
-                journal=state.results,
+                state=state,
             )
             if state.dlpar_attempt
             else nullcontext()

@@ -227,6 +227,26 @@ class Guest:
             )
         return data
 
+    def _echo_drift(self, resource):
+        cpu = resource["PartitionProcessorConfiguration"]
+        memory = resource["PartitionMemoryConfiguration"]
+        if self.raw_fault == "POST-cpu":
+            cpu["SharedProcessorConfiguration"]["DesiredProcessingUnits"] = "2.50"
+            current = cpu["CurrentSharedProcessorConfiguration"]
+            current["CurrentProcessingUnits"] = current["RuntimeProcessingUnits"] = (
+                "2.50"
+            )
+        elif self.raw_fault == "POST-memory":
+            memory["CurrentMemory"] = memory["RuntimeMemory"] = memory[
+                "DesiredMemory"
+            ] = "2560"
+        elif self.raw_fault == "POST-third" and len(self.writes) == 3:
+            memory["CurrentMemory"] = memory["RuntimeMemory"] = memory[
+                "DesiredMemory"
+            ] = "2304"
+        elif self.raw_fault == "POST-rmc":
+            resource["ResourceMonitoringControlState"] = "inactive"
+
     async def _guest_response(self, method, path, kwargs):
         detail = "?" not in path
         stage = "detail" if detail else method
@@ -251,6 +271,8 @@ class Guest:
         self._runtime_cpu(entry["Resource"], stage)
         if stage == "GET":
             self.advanced(entry["Resource"], fault)
+        if stage == "POST":
+            self._echo_drift(entry["Resource"])
         parent = SOURCE if fault == f"{stage}-parent" else SYSTEM
         inner = SYSTEM if fault == f"{stage}-uuid" else SOURCE
         data = xml.entry(
@@ -1100,6 +1122,10 @@ async def test_original_detail_identity(guest, fault):
         ("GET-runtime-sharing", ""),
         ("GET-runtime-invalid", ""),
         ("POST-runtime", ""),
+        ("POST-cpu", ""),
+        ("POST-memory", ""),
+        ("POST-third", ""),
+        ("POST-rmc", ""),
         ("GET-nested", ""),
         ("GET-attribute", ""),
         ("GET-namespace", ""),
@@ -1133,7 +1159,9 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
         await g.recover()
     else:
         expected = (
-            3 if fault == "restore" else int(bool(fault and fault.startswith("POST")))
+            3
+            if fault in ("restore", "POST-third")
+            else int(bool(fault and fault.startswith("POST")))
         )
         assert writes == expected
         with pytest.raises(g.arm.ERRORS):
