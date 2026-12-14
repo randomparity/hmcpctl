@@ -208,6 +208,74 @@ def test_mapping_capture():
     assert baseline.mapping_rows({"VirtualSCSIMappings": {"Metadata": {}}}, "100") == []
 
 
+def _optical_mapping(name):
+    from hmcpctl.xmlutil import parse_feed
+
+    raw = f"""<entry xmlns="http://www.w3.org/2005/Atom"><content>
+    <VirtualIOServer xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+    <VirtualSCSIMappings><VirtualSCSIMapping><ServerAdapter>
+    <AdapterName>adapter-R1</AdapterName><VirtualSlotNumber>10</VirtualSlotNumber>
+    <RemoteLogicalPartitionID>3</RemoteLogicalPartitionID><RemoteSlotNumber>11</RemoteSlotNumber>
+    </ServerAdapter><Storage><VirtualOpticalMedia>{name}</VirtualOpticalMedia></Storage>
+    <TargetDevice><VirtualOpticalTargetDevice><TargetName>target-R1</TargetName>
+    </VirtualOpticalTargetDevice></TargetDevice>
+    </VirtualSCSIMapping></VirtualSCSIMappings>
+    </VirtualIOServer></content></entry>"""
+    return parse_feed(raw)[0]["Resource"]
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        ('<MediaName ksv="V1_3_0">operator.iso</MediaName>', 0),
+        ('<MediaName ksv="V1_3_0">different.iso</MediaName>', 1),
+        ('<MediaName ksv="V1_3_1">operator.iso</MediaName>', 1),
+        ("<MediaName>operator.iso</MediaName>", 1),
+    ],
+)
+def test_compare_preserves_full_optical_backing(document, tmp_path, other, expected):
+    document["scope"]["vios_ids"] = [2]
+    document["tables"]["vios"] = [
+        {"id": "2", "name": "vios-R1", "uuid": "11111111-1111-1111-1111-111111111111"}
+    ]
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    name = '<MediaName ksv="V1_3_0">operator.iso</MediaName>'
+    rows = baseline.mapping_rows(_optical_mapping(name), "2")
+    document["tables"]["vios_mappings"] = rows
+    baseline.write_snapshot(before, document)
+    stored = json.loads(before.read_text())["tables"]["vios_mappings"][0]
+    assert json.loads(stored["backing"])["storage"]["VirtualOpticalMedia"][
+        "MediaName"
+    ] == {
+        "@attrs": {"ksv": "V1_3_0"},
+        "text": "operator.iso",
+    }
+    document["tables"]["vios_mappings"] = baseline.mapping_rows(
+        _optical_mapping(other), "2"
+    )
+    baseline.write_snapshot(after, document)
+    assert baseline.main(["compare", str(before), str(after)]) == expected
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        None,
+        " ",
+        {"text": "operator.iso"},
+        {"@attrs": {"ksv": "V1"}},
+        {"@attrs": {"ksv": "V1"}, "text": " "},
+        {"@attrs": {"ksv": "V1"}, "text": 3},
+        {"@attrs": {"ksv": 1}, "text": "operator.iso"},
+        {"@attrs": {}, "text": "operator.iso"},
+        {"@attrs": {"ksv": "V1"}, "text": "operator.iso", "child": "bad"},
+    ],
+)
+def test_optical_baseline_rejects_malformed_media_identity(leaf):
+    with pytest.raises(ValueError, match="no identity"):
+        baseline.validate_backing({"VirtualOpticalMedia": {"MediaName": leaf}}, {})
+
+
 def test_table_order(document):
     other = copy.deepcopy(document)
     extra = dict(other["tables"]["partitions"][0], lpar_id="3", name="lpar-R1")

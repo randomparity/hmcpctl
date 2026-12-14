@@ -28,7 +28,7 @@ from hmcpctl.ssh.sriov import (
     list_sriov_physical_port_rows,
 )
 from hmcpctl.ssh.transport import run_hmc_command
-from hmcpctl.xmlutil import ATOM_NS, parse_feed
+from hmcpctl.xmlutil import ATOM_NS, leaf_text, parse_feed
 from live_test.arms.storage_lifecycle import volume_listing
 
 # Each table has exact fields and a structural identity; row order is immaterial.
@@ -80,6 +80,24 @@ class _ResourceEntry(TypedDict):
     UUID: NotRequired[object]
 
 
+def _media_name(value: object) -> object:
+    """Read only the XML leaf shape without modifying the saved backing."""
+    if not isinstance(value, dict):
+        return value
+    attrs = value.get("@attrs")
+    if (
+        set(value) != {"@attrs", "text"}
+        or not isinstance(attrs, dict)
+        or not attrs
+        or not all(
+            isinstance(key, str) and key.strip() and isinstance(item, str)
+            for key, item in attrs.items()
+        )
+    ):
+        return None
+    return leaf_text(value)
+
+
 def validate_backing(storage: object, target: object) -> None:
     """A present backing needs one known resource and its local identity."""
     if storage == {} and isinstance(target, dict):
@@ -100,6 +118,8 @@ def validate_backing(storage: object, target: object) -> None:
         raise ValueError("VIOS mapping has unknown or missing backing variant")
     resource = storage[variants[0]]
     name = resource.get(fields[variants[0]]) if isinstance(resource, dict) else None
+    if variants[0] == "VirtualOpticalMedia":
+        name = _media_name(name)
     if not isinstance(name, str) or not name.strip():
         raise ValueError("VIOS mapping backing has no identity")
 
