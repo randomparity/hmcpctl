@@ -1067,3 +1067,13 @@ async def test_settings_baseline_refusal_precedes_creation(
     assert len(skipped) == 1
     assert (skipped[0]["subtask"], skipped[0]["tool"]) == (subtask, group)
     assert "run recovery" in str(skipped[0])
+
+
+@pytest.mark.asyncio
+async def test_release_config_records_real_attempts_only(monkeypatch, capsys):
+    state = await _run_dedicated(
+        monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""
+    )
+    messages = capsys.readouterr().out
+    assert all(f"ST39 {path} assignments" in messages for path in ("SR-IOV", "vNIC"))
+    assert all(row["status"] == "PASS" for row in state.results)

@@ -1050,3 +1050,249 @@ def test_deep_plan_json_refuses_without_traceback_or_phase_output(window):
     assert str(root) not in result.stderr
     assert not list(output.iterdir())
     assert not list(root.glob("test-results-*.json"))
+
+
+@pytest.fixture
+def directed(window, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    import run_release_window as command
+    from live_test import private_files
+
+    root, claims, output, env = window
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("HMC_NETBOOT_SERVER_ALLOWLIST", "192.0.2.10")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(private_files, "validate_deployed_candidate", lambda _: None)
+    directory = tmp_path.resolve() / ".hmcpctl-netboot-evidence" / "single-use"
+    directory.mkdir(mode=0o700, parents=True)
+    path = directory / "fixture.json"
+    fixture = {
+        "commit": git(root, "rev-parse", "HEAD"),
+        "tree": git(root, "rev-parse", "HEAD^{tree}"),
+        "host": env["HMC_HOST"],
+        "system": "11111111-1111-4111-8111-111111111111",
+        "partition": "22222222-2222-4222-8222-222222222222",
+        "vios": "33333333-3333-4333-8333-333333333333",
+        "vios_name": "vios",
+        "profile_uuid": "44444444-4444-4444-8444-444444444444",
+        "profile_name": "boot",
+        "disk": "disk",
+        "mapping_id": "vhost0/vtscsi0",
+        "nic_slot": 2,
+        "scsi_slot": 3,
+        "vlan": 1,
+        "netboot": {
+            "adapter_mac": "02:00:00:00:00:01",
+            "ip_address": "192.0.2.4",
+            "server_ip_address": "192.0.2.10",
+            "gateway": "192.0.2.1",
+            "subnet_mask": "255.255.255.0",
+        },
+        "initial_assignment": "fedora",
+        "release_selection": "centos_9le_stream",
+        "first_use_attested": True,
+        "exclusive_custody_attested": True,
+        "interface": "net0",
+        "interactive_install": True,
+    }
+    private_files.write(path, fixture, fresh=True)
+    with (root / ".env").open("a") as stream:
+        stream.write(
+            f"LIVE_TEST_NETBOOT_FIXTURE={path}\n"
+            "LIVE_TEST_PARTITION_PROFILE_TARGET=disposable\n"
+            "LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW=true\n"
+            "LIVE_TEST_PARTITION_PROFILE_MEMORY_MIB=512\n"
+        )
+    selected = json.loads(claims.read_text())
+    selected["arms"] = ["lpar-netboot", "partition-profiles"]
+    claims.write_text(json.dumps(selected))
+
+    def prepare():
+        return (
+            command.prepare(Namespace(plan=claims)),
+            path,
+            command.Execution(root, output),
+        )
+
+    return prepare
+
+
+@pytest.mark.parametrize(
+    ("setting", "before", "after"),
+    [
+        ("HMC_VERIFY_SSL", "true", "false"),
+        ("HMC_SSH_VERIFY_HOST_KEY", "true", "false"),
+        ("HMC_PORT", "443", None),
+        ("HMC_CERT_FINGERPRINT", ":".join(["ba"] * 32), None),
+        ("HMC_CA_BUNDLE", "approved.pem", "changed.pem"),
+        ("HMC_TRUST_SYSTEM_STORE", "true", "false"),
+        ("SSL_CERT_FILE", "approved.pem", "changed.pem"),
+        ("SSL_CERT_DIR", "approved-certs", "changed-certs"),
+    ],
+)
+def test_named_release_arms_bind_effective_connection(
+    directed, monkeypatch, tmp_path, window, setting, before, after
+):
+    import run_release_window as command
+
+    for key in (
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "HMC_CA_BUNDLE",
+        "HMC_CERT_FINGERPRINT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HMC_VERIFY_SSL", "true")
+    monkeypatch.setenv("HMC_PASSWORD", "offline-private-value")
+    monkeypatch.setenv(setting, before)
+    reviewed, _, _ = directed()
+    assert "offline-private-value" not in json.dumps(reviewed["authorization"])
+    approval = tmp_path / "authorization.json"
+    approval.write_text(
+        json.dumps(dict(reviewed["authorization"], authorized=True, vios_access=True))
+    )
+    command.authorize(reviewed, approval)
+    if after is None:
+        monkeypatch.delenv(setting)
+    else:
+        monkeypatch.setenv(setting, after)
+    changed, _, _ = directed()
+    with pytest.raises(
+        command.WindowError, match="authorization does not exactly match"
+    ):
+        command.authorize(changed, approval)
+    for arm in reviewed["authorization"]["arms"]:
+        with pytest.raises(command.WindowError, match="configuration changed"):
+            command._command(arm, reviewed)
+    _, claims, output, _ = window
+    monkeypatch.setattr(
+        command.Execution, "run", lambda *a, **kw: pytest.fail("unexpected phase")
+    )
+    assert (
+        command.main(
+            [
+                "--plan",
+                str(claims),
+                "--output-dir",
+                str(output),
+                "--authorization",
+                str(approval),
+            ]
+        )
+        == 2
+    )
+    assert not list(output.iterdir())
+
+
+def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(
+    directed, monkeypatch
+):
+    import run_release_window as command
+
+    plan, path, execution = directed()
+    authorization = plan["authorization"]
+    assert authorization["arms"] == ["partition-profiles", "lpar-netboot"]
+    assert not authorization["vios_access"] and not authorization["authorized"]
+    assert not execution.phases
+    assert sorted(path.parent.iterdir()) == [path]
+    boundary = authorization["mutation_boundary"]
+    assert "disposable" in str(boundary["partition-profiles"])
+    assert "192.0.2.10" in str(boundary["lpar-netboot"])
+    settings = Path(".env")
+    settings.write_text(settings.read_text().replace("disposable", "different"))
+    with pytest.raises(command.WindowError):
+        command._command("partition-profiles", plan)
+    settings.write_text(settings.read_text().replace("WINDOW=true", "WINDOW=false"))
+    with pytest.raises(ValueError):
+        command._command("partition-profiles", plan)
+    original = json.loads(path.read_text())
+    for key, value in (("commit", "f" * 40), ("vlan", 2), ("host", "foreign.test")):
+        path.write_text(json.dumps({**original, key: value}))
+        with pytest.raises(ValueError):
+            command._command("lpar-netboot", plan)
+    path.write_text(json.dumps(original))
+    path.with_name("results-observations.json").touch()
+    with pytest.raises(ValueError):
+        command._command("lpar-netboot", plan)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "preflight",
+        "arm",
+        "restoration",
+        "cancel",
+        "recovery",
+        "inactive",
+        "noninteractive",
+    ],
+)
+def test_named_window_keeps_private_results_and_recovers_before_operator_power_change(
+    directed, monkeypatch, fault
+):
+    import pty
+
+    import run_release_window as command
+
+    plan, path, execution = directed()
+    plan["systems"] = []
+    calls = {}
+    master, slave = pty.openpty()
+
+    def run(label, args, **options):
+        calls[label] = args
+        if label == "lpar-netboot-arm":
+            if fault == "cancel":
+                execution.interrupt()
+            os.write(master, b"NO\n" if fault == "restoration" else b"RESTORED\n")
+        if label == "lpar-netboot-recovery":
+            assert options["recovery"]
+            os.write(master, b"NO\n" if fault == "inactive" else b"INACTIVE\n")
+        return label != f"lpar-netboot-{fault}"
+
+    monkeypatch.setattr(execution, "run", run)
+    with os.fdopen(master, "wb"), os.fdopen(slave, "r") as terminal:
+        if fault == "noninteractive":
+            with pytest.raises(command.WindowError):
+                command.run_window(plan, execution)
+            assert not calls
+            return
+        monkeypatch.setattr(sys, "stdin", terminal)
+        assert command.run_window(plan, execution) is (not fault)
+    assert calls["partition-profiles-arm"] == [
+        "scripts/live_profiles.py",
+        "--partition-lifecycle",
+    ]
+    assert list(calls)[:4] == [
+        "partition-profiles-preflight",
+        "partition-profiles-arm",
+        "partition-profiles-recovery",
+        "lpar-netboot-preflight",
+    ]
+    if fault == "preflight":
+        assert len(calls) == 4
+        return
+    result = path.with_name("results.json")
+    assert calls["lpar-netboot-arm"] == [
+        "scripts/live_lpar_netboot.py",
+        "--results-file",
+        result,
+    ]
+    assert calls["lpar-netboot-recovery"] == [
+        "scripts/live_test_recovery.py",
+        "--results",
+        result,
+    ]
+    if fault:
+        assert len(calls) == 6
+    else:
+        assert (
+            calls["lpar-netboot-evidence"][1]
+            == calls["lpar-netboot-matrix"][2]
+            == result
+        )
+        assert list(calls)[-1] == "candidate-coverage"

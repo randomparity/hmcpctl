@@ -81,7 +81,7 @@ def plan(sha):
     return {
         "format_version": 1,
         "candidate": sha,
-        "arms": ["round2"],
+        "arms": ["lpar-netboot"],
         "requirements": [
             {
                 "operation": "system.list",
@@ -123,7 +123,7 @@ def document(sha):
         "tested_commit": sha,
         "tree_clean": True,
         "partial": False,
-        "group": "round2",
+        "group": "lpar-netboot",
         "finished": "2026-11-19T12:00:01Z",
         "outcomes": [
             {"operation": "system.list", "subtask": 1, "status": "PASS"},
@@ -141,7 +141,7 @@ def document(sha):
             },
             {
                 "operation": "lpar.power_on",
-                "id": "st77-power-on",
+                "id": "st77-hmc-power-on-lpar",
                 "scenario": "st77-product-netboot",
                 "observed_at": "2026-11-19T12:00:00Z",
                 "result": "passed",
@@ -1539,3 +1539,229 @@ async def test_st2_mixed_failures_preserve_independent_success(
         ]
         assert sum(row["status"] == "FAIL" for row in value["outcomes"]) == 2
         assert matrix.append_history(root, value, REFERENCE) == 1
+
+
+# Recording subtasks can differ from dispatch numbers (e.g. dedicated's ST29).
+_RELEASE_ROUTE = """\
+round2 1 system.list system-list-non-empty
+round2 1 system.get system-uuid-present
+round2 1 lpar.list lpar-list-non-empty
+round2 1 lpar.get lpar-uuid-present
+round2 1 capacity.report boundary-system-reported
+round2 1 vios.list vios-list-non-empty
+round2 1 lpar.list_ownership test-partition-listed
+round2 1 boot_order.read boot-order-names-partition
+round2 1 lpar.get_state partition-state-returned
+round2 1 lpar.list_refcodes partition-refcodes-returned
+round2 4 lpar.get_description description-is-text
+round2 10 lpar.set_description baseline-description-restored
+round2 12 job.get job-identity-matches
+round2 12 job.wait job-identity-matches
+network 2 network.list_switches switch-ids-integral
+network 9 adapter.add_network adapter-added
+dedicated 29 pcie.list_sriov_adapters adapter-rows-parsed
+dedicated 29 pcie.list_sriov_logical_ports ports-belong-to-adapter
+sriov 25 sriov.assign_logical_port logical-port-configured
+sriov 26 sriov.unassign_logical_port profile-ports-cleared
+storage 3 storage.list_volume_groups groups-match-vios
+storage 40 storage.create_disk volume-listed
+storage 40 storage.map mapping-listed
+storage 40 storage.detach_mapping mapping-absent
+storage 40 storage.delete_disk volume-absent
+vmedia 18 media.upload_iso upload-accepted
+vmedia 18 media.list uploaded-media-listed
+vmedia 19 media.mount mapping-listed
+vmedia 19 media.unmount mapping-absent
+vmedia 19 media.delete media-absent
+vmedia 19 media.list_mappings mounted-media-listed
+lpar-config 39 lpar.dlpar_mem small-change-read-back
+lpar-config 39 lpar.dlpar_proc small-change-read-back
+lpar-config 39 boot_order.set pending-boot-string-read-back
+lpar-power 41 lpar.create ownership-stamped
+lpar-power 41 lpar.power_on profile-activation-reached-firmware
+lpar-power 41 lpar.power_off immediate-shutdown-not-activated
+lpar-power 41 lpar.capture_console console-released
+lpar-power 41 lpar.delete lpar-name-absent
+logical-workflow 73 provision.lpar workflow-completed
+logical-workflow 73 lpar.inspect reports-the-owned-mapping
+logical-workflow 73 lpar.prepare_host_handoff hold-placed
+logical-workflow 73 lpar.power started-with-the-change
+logical-workflow 73 lpar.decommission resource-deleted
+partition-profiles 46 lpar_profile.save_current fresh-profile-saved
+lpar-netboot 77 lpar.power_on network-boot-started
+"""
+
+
+async def _record_release_media(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from live_test import runner
+    from test_live_vmedia_arm import DISK_MAPPING, _make_arm, _run
+
+    with monkeypatch.context() as patch:
+        state, hmc = _make_arm(patch, tmp_path)
+        iso = tmp_path / "install.iso"
+        iso.write_bytes(b"iso")
+        state.config = replace(state.config, iso_path=str(iso))
+        state.group = "vmedia"
+        hmc.mappings = {DISK_MAPPING}
+        hmc.repository_vg = None
+        hmc.media.clear()
+        before = hmc.snapshot()
+        await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+        assert hmc.snapshot() == before
+        assert not [row["tool"] for row in state.results if row["status"] != "PASS"]
+        return state
+
+
+async def _record_release_properties(state, monkeypatch):
+    from live_test.arms import lpar
+    from test_live_runner import _answer, _st10_answers
+
+    descriptions = iter(["MCP live-test probe R2 safe to clear", "baseline"])
+    _, scripted = _answer(
+        _st10_answers(
+            hmc_get_lpar_description=lambda _kwargs: ("PASS", next(descriptions))
+        )
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(type(state), "call", scripted)
+        await lpar.mutate_lpar_properties(None, state)
+
+
+async def _record_release_jobs(state):
+    from unittest.mock import AsyncMock
+
+    from live_test.arms import lpar, metrics
+
+    job = {"UUID": "entry", "Resource": {"JobID": "job1"}}
+    outcome = {
+        "job_id": "job1",
+        "status": "COMPLETED_OK",
+        "timed_out": False,
+        "error": None,
+        "job": job,
+        "found": True,
+        "job_href": None,
+    }
+    state.call = AsyncMock(
+        side_effect=[
+            ("PASS", value)
+            for value in (
+                {"job": job},
+                {"UUID": "entry2", "Resource": {"JobID": "job2"}},
+                {},
+                [],
+                outcome,
+                outcome,
+            )
+        ]
+    )
+    await lpar._power_off_and_delete_scratch_lpar(None, state)
+    await metrics.inspect_metrics_jobs(None, state)
+    assert [call.kwargs["job_id"] for call in state.call.await_args_list[-2:]] == [
+        "job1",
+        "job1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_source_backed_release_route_qualifies_only_complete_generated_evidence(
+    monkeypatch, candidate
+):
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    root, _ = candidate
+    for name in (
+        "docs/adr/0454-consumer-driven-release-verification.md",
+        "docs/capabilities/operations.json",
+    ):
+        (root / name).write_bytes((ROOT / name).read_bytes())
+    git(root, "add", "docs")
+    git(root, "commit", "-qm", "Real core inventory")
+    sha = git(root, "rev-parse", "HEAD")
+    from test_live_lpar_config_arm import DedicatedHMC, _run_dedicated
+    from test_live_runner import _st10_state
+
+    sites = matrix.registry.discover_observation_sites()
+    states = {"round2": _st10_state("round2")}
+    requirements = []
+    for row in _RELEASE_ROUTE.splitlines():
+        group, subtask, operation, assertion = row.split()
+        if group not in states:
+            states[group] = runner.RunState(group=group)
+        scenario = sites[operation, int(subtask)]
+        requirements.append(
+            {"operation": operation, "scenario": scenario, "assertions": [assertion]}
+        )
+        if group == "vmedia" or int(subtask) in {10, 12, 39}:
+            continue
+        tool = next(
+            name
+            for name, meta in runner.TOOL_SECURITY.items()
+            if meta.operation == operation
+        )
+        states[group].record_verified(
+            int(subtask),
+            tool,
+            operation=operation,
+            scenario=scenario,
+            assertions=[Assertion(assertion, True)],
+            cleanup="passed",
+            data={"private": "unfiltered"},
+        )
+    await _record_release_properties(states["round2"], monkeypatch)
+    await _record_release_jobs(states["round2"])
+    states["vmedia"] = await _record_release_media(monkeypatch, root.parent)
+    states["lpar-config"] = await _run_dedicated(
+        monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""
+    )
+    assert len({item["operation"] for item in requirements}) == 45
+    selected = dict(plan(sha), arms=list(states), requirements=requirements)
+    matrices = [
+        matrix.generate_matrix(_write_recorded_state(root, sha, state, group), root)
+        for group, state in states.items()
+    ]
+    coverage = matrix.qualify(selected, matrices, root)
+    assert coverage["matrices"] == matrices
+    assert "unfiltered" not in json.dumps(coverage)
+
+    refused = await _run_dedicated(
+        monkeypatch, DedicatedHMC(activated_dlpar_refused=True), drc=""
+    )
+    rejected = matrices.copy()
+    rejected[list(states).index("lpar-config")] = matrix.generate_matrix(
+        _write_recorded_state(root, sha, refused, "lpar-config"),
+        root,
+    )
+    with pytest.raises(matrix.MatrixError, match="failed/skipped"):
+        matrix.qualify(selected, rejected, root)
+
+    for index in (-1, -2):
+        for key, value in (
+            ("assertions", ["original-baseline-restored"]),
+            ("scenario", "st41-power"),
+            ("id", "st41-hmc-power-on-lpar"),
+            ("cleanup", "not-required"),
+        ):
+            altered = copy.deepcopy(matrices)
+            altered[index]["observations"][0][key] = value
+            with pytest.raises(matrix.MatrixError):
+                matrix.qualify(selected, altered, root)
+        for key, value in (("tested_commit", "b" * 40), ("partial", True)):
+            altered = copy.deepcopy(matrices)
+            altered[index][key] = value
+            with pytest.raises(matrix.MatrixError):
+                matrix.qualify(selected, altered, root)
+        weaker = copy.deepcopy(selected)
+        weaker["requirements"][index]["assertions"] = ["original-baseline-restored"]
+        with pytest.raises(matrix.MatrixError):
+            matrix.validate_plan(weaker, root, sha)
+    matrices[-1]["group"], matrices[-2]["group"] = (
+        matrices[-2]["group"],
+        matrices[-1]["group"],
+    )
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(selected, matrices, root)

@@ -751,6 +751,57 @@ async def _check_platform_update_refusal(
     )
 
 
+async def _release_partition_reads(client: Client, state: RunState) -> None:
+    status, power = await state.call(
+        client,
+        "hmc_get_lpar_state",
+        system_name_or_uuid=state.config.system_name,
+        lpar_name_or_uuid=state.config.lp3_name,
+    )
+    state.record_verified(
+        1,
+        "hmc_get_lpar_state",
+        operation="lpar.get_state",
+        scenario="st1-lpar-inventory",
+        assertions=[
+            Assertion(
+                "partition-state-returned",
+                status == "PASS" and isinstance(power, str) and bool(power.strip()),
+            )
+        ],
+        cleanup="not-required",
+        data=power,
+    )
+    status, rows = await state.call(
+        client,
+        "hmc_read_lpar_refcodes",
+        count=5,
+        system_name_or_uuid=state.config.system_name,
+        lpar_name_or_uuid=state.config.lp3_name,
+    )
+    verified = (
+        status == "PASS"
+        and isinstance(rows, list)
+        and bool(rows)
+        and all(
+            isinstance(row, dict)
+            and row.get("lpar_name") == state.config.lp3_name
+            and isinstance(row.get("refcode"), str)
+            and row["refcode"].strip()
+            for row in rows
+        )
+    )
+    state.record_verified(
+        1,
+        "hmc_read_lpar_refcodes",
+        operation="lpar.list_refcodes",
+        scenario="st1-lpar-inventory",
+        assertions=[Assertion("partition-refcodes-returned", verified)],
+        cleanup="not-required",
+        data=rows,
+    )
+
+
 async def inventory_connectivity(client: Client, state: RunState) -> None:
     print("\n=== ST1: Connectivity & Inventory ===")
     console = await _discover_console(client, state)
@@ -761,6 +812,8 @@ async def inventory_connectivity(client: Client, state: RunState) -> None:
     await _probe_capacity_and_resources(client, state, feed)
     await _record_inventory_summaries(client, state)
     await _read_partition_views(client, state)
+    if state.group == "round2":
+        await _release_partition_reads(client, state)
     await _capture_snapshot(client, state)
     await _read_logical_inventory(client, state)
     await _read_fleet_health(client, state, feed, system_state)

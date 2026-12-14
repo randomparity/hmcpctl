@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -21,9 +22,12 @@ from typing import Any
 import hardware_matrix
 import live_test_preflight as preflight
 from capability_evidence import schema as capability_schema
-from live_test import baseline, cli, evidence, runner
+from live_test import baseline, cli, evidence, private_files, runner
 from live_test import config as live_config
+from live_test.arms import partition_profiles, product_netboot
+from live_test.capture import inside_work_tree
 
+from hmcpctl.client import _tls
 from hmcpctl.config import HMCConfig
 
 ARMS = {
@@ -45,7 +49,10 @@ ARMS = {
         "logical-workflow",
     )
 }
+ARMS["partition-profiles"] = "live_profiles.py"
+ARMS["lpar-netboot"] = "live_lpar_netboot.py"
 VIOS_ARMS = {
+    "lpar-netboot",
     "round2",
     "vmedia",
     "sriov",
@@ -120,6 +127,59 @@ def require_observation_configuration() -> None:
         )
 
 
+def _release_binding(
+    arm: str, config: live_config.LiveTestConfig, hmc: HMCConfig, candidate: str
+) -> tuple[Path, str]:
+    trust, source = _tls.trust_source(hmc)
+    fallback = hmc.port == 443 and "port" not in hmc.model_fields_set
+    connection = (
+        f"{hmc.host}:{hmc.port} account {hmc.user}, fallback_12443={fallback}, "
+        f"verify_ssl={hmc.verify_ssl}, ssh_verify_host_key={hmc.ssh_verify_host_key}, "
+        f"TLS trust={trust} sha256={hashlib.sha256(source.encode()).hexdigest()}"
+    )
+    if arm == "partition-profiles":
+        partition_profiles.configured(config)
+        if config.partition_profile_kind != "LogicalPartition":
+            raise WindowError("select an inactive disposable LogicalPartition")
+        results = Path("test-results-partition-profiles.json")
+        for out in (results, Path(evidence.observations_path(str(results)))):
+            if out.exists() or out.is_symlink():
+                raise WindowError(
+                    "preserve old partition profile results before dispatch"
+                )
+        return results, (
+            f"{connection}, system {config.system_name}, "
+            f"exclusive writer for LPAR {config.partition_profile_target}, "
+            f"scratch memory {config.partition_profile_memory_mib} MiB"
+        )
+    path = Path(config.netboot_fixture)
+    fixture = product_netboot.fixture(config.netboot_fixture)
+    if (
+        inside_work_tree(path)
+        or fixture.commit != candidate
+        or fixture.host != hmc.host
+        or str(fixture.netboot.server_ip_address)
+        not in hmc.netboot_server_allowlist.split(",")
+    ):
+        raise WindowError("verify the candidate, HMC and permitted netboot server")
+    result = path.parent / "results.json"
+    evidence.validate_netboot_destination(None, arm, str(result))
+    for dest in (
+        result,
+        Path(evidence.observations_path(str(result))),
+        Path(str(path) + ".attempt"),
+        path.parent / "passive-console.json",
+    ):
+        private_files.private_path(dest, fresh=True)
+    return result, (
+        f"{connection}, system {config.system_name} {fixture.system}, "
+        f"LPAR {config.lp3_name} {fixture.partition}, VIOS {fixture.vios}, "
+        f"one directed boot from {fixture.netboot.server_ip_address} with exclusive custody, "
+        f"fixture {path} SHA256 {hardware_matrix.digest(fixture.model_dump(mode='json'))}. "
+        "Operator restores the boot assignment and separately restores inactive state after recovery."
+    )
+
+
 @live_config.startup_inputs()
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     root = Path.cwd().resolve()
@@ -186,6 +246,9 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         item.group: [f"HMC {hmc.host}:{hmc.port}, account {hmc.user}", *item.mutates]
         for item in verdicts
     }
+    for arm in {"partition-profiles", "lpar-netboot"} & selected:
+        _, binding = _release_binding(arm, config, hmc, candidate)
+        boundary[arm].append(binding)
     if "round2" in arms:
         boundary["round2"].extend(
             [
@@ -446,8 +509,80 @@ def capture(
     return path
 
 
+def _command(arm: str, plan: dict[str, Any]) -> tuple[Path, list[str | Path]]:
+    arguments: list[str | Path] = ["scripts/" + ARMS[arm]]
+    if arm not in {"partition-profiles", "lpar-netboot"}:
+        return plan["root"] / f"test-results-{arm}.json", arguments
+    authorization = plan["authorization"]
+    if git(plan["root"], "rev-parse", "HEAD") != authorization["candidate"] or git(
+        plan["root"], "status", "--porcelain", "--untracked-files=all"
+    ):
+        raise WindowError("check out the authorized clean candidate")
+    result, binding = _release_binding(
+        arm,
+        live_config.LiveTestConfig.from_env_file(),
+        HMCConfig(),
+        authorization["candidate"],
+    )
+    if binding not in authorization["mutation_boundary"][arm]:
+        raise WindowError("arm configuration changed, obtain fresh authorization")
+    if arm == "partition-profiles":
+        arguments.append("--partition-lifecycle")
+    else:
+        arguments.extend(["--results-file", result])
+    return plan["root"] / result, arguments
+
+
+def _confirm(execution: Execution, prompt: str, token: str) -> bool:
+    print(f"{prompt} Type {token} to continue.", file=sys.stderr, flush=True)
+    with selectors.DefaultSelector() as selector:
+        selector.register(sys.stdin, selectors.EVENT_READ)
+        while not execution.cancelled:
+            if selector.select(0.2):
+                return sys.stdin.readline().strip() == token and not execution.cancelled
+    return False
+
+
+def _attempt(arm: str, plan: dict[str, Any], execution: Execution) -> Path | None:
+    if not execution.run(
+        f"{arm}-preflight", ["scripts/live_test_preflight.py", "--group", arm]
+    ):
+        return None
+    result, arguments = _command(arm, plan)
+    netboot = arm == "lpar-netboot"
+    recovery_ok = False
+    try:
+        arm_ok = execution.run(f"{arm}-arm", arguments)
+        if netboot and arm_ok:
+            arm_ok = _confirm(
+                execution,
+                "Leave the partition Running. Record switch restoration privately.",
+                "RESTORED",
+            )
+    finally:
+        if execution.safe:
+            recovery_ok = execution.run(
+                f"{arm}-recovery",
+                ["scripts/live_test_recovery.py", "--results", result],
+                recovery=True,
+            )
+    if not arm_ok or not recovery_ok or execution.cancelled:
+        return None
+    if netboot and not _confirm(
+        execution,
+        "Capture console events. Obtain separate authority and restore inactive state.",
+        "INACTIVE",
+    ):
+        return None
+    return result
+
+
 def run_window(plan: dict[str, Any], execution: Execution) -> bool:
     arms = plan["authorization"]["arms"]
+    if "lpar-netboot" in arms and not sys.stdin.isatty():
+        raise WindowError(
+            "use an interactive terminal to coordinate netboot restoration"
+        )
     captures = []
     for index, system in enumerate(plan["systems"]):
         before = capture(execution, index, system, "discovery")
@@ -470,23 +605,8 @@ def run_window(plan: dict[str, Any], execution: Execution) -> bool:
         captures.append((index, system, before, ids))
     results = []
     for arm in arms:
-        if not execution.run(
-            f"{arm}-preflight", ["scripts/live_test_preflight.py", "--group", arm]
-        ):
-            return False
-        result = plan["root"] / f"test-results-{arm}.json"
-        arm_ok = False
-        recovery_ok = False
-        try:
-            arm_ok = execution.run(f"{arm}-arm", ["scripts/" + ARMS[arm]])
-        finally:
-            if execution.safe:
-                recovery_ok = execution.run(
-                    f"{arm}-recovery",
-                    ["scripts/live_test_recovery.py", "--results", result],
-                    recovery=True,
-                )
-        if not arm_ok or not recovery_ok or execution.cancelled:
+        result = _attempt(arm, plan, execution)
+        if result is None:
             return False
         results.append(result)
         if arm == "bare-cec":

@@ -55,6 +55,14 @@ MUTATIONS = {
 }
 
 
+def _local_refusal(tool, text):
+    from fastmcp.exceptions import ToolError
+
+    return observation.classify_failure(
+        ToolError(f"Error calling tool '{tool}': {text}")
+    )
+
+
 def _failure(text: str) -> observation.CallFailure:
     return observation.classify_failure(RuntimeError(text))
 
@@ -171,9 +179,11 @@ class FakeHMC:
         if mounted and not self.guarded_delete_allowed:
             if self.guarded_refusal_drops_media:
                 self.media.pop(name)
-            return "FAIL", _failure(
-                f"HMCError: Cannot delete optical media {name!r}: it is mounted on "
-                f"1 LPAR(s): '{LPAR_UUID}'. Unmount the media first."
+            return "FAIL", _local_refusal(
+                "hmc_delete_optical_media",
+                f"Cannot delete optical media {name!r}: it is mounted on "
+                f"1 LPAR(s): 'https://hmc.example.test/rest/api/uom/LogicalPartition/{LPAR_UUID}'. "
+                "Unmount the media first.",
             )
         self.media.pop(name, None)
         return "PASS", {}
@@ -213,8 +223,10 @@ class FakeHMC:
         if tool == "hmc_upload_iso":
             name = kwargs["media_name"]
             if name in self.media:
-                return "FAIL", _failure(
-                    f"FileExistsError: Media name '{name}' already exists in repository."
+                return "FAIL", _local_refusal(
+                    "hmc_upload_iso",
+                    f"Media name '{name}' already exists in repository. "
+                    "Use a different name or delete the existing media first.",
                 )
             self.media[name] = 1024
             self.uploads += 1
@@ -259,6 +271,10 @@ class FakeHMC:
 
 @pytest.fixture
 def arm(monkeypatch, tmp_path):
+    return _make_arm(monkeypatch, tmp_path)
+
+
+def _make_arm(monkeypatch, tmp_path):
     """A fresh run state on synthetic names, and the HMC it talks to."""
     config = replace(
         live_config.LiveTestConfig(),
@@ -357,9 +373,9 @@ async def test_the_arm_round_trips_a_blank_medium_and_leaves_the_vios_as_found(a
         "media.unmount",
         "media.delete",
         "storage.list_mappings",
-        "media.list_mappings",
     ):
         assert _results(state, operation) == ["passed"], operation
+    assert _results(state, "media.list_mappings") == ["passed", "passed"]
     assert _manual(state) == []
     assert state.artifacts.vmedia_vg_uuid == ROOTVG
     assert state.artifacts.vmedia_blank_name is None
@@ -568,6 +584,33 @@ async def test_a_protected_test_partition_is_a_gap_and_the_arm_continues(arm, tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["foreign", "missing", "other-medium", "duplicate"])
+async def test_st19_rejects_unconfirmed_mount(arm, monkeypatch, reply):
+    state, hmc = arm
+    hmc.mappings = {DISK_MAPPING}
+
+    async def scripted(_self, client, tool, **kwargs):
+        status, data = await hmc.call(client, tool, **kwargs)
+        if tool == "hmc_list_optical_mappings" and data:
+            if reply == "foreign":
+                data[0]["AssociatedLogicalPartition"]["href"] = (
+                    "/LogicalPartition/other"
+                )
+            elif reply == "missing":
+                data = []
+            elif reply == "duplicate":
+                data *= 2
+            else:
+                data[0]["Storage"]["VirtualOpticalMedia"]["MediaName"] = "foreign.iso"
+        return status, data
+
+    monkeypatch.setattr(runner.RunState, "call", scripted)
+    await _run(state, 16, 19)
+    assert _results(state, "media.list_mappings") == ["failed"]
+    assert _results(state, "media.mount") == ["failed"]
+
+
+@pytest.mark.asyncio
 async def test_st19_skips_when_the_partition_is_running(arm):
     state, hmc = arm
     hmc.lpar_state = "Running"
@@ -691,7 +734,7 @@ async def test_the_guards_refusal_while_mounted_is_expected_not_failed(arm):
 
     await _run(state, 16, 19)
 
-    assert _while_mounted(state)["status"] == "SKIP"
+    assert _while_mounted(state)["status"] == "PASS"
     assert (
         "refused-while-mounted" in _observations(state)["media.delete"][0]["assertions"]
     )
@@ -717,7 +760,7 @@ async def test_a_refusal_whose_medium_left_the_listing_is_not_counted_refused(ar
 
     await _run(state, 16, 19)
 
-    assert _while_mounted(state)["status"] == "SKIP"
+    assert _while_mounted(state)["status"] == "FAIL"
     delete = _observations(state)["media.delete"][0]
     assert "refused-while-mounted" not in delete["assertions"]
     assert delete["result"] == "failed"
@@ -730,7 +773,7 @@ async def test_a_refusal_followed_by_an_unreadable_listing_is_unverified(arm):
 
     await _run(state, 16, 19)
 
-    assert _while_mounted(state)["status"] == "SKIP"
+    assert _while_mounted(state)["status"] == "FAIL"
     (listing,) = [
         r
         for r in state.results
@@ -790,11 +833,11 @@ async def test_st18_uploads_under_a_run_tagged_name_and_removes_it(arm, tmp_path
 @pytest.mark.parametrize(
     ("reply", "collision_status", "expected_exit"),
     [
-        ("expected", "SKIP", 0),
+        ("expected", "PASS", 0),
         ("accepted", "FAIL", 1),
         ("unrelated", "FAIL", 1),
         ("invalid-dispatch", "FAIL", 1),
-        ("cleanup-failure", "SKIP", 1),
+        ("cleanup-failure", "PASS", 1),
     ],
 )
 async def test_st18_runner_exit_and_results(
@@ -1178,7 +1221,7 @@ async def test_the_boot_test_scopes_its_mount_and_cleanup_unmount(
     original = hmc._mount
 
     def with_mapping_id(name):
-        # The boot-test cleanup unmounts only a mount that named its mapping.
+        # A response that includes a UUID uses the same scoped cleanup.
         status, data = original(name)
         return status, {**data, "UUID": "0000BBBB-0000-4000-8000-000000000001"}
 
@@ -1189,6 +1232,44 @@ async def test_the_boot_test_scopes_its_mount_and_cleanup_unmount(
     _assert_media_calls_scoped(
         hmc, "hmc_mount_optical_media", "hmc_unmount_optical_media"
     )
+
+
+@pytest.mark.asyncio
+async def test_boot_cleanup_refuses_an_unowned_iso(with_iso):
+    state, hmc = with_iso
+    state.artifacts.vmedia_iso_name = OPERATOR_MEDIA
+    state.artifacts.vmedia_mapping_uuid = "unrelated"
+    await vmedia._restore_boot_configuration(None, state, VIOS, LPAR_UUID)
+    assert not _mutations(hmc)
+    assert state.results[0]["status"] == "SKIP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unmount_fails", [False, True])
+async def test_attributed_media_names_survive_mount_and_teardown(
+    arm, monkeypatch, unmount_fails
+):
+    state, hmc = arm
+    before = hmc.snapshot()
+    original = hmc._raw_optical
+
+    def attributed(row):
+        mapping = original(row)
+        medium = mapping["Storage"]["VirtualOpticalMedia"]
+        medium["MediaName"] = {
+            "@attrs": {"ksv": "V1_3_0"},
+            "text": medium["MediaName"],
+        }
+        return mapping
+
+    monkeypatch.setattr(hmc, "_raw_optical", attributed)
+    hmc.unmount_fails = unmount_fails
+    await _run(state, 16, 19)
+    assert _results(state, "media.list_mappings") == ["passed"]
+    assert _results(state, "media.unmount") == ["failed" if unmount_fails else "passed"]
+    hmc.unmount_fails = False
+    await _run(state, 22)
+    assert hmc.snapshot() == before
 
 
 @pytest.mark.asyncio
@@ -1552,3 +1633,86 @@ async def test_st18_upload_restores_original_iso_policy(
         (k, v) for k, v in os.environ.items() if k.lower() == name.lower()
     ] == original
     assert policy.HMCConfig().iso_url_allowlist_entries == original_policy
+
+
+@pytest.mark.asyncio
+async def test_restored_media_has_no_phantom_core_skips(with_iso):
+    state, _ = with_iso
+    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    assert any(
+        "uploaded-media-listed" in o["observation"]["assertions"]
+        for o in state.observations
+    )
+    assert not [
+        r for r in state.results if r["tool"] == "hmc_power_off_lpar (pre-boot)"
+    ]
+    assert not [
+        row
+        for row in state.results
+        if row["subtask"] == 22
+        and row["status"] == "SKIP"
+        and ("restore guard" in row["tool"] or "run media" in row["tool"])
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "power", ["not activated", "Not Activated", None, "", "Running"]
+)
+async def test_st20_requires_confirmed_or_successfully_restored_inactive_state(
+    with_iso, monkeypatch, power
+):
+    state, hmc = with_iso
+    hmc.lpar_state = power
+    actual = state.call
+
+    async def call(client, tool, **kwargs):
+        if tool == "hmc_power_off_lpar" and power == "Running":
+            return "FAIL", _failure("denied")
+        return await actual(client, tool, **kwargs)
+
+    monkeypatch.setattr(state, "call", call)
+    await _run(state, 16, 20, 22)
+    assert any(tool == "hmc_mount_optical_media" for tool, _ in hmc.calls) is (
+        power in {"not activated", "Not Activated"}
+    )
+    assert any(r["tool"] == "hmc_power_off_lpar (pre-boot)" for r in state.results) is (
+        power == "Running"
+    )
+    if power in {None, "", "Running"}:
+        assert any(
+            r["status"] == "FAIL" and "(pre-boot)" in r["tool"] for r in state.results
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subtask", [18, 19])
+@pytest.mark.parametrize("diagnostic", ["GET failed (HTTP 500): ", "mixed message: "])
+async def test_quoted_media_guard_does_not_prove_a_refusal(
+    with_iso, monkeypatch, subtask, diagnostic
+):
+    state, hmc = with_iso
+
+    async def call(_state, client, tool, **kwargs):
+        status, data = await hmc.call(client, tool, **kwargs)
+        if status == "FAIL" and tool in {"hmc_upload_iso", "hmc_delete_optical_media"}:
+            message = data.message.split(f"'{tool}': ")[1]
+            return status, _local_refusal(tool, diagnostic + message)
+        return status, data
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    await _run(state, 16, subtask)
+    label = "(while mounted)" if subtask == 19 else "(same-name reupload)"
+    (guard,) = [row for row in state.results if row["tool"].endswith(label)]
+    assert guard["status"] == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_guard_refusal_for_foreign_medium_does_not_count(arm):
+    state, hmc = arm
+    hmc.guarded_delete_error = (
+        "Cannot delete optical media 'other': it is mounted on 1 LPAR(s)"
+    )
+    await _run(state, 16, 19)
+    assert _while_mounted(state)["status"] == "FAIL"
+    assert _observations(state)["media.delete"][0]["result"] == "failed"

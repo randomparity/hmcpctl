@@ -35,12 +35,13 @@ from hmcpctl.xmlutil import console_version, leaf_text
 from live_test import netboot_handoff, private_files
 from live_test.arms import netboot_guest, netboot_jobs
 from live_test.config import hmc_identity
+from live_test.observation import Assertion
 from live_test.recovery.common import Finding, StateUnreadable
 
 GROUP = "lpar-netboot"
 SUBTASK = 77
 BASELINE = "directed boot fixture"
-WITNESS = "directed boot job and guest witness"
+WITNESS = "hmc_power_on_lpar (directed boot job and guest witness)"
 WITNESSED = ("verified", "initramfs-only", "installer-only")
 _BOOTING_STATES = frozenset({"starting", "open firmware"})
 _READINESS_POLL_SECONDS = 2
@@ -594,7 +595,20 @@ async def exercise_product_netboot(client, state):
                 state.checkpoint()
 
             await _observe_boot(hmc, f, prepare_directed, running, released)
-            checkpoint(WITNESS, {})
+            if hmc.assignment is None:
+                raise ValueError("missing accepted handoff for completed directed boot")
+            state.record_verified(
+                SUBTASK,
+                WITNESS,
+                operation="lpar.power_on",
+                scenario="st77-product-netboot",
+                assertions=[Assertion("network-boot-started", True)],
+                cleanup="passed",
+                data={
+                    "binding": digest,
+                    "handoff_sha256": hmc.assignment.handoff_sha256,
+                },
+            )
     except (ValueError, OSError, HMCError, KeyError, TypeError, TimeoutError) as error:
         state.record(
             SUBTASK,

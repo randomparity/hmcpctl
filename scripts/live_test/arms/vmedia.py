@@ -27,6 +27,7 @@ from fastmcp import Client
 
 from hmcpctl.client.client_storage import storage_mapping_id
 from hmcpctl.documents.boot import join_boot_device_paths
+from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure, ExpectedOutcome
 from ..results import entries
@@ -34,12 +35,6 @@ from ..results import resource as get_resource
 from . import storage
 from .storage import configured_vg_uuid, resolve_configured_volume_group
 
-_MEDIA_NAME_COLLISION = ExpectedOutcome(
-    operation="media.upload_iso",
-    variant="reupload-same-name",
-    reason="same-name re-upload refused as expected (upload_iso has no dedup status)",
-    error_codes=frozenset({"already exists in repository"}),
-)
 _ALREADY_POWERED_OFF = ExpectedOutcome(
     operation="lpar.power_off",
     variant="pre-boot-power-off",
@@ -51,12 +46,6 @@ _REPOSITORY_ALREADY_GONE = ExpectedOutcome(
     variant="repository-removal",
     reason="repository already gone (expected on re-run)",
     error_codes=frozenset({"not found", "does not exist", "no repository", "no media"}),
-)
-_DELETE_REFUSED_WHILE_MOUNTED = ExpectedOutcome(
-    operation="media.delete",
-    variant="delete-while-mounted",
-    reason="delete refused while mounted (expected)",
-    error_codes=frozenset({"is mounted on"}),
 )
 
 if TYPE_CHECKING:
@@ -203,7 +192,9 @@ def _mapping_identity(mapping: object) -> tuple[str, str] | None:
         return None
     storage = mapping.get("Storage")
     optical = storage.get("VirtualOpticalMedia") if isinstance(storage, dict) else None
-    media_name = optical.get("MediaName") if isinstance(optical, dict) else None
+    media_name = (
+        leaf_text(optical.get("MediaName")) if isinstance(optical, dict) else None
+    )
     partition = mapping.get("AssociatedLogicalPartition")
     href = partition.get("href") if isinstance(partition, dict) else None
     lpar = urlparse(href).path.rsplit("/", 1)[-1] if isinstance(href, str) else None
@@ -586,20 +577,29 @@ async def _check_iso_collision(client: Client, state: RunState, name: str) -> bo
         vg_uuid=state.artifacts.vmedia_vg_uuid,
         media_name=name,
         iso_source=state.config.iso_url,
-        expected=[_MEDIA_NAME_COLLISION],
     )
     if status == "PASS":
         state.record(
             18, tool, "FAIL", data, "Upload accepted a name already in the repository"
         )
         return False
-    state.record_with_expected(18, tool, status, data, [_MEDIA_NAME_COLLISION])
-    return (
+    refused = (
         status == "FAIL"
         and isinstance(data, CallFailure)
-        and data.exception_type != "InvalidDispatch"
-        and _MEDIA_NAME_COLLISION.matches(data)
+        and data.exception_type == "ToolError"
+        and not data.denied
+        and data.http_status is None
+        and data.message
+        == (
+            "ToolError: Error calling tool 'hmc_upload_iso': "
+            f"Media name '{name}' already exists in repository. "
+            "Use a different name or delete the existing media first."
+        )
     )
+    after = await _list_media(client, state, 18, "after the collision")
+    held = refused and after is not None and name in after
+    state.record(18, tool, "PASS" if held else "FAIL", data)
+    return held
 
 
 async def vmedia_upload_iso(client: Client, state: RunState) -> None:
@@ -639,6 +639,15 @@ async def vmedia_upload_iso(client: Client, state: RunState) -> None:
     uploaded, _ = await _upload_iso(client, state, 18, "http", name)
     after = await _list_media(client, state, 18, "post-upload")
     listed = after is not None and name in after
+    state.record_verified(
+        18,
+        "hmc_list_optical_media",
+        operation="media.list",
+        scenario=UPLOAD_SCENARIO,
+        assertions=[Assertion("uploaded-media-listed", listed)],
+        cleanup="not-required",
+        data=after,
+    )
     refused = await _check_iso_collision(client, state, name) if listed else False
     # Whatever the upload returned, a listed run-owned ISO is removed here.
     removed = await _delete_run_media(client, state, 18, name) if listed else True
@@ -718,6 +727,7 @@ class _RoundTrip:
         self.vios = str(state.artifacts.vios_uuid)
         self.vg = str(state.artifacts.vmedia_vg_uuid)
         self.name = f"{BLANK_PREFIX}{_run_tag()}"
+        self.mounted_href: str | None = None
 
     def note(self, tool: str, label: str, result: tuple[str, Any]) -> tuple[str, Any]:
         """Record one call's row and hand its result back."""
@@ -924,7 +934,23 @@ class _RoundTrip:
         )
         return False
 
-    async def mapped(self) -> bool | None:
+    def _check_mapping(self, rows: object) -> bool | None:
+        """Retain the exact client reference used by the mounted-media guard."""
+        if not isinstance(rows, list):
+            return None
+        href = None
+        for row in rows:
+            pair = _mapping_identity(row)
+            if not pair or not _same_lpar(pair[0], self.artifacts.lp3_uuid):
+                return None
+            if pair[1] == self.name:
+                if href is not None:
+                    return None
+                href = row["AssociatedLogicalPartition"]["href"]
+        self.mounted_href = href
+        return href is not None
+
+    async def mapped(self, *, after_mount: bool = False) -> bool | None:
         config = self.config
         st, data = self.note(
             "hmc_list_optical_mappings",
@@ -936,13 +962,18 @@ class _RoundTrip:
                 lpar_name_or_uuid=config.lp3_name,
             ),
         )
-        if st != "PASS" or not isinstance(data, list):
-            return None
-        return any(
-            (identity := _mapping_identity(entry)) is not None
-            and identity[1] == self.name
-            for entry in data
-        )
+        mapped = self._check_mapping(data) if st == "PASS" else None
+        if after_mount:
+            self.state.record_verified(
+                19,
+                "hmc_list_optical_mappings",
+                operation="media.list_mappings",
+                scenario=ROUND_TRIP_SCENARIO,
+                assertions=[Assertion("mounted-media-listed", mapped is True)],
+                cleanup="not-required",
+                data=data,
+            )
+        return mapped
 
     async def run(self) -> None:
         if not await self.preconditions():
@@ -1028,7 +1059,7 @@ class _RoundTrip:
                 system_name_or_uuid=config.system_name,
             ),
         )
-        mapped = await self.mapped()
+        mapped = await self.mapped(after_mount=True)
         after_mount = await self.mappings("post-mount")
         mounted = (
             st_m == "PASS",
@@ -1055,21 +1086,30 @@ class _RoundTrip:
             vg_uuid=self.vg,
             media_name=self.name,
             system_name_or_uuid=self.config.system_name,
-            expected=[_DELETE_REFUSED_WHILE_MOUNTED],
-        )
-        self.state.record_with_expected(
-            19,
-            "hmc_delete_optical_media (while mounted)",
-            st_d,
-            data_d,
-            [_DELETE_REFUSED_WHILE_MOUNTED],
         )
         _, _, still = await self.media("after the guarded delete")
         refused: bool | None = False
-        if isinstance(data_d, CallFailure) and _DELETE_REFUSED_WHILE_MOUNTED.matches(
-            data_d
+        if (
+            st_d == "FAIL"
+            and isinstance(data_d, CallFailure)
+            and data_d.exception_type == "ToolError"
+            and not data_d.denied
+            and data_d.http_status is None
+            and self.mounted_href is not None
+            and data_d.message
+            == (
+                "ToolError: Error calling tool 'hmc_delete_optical_media': "
+                f"Cannot delete optical media {self.name!r}: it is mounted on "
+                f"1 LPAR(s): {self.mounted_href!r}. Unmount the media first."
+            )
         ):
             refused = None if still is None else self.name in still
+        self.state.record(
+            19,
+            "hmc_delete_optical_media (while mounted)",
+            "PASS" if refused else "FAIL",
+            data_d,
+        )
         if refused is None:
             self.state.skip(
                 19,
@@ -1252,17 +1292,33 @@ async def _prepare_boot_media(
             state.skip(20, step, "ISO re-upload failed")
         return False
 
-    status, data = await state.call(
+    status, power = await state.call(
         client,
-        "hmc_power_off_lpar",
+        "hmc_get_lpar_state",
         lpar_name_or_uuid=config.lp3_name,
-        immediate=True,
-        wait=True,
-        expected=[_ALREADY_POWERED_OFF],
+        system_name_or_uuid=config.system_name,
     )
-    state.record_with_expected(
-        20, "hmc_power_off_lpar (pre-boot)", status, data, [_ALREADY_POWERED_OFF]
+    observed = power.strip().lower() if isinstance(power, str) else None
+    verified = status == "PASS" and observed in {_NOT_ACTIVATED, "running"}
+    state.record(
+        20, "hmc_get_lpar_state (pre-boot)", "PASS" if verified else "FAIL", power
     )
+    if not verified:
+        return False
+    if observed == "running":
+        status, data = await state.call(
+            client,
+            "hmc_power_off_lpar",
+            lpar_name_or_uuid=config.lp3_name,
+            immediate=True,
+            wait=True,
+            expected=[_ALREADY_POWERED_OFF],
+        )
+        state.record_with_expected(
+            20, "hmc_power_off_lpar (pre-boot)", status, data, [_ALREADY_POWERED_OFF]
+        )
+        if status != "PASS":
+            return False
 
     status, data = await state.call(
         client,
@@ -1394,7 +1450,9 @@ async def _restore_boot_configuration(
     """Unmount the test ISO, restore boot order, and verify the restored state."""
     config = state.config
     artifacts = state.artifacts
-    if artifacts.vmedia_mapping_uuid and artifacts.vmedia_iso_name:
+    # The mount returned success. Its VIOS resource can omit a UUID, and
+    # unmount resolves the exact partition and medium independently.
+    if artifacts.vmedia_iso_name in run_media_names(state):
         status, data = await state.call(
             client,
             "hmc_unmount_optical_media",
@@ -1410,7 +1468,7 @@ async def _restore_boot_configuration(
         state.skip(
             20,
             "hmc_unmount_optical_media (boot test cleanup)",
-            "no mounted media to unmount",
+            "no run-owned boot medium to unmount",
         )
 
     if artifacts.vmedia_orig_boot_order:
@@ -1666,11 +1724,7 @@ async def _restore_teardown_boot_order(client: Client, state: RunState) -> None:
         if st == "PASS":
             artifacts.vmedia_orig_boot_order = []
     elif not artifacts.vmedia_orig_boot_order:
-        state.skip(
-            22,
-            "hmc_set_lpar_boot_order (boot order restore guard)",
-            "no saved boot order to restore",
-        )
+        print("ST22 no saved boot order to restore")
     else:
         state.skip(
             22,
@@ -1696,7 +1750,7 @@ async def _remove_run_mappings(
     ]
     targets = [i for i in identities if i is not None and i[1] in owned]
     if not targets:
-        state.skip(22, "hmc_unmount_optical_media (run media)", "no run media mounted")
+        print("ST22 no run media mounted")
     for lpar, media_name in targets:
         st_u, data_u = await state.call(
             client,
@@ -1790,7 +1844,7 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
             # Not a name this arm generates (an older arm recorded it): never removed.
             _forget_run_media(state, name)
     if not owned:
-        state.skip(22, "hmc_list_optical_media (run media cleanup)", "no run media")
+        print("ST22 no run media to remove")
     else:
         # An unmount needs no volume group, so it runs even when ST16 found none.
         await _remove_run_mappings(client, state, artifacts.vios_uuid, owned)

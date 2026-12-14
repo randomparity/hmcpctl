@@ -50,9 +50,6 @@ _RUN_DISK = re.compile(rf"{DISK_PREFIX}[0-9a-f]{{8}}")
 #: the VIOS shell, so a name is admitted only from a closed character set.
 LISTING_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _NOT_ACTIVATED = "not activated"
-#: The refusal `operations.storage.resources.delete_virtual_disk` raises for a
-#: mapped disk, before any write.
-_GUARD_REFUSAL = "Use detach_storage_mapping first"
 
 
 class _Stop(Exception):
@@ -483,20 +480,52 @@ class _Lifecycle(_Scenario):
             raise _Stop("unexpected mapping")
         return rows[0][0], mapped, data, True
 
+    def mapped_disk_refusal(self, data: object) -> bool:
+        if (
+            not isinstance(data, CallFailure)
+            or data.exception_type != "ToolError"
+            or data.denied
+            or data.http_status is not None
+        ):
+            return False
+        prefix = (
+            "ToolError: Error calling tool 'hmc_delete_virtual_disk': "
+            f"Cannot delete virtual disk {self.name!r}: it is mapped to LPAR "
+        )
+        suffix = ". Use detach_storage_mapping first to remove the mapping."
+        if data.message == f"{prefix}{self.config.lp3_name!r}{suffix}":
+            return True
+        href = (
+            r"'(?:https?://[^/'\s]+)?/rest/api/uom/(?:ManagedSystem/[\da-fA-F-]{36}/)?"
+            rf"LogicalPartition/(?i:{re.escape(self.lpar_uuid)})'"
+        )
+        return (
+            re.fullmatch(re.escape(prefix) + href + re.escape(suffix), data.message)
+            is not None
+        )
+
     async def guarded_delete(self) -> bool:
         """The delete hmcpctl must refuse while the volume is mapped."""
-        st, data = self.note(
+        st, data = await self.state.call(
+            self.client,
             "hmc_delete_virtual_disk",
-            "while mapped",
-            await self.state.call(
-                self.client,
-                "hmc_delete_virtual_disk",
-                vios_name_or_uuid=self.vios,
-                vg_uuid=self.vg,
-                disk_name=self.name,
-            ),
+            vios_name_or_uuid=self.vios,
+            vg_uuid=self.vg,
+            disk_name=self.name,
         )
         still = await self.volumes("after the guarded delete")
+        refused = (
+            st == "FAIL"
+            and self.mapped_disk_refusal(data)
+            and still is not None
+            and self.name in still
+        )
+        self.state.record(
+            self.subtask,
+            "hmc_delete_virtual_disk (while mapped)",
+            "PASS" if refused else "FAIL",
+            data,
+        )
         if still is None:
             self.manual(
                 f"cannot confirm whether the guarded delete removed {self.name}",
@@ -521,11 +550,7 @@ class _Lifecycle(_Scenario):
             raise _Stop("guarded delete went through")
         # Only hmcpctl's own guard counts: any other failure (the HMC refusing the
         # VolumeGroup write, a failed mapping read) would hide a guard that missed.
-        return (
-            st == "FAIL"
-            and isinstance(data, CallFailure)
-            and _GUARD_REFUSAL in data.message
-        )
+        return refused
 
     async def detach_and_check(self, baseline: _Baseline, mapping_id: object) -> bool:
         """Detach and record it; True when mappings and adapters equal the baseline."""

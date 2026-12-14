@@ -171,7 +171,17 @@ def test_vios_scope():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("raw", ["", "<feed/>", "<entry/>", "<garbage/>"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "<feed/>",
+        "<entry/>",
+        "<garbage/>",
+        '<feed xmlns="http://www.w3.org/2005/Atom"/>',
+        '<entry xmlns="http://www.w3.org/2005/Atom"><content><VolumeGroup/></content></entry>',
+    ],
+)
 async def test_rest_incomplete(raw):
     hmc = AsyncMock()
     hmc._get.return_value = raw
@@ -206,6 +216,149 @@ def test_mapping_capture():
         with pytest.raises(ValueError):
             baseline.mapping_rows(invalid, "100")
     assert baseline.mapping_rows({"VirtualSCSIMappings": {"Metadata": {}}}, "100") == []
+
+
+async def _optical_mapping(*names, duplicate_content=False):
+    hmc = AsyncMock()
+    mappings = "".join(
+        f"""<VirtualSCSIMapping><ServerAdapter>
+    <AdapterName>adapter-R{i}</AdapterName><VirtualSlotNumber>10</VirtualSlotNumber>
+    <RemoteLogicalPartitionID>3</RemoteLogicalPartitionID><RemoteSlotNumber>11</RemoteSlotNumber>
+    </ServerAdapter><Storage><VirtualOpticalMedia>{name}</VirtualOpticalMedia></Storage>
+    <TargetDevice><VirtualOpticalTargetDevice><TargetName>target-R{i}</TargetName>
+    </VirtualOpticalTargetDevice></TargetDevice>
+    </VirtualSCSIMapping>"""
+        for i, name in enumerate(names, start=1)
+    )
+    content = f"""<content>
+    <VirtualIOServer xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+    <VirtualSCSIMappings>{mappings}</VirtualSCSIMappings>
+    </VirtualIOServer></content>"""
+    hmc._get.return_value = (
+        '<entry xmlns="http://www.w3.org/2005/Atom">'
+        + content * (2 if duplicate_content else 1)
+        + "</entry>"
+    )
+    (entry,) = await baseline.read_resources(hmc, "/fixture", "VirtualIOServer")
+    return entry["Resource"]
+
+
+@pytest.mark.asyncio
+async def test_optical_names_remain_bound_to_their_mapping():
+    resource = await _optical_mapping(
+        '<MediaName kxe="true" xmlns:x="urn:extra" x:kxe="other">same.iso</MediaName>',
+        '<MediaName kxe="false">same.iso</MediaName>',
+        "<MediaName> same.iso </MediaName>",
+    )
+    rows = baseline.mapping_rows(resource, "2")
+    assert {
+        row["server"]: json.loads(row["backing"])["storage"]["VirtualOpticalMedia"][
+            "MediaName"
+        ]
+        for row in rows
+    } == {
+        "adapter-R1": {
+            "@attrs": {"kxe": "true", "{urn:extra}kxe": "other"},
+            "text": "same.iso",
+        },
+        "adapter-R2": {"@attrs": {"kxe": "false"}, "text": "same.iso"},
+        "adapter-R3": " same.iso ",
+    }
+
+
+@pytest.mark.asyncio
+async def test_reject_ambiguous_optical_resource():
+    with pytest.raises(ValueError, match="unique"):
+        await _optical_mapping(
+            "<MediaName>same.iso</MediaName>", duplicate_content=True
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "separator",
+    [
+        "</VirtualOpticalMedia><VirtualOpticalMedia>",
+        "</VirtualOpticalMedia></Storage><Storage><VirtualOpticalMedia>",
+    ],
+)
+async def test_reject_ambiguous_optical_backing(separator):
+    media = "<MediaName>same.iso</MediaName>"
+    with pytest.raises(ValueError, match="unique backing"):
+        await _optical_mapping(media + separator + media)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "<MediaName/>",
+        '<MediaName ksv="V1"> </MediaName>',
+        '<MediaName ksv="V1">different.iso<text>operator.iso</text></MediaName>',
+        "<MediaName>one.iso</MediaName><MediaName>two.iso</MediaName>",
+    ],
+)
+async def test_raw_optical_identity_must_be_one_leaf(name):
+    with pytest.raises(ValueError, match="MediaName"):
+        await _optical_mapping(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        ('<MediaName ksv="V1_3_0" kxe="false">operator.iso</MediaName>', 0),
+        ('<MediaName ksv="V1_3_0" kxe="true">operator.iso</MediaName>', 1),
+        ('<MediaName ksv="V1_3_0" kxe="false"> operator.iso </MediaName>', 1),
+        ('<MediaName ksv="V1_3_0" kxe="false">different.iso</MediaName>', 1),
+        ('<MediaName ksv="V1_3_1" kxe="false">operator.iso</MediaName>', 1),
+        ("<MediaName>operator.iso</MediaName>", 1),
+    ],
+)
+async def test_compare_preserves_full_optical_backing(
+    document, tmp_path, other, expected
+):
+    document["scope"]["vios_ids"] = [2]
+    document["tables"]["vios"] = [
+        {"id": "2", "name": "vios-R1", "uuid": "11111111-1111-1111-1111-111111111111"}
+    ]
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    name = '<MediaName ksv="V1_3_0" kxe="false">operator.iso</MediaName>'
+    rows = baseline.mapping_rows(await _optical_mapping(name), "2")
+    document["tables"]["vios_mappings"] = rows
+    baseline.write_snapshot(before, document)
+    stored = json.loads(before.read_text())["tables"]["vios_mappings"][0]
+    assert json.loads(stored["backing"])["storage"]["VirtualOpticalMedia"][
+        "MediaName"
+    ] == {
+        "@attrs": {"ksv": "V1_3_0", "kxe": "false"},
+        "text": "operator.iso",
+    }
+    document["tables"]["vios_mappings"] = baseline.mapping_rows(
+        await _optical_mapping(other), "2"
+    )
+    baseline.write_snapshot(after, document)
+    assert baseline.main(["compare", str(before), str(after)]) == expected
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        None,
+        " ",
+        {"text": "operator.iso"},
+        {"@attrs": {"ksv": "V1"}},
+        {"@attrs": {"ksv": "V1"}, "text": " "},
+        {"@attrs": {"ksv": "V1"}, "text": 3},
+        {"@attrs": {"ksv": 1}, "text": "operator.iso"},
+        {"@attrs": {}, "text": "operator.iso"},
+        {"@attrs": {"ksv": "V1"}, "text": "operator.iso", "child": "bad"},
+    ],
+)
+def test_optical_baseline_rejects_malformed_media_identity(leaf):
+    with pytest.raises(ValueError, match="no identity"):
+        baseline.validate_backing({"VirtualOpticalMedia": {"MediaName": leaf}}, {})
 
 
 def test_table_order(document):

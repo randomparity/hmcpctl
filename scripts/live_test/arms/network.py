@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import secrets
 import shlex
 import uuid
@@ -32,7 +33,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text
 
-from ..observation import Assertion
+from ..observation import Assertion, CallFailure
 from ..results import entries
 from ..results import resource as get_resource
 
@@ -643,6 +644,70 @@ def _client_assertions(
     ]
 
 
+def _label_probe(
+    system: str, vios: str, label: str, port: str | None = None
+) -> tuple[str, str] | None:
+    """Build the exact command echo and device response for the negative probe."""
+    try:
+        if port is not None:
+            operation = "s"
+            record = build_attribute_record(
+                [("resource", "fcport"), ("port_name", port), ("vios_names", vios)]
+            )
+            response = f"port {port} not found"
+        else:
+            operation = "a"
+            record = build_attribute_record(
+                [("resource", "vfc"), ("vios_names", vios)], quoted={"vios_names"}
+            )
+            response = f"label {label} exists"
+    except HMCError:
+        # An unrepresentable selector cannot prove a device refusal. Leave
+        # the failed call in the results and let the arm restore its state.
+        return None
+    command = (
+        f"labelvios -m {shlex.quote(system)} -o {operation} -l {shlex.quote(label)} "
+        f"-i {shlex.quote(record)}"
+    )
+    return command, response
+
+
+def _expected_refusal(
+    tool: str,
+    data: object,
+    expected: str | tuple[str, str],
+    system_uuid: str,
+    lpar_uuid: str,
+) -> bool:
+    if (
+        not isinstance(data, CallFailure)
+        or data.denied
+        or data.exception_type != "ToolError"
+    ):
+        return False
+    prefix = f"ToolError: Error calling tool '{tool}': "
+    if tool == "hmc_delete_adapter":
+        return data.http_status == 404 and data.message == prefix + (
+            f"DELETE /rest/api/uom/LogicalPartition/{lpar_uuid}/ClientNetworkAdapter/"
+            f"{expected} failed (HTTP 404)"
+        )
+    if isinstance(expected, tuple):
+        command, response = expected
+        prefix += f"SSH command {command!r} failed with exit status "
+        refusal = r"[1-9][0-9]*: HSCL[A-Z0-9]{4} " + re.escape(response) + r"\.?"
+        return re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
+    refusal = r"HSCL[A-Z0-9]{4} " + re.escape(expected) + r"\.?"
+    resources = {
+        "hmc_create_virtual_network": f"ManagedSystem/{system_uuid}/VirtualNetwork",
+        "hmc_add_vscsi_adapter": f"LogicalPartition/{lpar_uuid}/VirtualSCSIClientAdapter",
+        "hmc_add_vfc_adapter": f"LogicalPartition/{lpar_uuid}/VirtualFibreChannelClientAdapter",
+    }
+    if tool not in resources or data.http_status not in {400, 409}:
+        return False
+    prefix += f"PUT /rest/api/uom/{resources[tool]} failed (HTTP {data.http_status}): "
+    return re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
+
+
 class _Arm:
     """One ST9 run: its calls, and the baselines it read for the final compare."""
 
@@ -651,15 +716,35 @@ class _Arm:
         self.state = state
         self.system = state.config.system_name
         self.lpar = state.config.lp3_name
+        self.system_uuid = ""
+        self.lpar_uuid = ""
         self.tag = secrets.token_hex(4)
         self.baselines: dict[str, tuple[Callable[[], Any], object]] = {}
 
     def skip(self, tool: str, reason: str) -> None:
         self.state.skip(SUBTASK, tool, reason)
 
-    def note(self, label: str, tool: str, result: tuple[str, Any]) -> str:
+    def note(
+        self,
+        label: str,
+        tool: str,
+        result: tuple[str, Any],
+        *,
+        probe: str | tuple[str, str] | None = None,
+    ) -> str:
         """Record one call's row and return its status."""
         status, data = result
+        if (
+            probe
+            and status == "FAIL"
+            and _expected_refusal(tool, data, probe, self.system_uuid, self.lpar_uuid)
+        ):
+            # This records only the device refusal. The verified scenario separately
+            # requires an unchanged independent readback before it can pass.
+            self.state.record(
+                SUBTASK, f"{tool} ({label})", "PASS", data, "device refused probe"
+            )
+            return "REFUSED"
         self.state.record(SUBTASK, f"{tool} ({label})", status, data)
         return status
 
@@ -812,6 +897,34 @@ class _Arm:
 
     # -- preconditions -------------------------------------------------------
 
+    async def resolve_rest_targets(self) -> bool:
+        """Resolve the parent of each negative REST probe before any mutation."""
+        system = await self.state.call(
+            self.client, "hmc_get_system", system_name_or_uuid=self.system
+        )
+        self.system_uuid = self.probe_target("hmc_get_system", system)
+        if not self.system_uuid:
+            return False
+        partition = await self.state.call(
+            self.client,
+            "hmc_get_lpar",
+            system_name_or_uuid=self.system,
+            lpar_name_or_uuid=self.lpar,
+        )
+        self.lpar_uuid = self.probe_target("hmc_get_lpar", partition)
+        return bool(self.lpar_uuid)
+
+    def probe_target(self, tool: str, result: tuple[str, Any]) -> str:
+        status, data = result
+        identity = _uuid(data) if isinstance(data, Mapping) else None
+        if status != "PASS" or not identity or not is_uuid(identity):
+            self.state.record(
+                SUBTASK, tool, "FAIL", data, "cannot identify REST probe target"
+            )
+            return ""
+        self.state.record(SUBTASK, tool, "PASS", data)
+        return identity
+
     async def find_boundary(self) -> _Boundary | None:
         """The test partition's id and its one serving VIOS; None unless Not Activated."""
         listing = await self.command(
@@ -911,7 +1024,8 @@ class _Arm:
             virtual_switch_id=switch,
             tagged=False,
         )
-        return self.note(label, "hmc_create_virtual_network", result)
+        probe = f"VLAN {vlan} already in use" if label == "duplicate VLAN" else None
+        return self.note(label, "hmc_create_virtual_network", result, probe=probe)
 
     async def vlan_round_trip(self) -> None:
         found = await self.vlan_baseline()
@@ -930,7 +1044,7 @@ class _Arm:
                 "duplicate VLAN", f"{name}-dup", vlan, switch
             )
             again = _run_networks(await self.networks("after duplicate"), vlan, name)
-            duplicate_refused = duplicate == "FAIL" and again == ours
+            duplicate_refused = duplicate == "REFUSED" and again == ours
             try:
                 await self.client_network_adapter(vlan, switch, cna)
             except _Stop as stop:
@@ -1057,10 +1171,10 @@ class _Arm:
             adapter_uuid=unknown,
             system_name_or_uuid=self.system,
         )
-        refused = self.note("unknown UUID", "hmc_delete_adapter", result)
+        refused = self.note("unknown UUID", "hmc_delete_adapter", result, probe=unknown)
         unchanged = await self.adapters(kind, "after unknown delete")
         unknown_refused = (
-            refused == "FAIL"
+            refused == "REFUSED"
             and _network_fixture(unchanged, baseline, fixture, vlan, switch, placement)
             is not None
         )
@@ -1194,7 +1308,14 @@ class _Arm:
                 slot_number=slot_number,
                 system_name_or_uuid=self.system,
             )
-            return self.note(label, "hmc_add_vscsi_adapter", result), result[1]
+            return self.note(
+                label,
+                "hmc_add_vscsi_adapter",
+                result,
+                probe=f"slot {slot_number} in use"
+                if label == "slot collision"
+                else None,
+            ), result[1]
         result = await self.state.call(
             self.client,
             "hmc_add_vfc_adapter",
@@ -1204,7 +1325,12 @@ class _Arm:
             slot_number=slot_number,
             system_name_or_uuid=self.system,
         )
-        return self.note(label, "hmc_add_vfc_adapter", result), result[1]
+        return self.note(
+            label,
+            "hmc_add_vfc_adapter",
+            result,
+            probe=f"slot {slot_number} in use" if label == "slot collision" else None,
+        ), result[1]
 
     async def slot_collision(
         self, adapter_type: str, boundary: _Boundary, slot: str, clients: Adapters
@@ -1220,7 +1346,7 @@ class _Arm:
             "slot collision", adapter_type, boundary, slot, int(boundary.used_slot)
         )
         after = await self.placements(adapter_type, "after slot collision")
-        return status == "FAIL" and after == clients
+        return status == "REFUSED" and after == clients
 
     async def paired_fixture(
         self, adapter_type: str, boundary: _Boundary, slot: str, baseline: Adapters
@@ -1348,7 +1474,12 @@ class _Arm:
             port_name=port,
             vios_name=boundary.vios,
         )
-        return self.note(label, "hmc_set_vios_fc_port_label", result)
+        probe = (
+            _label_probe(self.system, boundary.vios, value, port)
+            if label == "absent port"
+            else None
+        )
+        return self.note(label, "hmc_set_vios_fc_port_label", result, probe=probe)
 
     async def remove_port_label(
         self, label: str, boundary: _Boundary, port: str
@@ -1400,7 +1531,11 @@ class _Arm:
         if negative == "PASS":
             await self.remove_port_label("absent port", boundary, ABSENT_PORT)
         after_negative = await self.fc_labels(boundary, "after absent port")
-        refused = negative == "FAIL" and after_negative == after_set
+        refused = (
+            negative == "REFUSED"
+            and after_negative is not None
+            and after_negative == after_set
+        )
         removed = await self.remove_port_label("remove", boundary, port)
         after_remove = await self.fc_labels(boundary, "after remove")
         label_removed = (
@@ -1467,7 +1602,12 @@ class _Arm:
             label=name,
             vios_names=[boundary.vios],
         )
-        return self.note(label, "hmc_create_vios_vfc_group_label", result)
+        probe = (
+            _label_probe(self.system, boundary.vios, name)
+            if label == "duplicate"
+            else None
+        )
+        return self.note(label, "hmc_create_vios_vfc_group_label", result, probe=probe)
 
     async def rename_group(self, name: str, renamed: str) -> str:
         result = await self.state.call(
@@ -1512,7 +1652,11 @@ class _Arm:
         listed = created == "PASS" and after_create == baseline | {name}
         duplicate = await self.create_group("duplicate", boundary, name)
         after_duplicate = await self.groups("after duplicate")
-        duplicate_refused = duplicate == "FAIL" and after_duplicate == after_create
+        duplicate_refused = (
+            duplicate == "REFUSED"
+            and after_duplicate is not None
+            and after_duplicate == after_create
+        )
         renamed_ok = False
         if listed:
             await self.rename_group(name, renamed)
@@ -1565,11 +1709,11 @@ class _Arm:
 async def mutate_virtual_networking(client: Client, state: RunState) -> None:
     print("\n=== ST9: Virtual network and adapter round trips ===")
     if state.group != GROUP:
-        state.skip(SUBTASK, "network arm", "runs only in the network arm")
+        print("ST9 runs only in the named network arm")
         return
     arm = _Arm(client, state)
     boundary = await arm.find_boundary()
-    if boundary is None:
+    if boundary is None or not await arm.resolve_rest_targets():
         return
     try:
         await arm.vlan_round_trip()

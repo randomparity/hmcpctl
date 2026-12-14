@@ -1498,10 +1498,8 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
     run = _Run(system, f"{NAME_PREFIX}{suffix}", f"{TOKEN_PREFIX}{suffix}", region)
     run.dedicated = await _select_dedicated(client, state, run)
     for path in ("SR-IOV", "vNIC"):
-        state.skip(
-            SUBTASK,
-            f"hmc_modify_lpar {path} assignments",
-            "requires separate operator authorization and eligible backing hardware/RMC",
+        print(
+            f"ST39 {path} assignments require separate authorization and backing hardware/RMC"
         )
     try:
         if await _create(client, state, run) and await _dedicated_case(
