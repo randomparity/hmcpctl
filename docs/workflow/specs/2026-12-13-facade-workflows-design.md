@@ -60,8 +60,12 @@ same HMC and reconciles the original effect. Keep a live job pending. A
 missing or unsuccessful job requires domain evidence of application. A
 restart needs successful job evidence plus activation. An empty inventory
 cannot prove a possibly submitted create, add, map or upload safe to retry,
-including a prior absence-based classification. Stop on ambiguous identity,
-incomplete evidence or unresolved effects. Preserve MCP's own classifiers.
+including a prior absence-based classification. Require an acknowledged disk
+creation or a matching successful job and verify the unique disk in its
+scoped group before recording ownership. A matching name and size cannot
+resolve an unconfirmed disk create. Check the retained device ID again
+before mapping. Stop on ambiguous identity, incomplete evidence or
+unresolved effects. Preserve MCP's own classifiers.
 
 Store the waiting or investigation disposition with the open effect identity.
 Use a separate observation phase for boot. Unknown or conflicting markers stop
@@ -120,14 +124,26 @@ wheel. Run the local verification recipes and all-files hooks.
 - Boundary inventory
   - Added Python workflow inputs and local snapshot reads.
   - Widened access to existing HMC jobs, grouped inventories and ownership checks.
+  - Built installers pass partition and network metadata to a local producer.
+    Both prepared and built installers fetch an ISO from the caller’s network.
 - Actor model
   - Trust the in-process caller and private state directory. Treat conflicting
     writers, stale records and ambiguous firmware responses as unreliable.
+  - The operator selects a trusted executable and argument list for built
+    media. The child can read the target file and inherits the caller’s
+    privileges. Treat producer output and downloaded bytes as unverified.
 - Control per boundary
   - Validate selectors, request binding, writer windows and opt-in power ownership.
   - Verify private store identity and disclose no other owner's record.
   - Match job and target identities and require complete evidence for destruction.
     Use existing typed errors and curated journal warnings.
+  - Execute the producer directly with a mode-0600 request file in a private
+    mode-0700 directory. Remove `HMC_*` variables from its environment,
+    limit stdout to 64 KiB and terminate a build that exceeds one hour.
+  - Require an allowlisted HTTP(S) source and reject redirects. Bound the
+    download and compare its SHA-256 and byte count with the values bound
+    to the installation request before uploading. The operator remains
+    responsible for trusting the provenance of the selected image.
 - Explicitly out of scope
   - A malicious local process controlling the store or authenticated client can
     bypass the library. Access to those resources remains an operator boundary.
