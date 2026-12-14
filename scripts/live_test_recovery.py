@@ -623,6 +623,11 @@ def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     return 1 if findings else 0
 
 
+def _guest_settings():
+    with live_config.startup_inputs():
+        return live_config.LiveTestConfig.from_env_file(), runner._bootstrap_config()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _recovery_parser()
     args = parser.parse_args(argv)
@@ -630,13 +635,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.output or args.packet_sha256 or not args.dlpar_sha256:
             parser.error("supply only --results and --dlpar-sha256 for ST39")
         try:
-            with live_config.startup_inputs():
-                config = live_config.LiveTestConfig.from_env_file()
-                hmc = runner._bootstrap_config()
-                if hmc is None:
-                    return 2
             asyncio.run(
-                running_guest.recover(config, hmc, args.dlpar_sha256, args.results)
+                running_guest.recover(
+                    args.dlpar_sha256, args.results, load_settings=_guest_settings
+                )
             )
         except running_guest.ERRORS as error:
             print(

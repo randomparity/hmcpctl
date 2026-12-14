@@ -243,7 +243,9 @@ class Guest:
         )
 
     async def recover(self):
-        await self.arm.recover(self.config, self.hmc, self.digest, self.results)
+        await self.arm.recover(
+            self.digest, self.results, load_settings=lambda: (self.config, self.hmc)
+        )
 
 
 def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
@@ -737,3 +739,32 @@ async def test_scratch_disagreement_never_creates(guest):
         await guest.run()
     assert not guest.writes
     assert all(tool == "hmc_run_command" for tool, _ in guest.scratch.calls)
+
+
+@pytest.mark.parametrize("failure", ["credentials", "settings"])
+def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
+    import asyncio
+
+    g = guest
+    asyncio.run(g.preflight())
+    assert asyncio.run(g.run()) == 0
+    args = ["--results", str(g.results), "--dlpar-sha256", g.digest]
+
+    def settings():
+        if failure == "settings":
+            raise ValueError("unreadable settings")
+        return g.config
+
+    monkeypatch.setattr(config.LiveTestConfig, "from_env_file", settings)
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: None)
+    assert live_test_recovery.main(args) == 2
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+    reads = len(g.b.reads)
+    monkeypatch.setattr(config.LiveTestConfig, "from_env_file", lambda: g.config)
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: g.hmc)
+    assert live_test_recovery.main(args) == 2
+    assert len(g.b.reads) > reads
+    doc = json.loads(g.results.read_text())
+    observations = json.loads(evidence.observations_path(str(g.results)).read_text())
+    with pytest.raises(ValueError, match="receipt"):
+        g.arm.verify_receipt(g.results, doc, observations)

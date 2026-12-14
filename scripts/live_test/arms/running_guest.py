@@ -137,12 +137,12 @@ def _distinct(config, f):
         )
 
 
-def bind(config, hmc_config):
-    path = Path(config.dlpar_fixture)
+def _fixture(filename):
+    path = Path(filename)
     if (
         not path.is_absolute()
         or path.name != "fixture.json"
-        or str(path) != config.dlpar_fixture
+        or str(path) != filename
         or path.resolve() != path
         or stat.S_IMODE(path.parent.stat().st_mode) != 0o700
         or capture.inside_work_tree(path)
@@ -152,6 +152,11 @@ def bind(config, hmc_config):
         )
     f = _read(path)
     _validate_fixture(f)
+    return f
+
+
+def bind(config, hmc_config):
+    f = _fixture(config.dlpar_fixture)
     if (
         "port" not in hmc_config.model_fields_set
         or hmc_config.host != f["host"]
@@ -282,6 +287,10 @@ def _attempt(config, hmc_config, digest, results):
     f = _authorized(config, hmc_config, digest)
     if results != Path(config.dlpar_fixture).with_name("results.json"):
         raise ValueError("ST39 requires results.json beside fixture.json")
+    return _preflight(results, digest, f)
+
+
+def _preflight(results, digest, f):
     attempt = packets._keys(
         _read(results.with_name("preflight.json")), {"digest", "fixture", "baseline"}
     )
@@ -483,11 +492,14 @@ def _receipt(results, attempt, document, observations):
     }
 
 
-async def recover(config, hmc_config, digest, results):
-    if not results.is_absolute() or results != Path(config.dlpar_fixture).with_name(
-        "results.json"
+async def recover(digest, results, *, load_settings):
+    if results.name != "results.json" or results != evidence._physical_destination(
+        results
     ):
         raise ValueError("ST39 recovery requires the authorized private results path")
+    fixture = _fixture(str(results.with_name("fixture.json")))
+    _preflight(results, digest, fixture)
+    # Once the attempt is identified, even a failed credential load consumes recovery.
     receipt = results.with_name("recovery.json")
     try:
         private_files.write(receipt, {"held": True}, fresh=True)
@@ -497,6 +509,9 @@ async def recover(config, hmc_config, digest, results):
         first = False
     else:
         first = True
+    config, hmc_config = load_settings()
+    if hmc_config is None:
+        raise ValueError("Missing ST39 recovery credentials")
     attempt = _attempt(config, hmc_config, digest, results)
     actual = await _snapshot(attempt["fixture"], hmc_config)
     if not processor_move._same(actual, attempt["baseline"]):
