@@ -1573,7 +1573,7 @@ vmedia 18 media.list uploaded-media-listed
 vmedia 19 media.mount mapping-listed
 vmedia 19 media.unmount mapping-absent
 vmedia 19 media.delete media-absent
-vmedia 21 media.list_mappings optical-backing-agrees
+vmedia 19 media.list_mappings mounted-media-listed
 lpar-config 39 lpar.dlpar_mem small-change-read-back
 lpar-config 39 lpar.dlpar_proc small-change-read-back
 lpar-config 39 boot_order.set pending-boot-string-read-back
@@ -1590,6 +1590,28 @@ logical-workflow 73 lpar.decommission resource-deleted
 partition-profiles 46 lpar_profile.save_current fresh-profile-saved
 lpar-netboot 77 lpar.power_on network-boot-started
 """
+
+
+async def _record_release_media(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from live_test import runner
+    from test_live_vmedia_arm import DISK_MAPPING, _make_arm, _run
+
+    with monkeypatch.context() as patch:
+        state, hmc = _make_arm(patch, tmp_path)
+        iso = tmp_path / "install.iso"
+        iso.write_bytes(b"iso")
+        state.config = replace(state.config, iso_path=str(iso))
+        state.group = "vmedia"
+        hmc.mappings = {DISK_MAPPING}
+        hmc.repository_vg = None
+        hmc.media.clear()
+        before = hmc.snapshot()
+        await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+        assert hmc.snapshot() == before
+        assert not [row["tool"] for row in state.results if row["status"] != "PASS"]
+        return state
 
 
 async def _record_release_properties(state, monkeypatch):
@@ -1674,7 +1696,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         requirements.append(
             {"operation": operation, "scenario": scenario, "assertions": [assertion]}
         )
-        if int(subtask) in {10, 12, 39}:
+        if group == "vmedia" or int(subtask) in {10, 12, 39}:
             continue
         tool = next(
             name
@@ -1692,6 +1714,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         )
     await _record_release_properties(states["round2"], monkeypatch)
     await _record_release_jobs(states["round2"])
+    states["vmedia"] = await _record_release_media(monkeypatch, root.parent)
     states["lpar-config"] = await _run_dedicated(
         monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""
     )

@@ -8449,6 +8449,7 @@ def test_scenarios_declare_their_expected_assertion_ids():
             "reupload-refused",
         },
         "st19-optical-round-trip": {
+            "mounted-media-listed",
             "media-entries-named",
             "create-accepted",
             "media-listed",

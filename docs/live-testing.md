@@ -217,6 +217,11 @@ restorable boot order, scratch capacity, same-system dedicated configuration wit
 supported DLPAR changes. A genuine activated DLPAR refusal holds qualification,
 including the documented SMS refusal on V10R3.
 Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
+Select a VIOS without a repository so ST17 can check the empty media listing.
+Keep existing operator repositories intact. A skipped listing holds qualification.
+For `media.list_mappings`, use `mounted-media-listed` in `st19-optical-round-trip`.
+ST19 confirms the run medium on the intended partition before unmounting.
+The later ST21 listing can be empty once the disk-only baseline is restored.
 An expected refusal alone cannot prove deletion. Unrecognized HMC refusal
 wording or a missing target holds the run. Confirm supported guard responses
 before scheduling a window. The route tests recording sites

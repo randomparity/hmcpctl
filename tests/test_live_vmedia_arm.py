@@ -259,6 +259,10 @@ class FakeHMC:
 
 @pytest.fixture
 def arm(monkeypatch, tmp_path):
+    return _make_arm(monkeypatch, tmp_path)
+
+
+def _make_arm(monkeypatch, tmp_path):
     """A fresh run state on synthetic names, and the HMC it talks to."""
     config = replace(
         live_config.LiveTestConfig(),
@@ -357,9 +361,9 @@ async def test_the_arm_round_trips_a_blank_medium_and_leaves_the_vios_as_found(a
         "media.unmount",
         "media.delete",
         "storage.list_mappings",
-        "media.list_mappings",
     ):
         assert _results(state, operation) == ["passed"], operation
+    assert _results(state, "media.list_mappings") == ["passed", "passed"]
     assert _manual(state) == []
     assert state.artifacts.vmedia_vg_uuid == ROOTVG
     assert state.artifacts.vmedia_blank_name is None
@@ -565,6 +569,31 @@ async def test_a_protected_test_partition_is_a_gap_and_the_arm_continues(arm, tm
     assert not {"hmc_mount_optical_media", "hmc_unmount_optical_media"} & {
         t for t, _ in hmc.calls
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["foreign", "missing", "other-medium"])
+async def test_st19_rejects_unconfirmed_mount(arm, monkeypatch, reply):
+    state, hmc = arm
+    hmc.mappings = {DISK_MAPPING}
+
+    async def scripted(_self, client, tool, **kwargs):
+        status, data = await hmc.call(client, tool, **kwargs)
+        if tool == "hmc_list_optical_mappings" and data:
+            if reply == "foreign":
+                data[0]["AssociatedLogicalPartition"]["href"] = (
+                    "/LogicalPartition/other"
+                )
+            elif reply == "missing":
+                data = []
+            else:
+                data[0]["Storage"]["VirtualOpticalMedia"]["MediaName"] = "foreign.iso"
+        return status, data
+
+    monkeypatch.setattr(runner.RunState, "call", scripted)
+    await _run(state, 16, 19)
+    assert _results(state, "media.list_mappings") == ["failed"]
+    assert _results(state, "media.mount") == ["failed"]
 
 
 @pytest.mark.asyncio
@@ -1178,7 +1207,7 @@ async def test_the_boot_test_scopes_its_mount_and_cleanup_unmount(
     original = hmc._mount
 
     def with_mapping_id(name):
-        # The boot-test cleanup unmounts only a mount that named its mapping.
+        # A response that includes a UUID uses the same scoped cleanup.
         status, data = original(name)
         return status, {**data, "UUID": "0000BBBB-0000-4000-8000-000000000001"}
 
@@ -1189,6 +1218,16 @@ async def test_the_boot_test_scopes_its_mount_and_cleanup_unmount(
     _assert_media_calls_scoped(
         hmc, "hmc_mount_optical_media", "hmc_unmount_optical_media"
     )
+
+
+@pytest.mark.asyncio
+async def test_boot_cleanup_refuses_an_unowned_iso(with_iso):
+    state, hmc = with_iso
+    state.artifacts.vmedia_iso_name = OPERATOR_MEDIA
+    state.artifacts.vmedia_mapping_uuid = "unrelated"
+    await vmedia._restore_boot_configuration(None, state, VIOS, LPAR_UUID)
+    assert not _mutations(hmc)
+    assert state.results[0]["status"] == "SKIP"
 
 
 @pytest.mark.asyncio

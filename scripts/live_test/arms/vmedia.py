@@ -924,7 +924,7 @@ class _RoundTrip:
         )
         return False
 
-    async def mapped(self) -> bool | None:
+    async def mapped(self, *, after_mount: bool = False) -> bool | None:
         config = self.config
         st, data = self.note(
             "hmc_list_optical_mappings",
@@ -936,13 +936,25 @@ class _RoundTrip:
                 lpar_name_or_uuid=config.lp3_name,
             ),
         )
-        if st != "PASS" or not isinstance(data, list):
-            return None
-        return any(
-            (identity := _mapping_identity(entry)) is not None
-            and identity[1] == self.name
-            for entry in data
-        )
+        mapped = None
+        if st == "PASS" and isinstance(data, list):
+            identities = [_mapping_identity(entry) for entry in data]
+            if all(
+                pair and _same_lpar(pair[0], self.artifacts.lp3_uuid)
+                for pair in identities
+            ):
+                mapped = any(pair and pair[1] == self.name for pair in identities)
+        if after_mount:
+            self.state.record_verified(
+                19,
+                "hmc_list_optical_mappings",
+                operation="media.list_mappings",
+                scenario=ROUND_TRIP_SCENARIO,
+                assertions=[Assertion("mounted-media-listed", mapped is True)],
+                cleanup="not-required",
+                data=data,
+            )
+        return mapped
 
     async def run(self) -> None:
         if not await self.preconditions():
@@ -1028,7 +1040,7 @@ class _RoundTrip:
                 system_name_or_uuid=config.system_name,
             ),
         )
-        mapped = await self.mapped()
+        mapped = await self.mapped(after_mount=True)
         after_mount = await self.mappings("post-mount")
         mounted = (
             st_m == "PASS",
@@ -1413,7 +1425,9 @@ async def _restore_boot_configuration(
     """Unmount the test ISO, restore boot order, and verify the restored state."""
     config = state.config
     artifacts = state.artifacts
-    if artifacts.vmedia_mapping_uuid and artifacts.vmedia_iso_name:
+    # The mount returned success. Its VIOS resource can omit a UUID, and
+    # unmount resolves the exact partition and medium independently.
+    if artifacts.vmedia_iso_name in run_media_names(state):
         status, data = await state.call(
             client,
             "hmc_unmount_optical_media",
@@ -1429,7 +1443,7 @@ async def _restore_boot_configuration(
         state.skip(
             20,
             "hmc_unmount_optical_media (boot test cleanup)",
-            "no mounted media to unmount",
+            "no run-owned boot medium to unmount",
         )
 
     if artifacts.vmedia_orig_boot_order:
