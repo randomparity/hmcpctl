@@ -246,9 +246,50 @@ async def test_wrong_workflow_parent(mock_hmc, monkeypatch, stage):
         assert put.call_count == int(stage == "resume")
 
 
+def _installer_root(media, fault):
+    disk = MAPPING
+    if fault == "root_group":
+        disk = disk.replace(GROUP, OTHER)
+    if fault == "root_device":
+        disk = disk.replace("disk-one", "substitute")
+    if fault == "missing_device":
+        disk = disk.replace("<UniqueDeviceID>disk-one</UniqueDeviceID>", "")
+    if fault == "root_kind":
+        disk = (
+            disk.replace("VirtualDisk", "PhysicalVolume")
+            .replace("DiskName", "VolumeName")
+            .replace(
+                "LogicalVolumeVirtualTargetDevice", "PhysicalVolumeVirtualTargetDevice"
+            )
+        )
+    if fault == "missing_mount":
+        media = ""
+    if fault == "moved_mount":
+        media = media.replace("8100000000000000", "8200000000000000")
+    return vios(disk + media)
+
+
+def _peer_fc(fault):
+    server = 2 if fault in {"conflict", "mismatched"} else 3
+    client = 3 if fault == "mismatched" else server
+    return (
+        "<VirtualFibreChannelMappings><VirtualFibreChannelMapping>"
+        f'<AssociatedLogicalPartition rel="related" href="{PARTITIONS}/{PROFILE}"/>'
+        f"<ServerAdapter><RemoteLogicalPartitionID>{server}</RemoteLogicalPartitionID></ServerAdapter>"
+        f"<ClientAdapter><LocalPartitionID>{client}</LocalPartitionID></ClientAdapter>"
+        "</VirtualFibreChannelMapping></VirtualFibreChannelMappings>"
+    )
+
+
 def _installer_inventory(router, image, fault):
-    router.get(GROUPS).respond(200, text=feed(repository(image)))
-    router.get(VG).respond(200, text=repository(image))
+    group_doc = (
+        repository(image)
+        .replace("keep", "work")
+        .replace("disk-2", "disk-one")
+        .replace("<DiskCapacity>2", "<DiskCapacity>1")
+    )
+    router.get(GROUPS).respond(200, text=feed(group_doc))
+    router.get(VG).respond(200, text=group_doc)
     media = (
         MOUNT.replace(IMAGE, image)
         .replace(
@@ -267,8 +308,13 @@ def _installer_inventory(router, image, fault):
     suffix = "?group=ViosSCSIMapping,ViosFCMapping"
     fc = "<VirtualFibreChannelMappings/>"
     router.get(VIOS_PATH + suffix).respond(
-        200, text=root.replace("</VirtualIOServer>", fc + "</VirtualIOServer>")
+        200,
+        text=_installer_root(media, fault).replace(
+            "</VirtualIOServer>", fc + "</VirtualIOServer>"
+        ),
     )
+    if fault in {"conflict", "mismatched", "unrelated"}:
+        fc = _peer_fc(fault)
     if fault == "substituted":
         peer = vios()
     if fault == "missing_fc":
@@ -297,6 +343,15 @@ def _installer_inventory(router, image, fault):
     "fault",
     [
         None,
+        "root_group",
+        "root_device",
+        "missing_device",
+        "root_kind",
+        "missing_mount",
+        "moved_mount",
+        "conflict",
+        "mismatched",
+        "unrelated",
         "missing_fc",
         "missing_scsi",
         "wrong_group",
@@ -348,10 +403,16 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
                     key, provision.EFFECT_KINDS[key], "lpar:" + LPAR, confirmed
                 )
 
+            await add("disk", {"device_id": "disk-one"})
             await add("network", {"mac": "02:00:00:00:00:01"})
             await add(
                 "mount",
-                {"device_path": "/vdevice/v-scsi@30000007/disk@8100000000000000"},
+                {
+                    "device_path": "/vdevice/v-scsi@30000007/disk@8100000000000000",
+                    "media_name": provision.media_name_for(ctx.operation_id),
+                    "vios_uuid": VIOS,
+                    "client_slot": 7,
+                },
             )
             await add("boot_order", {"pending_boot_string": "boot"})
             return await provision._Run(ctx, hmc, SYSTEM, install)._boot(
@@ -359,8 +420,9 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
             )
 
         result = await workflows._run(hmc, _REQUEST, "none", boot, {})
-        assert put.call_count == int(fault is None), result
-        if fault:
+        valid = fault in (None, "unrelated")
+        assert put.call_count == int(valid), result
+        if not valid:
             assert result.outcome == "needs_attention"
             assert all(effect.key != "power_on" for effect in result.effects)
         else:

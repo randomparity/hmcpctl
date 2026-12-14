@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
@@ -473,26 +473,12 @@ async def _partition_disks(
     hmc: HMCClient,
     system_uuid: str,
     lpar_uuid: str,
-    *,
-    strict: bool,
-    partition_id: int | None,
 ) -> list[tuple[str, str | None]]:
     """``(vios_uuid, backing)`` of every mapping to *lpar_uuid* on the system that is
     not optical media; a virtual Fibre Channel mapping has no backing name."""
     disks: list[tuple[str, str | None]] = []
-    for vios in await inventory_sources(hmc, system_uuid, strict=strict):
+    for vios in await hmc.list_vios(system_uuid):
         vios_uuid = str(vios.get("UUID") or "").lower()
-        if strict:
-            if not vios_uuid:
-                raise HMCError("Unidentified VIOS in installer inventory.")
-            vios = await checked_storage_detail(
-                hmc,
-                system_uuid,
-                vios_uuid,
-                lpar_uuid,
-                partition_id,
-                require_clients=True,
-            )
         resource = vios.get("Resource") or {}
         for kind in ("VirtualSCSIMapping", "VirtualFibreChannelMapping"):
             for mapping in _vios_mappings(resource, f"{kind}s", kind):
@@ -507,6 +493,58 @@ async def _partition_disks(
                 ):
                     disks.append((vios_uuid, found.backing_name))
     return disks
+
+
+async def _installer_storage(
+    hmc: HMCClient,
+    ctx: OperationContext,
+    storage: ProvisionStorage,
+    partition_id: int | None,
+) -> bool:
+    """Prove both the unique root and the recorded optical path in the same grouped views."""
+    if ctx.partition is None:
+        return False
+    system, lpar = ctx.partition
+    vios = storage.vios_uuid.lower()
+    name = media_name_for(ctx.operation_id)
+    roots = []
+    mounts = []
+    selected = []
+    for server in await inventory_sources(hmc, system, strict=True):
+        uuid = str(server.get("UUID") or "").lower()
+        if not uuid:
+            return False
+        detail = await checked_storage_detail(
+            hmc, system, uuid, lpar, partition_id, require_clients=True
+        )
+        resource = detail["Resource"]
+        channels = _vios_mappings(
+            resource, "VirtualFibreChannelMappings", "VirtualFibreChannelMapping"
+        )
+        if any((mapping_lpar_uuid(row) or "").lower() == lpar for row in channels):
+            return False
+        rows = _vios_mappings(resource, "VirtualSCSIMappings", "VirtualSCSIMapping")
+        if uuid == vios:
+            selected = rows
+        for row in rows:
+            if (mapping_lpar_uuid(row) or "").lower() != lpar:
+                continue
+            found = storage_mapping(row)
+            if found.backing_kind != "VirtualOpticalMedia":
+                roots.append((uuid, found.backing_kind, found.backing_name))
+            elif found.backing_name == name:
+                mounts.append((uuid, device_path(row)))
+    if roots != [(vios, storage.kind, storage.storage_name)] or len(mounts) != 1:
+        return False
+    server_id, path = mounts[0]
+    if server_id != vios or not path:
+        return False
+    expected = _mount_identity(vios, name, path)
+    if any(
+        _recorded_field(ctx, "mount", key) != value for key, value in expected.items()
+    ):
+        return False
+    return await _checked_mapping(hmc, ctx, storage, lpar, rows=selected)
 
 
 def _recorded_field(ctx: OperationContext, key: str, field: str) -> Any:
@@ -559,13 +597,14 @@ async def boot_problem(
         return (
             "the client adapter on the VLAN no longer carries the MAC the media binds"
         )
-    if await _partition_disks(
-        hmc,
-        system_uuid,
-        lpar_uuid,
-        strict=ctx.inline,
-        partition_id=optional_int(resource.get("PartitionID")) if ctx.inline else None,
-    ) != [(vios, request.storage.storage_name)]:
+    if ctx.inline:
+        if ctx.partition != (system_uuid, lpar_uuid) or not await _installer_storage(
+            hmc, ctx, request.storage, optional_int(resource.get("PartitionID"))
+        ):
+            return "the installer root and media mappings are not verified"
+    elif await _partition_disks(hmc, system_uuid, lpar_uuid) != [
+        (vios, request.storage.storage_name)
+    ]:
         return "the owned root disk is no longer the partition's only disk"
     return None
 
@@ -1501,7 +1540,12 @@ async def _observed_disk(
 
 
 async def _checked_mapping(
-    hmc: HMCClient, ctx: OperationContext, storage: ProvisionStorage, lpar: str
+    hmc: HMCClient,
+    ctx: OperationContext,
+    storage: ProvisionStorage,
+    lpar: str,
+    *,
+    rows: Sequence[dict[str, Any]] | None = None,
 ) -> bool:
     from hmcpctl._api_storage_mutations import scoped_mappings
     from hmcpctl.client.client_storage import mapping_lpar_uuid
@@ -1511,7 +1555,8 @@ async def _checked_mapping(
         return False
     system = ctx.partition[0]
     vios = storage.vios_uuid.lower()
-    rows = await scoped_mappings(hmc, vios, system=system)
+    if rows is None:
+        rows = await scoped_mappings(hmc, vios, system=system)
     matches = [
         (row, claim)
         for row in rows
@@ -1526,7 +1571,7 @@ async def _checked_mapping(
         if prior is not None and device != prior:
             return False
         claim = matches[0][1]
-        if claim.get("group") != group or claim.get("UniqueDeviceID", device) != device:
+        if claim.get("group") != group or claim.get("UniqueDeviceID") != device:
             return False
     return True
 

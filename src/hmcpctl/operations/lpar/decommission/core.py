@@ -6,6 +6,7 @@ import hashlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
@@ -863,6 +864,44 @@ async def inventory_sources(
     return [dict(row.raw) for row, _ in rows]
 
 
+def _check_installer_fc(
+    node: Element, request: str, system: str, selected: str, partition_id: int | None
+) -> None:
+    """A different client link cannot hide a mapping to the selected partition number."""
+    group = wire._one(node, _UOM + "VirtualFibreChannelMappings")
+    wire._placed(node, "VirtualFibreChannelMappings", [group])
+    if group.get("group", "ViosFCMapping") != "ViosFCMapping":
+        raise ValueError("Unexpected FC mapping projection")
+    channels = group.findall(_UOM + "VirtualFibreChannelMapping")
+    wire._placed(node, "VirtualFibreChannelMapping", channels)
+    clients: dict[int, str] = {}
+    numbers: dict[str, int] = {}
+    if partition_id is not None:
+        clients[partition_id] = selected
+        numbers[selected] = partition_id
+    vios_id = mapping_inventory._optional(node, "PartitionID")
+    for channel in channels:
+        client = mapping_inventory._client(channel, request, system)
+        vios_id, adapter_id = mapping_inventory._adapters(channel, vios_id)
+        client_id = mapping_inventory._single_id(
+            adapter_id,
+            *(
+                mapping_inventory._optional(channel, field)
+                for field in (
+                    "AssociatedLogicalPartitionID",
+                    "ClientPartitionID",
+                    "RemoteLogicalPartitionID",
+                    "ConnectingPartitionID",
+                )
+            ),
+        )
+        if client_id is not None:
+            if partition_id is None:
+                raise ValueError("Missing target ID for FC client comparison")
+            mapping_inventory._claim(clients, client_id, client)
+            mapping_inventory._claim(numbers, client, client_id)
+
+
 async def checked_storage_detail(
     hmc: HMCClient,
     system_uuid: str,
@@ -894,14 +933,9 @@ async def checked_storage_detail(
         if require_clients:
             if len(owners) != len(rows):
                 raise ValueError("Unresolved installer SCSI client")
-            group = wire._one(node, _UOM + "VirtualFibreChannelMappings")
-            wire._placed(node, "VirtualFibreChannelMappings", [group])
-            if group.get("group", "ViosFCMapping") != "ViosFCMapping":
-                raise ValueError("Unexpected FC mapping projection")
-            channels = group.findall(_UOM + "VirtualFibreChannelMapping")
-            wire._placed(node, "VirtualFibreChannelMapping", channels)
-            for channel in channels:
-                mapping_inventory._client(channel, str(response.request.url), system)
+            _check_installer_fc(
+                node, str(response.request.url), system, lpar_uuid.lower(), partition_id
+            )
         mapping_inventory._checked_rows(
             rows,
             owners,
