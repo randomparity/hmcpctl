@@ -23,6 +23,7 @@ from lifecycle_fixtures import (
     PARTITION,
     PARTITIONS,
     SYSTEM,
+    VG,
     VIOS,
     VIOS_PATH,
     client,
@@ -676,6 +677,92 @@ async def test_reappearing_mapping_blocks_teardown(mock_hmc, monkeypatch):
             hmc, request_id="id", continuation="resume"
         )
         assert result.next_action == "operator" and not delete.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inventory", ["", feed(vios(), vios())])
+async def test_invalid_vios_listing(mock_hmc, monkeypatch, inventory):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "not activated")
+    mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=inventory)
+    detail = vios().replace(
+        "</VirtualIOServer>", "<VirtualFibreChannelMappings/></VirtualIOServer>"
+    )
+    mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping").respond(
+        200, text=detail
+    )
+    delete = mock_hmc.delete(PART).respond(204)
+    async with client() as hmc:
+        result = await workflows.decommission_lpar(
+            hmc, LPAR, system_name_or_uuid=SYSTEM, request_id="id"
+        )
+        assert result.next_action == "operator" and not delete.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [True, False])
+async def test_delete_owned_disk_proof(mock_hmc, valid):
+    async def lost(ctx):
+        ctx.guard(SYSTEM, LPAR)
+
+        async def submitted():
+            raise TimeoutError
+
+        await ctx.effect(
+            "disk.one",
+            "vios.virtual_disk_delete",
+            f"vios:{VIOS}/vg:{GROUP}/disk:work",
+            submitted,
+        )
+
+    prior = engine.submit(_REQUEST, lost)
+    mock_hmc.get(VG).respond(200, text=group() if valid else feed(group(), group()))
+    async with client() as hmc:
+        checks = teardown.decommission_classifiers(lambda *_: nullcontext(hmc))
+        resumed = await workflows._run(
+            hmc,
+            dataclasses.replace(_REQUEST, original_operation_id=prior.operation_id),
+            "resume",
+            _done,
+            checks,
+        )
+        assert (resumed.outcome, resumed.effects[0].status) == (
+            ("completed", "applied") if valid else ("needs_attention", "uncertain")
+        )
+
+
+@pytest.mark.asyncio
+async def test_delete_owned_lost_response(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _empty_inventory(mock_hmc)
+    _state(mock_hmc, "not activated")
+    deletion = mock_hmc.delete(PART).respond(500)
+    async with client() as hmc:
+        paused = await workflows.decommission_lpar(
+            hmc,
+            LPAR,
+            system_name_or_uuid=SYSTEM,
+            request_id="id",
+            storage_cleanup="delete_owned",
+            exclusive_writer_window=True,
+        )
+        assert paused.next_action == "operator" and not paused.result.resource_deleted
+        mock_hmc.get(PART).respond(404)
+        done = await workflows.decommission_lpar(
+            hmc, request_id="id", continuation="resume", exclusive_writer_window=True
+        )
+        assert done.next_action == "complete" and deletion.call_count == 1
+        assert done.result.resource_deleted and done.result.workflow_completed
+        assert done.result.steps[-1].step == "delete_lpar"
+        assert done.result.steps[-1].status == "ok"
+        assert done.result.blast_radius.lpar_name == "lpar"
+        assert (
+            await workflows.decommission_lpar(
+                hmc, request_id="id", continuation="lookup"
+            )
+            == done
+        )
 
 
 @pytest.mark.asyncio

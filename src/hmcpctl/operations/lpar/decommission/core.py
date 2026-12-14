@@ -778,6 +778,17 @@ def _unavailable_evidence(vios_uuid: str, name: str, reason: str) -> dict[str, s
     }
 
 
+async def inventory_sources(
+    hmc: HMCClient, system_uuid: str, *, strict: bool
+) -> list[dict[str, Any]]:
+    if not strict:
+        return await hmc.list_vios(system_uuid)
+    from hmcpctl._api_inventory import _partitions
+
+    rows = await _partitions(hmc, system_uuid, "VirtualIOServer", require_body=True)
+    return [dict(row.raw) for row, _ in rows]
+
+
 async def checked_storage_detail(
     hmc: HMCClient,
     system_uuid: str,
@@ -853,7 +864,7 @@ async def _inventory_storage_mappings(
     errors: list[str] = []
     partition_id_text = str(partition_id) if partition_id is not None else None
     try:
-        sources = await hmc.list_vios(system_uuid)
+        sources = await inventory_sources(hmc, system_uuid, strict=strict)
     except HMCTLSFingerprintError:
         raise
     except HMCError as exc:

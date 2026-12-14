@@ -33,6 +33,7 @@ from hmcpctl.operations.lpar.decommission.core import (
     _text,
     _vscsi_detach_inventory,
     checked_storage_detail,
+    inventory_sources,
     unmap_key,
 )
 from hmcpctl.operations.lpar.provisioning.media import repository_group
@@ -237,7 +238,9 @@ async def _vios_details(
 ) -> dict[str, dict[str, Any]] | None:
     """Every VIOS's storage detail, or None when any one is unreadable."""
     try:
-        listed = await hmc.list_vios(system_uuid)
+        listed = await inventory_sources(
+            hmc, system_uuid, strict=strict_target is not None
+        )
         details = {}
         for vios in listed:
             uuid = _text(vios.get("UUID"))
@@ -275,7 +278,25 @@ async def _media_count(hmc: HMCClient, vios_uuid: str, vg_uuid: str, name: str) 
     return sum(leaf_text(item.get("MediaName")) == name for item in media)
 
 
-async def _locate(hmc: HMCClient, item: OwnedItem) -> tuple[str | None, int]:
+async def _disk_group(
+    hmc: HMCClient, vios: str, group: str, *, strict: bool
+) -> dict[str, Any]:
+    if strict:
+        entry = await hmc._guarded_group(vios, group)
+        resource = entry["Resource"]
+        if "VirtualDisks" not in resource:
+            raise HMCError("Missing disk inventory. Refresh the volume group.")
+        named_storage_children(resource["VirtualDisks"], "VirtualDisk", "DiskName")
+    else:
+        entry = await hmc.get_volume_group(vios, group)
+        if entry is None:
+            raise HMCError(f"volume group {group} returned nothing")
+    return entry
+
+
+async def _locate(
+    hmc: HMCClient, item: OwnedItem, *, strict: bool
+) -> tuple[str | None, int]:
     """The item's group and how many entries carry its name there (group None:
     no single repository). Raises HMCError when the group cannot be read."""
     if item.kind == DISK_LEDGER:
@@ -283,9 +304,7 @@ async def _locate(hmc: HMCClient, item: OwnedItem) -> tuple[str | None, int]:
             raise HMCValidationError(
                 "assessing a virtual disk requires its volume-group UUID"
             )
-        group = await hmc.get_volume_group(item.vios_uuid, item.vg_uuid)
-        if group is None:
-            raise HMCError(f"volume group {item.vg_uuid} returned nothing")
+        group = await _disk_group(hmc, item.vios_uuid, item.vg_uuid, strict=strict)
         return item.vg_uuid, _disk_count(group, item.name)
     try:
         repository = await repository_group(hmc, item.vios_uuid)
@@ -341,7 +360,7 @@ async def assess(
     retained: list[dict[str, str]] = []
     for item in items:
         try:
-            group, count = await _locate(hmc, item)
+            group, count = await _locate(hmc, item, strict=strict)
         except HMCTLSFingerprintError:
             raise
         except HMCError:
@@ -517,19 +536,9 @@ def storage_classifiers(
         vios, group, name = _parse_target(effect)
         async with client_factory(ctx.connection, ctx.host) as hmc:
             if kind == DISK_LEDGER:
-                entry = await hmc.get_volume_group(vios, group)
-                if entry is None:
-                    raise HMCError(f"volume group {group} returned nothing")
-                if getattr(ctx, "inline", False):
-                    resource = entry.get("Resource") or {}
-                    if (
-                        "VirtualDisks" not in resource
-                        or str(entry.get("UUID")).lower() != group
-                    ):
-                        return Classification("needs_attention")
-                    named_storage_children(
-                        resource["VirtualDisks"], "VirtualDisk", "DiskName"
-                    )
+                entry = await _disk_group(
+                    hmc, vios, group, strict=getattr(ctx, "inline", False)
+                )
                 count = _disk_count(entry, name)
                 identity = {"vios_uuid": vios, "vg_uuid": group, "disk_name": name}
             else:

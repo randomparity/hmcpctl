@@ -219,6 +219,20 @@ def decommission_body(
         if result is None and "lpar_uuid" in ctx.earlier_result:
             # The partition went in an earlier run: keep that run's inventory.
             result = _RESULT.validate_python(ctx.earlier_result)
+        if result is not None and ctx.inline:
+            # Reconciliation proved the guarded UUID gone, even if the original
+            # DELETE response was lost and its earlier result still reports error.
+            result = dataclasses.replace(
+                result,
+                resource_deleted=True,
+                workflow_completed=outcome == "completed" and failure is None,
+                steps=tuple(
+                    WorkflowStep("delete_lpar", "ok", {"lpar_uuid": result.lpar_uuid})
+                    if step.step == DELETE_LPAR_KEY
+                    else step
+                    for step in result.steps
+                ),
+            )
         # With no earlier inventory either, result_from_record rebuilds the rest.
         stored = (
             {"storage": storage}

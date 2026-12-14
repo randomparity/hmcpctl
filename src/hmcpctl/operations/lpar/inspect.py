@@ -16,6 +16,7 @@ from hmcpctl.operations.lpar.decommission.core import (
     _mapping_evidence,
     checked_storage_detail,
     collect_storage_records,
+    inventory_sources,
     resolve_target_lpar,
 )
 
@@ -299,7 +300,9 @@ async def read_resources(
     if denial is not None:
         listing = SectionSource("denied", VIOS_LIST_TOOL, _detail(denial))
     else:
-        entries, listing = await _read(VIOS_LIST_TOOL, hmc.list_vios(system_uuid))
+        entries, listing = await _read(
+            VIOS_LIST_TOOL, inventory_sources(hmc, system_uuid, strict=strict)
+        )
         entries = entries or []
         extra = len(entries) > MAX_VIOS
         target = (str(entry["UUID"]), optional_text(resource.get("PartitionID")))
