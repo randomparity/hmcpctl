@@ -309,14 +309,23 @@ def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
     return cast(list[str], ids)
 
 
-async def _inventory(hmc: HMCClient, target: _Target) -> tuple[NativeProfile, ...]:
+async def _inventory(
+    hmc: HMCClient, target: _Target, *, verify_feed_names: bool = False
+) -> tuple[NativeProfile, ...]:
     feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
     records = []
     size = 0
-    for uuid in _profile_ids(feed):
+    for uuid, row in zip(_profile_ids(feed), feed, strict=True):
         record = await read_native_profile(
             hmc, target.kind, target.uuid, uuid, target.system
         )
+        if verify_feed_names:
+            resource = row.get("Resource", {})
+            if not isinstance(resource, dict) or (
+                "ProfileName" in resource
+                and _text(resource["ProfileName"]) != record.name
+            ):
+                raise ValueError("Profile name differs between feed and detail")
         size += len(record.raw.encode())
         if size > hmc.config.max_response_bytes:
             raise ValueError("complete profile inventory exceeds response bound")
@@ -1144,7 +1153,10 @@ async def save_current_partition_profile(
         )
         if outcome.error is not None or outcome.return_code != "0":
             return outcome
-        after = _choose(await _inventory(hmc, target), name)
+        readback = await _inventory(
+            hmc, target, verify_feed_names=outcome.execution != "completed"
+        )
+        after = _choose(readback, name)
         return _saved_profile(outcome, before, after, previous)
     except asyncio.CancelledError as error:
         if outcome.recovery_profile:

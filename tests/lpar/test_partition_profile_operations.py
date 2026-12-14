@@ -1386,3 +1386,27 @@ async def test_short_form_requires_fresh_lpar_save(service, operation):
         )
     assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
     assert outcome.job.status == "COMPLETED_OK"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_captured_save_requires_consistent_feed_names(service, duplicate):
+    service.terminal_xml = fresh_xml("new")
+    read = service.hmc.list_child.side_effect
+
+    def feed(*args):
+        rows = read(*args)
+        if service.job_number:
+            if duplicate:
+                rows[0]["Resource"]["ProfileName"] = "new"
+            else:
+                rows[-1]["Resource"]["ProfileName"] = "different"
+        return rows
+
+    service.hmc.list_child.side_effect = feed
+    outcome = await save_current_partition_profile(
+        service.hmc, P, "new", system_name_or_uuid=S, exclusive_writer_window=True
+    )
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+    assert service.hmc.list_child.await_count == 3
