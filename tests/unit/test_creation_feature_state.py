@@ -1,6 +1,7 @@
 """Private creation inputs and point-in-time observation handoff."""
 
 from dataclasses import FrozenInstanceError, replace
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -91,7 +92,9 @@ async def test_real_creation_keeps_projection_at_the_public_boundary(
             ProvisionStorage("vios", "disk"),
             creation.resources,
         )
-        run = operation._Run(cast(Any, object()), hmc, system, request)
+        run = operation._Run(
+            cast(Any, SimpleNamespace(inline=False)), hmc, system, request
+        )
         identity = await run._write_create(system)
         assert identity == {
             "lpar_uuid": entry["UUID"],
