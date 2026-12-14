@@ -15,6 +15,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import _one
 from hmcpctl.client.inventory import number
 from hmcpctl.client.volume_group_inventory import _check_links
+from hmcpctl.client.volume_group_inventory import _path as normalize_path
 from hmcpctl.documents.adapters import (
     _MAC_ADDRESS,
     ClientNetworkAdapterSpec,
@@ -98,7 +99,10 @@ def _entry(
     _check_identity(row["Resource"], identity, "AdapterUUID")
     if element is not None:
         paths = (
-            {_path(target.uuid) + "/" + identity, f"/rest/api/uom/{_KIND}/{identity}"}
+            {
+                normalize_path(_path(target.uuid) + "/" + identity),
+                f"/rest/api/uom/{_KIND}/{identity}",
+            }
             if identity
             else set()
         )

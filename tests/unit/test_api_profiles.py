@@ -1,6 +1,7 @@
 """Fresh-name SaveCurrentConfig admission, job correlation and independent comparison."""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -29,6 +30,7 @@ from lifecycle_fixtures import (
     vios,
 )
 
+from hmcpctl import _api_profile_evidence as evidence
 from hmcpctl import _api_profiles as profiles
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCTLSFingerprintError
 
@@ -393,6 +395,52 @@ async def test_incomplete_or_conflicting_echo_never_verifies(
     async with client() as hmc:
         result = await save(hmc, "verify", HANDLE)
     assert result.execution == "unknown" and result.verification == "unavailable"
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize(
+    "path,xml,identifier,read,error",
+    [
+        (ETH, ADAPTER, OTHER, evidence.network_identities, profiles.HMCError),
+        (SCSI, SCSI_CLIENT, PROFILE, evidence._scsi, ValueError),
+    ],
+    ids=["ethernet", "vscsi"],
+)
+@pytest.mark.parametrize(
+    "variant", ["upper", "mixed", "parent", "adapter", "origin", "kind", "query"]
+)
+async def test_scoped_adapter_self_links(
+    mock_hmc, monkeypatch, path, xml, identifier, read, error, variant
+):
+    prepare(mock_hmc, monkeypatch)
+    parent = "ABCDEF12-2222-4222-8222-222222222222"
+    adapter = "ABCDEF34-3333-4333-8333-333333333333"
+    request = path.replace(LPAR, parent)
+    scoped = request.replace(parent, parent.lower()) + "/" + adapter.lower()
+    href = {
+        "upper": request + "/" + adapter,
+        "mixed": scoped,
+        "parent": scoped.replace(parent.lower(), OTHER),
+        "adapter": scoped.replace(adapter.lower(), OTHER),
+        "origin": "https://other.test" + scoped,
+        "kind": scoped.replace("Adapter", "adapter"),
+        "query": scoped + "?group=Other",
+    }[variant]
+    row = xml.replace(identifier, adapter).replace(
+        "<content>", f'<link rel="SELF" href="{href}"/><content>'
+    )
+    mock_hmc.get(request).respond(200, text=feed(row))
+    async with client() as hmc:
+        target = replace(await profiles._authorize(hmc, LPAR, SYSTEM), uuid=parent)
+        if variant in {"upper", "mixed"}:
+            result = await read(hmc, target)
+            if path == ETH:
+                assert result[0].uuid == adapter.lower()
+            else:
+                assert result == {7: (adapter.lower(), 1, 11)}
+        else:
+            with pytest.raises(error, match="inventory|storage .*link"):
+                await read(hmc, target)
     assert_no_mutating_requests(mock_hmc)
 
 

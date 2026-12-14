@@ -15,6 +15,7 @@ from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.inventory import number
 from hmcpctl.client.volume_group_inventory import _check_links
+from hmcpctl.client.volume_group_inventory import _path as normalize_path
 from hmcpctl.documents.adapters import _MAC_ADDRESS
 from hmcpctl.documents.lpar import _REST_SHARING_MODES
 from hmcpctl.documents.partition_profile import N, one
@@ -172,7 +173,10 @@ async def _scsi(hmc: HMCClient, target: MutationTarget) -> dict[int, _Scsi]:
         inventory._check_identity(row["Resource"], uuid, "AdapterUUID")
         _check_links(
             entry,
-            {path + "/" + uuid.casefold(), f"/rest/api/uom/{kind}/{uuid.casefold()}"},
+            {
+                normalize_path(path + "/" + uuid),
+                f"/rest/api/uom/{kind}/{uuid.casefold()}",
+            },
             str(response.request.url),
         )
         check_adapter_owner(node, target)
