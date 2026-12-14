@@ -27,7 +27,7 @@ PRIVATE_ADVISORY_URL = "https://github.com/randomparity/hmcpctl/security/advisor
 SECTION_LINKS = Counter(
     {
         "docs/configuration.md#clean-cutover-from-the-former-name": 1,
-        "docs/compatibility.md#what-020-claims": 1,
+        "docs/compatibility.md#the-030-core-contract": 1,
         "docs/configuration.md#tls-trust": 2,
         "docs/mcp-server.md#what-the-policy-does-not-bound": 1,
         "docs/mcp-server.md#logical-lpar-workflow": 1,
@@ -359,3 +359,13 @@ def test_reporting_guidance_relocated_out_of_its_section_is_caught() -> None:
     assert [
         expectation for expectation in SECURITY_EXPECTATIONS if expectation in moved
     ] == []
+
+
+def test_readme_release_install_pins() -> None:
+    readme = (ROOT / "README.md").read_text()
+    install = _section(readme, "## Install", "## Configure")
+    dependency = f"hmcpctl @ git+{REPOSITORY}@v0.3.0"
+
+    assert f"git clone --branch v0.3.0 {REPOSITORY}.git" in install.splitlines()
+    assert f'dependencies = ["{dependency}"]' in install.splitlines()
+    assert f'`uv add --raw "{dependency}"`' in install

@@ -20,8 +20,9 @@ kdive imports the LPAR domain modules under `hmcpctl.operations.lpar`:
 | Ownership readback | `hmcpctl.operations.lpar.ownership.list_lpar_ownership`, returning `hmcpctl.operations.systems.fleet.FleetListing`, whose `hmcpctl.operations.systems.fleet.FleetListing.entries` holds the rows |
 
 These are **pre-release** domain operations: importable, but not compatibility promises.
-For supported typed partition, state and ownership reads, use the
-[Python library](python-api.md#inventory-and-job-reads) through `hmcpctl.api`.
+The [0.3.0 core contract](compatibility.md#the-030-core-contract) covers typed partition,
+state and ownership reads, power and passive console capture through
+[`hmcpctl.api`](python-api.md).
 For direct domain imports, pin a release tag or a commit and expect signatures to change.
 
 Of these, 0.1.0 claimed live verification for power on, delayed and immediate power off,
@@ -29,7 +30,7 @@ partition and state readback, and console capture. 0.2.0 does not claim them aga
 claim covers the logical LPAR workflow, including `hmc_prepare_host_handoff` below
 ([what 0.2.0 claims](compatibility.md#what-020-claims)). Cycle, reset and graceful off,
 the RMC fields of the partition readback, ownership readback and the force crash
-(`hmc_dump_restart_lpar`) were never claimed.
+(`hmc_dump_restart_lpar`) were outside both release claims.
 
 The same operations are MCP tools: `hmc_power_on_lpar`, `hmc_power_off_lpar`,
 `hmc_dump_restart_lpar`, `hmc_get_lpar`, `hmc_get_lpar_state`, `hmc_capture_lpar_console`, and

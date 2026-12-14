@@ -152,8 +152,8 @@ Versions are semver. The tag is `vX.Y.Z`, and the GitHub release is titled
 `hmcpctl X.Y.Z (<short-sha>)`, where `<short-sha>` is the tag commit's
 `git rev-parse --short` ID. A build of the tag reports `X.Y.Z`; a build N commits later
 reports `X.Y.(Z+1).devN+g<sha>`, with a `.dYYYYMMDD` marker when tracked files are
-modified. The changelog heading stays
-`## [X.Y.Z] - YYYY-MM-DD`, because a commit cannot name its own SHA.
+modified. Use `## [X.Y.Z] - YYYY-MM-DD` for the candidate changelog and label the
+date as preparation immediately below it. The published release records the release date.
 
 Release policy is [ADR 0454](adr/0454-consumer-driven-release-verification.md):
 verify the fixed consumer core on hardware at the exact annotated tag commit and
@@ -165,9 +165,9 @@ currency or age decay. Ordinary development does not require live reruns.
 The operator is the maintainer who owns the release. The core operation IDs are
 fixed in [ADR 0454](adr/0454-consumer-driven-release-verification.md#decision)
 from epic #2258, including the required network-boot scenario. Non-core operations
-ship available but unpromised. The default MCP listing will be the core set and
-non-core CLI commands will warn with their hardware history (#2263); these are
-policy decisions pending implementation, not installed behavior in this change.
+ship available but unpromised. MCP lists the core tools the active policy permits.
+The CLI warns on stderr for commands mapped to non-core operations.
+See [the core contract](compatibility.md#the-030-core-contract).
 
 1. Finish and review repository preparation before selecting the final candidate:
    dependency updates, user-facing docs, changelog, README pins and packaged data.
@@ -264,9 +264,12 @@ uv run --no-sync python scripts/hardware_matrix.py qualify --plan "$VERIFICATION
 
 Repeat `--matrix` once per selected arm. Both output paths remain outside the candidate.
 The plan must cover the candidate's complete ADR core, without a fixed operation count.
-Current named arms do not establish the required network-boot assertion; missing hardware
-scenario coverage remains a release blocker owned by #2264/operator. Offline fixtures prove
-the qualification engine, not a release's hardware coverage.
+The [authorized window](live-testing.md#2-run-the-authorized-window) includes ST46
+(`fresh-profile-saved` for `lpar_profile.save_current`) and ends with ST77
+(`network-boot-started` for `lpar.power_on`). A profile overwrite or an ordinary
+activation into firmware cannot qualify those scenarios. Follow the runbook for
+operator restoration and independent recovery. Offline fixtures exercise the
+qualification engine. Hardware coverage still requires the authorized candidate run.
 
 #### Docs and changelog
 

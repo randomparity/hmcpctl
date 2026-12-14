@@ -6,6 +6,7 @@
 > ([what 0.2.0 claims](../compatibility.md#what-020-claims)).
 > Expected outcomes below describe the corresponding operations; CLI presentation is
 > documented separately and is not a historical CLI verification claim.
+> For 0.3.0, check [core scope and evidence](../compatibility.md#the-030-core-contract).
 
 The bare-CEC arm now additionally runs the CLI `lpars state`, `lpars refcodes`, and
 `jobs show` reads against its fixture and activation job. Their assertions produce

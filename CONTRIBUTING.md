@@ -32,14 +32,16 @@ instructions in `AGENTS.md`, including its commit and verification conventions.
 
 Every user-facing change that ships in a release must be recorded under `[Unreleased]` in
 `CHANGELOG.md`, which follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-format. When a release is cut, its entry keeps those changes and gains scope, **Verified** and
-**Known issues** sections ([releasing](docs/development.md#releasing)).
+format. Before candidate selection, keep those changes under the new version, mark the
+preparation date, and add intended scope and **Known issues** with non-core hardware
+history. The operator adds **Verified** results to the published release notes after
+qualification ([releasing](docs/development.md#releasing)).
 
 - The newest `vX.Y.Z` release tag must have a matching `## [X.Y.Z]` entry, so a release cannot
   ship without one. `tests/unit/test_changelog.py` enforces this, and the release procedure
   runs it on the tag before pushing it.
-- By convention, not by a test, changes to the six-name `hmcpctl.api` facade (ADR 0118) are
-  recorded under ordinary changelog categories; domain-module APIs remain pre-release.
+- Record changes to the [supported Python facade](docs/python-api.md) under ordinary
+  changelog categories. Domain-module APIs remain pre-release.
 
 ## Coupled dependency bumps
 

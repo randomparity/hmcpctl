@@ -1,11 +1,12 @@
 # LPAR ISO installation recipe
 
-> **Status: exercised live with a patched build; not claimed by any release.** These steps ran in
+> **Historical run on a patched build.** These steps ran in
 > this order, from creation through cleanup, on 2026-09-23 against HMC V10R3 M1060, and the ISO
 > booted into its installer. That run used a build patched for #935 and #979 and imported the
-> ISO outside `hmcpctl` (#978). The fixes for all three have since merged, but the recipe has not
-> been re-run end to end on a release commit, and no release claims live verification for its
-> adapter, storage or media operations. The 0.2.0 claim covers logical tools listed under
+> ISO outside `hmcpctl` (#978). The fixes for all three have since merged. This run
+> supplies no evidence at a release commit. Check the
+> [0.3.0 core contract](../compatibility.md#the-030-core-contract) for individual operations.
+> The 0.2.0 claim covered logical tools listed under
 > [From an MCP client](#from-an-mcp-client), not these CLI steps
 > ([what 0.2.0 claims](../compatibility.md#what-020-claims)).
 
