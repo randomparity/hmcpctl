@@ -1149,30 +1149,146 @@ def _change_disk_receipt(first, op, fault):
         )
 
 
-async def _exercise_disk_legs(fault, create, listings, full, attach, peer=""):
+def _disk_legs(hmc):
     request = dataclasses.replace(
         _PROVISION,
         name="lpar",
         storage=ProvisionStorage(VIOS, "work", vg_uuid=GROUP, capacity_mib=2048),
     )
     op = dataclasses.replace(_REQUEST, tool="hmc_provision_lpar")
+    checks = provision.provision_classifiers(request, lambda *_: nullcontext(hmc))
 
+    async def write(ctx):
+        ctx.guard(SYSTEM, LPAR)
+        run = provision._Run(ctx, hmc, SYSTEM, request)
+
+        async def confirmed():
+            return {"mac": "02:00:00:00:00:01"}
+
+        await ctx.effect(
+            "network", provision.EFFECT_KINDS["network"], "lpar:" + LPAR, confirmed
+        )
+        completed = await run._legs(SYSTEM, LPAR)
+        return engine.BodyResult("completed" if completed else "needs_attention")
+
+    return op, write, checks
+
+
+def _suppress_disk_write(case):
+    if case == "settlement_failure":
+        with store.session() as conn:
+            conn.execute("""
+                CREATE TRIGGER suppress_first BEFORE UPDATE ON effects
+                WHEN OLD.key='disk' AND OLD.status!='applied' AND NEW.status='applied'
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+    if case == "write_failure":
+        with store.session() as conn:
+            conn.execute("""
+                CREATE TRIGGER suppress_update BEFORE UPDATE ON effects
+                WHEN OLD.key='disk' AND OLD.status='applied'
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job", [False, True])
+@pytest.mark.parametrize("field", ["GroupSerialID", "UniqueDeviceID"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "before_mapping",
+        "readback",
+        "sparse",
+        "matches",
+        "late",
+        "write_failure",
+        "settlement_failure",
+        "both",
+        "changed_record",
+    ],
+)
+async def test_accumulated_disk_evidence(mock_hmc, monkeypatch, job, field, case):
+    fleet(mock_hmc, monkeypatch)
+    create, listings, full = _disk_create_inventory(
+        mock_hmc, "job_success" if job else None
+    )
+    attach = _mapping_inventory(mock_hmc, None)
+    sequence = {
+        "before_mapping": ["A", "B"],
+        "readback": [None, "A", "B"],
+        "sparse": ["A", None, None],
+        "matches": ["A", "A", "A"],
+        "late": [None, None, "A"],
+        "write_failure": [None, "A"],
+        "settlement_failure": ["A", "A"],
+        "both": ["A", "second", None],
+        "changed_record": [None, "A"],
+    }[case]
+    if job:
+        sequence.insert(0, None)
+    observed = iter(sequence)
+
+    def listing(_request):
+        if not create.called:
+            return httpx.Response(200, text=feed(group()))
+        value = next(observed, sequence[-1])
+        if value and case == "changed_record":
+            with store.session() as conn:
+                conn.execute("UPDATE effects SET target='vios:other' WHERE key='disk'")
+        other = "GroupSerialID" if field == "UniqueDeviceID" else "UniqueDeviceID"
+        key = other if value == "second" else field
+        tag = f"<{key}>{value}</{key}>" if value else ""
+        return httpx.Response(
+            200, text=feed(full.replace("<GroupName>", tag + "<GroupName>"))
+        )
+
+    listings.mock(side_effect=listing)
+    _suppress_disk_write(case)
     async with client() as hmc:
-        checks = provision.provision_classifiers(request, lambda *_: nullcontext(hmc))
+        op, write, checks = _disk_legs(hmc)
 
-        async def write(ctx):
-            ctx.guard(SYSTEM, LPAR)
-            run = provision._Run(ctx, hmc, SYSTEM, request)
+        async def resume(prior):
+            request = dataclasses.replace(op, original_operation_id=prior.operation_id)
+            return await workflows._run(hmc, request, "resume", write, checks)
 
-            async def confirmed():
-                return {"mac": "02:00:00:00:00:01"}
+        async def run():
+            first = await workflows._run(hmc, op, "none", write, checks)
+            return await resume(first) if job else first
 
-            await ctx.effect(
-                "network", provision.EFFECT_KINDS["network"], "lpar:" + LPAR, confirmed
-            )
-            completed = await run._legs(SYSTEM, LPAR)
-            return engine.BodyResult("completed" if completed else "needs_attention")
+        if case in {"write_failure", "changed_record", "settlement_failure"}:
+            with pytest.raises(OperationRefused, match="store_corrupt"):
+                await run()
+            assert not attach.called and create.call_count == 1
+            if case == "settlement_failure":
+                with store.session() as conn:
+                    assert not store.ledger_entries(conn, provision.DISK_LEDGER, SYSTEM)
+            return
 
+        result = await run()
+        if case in {"before_mapping", "readback"}:
+            assert result.outcome == "needs_attention"
+            result = await resume(result)
+            assert result.outcome == "needs_attention"
+        else:
+            assert result.outcome == "completed"
+        assert create.call_count == 1
+        assert attach.call_count == int(case != "before_mapping")
+        disk = next(
+            effect for effect in engine.lookup(op).effects if effect.key == "disk"
+        )
+        assert disk.status == "applied" and disk.identity["device_id"] == "disk-one"
+        expected = {"GroupSerialID", "UniqueDeviceID"} if case == "both" else {field}
+        assert set(disk.identity["disk_inventory"]["selected"]) == expected
+        if job:
+            assert disk.identity["job_id"] == "J1"
+            assert disk.identity["job_href"].endswith(JOB_URL)
+            assert disk.identity["job_success"] is True
+
+
+async def _exercise_disk_legs(fault, create, listings, full, attach, peer=""):
+    async with client() as hmc:
+        op, write, checks = _disk_legs(hmc)
         first = await workflows._run(hmc, op, "none", write, checks)
         if fault == "conflict":
             assert first.outcome == "needs_attention"

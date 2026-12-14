@@ -828,11 +828,35 @@ class OperationContext:
     def _settle(
         self, key: str, status: EffectStatus, identity: dict[str, Any] | None
     ) -> None:
+        previous = self._effects[key]
+        updated = dataclasses.replace(previous, status=status, identity=identity)
+        # A lost disk snapshot must stop the caller before ownership or mapping.
+        check = self.inline and identity is not None and "disk_inventory" in identity
         with store.session() as conn, store.write_transaction(conn):
+            if (
+                check
+                and store.load_effects(conn, self.operation_id).get(key) != previous
+            ):
+                raise OperationRefused(
+                    "store_corrupt",
+                    f"Effect {key} changed. Reconcile the journal.",
+                )
             store.record_outcome(conn, self.operation_id, key, status, identity)
-        self._effects[key] = dataclasses.replace(
-            self._effects[key], status=status, identity=identity
-        )
+            if (
+                check
+                and store.load_effects(conn, self.operation_id).get(key) != updated
+            ):
+                raise OperationRefused(
+                    "store_corrupt",
+                    f"Could not retain evidence for {key}. Check the journal.",
+                )
+        self._effects[key] = updated
+
+    def _retain_evidence(self, effect: EffectRecord, field: str, value: object) -> None:
+        """Persist additional observations without replacing the original receipt."""
+        identity = _check_identity({**(effect.identity or {}), field: value})
+        if identity != effect.identity:
+            self._settle(effect.key, "applied", identity)
 
     async def _verify(self, effect: EffectRecord) -> Mapping[str, Any]:
         """Require current proof before dependent work, even on replay."""
@@ -864,7 +888,7 @@ class OperationContext:
             raise AwaitingEvidence()
         if recorded is not None and recorded.status == "applied":
             await self._verify(recorded)
-            return recorded.identity or {}
+            return self._effects[key].identity or {}
         if recorded is not None and recorded.status != "not_applied":
             raise HMCValidationError(
                 f"effect {key} is {recorded.status}; it must be reconciled first"

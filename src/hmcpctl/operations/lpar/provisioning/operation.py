@@ -1326,10 +1326,7 @@ class _Run:
         server = await mutations._server(self.hmc, storage.vios_uuid, owner.system_uuid)
         if storage.kind == "VirtualDisk":
             _, device, _ = await _observed_disk(
-                self.hmc,
-                owner.system_uuid,
-                storage,
-                _recorded_field(self.ctx, "disk", "disk_inventory"),
+                self.hmc, owner.system_uuid, storage, self.ctx
             )
             if storage.capacity_mib is not None and (
                 not device or device != _recorded_field(self.ctx, "disk", "device_id")
@@ -1645,7 +1642,11 @@ def provision_body(
 
 
 async def _observed_disk(
-    hmc: HMCClient, system: str, storage: ProvisionStorage, proof: object
+    hmc: HMCClient,
+    system: str,
+    storage: ProvisionStorage,
+    ctx: OperationContext,
+    effect: EffectRecord | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     """Bind an unconfirmed disk to one observed name, group, size and device."""
     from hmcpctl._api_storage_mutations import _collection, _disk_snapshot
@@ -1667,7 +1668,19 @@ async def _observed_disk(
         raise HMCError("root disk capacity differs from the request")
     updated = None
     if storage.capacity_mib is not None:
-        updated = _disk_snapshot(groups, group, created=disk.name, proof=proof)
+        effect = effect or ctx.recorded("disk")
+        if effect is None:
+            raise HMCError("Missing disk effect. Reconcile the journal.")
+        evidence = effect.identity or {}
+        updated = _disk_snapshot(
+            groups, group, created=disk.name, proof=evidence.get("disk_inventory")
+        )
+        if effect.status == "applied":
+            if evidence.get("device_id") != disk.unique_device_id:
+                raise HMCError(
+                    "Provisioned disk identity changed. Reconcile the group."
+                )
+            ctx._retain_evidence(effect, "disk_inventory", updated)
     return group, disk.unique_device_id, updated
 
 
@@ -1698,9 +1711,7 @@ async def _checked_mapping(
     if len(matches) != 1 or (mapping_lpar_uuid(matches[0][0]) or "").lower() != lpar:
         return False
     if storage.kind == "VirtualDisk":
-        group, device, _ = await _observed_disk(
-            hmc, system, storage, _recorded_field(ctx, "disk", "disk_inventory")
-        )
+        group, device, _ = await _observed_disk(hmc, system, storage, ctx)
         prior = _recorded_field(ctx, "disk", "device_id")
         if prior is not None and device != prior:
             return False
@@ -1817,10 +1828,7 @@ def provision_classifiers(
                 ):
                     return Classification("needs_attention")
                 _, device, proof = await _observed_disk(
-                    hmc,
-                    ctx.partition[0],
-                    storage,
-                    (effect.identity or {}).get("disk_inventory"),
+                    hmc, ctx.partition[0], storage, ctx, effect
                 )
                 if not device or not _confirmed_disk(effect, storage, device):
                     return Classification("needs_attention")
