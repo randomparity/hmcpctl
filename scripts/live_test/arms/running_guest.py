@@ -123,14 +123,12 @@ def _distinct(config, f):
         from . import product_netboot
 
         reserved.append(product_netboot.fixture(config.netboot_fixture).partition)
+    prefix = config.dedicated_pcie_lpar_prefix.strip()
     aliases = {f["name"].casefold(), f["uuid"], str(f["partition_id"])}
     if (
         any(value.casefold() in aliases for value in reserved)
         or f["name"].casefold().startswith("hmcpctl-live-")
-        or (
-            config.dedicated_pcie_lpar_prefix
-            and f["name"].startswith(config.dedicated_pcie_lpar_prefix)
-        )
+        or (prefix and f["name"].startswith(prefix))
     ):
         raise ValueError(
             "ST39 requires a guest distinct from protected and other selected fixtures"

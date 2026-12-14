@@ -406,6 +406,7 @@ def test_strict_private_fixture(guest, fault):
         {"partition_profile_target": "7"},
         {"dry_run_lpar_name": "source-R1"},
         {"dedicated_pcie_lpar_prefix": "source-"},
+        {"dedicated_pcie_lpar_prefix": " source- "},
     ],
 )
 def test_cannot_share_other_targets(guest, settings):
