@@ -11,7 +11,7 @@ from hmcpctl._api_storage_mutations import StorageMutationResult
 from hmcpctl.client import client_storage as wire
 from hmcpctl.client import inventory
 from hmcpctl.client.client_optical_media import _optical_failure_note
-from hmcpctl.client.core import HMCClient
+from hmcpctl.client.core import HMCClient, _typed_get_body
 from hmcpctl.client.volume_group_inventory import _UOM, _one, _scalar
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.storage import (
@@ -82,7 +82,7 @@ async def _require_image(hmc: HMCClient, server: storage._Server, name: str) -> 
     found = 0
     for group in listing:
         response = await hmc._media_response(server.uuid, group["UUID"])
-        if response.status_code != 200 or not response.content:
+        if not _typed_get_body(response, response.request.url.path):
             raise HMCError("Missing group inventory. Refresh the VIOS before mounting.")
         identity = inventory.upload_identity(response, listing, server.system)
         if identity is not None:
@@ -227,7 +227,8 @@ async def unmount_optical_media(
             raise
         except (ValueError, HMCError) as exc:
             raise HMCOperationError(
-                f"Unmount unverified. Reconcile {identity} on VIOS {server.uuid}."
+                f"Unmount unverified. Reconcile {identity} on VIOS {server.uuid}.",
+                status_code=exc.status_code if isinstance(exc, HMCError) else None,
             ) from exc
     return result
 
@@ -345,6 +346,7 @@ async def delete_optical_media(
         raise
     except (ValueError, HMCError) as exc:
         raise HMCOperationError(
-            f"Deletion unverified. Reconcile {media_name!r} in group {uuid}."
+            f"Deletion unverified. Reconcile {media_name!r} in group {uuid}.",
+            status_code=exc.status_code if isinstance(exc, HMCError) else None,
         ) from exc
     return result

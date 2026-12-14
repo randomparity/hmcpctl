@@ -330,6 +330,40 @@ async def test_disk_target_and_residue(mock_hmc, monkeypatch, conflict):
     assert post.call_count == int(not conflict)
 
 
+async def test_empty_group_inventory_refuses_mount(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    mock_hmc.get(VG).respond(200)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError, match="Missing group inventory"):
+            await write(hmc, "mount")
+    assert not any(call.request.method == "POST" for call in mock_hmc.calls)
+
+
+@pytest.mark.parametrize("operation", ["mount", "unmount", "delete"])
+async def test_session_expiry_preserves_status(mock_hmc, monkeypatch, operation):
+    prepare(mock_hmc, monkeypatch)
+    removal = operation != "mount"
+    path = MAPS if operation == "unmount" else VG
+    post = mock_hmc.post(VG if operation == "delete" else MAPS).respond(202)
+    before = vios(MOUNT) if operation == "unmount" else repository(IMAGE)
+
+    def read(request):
+        if removal and not post.called:
+            return httpx.Response(200, text=before, headers=TAG)
+        return httpx.Response(401)
+
+    mock_hmc.get(path).mock(side_effect=read)
+    async with client() as hmc:
+        with pytest.raises(api.HMCError) as caught:
+            await write(hmc, operation)
+    assert caught.value.status_code == 401
+    if removal:
+        assert isinstance(caught.value, api.HMCOperationError)
+        assert "Reconcile" in str(caught.value)
+    assert post.call_count == int(removal)
+    assert sum(call.request.method == "PUT" for call in mock_hmc.calls) == 1
+
+
 @pytest.mark.parametrize("operation", ["mount", "delete", "unmount"])
 async def test_conflict_without_replay(mock_hmc, monkeypatch, operation):
     prepare(mock_hmc, monkeypatch, mapping=MOUNT if operation == "unmount" else "")
