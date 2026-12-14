@@ -201,9 +201,33 @@ The operator supplies an external format-1 JSON verification plan with exactly
 `format_version`, `candidate`, `arms` and `requirements`. Each requirement has an
 `operation`, `scenario` and nonempty `assertions` array. Operations exactly cover the
 core table in the tested candidate's ADR 0454, without a hard-coded count; scenarios
-and assertions describe actual required postconditions. Power-on includes the explicit
-`network-boot-started` assertion. Existing scenario templates are inventory, not evidence.
-#2264/operator owns actual plan selection and any missing hardware scenarios.
+and assertions describe actual required postconditions. The operator selects the requirements. Keep both
+`st46-partition-profile-lifecycle` with `fresh-profile-saved` on `lpar_profile.save_current`
+and `st77-product-netboot` with `network-boot-started` on `lpar.power_on`. Overwriting a
+profile and entering firmware with a normal activation cannot supply those proofs.
+
+The synthetic 45-operation route in `tests/scripts/test_hardware_matrix.py` uses
+`round2`, `vmedia`, `sriov`, `dedicated`, `network`, `lpar-config`, `storage`,
+`lpar-power`, `logical-workflow`, `partition-profiles` and `lpar-netboot`.
+Check every arm's runbook and mutation list before authorizing the window. Require
+nonempty reference codes on the inventory target, a supported disposable ISO and
+restorable boot order, scratch capacity, same-system dedicated configuration with three eligible unpinned slots, and
+supported DLPAR changes. A genuine activated DLPAR refusal holds qualification,
+including the documented SMS refusal on V10R3.
+Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
+An expected refusal alone cannot prove deletion. Unrecognized HMC refusal
+wording or a missing target holds the run. Confirm supported guard responses
+before scheduling a window. The route tests recording sites
+and projection offline. It supplies no evidence that any hardware is ready.
+
+Choose an inactive disposable LogicalPartition and reserve the entire profile
+writer window. Set `LIVE_TEST_PARTITION_PROFILE_TARGET`, `LIVE_TEST_PARTITION_PROFILE_KIND`,
+`LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW` and positive
+`LIVE_TEST_PARTITION_PROFILE_MEMORY_MIB`. Prepare the separately authorized ST77
+fixture, allowlisted boot server, VIOS access and exclusive custody as described
+below. Keep all settings frozen through recovery. Use a physical private directory
+outside Git, `.hmcpctl-netboot-evidence/<attempt>/`, for that one fixture and its
+fresh `results.json`, sidecar, handoff and console records.
 
 Set `VERIFICATION_PLAN` to this plan file and `WINDOW_PRIVATE` to an existing physical
 mode-0700 directory outside the candidate checkout:
@@ -236,11 +260,23 @@ plan cannot weaken the final check. It creates no branch, commit, tag or publica
 Failed phases, unreadable recovery, baseline drift and missing required coverage hold
 the window. SIGKILL, host loss or an unreaped child can prevent automatic recovery;
 inspect retained artifacts and complete section 4 before another authorized attempt.
-There is no automatic resume or rollback. Current arms lack asserted network-boot
-coverage, so their existing output alone cannot qualify the whole core release.
+There is no automatic resume or rollback.
+
+Run the ST77 window interactively. The runner selects `live_profiles.py --partition-lifecycle`
+and finally `live_lpar_netboot.py --results-file` with its private destination.
+Coordinate the switch through the private ST77 procedure. After a successful boot
+leave the partition Running while the operator restores the server assignment and
+records `switch-restoration.json`. Type `RESTORED` only then. Wait for independent
+Running recovery to pass. At the second prompt preserve the console events, obtain
+separate power authority and restore the partition to its original inactive state.
+Type `INACTIVE` only after restoration. The runner never performs this power-off.
+A missing confirmation stops the window. Recovery still runs after aborted switch
+confirmation. Review all private recovery instructions before taking further action.
+The independent baseline comparison admits no exception for directed boot.
 
 Logs, baselines, filtered matrices, the plan snapshot, coverage and `summary.json` go
-in a private `window-` subdirectory. Raw results/sidecars remain ignored at checkout root.
+in a private `window-` subdirectory. Raw results and sidecars stay private
+at the ignored checkout paths except for the external ST77 pair above.
 Exit 0 means the phases and coverage passed, 1 means a phase failed, and 2 means a
 configuration/authorization/setup/summary failure. Inspect the private evidence; process
 exit alone is not proof of clean hardware. Publish only generated filtered matrices.
@@ -948,7 +984,7 @@ partition: every mutating call names that partition's UUID.
   profile before any SMS activation. It compares every other profile and the
   final all-profile/slot baseline. Failed or malformed reads remain FAIL;
   missing settings, no eligible slot or a valid unsupported environment are SKIP.
-  SR-IOV/vNIC writes remain named authorization/hardware/RMC prerequisite gaps.
+  The unimplemented SR-IOV and vNIC writes produce prerequisite diagnostics.
 - **While Not Activated.** One `hmc_modify_lpar` (desired and maximum memory and
   desired units), then small, large, no-op and empty `hmc_dlpar_mem` and
   `hmc_dlpar_proc` requests, and one memory request above the maximum whose
@@ -1033,7 +1069,7 @@ evidence covers the ownership-guarded path, as bare-cec's does.
   decommission held all eight of its assertions and recovery reported clean (#1848).
   Teardown deletes the run volume only when a run stopped before the decommission
   removed it.
-- **Not run, recorded as SKIP rows naming what they need:** `hmc_dump_restart_lpar`,
+- **Reported as prerequisite diagnostics without an attempted call.** `hmc_dump_restart_lpar`,
   provision's SR-IOV and vNIC arguments, a graceful `hmc_power_lpar` stop or
   restart, the same on IBM i without RMC (ADR 0372), and whole-system power.
 - **After.** Teardown abandons any `hmc_power_lpar`, provision or decommission operation

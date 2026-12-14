@@ -141,6 +141,22 @@ def tokens(value: object, pattern: re.Pattern[str], label: str) -> list[str]:
     return value
 
 
+_RELEASE_PROOFS = {
+    "lpar_profile.save_current": (
+        "st46-hmc-save-current-partition-profile",
+        "partition-profiles",
+        "st46-partition-profile-lifecycle",
+        "fresh-profile-saved",
+    ),
+    "lpar.power_on": (
+        "st77-hmc-power-on-lpar",
+        "lpar-netboot",
+        "st77-product-netboot",
+        "network-boot-started",
+    ),
+}
+
+
 def validate_plan(document: object, root: Path, candidate: str) -> dict[str, Any]:
     from run_release_window import ARMS
 
@@ -181,15 +197,18 @@ def validate_plan(document: object, root: Path, candidate: str) -> dict[str, Any
         {operation for operation, _ in seen} == core,
         "plan must exactly cover candidate core",
     )
-    require(
-        "lpar.power_on" not in core
-        or any(
-            row["operation"] == "lpar.power_on"
-            and "network-boot-started" in row["assertions"]
-            for row in value["requirements"]
-        ),
-        "plan lacks asserted network boot",
-    )
+    for operation, (_, arm, scenario, assertion) in _RELEASE_PROOFS.items():
+        if operation in core:
+            require(
+                arm in arms
+                and any(
+                    row["operation"] == operation
+                    and row["scenario"] == scenario
+                    and assertion in row["assertions"]
+                    for row in value["requirements"]
+                ),
+                f"plan needs {arm} and {assertion} for {scenario}",
+            )
     return value
 
 
@@ -417,6 +436,19 @@ def qualify(
             ),
             "required or unattributed result failed/skipped",
         )
+        for proof in value["observations"]:
+            if proof["operation"] in _RELEASE_PROOFS:
+                identifier, arm, scenario, assertion = _RELEASE_PROOFS[
+                    proof["operation"]
+                ]
+                if proof["scenario"] == scenario:
+                    require(
+                        value["group"] == arm
+                        and proof["id"] == identifier
+                        and proof["cleanup"] == "passed"
+                        and assertion in proof["assertions"],
+                        "missing named release proof",
+                    )
         observations.extend(value["observations"])
     require(arms == set(plan["arms"]), "selected arm matrix is missing")
     by_scenario: dict[tuple[str, str], list[dict[str, Any]]] = {}
