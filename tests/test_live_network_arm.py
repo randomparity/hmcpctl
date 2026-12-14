@@ -16,6 +16,8 @@ from live_test import runner  # noqa: E402
 from live_test.arms import network  # noqa: E402
 
 SYSTEM = "acmesys9"
+SYSTEM_ID = "11111111-1111-4111-8111-111111111111"
+LPAR_ID = "22222222-2222-4222-8222-222222222222"
 LPAR = "acmesys9-lp3"
 VIOS = "vios-A"
 EXISTING = {"0000000E-0000-4000-8000-00000000000E": (3100, "existing-net")}
@@ -136,6 +138,14 @@ class FakeHMC:
             return "PASS", []
         return handler(kwargs)
 
+    def _hmc_get_system(self, kwargs):
+        assert kwargs == {"system_name_or_uuid": SYSTEM}
+        return "PASS", {"UUID": SYSTEM_ID}
+
+    def _hmc_get_lpar(self, kwargs):
+        assert kwargs == {"system_name_or_uuid": SYSTEM, "lpar_name_or_uuid": LPAR}
+        return "PASS", {"UUID": LPAR_ID}
+
     def _hmc_run_command(self, kwargs):
         cmd = kwargs["cmd"]
         if cmd.startswith("lssyscfg"):
@@ -176,6 +186,8 @@ class FakeHMC:
         taken = any(v == vlan for v, _ in self.networks.values())
         if taken and not self.duplicate_vlan_accepted:
             return "FAIL", _device_refusal(
+                "ToolError: Error calling tool 'hmc_create_virtual_network': "
+                f"PUT /rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualNetwork failed (HTTP 409): "
                 f"HSCL1234 VLAN {kwargs['vlan_id']} already in use"
             )
         if self.create_takes_effect:
@@ -221,6 +233,8 @@ class FakeHMC:
             if self.collision_fails_but_applies:
                 self.adapters[adapter_type][self._new_uuid()] = {partition: "1"}
             return "FAIL", _device_refusal(
+                f"ToolError: Error calling tool '{ADD_TOOL[adapter_type]}': "
+                f"PUT /rest/api/uom/LogicalPartition/{LPAR_ID}/{adapter_type} failed (HTTP 400): "
                 f"HSCL1234 slot {kwargs['slot_number']} in use"
             )
         if self.servers_change_on_add:
@@ -260,7 +274,9 @@ class FakeHMC:
             if self.unknown_delete_fails_but_applies:
                 listed[self._new_uuid()] = {"PortVLANID": "9"}
             return "FAIL", _device_refusal(
-                f"DELETE /rest/api/uom/LogicalPartition/{FOREIGN}/ClientNetworkAdapter/{kwargs['adapter_uuid']} failed (HTTP 404)"
+                "ToolError: Error calling tool 'hmc_delete_adapter': "
+                f"DELETE /rest/api/uom/LogicalPartition/{LPAR_ID}/ClientNetworkAdapter/"
+                f"{kwargs['adapter_uuid']} failed (HTTP 404)"
             )
         if self.adapter_delete_fails:
             return "FAIL", "refused"
@@ -416,11 +432,10 @@ def _label_refusal(tool, command, response):
 
 
 def _device_refusal(message):
-    from live_test.observation import CallFailure
+    from fastmcp.exceptions import ToolError
+    from live_test.observation import classify_failure
 
-    return CallFailure(
-        "ToolError", message, "", 404 if "HTTP 404" in message else None, False
-    )
+    return classify_failure(ToolError(message.removeprefix("ToolError: ")))
 
 
 ST9_OPERATIONS = {
@@ -1581,6 +1596,55 @@ async def test_an_unparsable_adapter_vlan_keeps_the_network(monkeypatch, fields)
 
     assert "hmc_delete_virtual_network" not in hmc.mutations()
     assert any("networks named" in text for text in _manual(state))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["hmc_get_lpar", "hmc_get_system"])
+async def test_missing_rest_identity_blocks_mutations(monkeypatch, tool):
+    hmc = FakeHMC()
+    monkeypatch.setattr(hmc, "_" + tool, lambda kwargs: ("PASS", {"UUID": "bad"}))
+    state = await _run(monkeypatch, hmc)
+    assert not hmc.mutations()
+    assert any(row["status"] == "FAIL" and tool in row["tool"] for row in state.results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "old", "new"),
+    [
+        ("hmc_create_virtual_network", "PUT ", "GET "),
+        ("hmc_create_virtual_network", "VirtualNetwork", "VirtualSwitch"),
+        ("hmc_create_virtual_network", SYSTEM_ID, FOREIGN),
+        ("hmc_create_virtual_network", "409", "403"),
+        ("hmc_create_virtual_network", "409", "500"),
+        ("hmc_create_virtual_network", "HSCL", "partial reply: HSCL"),
+        ("hmc_add_vscsi_adapter", LPAR_ID, FOREIGN),
+        (
+            "hmc_add_vfc_adapter",
+            "VirtualFibreChannelClientAdapter",
+            "VirtualSCSIClientAdapter",
+        ),
+        ("hmc_delete_adapter", LPAR_ID, FOREIGN),
+        ("hmc_delete_adapter", "DELETE ", "GET "),
+    ],
+)
+async def test_rest_refusal_requires_exact_mutation(monkeypatch, tool, old, new):
+    hmc = FakeHMC()
+    original = getattr(hmc, "_" + tool)
+
+    def altered(kwargs):
+        status, data = original(kwargs)
+        if status == "FAIL":
+            assert old in data.message
+            data = _device_refusal(data.message.replace(old, new))
+        return status, data
+
+    monkeypatch.setattr(hmc, "_" + tool, altered)
+    state = await _run(monkeypatch, hmc)
+    assert any(
+        row["status"] == "FAIL" and row["tool"].startswith(tool + " (")
+        for row in state.results
+    )
 
 
 @pytest.mark.asyncio

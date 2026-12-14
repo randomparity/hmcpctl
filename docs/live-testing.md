@@ -650,7 +650,12 @@ and `all` skip it. Each round trip reads its own baseline first, re-reads after
 every change whatever the call returned, and verifies restoration:
 
 - **Preconditions.** The test partition must read `Not Activated`, or nothing is
-  changed. The adapter and label round trips also need exactly one VIOS with a
+  changed. Before mutation the arm resolves both the managed system and scoped
+  partition UUIDs. A collision must report a coded refusal of the intended PUT
+  (HTTP 400 or 409). The unknown adapter probe requires the matching DELETE
+  and HTTP 404. The label probes require a completed nonzero SSH exit and the
+  expected coded response. Other diagnostics fail the probe.
+  The adapter and label round trips also need exactly one VIOS with a
   vSCSI server adapter toward the test partition (the serving VIOS); otherwise
   only the VLAN round trip runs. The test partition also needs an applied current
   configuration: `lssyscfg -r lpar -F name,state,curr_profile,resource_config` must read

@@ -644,23 +644,26 @@ def _client_assertions(
     ]
 
 
-def _expected_refusal(tool: str, data: object, expected: str) -> bool:
+def _expected_refusal(
+    tool: str, data: object, expected: str, system_uuid: str, lpar_uuid: str
+) -> bool:
     if (
         not isinstance(data, CallFailure)
         or data.denied
-        or data.exception_type == "InvalidDispatch"
+        or data.exception_type != "ToolError"
     ):
         return False
-    if expected.startswith("DELETE "):
-        return (
-            data.http_status == 404
-            and re.search(expected, data.message, re.IGNORECASE) is not None
+    prefix = f"ToolError: Error calling tool '{tool}': "
+    if tool == "hmc_delete_adapter":
+        return data.http_status == 404 and data.message == prefix + (
+            f"DELETE /rest/api/uom/LogicalPartition/{lpar_uuid}/ClientNetworkAdapter/"
+            f"{expected} failed (HTTP 404)"
         )
     refusal = r"HSCL[A-Z0-9]{4} " + re.escape(expected) + r"\.?"
     if tool in {"hmc_set_vios_fc_port_label", "hmc_create_vios_vfc_group_label"}:
         # Only a completed remote command can establish an SSH refusal. A
         # transport error or signal can carry the same partial device output.
-        prefix = f"ToolError: Error calling tool '{tool}': SSH command "
+        prefix += "SSH command "
         return (
             re.fullmatch(
                 re.escape(prefix)
@@ -671,7 +674,15 @@ def _expected_refusal(tool: str, data: object, expected: str) -> bool:
             )
             is not None
         )
-    return re.search(r"\b" + refusal + r"\Z", data.message) is not None
+    resources = {
+        "hmc_create_virtual_network": f"ManagedSystem/{system_uuid}/VirtualNetwork",
+        "hmc_add_vscsi_adapter": f"LogicalPartition/{lpar_uuid}/VirtualSCSIClientAdapter",
+        "hmc_add_vfc_adapter": f"LogicalPartition/{lpar_uuid}/VirtualFibreChannelClientAdapter",
+    }
+    if tool not in resources or data.http_status not in {400, 409}:
+        return False
+    prefix += f"PUT /rest/api/uom/{resources[tool]} failed (HTTP {data.http_status}): "
+    return re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
 
 
 class _Arm:
@@ -682,6 +693,8 @@ class _Arm:
         self.state = state
         self.system = state.config.system_name
         self.lpar = state.config.lp3_name
+        self.system_uuid = ""
+        self.lpar_uuid = ""
         self.tag = secrets.token_hex(4)
         self.baselines: dict[str, tuple[Callable[[], Any], object]] = {}
 
@@ -698,7 +711,11 @@ class _Arm:
     ) -> str:
         """Record one call's row and return its status."""
         status, data = result
-        if probe and status == "FAIL" and _expected_refusal(tool, data, probe):
+        if (
+            probe
+            and status == "FAIL"
+            and _expected_refusal(tool, data, probe, self.system_uuid, self.lpar_uuid)
+        ):
             # This records only the device refusal. The verified scenario separately
             # requires an unchanged independent readback before it can pass.
             self.state.record(
@@ -856,6 +873,34 @@ class _Arm:
         )
 
     # -- preconditions -------------------------------------------------------
+
+    async def resolve_rest_targets(self) -> bool:
+        """Resolve the parent of each negative REST probe before any mutation."""
+        system = await self.state.call(
+            self.client, "hmc_get_system", system_name_or_uuid=self.system
+        )
+        self.system_uuid = self.probe_target("hmc_get_system", system)
+        if not self.system_uuid:
+            return False
+        partition = await self.state.call(
+            self.client,
+            "hmc_get_lpar",
+            system_name_or_uuid=self.system,
+            lpar_name_or_uuid=self.lpar,
+        )
+        self.lpar_uuid = self.probe_target("hmc_get_lpar", partition)
+        return bool(self.lpar_uuid)
+
+    def probe_target(self, tool: str, result: tuple[str, Any]) -> str:
+        status, data = result
+        identity = _uuid(data) if isinstance(data, Mapping) else None
+        if status != "PASS" or not identity or not is_uuid(identity):
+            self.state.record(
+                SUBTASK, tool, "FAIL", data, "cannot identify REST probe target"
+            )
+            return ""
+        self.state.record(SUBTASK, tool, "PASS", data)
+        return identity
 
     async def find_boundary(self) -> _Boundary | None:
         """The test partition's id and its one serving VIOS; None unless Not Activated."""
@@ -1103,11 +1148,7 @@ class _Arm:
             adapter_uuid=unknown,
             system_name_or_uuid=self.system,
         )
-        probe = (
-            r"DELETE /rest/api/uom/LogicalPartition/[0-9a-f-]{36}/"
-            rf"ClientNetworkAdapter/{unknown} failed \(HTTP 404\)"
-        )
-        refused = self.note("unknown UUID", "hmc_delete_adapter", result, probe=probe)
+        refused = self.note("unknown UUID", "hmc_delete_adapter", result, probe=unknown)
         unchanged = await self.adapters(kind, "after unknown delete")
         unknown_refused = (
             refused == "REFUSED"
@@ -1641,7 +1682,7 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
         return
     arm = _Arm(client, state)
     boundary = await arm.find_boundary()
-    if boundary is None:
+    if boundary is None or not await arm.resolve_rest_targets():
         return
     try:
         await arm.vlan_round_trip()
