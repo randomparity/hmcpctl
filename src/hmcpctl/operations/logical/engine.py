@@ -190,14 +190,13 @@ def lookup_snapshot(
             raise OperationRefused(
                 "not_found", "no retained operation has this request_id"
             )
-        _check_binding(row, request, "", "lookup")
-        return store.read_record(conn, row["operation_id"]), store.request_arguments(
-            conn, row
-        )
+        args = store.request_arguments(conn, row)
+        _check_binding(row, request, "", "lookup", verified=args)
+        return store.read_record(conn, row["operation_id"]), args
 
 
 def admission_record(
-    request: OperationRequest, continuation: str
+    request: OperationRequest, continuation: str, *, inline: bool = False
 ) -> OperationRecord | None:
     """Read the existing matching record in one snapshot before delegated authorization."""
     store.validate_request_id(request.request_id)
@@ -208,7 +207,13 @@ def admission_record(
         row = store.find_operation(conn, request.agent_id, request.request_id)
         if row is None:
             return None
-        _check_binding(row, request, canonical_request(request)[1], continuation)
+        _check_binding(
+            row,
+            request,
+            canonical_request(request)[1],
+            continuation,
+            verified=store.request_arguments(conn, row) if inline else None,
+        )
         return store.read_record(conn, row["operation_id"])
 
 
@@ -356,7 +361,7 @@ def _admit(
                 admission.record_initial(conn, operation_id)
         else:
             operation_id, run = _admit_existing(
-                conn, row, request, digest, continuation
+                conn, row, request, digest, continuation, inline=inline
             )
             if inline and continuation != "none" and row["state"] == "terminal":
                 raise OperationRefused(
@@ -396,8 +401,9 @@ def _admit_new(
     return operation_id, True
 
 
-def _conflicting_arguments(row: sqlite3.Row, arguments: Mapping[str, Any]) -> list[str]:
-    stored = json.loads(row["request_json"])["arguments"]
+def _conflicting_arguments(
+    stored: Mapping[str, Any], arguments: Mapping[str, Any]
+) -> list[str]:
     return sorted(
         key
         for key, value in arguments.items()
@@ -407,7 +413,12 @@ def _conflicting_arguments(row: sqlite3.Row, arguments: Mapping[str, Any]) -> li
 
 
 def _check_binding(
-    row: sqlite3.Row, request: OperationRequest, digest: str, continuation: str
+    row: sqlite3.Row,
+    request: OperationRequest,
+    digest: str,
+    continuation: str,
+    *,
+    verified: Mapping[str, Any] | None = None,
 ) -> None:
     """Refuse a request whose connection, tool or arguments differ from the record's."""
     if (
@@ -432,7 +443,12 @@ def _check_binding(
     if continuation == "none":
         conflicts = ["arguments"] if row["digest"] != digest else []
     else:
-        conflicts = _conflicting_arguments(row, request.arguments)
+        stored = (
+            verified
+            if verified is not None
+            else json.loads(row["request_json"])["arguments"]
+        )
+        conflicts = _conflicting_arguments(stored, request.arguments)
     if conflicts:
         raise OperationRefused(
             "request_conflict",
@@ -447,8 +463,16 @@ def _admit_existing(
     request: OperationRequest,
     digest: str,
     continuation: str,
+    *,
+    inline: bool,
 ) -> tuple[str, bool]:
-    _check_binding(row, request, digest, continuation)
+    _check_binding(
+        row,
+        request,
+        digest,
+        continuation,
+        verified=store.request_arguments(conn, row) if inline else None,
+    )
     operation_id = row["operation_id"]
     state = row["state"]
     if state == "running" and not _has_worker(operation_id):

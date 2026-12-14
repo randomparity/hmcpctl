@@ -358,8 +358,13 @@ and `continuation="lookup"`. It needs no HMC login, takes no execution lock and
 creates or upgrades nothing. A missing or replaced store requires investigation.
 A complete call without a continuation can start new work after terminal records
 are pruned (eligible after 30 days). The cleanup ledger has separate retention.
-Use the facade to continue these operations. Reconcile outstanding effects
-before switching executors or downgrading because their retry rules differ.
+Continue each operation through its original executor. The facade binds the
+configured HTTPS host and port, and checks the effective endpoint on every
+writing attempt, including after legacy port fallback. Lookup checks the
+configured origin without login. MCP records with only a host cannot prove
+the original port. Reusing their owner and request ID through the facade
+refuses with `connection_mismatch`, including a complete new call. Reconcile
+outstanding effects before switching executors or downgrading.
 `continuation="abandon"` ends local tracking without cancelling jobs or undoing
 hardware changes. Absence alone cannot exclude delayed creation. A restart
 requires both job success and an activated partition.

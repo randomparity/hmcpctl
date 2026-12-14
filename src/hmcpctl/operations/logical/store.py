@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -1039,8 +1040,22 @@ def _iso(timestamp: float) -> str:
 
 def request_arguments(conn: sqlite3.Connection, row: sqlite3.Row) -> Mapping[str, Any]:
     try:
-        args = json.loads(row["request_json"])["arguments"]
-    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        text = row["request_json"]
+        request = json.loads(text)
+        args = request["arguments"]
+        if (
+            request["tool"] != row["tool"]
+            or not isinstance(text, str)
+            or hashlib.sha256(text.encode()).hexdigest() != row["digest"]
+        ):
+            raise _corrupt(conn, "request does not match its tool or digest")
+    except (
+        KeyError,
+        TypeError,
+        json.JSONDecodeError,
+        UnicodeError,
+        RecursionError,
+    ) as exc:
         raise _corrupt(conn, "invalid operation request") from exc
     if not isinstance(args, dict):
         raise _corrupt(conn, "invalid operation arguments")

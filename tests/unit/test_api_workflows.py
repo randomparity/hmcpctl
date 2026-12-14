@@ -44,7 +44,79 @@ from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionStorage,
 )
 
-_REQUEST = engine.OperationRequest("test", "agent", "<default>", "hmc.test", "id", {})
+_REQUEST = engine.OperationRequest(
+    "test", "agent", "<default>", "https://hmc.test:443", "id", {}
+)
+
+
+@pytest.mark.asyncio
+async def test_cross_port_lookup_and_resume_refused(mock_hmc):
+    engine.submit(dataclasses.replace(_REQUEST, tool="hmc_power_lpar"), _done)
+    async with client() as original:
+        config = original.config.model_copy(update={"port": 8443})
+        other = type(original)(config)
+        try:
+            for mode in ("lookup", "resume"):
+                with pytest.raises(OperationRefused, match="connection_mismatch"):
+                    await workflows.power_lpar(
+                        other, request_id="id", continuation=mode
+                    )
+        finally:
+            await other._http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_bare_host_and_legacy_fallback():
+    hmc = client()
+    try:
+        request = workflows._request(
+            hmc,
+            "hmc_power_lpar",
+            "old",
+            "none",
+            **{k: v for k, v in _POWER.items() if k != "request_id"},
+        )
+        legacy = dataclasses.replace(request, host=hmc.config.host)
+        engine.submit(legacy, _done)
+        with pytest.raises(OperationRefused, match="connection_mismatch"):
+            await workflows.power_lpar(hmc, **{**_POWER, "request_id": "old"})
+        record = engine.submit(
+            dataclasses.replace(
+                request,
+                request_id="id",
+                arguments={
+                    **request.arguments,
+                    "_execution_origin": "https://hmc.test:12443",
+                },
+            ),
+            _done,
+        )
+        assert (
+            await workflows.power_lpar(hmc, request_id="id", continuation="lookup")
+        ).record == record
+        with pytest.raises(OperationRefused, match="request_conflict"):
+            await workflows.power_lpar(hmc, request_id="id", continuation="resume")
+        with pytest.raises(OperationRefused, match="connection_mismatch"):
+            engine.submit(dataclasses.replace(legacy, request_id="id"), _done)
+    finally:
+        await hmc._http.aclose()
+
+
+@pytest.mark.parametrize(
+    "data", ["{", "{}", '{"arguments": {"action": "stop"}, "tool": "hmc_power_lpar"}']
+)
+@pytest.mark.asyncio
+async def test_corrupt_request_refusal(data):
+    engine.submit(dataclasses.replace(_REQUEST, tool="hmc_power_lpar"), _done)
+    with store.session() as conn:
+        conn.execute("UPDATE operations SET request_json = ?", (data,))
+    hmc = client()
+    try:
+        for mode in ("lookup", "resume"):
+            with pytest.raises(OperationRefused, match="store_corrupt"):
+                await workflows.power_lpar(hmc, request_id="id", continuation=mode)
+    finally:
+        await hmc._http.aclose()
 
 
 async def _done(ctx):
@@ -270,6 +342,7 @@ async def test_provision_absence(mock_hmc, monkeypatch, key):
         tool="hmc_provision_lpar",
         arguments={
             **provision.json_value(_PROVISION),
+            "_execution_origin": "https://hmc.test",
             "system_name_or_uuid": SYSTEM,
             "exclusive_writer_window": True,
         },
@@ -387,6 +460,7 @@ async def test_provision_boot_observation(mock_hmc, monkeypatch, boot):
     install = dataclasses.replace(INSTALL, boot=boot)
     args = {
         **provision.json_value(install),
+        "_execution_origin": "https://hmc.test",
         "system_name_or_uuid": SYSTEM,
         "exclusive_writer_window": True,
     }
@@ -644,6 +718,7 @@ async def test_provision_ready_snapshot_and_missing_continuation(mock_hmc):
 
         args = {
             **provision.json_value(INSTALL),
+            "_execution_origin": "https://hmc.test",
             "system_name_or_uuid": SYSTEM,
             "exclusive_writer_window": True,
         }

@@ -59,11 +59,13 @@ def _request(
     arguments = {k: v for k, v in given.items() if v is not None}
     if continuation == "lookup" and arguments:
         raise ValueError("lookup accepts only request_id")
+    if continuation not in ("lookup", "abandon"):
+        arguments["_execution_origin"] = hmc._rest_base_url
     return OperationRequest(
         tool,
         hmc.config.agent_id or "hmcpctl",
         store.DEFAULT_CONNECTION,
-        hmc.config.host,
+        hmc.config.base_url,
         request_id,
         arguments,
     )
@@ -73,7 +75,7 @@ def _bind(
     request: OperationRequest, continuation: str
 ) -> tuple[OperationRequest, Mapping[str, Any]]:
     """Pin the row observed before preflight and recheck inside shared admission."""
-    prior = engine.admission_record(request, continuation)
+    prior = engine.admission_record(request, continuation, inline=True)
     if prior is None:
         if continuation != "none":
             raise OperationRefused(
@@ -358,7 +360,9 @@ async def provision_lpar(
     operation, args = (
         (operation, operation.arguments) if dry_run else _bind(operation, continuation)
     )
-    system, validated = provision.request_from_arguments(args)
+    system, validated = provision.request_from_arguments(
+        {key: value for key, value in args.items() if key != "_execution_origin"}
+    )
     if not operation.original_operation_id:
         preview = await _preview(hmc, system, validated, expected_plan_digest, window)
         if dry_run:
