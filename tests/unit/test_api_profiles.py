@@ -461,7 +461,12 @@ async def test_replaced_scsi_identity_stops_verification(mock_hmc, monkeypatch):
 
 
 @pytest.mark.parametrize("empty", [ETH, SCSI, None])
-async def test_empty_adapter_proof_requires_feed(mock_hmc, monkeypatch, empty):
+async def test_missing_feed_and_blank_cli_cannot_prove_empty_inventory(
+    mock_hmc, monkeypatch, empty
+):
+    monkeypatch.setattr(
+        "hmcpctl.ssh.transport.run_hmc_command", AsyncMock(return_value="")
+    )
     prepare(mock_hmc, monkeypatch)
     saved(
         mock_hmc,
@@ -821,4 +826,107 @@ async def test_captured_save_proof(mock_hmc, monkeypatch, fault):
     )
     assert (result.verification == "verified") == (fault == "none")
     assert result.job == HANDLE and mock_hmc.get(JOB_URL).call_count == 1
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("missing", [(ETH,), (SCSI,), (ETH, SCSI)])
+@pytest.mark.parametrize("drift", [False, True])
+async def test_current_inventory_repeats_empty_proof(
+    mock_hmc, monkeypatch, missing, drift
+):
+    prepare(mock_hmc, monkeypatch)
+    io = IO
+    kinds = []
+    for path, tag, kind in (
+        (ETH, "ProfileClientNetworkAdapter", "eth"),
+        (SCSI, "ProfileVirtualSCSIClientAdapter", "scsi"),
+    ):
+        if path in missing:
+            kinds.append(kind)
+            start = io.index(f"<ProfileVirtualIOAdapterSubclass><{tag}>")
+            end = io.index("</ProfileVirtualIOAdapterSubclass>", start)
+            io = io[:start] + io[end + len("</ProfileVirtualIOAdapterSubclass>") :]
+    saved(mock_hmc, io=io)
+    for path in missing:
+        mock_hmc.get(path).respond(204)
+    identity = f"lpar,2,{LPAR},Not Activated,1"
+    answers = [identity, "No results were found.", identity] * (2 * len(kinds))
+    if drift:
+        answers[-1] = identity.replace("Not Activated", "Running")
+    cli = AsyncMock(side_effect=answers)
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == ("unavailable" if drift else "verified")
+    assert cli.await_count == len(answers)
+    commands = [call.args[1] for call in cli.await_args_list[1::3]]
+    expected = {
+        "eth": "lshwres -r virtualio -m '8375-42A*SERIAL0' --rsubtype eth "
+        "--level lpar --filter lpar_ids=2 -F lpar_id,slot_num",
+        "scsi": "lshwres -r virtualio -m '8375-42A*SERIAL0' --rsubtype scsi "
+        "--filter lpar_ids=2 -F lpar_id,slot_num,adapter_type",
+    }
+    assert commands == [expected[kind] for kind in kinds * 2]
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("path", [ETH, SCSI])
+@pytest.mark.parametrize("conflict", ["active", "system"])
+async def test_current_rejects_unbound_empty_inventory(
+    mock_hmc, monkeypatch, path, conflict
+):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    if conflict == "active":
+        mock_hmc.get(PART).mock(
+            side_effect=[
+                httpx.Response(200, text=inactive(PROCESSORS)),
+                httpx.Response(200, text=running(PROCESSORS)),
+            ]
+        )
+    else:
+        mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(
+            200,
+            json=[
+                {
+                    "UUID": SYSTEM,
+                    "SystemName": "frame",
+                    "State": "operating",
+                    "MTMS": "8375-42A*SERIAL1",
+                }
+            ],
+        )
+    mock_hmc.get(path).respond(204)
+    cli = AsyncMock(return_value="")
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == "unavailable"
+    cli.assert_not_awaited()
+    assert_no_mutating_requests(mock_hmc)
+
+
+async def test_disconnect_before_second_empty_proof(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    saved(
+        mock_hmc,
+        io="<IOConfigurationInstance><ProfileVirtualIOAdapters/></IOConfigurationInstance>",
+    )
+    mock_hmc.get(ETH).respond(200, text=feed())
+    mock_hmc.get(SCSI).respond(204)
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+        side_effect=[
+            httpx.Response(
+                200, json=[{"UUID": SYSTEM, "SystemName": "frame", "State": state}]
+            )
+            for state in ("operating", "operating", "no connection")
+        ]
+    )
+    identity = f"lpar,2,{LPAR},Not Activated,1"
+    cli = AsyncMock(side_effect=[identity, "No results were found.", identity] * 2)
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == "unavailable"
+    assert cli.await_count == 3
     assert_no_mutating_requests(mock_hmc)

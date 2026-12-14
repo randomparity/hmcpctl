@@ -162,6 +162,9 @@ async def test_incomplete_network_read_cannot_prove_a_new_adapter(
     mock_hmc, monkeypatch, baseline
 ):
     fleet(mock_hmc, monkeypatch)
+    monkeypatch.setattr(
+        "hmcpctl.ssh.transport.run_hmc_command", AsyncMock(return_value="")
+    )
     before = httpx.Response(204) if baseline else httpx.Response(200, text=feed())
     after = httpx.Response(200, text=feed(OLD)) if baseline else httpx.Response(204)
     mock_hmc.get(PATH).mock(side_effect=[before, after])
@@ -293,3 +296,25 @@ async def test_required_scope_precedes_discovery(
         with pytest.raises(ValueError, match="system_name_or_uuid"):
             await operation(hmc, LPAR, *args, **kwargs, system_name_or_uuid=system)
         assert mock_hmc.calls.call_count == logged_in
+
+
+@pytest.mark.parametrize("after", [feed(ADAPTER), None])
+async def test_first_add_needs_independent_readback(mock_hmc, monkeypatch, after):
+    fleet(mock_hmc, monkeypatch)
+    identity = f"lpar,2,{LPAR},Not Activated,1\n"
+    cli = AsyncMock(side_effect=[identity, "No results were found.\n", identity])
+    monkeypatch.setattr("hmcpctl.ssh.transport.run_hmc_command", cli)
+    mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(204),
+            httpx.Response(200, text=after) if after else httpx.Response(204),
+        ]
+    )
+    put = mock_hmc.put(PATH).respond(201, text=ADAPTER)
+    async with client() as hmc:
+        result = await add(hmc, addl_vlan_ids=[2, 3])
+    assert put.call_count == 1 and cli.await_count == 3
+    assert (result.adapter is not None) == bool(after)
+    assert result.creation_verification.status == (
+        "verified" if after else "unavailable"
+    )
