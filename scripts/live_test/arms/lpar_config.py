@@ -614,6 +614,12 @@ async def _read_pools(
     if names is None or procs is None or memory is None:
         return None
     available, _, region = memory.partition(",")
+    if state.dlpar_attempt:
+        running_guest.strict_quantity(procs)
+        running_guest.strict_quantity(available, whole=True)
+        size = running_guest.strict_quantity(region, whole=True)
+        if size != state.dlpar_attempt["baseline"]["region"]:
+            raise ValueError("ST39 scratch memory region differs from preflight")
     if not region.strip().isdigit():
         return None
     pools = _Pools(frozenset(names.splitlines()), procs, available.strip())

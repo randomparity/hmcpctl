@@ -349,8 +349,7 @@ async def before_scratch(state, pools, region):
         sorted(pools.names) != baseline["names"]
         or region != baseline["region"]
         or pools.memory != str(baseline["free"])
-        or processor_move.bounded_processor_number(pools.procs)
-        != Decimal(baseline["units"])
+        or strict_quantity(pools.procs) != Decimal(baseline["units"])
     ):
         raise ValueError(
             "ST39 scratch reads disagree with the authorized guest baseline"

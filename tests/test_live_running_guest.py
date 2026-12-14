@@ -823,6 +823,42 @@ async def test_authority_and_fresh_destination_before_scratch(guest, monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "reply"),
+    [
+        ("proc", "8_"),
+        ("proc", "8e0"),
+        ("proc", "８.00"),
+        ("mem", "100000,２５６"),
+        ("mem", "100000,512"),
+        ("mem", "1_00000,256"),
+    ],
+)
+@pytest.mark.parametrize("cleanup", [False, True])
+async def test_bound_scratch_capacity_requires_decimal_cells(
+    guest, monkeypatch, kind, reply, cleanup
+):
+    answer = guest.scratch.answer
+
+    def corrupt(tool, kwargs):
+        status, data = answer(tool, kwargs)
+        if (
+            tool == "hmc_run_command"
+            and kwargs["cmd"].startswith("lshwres -r " + kind)
+            and (not cleanup or guest.scratch.deleted)
+        ):
+            return "PASS", reply
+        return status, data
+
+    monkeypatch.setattr(guest.scratch, "answer", corrupt)
+    await guest.preflight()
+    with pytest.raises(ValueError, match="ASCII|region differs"):
+        await guest.run()
+    assert len(guest.puts) == int(cleanup)
+    assert not guest.writes
+
+
+@pytest.mark.asyncio
 async def test_stale_inventory_before_scratch(guest):
     await guest.preflight()
     guest.names += "\nnew"
