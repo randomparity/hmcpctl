@@ -442,19 +442,19 @@ def _original(response, path, f, base_url):
     if not processor_move._same(data["UUID"], f["uuid"], "UUID"):
         raise ValueError("ST39 response has a different Atom UUID")
     _check_reply(data, f, base_url)
-    return data
+    return data, resource
 
 
 def observe(f, hmc_config, seen):
     """Share one ordered response witness with the in-process MCP server."""
 
     def check(response, path):
-        data = _original(response, path, f, hmc_config.base_url)
+        checked = _original(response, path, f, hmc_config.base_url)
         stage = response.request.method if "?" in path else "detail"
         if stage in seen or (stage == "POST" and seen[-1:] != ["GET"]):
             raise ValueError("ST39 guest documents are duplicated or out of order")
         seen.append(stage)
-        return data
+        return checked
 
     return _observe_partition(f["uuid"], check)
 

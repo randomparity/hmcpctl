@@ -142,6 +142,8 @@ class Guest:
         if method == "POST":
             body = kwargs["content"]
             assert kwargs["headers"]["If-Match"] == "etag-1"
+            if fault == "latin1":
+                assert "<Description>café</Description>" in body
             from xml.etree import ElementTree
 
             key = (
@@ -168,9 +170,14 @@ class Guest:
         if fault == f"{stage}-duplicate":
             link += f"<id>{SYSTEM}</id>"
         data = data.replace("<id>", link + "<id>", 1)
+        if fault == "latin1":
+            data = '<?xml version="1.0" encoding="ISO-8859-1"?>' + data.replace(
+                "</LogicalPartition>",
+                "<Description>café</Description></LogicalPartition>",
+            )
         return httpx.Response(
             200,
-            text=data,
+            content=data.encode("latin-1" if fault == "latin1" else "utf-8"),
             headers={"ETag": "etag-1"},
             request=httpx.Request(method, "https://hmc.test:443" + path),
         )
@@ -944,6 +951,7 @@ async def test_original_detail_identity(guest, fault):
         (None, ""),
         (None, "?group=Advanced"),
         (None, "?group=Other"),
+        ("latin1", ""),
         ("GET-duplicate", ""),
         ("POST-duplicate", ""),
         ("POST-parent", ""),
@@ -956,7 +964,7 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
     monkeypatch.setattr(runner, "served_client", g.real_client)
     monkeypatch.setattr(runner, "served_schemas", g.real_schemas)
     g.raw_fault, g.query = fault, query
-    succeeds = not fault and query != "?group=Other"
+    succeeds = fault in (None, "latin1") and query != "?group=Other"
     assert await g.run() == (0 if succeeds else 1)
     writes = g.raw_calls.count("POST")
     if succeeds:

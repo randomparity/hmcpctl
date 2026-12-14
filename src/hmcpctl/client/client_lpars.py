@@ -39,7 +39,7 @@ _ATOM_NS = "http://www.w3.org/2005/Atom"
 _MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
 
 
-_Observer = Callable[[httpx.Response, str], dict[str, Any]]
+_Observer = Callable[[httpx.Response, str], tuple[dict[str, Any], ET.Element]]
 _OBSERVER: ContextVar[tuple[str, _Observer] | None] = ContextVar(
     "hmcpctl_partition_observer", default=None
 )
@@ -160,7 +160,8 @@ class LparsMixin:
                 uuid_path_arguments={"uuid": uuid},
                 headers=self._uom_headers("LogicalPartition"),
             )
-            return observe(response, path)
+            entry, _ = observe(response, path)
+            return entry
         return await self.get_uom("LogicalPartition", uuid)
 
     async def find_partition_by_name(
@@ -291,7 +292,10 @@ class LparsMixin:
         ET.register_namespace("", _UOM_NS)
         ET.register_namespace("atom", _ATOM_NS)
         if observe := _observer(lpar_uuid):
-            observe(got, path)
+            _, checked = observe(got, path)
+            if _parse is None:
+                # Re-decoding got.text could corrupt unrelated fields on a whole-document POST.
+                return checked, etag
         if _parse is not None:
             return _parse(got, path), etag
         try:
@@ -378,7 +382,9 @@ class LparsMixin:
                 f"POST {path} failed", "unknown", response.status_code, response.text
             )
         if observe := _observer(lpar_uuid):
-            observe(response, path)
+            entry, _ = observe(response, path)
+            if _parse is None:
+                return entry
         if _parse is not None:
             if not response.content or response.status_code == 202:
                 return None
