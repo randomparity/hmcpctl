@@ -737,11 +737,7 @@ class _FreshSave:
         prefix = "JobRequestInstance/" if request is not None else ""
         parameters = _job_element(resource, ns, prefix + "JobParameters")
         results = _job_element(resource, ns, "Results")
-        allowed = (
-            set(_children(results, ns, "JobParameter"))
-            if results is not None
-            else set()
-        )
+        allowed = _prior_result_parameters(results, ns)
         if parameters is not None:
             item = _save_fields(parameters, "JobParameter")["JobParameter"]
             _save_fields(item, "ParameterName", "ParameterValue")
@@ -757,12 +753,17 @@ class _FreshSave:
         ):
             raise ValueError("Misplaced fresh save job parameter")
 
-    def observe_prior(self, resource: Element, fields: dict) -> None:
+    def observe_prior(
+        self, hmc: HMCClient, entry: Element | None, resource: Element
+    ) -> None:
         if self.binding is None:
             return
         ns = resource.tag[1:].partition("}")[0]
         try:
-            self.binding(None, resource)
+            envelope = resource if entry is None else entry
+            direct = set(entry) if entry is not None else set()
+            self.check_links(hmc, entry)
+            self.binding(entry, resource)
             self.check_request_echo(resource, ns)
             if (
                 _submission_field(resource, ns, "JobID") != self.ident
@@ -770,32 +771,26 @@ class _FreshSave:
                 not in (None, "NOT_STARTED", "RUNNING", "COMPLETED_OK")
                 or any(
                     localname(node.tag) in {"ErrorData", "errorData"}
-                    for node in resource.iter()
+                    or node.attrib.keys() & {"ErrorData", "errorData"}
+                    or (localname(node.tag) == "link" and node not in direct)
+                    for node in envelope.iter()
                 )
             ):
                 self.consistent = False
-            self.check_results(fields)
         except (TypeError, ValueError):
             self.consistent = False
 
-    def check_results(self, resource: dict) -> None:
-        if not isinstance(resource, dict):
-            raise TypeError("Malformed fresh save acknowledgement")
-        results = resource.get("Results") or {}
-        if not isinstance(results, dict) or results.keys() - {
-            "Metadata",
-            "JobParameter",
-        }:
-            raise ValueError("Fresh save acknowledgement has unexpected results")
-        if "JobParameter" in results:
-            values = _job_parameters(results)
-            if (
-                values.get("returnCode") != "0"
-                or values.get("detailedStatus")
-                or values.keys()
-                not in ({"returnCode"}, {"returnCode", "result", "detailedStatus"})
-            ):
-                raise ValueError("Fresh save acknowledgement has inconsistent results")
+    def check_links(self, hmc: HMCClient, entry: Element | None) -> None:
+        if entry is None:
+            return
+        for link in _children(entry, ATOM_NS, "link"):
+            if link.get("rel", "SELF").casefold() == "self":
+                _href(link)
+                href = link.get("href")
+                if href != f"nulljobs/{self.ident}":
+                    _job_identity(
+                        hmc, {"Resource": {"JobID": self.ident}, "link": href}
+                    )
 
     async def read(self, hmc: HMCClient) -> dict[str, Any] | None:
         self.matched = self.correlated = False
@@ -809,25 +804,46 @@ class _FreshSave:
         if document is None:
             return None
         entry, resource = document
-        if entry is not None:
-            for link in _children(entry, ATOM_NS, "link"):
-                if link.get("rel", "SELF").casefold() == "self":
-                    _href(link)
-                    href = link.get("href")
-                    if href != f"nulljobs/{self.ident}":
-                        _job_identity(
-                            hmc, {"Resource": {"JobID": self.ident}, "link": href}
-                        )
-        row = flatten(entry, resource)
-        if not self.correlated:
-            self.observe_prior(resource, row["Resource"])
-        return row
+        if self.correlated:
+            self.check_links(hmc, entry)
+        else:
+            self.observe_prior(hmc, entry, resource)
+        return flatten(entry, resource)
 
 
-def _job_parameters(container: object) -> dict[str, str]:
-    if not isinstance(container, dict):
+def _prior_result_parameters(results: Element | None, ns: str) -> set[Element]:
+    if results is None:
+        return set()
+    items = _children(results, ns, "JobParameter")
+    metadata = _children(results, ns, "Metadata")
+    if len(metadata) > 1 or len(results) != len(metadata) + len(items):
+        raise ValueError("Fresh save acknowledgement has unexpected results")
+    if metadata:
+        _check_metadata(metadata[0])
+    values = {}
+    for item in items:
+        _save_fields(item, "ParameterName", "ParameterValue")
+        name = scalar(item, "ParameterName", ns)
+        if not name or name in values:
+            raise ValueError("Ambiguous fresh save result name")
+        values[name] = scalar(item, "ParameterValue", ns)
+    if values and (
+        values.get("returnCode") != "0"
+        or values.get("detailedStatus")
+        or values.keys()
+        not in ({"returnCode"}, {"returnCode", "result", "detailedStatus"})
+    ):
+        raise ValueError("Fresh save acknowledgement has inconsistent results")
+    return set(items)
+
+
+def _result_values(entry: dict | None) -> dict[str, str]:
+    if not isinstance(entry, dict):
+        raise TypeError("profile job results unavailable")
+    resource = entry.get("Resource")
+    if not isinstance(resource, dict) or not isinstance(resource.get("Results"), dict):
         raise TypeError("profile job result structure is unavailable")
-    parameters = container.get("JobParameter")
+    parameters = resource["Results"].get("JobParameter")
     parameters = [parameters] if isinstance(parameters, dict) else parameters
     if not isinstance(parameters, list) or len(json.dumps(parameters).encode()) > LIMIT:
         raise ValueError("profile job result parameters malformed/oversized")
@@ -840,16 +856,6 @@ def _job_parameters(container: object) -> dict[str, str]:
             raise ValueError("profile job result parameter duplicated/missing")
         value = parameter.get("ParameterValue")
         values[name] = "" if value is None else _text(value)
-    return values
-
-
-def _result_values(entry: dict | None) -> dict[str, str]:
-    if not isinstance(entry, dict):
-        raise TypeError("profile job results unavailable")
-    resource = entry.get("Resource")
-    values = _job_parameters(
-        resource.get("Results") if isinstance(resource, dict) else None
-    )
     if not all(k in values for k in ("returnCode", "result", "detailedStatus")):
         raise ValueError("profile job lacks CLI returnCode/result/detailedStatus")
     return values
@@ -914,7 +920,7 @@ async def _profile_job(
                     system=target.system,
                 ),
             )
-            fresh.observe_prior(resource, submitted["Resource"])
+            fresh.observe_prior(hmc, atom, resource)
         else:
             submitted = await hmc.submit_job(path, document)
             ident = _job_identity(hmc, submitted)

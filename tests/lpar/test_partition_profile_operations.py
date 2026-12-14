@@ -1414,6 +1414,11 @@ async def test_captured_save_requires_consistent_feed_names(service, duplicate):
     "old,new",
     [
         ("COMPLETED_OK", "FAILED_TO_START"),
+        ("nulljobs/job-1", "nulljobs/other"),
+        (
+            "</published>",
+            '</published><link rel="SELF" href="/rest/api/uom/jobs/other"/>',
+        ),
         (">0<", ">1<"),
         ("<Status>", "<ErrorData>private</ErrorData><Status>"),
         (
@@ -1439,6 +1444,11 @@ async def test_captured_save_refuses_contradictory_submission(service, old, new)
     [
         ("", ""),
         (">job-1<", ">job-9<"),
+        (">0<", ">1<text>0</text><"),
+        (">0<", "> 0 <"),
+        (">returnCode<", ">wrong<text>returnCode</text><"),
+        ("</author>", '<link rel="SELF" href="/rest/api/uom/jobs/other"/></author>'),
+        ("</content>", "</content><ErrorData>private</ErrorData>"),
         ("SaveCurrentConfig</", "PowerOn</"),
         ("LogicalPartition</", "VirtualIOServer</"),
         ("do/SaveCurrentConfig", "do/PowerOn"),
@@ -1462,8 +1472,7 @@ async def test_captured_save_refuses_contradictory_submission(service, old, new)
 )
 async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new):
     valid = fresh_xml("new")
-    first = valid.split("<Results>")[0] + "</JobResponse></content></entry>"
-    running = first.replace("COMPLETED_OK", "RUNNING")
+    running = valid.replace("COMPLETED_OK", "RUNNING")
     first = running.replace(old, new)
     if old == "<JobParameters>":
         first = running.split(old)[0] + new + running.split("</JobParameters>")[1]
