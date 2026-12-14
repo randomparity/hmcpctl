@@ -260,7 +260,7 @@ async def test_wrong_workflow_parent(mock_hmc, monkeypatch, stage):
         assert put.call_count == int(stage == "resume")
 
 
-def _installer_root(media, fault):
+def _installer_root(media, image, fault):
     disk = MAPPING
     if fault == "root_group":
         disk = disk.replace(GROUP, OTHER)
@@ -280,6 +280,27 @@ def _installer_root(media, fault):
         media = ""
     if fault == "moved_mount":
         media = media.replace("8100000000000000", "8200000000000000")
+    if fault == "root_collision":
+        disk = disk.replace(
+            "<ServerAdapter>",
+            "<ClientAdapter><VirtualSlotNumber>7</VirtualSlotNumber></ClientAdapter><ServerAdapter>",
+        ).replace(
+            "<TargetName>",
+            "<LogicalUnitAddress>0x8100000000000000</LogicalUnitAddress><TargetName>",
+        )
+    if fault in {"shared_path", "distinct_path", "unknown_path"}:
+        other = (
+            media.replace(image, "other.iso")
+            .replace("vtopt0", "vtopt1")
+            .replace("disk-one", "other-image")
+        )
+        if fault == "distinct_path":
+            other = other.replace("8100000000000000", "8200000000000000")
+        if fault == "unknown_path":
+            other = other.replace(
+                "<LogicalUnitAddress>0x8100000000000000</LogicalUnitAddress>", ""
+            )
+        media += other
     return vios(disk + media)
 
 
@@ -323,7 +344,7 @@ def _installer_inventory(router, image, fault):
     fc = "<VirtualFibreChannelMappings/>"
     router.get(VIOS_PATH + suffix).respond(
         200,
-        text=_installer_root(media, fault).replace(
+        text=_installer_root(media, image, fault).replace(
             "</VirtualIOServer>", fc + "</VirtualIOServer>"
         ),
     )
@@ -363,6 +384,10 @@ def _installer_inventory(router, image, fault):
         "root_kind",
         "missing_mount",
         "moved_mount",
+        "root_collision",
+        "shared_path",
+        "unknown_path",
+        "distinct_path",
         "conflict",
         "mismatched",
         "unrelated",
@@ -434,7 +459,7 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
             )
 
         result = await workflows._run(hmc, _REQUEST, "none", boot, {})
-        valid = fault in (None, "unrelated")
+        valid = fault in (None, "unrelated", "distinct_path")
         assert put.call_count == int(valid), result
         if not valid:
             assert result.outcome == "needs_attention"
@@ -928,14 +953,14 @@ async def test_provision_absence(mock_hmc, monkeypatch, key):
         ).record.outcome == "abandoned"
 
 
-def _empty_inventory(router):
+def _empty_inventory(router, part=PART):
     for kind in (
         "ClientNetworkAdapter",
         "VirtualSCSIClientAdapter",
         "VirtualFibreChannelClientAdapter",
         "VirtualNICDedicated",
     ):
-        router.get(PART + "/" + kind).respond(204)
+        router.get(part + "/" + kind).respond(204)
     router.get(FRAME + "/VirtualIOServer").respond(200, text=feed())
 
 
@@ -987,6 +1012,76 @@ async def test_cancelled_inventory_keeps_preflight_target(
         )
         assert resumed.record.partition_uuid == LPAR
         assert resumed.next_action == "operator" and not delete.called
+
+
+@pytest.mark.asyncio
+async def test_mixed_case_teardown_receipt(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    uuid = "AbCDE222-2222-4222-8222-222222222222"
+    path = PART.replace(LPAR, uuid)
+    document = PARTITION.replace(LPAR, uuid).replace("not activated", "running")
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(document))
+    for part in (path, path.replace(uuid, uuid.lower())):
+        _empty_inventory(mock_hmc, part)
+        mock_hmc.get(part).respond(200, text=document)
+        mock_hmc.get(part + "/quick/PartitionState").respond(200, text="running")
+    submitted = path + "/do/PowerOff"
+    put = mock_hmc.put(submitted).respond(202, text=JOB)
+    mock_hmc.get(JOB_URL).respond(200, text=JOB)
+    args = {
+        "lpar_name_or_uuid": uuid,
+        "system_name_or_uuid": SYSTEM,
+        "request_id": "id",
+    }
+    async with client() as hmc:
+
+        async def advance(mode):
+            return await workflows.decommission_lpar(
+                hmc, request_id="id", continuation=mode
+            )
+
+        first = await workflows.decommission_lpar(hmc, **args)
+        assert first.next_action == "poll_jobs"
+        assert first.record.partition_uuid == uuid.lower()
+        assert await advance("lookup") == first
+        assert await workflows.decommission_lpar(hmc, **args) == first
+        pending = await advance("resume")
+        assert pending.next_action == "poll_jobs"
+        effect = next(row for row in pending.record.effects if row.key == "power_off")
+        identity = effect.identity
+        assert identity["submitted_path"] == submitted
+
+        def replace(data):
+            with store.session() as conn:
+                conn.execute(
+                    "UPDATE effects SET identity_json = ? WHERE key = 'power_off'",
+                    (json.dumps(data),),
+                )
+
+        with store.session() as conn:
+            request = conn.execute("SELECT request_json FROM operations").fetchone()[0]
+        for wrong, new in (
+            (uuid, OTHER),
+            ("PowerOff", "poweroff"),
+            (uuid, uuid.lower()),
+        ):
+            changed = {**identity, "submitted_path": submitted.replace(wrong, new)}
+            if new != uuid.lower():
+                # An intact digest cannot authorize a different action or partition.
+                changed["receipt_digest"] = workflows._receipt_digest(
+                    pending.record.operation_id,
+                    json.loads(request)["arguments"],
+                    (pending.record.system_uuid, pending.record.partition_uuid),
+                    effect,
+                    changed,
+                )
+            replace(changed)
+            for mode in ("lookup", "resume", "abandon"):
+                with pytest.raises(OperationRefused, match="store_corrupt"):
+                    await advance(mode)
+        replace(identity)
+        await advance("abandon")
+        assert put.call_count == 1
 
 
 @pytest.mark.asyncio

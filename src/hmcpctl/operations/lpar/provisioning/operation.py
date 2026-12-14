@@ -507,8 +507,10 @@ async def _installer_storage(
     system, lpar = ctx.partition
     vios = storage.vios_uuid.lower()
     name = media_name_for(ctx.operation_id)
+    recorded_path = _recorded_field(ctx, "mount", "device_path")
     roots = []
     mounts = []
+    path_claims = 0
     selected = []
     for server in await inventory_sources(hmc, system, strict=True):
         uuid = str(server.get("UUID") or "").lower()
@@ -529,17 +531,21 @@ async def _installer_storage(
         for row in rows:
             if (mapping_lpar_uuid(row) or "").lower() != lpar:
                 continue
+            path = device_path(row)
+            if path and path == recorded_path:
+                path_claims += 1
             found = storage_mapping(row)
             if found.backing_kind != "VirtualOpticalMedia":
                 roots.append((uuid, found.backing_kind, found.backing_name))
+            elif not path:
+                return False
             elif found.backing_name == name:
-                mounts.append((uuid, device_path(row)))
-    if roots != [(vios, storage.kind, storage.storage_name)] or len(mounts) != 1:
+                mounts.append((uuid, path))
+    if roots != [(vios, storage.kind, storage.storage_name)]:
         return False
-    server_id, path = mounts[0]
-    if server_id != vios or not path:
+    if path_claims != 1 or mounts != [(vios, recorded_path)]:
         return False
-    expected = _mount_identity(vios, name, path)
+    expected = _mount_identity(vios, name, recorded_path)
     if any(
         _recorded_field(ctx, "mount", key) != value for key, value in expected.items()
     ):

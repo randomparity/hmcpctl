@@ -179,12 +179,15 @@ def _check_power_receipt(
 ) -> None:
     action, document = _power_intent(record, args, effect)
     uuid = record.partition_uuid
+    path = data["submitted_path"]
+    prefix = "/rest/api/uom/LogicalPartition/"
+    submitted_uuid = path.removeprefix(prefix).partition("/")[0]
     if (
         not uuid
         or not record.system_uuid
         or effect.target != f"lpar:{uuid}"
-        or data["submitted_path"]
-        != f"/rest/api/uom/LogicalPartition/{uuid}/do/{action}"
+        or path != f"{prefix}{submitted_uuid}/do/{action}"
+        or (submitted_uuid.lower() if action == "PowerOff" else submitted_uuid) != uuid
         or data["parameters"] != submitted_parameters(document)
     ):
         raise ValueError("Stored submission differs from the guarded power intent")
