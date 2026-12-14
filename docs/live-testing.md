@@ -206,7 +206,9 @@ and assertions describe actual required postconditions. The operator selects the
 and `st77-product-netboot` with `network-boot-started` on `lpar.power_on`. Overwriting a
 profile and entering firmware with a normal activation cannot supply those proofs.
 
-The synthetic 45-operation route in `tests/scripts/test_hardware_matrix.py` uses
+The offline matrix test
+`test_source_backed_release_route_qualifies_only_complete_generated_evidence`
+covers the 45 operations with these arms. It uses
 `round2`, `vmedia`, `sriov`, `dedicated`, `network`, `lpar-config`, `storage`,
 `lpar-power`, `logical-workflow`, `partition-profiles` and `lpar-netboot`.
 Check every arm's runbook and mutation list before authorizing the window. Require
