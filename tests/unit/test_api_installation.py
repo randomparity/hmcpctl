@@ -24,6 +24,11 @@ from hmcpctl import api
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS
 
 pytestmark = pytest.mark.asyncio
+PROFILE_ADAPTERS = (
+    "VirtualSCSIClientAdapter",
+    "VirtualFibreChannelClientAdapter",
+    "ClientNetworkAdapter",
+)
 MAC = "02:00:00:00:00:10"
 SERVER = "192.0.2.10"
 NETWORK = {
@@ -33,6 +38,11 @@ NETWORK = {
     "gateway": "192.0.2.1",
     "subnet_mask": "255.255.255.0",
 }
+NETBOOT_TARGET = PARTITION.replace(
+    "</LogicalPartition>",
+    f"<PartitionType>AIX/Linux</PartitionType><PartitionUUID>{LPAR}</PartitionUUID>"
+    "</LogicalPartition>",
+)
 DEVICE = (
     "<NetworkBootDevice><MACAddressValue>020000000010</MACAddressValue>"
     "<LocationCode>TEST-C4</LocationCode></NetworkBootDevice>"
@@ -178,20 +188,12 @@ async def test_options():
 )
 async def test_netboot(mock_hmc, monkeypatch, outcome):
     fleet(mock_hmc, monkeypatch)
-    xml = PARTITION.replace(
-        "</LogicalPartition>",
-        f"<PartitionType>AIX/Linux</PartitionType><PartitionUUID>{LPAR}</PartitionUUID>"
-        "</LogicalPartition>",
-    )
+    xml = NETBOOT_TARGET
     mock_hmc.get(PART).respond(
         200,
         text=xml.replace("not activated", "running") if outcome == "active" else xml,
     )
-    for kind in (
-        "VirtualSCSIClientAdapter",
-        "VirtualFibreChannelClientAdapter",
-        "ClientNetworkAdapter",
-    ):
+    for kind in PROFILE_ADAPTERS:
         mock_hmc.get(f"{PART}/{kind}").respond(204)
     discover = mock_hmc.put(PART + "/do/GetNetworkBootDevices").respond(
         200, text=discovery_entry()
@@ -256,12 +258,18 @@ async def test_netboot(mock_hmc, monkeypatch, outcome):
 
 
 @pytest.mark.parametrize(
-    "flag", ["force", "immediate", "restart", "allow_dump_restart"]
+    "flag, value",
+    [
+        ("force", "false"),
+        ("immediate", "false"),
+        ("restart", "false"),
+        ("allow_dump_restart", "false"),
+    ],
 )
-async def test_power_intent(flag):
+async def test_power_intent(flag, value):
     operation = api.power_on_lpar if flag == "force" else api.power_off_lpar
     with pytest.raises(ValueError, match="bool"):
-        await operation(client(), LPAR, **{flag: "false"})
+        await operation(client(), LPAR, **{flag: value})
 
 
 @pytest.mark.parametrize("operation", ["PowerOn", "PowerOff"])
@@ -320,6 +328,36 @@ async def test_power_profile_scope(mock_hmc, monkeypatch):
     assert not put.called
 
 
+@pytest.mark.parametrize("expired", PROFILE_ADAPTERS)
+@pytest.mark.parametrize("netboot", [False, True])
+async def test_profile_adapter_expiry_stops_activation(
+    mock_hmc, monkeypatch, expired, netboot
+):
+    fleet(mock_hmc, monkeypatch)
+    if netboot:
+        mock_hmc.get(PART).respond(200, text=NETBOOT_TARGET)
+    for kind in PROFILE_ADAPTERS:
+        mock_hmc.get(f"{PART}/{kind}").respond(401 if kind == expired else 204)
+    discover = mock_hmc.put(PART + "/do/GetNetworkBootDevices").respond(503)
+    power = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
+    activation = (
+        api.PowerOnActivation(
+            operation_type="netboot",
+            partition_profile_uuid=PROFILE,
+            netboot=api.Netboot(**NETWORK),
+        )
+        if netboot
+        else api.PowerOnActivation(partition_profile_uuid=PROFILE)
+    )
+    async with client() as hmc:
+        monkeypatch.setattr(hmc.config, "netboot_server_allowlist", SERVER)
+        with pytest.raises(api.HMCError) as caught:
+            await api.power_on_lpar(hmc, LPAR, force=True, activation=activation)
+    assert caught.value.status_code == 401
+    assert not discover.called and not power.called
+    assert sum(call.request.method == "PUT" for call in mock_hmc.calls) == 1
+
+
 async def test_profile_warning_and_unscoped_parent(mock_hmc, monkeypatch):
     fleet(mock_hmc, monkeypatch)
     mock_hmc.get(PART + "/VirtualSCSIClientAdapter").respond(503)
@@ -336,21 +374,24 @@ async def test_profile_warning_and_unscoped_parent(mock_hmc, monkeypatch):
     assert PROFILE.encode() in put.calls.last.request.content
 
 
-@pytest.mark.parametrize("wrong", ["activation", "stop_on_cancel", "max_bytes"])
-async def test_refuse_invalid_control_before_io(mock_hmc, wrong):
+@pytest.mark.parametrize(
+    "wrong, value",
+    [("activation", {}), ("stop_on_cancel", "false"), ("max_bytes", float("nan"))],
+)
+async def test_refuse_invalid_control_before_io(mock_hmc, wrong, value):
     async with client() as hmc:
         with pytest.raises(ValueError, match=wrong):
             if wrong == "activation":
-                await api.power_on_lpar(hmc, LPAR, activation={})
+                await api.power_on_lpar(hmc, LPAR, activation=value)
             else:
                 await api.capture_lpar_console_by_selector(
                     hmc,
                     LPAR,
                     system_name_or_uuid=SYSTEM,
                     duration_seconds=10,
-                    max_bytes=float("nan") if wrong == "max_bytes" else 512,
+                    max_bytes=value if wrong == "max_bytes" else 512,
                     idle_timeout_seconds=1,
-                    stop_on_cancel="false" if wrong == "stop_on_cancel" else False,
+                    stop_on_cancel=value if wrong == "stop_on_cancel" else False,
                 )
     assert not any(
         c.request.url.path.startswith("/rest/api/uom/") for c in mock_hmc.calls
@@ -388,6 +429,7 @@ async def test_power_receipt_matches_request(mock_hmc, monkeypatch, case):
         call = api.power_on_lpar(hmc, LPAR, force=True, activation=activation)
         if case == "ok":
             result = await call
+            assert result.job is not None
             assert result.job.job_id == "1787837921266"
         else:
             with pytest.raises(api.HMCOperationError):

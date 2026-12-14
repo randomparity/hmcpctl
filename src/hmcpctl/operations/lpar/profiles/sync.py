@@ -187,18 +187,25 @@ async def adapters_missing_from_profile(
 
 
 async def profile_adapter_warnings(
-    hmc: HMCClient, lpar_uuid: str, profile: dict[str, Any]
+    hmc: HMCClient,
+    lpar_uuid: str,
+    profile: dict[str, Any],
+    *,
+    raise_on_session_expiry: bool = False,
 ) -> tuple[str, ...]:
     """Power-on warnings for adapters activating *profile* would remove.
 
     Ordinary adapter-feed failures become advisory warnings. A TLS certificate
-    identity failure aborts activation before any PowerOn submission.
+    identity failure aborts activation before any PowerOn submission. The Python
+    facade also requires callers to reopen an expired session before continuing.
     """
     try:
         missing = await adapters_missing_from_profile(hmc, lpar_uuid, profile)
     except HMCTLSFingerprintError:
         raise
     except HMCError as exc:
+        if raise_on_session_expiry and exc.status_code == 401:
+            raise
         return (f"Partition profile adapter check not run: {exc}",)
     return tuple(
         f"The partition profile lacks the current configuration's {adapter}; "

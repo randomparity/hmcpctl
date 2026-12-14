@@ -88,7 +88,10 @@ async def _profile(
     for identifier, node in profiles.values():
         if identifier.casefold() == wanted.casefold():
             warnings = await profile_adapter_warnings(
-                hmc, uuid, {"Resource": element_to_dict(node)}
+                hmc,
+                uuid,
+                {"Resource": element_to_dict(node)},
+                raise_on_session_expiry=True,
             )
             return replace(options, partition_profile_uuid=identifier), warnings
     raise ValueError(f"Profile {wanted!r} is outside {uuid}. Check partition profiles.")
