@@ -445,13 +445,16 @@ def _original(response, path, f, base_url):
     return data, resource
 
 
+_DOCUMENTS = ["detail", "GET", "POST"]
+
+
 def observe(f, hmc_config, seen):
     """Share one ordered response witness with the in-process MCP server."""
 
     def check(response, path):
         checked = _original(response, path, f, hmc_config.base_url)
         stage = response.request.method if "?" in path else "detail"
-        if stage in seen or (stage == "POST" and seen[-1:] != ["GET"]):
+        if seen + [stage] != _DOCUMENTS[: len(seen) + 1]:
             raise ValueError("ST39 guest documents are duplicated or out of order")
         seen.append(stage)
         return checked
@@ -482,7 +485,7 @@ async def _write(client, state, resources):
     location = attempt["baseline"]["peer"]["change_location"]
     if (
         status != "PASS"
-        or state.dlpar_documents not in (["GET", "POST"], ["detail", "GET", "POST"])
+        or state.dlpar_documents != _DOCUMENTS
         or not isinstance(data, dict)
         or not processor_move._same(data.get("UUID"), f["uuid"], "UUID")
         or data.get("change_location") != location

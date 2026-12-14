@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from decimal import Decimal
 from pathlib import Path
 from types import MethodType, SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import lifecycle_fixtures as xml
@@ -274,10 +274,14 @@ class Guest:
             return "FAIL", {}
         self.values, self.effect = kwargs["resources"], fault
         if self.use_mcp:
+            if self.raw_fault == "missing-detail":
+                with patch.object(self.b.hmc, "get_logical_partition", self.read):
+                    return await self.real_call(state, client, tool, **kwargs)
             return await self.real_call(state, client, tool, **kwargs)
         if fault == "unobserved":
             self.mutate(self.values, fault)
         else:
+            await self.b.hmc.get_logical_partition(SOURCE)
             values = LparResources(**self.values)
             await self.b.hmc.update_logical_partition(
                 SOURCE,
@@ -953,6 +957,7 @@ async def test_original_detail_identity(guest, fault):
         (None, "?group=Other"),
         ("latin1", ""),
         ("GET-duplicate", ""),
+        ("missing-detail", ""),
         ("POST-duplicate", ""),
         ("POST-parent", ""),
     ],
