@@ -134,6 +134,20 @@ class Guest:
             .replace(">lpar<", f">{name}<")
         )
 
+    def advanced(self, resource, fault):
+        cpu = resource["PartitionProcessorConfiguration"]
+        if fault == "sync":
+            resource["CurrentProfileSync"] = "On"
+        elif fault == "memory":
+            resource["PartitionMemoryConfiguration"]["DesiredMemory"] = "2304"
+        elif fault == "entitlement":
+            cpu["SharedProcessorConfiguration"]["DesiredProcessingUnits"] = "2.10"
+        elif fault == "current":
+            cpu["CurrentHasDedicatedProcessors"] = "true"
+        elif fault == "restore" and len(self.writes) == 4:
+            cpu["HasDedicatedProcessors"] = "true"
+            cpu["DedicatedProcessorConfiguration"] = {"DesiredProcessors": "3"}
+
     async def _guest_response(self, method, path, kwargs):
         detail = "?" not in path
         stage = "detail" if detail else method
@@ -155,6 +169,8 @@ class Guest:
             assert Decimal(actual) == Decimal(str(next(iter(self.values.values()))))
             self.mutate(self.values, self.effect)
         entry = await self.read(SOURCE)
+        if stage == "GET":
+            self.advanced(entry["Resource"], fault)
         parent = SOURCE if fault == f"{stage}-parent" else SYSTEM
         inner = SYSTEM if fault == f"{stage}-uuid" else SOURCE
         data = xml.entry(
@@ -958,6 +974,11 @@ async def test_original_detail_identity(guest, fault):
         ("latin1", ""),
         ("GET-duplicate", ""),
         ("missing-detail", ""),
+        ("sync", ""),
+        ("memory", ""),
+        ("current", ""),
+        ("entitlement", ""),
+        ("restore", ""),
         ("POST-duplicate", ""),
         ("POST-parent", ""),
     ],
@@ -976,6 +997,9 @@ async def test_original_identity_through_fastmcp(guest, monkeypatch, fault, quer
         assert writes == 4
         await g.recover()
     else:
-        assert writes == (1 if fault and fault.startswith("POST") else 0)
+        expected = (
+            3 if fault == "restore" else int(bool(fault and fault.startswith("POST")))
+        )
+        assert writes == expected
         with pytest.raises(g.arm.ERRORS):
             await g.recover()

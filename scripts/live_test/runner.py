@@ -1371,7 +1371,10 @@ async def _execute_run(
     try:
         observer = (
             running_guest.observe(
-                state.dlpar_attempt["fixture"], hmc_config, state.dlpar_documents
+                state.dlpar_attempt["fixture"],
+                hmc_config,
+                state.dlpar_documents,
+                journal=state.results,
             )
             if state.dlpar_attempt
             else nullcontext()

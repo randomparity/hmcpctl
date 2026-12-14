@@ -17,6 +17,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
+from hmcpctl.operations.lpar.processors import current as processors
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
 from hmcpctl.ssh import lpar
@@ -448,7 +449,20 @@ def _original(response, path, f, base_url):
 _DOCUMENTS = ["detail", "GET", "POST"]
 
 
-def observe(f, hmc_config, seen):
+def _check_prior(entry, journal):
+    if not journal or journal[-1]["tool"] != "guest intent":
+        raise ValueError("ST39 partition edit requires a current journaled intent")
+    expected = journal[-1]["data"]["before"]["peer"]
+    # Reuse the independent CLI quantities from immediately before dispatch.
+    # The same ST61 comparison must hold on the exact tree chosen for editing.
+    cpu = processor_move.expected_oracle([expected])[0]["processors"]
+    row = {key: str(value) for key, value in cpu.items()}
+    actual = processors._snapshot(entry, expected["uuid"], row)
+    if not processor_move._same(processor_move._encoded(actual), expected):
+        raise ValueError("ST39 guest configuration changed before the edit")
+
+
+def observe(f, hmc_config, seen, *, journal=None):
     """Share one ordered response witness with the in-process MCP server."""
 
     def check(response, path):
@@ -456,6 +470,8 @@ def observe(f, hmc_config, seen):
         stage = response.request.method if "?" in path else "detail"
         if seen + [stage] != _DOCUMENTS[: len(seen) + 1]:
             raise ValueError("ST39 guest documents are duplicated or out of order")
+        if stage != "POST" and journal is not None:
+            _check_prior(checked[0], journal)
         seen.append(stage)
         return checked
 
