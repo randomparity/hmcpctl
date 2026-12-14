@@ -26,7 +26,8 @@ The MCP entry point keeps its thread and client factory. A facade attempt
 registers under the same admission lock before yielding control, runs in the
 calling task with the borrowed client and unregisters its own entry in
 `finally`. Cancellation attempts to persist interruption before propagating.
-A failed final store write propagates and leaves orphan recovery to a later
+Store refusals during effects, classifiers or finalization and unexpected defects
+propagate after cleanup. A failed final write leaves orphan recovery to a later
 authorized admission. No job wait or worker holds the caller's session after return.
 
 A lookup validates the ID and rejects mutation options. Open the existing
@@ -49,6 +50,11 @@ with a digest. Retain the original digest on continuation.
 
 Journal intent before each write. On a submitted job, persist its real ID
 and optional link in the effect identity and pause before dependent work.
+Inspect a facade write response before domain code can wait or discard
+it. This includes both save and default profile jobs, activation and removals.
+Limit observation to the current task, client and effect. Require live
+readback before settling removals or releasing ledger ownership. Partition
+deletion requires unscoped HTTP 404 for the original UUID.
 The caller waits explicitly. Resume obtains a bounded observation on the
 same HMC and reconciles the original effect. Keep a live job pending. A
 missing or unsuccessful job requires domain evidence of application. A
@@ -57,9 +63,14 @@ cannot prove a possibly submitted create, add, map or upload safe to retry,
 including a prior absence-based classification. Stop on ambiguous identity,
 incomplete evidence or unresolved effects. Preserve MCP's own classifiers.
 
-Derive typed next actions from stored facts. Terminal attempts and previews
+Store the waiting or investigation disposition with the open effect identity.
+Use a separate observation phase for boot. Unknown or conflicting markers stop
+automation. Resume facade work through the facade. Reconcile outstanding calls
+before switching executor or downgrading because existing MCP and older readers
+have different reconciliation rules. Terminal attempts and previews
 yield `complete`. Only pending jobs blocking progress yield `poll_jobs`.
-An explicit `boot` continues a prepared install. After reconciled PowerOn,
+An explicit `boot` continues a deferred install from ready_to_boot. Immediate
+installation boots once its prerequisites are verified. After reconciled PowerOn,
 use the original baseline and zero-wait refcode window for boot evidence.
 Missing evidence of boot start alone yields `observe_boot`. Other ambiguity
 yields `operator`, retaining known handles. A running lookup without evidence
