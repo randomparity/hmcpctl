@@ -1411,6 +1411,48 @@ async def test_short_form_requires_fresh_lpar_save(service, operation):
     assert outcome.job.status == "COMPLETED_OK"
 
 
+def conflicting_profile(xml, fault):
+    root = ET.fromstring(xml)
+    profile = root.find(f".//{N}LogicalPartitionProfile")
+    association = field(profile, "AssociatedPartition")
+    href = association.get("href")
+    if fault == "mixed":
+        association.text = href.replace(P, F)
+    elif fault == "link":
+        link = ET.SubElement(association, N + "link", href=href)
+        ET.SubElement(link, N + "link", href=href.replace(P, F))
+    else:
+        ET.SubElement(profile, "{urn:other}ProfileName").text = "other"
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["mixed", "link", "name"])
+@pytest.mark.parametrize("feed", [True, False])
+async def test_captured_save_requires_unambiguous_parent_and_name(service, feed, fault):
+    service.terminal_xml = fresh_xml("new")
+
+    def observe(method, path, **kwargs):
+        response = service.request(method, path, **kwargs)
+        suffix = (
+            "LogicalPartitionProfile"
+            if feed
+            else "66666666-6666-4666-8666-666666666666"
+        )
+        if service.job_number and path.endswith(suffix):
+            return httpx.Response(
+                200,
+                text=conflicting_profile(response.text, fault),
+                request=httpx.Request(method, "https://hmc.test" + path),
+            )
+        return response
+
+    service.hmc._request_with_uuid_path_arguments.side_effect = observe
+    outcome = await fresh_save(service)
+    assert outcome.execution == "unknown" and outcome.requested_change == "unverified"
+    assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault", ["self", "nested", "range", "header", "scoped", "base"]

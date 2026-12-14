@@ -10,7 +10,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from lpar.test_partition_profile_operations import F, G, NativeService, P, S, fresh_xml
+from lpar.test_partition_profile_operations import (
+    F,
+    G,
+    NativeService,
+    P,
+    S,
+    conflicting_profile,
+    fresh_xml,
+)
 from lpar.test_partition_profiles import field
 
 from hmcpctl.documents.partition_profile import ProfilePatch
@@ -309,6 +317,12 @@ async def test_captured_create_recovery(environment):
         )
         with pytest.raises(ValueError):
             await arm.recover_document(state.hmc_config, bad)
+    bad = deepcopy(doc)
+    damaged = bad["artifacts"]["partition_profile_lifecycle"]
+    for key in ("copy_source", "copy_witness"):
+        damaged[key] = conflicting_profile(damaged[key], "mixed")
+    with pytest.raises(ValueError):
+        await arm.recover_document(state.hmc_config, bad)
     for ident in ("job-2", "job-3", "job-4"):
         original = service.jobs[ident]
         service.jobs[ident] = parse_hmc_feed(

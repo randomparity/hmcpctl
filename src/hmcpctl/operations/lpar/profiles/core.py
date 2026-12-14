@@ -331,7 +331,8 @@ def _check_fresh_profile_entry(
 ) -> None:
     """Verify the same identity on original readback and retained recovery XML."""
     _check_xml_links(entry)
-    _document_resource(entry, {f"{{{UOM_NS}}}LogicalPartitionProfile"})
+    profile = _document_resource(entry, {f"{{{UOM_NS}}}LogicalPartitionProfile"})
+    _check_profile_identity_fields(profile, uuid)
     outer = (scalar(entry, "id", ATOM_NS) or "").removeprefix("urn:uuid:")
     if outer.casefold() != uuid.casefold() or any(
         node not in entry
@@ -342,6 +343,21 @@ def _check_fresh_profile_entry(
     detail = _path(profile_path("LogicalPartition", partition, uuid))
     scoped = detail.replace("/uom/", f"/uom/ManagedSystem/{system.casefold()}/")
     _check_links(entry, {detail, scoped}, hmc._rest_base_url)
+
+
+def _check_profile_identity_fields(profile: Element, uuid: str) -> None:
+    scalar(profile, "ProfileName")
+    if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
+        inner = scalar(profile, "Metadata/Atom/AtomID")
+        if not inner or inner.casefold() != uuid.casefold():
+            raise ValueError("Profile entry has conflicting identity")
+    association = _one(profile, UOM_NS, "AssociatedPartition")
+    if association is not None:
+        require_element_content(association)
+        for link in association:
+            require_element_content(link)
+            if len(link):
+                raise ValueError("Nested profile association")
 
 
 async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str | None]:
@@ -361,10 +377,6 @@ async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str 
     names = {}
     for uuid, (atom, profile) in zip(ids, rows, strict=True):
         _check_fresh_profile_entry(hmc, target.uuid, target.system, uuid, atom)
-        if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
-            inner = scalar(profile, "Metadata/Atom/AtomID")
-            if not inner or inner.casefold() != uuid.casefold():
-                raise ValueError("Profile feed contains conflicting identifiers")
         if _one(profile, UOM_NS, "AssociatedPartition") is not None:
             _validate_parent(hmc, profile, target.kind, target.uuid, target.system)
         names[uuid] = scalar(profile, "ProfileName")
