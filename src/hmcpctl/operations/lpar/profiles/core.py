@@ -14,7 +14,12 @@ from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
-from hmcpctl._api_submission import _JOB_TAGS, _submission_field, job_binding
+from hmcpctl._api_submission import (
+    _JOB_TAGS,
+    _job_element,
+    _submission_field,
+    job_binding,
+)
 from hmcpctl._api_xml import created_document, flatten, observed_document, scalar
 from hmcpctl.client.client_profiles import (
     NativeProfile,
@@ -722,12 +727,43 @@ class _FreshSave:
         except ValueError:
             self.matched = False
 
+    def check_request_echo(self, resource: Element, ns: str) -> None:
+        # Generic bindings allow equivalent URLs and parameter subsets. This save needs exact echoes.
+        url = _job_element(resource, ns, "RequestURL")
+        path = f"LogicalPartition/{self.partition}/do/SaveCurrentConfig"
+        if url is not None and url.get("href") != path:
+            raise ValueError("Different fresh save request URL")
+        request = _job_element(resource, ns, "JobRequestInstance")
+        prefix = "JobRequestInstance/" if request is not None else ""
+        parameters = _job_element(resource, ns, prefix + "JobParameters")
+        results = _job_element(resource, ns, "Results")
+        allowed = (
+            set(_children(results, ns, "JobParameter"))
+            if results is not None
+            else set()
+        )
+        if parameters is not None:
+            item = _save_fields(parameters, "JobParameter")["JobParameter"]
+            _save_fields(item, "ParameterName", "ParameterValue")
+            if (
+                scalar(item, "ParameterName", ns) != "PartitionProfileName"
+                or scalar(item, "ParameterValue", ns) != self.name
+            ):
+                raise ValueError("Different fresh save profile name")
+            allowed.add(item)
+        if any(
+            localname(node.tag) == "JobParameter" and node not in allowed
+            for node in resource.iter()
+        ):
+            raise ValueError("Misplaced fresh save job parameter")
+
     def observe_prior(self, resource: Element, fields: dict) -> None:
         if self.binding is None:
             return
         ns = resource.tag[1:].partition("}")[0]
         try:
             self.binding(None, resource)
+            self.check_request_echo(resource, ns)
             if (
                 _submission_field(resource, ns, "JobID") != self.ident
                 or _submission_field(resource, ns, "Status")

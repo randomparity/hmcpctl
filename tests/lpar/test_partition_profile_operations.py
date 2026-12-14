@@ -1442,6 +1442,9 @@ async def test_captured_save_refuses_contradictory_submission(service, old, new)
         ("SaveCurrentConfig</", "PowerOn</"),
         ("LogicalPartition</", "VirtualIOServer</"),
         ("do/SaveCurrentConfig", "do/PowerOn"),
+        ("do/SaveCurrentConfig", "do/savecurrentconfig"),
+        ("<JobParameters>", "<JobParameters/>"),
+        ("<JobParameter>", "<Wrapper><JobParameter>"),
         (
             'do/SaveCurrentConfig" rel="via"/>',
             'do/PowerOn" rel="via">PowerOn</RequestURL>',
@@ -1462,6 +1465,12 @@ async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new
     first = valid.split("<Results>")[0] + "</JobResponse></content></entry>"
     running = first.replace("COMPLETED_OK", "RUNNING")
     first = running.replace(old, new)
+    if old == "<JobParameters>":
+        first = running.split(old)[0] + new + running.split("</JobParameters>")[1]
+    elif old == "<JobParameter>":
+        first = first.replace("</JobParameter>", "</JobParameter></Wrapper>").replace(
+            ">new<", ">wrong<"
+        )
     service.terminal_xml = valid
     if interim:
         monkeypatch.setattr("asyncio.sleep", AsyncMock())
