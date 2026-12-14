@@ -7,7 +7,10 @@ from typing import Literal
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
-from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_names
+from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    resolve_and_authorize_lpar_names,
+)
 from hmcpctl.ssh.affinity import (
     MemoptLparSelector,
     MemoptResourceGroupSelector,
@@ -214,7 +217,7 @@ async def get_minimum_affinity_policy(
 
 async def set_minimum_affinity_policy(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     policy: MinimumAffinityPolicy,
     *,
     system_name_or_uuid: str,

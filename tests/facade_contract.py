@@ -21,7 +21,9 @@ from hmcpctl.errors import (
     HMCValidationError,
     LparUpdateError,
 )
+from hmcpctl.operations.logical.engine import OperationFailed
 from hmcpctl.operations.logical.holds import HoldRefused
+from hmcpctl.operations.logical.store import OperationRefused
 from hmcpctl.operations.lpar.processor_pool import InsufficientPoolCapacityError
 from hmcpctl.operations.virtualization.pcie import (
     PcieAssignmentPartialError,
@@ -209,6 +211,40 @@ OPERATIONS = {
         "duration_seconds: float, max_bytes: int, idle_timeout_seconds: float, "
         "on_chunk: Callable[[bytes], None] | None = None, stop_on_cancel: bool "
         "= False) -> ConsoleCapture"
+    ),
+    "provision_lpar": (
+        "(hmc: HMCClient, request: ProvisionRequest | None = None, *, "
+        "system_name_or_uuid: str | None = None, request_id: str, "
+        "exclusive_writer_window: bool | None = None, expected_plan_digest: "
+        "str | None = None, continuation: Literal['none', 'lookup', "
+        "'resume', 'boot', 'abandon'] = 'none') -> "
+        "LogicalResult[ProvisionResult]"
+    ),
+    "power_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str | None = None, *, "
+        "system_name_or_uuid: str | None = None, action: PowerAction | None "
+        "= None, mode: PowerMode | None = None, request_id: str, "
+        "continuation: Literal['none', 'lookup', 'resume', 'abandon'] = "
+        "'none') -> LogicalResult[PowerSubmission]"
+    ),
+    "inspect_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: "
+        "str, include: tuple[Section, ...] | None = None) -> LparInspection"
+    ),
+    "prepare_host_handoff": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str, *, system_name_or_uuid: "
+        "str, action: Literal['prepare', 'release'], hold: bool = False, "
+        "consumer_label: str | None = None, hold_id: str | None = None) -> "
+        "HandoffResult"
+    ),
+    "decommission_lpar": (
+        "(hmc: HMCClient, lpar_name_or_uuid: str | None = None, *, "
+        "system_name_or_uuid: str | None = None, request_id: str, dry_run: "
+        "bool = False, ownership_override: bool | None = None, immediate: "
+        "bool | None = None, storage_cleanup: StorageCleanup | None = None, "
+        "exclusive_writer_window: bool | None = None, continuation: "
+        "Literal['none', 'lookup', 'resume', 'abandon'] = 'none') -> "
+        "LogicalResult[DecommissionResult]"
     ),
 }
 FIELDS = {
@@ -656,6 +692,316 @@ FIELDS = {
         "released: bool",
         "error: str | None = None",
     ),
+    "ProvisionRequest": (
+        "name: str",
+        "adapters: ProvisionAdapters",
+        "storage: ProvisionStorage",
+        "resources: LparResources",
+        "partition_type: PartitionType = 'AIX/Linux'",
+        "power_on: bool = True",
+        "dry_run: bool = False",
+        (
+            "assignments: LparPcieAssignments = "
+            "LparPcieAssignments(dedicated=(), sriov=(), vnics=())"
+        ),
+        "caller_token: str | None = None",
+        "minimum_affinity_policy: MinimumAffinityPolicy | None = None",
+        "affinity_assessment: ProvisionAffinityAssessment | None = None",
+        "physical_io: LparPhysicalIO = factory(LparPhysicalIO)",
+        "install: LparInstall | None = None",
+        "boot: Boot = 'immediate'",
+    ),
+    "ProvisionAdapters": (
+        "port_vlan_id: int",
+        "mac: str | None = None",
+    ),
+    "ProvisionStorage": (
+        "vios_uuid: str",
+        "storage_name: str",
+        "kind: StorageKind = 'VirtualDisk'",
+        "vg_uuid: str | None = None",
+        "capacity_mib: int | None = None",
+    ),
+    "MinimumAffinityPolicy": (
+        "min_affinity_score: int",
+        "min_affinity_score_action: Literal['none', 'warn', 'fail']",
+    ),
+    "ProvisionAffinityAssessment": (
+        "system_name_or_uuid: str",
+        "lpar_name: str",
+        "captured_score: int | None",
+        "captured_policy_state: CapturedPolicyState",
+        "captured_minimum: int | None",
+        "captured_at: datetime",
+        "stale_after_seconds: int",
+        "response: Literal['warn', 'fail']",
+        "regression_threshold: int | None = None",
+        "optimization_threshold: int | None = None",
+        "timeout_seconds: int = 300",
+        "poll_interval: int = 5",
+    ),
+    "LparInstall": (
+        "profile: InstallProfile",
+        "network: InstallNetwork",
+        "media: InstallMedia",
+        "ssh_authorized_keys: tuple[str, ...] = ()",
+        "login_user: str | None = None",
+    ),
+    "InstallNetwork": (
+        "address: str",
+        "routes: tuple[InstallRoute, ...]",
+        "dns: tuple[str, ...] = ()",
+    ),
+    "InstallRoute": (
+        "destination: str",
+        "gateway: str",
+    ),
+    "InstallMedia": (
+        "mode: Literal['built', 'prepared']",
+        "url: str | None = None",
+        "producer_result: dict[str, Any] | None = None",
+    ),
+    "LogicalResult": (
+        "record: OperationRecord | None",
+        "result: T | None",
+        "pending_jobs: tuple[JobHandle, ...]",
+        (
+            "next_action: Literal['complete', 'poll_jobs', 'observe_boot', "
+            "'boot', 'operator']"
+        ),
+    ),
+    "OperationRecord": (
+        "operation_id: str",
+        "request_id: str",
+        "tool: str",
+        "connection: str",
+        "system_uuid: str | None",
+        "partition_uuid: str | None",
+        "state: OperationState",
+        "phase: str",
+        "outcome: OperationOutcome | None",
+        "effects: tuple[EffectRecord, ...]",
+        "events: tuple[OperationEvent, ...]",
+        "events_truncated: bool",
+        "warnings: tuple[str, ...]",
+        "next_actions: tuple[str, ...]",
+        "result: dict[str, Any] | None",
+        "created_at: str",
+        "updated_at: str",
+    ),
+    "EffectRecord": (
+        "key: str",
+        "kind: str",
+        "target: str",
+        "status: EffectStatus",
+        "identity: dict[str, Any] | None",
+    ),
+    "OperationEvent": (
+        "seq: int",
+        "at: str",
+        "kind: EventKind",
+        "detail: dict[str, Any]",
+    ),
+    "ProvisionResult": (
+        "resource_created: bool | None",
+        "workflow_completed: bool",
+        "lpar_uuid: str | None",
+        "dry_run: bool",
+        "ownership_stamped: bool | None",
+        "steps: tuple[WorkflowStep, ...]",
+        "warnings: tuple[str, ...]",
+        "change_location: ChangeLocation | None = None",
+        "operation: OperationRecord | None = None",
+        "unverified: tuple[str, ...] = ()",
+    ),
+    "LparInspection": (
+        "connection: str",
+        "id: str",
+        "system_uuid: str",
+        "uuid: str",
+        "name: str | None",
+        "partition_id: int | None",
+        "state: str | None",
+        "rmc: Rmc | None",
+        "resources: Resources | None",
+        "refcodes: Refcodes | None",
+        "profile_drift: SectionSource | None",
+        "next_actions: list[str]",
+    ),
+    "Rmc": (
+        "source: SectionSource",
+        "state: str | None",
+    ),
+    "SectionSource": (
+        "status: SourceState",
+        "tool: str | None",
+        "detail: str | None = None",
+    ),
+    "Resources": (
+        "current_memory_mib: int | None",
+        "desired_memory_mib: int | None",
+        "current_proc_units: float | None",
+        "desired_proc_units: float | None",
+        "desired_vcpus: int | None",
+        "has_dedicated_processors: bool | None",
+        "storage_source: SectionSource",
+        "vios: list[ViosRead]",
+        "mappings: tuple[StorageReference, ...]",
+        "unresolved_mappings: int",
+    ),
+    "ViosRead": (
+        "uuid: str | None",
+        "status: SourceState",
+        "detail: str | None = None",
+    ),
+    "StorageReference": (
+        "vios_uuid: str",
+        "type: str",
+        "uuid: str | None",
+        "backing_device: str | None",
+        "mapping_id: str | None = None",
+        "client_uuid: str | None = None",
+        "server_adapter: str | None = None",
+        "target_device: str | None = None",
+    ),
+    "Refcodes": (
+        "source: SectionSource",
+        "codes: list[dict[str, Any]]",
+    ),
+    "HandoffResult": (
+        "action: Literal['prepare', 'release']",
+        "hold: HoldView | None",
+        "document: HandoffDocument | None",
+    ),
+    "HoldView": (
+        "consumer_label: str",
+        "agent_id: str",
+        "created_at: str",
+        "hold_id: str | None",
+    ),
+    "HandoffDocument": (
+        "identity: Identity",
+        "references: References",
+        "observed: Observed",
+        "declared: Declared",
+        "unverified: list[Unverified]",
+        "hold: HoldView | None",
+        "unfenced: list[str]",
+        "unchecked_tools: list[str]",
+    ),
+    "Identity": (
+        "connection: str",
+        "system_uuid: str",
+        "partition_uuid: str",
+        "name: str | None",
+        "partition_id: int | None",
+    ),
+    "References": (
+        "connection: str",
+        "agent_id: str",
+    ),
+    "Observed": (
+        "state: str | None",
+        "rmc_state: str | None",
+        "resources: Resources",
+        "ownership: Ownership",
+        "adapters: Adapters",
+    ),
+    "Ownership": (
+        "owned: bool",
+        "owner: str | None",
+        "unparsed: bool",
+    ),
+    "Adapters": (
+        "source: SectionSource",
+        "items: tuple[HandoffAdapter, ...]",
+    ),
+    "HandoffAdapter": (
+        "mac: str | None",
+        "port_vlan_id: str | None",
+        "slot: str | None",
+    ),
+    "Declared": (
+        "source: DeclaredSource",
+        "detail: str | None",
+        "operation_id: str | None = None",
+        "operation_state: str | None = None",
+        "operation_outcome: str | None = None",
+        "install_profile: str | None = None",
+        "network: DeclaredNetwork | None = None",
+        "login_user: str | None = None",
+        "ssh_key_fingerprints: tuple[str, ...] = ()",
+    ),
+    "DeclaredNetwork": (
+        "address: str | None",
+        "routes: tuple[InstallRoute, ...] | None",
+        "dns: tuple[str, ...] | None",
+    ),
+    "Unverified": (
+        "item: str",
+        "statement: str",
+    ),
+    "DecommissionResult": (
+        "resource_deleted: bool",
+        "workflow_completed: bool",
+        "lpar_uuid: str",
+        "dry_run: bool",
+        "steps: tuple[WorkflowStep, ...]",
+        "warnings: tuple[str, ...]",
+        "blast_radius: DecommissionBlastRadius",
+        "operation: OperationRecord | None = None",
+        "storage: DecommissionStorage | None = None",
+    ),
+    "DecommissionBlastRadius": (
+        "lpar_uuid: str",
+        "lpar_name: str",
+        "partition_id: int | None",
+        "state: str | None",
+        "owner: str | None",
+        "adapters: tuple[DecommissionAdapterRecord, ...]",
+        "storage_mappings: tuple[StorageReference, ...]",
+        "unresolved_storage_mapping_count: int",
+        "unavailable_storage_source_count: int",
+        "mapping_evidence: tuple[MappingEvidence, ...] | None = None",
+    ),
+    "DecommissionAdapterRecord": (
+        "type: AdapterType",
+        "uuid: str",
+    ),
+    "MappingEvidence": (
+        "vios_uuid: str",
+        "vios_name: str | None",
+        "type: str | None",
+        "uuid: str | None",
+        "mapping_id: str | None",
+        "client_uuid: str | None",
+        "server_adapter: str | None",
+        "target_device: str | None",
+        "backing_device: str | None",
+        "missing_identity: tuple[str, ...] | None",
+        "relationship: Literal['target', 'unknown']",
+        (
+            "disposition: Literal['detached', 'failed', 'planned detach', "
+            "'retained', 'unproven']"
+        ),
+        "backing_storage: Literal['retained']",
+        "reason: str",
+    ),
+    "DecommissionStorage": (
+        "deleted: tuple[OwnedStorageItem, ...]",
+        "retained: tuple[OwnedStorageItem, ...]",
+        "pending: tuple[OwnedStorageItem, ...]",
+    ),
+    "OwnedStorageItem": (
+        "kind: Literal['virtual_disk', 'installer_media']",
+        "vios_uuid: str | None = None",
+        "vg_uuid: str | None = None",
+        "disk_name: str | None = None",
+        "media_name: str | None = None",
+        "reason: str | None = None",
+        "target: str | None = None",
+        "ledger_identity: Mapping[str, object] | None = None",
+    ),
 }
 LITERALS = {
     "CapabilityState": ("available", "capability-unavailable"),
@@ -710,6 +1056,33 @@ LITERALS = {
         "error",
         "interrupted",
     ),
+    "CapturedPolicyState": ("configured", "absent", "unsupported", "missing"),
+    "InstallProfile": ("ubuntu-26.04.1", "rocky-9.8"),
+    "Boot": ("immediate", "deferred"),
+    "OperationState": ("running", "interrupted", "paused", "terminal"),
+    "OperationOutcome": (
+        "completed",
+        "configured",
+        "ready_to_boot",
+        "boot_started",
+        "needs_attention",
+        "failed",
+        "abandoned",
+    ),
+    "EffectStatus": ("intended", "applied", "not_applied", "uncertain"),
+    "EventKind": ("phase", "intent", "outcome"),
+    "PowerAction": ("start", "stop", "restart"),
+    "PowerMode": ("graceful", "immediate"),
+    "Section": ("resources", "rmc", "profile_drift", "refcodes"),
+    "SourceState": ("ok", "unavailable", "denied"),
+    "DeclaredSource": ("ok", "none", "unavailable"),
+    "StorageCleanup": ("retain", "delete_owned"),
+    "AdapterType": (
+        "ClientNetworkAdapter",
+        "VirtualSCSIClientAdapter",
+        "VirtualFibreChannelClientAdapter",
+        "VirtualNICDedicated",
+    ),
 }
 EXPECTED_EXPORTS = [
     "HMCClient",
@@ -738,6 +1111,8 @@ EXPECTED_EXPORTS = [
     "SriovLogicalPortPartialError",
     "ConsoleHeldError",
     "ConsoleHoldLostError",
+    "OperationFailed",
+    "OperationRefused",
 ]
 
 
@@ -828,6 +1203,10 @@ def check_model(name: str) -> None:
 
 
 def check_errors() -> None:
+    assert api.OperationRefused is OperationRefused
+    assert issubclass(api.OperationRefused, api.HMCValidationError)
+    assert api.OperationFailed is OperationFailed
+    assert issubclass(api.OperationFailed, api.HMCOperationError)
     assert api.ConsoleHoldLostError is ConsoleHoldLostError
     assert api.ConsoleHeldError is ConsoleHeldError
     assert issubclass(api.ConsoleHeldError, api.HMCError)
@@ -861,7 +1240,7 @@ def check_errors() -> None:
 
 
 def check_connection() -> None:
-    assert len(OPERATIONS) == 40
+    assert len(OPERATIONS) == 45
     assert api.Netboot.model_config["frozen"]
     assert api.Netboot.model_config["extra"] == "forbid"
     fields = api.Netboot.model_fields

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -22,6 +23,7 @@ from hmcpctl.documents.partition_profile import ProfilePatch
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import JobOutcome, job_identifier
 from hmcpctl.operations.affinity.ssh import set_minimum_affinity_policy
+from hmcpctl.operations.inventory.composite import optional_int
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import (
     BodyResult,
@@ -39,11 +41,20 @@ from hmcpctl.operations.lpar.assignments import (
 )
 from hmcpctl.operations.lpar.boot_order import read_lpar_boot_order, set_lpar_boot_order
 from hmcpctl.operations.lpar.creation.core import (
+    CreationEvidence,
     LparCreation,
     _create_and_stamp_lpar,
     _creation_followup,
 )
+from hmcpctl.operations.lpar.decommission.core import (
+    checked_partition_resource,
+    checked_storage_detail,
+    inventory_sources,
+    workflow_partitions,
+)
 from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    authorize_lpar_mutation,
     lpar_ownership_entry,
     parse_lpar_ownership_caller_token,
     stamp_created_lpar_ownership,
@@ -62,6 +73,7 @@ from hmcpctl.operations.lpar.provisioning.build import run_build_entry
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionRequest,
     ProvisionResult,
+    ProvisionStorage,
     _add_network,
     _create_disk,
     _map_storage,
@@ -102,7 +114,7 @@ from hmcpctl.operations.virtualization.pcie import (
     PcieAssignmentUnavailableError,
     SriovLogicalPortCapabilityError,
 )
-from hmcpctl.resource_identity import resolve_system_uuid
+from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
 from hmcpctl.ssh.affinity import MinimumAffinityPolicy
 from hmcpctl.ssh.lpar import apply_lpar_profile_via_cli
 from hmcpctl.ssh.refcodes import list_lpar_refcodes
@@ -110,7 +122,7 @@ from hmcpctl.ssh.selectors import resolve_ssh_names
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.xmlutil import leaf_text, localname
 
-ClientFactory = Callable[[str, str], HMCClient]
+ClientFactory = Callable[[str, str], AbstractAsyncContextManager[HMCClient]]
 # Persisted contract (ADR 0313 Decision 3): never change while an operation can be open.
 EFFECT_KINDS: Mapping[str, str] = {
     "create": "lpar.create",
@@ -338,13 +350,24 @@ def _named(entries: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
 
 
 async def _stamp_state(
-    hmc: HMCClient, system_uuid: str, lpar_uuid: str, caller_token: str | None
+    hmc: HMCClient,
+    system_uuid: str,
+    lpar_uuid: str,
+    caller_token: str | None,
+    *,
+    expected_name: str | None,
 ) -> str:
     """``ours``, ``absent`` or ``foreign``, from the partition's description."""
-    entries = await hmc.list_logical_partitions(system_uuid)
+    entries = await workflow_partitions(
+        hmc, system_uuid, strict=expected_name is not None
+    )
     found = [e for e in entries if str(e.get("UUID") or "").lower() == lpar_uuid]
     if len(found) != 1:
         raise HMCError(f"LPAR {lpar_uuid} is not in its system's partition list")
+    if expected_name is not None and _named(entries, expected_name) != found:
+        raise HMCError(
+            "The guarded partition no longer has its unique provisioned name."
+        )
     facts = lpar_ownership_entry(found[0])
     if facts["owner"] is None:
         return "absent"
@@ -455,7 +478,9 @@ def _vios_mappings(resource: Mapping[str, Any], block: str, item: str) -> list[A
 
 
 async def _partition_disks(
-    hmc: HMCClient, system_uuid: str, lpar_uuid: str
+    hmc: HMCClient,
+    system_uuid: str,
+    lpar_uuid: str,
 ) -> list[tuple[str, str | None]]:
     """``(vios_uuid, backing)`` of every mapping to *lpar_uuid* on the system that is
     not optical media; a virtual Fibre Channel mapping has no backing name."""
@@ -478,6 +503,64 @@ async def _partition_disks(
     return disks
 
 
+async def _installer_storage(
+    hmc: HMCClient,
+    ctx: OperationContext,
+    storage: ProvisionStorage,
+    partition_id: int | None,
+) -> bool:
+    """Prove both the unique root and the recorded optical path in the same grouped views."""
+    if ctx.partition is None:
+        return False
+    system, lpar = ctx.partition
+    vios = storage.vios_uuid.lower()
+    name = media_name_for(ctx.operation_id)
+    recorded_path = _recorded_field(ctx, "mount", "device_path")
+    roots = []
+    mounts = []
+    path_claims = 0
+    selected = []
+    for server in await inventory_sources(hmc, system, strict=True):
+        uuid = str(server.get("UUID") or "").lower()
+        if not uuid:
+            return False
+        detail = await checked_storage_detail(
+            hmc, system, uuid, lpar, partition_id, require_clients=True
+        )
+        resource = detail["Resource"]
+        channels = _vios_mappings(
+            resource, "VirtualFibreChannelMappings", "VirtualFibreChannelMapping"
+        )
+        if any((mapping_lpar_uuid(row) or "").lower() == lpar for row in channels):
+            return False
+        rows = _vios_mappings(resource, "VirtualSCSIMappings", "VirtualSCSIMapping")
+        if uuid == vios:
+            selected = rows
+        for row in rows:
+            if (mapping_lpar_uuid(row) or "").lower() != lpar:
+                continue
+            path = device_path(row)
+            if path and path == recorded_path:
+                path_claims += 1
+            found = storage_mapping(row)
+            if found.backing_kind != "VirtualOpticalMedia":
+                roots.append((uuid, found.backing_kind, found.backing_name))
+            elif not path:
+                return False
+            elif found.backing_name == name:
+                mounts.append((uuid, path))
+    if roots != [(vios, storage.kind, storage.storage_name)]:
+        return False
+    if path_claims != 1 or mounts != [(vios, recorded_path)]:
+        return False
+    expected = _mount_identity(vios, name, recorded_path)
+    if any(
+        _recorded_field(ctx, "mount", key) != value for key, value in expected.items()
+    ):
+        return False
+    return await _checked_mapping(hmc, ctx, storage, lpar, rows=selected)
+
+
 def _recorded_field(ctx: OperationContext, key: str, field: str) -> Any:
     effect = ctx.recorded(key)
     return ((effect.identity if effect else None) or {}).get(field)
@@ -492,7 +575,11 @@ async def boot_problem(
 ) -> str | None:
     """Why the partition is no longer as the run left it before power-on, or None
     (ADR 0191 Decision 1, ADR 0326 Decision 2)."""
-    resource = await _partition_resource(hmc, lpar_uuid)
+    resource = (
+        await checked_partition_resource(hmc, system_uuid, lpar_uuid, request.name)
+        if ctx.inline
+        else await _partition_resource(hmc, lpar_uuid)
+    )
     state = _state(resource)
     if state != "not activated":
         return f"the partition is {state or 'in an unread state'}, not powered off"
@@ -524,11 +611,30 @@ async def boot_problem(
         return (
             "the client adapter on the VLAN no longer carries the MAC the media binds"
         )
-    if await _partition_disks(hmc, system_uuid, lpar_uuid) != [
+    if ctx.inline:
+        if ctx.partition != (system_uuid, lpar_uuid) or not await _installer_storage(
+            hmc, ctx, request.storage, optional_int(resource.get("PartitionID"))
+        ):
+            return "the installer root and media mappings are not verified"
+    elif await _partition_disks(hmc, system_uuid, lpar_uuid) != [
         (vios, request.storage.storage_name)
     ]:
         return "the owned root disk is no longer the partition's only disk"
     return None
+
+
+async def check_storage_scope(
+    hmc: HMCClient, system: str, storage: ProvisionStorage
+) -> None:
+    from hmcpctl._api_storage_mutations import _name, _server
+    from hmcpctl.operations.storage.resources import selected_group
+
+    _name(storage.storage_name)
+    if not is_uuid(storage.vios_uuid):
+        raise ValueError("Provide the VIOS UUID for provisioned storage.")
+    server = await _server(hmc, storage.vios_uuid, system)
+    if storage.vg_uuid:
+        await selected_group(hmc, server.uuid, storage.vg_uuid, server.system)
 
 
 class _Run:
@@ -587,6 +693,8 @@ class _Run:
                     "dry_run with the same arguments to see which"
                 ) from exc
         system_uuid = (await resolve_system_uuid(self.hmc, self.system)).lower()
+        if self.ctx.inline and created is None:
+            await check_storage_scope(self.hmc, system_uuid, self.request.storage)
         self.ctx.set_phase("creating")
         lpar_uuid = await self._create(system_uuid)
         identity = await self.ctx.effect(
@@ -595,8 +703,24 @@ class _Run:
             f"lpar:{lpar_uuid}",
             lambda: self._write_stamp(system_uuid, lpar_uuid),
         )
+        if self.ctx.inline and self.ctx.continuation != "none":
+            state = await _stamp_state(
+                self.hmc,
+                system_uuid,
+                lpar_uuid,
+                self.request.caller_token,
+                expected_name=self.request.name,
+            )
+            if state != "ours":
+                raise HMCError("the original partition ownership is unconfirmed")
         self.steps.append(WorkflowStep("stamp", "ok", dict(identity)))
         self.ownership_stamped = True
+        if self.ctx.inline and self.request.install and self.ctx.recorded("power_on"):
+            # After activation only the original refcode baseline remains authoritative.
+            profile_uuid = _recorded_field(self.ctx, "profile", "profile_uuid")
+            if not profile_uuid or not self.ctx.recorded("refcode_baseline"):
+                raise engine.AwaitingEvidence()
+            return await self._boot(system_uuid, lpar_uuid, profile_uuid)
         completed = await self._legs(system_uuid, lpar_uuid)
         if completed and self.request.install is not None:
             completed = await self._media(system_uuid, lpar_uuid)
@@ -794,6 +918,8 @@ class _Run:
             "baseline": dict(baseline),
             "observed": wait.observed,
         }
+        if self.ctx.inline:
+            self.ctx.set_phase("observe_boot")
         self.steps.append(WorkflowStep("wait_boot_started", "error", detail))
         return BodyResult("needs_attention", self._result(lpar_uuid, False, UNVERIFIED))
 
@@ -822,6 +948,7 @@ class _Run:
         problem = (
             "the saved profile is missing"
             if profile is None
+            or (self.ctx.inline and profile.uuid != identity.get("profile_uuid"))
             else readback_problem(
                 profile.element,
                 self.request,
@@ -908,14 +1035,24 @@ class _Run:
                 if request.physical_io.requested
                 else (),
             )
-            creation, observations = await _create_and_stamp_lpar(
-                self.hmc,
-                self.system,
-                creation_request,
-            )
+            if self.ctx.inline:
+                from hmcpctl._api_lifecycle import _creation_lookup, _submit
+
+                creation, observations = await _create_and_stamp_lpar(
+                    self.hmc,
+                    system_uuid,
+                    creation_request,
+                    evidence=CreationEvidence(_submit, _creation_lookup),
+                )
+            else:
+                creation, observations = await _create_and_stamp_lpar(
+                    self.hmc, self.system, creation_request
+                )
         except HMCTLSFingerprintError:
             raise
         except Exception as exc:
+            if self.ctx.inline:
+                raise
             entries = await self.hmc.list_logical_partitions(system_uuid)
             if not _named(entries, request.name):
                 raise EffectNotApplied(
@@ -942,7 +1079,13 @@ class _Run:
 
     async def _write_stamp(self, system_uuid: str, lpar_uuid: str) -> dict[str, Any]:
         token = self.request.caller_token
-        state = await _stamp_state(self.hmc, system_uuid, lpar_uuid, token)
+        state = await _stamp_state(
+            self.hmc,
+            system_uuid,
+            lpar_uuid,
+            token,
+            expected_name=self.request.name if self.ctx.inline else None,
+        )
         if state == "foreign":
             raise HMCError(f"LPAR {lpar_uuid} carries another agent's ownership stamp")
         if state == "absent":
@@ -953,7 +1096,13 @@ class _Run:
                 {"Resource": {"PartitionName": self.request.name}},
                 caller_token=token,
             )
-            state = await _stamp_state(self.hmc, system_uuid, lpar_uuid, token)
+            state = await _stamp_state(
+                self.hmc,
+                system_uuid,
+                lpar_uuid,
+                token,
+                expected_name=self.request.name if self.ctx.inline else None,
+            )
         if state != "ours":
             raise EffectNotApplied(
                 f"the ownership stamp did not land on LPAR {lpar_uuid}; a stamp is required"
@@ -977,6 +1126,8 @@ class _Run:
         except OperationFailed:
             raise
         except _LEG_ERRORS as exc:
+            if self.ctx.inline and isinstance(exc, store.OperationRefused):
+                raise
             if definite and isinstance(exc, EffectNotApplied):
                 raise
             # Bounded like an engine warning, so a verbose HMC error cannot push the
@@ -1072,9 +1223,35 @@ class _Run:
         if self.assignment_steps and self.steps[-1].step in _ASSIGNMENT_KEYS:
             self.steps[-1:] = list(self.assignment_steps)
 
+    async def _assignment_target(self) -> str | MutationTarget:
+        if not self.ctx.inline:
+            return self.request.name
+        return await self._guarded_target()
+
+    async def _guarded_target(self) -> MutationTarget:
+        from hmcpctl._api_lifecycle import mutation_target
+
+        if self.ctx.partition is None:
+            raise HMCError("No guarded partition for provisioned hardware changes.")
+        system, partition = self.ctx.partition
+        target = await mutation_target(
+            self.hmc,
+            partition,
+            self.system,
+            False,
+            require_system=True,
+            resolved_system_uuid=system,
+        )
+        if target.name != self.request.name:
+            raise HMCError("The guarded partition no longer has its provisioned name.")
+        return target
+
     async def _write_policy(self, policy: MinimumAffinityPolicy) -> dict[str, Any]:
         await set_minimum_affinity_policy(
-            self.hmc, self.request.name, policy, system_name_or_uuid=self.system
+            self.hmc,
+            await self._assignment_target(),
+            policy,
+            system_name_or_uuid=self.system,
         )
         return {}
 
@@ -1093,21 +1270,77 @@ class _Run:
 
     async def _write_disk(self, capacity_mib: int) -> dict[str, Any]:
         storage = self.request.storage
-        await _create_disk(self.hmc, storage, capacity_mib)
+        evidence: dict[str, Any] = {}
+        if self.ctx.inline:
+            from hmcpctl._api_storage_mutations import _provision_disk
+            from hmcpctl._api_workflows import _bind_disk_receipt
+
+            if self.ctx.partition is None or not storage.vg_uuid:
+                raise HMCError("Missing guarded partition or disk group.")
+            proof: dict[str, Any] = {}
+            try:
+                device_id = await _provision_disk(
+                    self.hmc,
+                    storage.vios_uuid,
+                    storage.vg_uuid,
+                    storage.storage_name,
+                    capacity_mib,
+                    self.ctx.partition[0],
+                    proof,
+                )
+            except engine.AwaitingEvidence as pause:
+                _bind_disk_receipt(self.ctx, pause, proof)
+                raise
+            evidence = {"device_id": device_id, "disk_inventory": proof}
+        else:
+            await _create_disk(self.hmc, storage, capacity_mib)
         return {
             "vios_uuid": storage.vios_uuid.lower(),
             "vg_uuid": (storage.vg_uuid or "").lower(),
             "disk_name": storage.storage_name,
             "capacity_mib": capacity_mib,
+            **evidence,
         }
 
     async def _write_storage(self, lpar_uuid: str) -> dict[str, Any]:
         storage = self.request.storage
-        await _map_storage(self.hmc, storage, lpar_uuid)
+        if self.ctx.inline:
+            await self._map_guarded(storage, lpar_uuid)
+        else:
+            await _map_storage(self.hmc, storage, lpar_uuid)
         return {
             "vios_uuid": storage.vios_uuid.lower(),
             "storage_name": storage.storage_name,
         }
+
+    async def _map_guarded(self, storage: ProvisionStorage, lpar: str) -> None:
+        from hmcpctl import _api_storage_mutations as mutations
+
+        mutations._name(storage.storage_name)
+        owner = await self._guarded_target()
+        if owner.uuid.lower() != lpar.lower():
+            raise HMCError("Guarded partition differs from mapping client.")
+        await authorize_lpar_mutation(
+            self.hmc, owner.system, owner.name, ownership_override=False
+        )
+        server = await mutations._server(self.hmc, storage.vios_uuid, owner.system_uuid)
+        if storage.kind == "VirtualDisk":
+            _, device, _ = await _observed_disk(
+                self.hmc, owner.system_uuid, storage, self.ctx
+            )
+            if storage.capacity_mib is not None and (
+                not device or device != _recorded_field(self.ctx, "disk", "device_id")
+            ):
+                raise HMCError(
+                    "Unverified provisioned disk. Reconcile its identity before mapping."
+                )
+        else:
+            await mutations._require_backing(
+                self.hmc, server, owner.system_uuid, storage.kind, storage.storage_name
+            )
+        await mutations._submit_mapping(
+            self.hmc, server, owner, storage.kind, storage.storage_name, None
+        )
 
     async def _write_build(self, lpar_uuid: str) -> dict[str, Any]:
         """Run the configured build entry once and bind its result (ADR 0324).
@@ -1219,7 +1452,7 @@ class _Run:
 
     async def _write_assignments(self) -> dict[str, Any]:
         result = await apply_validated_lpar_pcie_assignments(
-            self.hmc, self.system, self.request.name, self._assignments()
+            self.hmc, self.system, await self._assignment_target(), self._assignments()
         )
         self.assignment_steps = result.steps
         if not result.workflow_completed:
@@ -1234,7 +1467,10 @@ class _Run:
             for item in self.request.assignments.dedicated
         )
         result = await apply_validated_lpar_pcie_assignments(
-            self.hmc, self.system, self.request.name, LparPcieAssignments(dedicated)
+            self.hmc,
+            self.system,
+            await self._assignment_target(),
+            LparPcieAssignments(dedicated),
         )
         self.assignment_steps = result.steps
         if not result.workflow_completed:
@@ -1277,7 +1513,9 @@ class _Run:
             )
         except HMCTLSFingerprintError:
             raise
-        except Exception as exc:  # noqa: BLE001 - the by-name read below decides it
+        except Exception as exc:
+            if self.ctx.inline and not isinstance(exc, HMCError):
+                raise
             failure = exc
         if outcome is not None and TLS_IDENTITY_FAILURE in outcome.diagnostics:
             raise HMCTLSFingerprintError(_TLS_PROVISION_ABORTED)
@@ -1403,6 +1641,104 @@ def provision_body(
     return body
 
 
+async def _observed_disk(
+    hmc: HMCClient,
+    system: str,
+    storage: ProvisionStorage,
+    ctx: OperationContext,
+    effect: EffectRecord | None = None,
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    """Bind an unconfirmed disk to one observed name, group, size and device."""
+    from hmcpctl._api_storage_mutations import _collection, _disk_snapshot
+    from hmcpctl.operations.storage.resources import group_inventory
+
+    groups = await group_inventory(hmc, storage.vios_uuid, system)
+    matches = [
+        (str(row["UUID"]).lower(), disk)
+        for row in groups
+        for disk in _collection(row)
+        if disk.name == storage.storage_name
+    ]
+    if len(matches) != 1:
+        raise HMCError("cannot identify one matching root disk")
+    group, disk = matches[0]
+    if storage.vg_uuid and group != storage.vg_uuid.lower():
+        raise HMCError("root disk belongs to a different group")
+    if storage.capacity_mib is not None and disk.capacity_mib != storage.capacity_mib:
+        raise HMCError("root disk capacity differs from the request")
+    updated = None
+    if storage.capacity_mib is not None:
+        effect = effect or ctx.recorded("disk")
+        if effect is None:
+            raise HMCError("Missing disk effect. Reconcile the journal.")
+        evidence = effect.identity or {}
+        updated = _disk_snapshot(
+            groups, group, created=disk.name, proof=evidence.get("disk_inventory")
+        )
+        if effect.status == "applied":
+            if evidence.get("device_id") != disk.unique_device_id:
+                raise HMCError(
+                    "Provisioned disk identity changed. Reconcile the group."
+                )
+            ctx._retain_evidence(effect, "disk_inventory", updated)
+    return group, disk.unique_device_id, updated
+
+
+async def _checked_mapping(
+    hmc: HMCClient,
+    ctx: OperationContext,
+    storage: ProvisionStorage,
+    lpar: str,
+    *,
+    rows: Sequence[dict[str, Any]] | None = None,
+) -> bool:
+    from hmcpctl._api_storage_mutations import scoped_mappings
+    from hmcpctl.client.client_storage import mapping_lpar_uuid
+    from hmcpctl.client.volume_group_lifecycle import _backings
+
+    if ctx.partition is None or ctx.partition[1] != lpar:
+        return False
+    system = ctx.partition[0]
+    vios = storage.vios_uuid.lower()
+    if rows is None:
+        rows = await scoped_mappings(hmc, vios, system=system)
+    matches = [
+        (row, claim)
+        for row in rows
+        for kind, name, _, claim in _backings([row], {}, vios)
+        if kind == storage.kind and name == storage.storage_name
+    ]
+    if len(matches) != 1 or (mapping_lpar_uuid(matches[0][0]) or "").lower() != lpar:
+        return False
+    if storage.kind == "VirtualDisk":
+        group, device, _ = await _observed_disk(hmc, system, storage, ctx)
+        prior = _recorded_field(ctx, "disk", "device_id")
+        if prior is not None and device != prior:
+            return False
+        claim = matches[0][1]
+        if claim.get("group") != group or claim.get("UniqueDeviceID") != device:
+            return False
+    return True
+
+
+def _confirmed_disk(
+    effect: EffectRecord, storage: ProvisionStorage, device: str
+) -> bool:
+    evidence = effect.identity or {}
+    if effect.status in ("applied", "intended"):
+        return evidence.get("device_id") == device
+    # The caller's job check requires a successful completion for a disk creation.
+    prefix = "/rest/api/uom/VirtualIOServer/"
+    path = str(evidence.get("submitted_path"))
+    server, _, group = path.removeprefix(prefix).partition("/VolumeGroup/")
+    return (
+        bool(evidence.get("job_id"))
+        and path == f"{prefix}{server}/VolumeGroup/{group}"
+        and server.lower() == storage.vios_uuid.lower()
+        and group.lower() == (storage.vg_uuid or "").lower()
+    )
+
+
 def provision_classifiers(
     request: ProvisionRequest, client_factory: ClientFactory = open_client
 ) -> Mapping[str, engine.Classifier]:
@@ -1444,7 +1780,11 @@ def provision_classifiers(
             return Classification("needs_attention", reason="no guarded partition")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             state = await _stamp_state(
-                hmc, ctx.partition[0], _target_uuid(effect), request.caller_token
+                hmc,
+                ctx.partition[0],
+                _target_uuid(effect),
+                request.caller_token,
+                expected_name=request.name if ctx.inline else None,
             )
             agent = _agent(hmc)
         if state == "ours":
@@ -1478,16 +1818,32 @@ def provision_classifiers(
     async def disk(ctx: OperationContext, effect: EffectRecord) -> Classification:
         storage = request.storage
         vg_uuid = (storage.vg_uuid or "").lower()
+        device = None
+        proof = None
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            groups = await hmc.list_volume_groups(_target_uuid(effect))
-        group = [g for g in groups if str(g.get("UUID") or "").lower() == vg_uuid]
-        if len(group) != 1:
-            return Classification(
-                "needs_attention", reason="the volume group is unreadable"
-            )
-        if storage.storage_name not in virtual_disk_names(group[0]):
-            return Classification("not_applied")
-        identity = {
+            if ctx.inline:
+                if (
+                    ctx.partition is None
+                    or _target_uuid(effect) != storage.vios_uuid.lower()
+                ):
+                    return Classification("needs_attention")
+                _, device, proof = await _observed_disk(
+                    hmc, ctx.partition[0], storage, ctx, effect
+                )
+                if not device or not _confirmed_disk(effect, storage, device):
+                    return Classification("needs_attention")
+            else:
+                groups = await hmc.list_volume_groups(_target_uuid(effect))
+                group = [
+                    g for g in groups if str(g.get("UUID") or "").lower() == vg_uuid
+                ]
+                if len(group) != 1:
+                    return Classification(
+                        "needs_attention", reason="the volume group is unreadable"
+                    )
+                if storage.storage_name not in virtual_disk_names(group[0]):
+                    return Classification("not_applied")
+        identity: dict[str, Any] = {
             "vios_uuid": storage.vios_uuid.lower(),
             "vg_uuid": vg_uuid,
             "disk_name": storage.storage_name,
@@ -1499,6 +1855,9 @@ def provision_classifiers(
             return Classification(
                 "needs_attention", reason="the disk belongs to another operation"
             )
+        if device is not None:
+            identity["device_id"] = device
+            identity["disk_inventory"] = proof
         return Classification(
             "applied", {**identity, "capacity_mib": storage.capacity_mib}
         )
@@ -1506,7 +1865,11 @@ def provision_classifiers(
     async def mapping(ctx: OperationContext, effect: EffectRecord) -> Classification:
         storage = request.storage
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            mapped = await _root_mappings(hmc, request, _target_uuid(effect))
+            mapped = (
+                await _checked_mapping(hmc, ctx, storage, _target_uuid(effect))
+                if ctx.inline
+                else bool(await _root_mappings(hmc, request, _target_uuid(effect)))
+            )
         if mapped:
             identity = {
                 "vios_uuid": storage.vios_uuid.lower(),
@@ -1596,9 +1959,18 @@ def provision_classifiers(
             )
         return Classification("applied", _mount_identity(vios, name, paths[0]))
 
-    async def baseline(_ctx: OperationContext, _effect: EffectRecord) -> Classification:
-        # A read: the power-on is recorded only after it settles (ADR 0326 Decision 3).
-        return Classification("not_applied")
+    async def baseline(ctx: OperationContext, effect: EffectRecord) -> Classification:
+        # An unsettled read may be repeated only before PowerOn intent (ADR 0326 D3).
+        if not ctx.inline:
+            return Classification("not_applied")
+        if (
+            effect.key != "refcode_baseline"
+            or ctx.partition is None
+            or effect.target != f"lpar:{ctx.partition[1]}"
+            or ctx.recorded("power_on") is not None
+        ):
+            return Classification("needs_attention")
+        return Classification("not_applied", retry_read=True)
 
     async def boot_order(ctx: OperationContext, effect: EffectRecord) -> Classification:
         mount = ctx.recorded("mount")

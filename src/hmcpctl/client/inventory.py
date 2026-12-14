@@ -161,11 +161,18 @@ def _entries(
 def _observations(
     response: httpx.Response, kind: str, *, collection: bool
 ) -> list[tuple[Element, dict[str, Any]]]:
-    request = str(response.request.url)
-    path = _path(response.request.url.path)
-    payload = _payload(response, path)
+    payload = _payload(response, _path(response.request.url.path))
     if not payload:
         raise ValueError("Missing inventory document")
+    return _document_rows(response, kind, payload, collection=collection)
+
+
+def _document_rows(
+    response: httpx.Response, kind: str, payload: bytes | str, *, collection: bool
+) -> list[tuple[Element, dict[str, Any]]]:
+    """Apply the same wire identity checks to a read or a returned write document."""
+    request = str(response.request.url)
+    path = _path(response.request.url.path)
     root = _root(payload)
     _check_content(root)
     entries = _entries(root, kind, request, path, collection)

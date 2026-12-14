@@ -11,7 +11,10 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar_io import validate_capacity_percent
 from hmcpctl.errors import HMCOperationError, HMCValidationError
-from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_names
+from hmcpctl.operations.lpar.ownership import (
+    MutationTarget,
+    resolve_and_authorize_lpar_names,
+)
 from hmcpctl.operations.virtualization.pcie import (
     eth_capacity_granularity,
     require_admitted_environment,
@@ -458,7 +461,7 @@ def _used_port_capacity(
 async def _preflight_add(
     hmc: HMCClient,
     system_name_or_uuid: str,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: VnicBackingSelector,
     ownership_override: bool,
 ) -> _VnicPreflightContext:
@@ -691,7 +694,7 @@ def _reconcile_remove(
 
 async def add_vnic(
     hmc: HMCClient,
-    lpar_name_or_uuid: str,
+    lpar_name_or_uuid: str | MutationTarget,
     selector: VnicBackingSelector,
     port_vlan_id: int,
     *,

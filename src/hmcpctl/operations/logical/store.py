@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -349,6 +350,42 @@ def session(*, state_dir: Path | None = None) -> Generator[sqlite3.Connection]:
         try:
             with _translated():
                 yield conn
+        finally:
+            conn.close()
+
+
+@contextmanager
+def lookup_session() -> Generator[sqlite3.Connection]:
+    """Read one existing journal snapshot without repair, migration or admission."""
+    root = _resolve_state_dir(None)
+    db, sentinel = root / DB_NAME, root / SENTINEL_NAME
+    with _translated(root):
+        try:
+            _check_private(root, directory=True)
+            _check_private(db, directory=False)
+        except FileNotFoundError as exc:
+            raise OperationRefused(
+                "store_lost",
+                f"{db} is missing; restore the operation store before lookup",
+            ) from exc
+        if not os.path.lexists(sentinel):
+            raise _corrupt(db, f"missing {SENTINEL_NAME}")
+        _check_private(sentinel, directory=False)
+        conn = sqlite3.connect(
+            f"{db.as_uri()}?mode=ro",
+            uri=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+            isolation_level=None,
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            meta = _read_meta(conn, db)
+            if meta.get("schema_version") != SCHEMA_VERSION:
+                raise _corrupt(db, "lookup needs the current schema")
+            if not meta.get("store_id") or _read_sentinel(sentinel) != meta["store_id"]:
+                raise _corrupt(db, f"{SENTINEL_NAME} does not identify this store")
+            yield conn
         finally:
             conn.close()
 
@@ -999,6 +1036,30 @@ def remove_ledger(
 def _iso(timestamp: float) -> str:
     moment = datetime.fromtimestamp(timestamp, UTC).isoformat(timespec="milliseconds")
     return moment.replace("+00:00", "Z")
+
+
+def request_arguments(conn: sqlite3.Connection, row: sqlite3.Row) -> Mapping[str, Any]:
+    try:
+        text = row["request_json"]
+        request = json.loads(text)
+        args = request["arguments"]
+        if (
+            request["tool"] != row["tool"]
+            or not isinstance(text, str)
+            or hashlib.sha256(text.encode()).hexdigest() != row["digest"]
+        ):
+            raise _corrupt(conn, "request does not match its tool or digest")
+    except (
+        KeyError,
+        TypeError,
+        json.JSONDecodeError,
+        UnicodeError,
+        RecursionError,
+    ) as exc:
+        raise _corrupt(conn, "invalid operation request") from exc
+    if not isinstance(args, dict):
+        raise _corrupt(conn, "invalid operation arguments")
+    return args
 
 
 def read_record(conn: sqlite3.Connection, operation_id: str) -> OperationRecord:

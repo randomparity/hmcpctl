@@ -37,6 +37,7 @@ from hmcpctl.ssh.vnic import (
     read_vios_identity,
 )
 
+from .ownership import MutationTarget
 from .workflow_contract import WorkflowStep
 
 __all__ = [
@@ -323,7 +324,7 @@ async def apply_lpar_pcie_assignments(
 async def apply_validated_lpar_pcie_assignments(
     hmc: HMCClient,
     system: str,
-    lpar: str,
+    lpar: str | MutationTarget,
     assignments: LparPcieAssignments,
     *,
     dry_run: bool = False,

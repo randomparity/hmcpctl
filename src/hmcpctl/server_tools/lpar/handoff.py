@@ -14,11 +14,10 @@ from typing import Literal
 
 from fastmcp import FastMCP
 
-from hmcpctl.tool_catalog import TOOL_SECURITY, hold_guarded
+from hmcpctl.tool_catalog import TOOL_SECURITY
 from hmcpctl.tool_security import Authorize, ToolSecurity
 
 from ..._app import with_client
-from ...call_context import HOLD_EXEMPT_TOOLS
 from ...config import build_config
 from ...operations.logical.store import connection_label
 from ...operations.lpar.handoff import (
@@ -26,6 +25,7 @@ from ...operations.lpar.handoff import (
     check_inputs,
     prepare_handoff,
     release_handoff,
+    unchecked_tools,
 )
 from ...tool_registry import (
     annotations_for,
@@ -33,7 +33,6 @@ from ...tool_registry import (
     validate_security,
 )
 from ..delegation import authorize_as
-from ..gateway import INVOKE_TOOL_NAME
 from .inspect import admitter
 
 HANDOFF_TOOL_NAME = "hmc_prepare_host_handoff"
@@ -41,23 +40,6 @@ HANDOFF_SECURITY = TOOL_SECURITY[HANDOFF_TOOL_NAME]
 # Admitted for the partition before any read; the VIOS detail tool is then admitted per VIOS.
 REQUIRED = ("hmc_get_lpar", "hmc_list_lpar_ownership")
 PERMITTED = (*REQUIRED, "hmc_get_vios_storage_detail")
-
-
-def unchecked_tools(tool_security: Mapping[str, ToolSecurity]) -> list[str]:
-    """The non-read tools the hold hook never checks (ADR 0327 Decision 5, ADR 0343).
-
-    The exempt tools are named on their own in the document, and ``hmc_invoke_tool`` is
-    left out because the tool it dispatches is checked as if called directly.
-    """
-    return sorted(
-        name
-        for name, security in tool_security.items()
-        if security.effect != "read"
-        and not hold_guarded(name, security)
-        and not security.system_partition_write
-        and name not in HOLD_EXEMPT_TOOLS
-        and name != INVOKE_TOOL_NAME
-    )
 
 
 def handoff_handler(

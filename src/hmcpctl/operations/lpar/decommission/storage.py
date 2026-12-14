@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.storage import named_storage_children
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import (
@@ -31,6 +32,8 @@ from hmcpctl.operations.lpar.decommission.core import (
     _records,
     _text,
     _vscsi_detach_inventory,
+    checked_storage_detail,
+    inventory_sources,
     unmap_key,
 )
 from hmcpctl.operations.lpar.provisioning.media import repository_group
@@ -231,17 +234,25 @@ def _references(
 
 
 async def _vios_details(
-    hmc: HMCClient, system_uuid: str
+    hmc: HMCClient, system_uuid: str, strict_target: str | None = None
 ) -> dict[str, dict[str, Any]] | None:
     """Every VIOS's storage detail, or None when any one is unreadable."""
     try:
-        listed = await hmc.list_vios(system_uuid)
+        listed = await inventory_sources(
+            hmc, system_uuid, strict=strict_target is not None
+        )
         details = {}
         for vios in listed:
             uuid = _text(vios.get("UUID"))
             if uuid is None or not is_uuid(uuid):
                 return None
-            detail = await hmc.get_vios_storage_detail(uuid)
+            detail = (
+                await checked_storage_detail(
+                    hmc, system_uuid, uuid, strict_target, None
+                )
+                if strict_target
+                else await hmc.get_vios_storage_detail(uuid)
+            )
             resource = (detail or {}).get("Resource")
             if not isinstance(resource, dict):
                 return None
@@ -267,7 +278,25 @@ async def _media_count(hmc: HMCClient, vios_uuid: str, vg_uuid: str, name: str) 
     return sum(leaf_text(item.get("MediaName")) == name for item in media)
 
 
-async def _locate(hmc: HMCClient, item: OwnedItem) -> tuple[str | None, int]:
+async def _disk_group(
+    hmc: HMCClient, vios: str, group: str, *, strict: bool
+) -> dict[str, Any]:
+    if strict:
+        entry = await hmc._guarded_group(vios, group)
+        resource = entry["Resource"]
+        if "VirtualDisks" not in resource:
+            raise HMCError("Missing disk inventory. Refresh the volume group.")
+        named_storage_children(resource["VirtualDisks"], "VirtualDisk", "DiskName")
+    else:
+        entry = await hmc.get_volume_group(vios, group)
+        if entry is None:
+            raise HMCError(f"volume group {group} returned nothing")
+    return entry
+
+
+async def _locate(
+    hmc: HMCClient, item: OwnedItem, *, strict: bool
+) -> tuple[str | None, int]:
     """The item's group and how many entries carry its name there (group None:
     no single repository). Raises HMCError when the group cannot be read."""
     if item.kind == DISK_LEDGER:
@@ -275,9 +304,7 @@ async def _locate(hmc: HMCClient, item: OwnedItem) -> tuple[str | None, int]:
             raise HMCValidationError(
                 "assessing a virtual disk requires its volume-group UUID"
             )
-        group = await hmc.get_volume_group(item.vios_uuid, item.vg_uuid)
-        if group is None:
-            raise HMCError(f"volume group {item.vg_uuid} returned nothing")
+        group = await _disk_group(hmc, item.vios_uuid, item.vg_uuid, strict=strict)
         return item.vg_uuid, _disk_count(group, item.name)
     try:
         repository = await repository_group(hmc, item.vios_uuid)
@@ -311,14 +338,19 @@ def _verdict(
 
 
 async def assess(
-    hmc: HMCClient, system_uuid: str, partition_uuid: str, items: Iterable[OwnedItem]
+    hmc: HMCClient,
+    system_uuid: str,
+    partition_uuid: str,
+    items: Iterable[OwnedItem],
+    *,
+    strict: bool = False,
 ) -> Assessment:
     """The single pass of ADR 0323 Decision 2 over *items*."""
     items = tuple(items)
     if not items:
         return Assessment((), ())
     incomplete = Assessment((), tuple(i.entry(reason=INCOMPLETE) for i in items))
-    details = await _vios_details(hmc, system_uuid)
+    details = await _vios_details(hmc, system_uuid, partition_uuid if strict else None)
     if details is None or any(i.vios_uuid not in details for i in items):
         return incomplete
     references = _references(details, partition_uuid)
@@ -328,7 +360,7 @@ async def assess(
     retained: list[dict[str, str]] = []
     for item in items:
         try:
-            group, count = await _locate(hmc, item)
+            group, count = await _locate(hmc, item, strict=strict)
         except HMCTLSFingerprintError:
             raise
         except HMCError:
@@ -349,12 +381,31 @@ async def assess(
     return Assessment(tuple(plans), tuple(retained))
 
 
-def _delete_write(hmc: HMCClient, plan: Plan) -> Write:
+def _delete_write(
+    hmc: HMCClient, plan: Plan, *, strict_system: str | None = None
+) -> Write:
     item = plan.item
 
     async def write() -> Mapping[str, Any]:
         try:
-            if item.kind == DISK_LEDGER:
+            if strict_system is not None:
+                from hmcpctl._api_media import delete_optical_media
+                from hmcpctl._api_storage_mutations import delete_virtual_disk
+
+                # The exact group edited for POST must still match its fresh listing.
+                delete = (
+                    delete_virtual_disk
+                    if item.kind == DISK_LEDGER
+                    else delete_optical_media
+                )
+                await delete(
+                    hmc,
+                    item.vios_uuid,
+                    plan.vg_uuid,
+                    item.name,
+                    system_name_or_uuid=strict_system,
+                )
+            elif item.kind == DISK_LEDGER:
                 await hmc.delete_virtual_disk(item.vios_uuid, plan.vg_uuid, item.name)
             else:
                 await hmc.delete_optical_media(item.vios_uuid, plan.vg_uuid, item.name)
@@ -399,7 +450,14 @@ async def clean_storage(
     allowed = tuple(i for i in items if i.vios_uuid in authorized_vios)
     kept = [*retained]
     kept.extend(i.entry(reason="not_authorized") for i in items if i not in allowed)
-    assessment = await assess(hmc, system_uuid, partition_uuid, allowed)
+    strict = getattr(journal, "inline", False)
+    assessment = await assess(
+        hmc,
+        system_uuid,
+        partition_uuid,
+        allowed,
+        strict=strict,
+    )
     kept.extend(assessment.retained)
     refused = []
     for plan in assessment.plans:
@@ -416,7 +474,7 @@ async def clean_storage(
                 delete_key(item),
                 DELETE_KINDS[item.kind],
                 _target(item, plan.vg_uuid),
-                _delete_write(hmc, plan),
+                _delete_write(hmc, plan, strict_system=system_uuid if strict else None),
             )
         except EffectNotApplied:
             refused.append(item)
@@ -438,11 +496,11 @@ def _applied(effect: EffectRecord | None) -> bool:
 
 
 async def plan_storage(
-    hmc: HMCClient, system_uuid: str, partition_uuid: str
+    hmc: HMCClient, system_uuid: str, partition_uuid: str, *, strict: bool = False
 ) -> DecommissionStorage:
     """The dry-run storage plan: deletable items as ``pending``, the rest retained."""
     items, retained = owned_items(system_uuid, partition_uuid)
-    assessment = await assess(hmc, system_uuid, partition_uuid, items)
+    assessment = await assess(hmc, system_uuid, partition_uuid, items, strict=strict)
     return {
         "deleted": (),
         "retained": (*retained, *assessment.retained),
@@ -498,9 +556,9 @@ def storage_classifiers(
         vios, group, name = _parse_target(effect)
         async with client_factory(ctx.connection, ctx.host) as hmc:
             if kind == DISK_LEDGER:
-                entry = await hmc.get_volume_group(vios, group)
-                if entry is None:
-                    raise HMCError(f"volume group {group} returned nothing")
+                entry = await _disk_group(
+                    hmc, vios, group, strict=getattr(ctx, "inline", False)
+                )
                 count = _disk_count(entry, name)
                 identity = {"vios_uuid": vios, "vg_uuid": group, "disk_name": name}
             else:

@@ -20,6 +20,7 @@ from hmcpctl.operations.lpar.decommission.core import DecommissionResult
 from hmcpctl.operations.lpar.decommission.operation import (
     STORAGE_CLEANUP,
     TOOL_NAME,
+    StorageCleanup,
     decommission_body,
     decommission_classifiers,
     deletes_owned,
@@ -60,7 +61,6 @@ WINDOW_WARNING = (
     "asserts no other writer changes these VIOS volume groups until the operation ends"
 )
 Continuation = Literal["none", "resume", "abandon"]
-StorageCleanup = Literal["retain", "delete_owned"]
 
 
 def decommission_authorization_targets(

@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -61,6 +62,18 @@ class OperationFailed(HMCOperationError):
         self.result = result
 
 
+class AwaitingEvidence(Exception):
+    """Stop at a write boundary before a dependent effect can be attempted."""
+
+    def __init__(self, identity: dict[str, Any] | None = None):
+        self.identity = identity
+        super().__init__(
+            "waiting for the submitted job"
+            if identity
+            else "verify the original write before resuming"
+        )
+
+
 class EffectNotApplied(Exception):
     """Raised by an effect's ``write`` when the HMC's answer proves nothing changed."""
 
@@ -91,11 +104,13 @@ class Classification:
     status: Literal["applied", "not_applied", "needs_attention"]
     identity: Mapping[str, Any] | None = None
     reason: str | None = None
+    retry_read: bool = False
 
 
 Body = Callable[["OperationContext"], Awaitable[BodyResult]]
 Classifier = Callable[["OperationContext", EffectRecord], Awaitable[Classification]]
 _WORKERS: dict[str, threading.Thread] = {}
+_CALLERS: dict[str, object] = {}
 _WORKERS_GUARD = threading.Lock()
 _ADMISSION = threading.Lock()
 
@@ -160,8 +175,29 @@ def recorded_partition(
     return row["system_uuid"], row["partition_uuid"]
 
 
+def lookup(request: OperationRequest) -> OperationRecord:
+    """Observe one owner-bound record without taking execution authority."""
+    return lookup_snapshot(request)[0]
+
+
+def lookup_snapshot(
+    request: OperationRequest,
+) -> tuple[OperationRecord, Mapping[str, Any]]:
+    """Return the bound record and its immutable request options together."""
+    store.validate_request_id(request.request_id)
+    with store.lookup_session() as conn:
+        row = store.find_operation(conn, request.agent_id, request.request_id)
+        if row is None:
+            raise OperationRefused(
+                "not_found", "no retained operation has this request_id"
+            )
+        args = store.request_arguments(conn, row)
+        _check_binding(row, request, "", "lookup", verified=args)
+        return store.read_record(conn, row["operation_id"]), args
+
+
 def admission_record(
-    request: OperationRequest, continuation: str
+    request: OperationRequest, continuation: str, *, inline: bool = False
 ) -> OperationRecord | None:
     """Read the existing matching record in one snapshot before delegated authorization."""
     store.validate_request_id(request.request_id)
@@ -172,7 +208,13 @@ def admission_record(
         row = store.find_operation(conn, request.agent_id, request.request_id)
         if row is None:
             return None
-        _check_binding(row, request, canonical_request(request)[1], continuation)
+        _check_binding(
+            row,
+            request,
+            canonical_request(request)[1],
+            continuation,
+            verified=store.request_arguments(conn, row) if inline else None,
+        )
         return store.read_record(conn, row["operation_id"])
 
 
@@ -186,6 +228,18 @@ class ConcurrentAdmission(OperationRefused):
         self.operation_id = operation_id
 
 
+def _guard_partition(
+    conn: sqlite3.Connection, operation_id: str, system_uuid: str, partition_uuid: str
+) -> None:
+    holder = store.guard_holder(conn, operation_id, system_uuid, partition_uuid)
+    if holder is not None:
+        raise OperationFailed(
+            f"partition_busy: operation {holder} holds this partition; "
+            "wait for it or abandon it"
+        )
+    store.set_partition(conn, operation_id, system_uuid, partition_uuid)
+
+
 @dataclass(frozen=True)
 class Admission:
     """The operation observed when resolving authority and what it admitted."""
@@ -193,6 +247,7 @@ class Admission:
     operation_id: str | None
     initial_effect: EffectRecord | None = None
     journal_only: bool = False
+    partition: tuple[str, str] | None = None
 
     def check_record(self, row: sqlite3.Row | None) -> None:
         actual = None if row is None else row["operation_id"]
@@ -209,6 +264,13 @@ class Admission:
             )
 
     def record_initial(self, conn: sqlite3.Connection, operation_id: str) -> None:
+        if self.partition is not None:
+            try:
+                _guard_partition(conn, operation_id, *self.partition)
+            except OperationFailed as exc:
+                raise OperationRefused(
+                    "partition_busy", str(exc).removeprefix("partition_busy: ")
+                ) from exc
         effect = self.initial_effect
         if effect is not None:
             identity = _check_identity(effect.identity or {})
@@ -251,6 +313,53 @@ def submit(
     Supply the body's live checks again on each continuation. Their mapping is
     copied before admission; omitted kinds retain unknown outcomes (ADR 0236).
     """
+    execution_classifiers = dict(classifiers) if classifiers is not None else {}
+    with _ADMISSION:
+        operation_id, run = _admit(request, admission, continuation, wait_seconds)
+        if run:
+            _start_worker(operation_id, body, continuation, execution_classifiers)
+    return wait_for_record(operation_id, wait_seconds)
+
+
+async def run_inline(
+    request: OperationRequest,
+    body: Body,
+    *,
+    classifiers: Mapping[str, Classifier],
+    continuation: str,
+    admission: Admission,
+) -> OperationRecord:
+    """Admit a logical operation and await it in this task, without a worker."""
+    owner = object()
+    with _ADMISSION:
+        operation_id, run = _admit(request, admission, continuation, 0, inline=True)
+        if run:
+            with _WORKERS_GUARD:
+                _CALLERS[operation_id] = owner
+    try:
+        if run:
+            await _run(operation_id, body, continuation, dict(classifiers), inline=True)
+        with store.session() as conn:
+            return store.read_record(conn, operation_id)
+    except asyncio.CancelledError:
+        with store.session() as conn, store.write_transaction(conn):
+            store.interrupt_orphan(conn, operation_id)
+        raise
+    finally:
+        with _WORKERS_GUARD:
+            if _CALLERS.get(operation_id) is owner:
+                del _CALLERS[operation_id]
+
+
+def _admit(
+    request: OperationRequest,
+    admission: Admission | None,
+    continuation: str,
+    wait_seconds: int,
+    *,
+    inline: bool = False,
+) -> tuple[str, bool]:
+    """Caller holds _ADMISSION through registration so recovery sees every live run."""
     store.validate_request_id(request.request_id)
     if continuation not in CONTINUATIONS:
         raise OperationRefused(
@@ -258,34 +367,32 @@ def submit(
             f"continuation must be one of {', '.join(CONTINUATIONS)}",
         )
     request_json, digest = validate_request_limits(request, wait_seconds)
-    execution_classifiers = dict(classifiers) if classifiers is not None else {}
-    # Lock recovery, admission and worker start are one step, so no concurrent call in this
-    # process can see a running record whose worker it has not counted and orphan it.
-    with _ADMISSION:
-        with _WORKERS_GUARD:
-            live = frozenset(_WORKERS)
-        store.acquire_execution_lock(live)
-        with store.session() as conn, store.write_transaction(conn):
-            row = store.find_operation(conn, request.agent_id, request.request_id)
+    with _WORKERS_GUARD:
+        live = frozenset(_WORKERS.keys() | _CALLERS.keys())
+    store.acquire_execution_lock(live)
+    with store.session() as conn, store.write_transaction(conn):
+        row = store.find_operation(conn, request.agent_id, request.request_id)
+        if admission is not None:
+            admission.check_record(row)
+        if row is None:
+            operation_id, run = _admit_new(
+                conn, request, request_json, digest, continuation
+            )
             if admission is not None:
-                admission.check_record(row)
-            if row is None:
-                operation_id, run = _admit_new(
-                    conn, request, request_json, digest, continuation
-                )
-                if admission is not None:
-                    admission.record_initial(conn, operation_id)
-            else:
-                operation_id, run = _admit_existing(
-                    conn, row, request, digest, continuation
-                )
-            if run and admission is not None and admission.journal_only:
+                admission.record_initial(conn, operation_id)
+        else:
+            operation_id, run = _admit_existing(
+                conn, row, request, digest, continuation, inline=inline
+            )
+            if inline and continuation != "none" and row["state"] == "terminal":
                 raise OperationRefused(
-                    "request_conflict", "journal-only authority cannot start a worker"
+                    "continuation_not_accepted", "the operation is terminal"
                 )
-        if run:
-            _start_worker(operation_id, body, continuation, execution_classifiers)
-    return wait_for_record(operation_id, wait_seconds)
+        if run and admission is not None and admission.journal_only:
+            raise OperationRefused(
+                "request_conflict", "journal-only authority cannot start a worker"
+            )
+        return operation_id, run
 
 
 def _admit_new(
@@ -315,8 +422,9 @@ def _admit_new(
     return operation_id, True
 
 
-def _conflicting_arguments(row: sqlite3.Row, arguments: Mapping[str, Any]) -> list[str]:
-    stored = json.loads(row["request_json"])["arguments"]
+def _conflicting_arguments(
+    stored: Mapping[str, Any], arguments: Mapping[str, Any]
+) -> list[str]:
     return sorted(
         key
         for key, value in arguments.items()
@@ -326,7 +434,12 @@ def _conflicting_arguments(row: sqlite3.Row, arguments: Mapping[str, Any]) -> li
 
 
 def _check_binding(
-    row: sqlite3.Row, request: OperationRequest, digest: str, continuation: str
+    row: sqlite3.Row,
+    request: OperationRequest,
+    digest: str,
+    continuation: str,
+    *,
+    verified: Mapping[str, Any] | None = None,
 ) -> None:
     """Refuse a request whose connection, tool or arguments differ from the record's."""
     if (
@@ -351,7 +464,12 @@ def _check_binding(
     if continuation == "none":
         conflicts = ["arguments"] if row["digest"] != digest else []
     else:
-        conflicts = _conflicting_arguments(row, request.arguments)
+        stored = (
+            verified
+            if verified is not None
+            else json.loads(row["request_json"])["arguments"]
+        )
+        conflicts = _conflicting_arguments(stored, request.arguments)
     if conflicts:
         raise OperationRefused(
             "request_conflict",
@@ -366,8 +484,16 @@ def _admit_existing(
     request: OperationRequest,
     digest: str,
     continuation: str,
+    *,
+    inline: bool,
 ) -> tuple[str, bool]:
-    _check_binding(row, request, digest, continuation)
+    _check_binding(
+        row,
+        request,
+        digest,
+        continuation,
+        verified=store.request_arguments(conn, row) if inline else None,
+    )
     operation_id = row["operation_id"]
     state = row["state"]
     if state == "running" and not _has_worker(operation_id):
@@ -421,7 +547,7 @@ def _start_worker(
 
 def _has_worker(operation_id: str) -> bool:
     with _WORKERS_GUARD:
-        return operation_id in _WORKERS
+        return operation_id in _WORKERS or operation_id in _CALLERS
 
 
 def join(operation_id: str, timeout: float | None) -> None:
@@ -495,6 +621,12 @@ def _warning(detail: str, prefix: str = "", suffix: str = "") -> str:
     return prefix + detail[: _MAX_WARNING - len(prefix) - len(suffix)] + suffix
 
 
+def _execution_error(exc: Exception) -> bool:
+    return isinstance(exc, (HMCError, HMCValidationError)) and not isinstance(
+        exc, OperationRefused
+    )
+
+
 def _failure(exc: BaseException) -> str:
     if isinstance(exc, OperationFailed):
         return f"{type(exc).__name__}: {exc}"
@@ -520,8 +652,11 @@ async def _run(
     body: Body,
     continuation: str,
     classifiers: Mapping[str, Classifier],
+    *,
+    inline: bool = False,
 ) -> None:
     ctx = OperationContext.load(operation_id, continuation, classifiers)
+    ctx.inline = inline
     warnings = await ctx.reconcile()
     if warnings:
         _end(operation_id, "paused", "needs_attention", warnings)
@@ -529,6 +664,9 @@ async def _run(
     try:
         result = await body(ctx)
         result_json = _result_json(result)
+    except AwaitingEvidence as pause:
+        _end(operation_id, "paused", "needs_attention", (str(pause),))
+        return
     except (OperationFailed, EffectNotApplied, HoldRefused) as exc:
         definite = not ctx.has_uncertain()
         warnings = [_warning(_failure(exc))]
@@ -550,7 +688,9 @@ async def _run(
             stored,
         )
         return
-    except Exception as exc:  # noqa: BLE001 - any body defect pauses for attention
+    except Exception as exc:
+        if inline and not _execution_error(exc):
+            raise
         _end(operation_id, "paused", "needs_attention", (_warning(_failure(exc)),))
         return
     if ctx.has_uncertain():
@@ -591,6 +731,11 @@ class OperationContext:
         self.connection: str = row["connection"]
         self.host: str = row["host"]
         self.continuation = continuation
+        self.inline = False
+        self.observe_write: Callable[[EffectRecord], AbstractContextManager[None]] = (
+            lambda _: nullcontext()
+        )
+        self.verify_writes: frozenset[str] = frozenset()
         self.arguments: Mapping[str, Any] = json.loads(row["request_json"])["arguments"]
         # The result an earlier run stored, which a body may extend rather than replace.
         self.earlier_result: Mapping[str, Any] = json.loads(row["result_json"] or "{}")
@@ -646,15 +791,7 @@ class OperationContext:
                 f"operation {self.operation_id} already guards another partition"
             )
         with store.session() as conn, store.write_transaction(conn):
-            holder = store.guard_holder(
-                conn, self.operation_id, system_uuid, partition_uuid
-            )
-            if holder is not None:
-                raise OperationFailed(
-                    f"partition_busy: operation {holder} holds this partition; "
-                    "wait for it or abandon it"
-                )
-            store.set_partition(conn, self.operation_id, system_uuid, partition_uuid)
+            _guard_partition(conn, self.operation_id, system_uuid, partition_uuid)
         self._partition = wanted
 
     def ledger_add(
@@ -691,11 +828,44 @@ class OperationContext:
     def _settle(
         self, key: str, status: EffectStatus, identity: dict[str, Any] | None
     ) -> None:
+        previous = self._effects[key]
+        updated = dataclasses.replace(previous, status=status, identity=identity)
+        # A lost disk snapshot must stop the caller before ownership or mapping.
+        check = self.inline and identity is not None and "disk_inventory" in identity
         with store.session() as conn, store.write_transaction(conn):
+            if (
+                check
+                and store.load_effects(conn, self.operation_id).get(key) != previous
+            ):
+                raise OperationRefused(
+                    "store_corrupt",
+                    f"Effect {key} changed. Reconcile the journal.",
+                )
             store.record_outcome(conn, self.operation_id, key, status, identity)
-        self._effects[key] = dataclasses.replace(
-            self._effects[key], status=status, identity=identity
-        )
+            if (
+                check
+                and store.load_effects(conn, self.operation_id).get(key) != updated
+            ):
+                raise OperationRefused(
+                    "store_corrupt",
+                    f"Could not retain evidence for {key}. Check the journal.",
+                )
+        self._effects[key] = updated
+
+    def _retain_evidence(self, effect: EffectRecord, field: str, value: object) -> None:
+        """Persist additional observations without replacing the original receipt."""
+        identity = _check_identity({**(effect.identity or {}), field: value})
+        if identity != effect.identity:
+            self._settle(effect.key, "applied", identity)
+
+    async def _verify(self, effect: EffectRecord) -> Mapping[str, Any]:
+        """Require current proof before dependent work, even on replay."""
+        if effect.kind not in self.verify_writes:
+            return {}
+        verdict = await self._classifiers[effect.kind](self, effect)
+        if verdict.status != "applied":
+            raise AwaitingEvidence()
+        return verdict.identity or {}
 
     async def effect(
         self,
@@ -710,8 +880,15 @@ class OperationContext:
         if len(target) > _MAX_TARGET:
             raise ValueError(f"effect target exceeds {_MAX_TARGET} characters")
         recorded = self._effects.get(key)
+        if (
+            self.inline
+            and recorded
+            and (kind, target) != (recorded.kind, recorded.target)
+        ):
+            raise AwaitingEvidence()
         if recorded is not None and recorded.status == "applied":
-            return recorded.identity or {}
+            await self._verify(recorded)
+            return self._effects[key].identity or {}
         if recorded is not None and recorded.status != "not_applied":
             raise HMCValidationError(
                 f"effect {key} is {recorded.status}; it must be reconciled first"
@@ -724,7 +901,21 @@ class OperationContext:
             store.record_intent(conn, self.operation_id, key, kind, target)
         self._effects[key] = EffectRecord(key, kind, target, "intended", None)
         try:
-            identity = _check_identity(await write())
+            with self.observe_write(self._effects[key]):
+                identity = _check_identity(await write())
+            # A successful return can prove submission. A recovered intent cannot.
+            proof = await self._verify(
+                dataclasses.replace(self._effects[key], identity=identity)
+            )
+            if proof:
+                identity = _check_identity({**identity, **proof})
+        except AwaitingEvidence as pause:
+            self._settle(
+                key,
+                "uncertain",
+                _check_identity(pause.identity) if pause.identity else None,
+            )
+            raise
         except EffectNotApplied:
             self._settle(key, "not_applied", None)
             raise
@@ -737,7 +928,11 @@ class OperationContext:
     async def reconcile(self) -> tuple[str, ...]:
         """Classify every open effect by its live check; return what stays open."""
         warnings = []
-        for effect in [e for e in self._effects.values() if e.status in _OPEN]:
+        for effect in list(self._effects.values()):
+            if effect.status not in _OPEN and not (
+                self.inline and effect.status == "not_applied"
+            ):
+                continue
             warning = await self._classify(effect)
             if warning is not None:
                 warnings.append(warning)
@@ -757,11 +952,19 @@ class OperationContext:
                 if verdict.status != "applied"
                 else _check_identity(verdict.identity or {})
             )
-        except Exception as exc:  # noqa: BLE001 - a failing live check stays open
+        except Exception as exc:
+            if self.inline and not _execution_error(exc):
+                raise
             return _warning(
                 _failure(exc),
                 f"effect {effect.key} live check failed (",
                 "); retry resume",
+            )
+        if self.inline and verdict.status != "applied" and not verdict.retry_read:
+            if verdict.identity is not None:
+                self._settle(effect.key, "uncertain", _check_identity(verdict.identity))
+            return _warning(
+                verdict.reason or "verify the original write", f"effect {effect.key}: "
             )
         if verdict.status == "needs_attention":
             reason = verdict.reason or "live state does not match the record"

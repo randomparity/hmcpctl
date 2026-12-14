@@ -58,6 +58,18 @@ from hmcpctl._api_network import (
     assign_sriov_logical_port,
     unassign_sriov_logical_port,
 )
+from hmcpctl._api_observations import (
+    Adapters,
+    Declared,
+    DeclaredSource,
+    HandoffDocument,
+    HandoffResult,
+    LparInspection,
+    Observed,
+    Resources,
+    inspect_lpar,
+    prepare_host_handoff,
+)
 from hmcpctl._api_profiles import (
     JobHandle,
     ProfileSaveResult,
@@ -81,6 +93,20 @@ from hmcpctl._api_storage_mutations import (
     detach_storage_mapping,
     map_storage,
 )
+from hmcpctl._api_workflow_models import (
+    DeclaredNetwork,
+    DecommissionAdapterRecord,
+    DecommissionBlastRadius,
+    DecommissionResult,
+    DecommissionStorage,
+    HandoffAdapter,
+    LogicalResult,
+    MappingEvidence,
+    OwnedStorageItem,
+    StorageReference,
+)
+from hmcpctl._api_workflows import decommission_lpar, power_lpar, provision_lpar
+from hmcpctl.client.client_contracts import AdapterType
 from hmcpctl.client.core import HMCClient, TLSVerificationDisabledWarning
 from hmcpctl.config import ConfigError, HMCConfig
 from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
@@ -125,16 +151,62 @@ from hmcpctl.jobs import (
     PowerOnKeylock,
     PowerOnOperationType,
 )
+from hmcpctl.operations.affinity.rest import (
+    CapturedPolicyState,
+    ProvisionAffinityAssessment,
+)
 from hmcpctl.operations.inventory.capacity import CapacitySummary
+from hmcpctl.operations.logical.engine import OperationFailed
 from hmcpctl.operations.logical.holds import HoldRefused
+from hmcpctl.operations.logical.models import (
+    EffectRecord,
+    EffectStatus,
+    EventKind,
+    OperationEvent,
+    OperationOutcome,
+    OperationRecord,
+    OperationState,
+)
+from hmcpctl.operations.logical.store import OperationRefused
 from hmcpctl.operations.lpar.assignments import (
     DedicatedPcieAssignment,
     LparPcieAssignments,
     VnicAssignment,
 )
 from hmcpctl.operations.lpar.creation.core import LparCreation
+from hmcpctl.operations.lpar.decommission.operation import StorageCleanup
+from hmcpctl.operations.lpar.handoff import (
+    HoldView,
+    Identity,
+    Ownership,
+    References,
+    Unverified,
+)
+from hmcpctl.operations.lpar.inspect import (
+    Refcodes,
+    Rmc,
+    Section,
+    SectionSource,
+    SourceState,
+    ViosRead,
+)
+from hmcpctl.operations.lpar.power import PowerAction, PowerMode
 from hmcpctl.operations.lpar.processor_pool import InsufficientPoolCapacityError
 from hmcpctl.operations.lpar.profiles.sync import ChangeLivesIn, ChangeLocation
+from hmcpctl.operations.lpar.provisioning.core import (
+    Boot,
+    ProvisionAdapters,
+    ProvisionRequest,
+    ProvisionResult,
+    ProvisionStorage,
+)
+from hmcpctl.operations.lpar.provisioning.media import (
+    InstallMedia,
+    InstallNetwork,
+    InstallProfile,
+    InstallRoute,
+    LparInstall,
+)
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.operations.partition_state import PartitionState
 from hmcpctl.operations.storage.iso_upload import StorageUploadResult
@@ -156,6 +228,7 @@ from hmcpctl.operations.virtualization.pcie import (
 )
 from hmcpctl.operations.virtualization.vnic import VnicBackingSelector
 from hmcpctl.resource_identity import ResourceNotFoundError
+from hmcpctl.ssh.affinity import MinimumAffinityPolicy
 from hmcpctl.ssh.console import (
     ConsoleCapture,
     ConsoleHeldError,
@@ -210,6 +283,11 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "power_on_lpar",
     "power_off_lpar",
     "capture_lpar_console_by_selector",
+    "provision_lpar",
+    "power_lpar",
+    "inspect_lpar",
+    "prepare_host_handoff",
+    "decommission_lpar",
     "InventorySelector",
     "InventoryResult",
     "SriovAdapter",
@@ -271,6 +349,45 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "PowerSubmission",
     "PowerOnActivation",
     "ConsoleCapture",
+    "ProvisionRequest",
+    "ProvisionAdapters",
+    "ProvisionStorage",
+    "MinimumAffinityPolicy",
+    "ProvisionAffinityAssessment",
+    "LparInstall",
+    "InstallNetwork",
+    "InstallRoute",
+    "InstallMedia",
+    "LogicalResult",
+    "OperationRecord",
+    "EffectRecord",
+    "OperationEvent",
+    "ProvisionResult",
+    "LparInspection",
+    "Rmc",
+    "SectionSource",
+    "Resources",
+    "ViosRead",
+    "StorageReference",
+    "Refcodes",
+    "HandoffResult",
+    "HoldView",
+    "HandoffDocument",
+    "Identity",
+    "References",
+    "Observed",
+    "Ownership",
+    "Adapters",
+    "HandoffAdapter",
+    "Declared",
+    "DeclaredNetwork",
+    "Unverified",
+    "DecommissionResult",
+    "DecommissionBlastRadius",
+    "DecommissionAdapterRecord",
+    "MappingEvidence",
+    "DecommissionStorage",
+    "OwnedStorageItem",
     "CapabilityState",
     "ResourceKind",
     "PartitionState",
@@ -285,6 +402,20 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "PowerOnOperationType",
     "PowerOffOperation",
     "StopReason",
+    "CapturedPolicyState",
+    "InstallProfile",
+    "Boot",
+    "OperationState",
+    "OperationOutcome",
+    "EffectStatus",
+    "EventKind",
+    "PowerAction",
+    "PowerMode",
+    "Section",
+    "SourceState",
+    "DeclaredSource",
+    "StorageCleanup",
+    "AdapterType",
     "Netboot",
     "AffinityGroupID",
     "ExpansionFactor",
@@ -302,4 +433,6 @@ __all__ = [  # noqa: RUF022 - retain ADR 0118 order, then operations, models and
     "SriovLogicalPortPartialError",
     "ConsoleHeldError",
     "ConsoleHoldLostError",
+    "OperationFailed",
+    "OperationRefused",
 ]

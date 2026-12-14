@@ -509,7 +509,7 @@ def test_an_uncertain_power_on_pauses_and_is_classified_not_resubmitted(boot):
     assert boot.calls.count("power_on") == 1
 
 
-def test_the_baseline_classifier_always_reads_again():
+def test_the_worker_baseline_classifier_always_reads_again():
     effect = EffectRecord(
         "refcode_baseline",
         EFFECT_KINDS["refcode_baseline"],
@@ -521,7 +521,8 @@ def test_the_baseline_classifier_always_reads_again():
         effect.kind
     ]
 
-    verdict = asyncio.run(classifier(None, effect))  # type: ignore[arg-type]
+    worker = SimpleNamespace(inline=False)
+    verdict = asyncio.run(classifier(worker, effect))  # type: ignore[arg-type]
 
     assert verdict.status == "not_applied"
 

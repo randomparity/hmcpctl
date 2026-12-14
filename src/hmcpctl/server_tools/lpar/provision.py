@@ -41,11 +41,8 @@ from ...operations.logical.engine import OperationRequest
 from ...operations.logical.store import OperationRefused, connection_label
 from ...operations.lpar.assignments import LparPcieAssignments
 from ...operations.lpar.plan import (
-    PlanAdapters,
-    PlanRequest,
-    PlanStorage,
-    check_request,
     plan_lpar,
+    provision_plan,
     required_tools,
 )
 from ...ssh.affinity import MinimumAffinityPolicy
@@ -174,29 +171,7 @@ def _check_plan(
     window: bool,
 ) -> None:
     """Refuse unless a fresh plan of this request has digest *expected* (ADR 0313)."""
-    if request.physical_io.requested:
-        raise ValueError(
-            "expected_plan_digest cannot cover physical_io, which hmc_plan_lpar does not plan"
-        )
-    storage = request.storage
-    plan_request = check_request(
-        PlanRequest(
-            name=request.name,
-            adapters=PlanAdapters(request.adapters.port_vlan_id, request.adapters.mac),
-            storage=PlanStorage.from_provision(storage),
-            resources=request.resources,
-            partition_type=request.partition_type,
-            system_name_or_uuid=system,
-            assignments=request.assignments,
-            caller_token=request.caller_token,
-            minimum_affinity_policy=request.minimum_affinity_policy,
-            affinity_assessment=request.affinity_assessment,
-            power_on=None if request.install is not None else request.power_on,
-            boot=request.boot,
-            install=request.install,
-            exclusive_writer_window=window,
-        )
-    )
+    plan_request = provision_plan(system, request, window)
     for tool in required_tools(plan_request):
         if not permits(tool):
             raise PermissionError(

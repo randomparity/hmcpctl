@@ -177,8 +177,9 @@ def test_profile_provider_failures_do_not_enter_public_or_stored_results(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["save", "readback"])
+@pytest.mark.parametrize("inline", [False, True])
 async def test_profile_uncertainty_preserves_cause_without_rendering_it(
-    monkeypatch, stage
+    monkeypatch, stage, inline
 ):
     failure = HMCError("provider read failed", 503, "session-marker-profile-cause")
     outcome = PartitionProfileOutcome(
@@ -200,7 +201,9 @@ async def test_profile_uncertainty_preserves_cause_without_rendering_it(
     request = ProvisionRequest(
         **{key: value for key, value in args.items() if key != "system_name_or_uuid"}
     )
-    run = operation._Run(SimpleNamespace(), SimpleNamespace(), SYSTEM_UUID, request)
+    run = operation._Run(
+        SimpleNamespace(inline=inline), SimpleNamespace(), SYSTEM_UUID, request
+    )
     with pytest.raises(HMCError) as caught:
         await run._write_profile(SYSTEM_UUID, LPAR_UUID, "profile-R1")
     assert caught.value.__cause__ is failure

@@ -21,7 +21,7 @@ only for the CLI and MCP server. Configure the
 ## Stable connection API
 
 `hmcpctl.api` supports six connection exports and 19 read operations, plus
-13 lifecycle mutations and eight installation and power operations. All 40
+13 lifecycle mutations, eight installation and power operations and five workflows. All 45
 operations share the caller’s client. Their types and exceptions are part of
 the supported API. The connection exports are `HMCClient`, `HMCConfig`,
 `ConfigError`, `HMCError`, `HMCTransportError`, and
@@ -283,6 +283,108 @@ cancellation during collection returns the bytes captured so far with
 `stop_reason="interrupted"`. Check `error` and `released` independently. A false
 release flag requires reconciliation. Never take over another holder's session.
 Treat captured bytes as sensitive.
+
+## LPAR workflows
+
+### Inspect and hand off
+
+Use `inspect_lpar(hmc, lpar, system_name_or_uuid=system)` for RMC state and
+reference codes. Select `include=("resources", "rmc", "profile_drift", "refcodes")`
+for every section. These are separate observations. For included sections, check
+`rmc.source.status`, `refcodes.source.status`, `profile_drift.status` and
+`resources.storage_source.status`. An unavailable source leaves the inventory
+uncertain. Check `resources.unresolved_mappings` and use the
+typed client, adapter, target and backing identities before acting on a mapping.
+
+Call `prepare_host_handoff` with the same selectors and `action="prepare"`.
+The document separates observed resources and adapters from declared network
+settings and unverified guest facts. A declaration can be absent, pruned or
+unreadable. A reported MAC and a declared address leave guest configuration
+unverified. An absent routes or DNS value is `None`. An explicitly empty list
+becomes `()`.
+
+To place a hold, also pass `hold=True` and a unique `consumer_label`. Save
+`result.hold.hold_id` with the agent, label, HMC, store and original partition UUID.
+The hold covers cooperating MCP and CLI hooks in this store. Standalone Python
+mutations, other stores and external HMC clients remain unfenced. After a lost
+response, observe with `action="prepare"` and no new hold. Check every saved
+identity before adopting a hold. To release it, use `action="release"` and its
+`hold_id`. The placing agent can release a newer hold even with an old token.
+After a lost release observe again and coordinate generations before another
+release. A different hold belongs to a new handoff.
+
+### Submit and recover
+
+`power_lpar`, `provision_lpar` and `decommission_lpar` run in the current task.
+Each returns a `LogicalResult`. No facade worker keeps running after return.
+Remote changes can still be in flight after cancellation or a failed journal
+update. Save the request ID before submission, then persist the returned
+operation ID and job handles with their original owner, HMC and arguments.
+
+```python
+from hmcpctl import api
+
+
+async def start_once(hmc, system, partition, request_id):
+    return await api.power_lpar(
+        hmc, partition, system_name_or_uuid=system, action="start", request_id=request_id
+    )
+
+
+async def observe_start(hmc, request_id, operation_id):
+    result = await api.power_lpar(hmc, request_id=request_id, continuation="lookup")
+    if result.record is None or result.record.operation_id != operation_id:
+        raise RuntimeError("Reconcile the original operation before continuing")
+    if result.next_action == "poll_jobs":
+        for handle in result.pending_jobs:
+            await api.wait_for_job(hmc, handle.job_id, job_href=handle.job_href)
+        return await api.power_lpar(hmc, request_id=request_id, continuation="resume")
+    return result
+```
+
+Check `next_action` after **each** call and bound the total wait budget.
+
+| Action | What to do |
+| --- | --- |
+| `complete` | Inspect the typed result and any record outcome. A preview, failure or abandonment can also be complete. |
+| `poll_jobs` | Wait explicitly on the original handles, then resume the same request. A missing job needs live reconciliation. |
+| `boot` | Only an explicit provisioning `continuation="boot"` authorizes the deferred installer boot. |
+| `observe_boot` | Resume for one observation against the original baseline. It reads up to 20 refcodes, widening to 100 for incomplete history. Boot start leaves guest readiness unverified. |
+| `operator` | Stop automatic writes. Investigate ownership, job, target and effect evidence. A running lookup may still have an active caller. |
+
+Use the same private persistent `HMCPCTL_STATE_DIR` or original platform default.
+Back up the database and store ID together. The executing process holds the
+directory lock until release or exit. Lookup takes only the client, request ID
+and `continuation="lookup"`. It needs no HMC login, takes no execution lock and
+creates or upgrades nothing. A missing or replaced store requires investigation.
+A complete call without a continuation can start new work after terminal records
+are pruned (eligible after 30 days). The cleanup ledger has separate retention.
+Continue each operation through its original executor. The facade binds the
+configured HTTPS host and port, and checks the effective endpoint on every
+writing attempt, including after legacy port fallback. Lookup checks the
+configured origin without login. MCP records with only a host cannot prove
+the original port. Reusing their owner and request ID through the facade
+refuses with `connection_mismatch`, including a complete new call. Reconcile
+outstanding effects before switching executors or downgrading.
+`continuation="abandon"` ends local tracking without cancelling jobs or undoing
+hardware changes. Absence alone cannot exclude delayed creation. A restart
+requires both job success and an activated partition.
+
+Supply a `ProvisionRequest` and system for a new provision. A fresh
+`expected_plan_digest` comparison precedes new admission or preview and excludes
+physical I/O. The digest stays bound on continuation. Set `dry_run=True` on
+the request for a preview. For decommission, pass the partition, system and
+`dry_run=True` directly. Both previews return `record=None`. Decommission retains
+backing storage by default. For `storage_cleanup="delete_owned"`, check deleted,
+retained and pending items separately. Incomplete inventories, shared references
+or unreadable ownership cannot authorize cleanup. Partition deletion requires
+an unscoped HTTP 404 for the original UUID.
+
+Pass `exclusive_writer_window=True` on every provision and delete-owned attempt,
+including repeats, resume and boot. Preview, lookup and abandon are exempt.
+Coordinate profile and default-profile writes across provisioning pauses and
+serialize competing writes on affected VIOSes throughout cleanup. The flag
+asserts coordination and cannot enforce it.
 
 ## TLS default warning
 
