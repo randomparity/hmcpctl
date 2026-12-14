@@ -98,10 +98,26 @@ def _elements(values):
 
 class Guest:
     def __init__(self, b, path):
+        from live_test.arms import running_guest
+
+        self.arm = running_guest
+        self.hmc = b.hmc.config = offline_hmc_config(port=443)
+        self.config = config.LiveTestConfig(
+            system_name="sys-R1",
+            dlpar_fixture=str(path),
+            dedicated_pcie_system_name="sys-R1",
+            dedicated_pcie_lpar_prefix="hmcpctl-dedicated-",
+        )
+        self.digest = ""
+        self.real_call = runner.RunState.call
+        self.real_client = runner.served_client
+        self.real_schemas = runner.served_schemas
+        self.use_mcp = False
         self.read = b.hmc.get_logical_partition
         self.query = ""
         self.capped = False
         self.raw_fault = None
+        self.native_fault = None
         self.raw_calls = []
         self.path = path
         self.results = path.with_name("results.json")
@@ -278,6 +294,7 @@ class Guest:
                 else "DesiredProcessingUnits"
             )
             actual = ElementTree.fromstring(body).findtext(".//{*}" + key)
+            assert actual is not None
             assert Decimal(actual) == Decimal(str(next(iter(self.values.values()))))
             self.mutate(self.values, self.effect)
         entry = await self.read(SOURCE)
@@ -353,18 +370,32 @@ class Guest:
         self.scratch.token = caller_token
         return "stamped"
 
+    async def native_cpu(self, config, command, **kwargs):
+        assert "-r proc" in command and "lpar_ids=7 " in command
+        row = self.row.copy()
+        if self.native_fault == "primary":
+            row["run_procs"] += "_"
+        return ",".join(row[key] for key in _FIELDS)
+
     async def cli(self, config, command, **kwargs):
         if "--level lpar" in command:
             assert "lpar_ids=7 " in command
             if "-r proc" in command:
-                return ",".join(self.row[key] for key in _FIELDS)
+                row = self.row.copy()
+                if self.native_fault == "oracle-count":
+                    row["run_procs"] += ".0"
+                if self.native_fault == "oracle-units":
+                    row["run_proc_units"] += "e0"
+                return ",".join(row[key] for key in _FIELDS)
             current = self.mem["CurrentMemory"]
             runtime = self.mem["RuntimeMemory"]
+            if self.native_fault == "oracle-memory":
+                runtime = runtime[0] + "_" + runtime[1:]
             return f"7,1024,{current},4096,{runtime},ded"
         if "-r lpar" in command:
             return self.names
         if "-r proc" in command:
-            return str(self.units)
+            return str(self.units) + ("_" if self.native_fault == "free" else "")
         assert "-r mem" in command and "--level sys" in command
         return f"{self.free},256"
 
@@ -424,6 +455,8 @@ class Guest:
             self.raw_fault = "detail-parent"
         if fault == "stale-cpu":
             self.raw_fault = "detail-runtime"
+        if fault == "malformed-native":
+            self.native_fault = "oracle-memory"
         if fault == "stale-policy":
             self.raw_fault = "detail-policy-pool"
         if fault == "lost":
@@ -491,18 +524,10 @@ class Guest:
 
 
 def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
-    from live_test.arms import running_guest
-
     g = Guest(b, guest_file(tmp_path, sha))
-    g.hmc = b.hmc.config = offline_hmc_config(port=443)
-    g.arm = running_guest
     b.hmc._rest_base_url = "https://hmc.test:443"
     b.hmc._request_with_uuid_path_arguments = g.rest_inventory
     b.hmc._uom_headers = lambda *args, **kwargs: {}
-    g.real_call = runner.RunState.call
-    g.real_client = runner.served_client
-    g.real_schemas = runner.served_schemas
-    g.use_mcp = False
     for name in (
         "get_logical_partition",
         "read_logical_partition_document",
@@ -512,12 +537,6 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     b.hmc.get_uom = lambda kind, uuid: g.read(uuid)
     b.hmc._write_uom_response = g.create
     monkeypatch.setattr("hmcpctl.ssh.lpar.stamp_lpar_ownership", g.stamp)
-    g.config = config.LiveTestConfig(
-        system_name="sys-R1",
-        dlpar_fixture=str(g.path),
-        dedicated_pcie_system_name="sys-R1",
-        dedicated_pcie_lpar_prefix="hmcpctl-dedicated-",
-    )
 
     @asynccontextmanager
     async def connection(*args):
@@ -536,7 +555,8 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     monkeypatch.setattr(evidence, "repository_root", lambda: Path(__file__).parents[1])
     monkeypatch.setattr(runner, "env_var_value", lambda _: "V1_0")
     monkeypatch.setattr(private_files, "validate_deployed_candidate", lambda _: None)
-    monkeypatch.setattr(running_guest, "HMCClient", connection)
+    monkeypatch.setattr(g.arm, "HMCClient", connection)
+    monkeypatch.setattr("hmcpctl.ssh.processors.run_hmc_command", g.native_cpu)
     monkeypatch.setattr(processor_move, "get_lpar_description", b.owner)
     monkeypatch.setattr(processor_move, "run_hmc_command", g.cli)
     monkeypatch.setattr(memory_move, "run_hmc_command", g.cli)
@@ -842,6 +862,7 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("post-detail", 1),
         ("stale-cpu", 3),
         ("stale-policy", 1),
+        ("malformed-native", 1),
         ("inner-id", 1),
         ("atom", 1),
         ("name", 1),
@@ -1205,6 +1226,24 @@ async def test_recovery_refuses_consistent_cpu_policy_drift(guest, field):
     with pytest.raises(g.arm.ERRORS):
         await g.recover()
     assert json.loads(g.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["primary", "oracle-count", "oracle-units", "oracle-memory", "free"]
+)
+async def test_strict_native_quantities(guest, fault):
+    guest.native_fault = fault
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.preflight()
+    assert not guest.path.with_name("preflight.json").exists()
+    guest.native_fault = None
+    await guest.preflight()
+    assert await guest.run() == 0
+    guest.native_fault = fault
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import shlex
 from copy import deepcopy
 from decimal import Decimal, localcontext
@@ -263,14 +264,13 @@ def _peers(peers: Any) -> list[dict[str, Any]]:
 
 async def admit_peer(
     hmc: HMCClient,
-    system_uuid: str,
     system_name: str,
-    selector: str,
+    endpoint: tuple[str, Any],
     protected_names: list[str],
     *,
     strict_owner: bool = False,
 ) -> dict[str, Any]:
-    kind, raw = await _read_endpoint(hmc, system_uuid, system_name, selector)
+    kind, raw = endpoint
     peer = _snapshot(_encoded(raw))
     _fixture(peer)
     if kind != "LogicalPartition" or peer["name"] in protected_names:
@@ -294,7 +294,12 @@ async def admit(
     protected_names: list[str],
 ) -> list[dict[str, Any]]:
     peers = [
-        await admit_peer(hmc, system_uuid, system_name, selector, protected_names)
+        await admit_peer(
+            hmc,
+            system_name,
+            await _read_endpoint(hmc, system_uuid, system_name, selector),
+            protected_names,
+        )
         for selector in selectors
     ]
     return _peers(peers)
@@ -346,8 +351,22 @@ def expected_oracle(peers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return observed
 
 
+def strict_quantity(value: object, *, whole: bool = False) -> Decimal | int:
+    # Decimal also accepts underscores, exponents and Unicode digit aliases.
+    grammar = r"[0-9]+" if whole else r"[0-9]+(?:[.][0-9]+)?"
+    if not isinstance(value, str) or not re.fullmatch(grammar, value):
+        raise ValueError("ST39 requires an unsigned ASCII decimal quantity")
+    return bounded_processor_number(value, whole=whole)
+
+
+def check_cpu_row(row: dict[str, str]) -> None:
+    for key in _FIELDS:
+        if key not in ("lpar_name", "curr_proc_mode", "pend_proc_mode"):
+            strict_quantity(row[key], whole="proc_units" not in key)
+
+
 async def oracle(
-    hmc: HMCClient, system: str, peers: list[dict[str, Any]]
+    hmc: HMCClient, system: str, peers: list[dict[str, Any]], *, strict: bool = False
 ) -> list[dict[str, Any]]:
     observed = []
     for peer in peers:
@@ -367,6 +386,8 @@ async def oracle(
             if len(rows) != 1 or len(rows[0]) != len(_FIELDS):
                 raise ValueError("ST61 independent CPU oracle requires eighteen fields")
             cpu: dict[str, Any] = dict(zip(_FIELDS, rows[0], strict=True))
+            if strict:
+                check_cpu_row(cpu)
             for key, value in cpu.items():
                 if key in ("lpar_name", "curr_proc_mode", "pend_proc_mode"):
                     continue
@@ -382,7 +403,8 @@ async def oracle(
                 raise ValueError(
                     "ST61 independent memory oracle requires dedicated memory"
                 )
-            values = [int(bounded_processor_number(c, whole=True)) for c in cells[:5]]
+            number_cell = strict_quantity if strict else bounded_processor_number
+            values = [int(number_cell(c, whole=True)) for c in cells[:5]]
             if (
                 cpu["lpar_id"] != number
                 or values[0] != number

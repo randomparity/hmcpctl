@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import stat
 import subprocess  # nosec B404 — candidate check failures only
 from copy import deepcopy
@@ -18,16 +17,18 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
-from hmcpctl.operations.lpar.observation import MEMORY_FIELDS
+from hmcpctl.operations.lpar.observation import MEMORY_FIELDS, contained_partition
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_owner
 from hmcpctl.operations.lpar.processors import current as processors
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
 from hmcpctl.ssh import lpar
+from hmcpctl.ssh import processors as native
 
 from .. import capture, evidence, packets, private_files
 from ..config import hmc_identity
 from . import memory_move, processor_move
+from .processor_move import strict_quantity
 
 ERRORS = (
     OSError,
@@ -212,19 +213,33 @@ def _agreement(peer):
         raise ValueError("ST39 requires dynamic memory and no pending quantity drift")
 
 
+async def _guest_peer(hmc, f):
+    system = f["system_name"]
+    if (await resolve_system_uuid(hmc, system)).lower() != f["system_uuid"]:
+        raise ValueError("ST39 requires the authorized system")
+    kind, uuid = await contained_partition(hmc, f["system_uuid"], f["uuid"])
+    if kind != "LogicalPartition" or uuid.lower() != f["uuid"]:
+        raise ValueError("ST39 requires the contained guest")
+    entry = await hmc.get_logical_partition(uuid)
+    row = await native.read_lpar_processor_quantities(
+        hmc.config, system, f["partition_id"]
+    )
+    processor_move.check_cpu_row(row)
+    endpoint = kind, processors._snapshot(entry, uuid, row)
+    return await processor_move.admit_peer(hmc, system, endpoint, [], strict_owner=True)
+
+
 async def _snapshot(f, hmc_config):
     async with HMCClient(hmc_config) as hmc:
         system = f["system_name"]
         inventory, units, memory = await memory_move.system_oracle(hmc, system)
         seen = {}
         with observe(f, hmc_config, seen):
-            peer = await processor_move.admit_peer(
-                hmc, f["system_uuid"], system, f["uuid"], [], strict_owner=True
-            )
+            peer = await _guest_peer(hmc, f)
         if list(seen) != ["detail"]:
             raise ValueError("ST39 requires one original detail observation")
         _agreement(peer)
-        observed = await processor_move.oracle(hmc, system, [peer])
+        observed = await processor_move.oracle(hmc, system, [peer], strict=True)
         if observed != processor_move.expected_oracle([peer]):
             raise ValueError("ST39 independent runtime observations disagree")
     names = sorted(inventory.splitlines())
@@ -237,8 +252,8 @@ async def _snapshot(f, hmc_config):
         or any(n.startswith("hmcpctl-live-lpar-") for n in names)
     ):
         raise ValueError("ST39 guest identity or scratch inventory differs")
-    free, region = map(int, memory.split(","))
-    available = processor_move.bounded_processor_number(units)
+    free, region = (strict_quantity(v, whole=True) for v in memory.split(","))
+    available = strict_quantity(units)
     return {
         "peer": peer,
         "cpu_policy": seen["detail"],
@@ -470,19 +485,11 @@ def _cpu_leaf(resource, field):
     return value
 
 
-def _quantity(value, *, units=False):
-    # Decimal also accepts underscores, exponents and Unicode digit aliases.
-    grammar = r"[0-9]+(?:[.][0-9]+)?" if units else r"[0-9]+"
-    if not isinstance(value, str) or not re.fullmatch(grammar, value):
-        raise ValueError("ST39 requires an unsigned ASCII decimal quantity")
-    return processor_move.bounded_processor_number(value, whole=not units)
-
-
 def _policy_number(resource, field, *, weight=False):
     value = _cpu_leaf(resource, field)
     if value is None and weight:
         return None
-    number = _quantity(value)
+    number = strict_quantity(value, whole=True)
     if weight and number > 255:
         raise ValueError("ST39 requires an uncapped weight between 0 and 255")
     return number
@@ -516,7 +523,7 @@ def _check_runtime_cpu(resource):
     shared = "CurrentSharedProcessorConfiguration/"
     runtime = _cpu_leaf(resource, shared + "RuntimeProcessingUnits")
     current = _cpu_leaf(resource, shared + "CurrentProcessingUnits")
-    if _quantity(runtime, units=True) != _quantity(current, units=True):
+    if strict_quantity(runtime) != strict_quantity(current):
         raise ValueError(
             "ST39 REST runtime entitlement differs from current processing units"
         )
@@ -524,11 +531,11 @@ def _check_runtime_cpu(resource):
 
 def _check_quantity_field(name, value):
     if name.endswith(("ProcessingUnits", "VirtualProcessors")):
-        _quantity(value, units=name.endswith("ProcessingUnits"))
+        strict_quantity(value, whole=name.endswith("VirtualProcessors"))
     elif name in MEMORY_FIELDS.values() or (
         name.endswith("EntitledMemory") and value not in (None, "auto")
     ):
-        _quantity(value)
+        strict_quantity(value, whole=True)
 
 
 def _check_original_fields(entry, resource, f, base_url):
