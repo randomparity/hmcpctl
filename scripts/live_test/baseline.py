@@ -305,6 +305,16 @@ async def read_resources(hmc: HMCClient, path: str, kind: str) -> list[_Resource
             for child in root
         ):
             raise ValueError("REST feed is malformed or incomplete")
+    if kind == "VirtualIOServer":
+        # Conversion to a dictionary can alias a nested <text> element to the
+        # text of an attributed leaf, losing the original direct text.
+        path_to_media = ".//{*}VirtualSCSIMapping/{*}Storage/{*}VirtualOpticalMedia"
+        for medium in root.findall(path_to_media):
+            names = medium.findall("{*}MediaName")
+            if len(names) != 1 or len(names[0]) or not (names[0].text or "").strip():
+                raise ValueError(
+                    "VIOS optical mapping requires one nonblank MediaName leaf"
+                )
     entries = parse_feed(raw)
     if kind == "VirtualIOServer" and len(entries) != 1:
         raise ValueError("VIOS read has no unique resource")

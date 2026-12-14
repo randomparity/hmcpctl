@@ -208,10 +208,9 @@ def test_mapping_capture():
     assert baseline.mapping_rows({"VirtualSCSIMappings": {"Metadata": {}}}, "100") == []
 
 
-def _optical_mapping(name):
-    from hmcpctl.xmlutil import parse_feed
-
-    raw = f"""<entry xmlns="http://www.w3.org/2005/Atom"><content>
+async def _optical_mapping(name):
+    hmc = AsyncMock()
+    hmc._get.return_value = f"""<entry xmlns="http://www.w3.org/2005/Atom"><content>
     <VirtualIOServer xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
     <VirtualSCSIMappings><VirtualSCSIMapping><ServerAdapter>
     <AdapterName>adapter-R1</AdapterName><VirtualSlotNumber>10</VirtualSlotNumber>
@@ -221,9 +220,27 @@ def _optical_mapping(name):
     </VirtualOpticalTargetDevice></TargetDevice>
     </VirtualSCSIMapping></VirtualSCSIMappings>
     </VirtualIOServer></content></entry>"""
-    return parse_feed(raw)[0]["Resource"]
+    (entry,) = await baseline.read_resources(hmc, "/fixture", "VirtualIOServer")
+    return entry["Resource"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "<MediaName/>",
+        '<MediaName ksv="V1"> </MediaName>',
+        '<MediaName ksv="V1">different.iso<text>operator.iso</text></MediaName>',
+        "<MediaName>one.iso</MediaName><MediaName>two.iso</MediaName>",
+    ],
+)
+async def test_raw_optical_identity_must_be_one_leaf(name):
+    with pytest.raises(ValueError, match="MediaName"):
+        await _optical_mapping(name)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("other", "expected"),
     [
@@ -233,14 +250,16 @@ def _optical_mapping(name):
         ("<MediaName>operator.iso</MediaName>", 1),
     ],
 )
-def test_compare_preserves_full_optical_backing(document, tmp_path, other, expected):
+async def test_compare_preserves_full_optical_backing(
+    document, tmp_path, other, expected
+):
     document["scope"]["vios_ids"] = [2]
     document["tables"]["vios"] = [
         {"id": "2", "name": "vios-R1", "uuid": "11111111-1111-1111-1111-111111111111"}
     ]
     before, after = tmp_path / "before.json", tmp_path / "after.json"
     name = '<MediaName ksv="V1_3_0">operator.iso</MediaName>'
-    rows = baseline.mapping_rows(_optical_mapping(name), "2")
+    rows = baseline.mapping_rows(await _optical_mapping(name), "2")
     document["tables"]["vios_mappings"] = rows
     baseline.write_snapshot(before, document)
     stored = json.loads(before.read_text())["tables"]["vios_mappings"][0]
@@ -251,7 +270,7 @@ def test_compare_preserves_full_optical_backing(document, tmp_path, other, expec
         "text": "operator.iso",
     }
     document["tables"]["vios_mappings"] = baseline.mapping_rows(
-        _optical_mapping(other), "2"
+        await _optical_mapping(other), "2"
     )
     baseline.write_snapshot(after, document)
     assert baseline.main(["compare", str(before), str(after)]) == expected
