@@ -148,6 +148,32 @@ class Guest:
             cpu["HasDedicatedProcessors"] = "true"
             cpu["DedicatedProcessorConfiguration"] = {"DesiredProcessors": "3"}
 
+    def _malformed(self, data, stage):
+        fault = self.raw_fault
+        if fault == f"{stage}-nested":
+            data = data.replace(
+                "<CurrentProfileSync>Disabled",
+                "<CurrentProfileSync>On<text>Disabled</text>",
+            )
+        if fault == f"{stage}-attribute":
+            data = data.replace(
+                "<IsOperationInProgress>false</IsOperationInProgress>",
+                '<IsOperationInProgress text="false"/>',
+            )
+        if fault == f"{stage}-namespace":
+            data = data.replace("<CurrentMemory>", '<CurrentMemory xmlns="urn:other">')
+        if fault == f"{stage}-processor":
+            data = data.replace(
+                "<HasDedicatedProcessors>false",
+                "<HasDedicatedProcessors>true<text>false</text>",
+            )
+        if fault == f"{stage}-capability":
+            data = data.replace(
+                "<DynamicLogicalPartitionMemoryCapable>true",
+                "<DynamicLogicalPartitionMemoryCapable>false<text>true</text>",
+            )
+        return data
+
     async def _guest_response(self, method, path, kwargs):
         detail = "?" not in path
         stage = "detail" if detail else method
@@ -186,6 +212,7 @@ class Guest:
         if fault == f"{stage}-duplicate":
             link += f"<id>{SYSTEM}</id>"
         data = data.replace("<id>", link + "<id>", 1)
+        data = self._malformed(data, stage)
         if fault == "latin1":
             data = '<?xml version="1.0" encoding="ISO-8859-1"?>' + data.replace(
                 "</LogicalPartition>",
@@ -949,7 +976,19 @@ async def test_recovery_refuses_inconsistent_guest_result(guest, tool, result):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["detail-uuid", "detail-parent", "detail-duplicate"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "detail-uuid",
+        "detail-parent",
+        "detail-duplicate",
+        "detail-nested",
+        "detail-attribute",
+        "detail-namespace",
+        "detail-processor",
+        "detail-capability",
+    ],
+)
 async def test_original_detail_identity(guest, fault):
     g = guest
     g.raw_fault = fault
@@ -973,6 +1012,14 @@ async def test_original_detail_identity(guest, fault):
         (None, "?group=Other"),
         ("latin1", ""),
         ("GET-duplicate", ""),
+        ("GET-nested", ""),
+        ("GET-attribute", ""),
+        ("GET-namespace", ""),
+        ("GET-processor", ""),
+        ("GET-capability", ""),
+        ("POST-nested", ""),
+        ("POST-attribute", ""),
+        ("POST-namespace", ""),
         ("missing-detail", ""),
         ("sync", ""),
         ("memory", ""),

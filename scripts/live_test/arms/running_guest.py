@@ -17,6 +17,7 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
 from hmcpctl.errors import HMCError
+from hmcpctl.operations.lpar.observation import MEMORY_FIELDS
 from hmcpctl.operations.lpar.processors import current as processors
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation
 from hmcpctl.resource_identity import is_uuid, resolve_system_uuid
@@ -421,6 +422,55 @@ def _check_reply(data, f, base_url):
         _check_link(link, f, base_url)
 
 
+# Validate the XML paths that supply the snapshot before reduction can turn
+# nested elements or attributes into apparently valid scalar values.
+_SCALARS = {
+    "": (
+        "PartitionID",
+        "PartitionType",
+        "ResourceMonitoringControlState",
+        "CurrentProfileSync",
+        "LastActivatedProfile",
+        "IsOperationInProgress",
+    ),
+    "PartitionCapabilities/": (
+        "DynamicLogicalPartitionMemoryCapable",
+        "DynamicLogicalPartitionProcessorCapable",
+    ),
+    "PartitionMemoryConfiguration/": (
+        *MEMORY_FIELDS.values(),
+        "SharedMemoryEnabled",
+        "AutoEntitledMemoryEnabled",
+        "CurrentEntitledMemory",
+        "RuntimeEntitledMemory",
+    ),
+    "PartitionProcessorConfiguration/": (
+        "HasDedicatedProcessors",
+        "CurrentHasDedicatedProcessors",
+    ),
+    "PartitionProcessorConfiguration/SharedProcessorConfiguration/": tuple(
+        field
+        for _, field, _ in processors._SHARED_PENDING_PROCESSORS
+        + processors._SHARED_PENDING_UNITS
+    ),
+    "PartitionProcessorConfiguration/CurrentSharedProcessorConfiguration/": tuple(
+        field
+        for _, field, _ in processors._SHARED_CURRENT_PROCESSORS
+        + processors._SHARED_CURRENT_UNITS
+    ),
+}
+
+
+def _check_original_fields(entry, resource, f, base_url):
+    inventory._check_partition_resource(resource)
+    for prefix, names in _SCALARS.items():
+        for name in names:
+            _api_xml.scalar(resource, prefix + name)
+    for link in entry.findall("{http://www.w3.org/2005/Atom}link"):
+        if link.get("rel", "SELF").upper() == "SELF":
+            _check_link(link.get("href"), f, base_url)
+
+
 def _original(response, path, f, base_url):
     tag = f"{{{UOM_NS}}}LogicalPartition"
     if response.request.method == "POST":
@@ -433,12 +483,7 @@ def _original(response, path, f, base_url):
         raise ValueError("ST39 requires a single typed Atom partition")
     entry, resource = observed
     assert entry is not None
-    inventory._check_partition_resource(resource)
-    for field in ("PartitionID", "PartitionType"):
-        _api_xml.scalar(resource, field)
-    for link in entry.findall("{http://www.w3.org/2005/Atom}link"):
-        if link.get("rel", "SELF").upper() == "SELF":
-            _check_link(link.get("href"), f, base_url)
+    _check_original_fields(entry, resource, f, base_url)
     data = _api_xml.flatten(entry, resource)
     if not processor_move._same(data["UUID"], f["uuid"], "UUID"):
         raise ValueError("ST39 response has a different Atom UUID")
