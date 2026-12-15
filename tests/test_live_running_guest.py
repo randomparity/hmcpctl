@@ -32,6 +32,22 @@ import live_test_recovery
 from live_test import config, evidence, private_files, runner
 from live_test.arms import lpar_config, memory_move, processor_move
 
+SUMMARY_FAULTS = (
+    "duplicate-name",
+    "duplicate-id",
+    "partial",
+    "link",
+    "absent-name",
+    "list-name",
+    "padded-name",
+    "blank-name",
+    "invalid-uuid",
+    "duplicate-row",
+    "duplicate-alias",
+    "case-alias",
+    "uuid-alias",
+)
+
 REQUIRED = (
     "small-change-read-back",
     "large-change-read-back",
@@ -337,7 +353,8 @@ class Guest:
 
     async def quick(self, method, path, **kwargs):
         assert method == "GET" and path == "/rest/api/uom/ManagedSystem/quick/All"
-        payload = json.dumps(await self.summaries())
+        rows = await self.summaries()
+        payload = json.dumps(rows)
         headers = {}
         active = {
             "always": True,
@@ -346,7 +363,22 @@ class Guest:
         }
         if active[self.summary_stage]:
             fault = self.summary_fault
-            if fault == "duplicate-name":
+            second = {"UUID": xml.OTHER, "SystemName": "second"}
+            extra = {
+                "absent-name": [{"UUID": xml.OTHER}],
+                "list-name": [second | {"SystemName": ["sys-R1"]}],
+                "padded-name": [second | {"SystemName": " sys-R1"}],
+                "blank-name": [second | {"SystemName": " "}],
+                "invalid-uuid": [second | {"UUID": "invalid"}],
+                "duplicate-row": [second, second],
+                "duplicate-alias": [second, second | {"UUID": SOURCE}],
+                "case-alias": [second | {"SystemName": "SYS-R1"}],
+                "uuid-alias": [second | {"SystemName": SYSTEM}],
+                "valid": [second],
+            }
+            if fault in extra:
+                payload = json.dumps(rows + extra[fault])
+            elif fault == "duplicate-name":
                 payload = payload.replace("{", '{"SystemName":"changed",', 1)
             elif fault == "duplicate-id":
                 payload = payload.replace("{", '{"UUID":"' + xml.OTHER + '",', 1)
@@ -1516,7 +1548,7 @@ async def test_observed_owner_requires_both_ids_and_names(guest):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["duplicate-name", "duplicate-id", "partial", "link"])
+@pytest.mark.parametrize("fault", SUMMARY_FAULTS)
 async def test_snapshot_requires_complete_system_response(guest, fault):
     guest.summary_fault = fault
     with pytest.raises(guest.arm.ERRORS):
@@ -1532,7 +1564,7 @@ async def test_snapshot_requires_complete_system_response(guest, fault):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["duplicate-name", "duplicate-id", "partial", "link"])
+@pytest.mark.parametrize("fault", SUMMARY_FAULTS)
 @pytest.mark.parametrize("stage", ["guest", "stamp"])
 async def test_mutation_requires_complete_system_response(
     guest, monkeypatch, fault, stage
@@ -1552,6 +1584,18 @@ async def test_mutation_requires_complete_system_response(
     with pytest.raises(guest.arm.ERRORS):
         await guest.recover()
     assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+async def test_complete_distinct_systems_admitted(guest, monkeypatch):
+    guest.summary_fault = "valid"
+    await guest.preflight()
+    guest.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", guest.real_client)
+    monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+    assert await guest.run() == 0
+    assert guest.raw_calls.count("POST") == 4
+    await guest.recover()
 
 
 @pytest.mark.asyncio

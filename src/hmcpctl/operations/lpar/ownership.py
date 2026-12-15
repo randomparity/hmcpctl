@@ -54,18 +54,29 @@ class _OwnerWitness:
     observe: Callable[[str], None]
 
 
+def _observed_system_pair(row: object) -> tuple[str, str]:
+    if not isinstance(row, dict):
+        raise TypeError("Invalid managed-system summary")
+    uuid, name = row.get("UUID"), row.get("SystemName")
+    if not isinstance(uuid, str) or not isinstance(name, str):
+        raise TypeError("Incomplete managed-system summary")
+    if not is_uuid(uuid) or not name or not name.isprintable() or name != name.strip():
+        raise ValueError("Invalid managed-system UUID or name")
+    return uuid.lower(), name
+
+
 async def _require_observed_system(
     hmc: HMCClient, system_uuid: str, system_name: str
 ) -> None:
-    matches = []
+    systems: dict[str, str] = {}
+    names: set[str] = set()
     for row in await hmc._system_summaries(require_complete=True):
-        if not isinstance(row, dict) or not isinstance(row.get("UUID"), str):
-            raise TypeError("Invalid managed-system summary")
-        uuid = row["UUID"].lower()
-        name = row.get("SystemName")
-        if uuid == system_uuid or name == system_name:
-            matches.append((uuid, name))
-    if matches != [(system_uuid, system_name)]:
+        uuid, name = _observed_system_pair(row)
+        if uuid in systems or name.casefold() in names:
+            raise ValueError("Duplicated managed-system identity")
+        systems[uuid] = name
+        names.add(name.casefold())
+    if names.intersection(systems) or systems.get(system_uuid) != system_name:
         raise ValueError("Observed guest requires one matching REST system identity")
 
 
