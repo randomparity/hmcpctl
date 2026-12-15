@@ -287,7 +287,12 @@ async def admit_peer(
     _fixture(peer)
     if kind != "LogicalPartition" or peer["name"] in protected_names:
         raise ValueError("ST61 refuses protected or non-LPAR fixtures")
-    description = await get_lpar_description(hmc.config, system_name, peer["name"])
+    if strict_owner:
+        description = await get_lpar_description(
+            hmc.config, system_name, peer["name"], max_output_bytes=65536
+        )
+    else:
+        description = await get_lpar_description(hmc.config, system_name, peer["name"])
     owner = authorize_lpar_ownership_description(
         hmc, system_name, peer["name"], description, operation="lpar-mutation"
     )

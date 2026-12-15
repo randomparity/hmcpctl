@@ -44,16 +44,21 @@ def configured(config) -> tuple[str, str]:
     return names
 
 
-async def system_oracle(hmc, system: str) -> list[str]:
+async def system_oracle(hmc, system: str, *, bounded: bool = False) -> list[str]:
     quoted = shlex.quote(system)
     commands = (
         f"lssyscfg -r lpar -m {quoted} -F name",
         f"lshwres -r proc -m {quoted} --level sys -F curr_avail_sys_proc_units",
         f"lshwres -r mem -m {quoted} --level sys -F curr_avail_sys_mem,mem_region_size",
     )
-    observed = [
-        (await run_hmc_command(hmc.config, command)).strip() for command in commands
-    ]
+    observed = []
+    for index, command in enumerate(commands):
+        if bounded:
+            limit = 1024**2 if index == 0 else 65536
+            raw = await run_hmc_command(hmc.config, command, max_output_bytes=limit)
+        else:
+            raw = await run_hmc_command(hmc.config, command)
+        observed.append(raw.strip())
     names = observed[0].splitlines()
     if not names or any(not name.strip() for name in names):
         raise ValueError("Independent system oracle requires a nonempty name inventory")

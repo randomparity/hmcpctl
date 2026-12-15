@@ -593,6 +593,12 @@ async def authorize_lpar_mutation(
     if ownership_override:
         _audit_lpar_ownership_override(hmc, system_name, lpar_name)
         return
+    witness = _OWNER_WITNESS.get()
+    observe = (
+        witness[2] if witness and witness[:2] == (system_name, lpar_name) else None
+    )
+    if observe is not None and (max_output_bytes is None or max_output_bytes > 65536):
+        max_output_bytes = 65536
     if max_output_bytes is None:
         description = await _read_lpar_description_for_authorization(
             hmc, system_name, lpar_name
@@ -604,9 +610,8 @@ async def authorize_lpar_mutation(
     authorize_lpar_ownership_description(
         hmc, system_name, lpar_name, description, operation="lpar-mutation"
     )
-    witness = _OWNER_WITNESS.get()
-    if witness and witness[:2] == (system_name, lpar_name):
-        witness[2](description)
+    if observe is not None:
+        observe(description)
 
 
 async def resolve_lpar_ownership_names(

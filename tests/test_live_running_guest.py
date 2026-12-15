@@ -14,6 +14,7 @@ import lifecycle_fixtures as xml
 import pytest
 from live_connection import offline_hmc_config
 from lpar.test_processor_move import SOURCE, SYSTEM, boundary, set_current  # noqa: F401 — offline REST fixture
+from ssh_streams import bounded_connection
 from test_live_lpar_config_arm import SCRATCH_UUID, DedicatedHMC
 
 from hmcpctl.client.client_lpars import LparsMixin
@@ -379,6 +380,9 @@ class Guest:
         return ",".join(row[key] for key in _FIELDS)
 
     async def cli(self, config, command, **kwargs):
+        assert kwargs == {
+            "max_output_bytes": 1024**2 if "-r lpar" in command else 65536
+        }
         if "--level lpar" in command:
             assert "lpar_ids=7 " in command
             if "-r proc" in command:
@@ -599,6 +603,9 @@ async def test_round_trip_and_independent_recovery(guest):
     before = len(g.b.reads)
     await g.recover()
     assert len(g.b.reads) > before and len(g.writes) == 4
+    assert all(
+        call.kwargs == {"max_output_bytes": 65536} for call in g.b.owner.await_args_list
+    )
     assert g.receipt.is_file()
 
 
@@ -1345,6 +1352,75 @@ async def test_owner_witness_is_limited_to_one_guest_and_attempt(guest):
         with pytest.raises(ValueError, match="matching guest ownership"):
             await authorize_lpar_mutation(hmc, "sys-R1", "source-R1")
     await authorize_lpar_mutation(hmc, "sys-R1", "source-R1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("source", ["name", "proc", "mem", "admission", "guard"])
+async def test_guest_ssh_overflow_holds_the_first_intent(
+    guest, monkeypatch, source, stream
+):
+    from hmcpctl.ssh import profiles, transport
+
+    await guest.preflight()
+    limit = 1024**2 if source == "name" else 65536
+    payload = b"x" * (limit + 1)
+    conn, _ = bounded_connection(
+        monkeypatch,
+        stdout=payload if stream == "stdout" else b"",
+        stderr=payload if stream == "stderr" else b"",
+    )
+
+    async def system(config, command, **kwargs):
+        if guest.writes and source in command.split():
+            return await transport.run_hmc_command(config, command, **kwargs)
+        return await guest.cli(config, command, **kwargs)
+
+    async def admission(config, system, name, **kwargs):
+        if guest.writes:
+            return await profiles.get_lpar_description(config, system, name, **kwargs)
+        return await guest.b.owner(config, system, name, **kwargs)
+
+    if source == "guard":
+        guest.use_mcp = True
+        monkeypatch.setattr(runner, "served_client", guest.real_client)
+        monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+        monkeypatch.setattr(
+            "hmcpctl.operations.lpar.ownership.get_lpar_description",
+            profiles.get_lpar_description,
+        )
+    elif source == "admission":
+        monkeypatch.setattr(processor_move, "get_lpar_description", admission)
+    else:
+        monkeypatch.setattr(memory_move, "run_hmc_command", system)
+    assert await guest.run() == 1
+    conn.abort.assert_called_once()
+    assert guest.raw_calls.count("POST") == int(source != "guard")
+    assert len(guest.writes) == 1
+    rows = json.loads(guest.results.read_text())["results"]
+    assert [r["tool"] for r in rows if r["tool"].startswith("guest ")] == [
+        "guest intent",
+        "guest sequence",
+    ]
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [128, 65536, 1024**2])
+async def test_observed_guard_keeps_tighter_budgets(guest, requested):
+    from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
+
+    with guest.arm.observe(fixture_data(), guest.hmc, {"detail": {}}):
+        await authorize_lpar_mutation(
+            guest.b.hmc, "sys-R1", "source-R1", max_output_bytes=requested
+        )
+        assert guest.b.owner.await_args.kwargs == {
+            "max_output_bytes": min(requested, 65536)
+        }
+        await authorize_lpar_mutation(guest.b.hmc, "sys-R1", "different")
+        assert not guest.b.owner.await_args.kwargs
 
 
 @pytest.mark.asyncio

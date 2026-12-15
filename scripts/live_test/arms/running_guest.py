@@ -236,7 +236,9 @@ async def _guest_peer(hmc, f):
 async def _snapshot(f, hmc_config):
     async with HMCClient(hmc_config) as hmc:
         system = f["system_name"]
-        inventory, units, memory = await memory_move.system_oracle(hmc, system)
+        inventory, units, memory = await memory_move.system_oracle(
+            hmc, system, bounded=True
+        )
         seen = {}
         with observe(f, hmc_config, seen):
             peer = await _guest_peer(hmc, f)
