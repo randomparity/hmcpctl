@@ -22,6 +22,7 @@ from hmcpctl.operations.lpar.observation import MEMORY_FIELDS, contained_partiti
 from hmcpctl.operations.lpar.ownership import (
     _observe_mutation_owner,
     _OwnerWitness,
+    _require_observed_system,
     parse_lpar_ownership_owner,
 )
 from hmcpctl.operations.lpar.processors import current as processors
@@ -237,8 +238,8 @@ async def _snapshot(f, hmc_config):
     async with HMCClient(hmc_config) as hmc:
         system = f["system_name"]
         seen = {}
-        with observe(f, hmc_config, seen) as witness:
-            witness.require_system(await hmc.list_system_summaries())
+        with observe(f, hmc_config, seen):
+            await _require_observed_system(hmc, f["system_uuid"], system)
             inventory, units, memory = await memory_move.system_oracle(
                 hmc, system, bounded=True
             )
@@ -377,9 +378,11 @@ async def create_scratch(state, run, resources):
             not fresh
             or fresh["UUID"].lower() != result["UUID"].lower()
             or fresh["Resource"]["PartitionState"].casefold() != "not activated"
-            or (await resolve_system_uuid(hmc, run.system)).lower() != system
+            or run.system != f["system_name"]
         ):
             raise ValueError("ST39 scratch identity changed after creation")
+        await _require_observed_system(hmc, system, run.system)
+        await resolve_system_uuid(hmc, system)
         if not await lpar.stamp_lpar_ownership(
             hmc.config,
             run.system,
@@ -637,7 +640,7 @@ def observe(f, hmc_config, seen, *, state=None):
         f["system_uuid"], f["system_name"], f["uuid"], f["name"], native_owner
     )
     with _observe_partition(f["uuid"], check), _observe_mutation_owner(witness):
-        yield witness
+        yield
 
 
 async def _write(client, state, resources):

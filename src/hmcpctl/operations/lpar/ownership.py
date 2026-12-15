@@ -53,19 +53,20 @@ class _OwnerWitness:
     lpar_name: str
     observe: Callable[[str], None]
 
-    def require_system(self, summaries: list[Any]) -> None:
-        matches = []
-        for row in summaries:
-            if not isinstance(row, dict) or not isinstance(row.get("UUID"), str):
-                raise TypeError("Invalid managed-system summary")
-            uuid = row["UUID"].lower()
-            name = row.get("SystemName")
-            if uuid == self.system_uuid or name == self.system_name:
-                matches.append((uuid, name))
-        if matches != [(self.system_uuid, self.system_name)]:
-            raise ValueError(
-                "Observed guest requires one matching REST system identity"
-            )
+
+async def _require_observed_system(
+    hmc: HMCClient, system_uuid: str, system_name: str
+) -> None:
+    matches = []
+    for row in await hmc._system_summaries(require_complete=True):
+        if not isinstance(row, dict) or not isinstance(row.get("UUID"), str):
+            raise TypeError("Invalid managed-system summary")
+        uuid = row["UUID"].lower()
+        name = row.get("SystemName")
+        if uuid == system_uuid or name == system_name:
+            matches.append((uuid, name))
+    if matches != [(system_uuid, system_name)]:
+        raise ValueError("Observed guest requires one matching REST system identity")
 
 
 _OWNER_WITNESS: ContextVar[_OwnerWitness | None] = ContextVar(
@@ -647,7 +648,7 @@ async def resolve_lpar_ownership_names(
     if witness and witness.lpar_uuid == lpar_uuid.lower():
         if witness.system_uuid != system_uuid.lower():
             raise ValueError("Observed guest moved to a different system")
-        witness.require_system(await hmc.list_system_summaries())
+        await _require_observed_system(hmc, witness.system_uuid, witness.system_name)
         if await lpar_name_from_uuid(hmc, lpar_uuid) != witness.lpar_name:
             raise ValueError("Observed guest has a different partition name")
         return witness.system_name, witness.lpar_name

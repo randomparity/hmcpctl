@@ -18,6 +18,7 @@ from ssh_streams import bounded_connection
 from test_live_lpar_config_arm import SCRATCH_UUID, DedicatedHMC
 
 from hmcpctl.client.client_lpars import LparsMixin
+from hmcpctl.client.client_systems import SystemsMixin
 from hmcpctl.documents.lpar import LparResources, partition_updates
 from hmcpctl.operations.lpar.profiles.sync import (
     change_location_of,
@@ -120,6 +121,9 @@ class Guest:
         self.raw_fault = None
         self.native_fault = None
         self.raw_calls = []
+        self.summaries = b.hmc.list_system_summaries
+        self.summary_fault = None
+        self.summary_stage = "always"
         self.path = path
         self.results = path.with_name("results.json")
         self.receipt = path.with_name("recovery.json")
@@ -331,6 +335,32 @@ class Guest:
             request=httpx.Request(method, "https://hmc.test:443" + path),
         )
 
+    async def quick(self, method, path, **kwargs):
+        assert method == "GET" and path == "/rest/api/uom/ManagedSystem/quick/All"
+        payload = json.dumps(await self.summaries())
+        headers = {}
+        active = {
+            "always": True,
+            "guest": bool(self.writes),
+            "stamp": bool(self.puts and not self.stamps),
+        }
+        if active[self.summary_stage]:
+            fault = self.summary_fault
+            if fault == "duplicate-name":
+                payload = payload.replace("{", '{"SystemName":"changed",', 1)
+            elif fault == "duplicate-id":
+                payload = payload.replace("{", '{"UUID":"' + xml.OTHER + '",', 1)
+            elif fault == "partial":
+                headers["Content-Range"] = "items 0-0/2"
+            elif fault == "link":
+                headers["Link"] = '</next>; rel="next"'
+        return httpx.Response(
+            200,
+            content=payload,
+            headers=headers,
+            request=httpx.Request(method, "https://hmc.test:443" + path),
+        )
+
     async def rest_inventory(self, method, path, **kwargs):
         if path.startswith(f"/rest/api/uom/LogicalPartition/{SOURCE}"):
             return await self._guest_response(method, path, kwargs)
@@ -537,6 +567,9 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     g = Guest(b, guest_file(tmp_path, sha))
     b.hmc._rest_base_url = "https://hmc.test:443"
     b.hmc._request_with_uuid_path_arguments = g.rest_inventory
+    b.hmc._request = g.quick
+    for name in ("list_system_summaries", "_system_summaries"):
+        setattr(b.hmc, name, MethodType(getattr(SystemsMixin, name), b.hmc))
     b.hmc._uom_headers = lambda *args, **kwargs: {}
     for name in (
         "get_logical_partition",
@@ -773,7 +806,7 @@ async def test_preflight_rejects_unsafe_guest(guest, monkeypatch, fault):
     elif fault == "uuid":
         g.entry["UUID"] = SYSTEM
     elif fault == "system":
-        g.b.hmc.list_system_summaries.return_value = []
+        g.summaries.return_value = []
     elif fault == "pending":
         g.mem["DesiredMemory"] = "2304"
     elif fault == "oracle":
@@ -1454,7 +1487,7 @@ async def test_guard_rejects_system_drift_before_ssh(guest, monkeypatch, fault):
     monkeypatch.setattr(
         "hmcpctl.operations.lpar.ownership.get_lpar_description", description
     )
-    guest.b.hmc.list_system_summaries.side_effect = summaries
+    guest.summaries.side_effect = summaries
     await guest.preflight()
     guest.use_mcp = True
     monkeypatch.setattr(runner, "served_client", guest.real_client)
@@ -1480,6 +1513,45 @@ async def test_observed_owner_requires_both_ids_and_names(guest):
             guest.entry["Resource"]["PartitionName"] = "changed"
             with pytest.raises(ValueError, match="different partition name"):
                 await resolve_lpar_ownership_names(hmc, SYSTEM, SYSTEM, SOURCE.upper())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["duplicate-name", "duplicate-id", "partial", "link"])
+async def test_snapshot_requires_complete_system_response(guest, fault):
+    guest.summary_fault = fault
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.preflight()
+    guest.b.owner.assert_not_called()
+    guest.summary_fault = None
+    await guest.preflight()
+    assert await guest.run() == 0
+    guest.summary_fault = fault
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["duplicate-name", "duplicate-id", "partial", "link"])
+@pytest.mark.parametrize("stage", ["guest", "stamp"])
+async def test_mutation_requires_complete_system_response(
+    guest, monkeypatch, fault, stage
+):
+    await guest.preflight()
+    guest.summary_fault, guest.summary_stage = fault, stage
+    guest.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", guest.real_client)
+    monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+    guard = AsyncMock(return_value="[hmcpctl owner:hmcpctl created:2026-10-26]")
+    monkeypatch.setattr("hmcpctl.operations.lpar.ownership.get_lpar_description", guard)
+    assert await guest.run() == 1
+    assert len(guest.writes) == int(stage == "guest")
+    assert len(guest.stamps) == int(stage == "guest")
+    assert "POST" not in guest.raw_calls
+    guard.assert_not_called()
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
 
 
 @pytest.mark.asyncio
