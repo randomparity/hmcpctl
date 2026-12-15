@@ -44,17 +44,39 @@ __all__ = ["list_lpar_ownership", "set_lpar_ownership_description"]
 
 _logger = logging.getLogger(__name__)
 
-_OWNER_WITNESS: ContextVar[tuple[str, str, Callable[[str], None]] | None] = ContextVar(
+
+@dataclass(frozen=True)
+class _OwnerWitness:
+    system_uuid: str
+    system_name: str
+    lpar_uuid: str
+    lpar_name: str
+    observe: Callable[[str], None]
+
+    def require_system(self, summaries: list[Any]) -> None:
+        matches = []
+        for row in summaries:
+            if not isinstance(row, dict) or not isinstance(row.get("UUID"), str):
+                raise TypeError("Invalid managed-system summary")
+            uuid = row["UUID"].lower()
+            name = row.get("SystemName")
+            if uuid == self.system_uuid or name == self.system_name:
+                matches.append((uuid, name))
+        if matches != [(self.system_uuid, self.system_name)]:
+            raise ValueError(
+                "Observed guest requires one matching REST system identity"
+            )
+
+
+_OWNER_WITNESS: ContextVar[_OwnerWitness | None] = ContextVar(
     "hmcpctl_owner_witness", default=None
 )
 
 
 @contextmanager
-def _observe_mutation_owner(
-    system: str, name: str, witness: Callable[[str], None]
-) -> Generator[None]:
+def _observe_mutation_owner(witness: _OwnerWitness) -> Generator[None]:
     """Allow an in-process verifier to require stronger evidence for one guest."""
-    token = _OWNER_WITNESS.set((system, name, witness))
+    token = _OWNER_WITNESS.set(witness)
     try:
         yield
     finally:
@@ -594,9 +616,9 @@ async def authorize_lpar_mutation(
         _audit_lpar_ownership_override(hmc, system_name, lpar_name)
         return
     witness = _OWNER_WITNESS.get()
-    observe = (
-        witness[2] if witness and witness[:2] == (system_name, lpar_name) else None
-    )
+    observe = None
+    if witness and (witness.system_name, witness.lpar_name) == (system_name, lpar_name):
+        observe = witness.observe
     if observe is not None and (max_output_bytes is None or max_output_bytes > 65536):
         max_output_bytes = 65536
     if max_output_bytes is None:
@@ -621,6 +643,14 @@ async def resolve_lpar_ownership_names(
     lpar_uuid: str,
 ) -> tuple[str, str]:
     """Resolve the CLI names required to read an LPAR ownership token."""
+    witness = _OWNER_WITNESS.get()
+    if witness and witness.lpar_uuid == lpar_uuid.lower():
+        if witness.system_uuid != system_uuid.lower():
+            raise ValueError("Observed guest moved to a different system")
+        witness.require_system(await hmc.list_system_summaries())
+        if await lpar_name_from_uuid(hmc, lpar_uuid) != witness.lpar_name:
+            raise ValueError("Observed guest has a different partition name")
+        return witness.system_name, witness.lpar_name
     system_name = await _resolve_system_name(hmc, system_uuid, system_name_or_uuid)
     lpar_name = await lpar_name_from_uuid(hmc, lpar_uuid)
     if lpar_name is None:

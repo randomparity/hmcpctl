@@ -21,6 +21,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.observation import MEMORY_FIELDS, contained_partition
 from hmcpctl.operations.lpar.ownership import (
     _observe_mutation_owner,
+    _OwnerWitness,
     parse_lpar_ownership_owner,
 )
 from hmcpctl.operations.lpar.processors import current as processors
@@ -219,9 +220,8 @@ def _agreement(peer):
 
 async def _guest_peer(hmc, f):
     system = f["system_name"]
-    if (await resolve_system_uuid(hmc, system)).lower() != f["system_uuid"]:
-        raise ValueError("ST39 requires the authorized system")
-    kind, uuid = await contained_partition(hmc, f["system_uuid"], f["uuid"])
+    system_uuid = await resolve_system_uuid(hmc, f["system_uuid"])
+    kind, uuid = await contained_partition(hmc, system_uuid, f["uuid"])
     if kind != "LogicalPartition" or uuid.lower() != f["uuid"]:
         raise ValueError("ST39 requires the contained guest")
     entry = await hmc.get_logical_partition(uuid)
@@ -236,11 +236,12 @@ async def _guest_peer(hmc, f):
 async def _snapshot(f, hmc_config):
     async with HMCClient(hmc_config) as hmc:
         system = f["system_name"]
-        inventory, units, memory = await memory_move.system_oracle(
-            hmc, system, bounded=True
-        )
         seen = {}
-        with observe(f, hmc_config, seen):
+        with observe(f, hmc_config, seen) as witness:
+            witness.require_system(await hmc.list_system_summaries())
+            inventory, units, memory = await memory_move.system_oracle(
+                hmc, system, bounded=True
+            )
             peer = await _guest_peer(hmc, f)
         if list(seen) != ["detail"]:
             raise ValueError("ST39 requires one original detail observation")
@@ -632,11 +633,11 @@ def observe(f, hmc_config, seen, *, state=None):
         seen[stage] = policy
         return checked
 
-    with (
-        _observe_partition(f["uuid"], check),
-        _observe_mutation_owner(f["system_name"], f["name"], native_owner),
-    ):
-        yield
+    witness = _OwnerWitness(
+        f["system_uuid"], f["system_name"], f["uuid"], f["name"], native_owner
+    )
+    with _observe_partition(f["uuid"], check), _observe_mutation_owner(witness):
+        yield witness
 
 
 async def _write(client, state, resources):

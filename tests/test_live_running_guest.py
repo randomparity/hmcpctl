@@ -1424,6 +1424,65 @@ async def test_observed_guard_keeps_tighter_budgets(guest, requested):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["changed", "missing", "duplicate", "alias", "error", "invalid"]
+)
+async def test_guard_rejects_system_drift_before_ssh(guest, monkeypatch, fault):
+    from hmcpctl.errors import HMCError
+
+    baseline = {"UUID": SYSTEM, "SystemName": "sys-R1"}
+
+    async def summaries():
+        if not guest.writes:
+            return [baseline]
+        if fault == "error":
+            raise HMCError("missing")
+        changed = baseline | {"SystemName": "changed"}
+        return {
+            "changed": [changed],
+            "invalid": [{"SystemName": "sys-R1"}],
+            "missing": [{"UUID": SYSTEM}],
+            "duplicate": [baseline, changed],
+            "alias": [baseline, baseline | {"UUID": xml.OTHER}],
+        }[fault]
+
+    fallback = AsyncMock(return_value="sys-R1")
+    description = AsyncMock(return_value="[hmcpctl owner:hmcpctl created:2026-10-26]")
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.ownership.resolve_system_cli_name", fallback
+    )
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.ownership.get_lpar_description", description
+    )
+    guest.b.hmc.list_system_summaries.side_effect = summaries
+    await guest.preflight()
+    guest.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", guest.real_client)
+    monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+    assert await guest.run() == 1
+    fallback.assert_not_called()
+    description.assert_not_called()
+    assert len(guest.writes) == 1 and "POST" not in guest.raw_calls
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+async def test_observed_owner_requires_both_ids_and_names(guest):
+    from hmcpctl.operations.lpar.ownership import resolve_lpar_ownership_names
+
+    hmc = guest.b.hmc
+    with guest.arm.observe(fixture_data(), guest.hmc, {}):
+        with pytest.raises(ValueError, match="different system"):
+            await resolve_lpar_ownership_names(hmc, xml.OTHER, xml.OTHER, SOURCE)
+        with patch.object(hmc, "get_logical_partition", guest.read):
+            guest.entry["Resource"]["PartitionName"] = "changed"
+            with pytest.raises(ValueError, match="different partition name"):
+                await resolve_lpar_ownership_names(hmc, SYSTEM, SYSTEM, SOURCE.upper())
+
+
+@pytest.mark.asyncio
 async def test_capped_guest_needs_no_uncapped_weight(guest):
     guest.capped = True
     await guest.preflight()
