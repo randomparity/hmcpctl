@@ -32,6 +32,23 @@ import live_test_recovery
 from live_test import config, evidence, private_files, runner
 from live_test.arms import lpar_config, memory_move, processor_move
 
+FEED_FAULTS = (
+    "parent",
+    "uuid",
+    "atom",
+    "duplicate-id",
+    "name",
+    "number",
+    "alias-name",
+    "alias-number",
+    "partial",
+    "state",
+    "kind",
+    "foreign",
+    "missing-owner",
+    "absent",
+    "repeated",
+)
 SUMMARY_FAULTS = (
     "duplicate-name",
     "duplicate-id",
@@ -136,6 +153,8 @@ class Guest:
         self.capped = False
         self.raw_fault = None
         self.native_fault = None
+        self.feed_fault = None
+        self.feed_on_write = False
         self.raw_calls = []
         self.summaries = b.hmc.list_system_summaries
         self.summary_fault = None
@@ -393,16 +412,69 @@ class Guest:
             request=httpx.Request(method, "https://hmc.test:443" + path),
         )
 
+    def guest_feed(self, fault):
+        row = (
+            self.partition("source-R1", SOURCE)
+            .replace("<PartitionID>2", "<PartitionID>7")
+            .replace("not activated", "running")
+        )
+        if fault != "missing-owner":
+            owner = "foreign" if fault == "foreign" else "hmcpctl"
+            row = row.replace(
+                "<Metadata>",
+                f"<Description>[hmcpctl owner:{owner} created:2026-10-26]</Description><Metadata>",
+            )
+        if fault == "state":
+            row = row.replace(">running<", ">not activated<")
+        if fault == "kind":
+            row = row.replace(
+                "<Metadata>",
+                "<PartitionType>Virtual IO Server</PartitionType><Metadata>",
+            )
+        if fault == "absent":
+            return [self.partition("alias", xml.OTHER)]
+        if fault == "repeated":
+            return [row, row]
+        if fault == "parent":
+            row = row.replace(f"ManagedSystem/{SYSTEM}", f"ManagedSystem/{xml.OTHER}")
+        elif fault == "uuid":
+            row = row.replace(
+                "<Metadata>", f"<PartitionUUID>{xml.OTHER}</PartitionUUID><Metadata>"
+            )
+        elif fault == "atom":
+            row = row.replace(f"<AtomID>{SOURCE}", f"<AtomID>{xml.OTHER}")
+        elif fault == "duplicate-id":
+            row = row.replace("<id>", f"<id>urn:uuid:{xml.OTHER}</id><id>")
+        elif fault == "name":
+            row = row.replace(">source-R1<", ">alias<")
+        elif fault == "number":
+            row = row.replace("<PartitionID>7", "<PartitionID>3")
+        entries = [row]
+        if fault == "alias-name":
+            entries.append(self.partition("source-R1", xml.OTHER))
+        if fault == "alias-number":
+            entries.append(
+                self.partition("alias", xml.OTHER).replace(
+                    "<PartitionID>2", "<PartitionID>7"
+                )
+            )
+        return entries
+
+    async def get_xml(self, path, kind):
+        return (await self.rest_inventory("GET", path)).text
+
     async def rest_inventory(self, method, path, **kwargs):
         if path.startswith(f"/rest/api/uom/LogicalPartition/{SOURCE}"):
             return await self._guest_response(method, path, kwargs)
         assert method == "GET"
-        entries = [self.partition("source-R1", SOURCE)]
+        fault = self.feed_fault if self.writes or not self.feed_on_write else None
+        entries = self.guest_feed(fault)
         if self.scratch.exists():
             entries.append(self.partition(self.scratch.name, SCRATCH_UUID))
         return httpx.Response(
             200,
             text=xml.feed(*entries),
+            headers={"Content-Range": "items 0-0/2"} if fault == "partial" else {},
             request=httpx.Request(method, "https://hmc.test:443" + path),
         )
 
@@ -511,6 +583,8 @@ class Guest:
         else:
             from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
 
+            for _ in range({"no-feed": 0, "two-feeds": 2}.get(fault, 1)):
+                await self.b.hmc.list_logical_partitions(SYSTEM)
             await self.b.hmc.get_logical_partition(SOURCE)
             count = {"no-guard": 0, "two-guards": 2}.get(fault, 1)
             for _ in range(count):
@@ -600,11 +674,13 @@ def attempt(monkeypatch, tmp_path, b, sha="c" * 40):
     b.hmc._rest_base_url = "https://hmc.test:443"
     b.hmc._request_with_uuid_path_arguments = g.rest_inventory
     b.hmc._request = g.quick
+    b.hmc._get = g.get_xml
     for name in ("list_system_summaries", "_system_summaries"):
         setattr(b.hmc, name, MethodType(getattr(SystemsMixin, name), b.hmc))
     b.hmc._uom_headers = lambda *args, **kwargs: {}
     for name in (
         "get_logical_partition",
+        "list_logical_partitions",
         "read_logical_partition_document",
         "update_logical_partition",
     ):
@@ -972,6 +1048,8 @@ async def test_failed_scratch_blocks_all_guest_calls(guest, fault):
         ("pending", 3),
         ("wrong-id", 3),
         ("unobserved", 1),
+        ("no-feed", 1),
+        ("two-feeds", 1),
         ("no-guard", 1),
         ("two-guards", 1),
         ("duplicate-observation", 1),
@@ -998,7 +1076,7 @@ async def test_uncertainty_never_replays_or_compensates(guest, fault, step):
     g.fault, g.fault_at = fault, step
     assert await g.run() == 1
     assert len(g.writes) == step
-    if fault in ("no-guard", "two-guards"):
+    if fault in ("no-guard", "two-guards", "no-feed", "two-feeds"):
         assert "POST" not in g.raw_calls
     rows = json.loads(g.results.read_text())["results"]
     assert len([r for r in rows if r["tool"] == "guest intent"]) == step
@@ -1411,7 +1489,7 @@ async def test_owner_witness_is_limited_to_one_guest_and_attempt(guest):
     hmc = guest.b.hmc
     guest.b.owner.side_effect = None
     guest.b.owner.return_value = ""
-    with guest.arm.observe(fixture_data(), guest.hmc, {"detail": {}}):
+    with guest.arm.observe(fixture_data(), guest.hmc, {"membership": {}, "detail": {}}):
         await authorize_lpar_mutation(hmc, "elsewhere", "source-R1")
         await authorize_lpar_mutation(hmc, "sys-R1", "another")
         with pytest.raises(ValueError, match="matching guest ownership"):
@@ -1477,7 +1555,7 @@ async def test_guest_ssh_overflow_holds_the_first_intent(
 async def test_observed_guard_keeps_tighter_budgets(guest, requested):
     from hmcpctl.operations.lpar.ownership import authorize_lpar_mutation
 
-    with guest.arm.observe(fixture_data(), guest.hmc, {"detail": {}}):
+    with guest.arm.observe(fixture_data(), guest.hmc, {"membership": {}, "detail": {}}):
         await authorize_lpar_mutation(
             guest.b.hmc, "sys-R1", "source-R1", max_output_bytes=requested
         )
@@ -1596,6 +1674,38 @@ async def test_complete_distinct_systems_admitted(guest, monkeypatch):
     assert await guest.run() == 0
     assert guest.raw_calls.count("POST") == 4
     await guest.recover()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", FEED_FAULTS)
+async def test_scoped_guest_feed_in_admission_and_recovery(guest, fault):
+    guest.feed_fault = fault
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.preflight()
+    guest.b.owner.assert_not_called()
+    guest.feed_fault = None
+    await guest.preflight()
+    assert await guest.run() == 0
+    guest.feed_fault = fault
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", FEED_FAULTS)
+async def test_scoped_guest_feed_prevents_mcp_edit(guest, monkeypatch, fault):
+    await guest.preflight()
+    guest.feed_fault = fault
+    guest.feed_on_write = True
+    guest.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", guest.real_client)
+    monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+    assert await guest.run() == 1
+    assert len(guest.writes) == 1 and "POST" not in guest.raw_calls
+    with pytest.raises(guest.arm.ERRORS):
+        await guest.recover()
+    assert json.loads(guest.receipt.read_text()) == {"held": True}
 
 
 @pytest.mark.asyncio

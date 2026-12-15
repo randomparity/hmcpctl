@@ -13,7 +13,7 @@ from pathlib import Path
 from hmcpctl import _api_inventory as inventory
 from hmcpctl import _api_lifecycle, _api_xml
 from hmcpctl.client import _tls
-from hmcpctl.client.client_lpars import _observe_partition
+from hmcpctl.client.client_lpars import _observe_partition, _PartitionObservation
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources, build_lpar_document
@@ -244,8 +244,10 @@ async def _snapshot(f, hmc_config):
                 hmc, system, bounded=True
             )
             peer = await _guest_peer(hmc, f)
-        if list(seen) != ["detail"]:
-            raise ValueError("ST39 requires one original detail observation")
+        if list(seen) != ["membership", "detail"]:
+            raise ValueError(
+                "ST39 requires membership and one original detail observation"
+            )
         _agreement(peer)
         observed = await processor_move.oracle(hmc, system, [peer], strict=True)
         if observed != processor_move.expected_oracle([peer]):
@@ -579,7 +581,7 @@ def _original(response, path, f, base_url):
     return data, resource
 
 
-_OBSERVATIONS = ["detail", "owner", "GET", "POST"]
+_OBSERVATIONS = ["membership", "detail", "owner", "GET", "POST"]
 
 
 def _expected_state(state, stage):
@@ -604,6 +606,44 @@ def _check_configuration(entry, expected):
         )
 
 
+def _check_guest_member(row, resource, f, require_owner):
+    if row.name != f["name"]:
+        raise ValueError("ST39 guest name differs in the containment feed")
+    if row.state is not None and row.state.casefold() != "running":
+        raise ValueError("ST39 guest is not running in the containment feed")
+    if _api_xml.scalar(resource, "PartitionType") not in (None, "AIX/Linux"):
+        raise ValueError("ST39 guest type differs in the containment feed")
+    require_owner(_api_xml.scalar(resource, "Description") or "", native=False)
+
+
+async def _members(hmc, system, f, require_owner):
+    kind = "LogicalPartition"
+    entries = await inventory._partition_documents(hmc, system, kind, require_body=True)
+    rows = inventory._partition_rows(hmc, entries, system, None, kind)
+    names, numbers = set(), set()
+    found = False
+    for row, resource in rows:
+        if not row.uuid or not row.name or row.name.casefold() in names:
+            raise ValueError("ST39 requires unambiguous partition identities")
+        names.add(row.name.casefold())
+        guest = row.uuid.casefold() == f["uuid"]
+        if inventory.optional_element(resource, UOM_NS, "PartitionID") is not None:
+            number = strict_quantity(
+                _api_xml.scalar(resource, "PartitionID"), whole=True
+            )
+            if number in numbers or (number == f["partition_id"]) != guest:
+                raise ValueError("ST39 containment feed has conflicting partition IDs")
+            numbers.add(number)
+        if guest:
+            _check_guest_member(row, resource, f, require_owner)
+            found = True
+    if not found:
+        raise ValueError(
+            "ST39 requires a contained guest before a native ownership read"
+        )
+    return [dict(row.raw) for row, _ in rows]
+
+
 @contextmanager
 def observe(f, hmc_config, seen, *, state=None):
     """Share one ordered response witness with the in-process MCP server."""
@@ -615,8 +655,19 @@ def observe(f, hmc_config, seen, *, state=None):
         ):
             raise ValueError("ST39 requires one matching guest ownership stamp")
 
+    async def membership(hmc, system):
+        if state is not None and (
+            not state.results or state.results[-1]["tool"] != "guest intent"
+        ):
+            return None
+        if seen:
+            raise ValueError("ST39 guest membership was observed out of order")
+        rows = await _members(hmc, system, f, require_owner)
+        seen["membership"] = {}
+        return rows
+
     def native_owner(description):
-        if list(seen) != ["detail"]:
+        if list(seen) != ["membership", "detail"]:
             raise ValueError("ST39 requires one native ownership read after detail")
         require_owner(description, native=True)
         seen["owner"] = {}
@@ -639,7 +690,8 @@ def observe(f, hmc_config, seen, *, state=None):
     witness = _OwnerWitness(
         f["system_uuid"], f["system_name"], f["uuid"], f["name"], native_owner
     )
-    with _observe_partition(f["uuid"], check), _observe_mutation_owner(witness):
+    observer = _PartitionObservation(f["uuid"], f["system_uuid"], check, membership)
+    with _observe_partition(observer), _observe_mutation_owner(witness):
         yield
 
 

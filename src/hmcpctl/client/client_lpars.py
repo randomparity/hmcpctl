@@ -7,9 +7,10 @@ domain mixin; this module only defines methods for lpars.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET  # nosec B405 - serializes a defusedxml-parsed tree
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -40,15 +41,25 @@ _MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
 
 
 _Observer = Callable[[httpx.Response, str], tuple[dict[str, Any], ET.Element]]
-_OBSERVER: ContextVar[tuple[str, _Observer] | None] = ContextVar(
+
+
+@dataclass(frozen=True)
+class _PartitionObservation:
+    uuid: str
+    system_uuid: str
+    document: _Observer
+    membership: Callable[[LparsClient, str], Awaitable[list[dict[str, Any]] | None]]
+
+
+_OBSERVER: ContextVar[_PartitionObservation | None] = ContextVar(
     "hmcpctl_partition_observer", default=None
 )
 
 
 @contextmanager
-def _observe_partition(uuid: str, observer: _Observer) -> Generator[None]:
+def _observe_partition(observer: _PartitionObservation) -> Generator[None]:
     """Allow an in-process verifier to reject ambiguous documents before reduction."""
-    token = _OBSERVER.set((uuid.casefold(), observer))
+    token = _OBSERVER.set(observer)
     try:
         yield
     finally:
@@ -57,8 +68,8 @@ def _observe_partition(uuid: str, observer: _Observer) -> Generator[None]:
 
 def _observer(uuid: str) -> _Observer | None:
     bound = _OBSERVER.get()
-    if bound and bound[0] == uuid.casefold():
-        return bound[1]
+    if bound and bound.uuid == uuid.casefold():
+        return bound.document
     return None
 
 
@@ -134,6 +145,11 @@ class LparsMixin:
         self: LparsClient, system_uuid: str
     ) -> list[dict[str, Any]]:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
+        bound = _OBSERVER.get()
+        if bound and bound.system_uuid == system_uuid.casefold():
+            observed = await bound.membership(self, system_uuid)
+            if observed is not None:
+                return observed
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/LogicalPartition"
         xml = await self._get(path, "LogicalPartition")
         entries = parse_hmc_feed(xml, path) if xml else []
