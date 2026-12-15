@@ -66,6 +66,7 @@ from live_test.arms import (
     product_netboot,
     profiles,
     provision_boot,
+    running_guest,
     storage_lifecycle,
     storage_resize,
     storage_volume_group,
@@ -239,16 +240,32 @@ def _same_system_dedicated_config(
     return arm if arm is not None and arm.system_name == config.system_name else None
 
 
-def _lpar_config_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
-    """Name the one partition the lpar-config arm (#1345) creates and deletes again."""
+def _lpar_config_verdict(
+    config: live_config.LiveTestConfig, *, guest: bool = False
+) -> ArmVerdict:
+    """Describe the selected ST39 scratch and guest effects."""
+    transition = "scratch deletion" if guest else "SMS"
     arm = _same_system_dedicated_config(config)
     dedicated = (
         f"scratch profile {arm.profile_name}: dedicated slot {arm.drc_index or dedicated_pcie.AUTO_SELECTED_SLOT}; "
         "requires unowned/no-profile baseline; assign through hmc_modify_lpar and restore "
-        "before SMS, then compare all profiles and slot ownership"
+        f"before {transition}, then compare all profiles and slot ownership"
         if arm is not None
         else "dedicated assignment unavailable: requires dedicated settings for this same system"
     )
+    if guest:
+        return ArmVerdict(
+            "lpar-config",
+            True,
+            "running guest release route",
+            (
+                f"managed system {config.system_name}",
+                dedicated,
+                f"one inactive {lpar_config.NAME_PREFIX}<8 hex> scratch partition created, changed and deleted",
+                "separate running guest after cleanup, four resource writes at most, no power actions",
+            ),
+            config.system_name,
+        )
     return ArmVerdict(
         "lpar-config",
         True,
@@ -1550,6 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="predict only the bounded ST41 mapping/RMC investigation",
     )
+    parser.add_argument("--dlpar-sha256")
     parser.add_argument("--packet", type=Path)
     parser.add_argument("--packet-sha256")
     parser.add_argument("--output", type=Path)
@@ -1557,6 +1575,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.group and len(args.group) != 1:
         parser.error("exactly one preflight group may be selected")
     args.group = args.group[0] if args.group else None
+    if args.dlpar_sha256 is not None and (
+        args.group != "lpar-config" or args.skip_hardware or not args.dlpar_sha256
+    ):
+        parser.error("--dlpar-sha256 requires hardware preflight of lpar-config alone")
     if args.output:
         output_groups = [
             group for group, (_, _, required) in _PACKET_PREFLIGHTS.items() if required
@@ -1648,6 +1670,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {refusal}")
         return 1
 
+    if args.dlpar_sha256 is not None:
+        if config is None or not credentials_ok:
+            print("ST39 requires valid configuration and credentials")
+            return 1
+        _print_arms((_lpar_config_verdict(config, guest=True),), {}, None)
+        try:
+            asyncio.run(running_guest.preflight(config, HMCConfig(), args.dlpar_sha256))
+        except running_guest.ERRORS as error:
+            print(f"ST39 guest preflight refused ({type(error).__name__})")
+            return 2
+        print("ST39 candidate-bound guest baseline recorded")
+        return 0
     if args.group in _NATIVE_PREFLIGHTS:
         errors, refusal, configuration_only, failure_prefix, success = (
             _NATIVE_PREFLIGHTS[args.group]

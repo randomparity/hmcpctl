@@ -214,8 +214,18 @@ covers the 45 operations with these arms. It uses
 Check every arm's runbook and mutation list before authorizing the window. Require
 nonempty reference codes on the inventory target, a supported disposable ISO and
 restorable boot order, scratch capacity, same-system dedicated configuration with three eligible unpinned slots, and
-supported DLPAR changes. A genuine activated DLPAR refusal holds qualification,
-including the documented SMS refusal on V10R3.
+a separate [running guest for ST39](#running-guest-release-verification).
+Use `st39-lpar-config` on `boot_order.set` with `pending-boot-string-read-back`.
+Require that same scenario on **both** `lpar.dlpar_mem` and `lpar.dlpar_proc`
+with all seven assertions on each operation.
+
+- `small-change-read-back`, `large-change-read-back`, `no-op-accepted-unchanged`
+  and `empty-request-refused` on inactive scratch.
+- `runtime-increase-read-back` and `runtime-restoration-read-back` on the guest.
+- `independent-recovery-passed` from the private recovery receipt.
+
+The standalone SMS diagnostic cannot qualify. A refusal, skip, partial arm,
+missing readback or unsuccessful recovery holds the window.
 For the [storage arm](#the-storage-arm), arrange explicit operator release of one
 free physical volume for ST42. Set `LIVE_TEST_SCRATCH_PV_NAME` and
 `LIVE_TEST_SCRATCH_VG_NAME` as described there. Without them ST42 skips the
@@ -253,7 +263,7 @@ Dry run validates local configuration but launches no hardware phase or output. 
 JSON contains private mutation descriptions. Save only its `authorization` object in
 a private file; set `authorized` to true and explicitly set `vios_access` to true when
 the listed arms include VIOS baselines. Keep the candidate, entire verification plan,
-arms and mutation boundary unchanged. For the profile and netboot arms, check
+arms and mutation boundary unchanged. For the guest, profile and netboot arms, check
 the effective HMC TLS verification mode (`verify_ssl`) in the mutation description.
 A changed mode requires fresh authorization. The authorization must match exactly.
 Set `WINDOW_AUTHORIZATION` to that file, then invoke once for that authorized attempt:
@@ -982,9 +992,10 @@ snapshot.
 
 ### The lpar-config arm
 
-The lpar-config arm verifies the LPAR configuration, DLPAR and boot-order
-operations (#1345) on one partition it creates and deletes. It changes no other
-partition: every mutating call names that partition's UUID.
+The standalone lpar-config arm verifies configuration, DLPAR and boot order
+on one scratch partition it creates and deletes (#1345). Calling the named
+wrapper with no arguments always selects this diagnostic, even with a guest
+fixture configured. The release route below also uses a separate running guest.
 
 - **Before.** It reads the system's partition names, free processing units and
   free memory (with the memory region size). It creates nothing while a
@@ -1033,6 +1044,72 @@ A teardown that cannot confirm the delete records a FAIL row marked
 token, then run
 `chsysstate -m <system> -r lpar -n <name> -o shutdown --immed` (when it is not
 Not Activated) and `rmsyscfg -r lpar -m <system> -n <name>`.
+
+#### Running guest release verification
+
+Use the authorized release window for this route. The operator provisions a
+disposable, normally owned and unprotected AIX/Linux guest on the same system.
+It must be running with active RMC, both dynamic capabilities, dedicated memory,
+shared processors, Disabled or Suspended profile sync and no pending changes or
+operations. Keep exclusive control through recovery. Use a distinct guest from
+every other fixture, including the profile target, netboot guest and scratch.
+Do not reuse a reserved scratch prefix. Ensure enough free memory and CPU,
+guest headroom and virtual processors. Leave the guest running throughout.
+
+Set the REST port explicitly, including for 443, to exclude implicit fallback.
+In the supplementary file set `LIVE_TEST_DLPAR_FIXTURE` to the absolute physical
+path of a mode-0600 `fixture.json` in a fresh operator-owned mode-0700 directory
+outside Git. No links or other files. Use a different directory from ST77 and
+the window outputs. Supply exactly these JSON fields.
+
+| Fields | Required values |
+| --- | --- |
+| `commit`, `tree` | Full lowercase Git hashes of the clean deployed candidate and its tree |
+| `host`, `system_name`, `system_uuid` | Exact HMC host, configured managed system name and lowercase UUID |
+| `name`, `uuid`, `partition_id` | Exact guest name, lowercase UUID and positive integer ID |
+| `exclusive`, `disposable`, `max_writes` | Two literal booleans `true` and integer `4` |
+| `original_mib`, `target_mib` | Integer MiB, region aligned, target exactly one region higher |
+| `original_units`, `target_units` | Two-place decimal strings, for example `"2.00"` and `"2.10"`, exactly 0.10 apart |
+
+Check the dry-run mutation boundary against the actual destination, account,
+agent, trust settings, guest and values before authorization. The window passes
+the approved digest via `--dlpar-sha256` to hardware preflight, the named arm
+and read-only recovery. Preflight writes `preflight.json`. The arm exclusively
+reserves `results.json` beside it via `--results-file`. No configuration-only
+preflight can authorize dispatch.
+
+For this route ST39 creates scratch with one REST request. It requires the
+requested name and a distinct UUID in both the reply and a fresh scoped read
+before stamping ownership. Uncertain identity or ownership leaves the scratch
+intent for manual inspection. ST39 runs the inactive cases above and deletes
+the confirmed scratch partition without power actions.
+Only after cleanup and baseline comparison does it increase and restore memory,
+then increase and restore shared processor units. It journals each intent
+durably before transport. The response must already agree with the intended
+resource values. A delayed or contradictory reply stops the sequence even if a
+later read agrees. Each step requires fresh agreement between partition
+state and independent CLI runtime reads. Guest REST reads must report shared
+configured, current and runtime processor modes and matching current and runtime
+entitlement. Guest reads and write responses must preserve the original
+capping mode, shared pool ID and uncapped weight, including agreement across
+configured, current and runtime fields where applicable. A profile-scope
+warning is expected with sync disabled. The settings must still agree at each step.
+
+If interrupted, preserve the entire private directory, including any
+`results-observations.json` sidecar. Inspect the last guest intent, readback
+and original baseline. Stop writes on any uncertainty. If the window did not
+run recovery, use the exact approved digest and absolute results path once.
+
+```sh
+uv run --no-sync python scripts/live_test_recovery.py --results "$private_results" --dlpar-sha256 "$approved_digest"
+```
+
+Recovery independently checks scratch absence and guest and system restoration.
+It reserves `recovery.json` before reading hardware. A failed first check
+permanently holds this attempt. Later reads are diagnostic only. Reconcile
+manually under separate authorization. Never replay a write or power the guest
+to recover. Preserve every record privately and use a new directory and fresh
+authorization for any later attempt. Only the filtered projection can be shared.
 
 ### The lpar-power arm
 
@@ -1549,7 +1626,7 @@ these sets of them:
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
-| 39 (lpar-config) | any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
+| 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
 | 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
 | 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
 | 41 (lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command) |

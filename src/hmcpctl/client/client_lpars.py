@@ -7,9 +7,13 @@ domain mixin; this module only defines methods for lpars.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET  # nosec B405 - serializes a defusedxml-parsed tree
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
@@ -34,6 +38,39 @@ from .client_resolution import (
 _UOM_NS = "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/"
 _ATOM_NS = "http://www.w3.org/2005/Atom"
 _MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
+
+
+_Observer = Callable[[httpx.Response, str], tuple[dict[str, Any], ET.Element]]
+
+
+@dataclass(frozen=True)
+class _PartitionObservation:
+    uuid: str
+    system_uuid: str
+    document: _Observer
+    membership: Callable[[LparsClient, str], Awaitable[list[dict[str, Any]] | None]]
+
+
+_OBSERVER: ContextVar[_PartitionObservation | None] = ContextVar(
+    "hmcpctl_partition_observer", default=None
+)
+
+
+@contextmanager
+def _observe_partition(observer: _PartitionObservation) -> Generator[None]:
+    """Allow an in-process verifier to reject ambiguous documents before reduction."""
+    token = _OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _OBSERVER.reset(token)
+
+
+def _observer(uuid: str) -> _Observer | None:
+    bound = _OBSERVER.get()
+    if bound and bound.uuid == uuid.casefold():
+        return bound.document
+    return None
 
 
 def _logical_partition_element(root: ET.Element, path: str, raw: str) -> ET.Element:
@@ -108,6 +145,11 @@ class LparsMixin:
         self: LparsClient, system_uuid: str
     ) -> list[dict[str, Any]]:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
+        bound = _OBSERVER.get()
+        if bound and bound.system_uuid == system_uuid.casefold():
+            observed = await bound.membership(self, system_uuid)
+            if observed is not None:
+                return observed
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/LogicalPartition"
         xml = await self._get(path, "LogicalPartition")
         entries = parse_hmc_feed(xml, path) if xml else []
@@ -125,6 +167,17 @@ class LparsMixin:
         None means an empty successful response or no parsed entries; HTTP 404
         and other statuses outside 200/204 raise HMCError.
         """
+        if observe := _observer(uuid):
+            _reject_non_uuid_path_argument("uuid", uuid)
+            path = f"/rest/api/uom/LogicalPartition/{uuid}"
+            response = await self._request_with_uuid_path_arguments(
+                "GET",
+                path,
+                uuid_path_arguments={"uuid": uuid},
+                headers=self._uom_headers("LogicalPartition"),
+            )
+            entry, _ = observe(response, path)
+            return entry
         return await self.get_uom("LogicalPartition", uuid)
 
     async def find_partition_by_name(
@@ -254,6 +307,11 @@ class LparsMixin:
         # The HMC rejects auto-generated ns0/ns1 prefixes despite equivalent URIs.
         ET.register_namespace("", _UOM_NS)
         ET.register_namespace("atom", _ATOM_NS)
+        if observe := _observer(lpar_uuid):
+            _, checked = observe(got, path)
+            if _parse is None:
+                # Re-decoding got.text could corrupt unrelated fields on a whole-document POST.
+                return checked, etag
         if _parse is not None:
             return _parse(got, path), etag
         try:
@@ -339,6 +397,10 @@ class LparsMixin:
             raise LparUpdateError(
                 f"POST {path} failed", "unknown", response.status_code, response.text
             )
+        if observe := _observer(lpar_uuid):
+            entry, _ = observe(response, path)
+            if _parse is None:
+                return entry
         if _parse is not None:
             if not response.content or response.status_code == 202:
                 return None

@@ -1211,6 +1211,7 @@ _UUID_UOM_REQUEST_SITES = {
     "client_cluster.ClusterMixin.delete_logical_unit": "cluster_uuid",
     "client_lpars.LparsMixin.create_logical_partition": "system_uuid",
     "client_lpars.LparsMixin.delete_logical_partition": "lpar_uuid",
+    "client_lpars.LparsMixin.get_logical_partition": "uuid",
     "client_lpars.LparsMixin.list_logical_partitions": "system_uuid",
     "client_lpars.LparsMixin.read_logical_partition_document": "lpar_uuid",
     "client_lpars.LparsMixin.update_logical_partition": "lpar_uuid",

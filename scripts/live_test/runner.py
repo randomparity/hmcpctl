@@ -60,7 +60,7 @@ import json
 import os
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -491,6 +491,8 @@ class RunState:
     group: str | None = None
     hmc_config: HMCConfig | None = None
     checkpoint: Callable[[], None] | None = None
+    dlpar_attempt: dict[str, Any] | None = None
+    dlpar_documents: dict[str, dict[str, Any]] = field(default_factory=dict)
     st42_result: str | None = None
     st42_output_owner: str | None = None
     creation_memory_invocation: str | None = None
@@ -1015,7 +1017,9 @@ def _run_private_group(
         os.umask(previous)
 
 
-def _run_from_arguments(argv: list[str] | None = None) -> int:
+def _run_from_arguments(
+    argv: list[str] | None = None, *, dlpar_sha256: str | None = None
+) -> int:
     """Validate arguments, then bootstrap configuration and execute the live run."""
     arguments = _parse_arguments(argv)
     try:
@@ -1068,6 +1072,7 @@ def _run_from_arguments(argv: list[str] | None = None) -> int:
                 results_path=arguments.results_path,
                 group=arguments.group,
                 detach_probe=arguments.detach_probe,
+                dlpar_sha256=dlpar_sha256,
                 hmc_config=hmc_config,
                 config=config,
                 environment=environment,
@@ -1239,6 +1244,7 @@ async def _execute_run(
     hmc_config: HMCConfig,
     environment: tuple[str, str] | None,
     detach_probe: bool,
+    dlpar_sha256: str | None = None,
 ) -> int:
     try:
         validate_iso_bind_selection(config, subtask_filter, group)
@@ -1301,6 +1307,20 @@ async def _execute_run(
         # The newly reserved file has no artifacts to restore.
         prior_paths = [prior for prior in prior_paths if prior != results_path]
 
+    if dlpar_sha256 is not None:
+        from .arms import running_guest
+
+        try:
+            if group != "lpar-config" or subtask_filter is not None:
+                raise ValueError("select only lpar-config for the guest attempt")
+            state.dlpar_attempt = running_guest.begin(
+                config, hmc_config, dlpar_sha256, Path(results_path)
+            )
+        except running_guest.ERRORS as error:
+            print(f"ST39 refused the guest attempt ({type(error).__name__})")
+            return 1
+        prior_paths = []
+
     for prior in prior_paths:
         if Path(prior).exists():
             restored = _restore_artifacts_from_results(state, hmc_config, prior)
@@ -1324,6 +1344,11 @@ async def _execute_run(
                         partial,
                         detach_probe=detach_probe,
                     ),
+                    **(
+                        {"dlpar_attempt": state.dlpar_attempt}
+                        if state.dlpar_attempt
+                        else {}
+                    ),
                     "config": asdict(state.config),
                     "hmc": hmc_identity(hmc_config),
                     "artifacts": asdict(state.artifacts),
@@ -1332,7 +1357,8 @@ async def _execute_run(
                 indent=2,
                 default=str,
             ),
-            durable=group in {"lpar-netboot", "vg-lifecycle"},
+            durable=group in {"lpar-netboot", "vg-lifecycle"}
+            or state.dlpar_attempt is not None,
             **(
                 {"st42_owner": state.st42_output_owner}
                 if state.st42_output_owner
@@ -1343,17 +1369,28 @@ async def _execute_run(
     state.checkpoint = lambda: write_results(partial=True)
 
     try:
-        async with served_client() as client:
-            state.schemas = await served_schemas(client)
-            for n in tasks:
-                fn = SUBTASKS.get(n)
-                if fn:
-                    if detach_probe and n == 41:
-                        await exercise_detach_probe(client, state)
+        observer = (
+            running_guest.observe(
+                state.dlpar_attempt["fixture"],
+                hmc_config,
+                state.dlpar_documents,
+                state=state,
+            )
+            if state.dlpar_attempt
+            else nullcontext()
+        )
+        with observer:
+            async with served_client() as client:
+                state.schemas = await served_schemas(client)
+                for n in tasks:
+                    fn = SUBTASKS.get(n)
+                    if fn:
+                        if detach_probe and n == 41:
+                            await exercise_detach_probe(client, state)
+                        else:
+                            await fn(client, state)
                     else:
-                        await fn(client, state)
-                else:
-                    state.record(n, "runner", "FAIL", f"Unknown sub-task {n}")
+                        state.record(n, "runner", "FAIL", f"Unknown sub-task {n}")
     except BaseException:
         # An interrupted run is the one whose operator needs the ST0 baseline and
         # the run marker to restore by hand, so persist what was gathered before

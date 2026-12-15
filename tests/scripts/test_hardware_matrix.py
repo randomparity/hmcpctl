@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from lpar.test_processor_move import boundary  # noqa: F401 — offline REST fixture
 
 ROOT = Path(__file__).parents[2]
 REFERENCE = "https://github.com/randomparity/hmcpctl/issues/2264#issuecomment-123"
@@ -1667,7 +1668,9 @@ async def _record_release_jobs(state):
 
 @pytest.mark.asyncio
 async def test_source_backed_release_route_qualifies_only_complete_generated_evidence(
-    monkeypatch, candidate
+    monkeypatch,
+    candidate,
+    boundary,  # noqa: F811 — pytest fixture
 ):
     matrix = _matrix(monkeypatch)
     from live_test import runner
@@ -1720,14 +1723,39 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     )
     assert len({item["operation"] for item in requirements}) == 45
     selected = dict(plan(sha), arms=list(states), requirements=requirements)
+    with pytest.raises(matrix.MatrixError):
+        matrix.validate_plan(selected, root, sha)
+    from test_live_running_guest import REQUIRED, attempt
+
+    for item in requirements:
+        if item["operation"] in {"lpar.dlpar_mem", "lpar.dlpar_proc"}:
+            item["assertions"] = list(REQUIRED)
+    guest = attempt(monkeypatch, root.parent, boundary, sha)
+    await guest.preflight()
+    assert await guest.run() == 0
+    with pytest.raises(matrix.MatrixError):
+        matrix.generate_matrix(guest.results, root)
+    await guest.recover()
     matrices = [
-        matrix.generate_matrix(_write_recorded_state(root, sha, state, group), root)
+        matrix.generate_matrix(
+            guest.results
+            if group == "lpar-config"
+            else _write_recorded_state(root, sha, state, group),
+            root,
+        )
         for group, state in states.items()
     ]
     coverage = matrix.qualify(selected, matrices, root)
     assert coverage["matrices"] == matrices
     assert "unfiltered" not in json.dumps(coverage)
 
+    _check_guest_requirements(matrix, root, selected, matrices, guest.digest)
+    standalone = matrices.copy()
+    standalone[list(states).index("lpar-config")] = matrix.generate_matrix(
+        _write_recorded_state(root, sha, states["lpar-config"], "lpar-config"), root
+    )
+    with pytest.raises(matrix.MatrixError):
+        matrix.qualify(selected, standalone, root)
     refused = await _run_dedicated(
         monkeypatch, DedicatedHMC(activated_dlpar_refused=True), drc=""
     )
@@ -1739,6 +1767,38 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     with pytest.raises(matrix.MatrixError, match="failed/skipped"):
         matrix.qualify(selected, rejected, root)
 
+    _check_profile_and_netboot_requirements(matrix, root, selected, matrices)
+
+
+def _check_guest_requirements(matrix, root, selected, matrices, digest):
+    requirements = selected["requirements"]
+    sha = selected["candidate"]
+    guest_index = selected["arms"].index("lpar-config")
+    guest_matrix = matrices[guest_index]
+    assert "source-R1" not in json.dumps(guest_matrix)
+    assert digest not in json.dumps(guest_matrix)
+    for operation in ("lpar.dlpar_mem", "lpar.dlpar_proc", "boot_order.set"):
+        row = next(item for item in requirements if item["operation"] == operation)
+        for assertion in row["assertions"]:
+            weaker = copy.deepcopy(selected)
+            weaker["requirements"][requirements.index(row)]["assertions"].remove(
+                assertion
+            )
+            with pytest.raises(matrix.MatrixError):
+                matrix.validate_plan(weaker, root, sha)
+            altered = copy.deepcopy(matrices)
+            proof = next(
+                item
+                for item in altered[guest_index]["observations"]
+                if item["operation"] == operation
+            )
+            proof["assertions"].remove(assertion)
+            with pytest.raises(matrix.MatrixError):
+                matrix.qualify(selected, altered, root)
+
+
+def _check_profile_and_netboot_requirements(matrix, root, selected, matrices):
+    sha = selected["candidate"]
     for index in (-1, -2):
         for key, value in (
             ("assertions", ["original-baseline-restored"]),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import shlex
 from copy import deepcopy
 from decimal import Decimal, localcontext
@@ -261,6 +262,47 @@ def _peers(peers: Any) -> list[dict[str, Any]]:
     return peers
 
 
+def require_owner_row(description: str, *, native: bool) -> None:
+    if native:
+        suffix = "\r\n" if description.endswith("\r\n") else "\n"
+        description = description.removesuffix(suffix)
+    if (
+        not description.isprintable()
+        or (native and not description.isascii())
+        or description.count("[hmcpctl") != 1
+    ):
+        raise ValueError("ST39 requires one matching guest ownership stamp on one line")
+
+
+async def admit_peer(
+    hmc: HMCClient,
+    system_name: str,
+    endpoint: tuple[str, Any],
+    protected_names: list[str],
+    *,
+    strict_owner: bool = False,
+) -> dict[str, Any]:
+    kind, raw = endpoint
+    peer = _snapshot(_encoded(raw))
+    _fixture(peer)
+    if kind != "LogicalPartition" or peer["name"] in protected_names:
+        raise ValueError("ST61 refuses protected or non-LPAR fixtures")
+    if strict_owner:
+        description = await get_lpar_description(
+            hmc.config, system_name, peer["name"], max_output_bytes=65536
+        )
+    else:
+        description = await get_lpar_description(hmc.config, system_name, peer["name"])
+    owner = authorize_lpar_ownership_description(
+        hmc, system_name, peer["name"], description, operation="lpar-mutation"
+    )
+    if owner != (hmc.config.agent_id or "hmcpctl"):
+        raise ValueError("ST61 requires an explicit matching ownership stamp")
+    if strict_owner:
+        require_owner_row(description, native=True)
+    return peer
+
+
 async def admit(
     hmc: HMCClient,
     system_uuid: str,
@@ -268,20 +310,15 @@ async def admit(
     selectors: list[str],
     protected_names: list[str],
 ) -> list[dict[str, Any]]:
-    peers = []
-    for selector in selectors:
-        kind, raw = await _read_endpoint(hmc, system_uuid, system_name, selector)
-        peer = _snapshot(_encoded(raw))
-        _fixture(peer)
-        if kind != "LogicalPartition" or peer["name"] in protected_names:
-            raise ValueError("ST61 refuses protected or non-LPAR fixtures")
-        description = await get_lpar_description(hmc.config, system_name, peer["name"])
-        owner = authorize_lpar_ownership_description(
-            hmc, system_name, peer["name"], description, operation="lpar-mutation"
+    peers = [
+        await admit_peer(
+            hmc,
+            system_name,
+            await _read_endpoint(hmc, system_uuid, system_name, selector),
+            protected_names,
         )
-        if owner != (hmc.config.agent_id or "hmcpctl"):
-            raise ValueError("ST61 requires an explicit matching ownership stamp")
-        peers.append(peer)
+        for selector in selectors
+    ]
     return _peers(peers)
 
 
@@ -331,8 +368,22 @@ def expected_oracle(peers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return observed
 
 
+def strict_quantity(value: object, *, whole: bool = False) -> Decimal | int:
+    # Decimal also accepts underscores, exponents and Unicode digit aliases.
+    grammar = r"[0-9]+" if whole else r"[0-9]+(?:[.][0-9]+)?"
+    if not isinstance(value, str) or not re.fullmatch(grammar, value):
+        raise ValueError("ST39 requires an unsigned ASCII decimal quantity")
+    return bounded_processor_number(value, whole=whole)
+
+
+def check_cpu_row(row: dict[str, str]) -> None:
+    for key in _FIELDS:
+        if key not in ("lpar_name", "curr_proc_mode", "pend_proc_mode"):
+            strict_quantity(row[key], whole="proc_units" not in key)
+
+
 async def oracle(
-    hmc: HMCClient, system: str, peers: list[dict[str, Any]]
+    hmc: HMCClient, system: str, peers: list[dict[str, Any]], *, strict: bool = False
 ) -> list[dict[str, Any]]:
     observed = []
     for peer in peers:
@@ -352,6 +403,8 @@ async def oracle(
             if len(rows) != 1 or len(rows[0]) != len(_FIELDS):
                 raise ValueError("ST61 independent CPU oracle requires eighteen fields")
             cpu: dict[str, Any] = dict(zip(_FIELDS, rows[0], strict=True))
+            if strict:
+                check_cpu_row(cpu)
             for key, value in cpu.items():
                 if key in ("lpar_name", "curr_proc_mode", "pend_proc_mode"):
                     continue
@@ -367,7 +420,8 @@ async def oracle(
                 raise ValueError(
                     "ST61 independent memory oracle requires dedicated memory"
                 )
-            values = [int(bounded_processor_number(c, whole=True)) for c in cells[:5]]
+            number_cell = strict_quantity if strict else bounded_processor_number
+            values = [int(number_cell(c, whole=True)) for c in cells[:5]]
             if (
                 cpu["lpar_id"] != number
                 or values[0] != number

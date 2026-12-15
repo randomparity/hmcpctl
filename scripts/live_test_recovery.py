@@ -86,6 +86,7 @@ from live_test.arms import (
     processor_sharing_weight,
     product_netboot,
     provision_boot,
+    running_guest,
     storage_lifecycle,
     storage_resize,
     storage_volume_group,
@@ -322,6 +323,7 @@ def _recovery_parser() -> argparse.ArgumentParser:
         help="the run's results document (default: %(default)s)",
     )
     source_packets = parser.add_mutually_exclusive_group()
+    source_packets.add_argument("--dlpar-sha256")
     source_packets.add_argument(
         "--paging-switchover",
         action="store_true",
@@ -621,9 +623,30 @@ def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     return 1 if findings else 0
 
 
+def _guest_settings():
+    with live_config.startup_inputs():
+        return live_config.LiveTestConfig.from_env_file(), runner._bootstrap_config()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _recovery_parser()
     args = parser.parse_args(argv)
+    if args.dlpar_sha256 is not None:
+        if args.output or args.packet_sha256 or not args.dlpar_sha256:
+            parser.error("supply only --results and --dlpar-sha256 for ST39")
+        try:
+            asyncio.run(
+                running_guest.recover(
+                    args.dlpar_sha256, args.results, load_settings=_guest_settings
+                )
+            )
+        except running_guest.ERRORS as error:
+            print(
+                f"ST39 held ({type(error).__name__}). Preserve the journal and reconcile manually."
+            )
+            return 2
+        print("ST39 independent guest and scratch recovery passed")
+        return 0
     for delegate in (
         procedures.delegate_procedure_recovery,
         procedures.delegate_packet_recovery,
@@ -646,6 +669,8 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(document, dict):
         print(f"ERROR: not a result document: {args.results}", file=sys.stderr)
         return 2
+    if "dlpar_attempt" in document:
+        parser.error("ST39 running guest recovery requires --dlpar-sha256")
     st42 = _st42_verdict(document, args.results, custody_error)
     if st42 is not None:
         return st42

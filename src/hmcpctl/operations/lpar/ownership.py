@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +43,56 @@ if TYPE_CHECKING:
 __all__ = ["list_lpar_ownership", "set_lpar_ownership_description"]
 
 _logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _OwnerWitness:
+    system_uuid: str
+    system_name: str
+    lpar_uuid: str
+    lpar_name: str
+    observe: Callable[[str], None]
+
+
+def _observed_system_pair(row: object) -> tuple[str, str]:
+    if not isinstance(row, dict):
+        raise TypeError("Invalid managed-system summary")
+    uuid, name = row.get("UUID"), row.get("SystemName")
+    if not isinstance(uuid, str) or not isinstance(name, str):
+        raise TypeError("Incomplete managed-system summary")
+    if not is_uuid(uuid) or not name or not name.isprintable() or name != name.strip():
+        raise ValueError("Invalid managed-system UUID or name")
+    return uuid.lower(), name
+
+
+async def _require_observed_system(
+    hmc: HMCClient, system_uuid: str, system_name: str
+) -> None:
+    systems: dict[str, str] = {}
+    names: set[str] = set()
+    for row in await hmc._system_summaries(require_complete=True):
+        uuid, name = _observed_system_pair(row)
+        if uuid in systems or name.casefold() in names:
+            raise ValueError("Duplicated managed-system identity")
+        systems[uuid] = name
+        names.add(name.casefold())
+    if names.intersection(systems) or systems.get(system_uuid) != system_name:
+        raise ValueError("Observed guest requires one matching REST system identity")
+
+
+_OWNER_WITNESS: ContextVar[_OwnerWitness | None] = ContextVar(
+    "hmcpctl_owner_witness", default=None
+)
+
+
+@contextmanager
+def _observe_mutation_owner(witness: _OwnerWitness) -> Generator[None]:
+    """Allow an in-process verifier to require stronger evidence for one guest."""
+    token = _OWNER_WITNESS.set(witness)
+    try:
+        yield
+    finally:
+        _OWNER_WITNESS.reset(token)
 
 
 def _fleet_within_discovery_bound(systems: list[Any], lpar_label: str) -> list[Any]:
@@ -574,6 +627,12 @@ async def authorize_lpar_mutation(
     if ownership_override:
         _audit_lpar_ownership_override(hmc, system_name, lpar_name)
         return
+    witness = _OWNER_WITNESS.get()
+    observe = None
+    if witness and (witness.system_name, witness.lpar_name) == (system_name, lpar_name):
+        observe = witness.observe
+    if observe is not None and (max_output_bytes is None or max_output_bytes > 65536):
+        max_output_bytes = 65536
     if max_output_bytes is None:
         description = await _read_lpar_description_for_authorization(
             hmc, system_name, lpar_name
@@ -585,6 +644,8 @@ async def authorize_lpar_mutation(
     authorize_lpar_ownership_description(
         hmc, system_name, lpar_name, description, operation="lpar-mutation"
     )
+    if observe is not None:
+        observe(description)
 
 
 async def resolve_lpar_ownership_names(
@@ -594,6 +655,14 @@ async def resolve_lpar_ownership_names(
     lpar_uuid: str,
 ) -> tuple[str, str]:
     """Resolve the CLI names required to read an LPAR ownership token."""
+    witness = _OWNER_WITNESS.get()
+    if witness and witness.lpar_uuid == lpar_uuid.lower():
+        if witness.system_uuid != system_uuid.lower():
+            raise ValueError("Observed guest moved to a different system")
+        await _require_observed_system(hmc, witness.system_uuid, witness.system_name)
+        if await lpar_name_from_uuid(hmc, lpar_uuid) != witness.lpar_name:
+            raise ValueError("Observed guest has a different partition name")
+        return witness.system_name, witness.lpar_name
     system_name = await _resolve_system_name(hmc, system_uuid, system_name_or_uuid)
     lpar_name = await lpar_name_from_uuid(hmc, lpar_uuid)
     if lpar_name is None:

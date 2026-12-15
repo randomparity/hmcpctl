@@ -1,9 +1,9 @@
 """LPAR configuration, DLPAR and boot-order scenarios: the lpar-config arm (#1345).
 
 Subtask 39 creates one run-unique scratch partition, changes its configuration
-through the six operations under test, activates it to SMS for the activated
-DLPAR case, and deletes it. It touches no other partition: every mutating call
-names the scratch partition's UUID.
+through the six operations under test, and deletes it. The standalone diagnostic
+activates scratch to SMS. A bound release run leaves scratch inactive and
+performs the four guest writes after verified cleanup.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from hmcpctl.xmlutil import leaf_text
 from ..observation import Assertion, CallFailure, judge_create_result
 from ..results import field as result_field
 from ..results import resource
-from . import dedicated_pcie
+from . import dedicated_pcie, running_guest
 from .dedicated_pcie import _ABSENCE_REREAD_DELAY_S, partition_not_found
 
 if TYPE_CHECKING:
@@ -614,6 +614,12 @@ async def _read_pools(
     if names is None or procs is None or memory is None:
         return None
     available, _, region = memory.partition(",")
+    if state.dlpar_attempt:
+        running_guest.strict_quantity(procs)
+        running_guest.strict_quantity(available, whole=True)
+        size = running_guest.strict_quantity(region, whole=True)
+        if size != state.dlpar_attempt["baseline"]["region"]:
+            raise ValueError("ST39 scratch memory region differs from preflight")
     if not region.strip().isdigit():
         return None
     pools = _Pools(frozenset(names.splitlines()), procs, available.strip())
@@ -1189,7 +1195,38 @@ def _accept_inactive_fixture(
     run.created = True
 
 
+async def _bound_scratch(client: Client, state: RunState, run: _Run) -> bool:
+    state.record(
+        SUBTASK, "scratch intent", "PASS", {"name": run.name, "caller_token": run.token}
+    )
+    assert state.checkpoint is not None
+    state.checkpoint()
+    try:
+        run.uuid = await running_guest.create_scratch(state, run, RESOURCES)
+        if (
+            not run.uuid
+            or await _token_of(client, state, run, run.uuid) != run.token
+            or await _token_of(client, state, run, run.name) != run.token
+            or await _lpar_state(client, state, run) != _NOT_ACTIVATED
+        ):
+            raise ValueError("ST39 scratch verification failed")
+    except running_guest.ERRORS as error:
+        state.record(
+            SUBTASK,
+            "scratch creation",
+            "FAIL",
+            f"MANUAL RECOVERY REQUIRED: inspect the scratch intent ({type(error).__name__})",
+        )
+        return False
+    # Only a proven identity may reach teardown. Never adopt by name on uncertainty.
+    run.create_attempted = run.created = True
+    state.record(SUBTASK, "scratch creation", "PASS", {"uuid": run.uuid})
+    return True
+
+
 async def _create(client: Client, state: RunState, run: _Run) -> bool:
+    if state.dlpar_attempt:
+        return await _bound_scratch(client, state, run)
     run.create_attempted = True
     st, data = await state.call(
         client,
@@ -1330,7 +1367,9 @@ def _pools_data(pools: _Pools) -> dict[str, Any]:
     }
 
 
-def _observe(state: RunState, run: _Run, cleanup: str) -> None:
+def _observe(
+    state: RunState, run: _Run, cleanup: str, *, restored: bool = False
+) -> None:
     """The resource observations, at literal call sites the scenario-gap and
     assertion-id guards can read."""
     state.record_verified(
@@ -1376,6 +1415,14 @@ def _observe(state: RunState, run: _Run, cleanup: str) -> None:
                 "empty-request-refused",
                 run.held.get("lpar.dlpar_mem:empty-request-refused", False),
             ),
+            *(
+                [
+                    Assertion("runtime-increase-read-back", restored),
+                    Assertion("runtime-restoration-read-back", restored),
+                ]
+                if state.dlpar_attempt
+                else []
+            ),
         ],
         cleanup=cleanup,
         data=run.data.get("hmc_dlpar_mem"),
@@ -1401,6 +1448,14 @@ def _observe(state: RunState, run: _Run, cleanup: str) -> None:
             Assertion(
                 "empty-request-refused",
                 run.held.get("lpar.dlpar_proc:empty-request-refused", False),
+            ),
+            *(
+                [
+                    Assertion("runtime-increase-read-back", restored),
+                    Assertion("runtime-restoration-read-back", restored),
+                ]
+                if state.dlpar_attempt
+                else []
             ),
         ],
         cleanup=cleanup,
@@ -1471,6 +1526,37 @@ def _observe_identity(state: RunState, run: _Run, cleanup: str) -> None:
     )
 
 
+async def _release_guest(
+    client: Client, state: RunState, run: _Run, cleanup: str
+) -> bool:
+    required = [
+        f"{op}:{item}"
+        for op in ("lpar.dlpar_mem", "lpar.dlpar_proc")
+        for item in running_guest.INACTIVE
+    ]
+    if (
+        cleanup != "passed"
+        or not all(run.held.values())
+        or not all(run.held.get(key) for key in required)
+        or any(row["status"] != "PASS" for row in state.results)
+    ):
+        state.record(
+            SUBTASK, "scratch gate", "FAIL", "ST39 stopped before guest writes"
+        )
+        return False
+    try:
+        await running_guest.exercise(client, state)
+    except running_guest.ERRORS as error:
+        state.record(
+            SUBTASK,
+            "guest sequence",
+            "FAIL",
+            f"Stopped ({type(error).__name__}). Preserve the journal and reconcile manually.",
+        )
+        return False
+    return True
+
+
 async def exercise_lpar_config(client: Client, state: RunState) -> None:
     print("\n=== ST39: LPAR configuration, DLPAR and boot order (issue #1345) ===")
     if state.group != GROUP:
@@ -1486,6 +1572,8 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
         state.skip(SUBTASK, "lpar-config arm", "the system baseline did not read")
         return
     baseline, region = read
+    if state.dlpar_attempt:
+        await running_guest.before_scratch(state, baseline, region)
     state.record(SUBTASK, "system baseline", "PASS", _pools_data(baseline))
     if stranded := scratch_partitions(baseline.names):
         state.skip(
@@ -1510,17 +1598,24 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
             await _processor_cases(client, state, run)
             await _rename_case(client, state, run)
             await _boot_cases(client, state, run)
-            await _activated_cases(client, state, run)
+            if not state.dlpar_attempt:
+                await _activated_cases(client, state, run)
     finally:
-        await _teardown(client, state, run)
+        await _teardown(client, state, run, inactive_only=bool(state.dlpar_attempt))
     same = await _compare(client, state, run, baseline)
     dedicated_same = await _dedicated_compare(client, state, run)
     same = same and dedicated_same
     if run.created:
         cleanup = "passed" if run.deleted and same else "failed"
-        _observe(state, run, cleanup)
-        _observe_identity(state, run, cleanup)
-        _observe_dedicated(state, run, cleanup)
+        if state.dlpar_attempt:
+            _observe_identity(state, run, cleanup)
+            _observe_dedicated(state, run, cleanup)
+            restored = await _release_guest(client, state, run, cleanup)
+            _observe(state, run, cleanup, restored=restored)
+        else:
+            _observe(state, run, cleanup)
+            _observe_identity(state, run, cleanup)
+            _observe_dedicated(state, run, cleanup)
 
 
 async def _settings_cases(client: Client, state: RunState, run: _Run) -> bool:

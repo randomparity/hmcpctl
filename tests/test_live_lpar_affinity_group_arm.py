@@ -68,6 +68,7 @@ def target(monkeypatch):
         group=GROUP,
         hmc_config=HMCConfig.from_mapping({}),
         config=SimpleNamespace(system_name="system"),
+        dlpar_attempt=None,
         skip=Mock(),
         record=Mock(),
         record_verified=Mock(),

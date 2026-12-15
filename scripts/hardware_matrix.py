@@ -16,6 +16,7 @@ from typing import Any
 
 import hardware_history as history
 from capability_evidence import registry, schema
+from live_test.arms import running_guest
 
 CORE_SOURCE = "docs/adr/0454-consumer-driven-release-verification.md"
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,17 +143,28 @@ def tokens(value: object, pattern: re.Pattern[str], label: str) -> list[str]:
 
 
 _RELEASE_PROOFS = {
+    **{
+        operation: (
+            identifier,
+            "lpar-config",
+            "st39-lpar-config",
+            (*assertions, running_guest.RECOVERY)
+            if operation.startswith("lpar.dlpar_")
+            else assertions,
+        )
+        for operation, (identifier, assertions) in running_guest.PROOFS.items()
+    },
     "lpar_profile.save_current": (
         "st46-hmc-save-current-partition-profile",
         "partition-profiles",
         "st46-partition-profile-lifecycle",
-        "fresh-profile-saved",
+        ("fresh-profile-saved",),
     ),
     "lpar.power_on": (
         "st77-hmc-power-on-lpar",
         "lpar-netboot",
         "st77-product-netboot",
-        "network-boot-started",
+        ("network-boot-started",),
     ),
 }
 
@@ -197,17 +209,17 @@ def validate_plan(document: object, root: Path, candidate: str) -> dict[str, Any
         {operation for operation, _ in seen} == core,
         "plan must exactly cover candidate core",
     )
-    for operation, (_, arm, scenario, assertion) in _RELEASE_PROOFS.items():
+    for operation, (_, arm, scenario, assertions) in _RELEASE_PROOFS.items():
         if operation in core:
             require(
                 arm in arms
                 and any(
                     row["operation"] == operation
                     and row["scenario"] == scenario
-                    and assertion in row["assertions"]
+                    and set(assertions) <= set(row["assertions"])
                     for row in value["requirements"]
                 ),
-                f"plan needs {arm} and {assertion} for {scenario}",
+                f"plan needs {arm} and {', '.join(assertions)} for {scenario}",
             )
     return value
 
@@ -438,7 +450,7 @@ def qualify(
         )
         for proof in value["observations"]:
             if proof["operation"] in _RELEASE_PROOFS:
-                identifier, arm, scenario, assertion = _RELEASE_PROOFS[
+                identifier, arm, scenario, assertions = _RELEASE_PROOFS[
                     proof["operation"]
                 ]
                 if proof["scenario"] == scenario:
@@ -446,7 +458,7 @@ def qualify(
                         value["group"] == arm
                         and proof["id"] == identifier
                         and proof["cleanup"] == "passed"
-                        and assertion in proof["assertions"],
+                        and set(assertions) <= set(proof["assertions"]),
                         "missing named release proof",
                     )
         observations.extend(value["observations"])
@@ -819,6 +831,25 @@ def _project_run_observations(
     return projected, recordings
 
 
+def _project_guest_recovery(results, document, observations, projected):
+    reserved = {*running_guest.RUNTIME, running_guest.RECOVERY}
+    if "dlpar_attempt" not in document:
+        require(
+            not any(reserved.intersection(row["assertions"]) for row in projected),
+            "activated ST39 assertions require an independently recovered guest attempt",
+        )
+        return
+    try:
+        running_guest.verify_receipt(results, document, observations)
+    except running_guest.ERRORS as error:
+        raise MatrixError(
+            "ST39 requires a matching independent recovery receipt"
+        ) from error
+    for row in projected:
+        if row["operation"] in {"lpar.dlpar_mem", "lpar.dlpar_proc"}:
+            row["assertions"] = [*row["assertions"], running_guest.RECOVERY]
+
+
 def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     from live_test import runner
 
@@ -853,6 +884,8 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     projected, recordings = _project_run_observations(
         rows, observations, run, finished_time
     )
+    if run["group"] == "lpar-config":
+        _project_guest_recovery(results, document, observations, projected)
     outcomes = []
     for result in rows:
         tool = str(result.get("tool", "")).split(" (")[0]
