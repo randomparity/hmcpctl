@@ -852,11 +852,19 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(
-    ("returncode", "surviving_group"),
-    [(0, False), (None, True), (0, True)],
+    ("platform", "returncode", "wait_result", "group"),
+    [
+        ("linux", 0, None, "gone"),
+        ("linux", None, None, "live"),
+        ("darwin", 0, None, "live"),
+        ("darwin", None, 0, "gone"),
+        ("darwin", None, 0, "live"),
+        ("darwin", None, 0, "denied"),
+        ("darwin", None, None, "live"),
+    ],
 )
 def test_stop_distinguishes_exited_leader_from_live_group(
-    monkeypatch, returncode, surviving_group
+    monkeypatch, platform, returncode, wait_result, group
 ):
     from unittest.mock import Mock
 
@@ -864,27 +872,43 @@ def test_stop_distinguishes_exited_leader_from_live_group(
 
     process = Mock(pid=1234)
     process.poll.return_value = returncode
+    if wait_result is None:
+        process.wait.side_effect = subprocess.TimeoutExpired("child", 0.1)
+    else:
+        process.wait.return_value = wait_result
     signals = []
     denied = PermissionError("group signal denied")
+    monkeypatch.setattr(command.sys, "platform", platform)
 
     def kill_group(pid, sig):
         assert pid == process.pid
         signals.append(sig)
         if sig:
             raise denied
-        if not surviving_group:
+        if group == "denied":
+            raise PermissionError("cannot verify group")
+        if group == "gone":
             raise ProcessLookupError
 
     monkeypatch.setattr(command.os, "killpg", kill_group)
-    if surviving_group:
+    if group != "gone":
         with pytest.raises(PermissionError) as error:
             command.Execution.stop(process, command.signal.SIGKILL)
-        assert error.value is denied
+        if group == "live":
+            assert error.value is denied
+        else:
+            assert str(error.value) == "cannot verify group"
     else:
         command.Execution.stop(process, command.signal.SIGKILL)
     process.poll.assert_called_once_with()
+    if platform == "darwin" and returncode is None:
+        process.wait.assert_called_once_with(timeout=0.1)
+    else:
+        process.wait.assert_not_called()
     assert signals == (
-        [command.signal.SIGKILL] if returncode is None else [command.signal.SIGKILL, 0]
+        [command.signal.SIGKILL, 0]
+        if returncode is not None or wait_result is not None
+        else [command.signal.SIGKILL]
     )
 
 
