@@ -9,12 +9,6 @@ See [release preparation](docs/development.md#docs-and-changelog).
 
 ## [Unreleased]
 
-### Changed
-
-- Release verification now requires ST39 runtime memory and shared processor
-  changes and restoration on a separate authorized guest, followed by independent
-  read-only recovery. The standalone firmware diagnostic is unchanged (#2311).
-
 The Unreleased comparison and 0.3.0 release links depend on publication of v0.3.0.
 Until then, see
 [changes since v0.2.0](https://github.com/randomparity/hmcpctl/compare/v0.2.0...HEAD).
@@ -199,6 +193,9 @@ The second group has none recorded. Use `hmcpctl capabilities --json` for dates 
 
 ### Changed
 
+- ST39 release verification now requires a separate authorized running guest
+  to test increases and restoration of memory and shared processor entitlement.
+  Recovery independently checks the guest without writing to it (#2311).
 - MCP `tools/list` now exposes permitted core tools. The full catalog still includes
   non-core tools. Clients can call permitted tools by name or use `hmc_invoke_tool`
   for eligible targets. Gateway access still requires a grant.
@@ -232,6 +229,18 @@ The second group has none recorded. Use `hmcpctl capabilities --json` for dates 
 
 ### Fixed
 
+- The Python API compares UUIDs case-insensitively in partition-scoped
+  Ethernet and virtual SCSI adapter `SELF` links (#2306).
+- When saving a new LPAR profile, hmcpctl can recognize success with only
+  `returnCode=0` in the job results. The job must match the request, and
+  readback must identify the new profile by name and UUID (#1867).
+- On inactive partitions, the Python API can add the first Ethernet adapter
+  or verify a saved profile when the HMC returns HTTP 204 for an empty adapter
+  collection. It requires independent confirmation from the HMC CLI over SSH
+  for each empty Ethernet or virtual SCSI inventory (#2309).
+- On macOS, the release runner briefly waits for an exiting child after a
+  permission error while stopping its process group. It still reports the
+  error unless it can confirm the group is gone (#2279).
 - Provisioning can widen the reference-code search when newer codes crowd out the
   pre-boot baseline. An incomplete history without boot evidence requires operator
   attention (ADR 0388).
