@@ -399,11 +399,16 @@ class Execution:
             os.killpg(process.pid, sig)
         except ProcessLookupError:
             return
-        except PermissionError:
-            # Darwin reports EPERM for a group whose only member is an unreaped
-            # zombie. Reap the leader, then check for surviving group members.
+        except PermissionError as denied:
+            # Darwin can report EPERM just before the exiting leader is
+            # reapable. Its exit alone does not prove the group is empty.
             if process.poll() is None:
-                raise
+                if sys.platform != "darwin":
+                    raise
+                try:
+                    process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    raise denied from None
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
