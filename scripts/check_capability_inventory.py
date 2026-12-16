@@ -286,18 +286,25 @@ def _validate_rows(
             errors.append(f"row {identity}: source_units must be a non-empty array")
             continue
         for ref in refs:
+            if not isinstance(ref, str):
+                errors.append(f"row {identity}: source unit refs must be strings")
+                continue
             if ref not in units:
                 errors.append(f"row {identity}: unknown source unit {ref!r}")
-            elif isinstance(ref, str):
+            else:
                 accounted[ref] += 1
         disposition = row.get("disposition")
+        if not isinstance(disposition, dict):
+            errors.append(f"row {identity}: invalid disposition")
+            continue
+        disposition_kind = disposition.get("kind")
         if (
-            not isinstance(disposition, dict)
-            or disposition.get("kind") not in DISPOSITIONS
+            not isinstance(disposition_kind, str)
+            or disposition_kind not in DISPOSITIONS
         ):
             errors.append(f"row {identity}: invalid disposition")
             continue
-        kind = str(disposition["kind"])
+        kind = disposition_kind
         if kind == "coverage-child":
             issue = disposition.get("issue")
             if not isinstance(issue, int) or issue < 1:
@@ -326,7 +333,11 @@ def _validate_rows(
             continue
         if accounting.get("kind") == "row":
             row_id = accounting.get("id")
-            if row_id not in rows:
+            if not isinstance(row_id, str):
+                errors.append(
+                    f"source unit {identity}: accounting row id must be a string"
+                )
+            elif row_id not in rows:
                 errors.append(
                     f"source unit {identity}: unknown accounting row {row_id!r}"
                 )
