@@ -17,7 +17,6 @@ ST9: no later mutation runs.
 from __future__ import annotations
 
 import csv
-import io
 import re
 import secrets
 import shlex
@@ -377,7 +376,12 @@ def _csv_rows(text: str, fields: str) -> list[dict[str, str]] | None:
     names = fields.split(",")
     if text.strip() == "No results were found.":
         return []
-    rows = [row for row in csv.reader(io.StringIO(text)) if row]
+    try:
+        rows = [
+            next(csv.reader([line], strict=True)) for line in text.splitlines() if line
+        ]
+    except csv.Error:
+        return None
     if not rows or any(len(row) != len(names) for row in rows):
         return None
     return [dict(zip(names, row, strict=True)) for row in rows]
@@ -417,12 +421,15 @@ def _server_rows(
 
 
 def _slot_row_readable(row: Mapping[str, str]) -> bool:
-    """Check the selection fields before a filtered listing can prove absence."""
+    """Check each record before a filtered listing can prove absence."""
+    name = row.get("lpar_name")
+    if not isinstance(name, str) or not name.strip():
+        return False
     if row.get("adapter_type") not in ("client", "server"):
         return False
-    for field in ("lpar_id", "slot_num", "remote_lpar_id"):
+    for field in ("lpar_id", "slot_num", "remote_lpar_id", "remote_slot_num"):
         value = row.get(field)
-        if field == "remote_lpar_id" and value == "any":
+        if field.startswith("remote_") and value == "any":
             continue
         if not isinstance(value, str) or not re.fullmatch(r"0|[1-9][0-9]*", value):
             return False
@@ -505,6 +512,15 @@ def _storage_number(value: object) -> str | None:
     return None if number is None else str(number)
 
 
+def _mapping_readable(row: object) -> bool:
+    if not isinstance(row, Mapping) or "id" not in row:
+        return False
+    identity = row["id"]
+    return identity is None or (
+        isinstance(identity, str) and re.fullmatch(r"[^/]+/[^/]+", identity) is not None
+    )
+
+
 def _can_report_missing_slot(
     rows: Sequence[Mapping[str, str]], clients: Listing, mappings: list[object]
 ) -> bool:
@@ -513,10 +529,11 @@ def _can_report_missing_slot(
         all(_slot_row_readable(row) for row in rows)
         and _network_keys(clients) is not None
         and all(
-            _storage_number(client.get("VirtualSlotNumber")) is not None
+            (slot := as_int(_network_text(client.get("VirtualSlotNumber")))) is not None
+            and slot >= 0
             for client in clients.values()
         )
-        and all(isinstance(m, Mapping) and "id" in m for m in mappings)
+        and all(_mapping_readable(row) for row in mappings)
     )
 
 

@@ -1079,9 +1079,14 @@ def _write_recorded_state(root, sha, state, group):
     [
         ("VirtualFibreChannelClientAdapter", [], "adapter.add_vfc"),
         ("VirtualSCSIClientAdapter", "No results were found.", "adapter.add_vscsi"),
+        (
+            "VirtualSCSIClientAdapter",
+            'vios-A,1,12,server,any,"any\nvios-A,1,11,server,3,2\n',
+            None,
+        ),
     ],
 )
-async def test_st9_missing_slot_projects_only_the_skipped_add(
+async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
     monkeypatch, candidate, adapter_type, servers, operation
 ):
     from unittest.mock import AsyncMock
@@ -1096,7 +1101,9 @@ async def test_st9_missing_slot_projects_only_the_skipped_add(
     git(root, "commit", "-qm", "Register the actual network tools", inventory)
     sha = git(root, "rev-parse", "HEAD")
     state = runner.RunState(group="network")
-    state.call = AsyncMock(side_effect=[("PASS", servers), ("PASS", []), ("PASS", [])])
+    state.call = AsyncMock(
+        side_effect=[("PASS", servers), ("PASS", []), ("PASS", [{"id": None}])]
+    )
     await network._Arm(None, state).client_round_trip(
         adapter_type, network._Boundary("3", "example", "1")
     )
@@ -1108,7 +1115,11 @@ async def test_st9_missing_slot_projects_only_the_skipped_add(
         {"operation": operation, "subtask": 9, "status": "SKIP"}
     ]
     selected = dict(plan(sha), arms=["lpar-netboot", "network"])
-    assert matrix.qualify(selected, [document(sha), value], root)
+    if operation is None:
+        with pytest.raises(matrix.MatrixError, match="required or unattributed"):
+            matrix.qualify(selected, [document(sha), value], root)
+    else:
+        assert matrix.qualify(selected, [document(sha), value], root)
 
 
 @pytest.mark.parametrize("ambiguous", [False, True])
