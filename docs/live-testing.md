@@ -140,6 +140,17 @@ supply from its own partitions:
 - `LIVE_TEST_PROVISION_DISK_MIB` — the size of subtask 14's temporary test disk,
   in MiB and a multiple of 1024.
 
+ST14 fills missing baseline resource values from the provisioning settings.
+It omits processing units, so use `LIVE_TEST_PROVISION_DESIRED_VCPUS=1` and
+a maximum of at least two virtual CPUs. Update older examples that specify
+three desired CPUs. ST14 checks the selected values before allocating the disk
+and stops if the create validator rejects them.
+
+ST14 checks partition names and IDs on the selected system before allocation,
+at cleanup and after decommission. If the listing is unreadable, ambiguous or
+missing the selected VIOS, ST14 stops. Check recovery before retrying, even
+when the partition create failed. An empty tool reply cannot authorize deletion.
+
 ## 1. Ask whether the run would start
 
 ```sh

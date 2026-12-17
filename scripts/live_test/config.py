@@ -283,7 +283,7 @@ class LiveTestConfig:
     provision_min_memory_mib: int = 1536
     provision_desired_memory_mib: int = 3072
     provision_max_memory_mib: int = 6144
-    provision_desired_vcpus: int = 3
+    provision_desired_vcpus: int = 1
     provision_max_vcpus: int = 6
     # ST13/ST14's client-adapter VLAN (it must already have a virtual network) and
     # test-disk size: set explicitly because a fresh lab has neither fixture (#970).
