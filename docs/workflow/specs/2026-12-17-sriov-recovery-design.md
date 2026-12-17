@@ -20,8 +20,10 @@ Check subtask 23 in the named arm, explicit single subtask, default
 selection or full group. Preserve sibling checks even if the recorded
 selection contradicts its group. Require `partial=false`, declared parent
 or child rows and ordered, non-repeated SR-IOV actions, including the
-baseline, pre-cleanup read and cleanup conclusion. Assignment grades can
-follow cleanup. Arm pass/fail remains a separate verdict.
+baseline, pre-cleanup read and cleanup conclusion. Require the exact
+sequence for the recorded baseline outcome, assignment changes and
+cleanup path. Only changed assignments earn post-cleanup grades.
+Arm pass/fail remains a separate verdict.
 For an interrupted attempt with a known target still report visible residue.
 
 Match recorded HMC host, port, user and TLS setting and the system,
@@ -38,6 +40,7 @@ local settings before reading the target. Use two guarded calls.
 2. Filter `lssyscfg -r prof` by partition and profile. Require one row echoing
    both names with `sriov_eth_logical_ports` equal to `none`. An assignment
    record on that profile is residue even if the effective port is free.
+   Check the assignment IDs and capacity bounds before reporting residue.
    Unsupported text is unreadable.
 
 Use the existing exits. Both checks must pass for 0. Report residue with

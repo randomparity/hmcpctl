@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import csv
 import re
+from collections import deque
 
 from hmcpctl import api
+from hmcpctl.documents.lpar_io import decimal_id, drc
 from live_test import runner, st42_history
+from live_test.arms.sriov import _sriov_changed
 from live_test.config import LiveTestConfig, hmc_identity
 from live_test.recovery.common import Finding, StateUnreadable
 
@@ -22,12 +25,6 @@ _TARGET = (
 )
 _NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _ARM_ROWS = range(23, 29)
-_TERMINALS = (
-    "lp3 profile final check",
-    "sriov cleanup: owner mismatch",
-    "sriov cleanup: unassign failed",
-    "sriov cleanup: effective removal failed",
-)
 
 
 def applies(document, subtasks) -> bool:
@@ -40,47 +37,6 @@ def applies(document, subtasks) -> bool:
     return isinstance(rows, list) and any(
         isinstance(row, dict) and row.get("subtask") in _ARM_ROWS for row in rows
     )
-
-
-# Each result label occurs at most once. Early exits skip stages, and the
-# producer waits until cleanup to grade the two assignments.
-_PRE_CLEANUP = "sriov pre-cleanup state"
-_STAGES = (
-    (23, _BASELINE),
-    (23, "baseline-abort"),
-    (23, "hmc_list_sriov_adapters (capability)"),
-    (23, "hmc_list_sriov_adapters (health check)"),
-    (23, "hmc_list_sriov_physical_ports (baseline)"),
-    (23, "sriov physical port check"),
-    (23, "sriov capacity check (pre-test)"),
-    (23, "sriov assign arm"),
-    (23, "hmc_list_sriov_logical_ports (baseline)"),
-    (23, "sriov logical port baseline"),
-    (23, "sriov logical port precondition"),
-    (23, "lp3 profile sriov_eth_logical_ports (baseline)"),
-    (23, "lp3 profile precondition"),
-    (24, "hmc_assign_sriov_logical_port"),
-    (25, "sriov post-assign state"),
-    (25, "sriov owner check"),
-    (25, "sriov capacity check"),
-    (25, "sriov profile readback (informational)"),
-    (26, "hmc_unassign_sriov_logical_port"),
-    (26, "sriov post-unassign profile verify"),
-    (26, "sriov post-unassign effective (informational)"),
-    (26, "hmc_unassign_sriov_logical_port (verified)"),
-    (27, "hmc_assign_sriov_logical_port (reassign)"),
-    (27, "sriov post-reassign verify"),
-    (28, _PRE_CLEANUP),
-    (28, "sriov cleanup: port already unconfigured"),
-    (28, "hmc_unassign_sriov_logical_port (cleanup)"),
-    (28, "chhwres -o r (effective cleanup)"),
-    (28, "hmc_list_sriov_logical_ports (final)"),
-    (28, "sriov final inventory check"),
-    *((28, label) for label in _TERMINALS),
-    (28, "hmc_unassign_sriov_logical_port (cleanup verified)"),
-    (25, "hmc_assign_sriov_logical_port (verified)"),
-    (27, "hmc_assign_sriov_logical_port (reassign verified)"),
-)
 
 
 def _complete(document):
@@ -97,20 +53,133 @@ def _complete(document):
     rows = document.get("results")
     if not isinstance(rows, list) or not st42_history._identified_rows(rows, tasks):
         return False
-    return _ordered_markers([row for row in rows if row["subtask"] in _ARM_ROWS])
+    return _finished(deque(row for row in rows if row["subtask"] in _ARM_ROWS))
 
 
-def _ordered_markers(rows):
-    events = [(row["subtask"], row["tool"]) for row in rows]
-    seen = set(events)
-    if events != [event for event in _STAGES if event in seen]:
+def _finished(history):
+    try:
+        grades = _assignments(history) if _baseline(history) else []
+        _cleanup(history)
+        # Assignments are graded only after the producer attempts cleanup.
+        for number, label in grades:
+            _take(history, number, label)
+    except (IndexError, ValueError):
         return False
-    checked = {row["tool"] for row in rows if row["status"] != "SKIP"}
-    return (
-        {_BASELINE, _PRE_CLEANUP} <= checked
-        and sum((28, label) in seen for label in _TERMINALS) == 1
-        and not checked.isdisjoint(_TERMINALS)
+    return not history
+
+
+def _take(history, number, label, statuses=("PASS", "FAIL")):
+    row = history.popleft()
+    action = row["subtask"], row["tool"]
+    if action != (number, label) or row["status"] not in statuses:
+        raise ValueError("inconsistent SR-IOV dispatch")
+    return row
+
+
+def _baseline(history):
+    if _take(history, 23, _BASELINE)["status"] == "FAIL":
+        _take(history, 23, "baseline-abort", ("FAIL",))
+        return False
+    if history[0]["tool"] == "hmc_list_sriov_adapters (capability)":
+        _take(history, 23, "hmc_list_sriov_adapters (capability)", ("SKIP",))
+        return False
+    health = _take(
+        history, 23, "hmc_list_sriov_adapters (health check)", ("PASS", "SKIP")
     )
+    if health["status"] == "SKIP":
+        return False
+    physical = _take(history, 23, "hmc_list_sriov_physical_ports (baseline)")
+    if physical["status"] == "FAIL":
+        _take(history, 23, "sriov physical port check", ("SKIP",))
+        return False
+    capacity = _take(history, 23, "sriov capacity check (pre-test)", ("PASS", "SKIP"))
+    if capacity["status"] == "SKIP":
+        _take(history, 23, "sriov assign arm", ("SKIP",))
+        return False
+    logical = _take(history, 23, "hmc_list_sriov_logical_ports (baseline)")
+    if logical["status"] == "FAIL":
+        _take(history, 23, "sriov logical port baseline", ("SKIP",))
+        return False
+    precondition = _take(
+        history, 23, "sriov logical port precondition", ("PASS", "SKIP")
+    )
+    if precondition["status"] == "SKIP":
+        return False
+    _take(history, 23, "lp3 profile sriov_eth_logical_ports (baseline)", ("PASS",))
+    return (
+        _take(history, 23, "lp3 profile precondition", ("PASS", "SKIP"))["status"]
+        == "PASS"
+    )
+
+
+def _changed(row):
+    data = row.get("data")
+    if isinstance(data, dict) and type(data.get("changed")) is bool:
+        return _sriov_changed(data)
+    if isinstance(data, str) and ("changed=True" in data) != ("changed=False" in data):
+        return _sriov_changed(data)
+    raise ValueError("unknown SR-IOV mutation outcome")
+
+
+def _assignments(history):
+    grades = []
+    assigned = _take(history, 24, "hmc_assign_sriov_logical_port")
+    if assigned["status"] == "PASS" and _changed(assigned):
+        grades.append((25, "hmc_assign_sriov_logical_port (verified)"))
+    checks = [
+        _take(history, 25, label)["status"]
+        for label in (
+            "sriov post-assign state",
+            "sriov owner check",
+            "sriov capacity check",
+        )
+    ]
+    _take(history, 25, "sriov profile readback (informational)", ("PASS",))
+    verified = assigned["status"] == "PASS" and "FAIL" not in checks
+    removed = _unassign(history, verified)
+    statuses = ("PASS", "FAIL") if removed else ("SKIP",)
+    again = _take(history, 27, "hmc_assign_sriov_logical_port (reassign)", statuses)
+    if again["status"] == "PASS":
+        _take(history, 27, "sriov post-reassign verify")
+        if _changed(again):
+            grades.append((27, "hmc_assign_sriov_logical_port (reassign verified)"))
+    return grades
+
+
+def _unassign(history, verified):
+    statuses = ("PASS", "FAIL") if verified else ("SKIP",)
+    row = _take(history, 26, "hmc_unassign_sriov_logical_port", statuses)
+    if row["status"] != "PASS":
+        return False
+    profile = _take(history, 26, "sriov post-unassign profile verify")
+    _take(history, 26, "sriov post-unassign effective (informational)", ("PASS",))
+    if _changed(row):
+        _take(history, 26, "hmc_unassign_sriov_logical_port (verified)")
+    return profile["status"] == "PASS"
+
+
+def _cleanup(history):
+    _take(history, 28, "sriov pre-cleanup state", ("PASS",))
+    changed = False
+    if history[0]["tool"] == "sriov cleanup: owner mismatch":
+        _take(history, 28, "sriov cleanup: owner mismatch", ("FAIL",))
+        return
+    if history[0]["tool"] == "sriov cleanup: port already unconfigured":
+        _take(history, 28, "sriov cleanup: port already unconfigured", ("PASS",))
+    else:
+        row = _take(history, 28, "hmc_unassign_sriov_logical_port (cleanup)")
+        if row["status"] == "FAIL":
+            _take(history, 28, "sriov cleanup: unassign failed", ("FAIL",))
+            return
+        changed = _changed(row)
+        if _take(history, 28, "chhwres -o r (effective cleanup)")["status"] == "FAIL":
+            _take(history, 28, "sriov cleanup: effective removal failed", ("FAIL",))
+            return
+    if _take(history, 28, "hmc_list_sriov_logical_ports (final)")["status"] == "PASS":
+        _take(history, 28, "sriov final inventory check")
+    _take(history, 28, "lp3 profile final check")
+    if changed:
+        _take(history, 28, "hmc_unassign_sriov_logical_port (cleanup verified)")
 
 
 def _target(document, connection):
@@ -191,12 +260,29 @@ async def _profile(call, config):
         raise ValueError("unexpected profile")
     if ports == "none":
         return False
+    for assignment in ports.split(","):
+        _check_profile_entry(assignment)
+    return True
+
+
+def _check_profile_entry(assignment):
+    fields = assignment.split(":")
+    if len(fields) < 14 or not fields[3].isascii():
+        raise ValueError("unknown profile assignment")
+    decimal_id(fields[0])
+    if decimal_id(fields[1]) == "0":
+        raise ValueError("invalid profile adapter")
+    decimal_id(fields[2])
+    drc(fields[3].upper())
+    capacity, maximum = fields[12:14]
     if (
-        re.match(r"[0-9]+:[0-9]+:[0-9]+:[0-9a-f]+:", ports)
-        and len(ports.split(":")) >= 14
+        not all(
+            re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,2})?", value)
+            for value in (capacity, maximum)
+        )
+        or not 0 < float(capacity) <= float(maximum) <= 100
     ):
-        return True
-    raise ValueError("unknown profile assignment")
+        raise ValueError("invalid profile capacity")
 
 
 async def check_sriov(call, inputs) -> list[Finding]:
