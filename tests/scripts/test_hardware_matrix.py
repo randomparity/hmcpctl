@@ -1073,6 +1073,44 @@ def _write_recorded_state(root, sha, state, group):
     return path
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter_type", "servers", "operation"),
+    [
+        ("VirtualFibreChannelClientAdapter", [], "adapter.add_vfc"),
+        ("VirtualSCSIClientAdapter", "No results were found.", "adapter.add_vscsi"),
+    ],
+)
+async def test_st9_missing_slot_projects_only_the_skipped_add(
+    monkeypatch, candidate, adapter_type, servers, operation
+):
+    from unittest.mock import AsyncMock
+
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.arms import network
+
+    root, _ = candidate
+    inventory = "docs/capabilities/operations.json"
+    (root / inventory).write_bytes((ROOT / inventory).read_bytes())
+    git(root, "commit", "-qm", "Register the actual network tools", inventory)
+    sha = git(root, "rev-parse", "HEAD")
+    state = runner.RunState(group="network")
+    state.call = AsyncMock(side_effect=[("PASS", servers), ("PASS", []), ("PASS", [])])
+    await network._Arm(None, state).client_round_trip(
+        adapter_type, network._Boundary("3", "example", "1")
+    )
+    value = matrix.generate_matrix(
+        _write_recorded_state(root, sha, state, "network"), root
+    )
+    assert value["observations"] == []
+    assert [row for row in value["outcomes"] if row["status"] != "PASS"] == [
+        {"operation": operation, "subtask": 9, "status": "SKIP"}
+    ]
+    selected = dict(plan(sha), arms=["lpar-netboot", "network"])
+    assert matrix.qualify(selected, [document(sha), value], root)
+
+
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_full_generator_joins_st73_assertion_instead_of_plain_calls(
     monkeypatch, candidate, ambiguous
