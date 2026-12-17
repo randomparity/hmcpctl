@@ -7,7 +7,9 @@ run that failed to complete it. This script is the outside witness.
 Usage:
     uv run --no-sync python scripts/live_test_recovery.py --results PATH
 
-It witnesses the dedicated PCIe and bare-cec arms (subtasks 24-25) by their run
+It witnesses SR-IOV (subtask 23) by independently reading the configured
+logical port and partition profile. It witnesses the dedicated PCIe and
+bare-cec arms (subtasks 24-25) by their run
 marker, the users arm (subtask 11) by any HMC user still carrying its reserved
 `hmcpctl-live-` prefix, and the vMedia arm (subtasks 16-22) by what it can leave on the run's
 configured test partition: a running partition, a changed pending boot string,
@@ -92,7 +94,7 @@ from live_test.arms import (
     storage_volume_group,
     vios_backup,
 )
-from live_test.recovery import procedures, reporting
+from live_test.recovery import procedures, reporting, sriov
 from live_test.recovery.backup import (
     check_vios_backup,
     vios_backup_inputs_from_document,
@@ -141,6 +143,7 @@ _READ_ONLY_TOOLS = frozenset(
     {
         "hmc_get_job",
         "hmc_list_dedicated_pcie_slots",
+        "hmc_list_sriov_logical_ports",
         "hmc_list_backup_lpar_profiles",
         "hmc_get_lpar_description",
         "hmc_get_lpar_proc_compat",
@@ -190,6 +193,7 @@ _WITNESSED_SUBTASKS = (
     | {
         USERS_SUBTASK,
         43,
+        sriov.SUBTASK,
         24,
         25,
         vios_backup.SUBTASK,
@@ -600,10 +604,13 @@ def _recover_generic_document(
 
 def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     findings: list[Finding] = []
-    if users or checks:
-        if not runner._bootstrap_config():
+    sriov_selected = sriov.SUBTASK in (dispatched_subtasks(document) or [])
+    if users or checks or sriov_selected:
+        if not (connection := runner._bootstrap_config()):
             print("ERROR: no HMC credentials; cannot check the system", file=sys.stderr)
             return 2
+        if sriov_selected:
+            checks = (*checks, (sriov.check_sriov, (document, connection)))
         try:
             findings = asyncio.run(_run_checks(checks, users=users))
         except MutatingCallRefused as refused:
@@ -671,6 +678,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if "dlpar_attempt" in document:
         parser.error("ST39 running guest recovery requires --dlpar-sha256")
+    if sriov.conflicting_dispatch(document, dispatched_subtasks(document)):
+        print("NOT READ  ST23 dispatch conflicts with the named arm")
+        return 2
     st42 = _st42_verdict(document, args.results, custody_error)
     if st42 is not None:
         return st42

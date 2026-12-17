@@ -1637,6 +1637,7 @@ these sets of them:
 | 16–22 (vmedia) | the test partition left running, its pending boot string changed, a medium of the run's still mounted to it or still in the repository, a VIOS vSCSI server adapter toward it with no mapping, and the media repository the run created |
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
+| 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
 | 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
@@ -1658,14 +1659,21 @@ witnesses are unreadable, never clean. Other unsupported dispatched subtasks pri
 | Exit | Meaning |
 |---|---|
 | 0 | every dispatched subtask is witnessed and nothing is left behind |
-| 1 | something is stranded; the output names it and the command that clears it |
+| 1 | something is stranded. Follow the reported recovery guidance after checking ownership |
 | 2 | some state could not be read, the run dispatched subtasks the check does not witness, or the run was interrupted (`run.partial`), even when something is also stranded — **this is not clean** |
 
-Exit 2 remains expected after SR-IOV, profiles, pcm and `all` runs: they dispatch
-subtasks the check does not witness. For those, check by hand:
+For **SR-IOV**, use the original connection and live settings. Recovery
+matches the saved HMC identity and target before reading the logical port
+and profile independently. It requires one unconfigured port on the expected
+adapter and physical port, with no owner or capacity, and one matching
+partition profile reporting `none`. If either layer still has an assignment,
+check ownership before taking action. Leave another partition’s port alone.
+Incomplete evidence, ambiguous reads and identity mismatches hold the window
+with exit 2, including when the other read found residue.
 
-- **SR-IOV**: the test logical port is no longer assigned to the test
-  partition, and its profile no longer lists it.
+Exit 2 remains expected after profiles, pcm and `all` runs. For those,
+check the unwitnessed subtasks by hand:
+
 - **profiles**: compare an independent `lssyscfg` read with one taken before
   the run. That read covers the test partition, every profile on the system
   (`lssyscfg -r prof -m <system>`) and the VIOS `msp` flag. It should match

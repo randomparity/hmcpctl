@@ -3947,3 +3947,257 @@ def test_conflicting_conventional_name_keeps_the_reports_own_checks(
         recovery.main(["--results", str(path)])
     assert len(selected) == 2 and selected[0] and selected[0] == selected[1]
     assert "ST42 recovery unresolved" in capsys.readouterr().err
+
+
+_SRIOV_CONFIG = recovery.live_config.LiveTestConfig(
+    system_name="system-a",
+    lp3_name="lpar-c",
+    sriov_profile_name="default_profile",
+    sriov_adapter_id=1,
+    sriov_physical_port_id=0,
+    sriov_logical_port_id="2700400a",
+)
+_SRIOV_FREE = {
+    "system": "system-a",
+    "adapter_id": "1",
+    "physical_port_id": "0",
+    "logical_port_id": "2700400a",
+    "availability": "unconfigured",
+    "owner_lpar": None,
+    "owner_lpar_id": None,
+    "capacity_percent": None,
+    "maximum_capacity_percent": None,
+    "compatibility": None,
+}
+_SRIOV_OWNED = _SRIOV_FREE | {
+    "availability": "1",
+    "owner_lpar": "lpar-c",
+    "owner_lpar_id": "3",
+    "capacity_percent": "2.0",
+    "maximum_capacity_percent": "100.0",
+}
+_SRIOV_INVENTORY = {
+    "resource_kind": "sriov_logical_port",
+    "system": "system-a",
+    "selector": {
+        "adapter_id": "1",
+        "physical_port_id": None,
+        "logical_port_id": "2700400a",
+    },
+    "capability": "available",
+    "unavailable_reason": None,
+    "items": [_SRIOV_FREE],
+}
+_EMPTY_PROFILE = "lpar-c,default_profile,none\n"
+_ASSIGNED_PROFILE = (
+    "lpar-c,default_profile,0:1:0:2700400a:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
+)
+
+
+@pytest.fixture
+def sriov_attempt(tmp_path, monkeypatch):
+    """Drive the named arm through its writer with an offline tool transcript."""
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "result.json"
+    connection = offline_hmc_config()
+    free = _SRIOV_INVENTORY
+    owned = free | {"items": [_SRIOV_OWNED]}
+    replies = [
+        {"items": [{"adapter_id": "1", "mode": "sriov", "availability": "1"}]},
+        {"items": [{"physical_port_id": "0"}]},
+        free,
+        free,
+        free,
+        "none",
+        {"changed": True},
+        owned,
+        "none",
+        {"changed": False},
+        owned,
+        "none",
+        {"changed": False},
+        owned,
+        "none",
+        owned,
+        "none",
+        {"changed": False},
+        "removed",
+        free,
+        free,
+        "none",
+    ]
+    client = AsyncMock()
+    client.list_tools.return_value = []
+    client.call_tool.side_effect = [Mock(data=reply) for reply in replies]
+
+    @asynccontextmanager
+    async def served():
+        yield client
+
+    monkeypatch.setattr(recovery.runner, "served_client", served)
+    assert (
+        asyncio.run(
+            recovery.runner.main(
+                group="sriov",
+                results_path=str(path),
+                config=_SRIOV_CONFIG,
+                hmc_config=connection,
+            )
+        )
+        == 0
+    )
+    assert client.call_tool.await_count == len(replies)
+    client.reset_mock()
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: connection)
+    monkeypatch.setattr(
+        recovery.live_config.LiveTestConfig, "from_env_file", lambda: _SRIOV_CONFIG
+    )
+    document = json.loads(path.read_text())
+    assert document["run"]["subtasks"] == [23]
+
+    def recover(inventory=free, profile=_EMPTY_PROFILE):
+        path.write_text(json.dumps(document))
+        client.call_tool.side_effect = [
+            reply if isinstance(reply, Exception) else Mock(data=reply)
+            for reply in (inventory, profile)
+        ]
+        return recovery.main(["--results", str(path)])
+
+    return document, client, recover
+
+
+def test_sriov_recovery(sriov_attempt, capsys):
+    _, client, recover = sriov_attempt
+    assert recover() == 0
+    assert "CLEAN" in capsys.readouterr().out
+    assert [call.args for call in client.call_tool.await_args_list] == [
+        (
+            "hmc_list_sriov_logical_ports",
+            {
+                "system_name_or_uuid": "system-a",
+                "adapter_id": "1",
+                "logical_port_id": "2700400a",
+            },
+        ),
+        (
+            "hmc_run_command",
+            {
+                "cmd": (
+                    "lssyscfg -r prof -m system-a "
+                    "--filter 'lpar_names=lpar-c,profile_names=default_profile' "
+                    "-F lpar_name,name,sriov_eth_logical_ports"
+                )
+            },
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("hmc", "host", "other.test"),
+        ("hmc", "verify_ssl", 1),
+        ("hmc", "port", 12443.0),
+        ("config", "system_name", "other"),
+        ("config", "sriov_adapter_id", True),
+        ("config", "sriov_physical_port_id", 1),
+        ("config", "sriov_logical_port_id", "2700400b"),
+        ("config", "lp3_name", "other"),
+        ("config", "sriov_profile_name", None),
+    ],
+)
+def test_sriov_target_must_match_local_settings(
+    sriov_attempt, capsys, section, key, value
+):
+    document, client, recover = sriov_attempt
+    document[section][key] = value
+    assert recover() == 2
+    client.call_tool.assert_not_awaited()
+    assert "NOT READ" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["-option", "a,b", "a b", "unsafe;cmd", ""])
+def test_sriov_refuses_unsafe_local_name(sriov_attempt, monkeypatch, name, capsys):
+    document, client, recover = sriov_attempt
+    document["config"]["lp3_name"] = name
+    config = dataclasses.replace(_SRIOV_CONFIG, lp3_name=name)
+    monkeypatch.setattr(
+        recovery.live_config.LiveTestConfig, "from_env_file", lambda: config
+    )
+    assert recover() == 2
+    client.call_tool.assert_not_awaited()
+    assert "NOT READ" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("inventory", "profile", "code", "count"),
+    [
+        ({"items": [_SRIOV_OWNED]}, _EMPTY_PROFILE, 1, 1),
+        ({"items": [_SRIOV_OWNED | {"owner_lpar": "other"}]}, _ASSIGNED_PROFILE, 1, 2),
+        ({}, _ASSIGNED_PROFILE, 1, 1),
+        ({"items": []}, _ASSIGNED_PROFILE, 2, 1),
+        (TimeoutError(), _ASSIGNED_PROFILE, 2, 1),
+        ({"items": [_SRIOV_OWNED]}, TimeoutError(), 2, 1),
+        ({"items": [_SRIOV_FREE] * 2}, _EMPTY_PROFILE, 2, 0),
+        ({"items": [_SRIOV_FREE | {"owner_lpar_id": "3"}]}, _EMPTY_PROFILE, 2, 0),
+        ({"items": [_SRIOV_FREE | {"capacity_percent": 2}]}, _EMPTY_PROFILE, 2, 0),
+        (
+            {"items": [_SRIOV_FREE | {"maximum_capacity_percent": 100}]},
+            _EMPTY_PROFILE,
+            2,
+            0,
+        ),
+        ({"items": [_SRIOV_FREE | {"physical_port_id": "1"}]}, _EMPTY_PROFILE, 2, 0),
+        ({"items": [_SRIOV_FREE | {"logical_port_id": "2"}]}, _EMPTY_PROFILE, 2, 0),
+        ({"items": [{}]}, _EMPTY_PROFILE, 2, 0),
+        ({"capability": "capability-unavailable"}, _EMPTY_PROFILE, 2, 0),
+        ({"selector": {}}, _EMPTY_PROFILE, 2, 0),
+        ({"system": "other"}, _EMPTY_PROFILE, 2, 0),
+        ({}, _EMPTY_PROFILE * 2, 2, 0),
+        ({}, "", 2, 0),
+        ({}, "other,default_profile,none", 2, 0),
+        ({}, "lpar-c,other,none", 2, 0),
+        ({}, "lpar-c,default_profile,unknown", 2, 0),
+        ({}, 'lpar-c,default_profile,"none', 2, 0),
+    ],
+)
+def test_sriov_observations(sriov_attempt, capsys, inventory, profile, code, count):
+    _, client, recover = sriov_attempt
+    reply = (
+        inventory if isinstance(inventory, Exception) else _SRIOV_INVENTORY | inventory
+    )
+    assert recover(reply, profile) == code
+    output = capsys.readouterr().out
+    assert client.call_tool.await_count == 2
+    assert output.count("STRANDED") == count
+    assert ("NOT READ" in output) == (code == 2)
+    assert "CLEAN" not in output
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["partial", "missing", "empty", "wrong", "duplicate", "mixed", "truncated", "lost"],
+)
+def test_sriov_incomplete(sriov_attempt, capsys, fault):
+    document, _, recover = sriov_attempt
+    run = document["run"]
+    if fault == "missing":
+        del run["partial"]
+    elif fault == "empty":
+        document["results"] = []
+    elif fault == "truncated":
+        document["results"] = document["results"][:1]
+    elif fault in ("wrong", "lost"):
+        run.update(subtasks=[2], group=None if fault == "lost" else "sriov")
+    elif fault == "duplicate":
+        run["subtasks"] = [23, 23]
+    elif fault == "mixed":
+        run.update(group=None, subtasks=[23, 999])
+    else:
+        run["partial"] = True
+    assert recover(profile=_ASSIGNED_PROFILE) == 2
+    output = capsys.readouterr().out
+    assert "CLEAN" not in output
+    assert "NOT WITNESSED  subtasks 23" not in output
+    if fault in ("partial", "mixed"):
+        assert "STRANDED" in output
