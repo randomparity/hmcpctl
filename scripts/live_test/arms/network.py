@@ -497,13 +497,20 @@ def _storage_number(value: object) -> str | None:
     return None if number is None else str(number)
 
 
-def _mapping_readable(row: object) -> bool:
-    if not isinstance(row, Mapping) or "id" not in row:
-        return False
-    identity = row["id"]
-    return identity is None or (
-        isinstance(identity, str) and re.fullmatch(r"[^/]+/[^/]+", identity) is not None
-    )
+def _mappings_readable(rows: list[object]) -> bool:
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or "id" not in row:
+            return False
+        identity = row["id"]
+        if identity is None:
+            continue
+        if not isinstance(identity, str) or not re.fullmatch(r"[^/]+/[^/]+", identity):
+            return False
+        if identity in seen:
+            return False
+        seen.add(identity)
+    return True
 
 
 def _client_number(value: object) -> str | None:
@@ -552,7 +559,7 @@ def _can_report_missing_slot(
         )
         and _network_keys(clients) is not None
         and _client_slots_readable(clients, adapter_type, boundary.lpar_id)
-        and all(_mapping_readable(row) for row in mappings)
+        and _mappings_readable(mappings)
     )
 
 
