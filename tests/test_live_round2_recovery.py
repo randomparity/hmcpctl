@@ -105,16 +105,15 @@ class Hardware:
                     f"{name} jfs2 1 1 1 closed/syncd N/A\n"
                     for name in sorted(self.disks)
                 )
-            if "-F name" in kw["cmd"]:
+            if kw["cmd"].endswith("-F name,lpar_id --header"):
+                rows = [
+                    f"{name},{number}"
+                    for number, name in enumerate(self.partitions, start=8)
+                ]
+                return "PASS", "name,lpar_id\nvios-R1,7\n" + "\n".join(rows)
+            if kw["cmd"].endswith("-F name --header"):
                 return "PASS", "name\n" + "\n".join(self.partitions)
             return "PASS", ""
-        if tool == "hmc_get_lpar":
-            name = kw["lpar_name_or_uuid"]
-            if name not in self.partitions:
-                return "FAIL", runner.CallFailure(
-                    "HMCCLIError", "HSCL8012 partition not found", "", None, False
-                )
-            return "PASS", {"uuid": self.partitions[name][0]}
         if tool == "hmc_get_lpar_description":
             name = kw["lpar_name_or_uuid"]
             return "PASS", self.partitions[name][1]

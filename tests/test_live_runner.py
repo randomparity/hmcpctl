@@ -1544,6 +1544,7 @@ async def test_live_provision_is_judged_by_the_steps_of_a_served_result(
             "vios_uuid": "vios-A-uuid",
             "vg_uuid": "vg-A-uuid",
         },
+        provisioning._baseline_provision_resources(state),
     )
 
     (row,) = state.results
@@ -7620,6 +7621,7 @@ async def test_live_provision_without_the_writer_window_is_skipped_unsent():
             "vios_uuid": "v",
             "vg_uuid": "g",
         },
+        provisioning._baseline_provision_resources(state),
     )
 
     assert state.calls == []
@@ -7655,6 +7657,7 @@ async def test_storage_provisioning_preserves_baseline_resource_sizes():
             "vios_uuid": "vios-uuid",
             "vg_uuid": "vg-uuid",
         },
+        provisioning._baseline_provision_resources(state),
     )
     assert state.calls[0][1]["resources"] == {
         "min_memory": 1024,
@@ -7795,12 +7798,155 @@ def _st14_volumes(state, *names):
     )
 
 
+def test_st14_defaults_allow_create():
+    assert live_config.LiveTestConfig().provision_desired_vcpus == 1
+
+
+def _st14_state(responses):
+    state = _ScriptedSriovState(responses)
+    state.config = dataclasses.replace(
+        state.config, partition_profile_writer_window=True
+    )
+    state.artifacts.vios_uuid = "vios"
+    state.artifacts.vios_partition_id = 7
+    state.artifacts.vg_uuid = "vg"
+    state.artifacts.vdisk_vg_name = state.config.vdisk_volume_group_name
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "desired,maximum,captured",
+    [
+        (3, 6, None),
+        (1, 1, None),
+        (1, 6, "3"),
+        (1, 6, "bad"),
+        (1, 6, [1]),
+        (1, 6, float("inf")),
+        (1, 6, "-1"),
+    ],
+)
+async def test_st14_resources(desired, maximum, captured):
+    state = _st14_state([])
+    state.config = dataclasses.replace(
+        state.config, provision_desired_vcpus=desired, provision_max_vcpus=maximum
+    )
+    if captured is not None:
+        state.artifacts.lp3_baseline["lpars"] = {"DesiredVirtualProcessors": captured}
+    await runner.exercise_storage_provisioning(None, state)
+    assert not state.calls
+    assert state.results[-1]["status"] == "FAIL"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "name,lpar_id",
+        "other,8",
+        "vios,7\nvios,8",
+        "vios,7\nx,7",
+        "vios,7\n,9",
+        "vios,7\nx,0",
+        "vios,7\n x,8",
+        "vios,7\n \nx,8",
+        'vios,7\nx"y,8',
+        "vios,7\nx\x00,8",
+    ],
+)
+async def test_st14_bad_table(bad):
+    state = _st14_state([("hmc_run_command", "PASS", "name,lpar_id\n" + bad)])
+    assert await provisioning._fixture_partition(None, state, "fixture") is None
+    assert state.results[-1]["status"] == "FAIL"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "admission",
+        "collision",
+        "cleanup",
+        "after",
+        "wrong-token",
+        "remains",
+        "failed",
+        "ok",
+    ],
+)
+async def test_st14_transaction(monkeypatch, stage):
+    monkeypatch.setattr(provisioning.secrets, "token_hex", lambda n: "deadbeef")
+    absent = "name,lpar_id\nvios,7\n"
+    present = absent + "hmcpctl-live-round2-deadbeef,8\n"
+    disk = "hp14deadbeef"
+    script = [("hmc_list_virtual_networks", "PASS", _listed_networks(1))]
+    state = _st14_state(script)
+
+    def read(reply):
+        script.append(("hmc_run_command", "PASS", reply))
+
+    read({"admission": absent + "bad", "collision": present}.get(stage, absent))
+    if stage not in ("admission", "collision"):
+        read(_st14_volumes(state))
+        script.append(("hmc_create_virtual_disk", "PASS", {}))
+        outcome = "error" if stage == "failed" else "ok"
+        script.append(
+            (
+                "hmc_provision_lpar",
+                "PASS",
+                {"steps": [{"step": "create", "status": outcome}]},
+            )
+        )
+        read({"failed": absent, "cleanup": ""}.get(stage, present))
+    if stage in ("ok", "after", "wrong-token", "remains"):
+        token = "other" if stage == "wrong-token" else "round2-deadbeef"
+        stamp = f"[hmcpctl owner:a created:2026-12-17] [caller {token}]"
+        script.append(("hmc_get_lpar_description", "PASS", stamp))
+        if stage != "wrong-token":
+            script.append(("hmc_decommission_lpar", "PASS", {}))
+            read(
+                {"after": present + present.splitlines()[-1], "remains": present}.get(
+                    stage, absent
+                )
+            )
+    if stage in ("ok", "failed"):
+        script.append(
+            (
+                "hmc_get_vios_storage_detail",
+                "PASS",
+                {"Resource": {"VirtualSCSIMappings": {}}},
+            )
+        )
+        read(_st14_volumes(state, disk))
+        script.append(("hmc_delete_virtual_disk", "PASS", {}))
+        read(_st14_volumes(state))
+    await runner.exercise_storage_provisioning(None, state)
+    assert len(state.calls) == len(script)
+    assert any(row["status"] == "FAIL" for row in state.results) == (stage != "ok")
+    commands = [args["cmd"] for tool, args in state.calls if tool == "hmc_run_command"]
+    expected = (
+        f"lssyscfg -r lpar -m {state.config.system_name} -F name,lpar_id --header"
+    )
+    assert commands[0] == expected
+    assert all(cmd == expected for cmd in commands if cmd.startswith("lssyscfg "))
+    if stage not in ("admission", "collision"):
+        assert state.calls[4][1]["resources"] == {
+            "min_memory": 1536,
+            "desired_memory": 3072,
+            "max_memory": 6144,
+            "desired_vcpus": 1,
+            "max_vcpus": 6,
+        }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault",
     [
         "partition-read-error",
-        "partition-missing-uuid",
+        "partition-not-text",
         "mapping-read-error",
         "mapping-not-document",
         "mapping-invalid-resource",
@@ -7813,10 +7959,10 @@ async def test_st14_cleanup_retains_assets_when_identity_or_mapping_is_unreadabl
     state = runner.RunState()
     state.artifacts.vios_partition_id = 7
     calls = []
-    absent = ("FAIL", _failure("HSCL8012 partition not found"))
+    absent = ("PASS", "name,lpar_id\nvios,7")
     partition = {
         "partition-read-error": ("FAIL", _failure("transport timeout")),
-        "partition-missing-uuid": ("PASS", {}),
+        "partition-not-text": ("PASS", {}),
     }.get(fault, absent)
     mappings = {
         "mapping-read-error": ("FAIL", _failure("transport timeout")),
@@ -7838,7 +7984,7 @@ async def test_st14_cleanup_retains_assets_when_identity_or_mapping_is_unreadabl
 
     async def call(_state, _client, tool, **kwargs):
         calls.append(tool)
-        if tool == "hmc_get_lpar":
+        if tool == "hmc_run_command" and kwargs["cmd"].startswith("lssyscfg "):
             return partition
         if tool == "hmc_get_vios_storage_detail" and fault in mappings:
             return mappings[fault]
@@ -7858,7 +8004,7 @@ async def test_st14_cleanup_retains_assets_when_identity_or_mapping_is_unreadabl
             "vg_uuid": "configured-vg-uuid",
         },
     )
-    expected = ["hmc_get_lpar"]
+    expected = ["hmc_run_command"]
     if fault.startswith("mapping-"):
         expected.append("hmc_get_vios_storage_detail")
     assert calls == expected
@@ -7883,10 +8029,8 @@ async def test_st14_cleanup_uses_scoped_delete_and_independent_exact_inventory(
 
     async def call(_state, _client, tool, **kwargs):
         calls.append((tool, kwargs))
-        if tool == "hmc_get_lpar":
-            return "FAIL", observation.CallFailure(
-                "HMCCLIError", "HSCL8012 partition not found", "", None, False
-            )
+        if tool == "hmc_run_command" and kwargs["cmd"].startswith("lssyscfg "):
+            return "PASS", "name,lpar_id\nvios,7"
         if tool == "hmc_get_vios_storage_detail":
             return "PASS", {"Resource": {"VirtualSCSIMappings": {}}}
         if tool == "hmc_run_command":
@@ -7921,6 +8065,9 @@ async def test_st14_cleanup_uses_scoped_delete_and_independent_exact_inventory(
         else []
     )
     reads = [kw for tool, kw in calls if tool == "hmc_run_command"]
+    assert reads.pop(0) == {
+        "cmd": "lssyscfg -r lpar -m 'sys; reboot' -F name,lpar_id --header"
+    }
     assert reads == [
         {
             "cmd": f"viosvrcmd -m 'sys; reboot' --id 7 -c 'lsvg -lv {state.config.vdisk_volume_group_name}'"
@@ -7957,10 +8104,8 @@ async def test_st14_cleanup_delete_failures_are_fail_and_stop(monkeypatch, failu
 
     async def call(_state, _client, tool, **kwargs):
         calls.append(tool)
-        if tool == "hmc_get_lpar":
-            return "FAIL", observation.CallFailure(
-                "HMCCLIError", "HSCL8012 partition not found", "", None, False
-            )
+        if tool == "hmc_run_command" and kwargs["cmd"].startswith("lssyscfg "):
+            return "PASS", "name,lpar_id\nvios,7"
         if tool == "hmc_get_vios_storage_detail":
             return "PASS", {"Resource": {"VirtualSCSIMappings": {}}}
         if tool == "hmc_run_command":
@@ -8013,10 +8158,8 @@ async def test_st14_cleanup_refuses_unproven_absence(monkeypatch, fault):
     async def call(_state, _client, tool, **kwargs):
         nonlocal reads
         calls.append(tool)
-        if tool == "hmc_get_lpar":
-            return "FAIL", observation.CallFailure(
-                "HMCCLIError", "HSCL8012 partition not found", "", None, False
-            )
+        if tool == "hmc_run_command" and kwargs["cmd"].startswith("lssyscfg "):
+            return "PASS", "name,lpar_id\nvios,7"
         if tool == "hmc_get_vios_storage_detail":
             return "PASS", {"Resource": {"VirtualSCSIMappings": {}}}
         if tool != "hmc_run_command":
@@ -8027,17 +8170,16 @@ async def test_st14_cleanup_refuses_unproven_absence(monkeypatch, fault):
             return "FAIL", observation.classify_failure(
                 RuntimeError("managed system not found")
             )
-        if fault == "empty":
-            data = ""
-        elif fault == "wrong-group":
-            data = data.replace(state.config.vdisk_volume_group_name, "other-group")
-        elif fault == "bad-header":
-            data = data.replace("LV NAME TYPE", "LV NAME")
-        elif fault == "bad-row":
-            data += "unrecognized diagnostic\n"
-        elif fault == "bad-number":
-            data = data.replace("1 1 1", "x 1 1")
-        return "PASS", data
+        malformed = {
+            "empty": "",
+            "wrong-group": data.replace(
+                state.config.vdisk_volume_group_name, "other-group"
+            ),
+            "bad-header": data.replace("LV NAME TYPE", "LV NAME"),
+            "bad-row": data + "unrecognized diagnostic\n",
+            "bad-number": data.replace("1 1 1", "x 1 1"),
+        }
+        return "PASS", malformed.get(fault, data)
 
     monkeypatch.setattr(runner.RunState, "call", call)
     await provisioning._cleanup_fixture(

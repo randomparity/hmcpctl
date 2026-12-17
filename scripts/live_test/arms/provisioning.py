@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import shlex
 from typing import TYPE_CHECKING, cast
 
 from fastmcp import Client
 
+from hmcpctl.documents.lpar import LparResources, validate_resource_inputs
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_caller_token
 from hmcpctl.ssh.commands import parse_hmc_result_rows
+from hmcpctl.ssh.lpar import complete_create_resources
 from hmcpctl.ssh.transport import HMCCLIError
 
 from ..observation import judge_create_result
 from ..results import resource as get_resource
-from .dedicated_pcie import partition_not_found
 from .network import listed_vlans
 from .storage import configured_vg_uuid
 from .storage_lifecycle import LISTING_NAME, volume_listing, volume_names
@@ -176,18 +178,42 @@ async def _provision_vlan_refusal(client: Client, state: RunState) -> str | None
     return f"no virtual network on VLAN {vlan_id}{note}; {fix}"
 
 
-async def _fixture_partition(client: Client, state: RunState, name: str) -> bool | None:
-    status, data = await state.call(client, "hmc_get_lpar", lpar_name_or_uuid=name)
-    if (
-        status == "PASS"
-        and isinstance(data, dict)
-        and (data.get("UUID") or data.get("uuid"))
+def _partition_names(data: str, vios_id: int | None) -> set[str]:
+    """Reject partial or ambiguous system inventory before trusting a name lookup."""
+    rows = parse_hmc_result_rows(data, ("name", "lpar_id"), "fixture inventory")
+    if len(data.splitlines()) != len(rows) + 1:
+        raise ValueError("blank partition inventory row")
+    names = {row["name"] for row in rows}
+    ids = {row["lpar_id"] for row in rows}
+    if len(names) != len(rows) or len(ids) != len(rows):
+        raise ValueError("ambiguous partition inventory")
+    if not all(
+        name and name.strip() == name and name.isprintable() and '"' not in name
+        for name in names
     ):
-        return True
-    if status == "FAIL" and partition_not_found(status, data):
-        return False
-    state.record(14, "fixture identity", "FAIL", "partition presence is unreadable")
-    return None
+        raise ValueError("invalid partition name")
+    if not all(re.fullmatch("[1-9][0-9]*", ident) for ident in ids):
+        raise ValueError("invalid partition ID")
+    if str(vios_id) not in ids:
+        raise ValueError("selected VIOS missing from partition inventory")
+    return names
+
+
+async def _fixture_partition(client: Client, state: RunState, name: str) -> bool | None:
+    """Require an unambiguous listing that includes the selected VIOS."""
+    system = shlex.quote(state.config.system_name)
+    status, data = await state.call(
+        client,
+        "hmc_run_command",
+        cmd=f"lssyscfg -r lpar -m {system} -F name,lpar_id --header",
+    )
+    try:
+        if status != "PASS" or not isinstance(data, str):
+            raise ValueError("partition inventory unreadable")
+        return name in _partition_names(data, state.artifacts.vios_partition_id)
+    except (HMCCLIError, ValueError) as error:
+        state.record(14, "fixture identity", "FAIL", str(error))
+        return None
 
 
 async def _fixture_disk_unmapped(
@@ -262,7 +288,7 @@ async def _cleanup_fixture(
                 14,
                 "fixture cleanup",
                 "FAIL",
-                "MANUAL RECOVERY REQUIRED: partition remains",
+                "MANUAL RECOVERY REQUIRED: partition absence not confirmed",
             )
             return
     if not await _fixture_disk_unmapped(client, state, fixture):
@@ -274,19 +300,18 @@ async def _cleanup_fixture(
         )
         return
     names = await _test_disk_names(client, state)
-    if names is None:
+    if names is None or disk not in names:
         return
-    if disk in names:
-        status, data = await state.call(
-            client,
-            "hmc_delete_virtual_disk",
-            vios_name_or_uuid=fixture["vios_uuid"],
-            system_name_or_uuid=state.config.system_name,
-            vg_uuid=fixture["vg_uuid"],
-            disk_name=disk,
-        )
-        state.record(14, "hmc_delete_virtual_disk (fixture)", status, data)
-        names = await _test_disk_names(client, state)
+    status, data = await state.call(
+        client,
+        "hmc_delete_virtual_disk",
+        vios_name_or_uuid=fixture["vios_uuid"],
+        system_name_or_uuid=state.config.system_name,
+        vg_uuid=fixture["vg_uuid"],
+        disk_name=disk,
+    )
+    state.record(14, "hmc_delete_virtual_disk (fixture)", status, data)
+    names = await _test_disk_names(client, state)
     if names is None or disk in names:
         state.record(
             14,
@@ -297,7 +322,7 @@ async def _cleanup_fixture(
 
 
 async def _provision_from_baseline(
-    client: Client, state: RunState, fixture: dict[str, str]
+    client: Client, state: RunState, fixture: dict[str, str], resources: dict[str, int]
 ) -> None:
     config = state.config
     vios_uuid, vg_uuid = fixture["vios_uuid"], fixture["vg_uuid"]
@@ -324,7 +349,7 @@ async def _provision_from_baseline(
             "kind": "VirtualDisk",
             "vg_uuid": str(vg_uuid),
         },
-        resources=_baseline_provision_resources(state),
+        resources=resources,
         partition_type="AIX/Linux",
         power_on=True,
         dry_run=False,
@@ -364,6 +389,22 @@ async def exercise_storage_provisioning(client: Client, state: RunState) -> None
             "vios_uuid, vios_partition_id and vg_uuid baseline required",
         )
         return
+    try:
+        resources = _baseline_provision_resources(state)
+        request = LparResources(
+            min_memory=resources["min_memory"],
+            desired_memory=resources["desired_memory"],
+            max_memory=resources["max_memory"],
+            desired_vcpus=resources["desired_vcpus"],
+            max_vcpus=resources["max_vcpus"],
+        )
+        validate_resource_inputs(request)
+        complete_create_resources(request)
+    except (HMCCLIError, ValueError, TypeError, OverflowError) as error:
+        state.record(
+            14, "pre-flight check", "FAIL", f"Check ST14 resource settings: {error}"
+        )
+        return
     refusal = await _provision_vlan_refusal(client, state)
     if refusal:
         state.record(14, "pre-flight check", "FAIL", refusal)
@@ -376,31 +417,14 @@ async def exercise_storage_provisioning(client: Client, state: RunState) -> None
         "vios_uuid": str(vios_uuid),
         "vg_uuid": str(vg_uuid),
     }
-    status, partitions = await state.call(
-        client,
-        "hmc_run_command",
-        cmd=f"lssyscfg -r lpar -m {shlex.quote(config.system_name)} -F name --header",
-    )
-    try:
-        partition_rows = (
-            parse_hmc_result_rows(partitions, ("name",), "fixture admission")
-            if status == "PASS" and isinstance(partitions, str)
-            else None
-        )
-    except HMCCLIError:
-        partition_rows = None
+    present = await _fixture_partition(client, state, fixture["name"])
+    if present is not False:
+        state.record(14, "fixture admission", "FAIL", "partition absence not confirmed")
+        return
     names = await _test_disk_names(client, state)
-    if (
-        partition_rows is None
-        or any(row["name"] == fixture["name"] for row in partition_rows)
-        or names is None
-        or fixture["disk"] in names
-    ):
+    if names is None or fixture["disk"] in names:
         state.record(
-            14,
-            "fixture admission",
-            "FAIL",
-            "fresh names are present or inventory unreadable",
+            14, "fixture admission", "FAIL", "disk present or inventory unreadable"
         )
         return
     artifacts.lp3_baseline["round2_fixture"] = fixture
@@ -416,6 +440,6 @@ async def exercise_storage_provisioning(client: Client, state: RunState) -> None
         state.record(14, "hmc_create_virtual_disk (fixture)", status, data)
         if status != "PASS":
             return
-        await _provision_from_baseline(client, state, fixture)
+        await _provision_from_baseline(client, state, fixture, resources)
     finally:
         await _cleanup_fixture(client, state, fixture)
