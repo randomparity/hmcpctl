@@ -7,9 +7,8 @@ import re
 from collections import deque
 
 from hmcpctl import api
-from hmcpctl.documents.lpar_io import decimal_id, drc
+from hmcpctl.documents.lpar_io import decimal_id
 from live_test import runner, st42_history
-from live_test.arms.sriov import _sriov_changed
 from live_test.config import LiveTestConfig, hmc_identity
 from live_test.recovery.common import Finding, StateUnreadable
 
@@ -114,11 +113,9 @@ def _baseline(history):
 
 def _changed(row):
     data = row.get("data")
-    if isinstance(data, dict) and type(data.get("changed")) is bool:
-        return _sriov_changed(data)
-    if isinstance(data, str) and ("changed=True" in data) != ("changed=False" in data):
-        return _sriov_changed(data)
-    raise ValueError("unknown SR-IOV mutation outcome")
+    if not isinstance(data, dict) or type(data.get("changed")) is not bool:
+        raise ValueError("unknown SR-IOV mutation outcome")
+    return data["changed"]
 
 
 def _assignments(history):
@@ -260,20 +257,21 @@ async def _profile(call, config):
         raise ValueError("unexpected profile")
     if ports == "none":
         return False
-    for assignment in ports.split(","):
-        _check_profile_entry(assignment)
+    _check_profile_entry(ports, config)
     return True
 
 
-def _check_profile_entry(assignment):
-    fields = assignment.split(":")
-    if len(fields) < 14 or not fields[3].isascii():
-        raise ValueError("unknown profile assignment")
+def _check_profile_entry(ports, config):
+    fields = ports.split(":")
+    if "," in ports or len(fields) < 14:
+        raise ValueError("unknown or multiple profile assignments")
     decimal_id(fields[0])
-    if decimal_id(fields[1]) == "0":
-        raise ValueError("invalid profile adapter")
-    decimal_id(fields[2])
-    drc(fields[3].upper())
+    if fields[1:4] != [
+        str(config.sriov_adapter_id),
+        str(config.sriov_physical_port_id),
+        config.sriov_logical_port_id,
+    ]:
+        raise ValueError("conflicting profile assignment")
     capacity, maximum = fields[12:14]
     if (
         not all(

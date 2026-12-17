@@ -22,7 +22,8 @@ selection contradicts its group. Require `partial=false`, declared parent
 or child rows and ordered, non-repeated SR-IOV actions, including the
 baseline, pre-cleanup read and cleanup conclusion. Require the exact
 sequence for the recorded baseline outcome, assignment changes and
-cleanup path. Only changed assignments earn post-cleanup grades.
+cleanup path. Require a Boolean `changed` on successful mutation tool
+results. Only changed assignments earn post-cleanup grades.
 Arm pass/fail remains a separate verdict.
 For an interrupted attempt with a known target still report visible residue.
 
@@ -38,10 +39,10 @@ local settings before reading the target. Use two guarded calls.
    fields present and null is clean.
    A configured port is residue, including when owned by another partition.
 2. Filter `lssyscfg -r prof` by partition and profile. Require one row echoing
-   both names with `sriov_eth_logical_ports` equal to `none`. An assignment
-   record on that profile is residue even if the effective port is free.
-   Check the assignment IDs and capacity bounds before reporting residue.
-   Unsupported text is unreadable.
+   both names with `sriov_eth_logical_ports` equal to `none`. One matching
+   assignment is residue even if the effective port is free. Check the
+   adapter, physical and logical IDs and capacity bounds before reporting
+   residue. Multiple entries, mismatches and unsupported text are unreadable.
 
 Use the existing exits. Both checks must pass for 0. Report residue with
 manual inspection guidance and exit 1. Incomplete runs, failed reads,

@@ -4465,9 +4465,39 @@ def test_sriov_malformed_profile_record(sriov_attempt, record):
     assert recover(f"lpar-c,default_profile,{record}") == 2
 
 
-@pytest.mark.parametrize("value", [None, "unknown", {}, {"changed": 0}])
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "unknown",
+        {},
+        {"changed": 0},
+        "changed=False",
+        "unchanged=False",
+        "changed=Falsenope",
+    ],
+)
 def test_sriov_missing_change_evidence(sriov_attempt, value):
     document, _, recover = sriov_attempt
     row = next(row for row in document["results"] if row["subtask"] == 26)
     row["data"] = value
     assert recover() == 2
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "0:2:1:27008005",
+        "0:3:0:27008005",
+        "0:2:0:27008006",
+        "0:2:0:27008005,0:2:1:27008005",
+        "0:2:0:27008005,0:2:0:27008005",
+    ],
+)
+def test_sriov_ambiguous_profile_identity(sriov_attempt, record):
+    _, _, recover = sriov_attempt
+    entries = ",".join(
+        f"{identity}:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
+        for identity in record.split(",")
+    )
+    assert recover(f'lpar-c,default_profile,"{entries}"') == 2
