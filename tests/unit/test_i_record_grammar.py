@@ -311,7 +311,7 @@ def test_list_fc_ports_renders_the_whole_expression_quoted():
 
     async def fake_run(config, command):
         sent.append(command)
-        return ""
+        return "No results were found."
 
     with patch("hmcpctl.ssh.io_inventory.run_hmc_command", side_effect=fake_run):
         asyncio.run(list_fc_ports(_config(), "system-a", "my name"))

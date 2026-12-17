@@ -17,12 +17,11 @@ ST9: no later mutation runs.
 from __future__ import annotations
 
 import csv
-import io
 import re
 import secrets
 import shlex
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -31,6 +30,7 @@ from fastmcp import Client
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
+from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure
@@ -377,8 +377,13 @@ def _csv_rows(text: str, fields: str) -> list[dict[str, str]] | None:
     names = fields.split(",")
     if text.strip() == "No results were found.":
         return []
-    rows = [row for row in csv.reader(io.StringIO(text)) if row]
-    if any(len(row) != len(names) for row in rows):
+    try:
+        rows = [
+            next(csv.reader([line], strict=True)) for line in text.splitlines() if line
+        ]
+    except csv.Error:
+        return None
+    if not rows or any(len(row) != len(names) for row in rows):
         return None
     return [dict(zip(names, row, strict=True)) for row in rows]
 
@@ -404,6 +409,22 @@ def _run_networks(current: Networks | None, vlan: int, name: str) -> Networks | 
         for key, value in current.items()
         if value[0] == vlan and value[1].startswith(name)
     }
+
+
+def _server_rows(
+    rows: Sequence[Mapping[str, str]], vios_id: str
+) -> frozenset[tuple[str, ...]]:
+    return frozenset(
+        tuple(str(row.get(key, "")) for key in _SCSI_FIELDS.split(","))
+        for row in rows
+        if str(row.get("lpar_id")) == vios_id and row.get("adapter_type") == "server"
+    )
+
+
+def _mapping_snapshot(rows: list[object]) -> frozenset[str]:
+    return frozenset(
+        repr(sorted(m.items())) if isinstance(m, Mapping) else repr(m) for m in rows
+    )
 
 
 def _server_slot(servers: Iterable[tuple[str, ...]], lpar_id: str) -> str | None:
@@ -474,6 +495,72 @@ def adapter_placements(data: Any) -> Adapters | None:
 def _storage_number(value: object) -> str | None:
     number = as_int(_network_text(value))
     return None if number is None else str(number)
+
+
+def _mappings_readable(rows: list[object]) -> bool:
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or "id" not in row:
+            return False
+        identity = row["id"]
+        if identity is None:
+            continue
+        if not isinstance(identity, str) or not re.fullmatch(r"[^/]+/[^/]+", identity):
+            return False
+        if identity in seen:
+            return False
+        seen.add(identity)
+    return True
+
+
+def _client_number(value: object) -> str | None:
+    text = _network_text(value)
+    return str(int(text)) if text and re.fullmatch(r"[0-9]{1,5}", text) else None
+
+
+def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) -> bool:
+    slots: set[str] = set()
+    for client in clients.values():
+        slot = _client_number(client.get("VirtualSlotNumber"))
+        if slot is None or slot in slots:
+            return False
+        slots.add(slot)
+        if (
+            "LocalPartitionID" in client
+            and _client_number(client["LocalPartitionID"]) != lpar_id
+        ):
+            return False
+        if any(
+            field in client and _client_number(client[field]) is None
+            for field in _REMOTE_FIELDS[adapter_type]
+        ):
+            return False
+    return True
+
+
+def _can_report_missing_slot(
+    rows: Sequence[Mapping[str, str]],
+    clients: Listing,
+    mappings: list[object],
+    boundary: _Boundary,
+    adapter_type: str,
+    *,
+    lpar: str,
+) -> bool:
+    """Require readable inventory before attributing an optional skip."""
+    return (
+        boundary.vios_id != boundary.lpar_id
+        and _virtual_slots_consistent(
+            rows,
+            known_partitions=(
+                (boundary.vios_id, boundary.vios),
+                (boundary.lpar_id, lpar),
+            ),
+        )
+        and _network_keys(clients) is not None
+        and _client_slots_readable(clients, adapter_type, boundary.lpar_id)
+        and _mappings_readable(mappings)
+    )
 
 
 def _network_keys(snapshot: Mapping[str, object] | None) -> dict[str, str] | None:
@@ -823,10 +910,9 @@ class _Arm:
         )
         return None if text is None else _csv_rows(text, _SCSI_FIELDS)
 
-    async def server_rows(
-        self, adapter_type: str, vios_id: str, label: str
-    ) -> frozenset[tuple[str, ...]] | None:
-        """The VIOS's server adapters of the client type's kind, as comparable rows."""
+    async def slot_inventory(
+        self, adapter_type: str, label: str
+    ) -> Sequence[Mapping[str, str]] | None:
         rows: Any
         if adapter_type == "VirtualSCSIClientAdapter":
             rows = await self.scsi_rows(label)
@@ -835,17 +921,18 @@ class _Arm:
                 self.client, "hmc_list_fc_ports", system_name_or_uuid=self.system
             )
             rows = self.data(f"vFC adapters, {label}", "hmc_list_fc_ports", result)
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or not all(isinstance(r, Mapping) for r in rows):
             return None
-        return frozenset(
-            tuple(str(row.get(key, "")) for key in _SCSI_FIELDS.split(","))
-            for row in rows
-            if str(row.get("lpar_id")) == vios_id
-            and row.get("adapter_type") == "server"
-        )
+        return rows
 
-    async def mappings(self, boundary: _Boundary, label: str) -> frozenset[str] | None:
-        """The partition's mappings on the VIOS, compared without their order."""
+    async def server_rows(
+        self, adapter_type: str, vios_id: str, label: str
+    ) -> frozenset[tuple[str, ...]] | None:
+        """The VIOS's server adapters of the client type's kind, as comparable rows."""
+        rows = await self.slot_inventory(adapter_type, label)
+        return None if rows is None else _server_rows(rows, vios_id)
+
+    async def mappings(self, boundary: _Boundary, label: str) -> list[object] | None:
         result = await self.state.call(
             self.client,
             "hmc_list_storage_mappings",
@@ -856,11 +943,7 @@ class _Arm:
         data = self.data(
             f"{self.lpar} mappings, {label}", "hmc_list_storage_mappings", result
         )
-        if not isinstance(data, list):
-            return None
-        return frozenset(
-            repr(sorted(m.items())) if isinstance(m, Mapping) else repr(m) for m in data
-        )
+        return data if isinstance(data, list) else None
 
     async def fc_labels(self, boundary: _Boundary, label: str) -> dict[str, str] | None:
         result = await self.state.call(
@@ -1263,20 +1346,34 @@ class _Arm:
         self, adapter_type: str, boundary: _Boundary
     ) -> tuple[frozenset[tuple[str, ...]], Adapters, frozenset[str], str] | None:
         """The VIOS server side, the partition's clients, its mappings and the slot."""
-        servers = await self.server_rows(adapter_type, boundary.vios_id, "baseline")
-        clients = await self.placements(adapter_type, "baseline")
-        mappings = await self.mappings(boundary, "baseline")
-        if servers is None or clients is None or mappings is None:
+        rows = await self.slot_inventory(adapter_type, "baseline")
+        listed = await self.adapters(adapter_type, "baseline")
+        mapping_rows = await self.mappings(boundary, "baseline")
+        if rows is None or listed is None or mapping_rows is None:
             self.skip(f"{adapter_type} round trip", "the baseline could not be read")
             return None
+        servers = _server_rows(rows, boundary.vios_id)
         slot = _server_slot(servers, boundary.lpar_id)
         if slot is None:
+            if not _can_report_missing_slot(
+                rows, listed, mapping_rows, boundary, adapter_type, lpar=self.lpar
+            ):
+                self.skip(
+                    f"{adapter_type} round trip", "the baseline could not be read"
+                )
+                return None
+            tool = (
+                "hmc_add_vscsi_adapter"
+                if adapter_type == "VirtualSCSIClientAdapter"
+                else "hmc_add_vfc_adapter"
+            )
             self.skip(
-                f"{adapter_type} round trip",
+                f"{tool} ({adapter_type} round trip)",
                 f"{boundary.vios} has no server slot of this kind assigned to "
                 f"{self.lpar} (gap: slots open to any partition are not used)",
             )
             return None
+        clients = _placements(listed)
         self.baseline(
             f"{boundary.vios} {adapter_type} servers",
             lambda: self.server_rows(adapter_type, boundary.vios_id, "final"),
@@ -1287,7 +1384,7 @@ class _Arm:
             lambda: self.placements(adapter_type, "final"),
             clients,
         )
-        return servers, clients, mappings, slot
+        return servers, clients, _mapping_snapshot(mapping_rows), slot
 
     async def add_client(
         self,
@@ -1417,10 +1514,10 @@ class _Arm:
         servers_after = await self.server_rows(
             adapter_type, boundary.vios_id, "after delete"
         )
-        vios_side = (
-            servers_after == servers
-            and await self.mappings(boundary, "after delete") == mappings
-        )
+        vios_side = servers_after == servers
+        if vios_side:
+            after = await self.mappings(boundary, "after delete")
+            vios_side = after is not None and _mapping_snapshot(after) == mappings
         cleanup = "passed" if restored and vios_side else "failed"
         fields = _REMOTE_FIELDS[adapter_type]
         pairing = (boundary.vios_id, slot)

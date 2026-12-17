@@ -1073,6 +1073,88 @@ def _write_recorded_state(root, sha, state, group):
     return path
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["empty", "unpaired", "foreign", "duplicate_slot", "duplicate_mapping"]
+)
+@pytest.mark.parametrize(
+    ("adapter_type", "servers", "operation"),
+    [
+        ("VirtualFibreChannelClientAdapter", [], "adapter.add_vfc"),
+        ("VirtualSCSIClientAdapter", "No results were found.", "adapter.add_vscsi"),
+        (
+            "VirtualSCSIClientAdapter",
+            'vios-A,1,12,server,any,"any\nvios-A,1,11,server,3,2\n',
+            None,
+        ),
+    ],
+)
+async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
+    monkeypatch, candidate, adapter_type, servers, operation, case
+):
+    from unittest.mock import AsyncMock
+
+    matrix = _matrix(monkeypatch)
+    from live_test import runner
+    from live_test.arms import network
+
+    root, _ = candidate
+    inventory = "docs/capabilities/operations.json"
+    (root / inventory).write_bytes((ROOT / inventory).read_bytes())
+    git(root, "commit", "-qm", "Register the actual network tools", inventory)
+    sha = git(root, "rev-parse", "HEAD")
+    state = runner.RunState(group="network")
+    clients = []
+    if case in {"unpaired", "foreign", "duplicate_slot"}:
+        clients.append(
+            {
+                "UUID": "11111111-1111-4111-8111-111111111111",
+                "Resource": {
+                    "VirtualSlotNumber": "31",
+                    "LocalPartitionID": "7" if case == "foreign" else "3",
+                },
+            }
+        )
+    if case == "duplicate_slot":
+        clients.append(
+            {
+                "UUID": "22222222-2222-4222-8222-222222222222",
+                "Resource": {"VirtualSlotNumber": "031"},
+            }
+        )
+    mappings = [
+        {"id": None},
+        {"id": None},
+        {"id": "vhost0/vtd0"},
+        {"id": "vhost0/vtd1"},
+    ]
+    if case == "duplicate_mapping":
+        mappings = [
+            {"id": "vhost0/vtd0", "backing_name": name} for name in ("lv0", "lv1")
+        ]
+    if case in {"duplicate_slot", "foreign", "duplicate_mapping"}:
+        operation = None
+    state.call = AsyncMock(
+        side_effect=[("PASS", servers), ("PASS", clients), ("PASS", mappings)]
+    )
+    await network._Arm(None, state).client_round_trip(
+        adapter_type, network._Boundary("3", "example", "1")
+    )
+    value = matrix.generate_matrix(
+        _write_recorded_state(root, sha, state, "network"), root
+    )
+    assert value["observations"] == []
+    assert [row for row in value["outcomes"] if row["status"] != "PASS"] == [
+        {"operation": operation, "subtask": 9, "status": "SKIP"}
+    ]
+    selected = dict(plan(sha), arms=["lpar-netboot", "network"])
+    if operation is None:
+        with pytest.raises(matrix.MatrixError, match="required or unattributed"):
+            matrix.qualify(selected, [document(sha), value], root)
+    else:
+        assert matrix.qualify(selected, [document(sha), value], root)
+
+
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_full_generator_joins_st73_assertion_instead_of_plain_calls(
     monkeypatch, candidate, ambiguous

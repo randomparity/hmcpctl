@@ -603,6 +603,143 @@ async def test_a_slot_open_to_any_partition_is_never_used(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter_type", "tool"),
+    [
+        ("VirtualSCSIClientAdapter", "hmc_add_vscsi_adapter"),
+        ("VirtualFibreChannelClientAdapter", "hmc_add_vfc_adapter"),
+    ],
+)
+async def test_no_assigned_server_slot_names_the_unattempted_add(
+    monkeypatch, adapter_type, tool
+):
+    hmc = FakeHMC(scsi=SCSI_ANY, fc=[{**FC_SERVER, "remote_lpar_id": "7"}])
+    state = _state(monkeypatch, hmc)
+    await network._Arm(None, state).client_round_trip(
+        adapter_type, network._Boundary("3", VIOS, "1")
+    )
+
+    assert not hmc.mutations()
+    assert not state.observations
+    (skip,) = [row for row in state.results if row["status"] == "SKIP"]
+    assert skip["tool"] == f"{tool} ({adapter_type} round trip)"
+    assert "no server slot" in skip["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lpar_id", "vios_id", "name"),
+    [("03", "1", VIOS), ("3", "01", VIOS), ("3", "2", VIOS), ("3", "1", "other")],
+)
+async def test_slot_absence_requires_a_consistent_boundary(
+    monkeypatch, lpar_id, vios_id, name
+):
+    hmc = FakeHMC(fc=[{**FC_SERVER, "remote_lpar_id": "7"}])
+    state = _state(monkeypatch, hmc)
+    await network._Arm(None, state).client_round_trip(
+        "VirtualFibreChannelClientAdapter", network._Boundary(lpar_id, name, vios_id)
+    )
+    assert not hmc.mutations()
+    assert state.results[-1]["note"] == "the baseline could not be read"
+
+
+@pytest.mark.asyncio
+async def test_serving_id_drift_cannot_excuse_both_adapter_adds(monkeypatch):
+    hmc = FakeHMC(scsi="vios-A,01,11,server,3,2\n")
+    state = _state(monkeypatch, hmc)
+    arm = network._Arm(None, state)
+    boundary = await arm.find_boundary()
+    hmc.scsi = SCSI_TOWARD_LPAR
+    for adapter_type in REMOTE_FIELDS:
+        await arm.client_round_trip(adapter_type, boundary)
+    assert not hmc.mutations()
+    assert [row["tool"] for row in state.results if row["status"] == "SKIP"] == [
+        f"{kind} round trip" for kind in REMOTE_FIELDS
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter_type", "field"),
+    [(kind, field) for kind, fields in REMOTE_FIELDS.items() for field in fields],
+)
+async def test_slot_absence_requires_readable_client_pairing(
+    monkeypatch, adapter_type, field
+):
+    hmc = FakeHMC(scsi=SCSI_ANY, fc=[])
+    hmc.adapters[adapter_type] = {LPAR_ID: {"VirtualSlotNumber": "7", field: "bad"}}
+    state = _state(monkeypatch, hmc)
+    await network._Arm(None, state).client_round_trip(
+        adapter_type, network._Boundary("3", VIOS, "1")
+    )
+    assert not hmc.mutations()
+    assert state.results[-1]["note"] == "the baseline could not be read"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter_type", "index", "result"),
+    [
+        ("VirtualSCSIClientAdapter", 0, ("FAIL", "read failed")),
+        ("VirtualSCSIClientAdapter", 0, ("PASS", "")),
+        ("VirtualSCSIClientAdapter", 0, ("PASS", "too,few,columns")),
+        ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,,2")),
+        ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,03,2")),
+        ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,7,bad")),
+        ("VirtualSCSIClientAdapter", 0, ("PASS", ",1,11,server,7,2")),
+        (
+            "VirtualSCSIClientAdapter",
+            0,
+            ("PASS", "vios-A,1,11,server,7,2\nvios-A,1,11,server,9,2\n"),
+        ),
+        (
+            "VirtualFibreChannelClientAdapter",
+            0,
+            ("PASS", [{**FC_SERVER, "remote_lpar_id": "7", "remote_lpar_name": LPAR}]),
+        ),
+        (
+            "VirtualFibreChannelClientAdapter",
+            0,
+            ("PASS", [{**FC_SERVER, "remote_lpar_id": n} for n in ("7", "9")]),
+        ),
+        ("VirtualFibreChannelClientAdapter", 0, ("PASS", None)),
+        ("VirtualFibreChannelClientAdapter", 0, ("PASS", [{}])),
+        ("VirtualFibreChannelClientAdapter", 0, ("PASS", [None])),
+        ("VirtualFibreChannelClientAdapter", 1, ("PASS", [{"UUID": "invalid"}])),
+        ("VirtualFibreChannelClientAdapter", 1, ("PASS", [{"UUID": LPAR_ID}])),
+        (
+            "VirtualFibreChannelClientAdapter",
+            1,
+            ("PASS", [{"UUID": LPAR_ID, "Resource": {"VirtualSlotNumber": "-1"}}]),
+        ),
+        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [None])),
+        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [{"bad": 1}])),
+        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [{"id": []}])),
+        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [{"id": "malformed"}])),
+        ("VirtualFibreChannelClientAdapter", 2, ("FAIL", "unreadable")),
+    ],
+)
+async def test_unusable_baseline_cannot_establish_a_missing_slot(
+    monkeypatch, adapter_type, index, result
+):
+    from unittest.mock import AsyncMock
+
+    state = _state(monkeypatch, FakeHMC())
+    reads = [("PASS", []), ("PASS", []), ("PASS", [])]
+    reads[index] = result
+    state.call = AsyncMock(side_effect=reads)
+    await network._Arm(None, state).client_round_trip(
+        adapter_type, network._Boundary("3", VIOS, "1")
+    )
+
+    assert not state.observations
+    skip = state.results[-1]
+    assert skip["status"] == "SKIP"
+    assert skip["tool"] == f"{adapter_type} round trip"
+    assert "baseline could not be read" in skip["note"]
+
+
+@pytest.mark.asyncio
 async def test_a_vfc_slot_open_to_any_partition_skips_the_vfc_round_trip(monkeypatch):
     hmc = FakeHMC(fc=[{**FC_SERVER, "remote_lpar_id": "any"}])
 
