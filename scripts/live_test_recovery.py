@@ -143,7 +143,6 @@ _READ_ONLY_TOOLS = frozenset(
     {
         "hmc_get_job",
         "hmc_list_dedicated_pcie_slots",
-        "hmc_list_sriov_logical_ports",
         "hmc_list_backup_lpar_profiles",
         "hmc_get_lpar_description",
         "hmc_get_lpar_proc_compat",

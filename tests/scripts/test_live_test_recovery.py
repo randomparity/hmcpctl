@@ -18,14 +18,16 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import click
+import httpx
 import pytest
-from conftest import live_fixture
+from conftest import assert_no_mutating_requests, live_fixture, mock_system_summaries
 from live_connection import offline_hmc_config
 from typer.main import get_command
 
 from hmcpctl import cli
 from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
+from hmcpctl.ssh import sriov as sriov_ssh
 
 SCRIPTS_ROOT = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS_ROOT))
@@ -3953,15 +3955,15 @@ _SRIOV_CONFIG = recovery.live_config.LiveTestConfig(
     system_name="system-a",
     lp3_name="lpar-c",
     sriov_profile_name="default_profile",
-    sriov_adapter_id=1,
+    sriov_adapter_id=2,
     sriov_physical_port_id=0,
-    sriov_logical_port_id="2700400a",
+    sriov_logical_port_id="27008005",
 )
 _SRIOV_FREE = {
     "system": "system-a",
-    "adapter_id": "1",
+    "adapter_id": "2",
     "physical_port_id": "0",
-    "logical_port_id": "2700400a",
+    "logical_port_id": "27008005",
     "availability": "unconfigured",
     "owner_lpar": None,
     "owner_lpar_id": None,
@@ -3980,9 +3982,9 @@ _SRIOV_INVENTORY = {
     "resource_kind": "sriov_logical_port",
     "system": "system-a",
     "selector": {
-        "adapter_id": "1",
+        "adapter_id": "2",
         "physical_port_id": None,
-        "logical_port_id": "2700400a",
+        "logical_port_id": "27008005",
     },
     "capability": "available",
     "unavailable_reason": None,
@@ -3990,20 +3992,46 @@ _SRIOV_INVENTORY = {
 }
 _EMPTY_PROFILE = "lpar-c,default_profile,none\n"
 _ASSIGNED_PROFILE = (
-    "lpar-c,default_profile,0:1:0:2700400a:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
+    "lpar-c,default_profile,0:2:0:27008005:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
 )
 
 
 @pytest.fixture
-def sriov_attempt(tmp_path, monkeypatch):
+def sriov_listing(monkeypatch, mock_hmc):
+    """Feed the actual facade's REST and bounded SSH reads."""
+    mock_system_summaries(
+        mock_hmc, ("11111111-1111-4111-8111-111111111111", "system-a", "operating")
+    )
+    replies = [
+        live_fixture("cli-lshmc-version-v11r2")["stdout"],
+        "9009-42A",
+        *(
+            live_fixture("cli-sriov-" + name + "-v11r2-p9")["stdout"]
+            for name in (
+                "logport-eth",
+                "logport-default",
+                "physport-roce",
+                "physport-ethc",
+                "physport-eth",
+            )
+        ),
+    ]
+    command = AsyncMock(side_effect=replies)
+    monkeypatch.setattr(sriov_ssh, "run_hmc_command", command)
+    yield replies, command
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.fixture
+def sriov_attempt(tmp_path, monkeypatch, sriov_listing):
     """Drive the named arm through its writer with an offline tool transcript."""
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "result.json"
-    connection = offline_hmc_config()
+    connection = offline_hmc_config(verify_ssl=True)
     free = _SRIOV_INVENTORY
     owned = free | {"items": [_SRIOV_OWNED]}
     replies = [
-        {"items": [{"adapter_id": "1", "mode": "sriov", "availability": "1"}]},
+        {"items": [{"adapter_id": "2", "mode": "sriov", "availability": "1"}]},
         {"items": [{"physical_port_id": "0"}]},
         free,
         free,
@@ -4055,30 +4083,28 @@ def sriov_attempt(tmp_path, monkeypatch):
     document = json.loads(path.read_text())
     assert document["run"]["subtasks"] == [23]
 
-    def recover(inventory=free, profile=_EMPTY_PROFILE, *, prefix=()):
+    def recover(profile=_EMPTY_PROFILE, *, prefix=()):
         path.write_text(json.dumps(document))
         client.call_tool.side_effect = [
             reply if isinstance(reply, Exception) else Mock(data=reply)
-            for reply in (*prefix, inventory, profile)
+            for reply in (*prefix, profile)
         ]
         return recovery.main(["--results", str(path)])
 
     return document, client, recover
 
 
-def test_sriov_recovery(sriov_attempt, capsys):
+def test_sriov_recovery(sriov_attempt, sriov_listing, capsys):
     _, client, recover = sriov_attempt
     assert recover() == 0
     assert "CLEAN" in capsys.readouterr().out
+    _, command = sriov_listing
+    assert command.await_count == 7
+    for call in command.await_args_list:
+        assert call.args[0] == offline_hmc_config(verify_ssl=True)
+        assert call.kwargs == {"max_output_bytes": 1048576}
+        assert call.args[1] == "lshmc -V" or " -m system-a" in call.args[1]
     assert [call.args for call in client.call_tool.await_args_list] == [
-        (
-            "hmc_list_sriov_logical_ports",
-            {
-                "system_name_or_uuid": "system-a",
-                "adapter_id": "1",
-                "logical_port_id": "2700400a",
-            },
-        ),
         (
             "hmc_run_command",
             {
@@ -4107,17 +4133,20 @@ def test_sriov_recovery(sriov_attempt, capsys):
     ],
 )
 def test_sriov_target_must_match_local_settings(
-    sriov_attempt, capsys, section, key, value
+    sriov_attempt, sriov_listing, capsys, section, key, value
 ):
     document, client, recover = sriov_attempt
     document[section][key] = value
     assert recover() == 2
     client.call_tool.assert_not_awaited()
+    sriov_listing[1].assert_not_awaited()
     assert "NOT READ" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", ["-option", "a,b", "a b", "unsafe;cmd", ""])
-def test_sriov_refuses_unsafe_local_name(sriov_attempt, monkeypatch, name, capsys):
+def test_sriov_refuses_unsafe_local_name(
+    sriov_attempt, sriov_listing, monkeypatch, name, capsys
+):
     document, client, recover = sriov_attempt
     document["config"]["lp3_name"] = name
     config = dataclasses.replace(_SRIOV_CONFIG, lp3_name=name)
@@ -4126,52 +4155,89 @@ def test_sriov_refuses_unsafe_local_name(sriov_attempt, monkeypatch, name, capsy
     )
     assert recover() == 2
     client.call_tool.assert_not_awaited()
+    sriov_listing[1].assert_not_awaited()
     assert "NOT READ" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
-    ("inventory", "profile", "code", "count"),
+    ("field", "value"),
     [
-        ({"items": [_SRIOV_OWNED]}, _EMPTY_PROFILE, 1, 1),
-        ({"items": [_SRIOV_OWNED | {"owner_lpar": "other"}]}, _ASSIGNED_PROFILE, 1, 2),
-        ({}, _ASSIGNED_PROFILE, 1, 1),
-        ({"items": []}, _ASSIGNED_PROFILE, 2, 1),
-        (TimeoutError(), _ASSIGNED_PROFILE, 2, 1),
-        ({"items": [_SRIOV_OWNED]}, TimeoutError(), 2, 1),
-        ({"items": [_SRIOV_FREE] * 2}, _EMPTY_PROFILE, 2, 0),
-        ({"items": [_SRIOV_FREE | {"owner_lpar_id": "3"}]}, _EMPTY_PROFILE, 2, 0),
-        ({"items": [_SRIOV_FREE | {"capacity_percent": 2}]}, _EMPTY_PROFILE, 2, 0),
-        (
-            {"items": [_SRIOV_FREE | {"maximum_capacity_percent": 100}]},
-            _EMPTY_PROFILE,
-            2,
-            0,
-        ),
-        ({"items": [_SRIOV_FREE | {"physical_port_id": "1"}]}, _EMPTY_PROFILE, 2, 0),
-        ({"items": [_SRIOV_FREE | {"logical_port_id": "2"}]}, _EMPTY_PROFILE, 2, 0),
-        ({"items": [{}]}, _EMPTY_PROFILE, 2, 0),
-        ({"capability": "capability-unavailable"}, _EMPTY_PROFILE, 2, 0),
-        ({"selector": {}}, _EMPTY_PROFILE, 2, 0),
-        ({"system": "other"}, _EMPTY_PROFILE, 2, 0),
-        ({}, _EMPTY_PROFILE * 2, 2, 0),
-        ({}, "", 2, 0),
-        ({}, "other,default_profile,none", 2, 0),
-        ({}, "lpar-c,other,none", 2, 0),
-        ({}, "lpar-c,default_profile,unknown", 2, 0),
-        ({}, 'lpar-c,default_profile,"none', 2, 0),
+        ("config_id", "0"),
+        ("lpar_name", "other,lpar_id=42,capacity=2.0"),
+        ("capacity", "2.0"),
+        ("max_capacity", "100.0"),
+        ("phys_port_id", "1"),
+        ("lpar_id", "3"),
     ],
 )
-def test_sriov_observations(sriov_attempt, capsys, inventory, profile, code, count):
-    _, client, recover = sriov_attempt
-    reply = (
-        inventory if isinstance(inventory, Exception) else _SRIOV_INVENTORY | inventory
-    )
-    assert recover(reply, profile) == code
+def test_sriov_conflicting_default_row(
+    sriov_attempt, sriov_listing, capsys, field, value
+):
+    _, _, recover = sriov_attempt
+    replies, _ = sriov_listing
+    replies[3] = replies[3].replace("unconfigured", f"unconfigured,{field}={value}", 1)
+    assert recover(_ASSIGNED_PROFILE) == 2
     output = capsys.readouterr().out
-    assert client.call_tool.await_count == 2
+    assert "STRANDED" in output and "NOT READ" in output
+
+
+@pytest.mark.parametrize(
+    ("index", "old", "new"),
+    [
+        (1, "9009-42A", "other"),
+        (2, "27008001", "27008005"),
+        (3, "27008005", "27008111"),
+        (3, "-T1-S5", "-T2-S5"),
+        (3, "unconfigured", "unknown"),
+    ],
+)
+def test_sriov_unreadable_inventory(sriov_attempt, sriov_listing, index, old, new):
+    _, _, recover = sriov_attempt
+    replies, _ = sriov_listing
+    assert old in replies[index]
+    replies[index] = replies[index].replace(old, new, 1)
+    assert recover() == 2
+
+
+@pytest.mark.parametrize(
+    ("owner", "profile", "code", "count"),
+    [
+        ("lpar-c", _EMPTY_PROFILE, 1, 1),
+        ("other", _ASSIGNED_PROFILE, 1, 2),
+        ("null", _EMPTY_PROFILE, 2, 0),
+        ("other", TimeoutError(), 2, 1),
+        (None, _ASSIGNED_PROFILE, 1, 1),
+        (None, _EMPTY_PROFILE * 2, 2, 0),
+        (None, "", 2, 0),
+        (None, "other,default_profile,none", 2, 0),
+        (None, "lpar-c,other,none", 2, 0),
+        (None, "lpar-c,default_profile,unknown", 2, 0),
+        (None, 'lpar-c,default_profile,"none', 2, 0),
+    ],
+)
+def test_sriov_observations(
+    sriov_attempt, sriov_listing, capsys, owner, profile, code, count
+):
+    _, client, recover = sriov_attempt
+    replies, _ = sriov_listing
+    if owner:
+        replies[2] = (
+            replies[2].replace("27008001", "27008005", 1).replace("lpar-4", owner)
+        )
+        replies[3] = replies[3].replace("27008005", "27008001", 1)
+    assert recover(profile) == code
+    output = capsys.readouterr().out
+    assert client.call_tool.await_count == 1
     assert output.count("STRANDED") == count
     assert ("NOT READ" in output) == (code == 2)
     assert "CLEAN" not in output
+
+
+def test_sriov_inventory_timeout_keeps_profile(sriov_attempt, sriov_listing, capsys):
+    _, _, recover = sriov_attempt
+    sriov_listing[1].side_effect = TimeoutError()
+    assert recover(_ASSIGNED_PROFILE) == 2
+    assert "STRANDED" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -4231,7 +4297,6 @@ def test_sriov_conflict_keeps_users_check(sriov_attempt, capsys):
     assert [call.args[0] for call in client.call_tool.await_args_list] == [
         "hmc_get_console_info",
         "hmc_list_users",
-        "hmc_list_sriov_logical_ports",
         "hmc_run_command",
     ]
     assert "STRANDED" in capsys.readouterr().out
@@ -4260,7 +4325,47 @@ def test_sriov_all_selection_accepts_the_arm_history(sriov_attempt):
     document["run"].update(
         group="all", subtasks=recovery.runner._selected_tasks(None, "all")
     )
-    call = AsyncMock(side_effect=[("PASS", _SRIOV_INVENTORY), ("PASS", _EMPTY_PROFILE)])
+    call = AsyncMock(side_effect=[("PASS", _EMPTY_PROFILE)])
     check = recovery.sriov.check_sriov
-    inputs = (document, offline_hmc_config())
+    inputs = (document, offline_hmc_config(verify_ssl=True))
     assert asyncio.run(recovery.check_run(call, ((check, inputs),))) == []
+
+
+@pytest.mark.parametrize(("selection", "number"), [([2, 23], 11), ([23], 24)])
+def test_sriov_foreign_action_between_markers(sriov_attempt, selection, number):
+    document, _, recover = sriov_attempt
+    document["run"].update(group=None, subtasks=selection)
+    document["results"].insert(1, _row(number, "hmc_create_user"))
+    assert recover() == 2
+
+
+def test_sriov_logoff_error_keeps_profile(sriov_attempt, mock_hmc, capsys):
+    _, _, recover = sriov_attempt
+    mock_hmc.delete("/rest/api/web/Logon").mock(side_effect=httpx.ReadTimeout("test"))
+    assert recover(_ASSIGNED_PROFILE) == 2
+    assert "STRANDED" in capsys.readouterr().out
+
+
+def test_sriov_subtask_without_group(sriov_attempt):
+    document, _, recover = sriov_attempt
+    document["run"]["group"] = None
+    assert recover() == 0
+
+
+@pytest.mark.parametrize(
+    "fault", ["wrong_stage", "duplicate_stage", "missing_cleanup", "skip"]
+)
+def test_sriov_action_membership(sriov_attempt, fault):
+    document, _, recover = sriov_attempt
+    rows = document["results"]
+    if fault == "wrong_stage":
+        next(row for row in rows if row["subtask"] == 24)["subtask"] = 25
+    elif fault == "duplicate_stage":
+        rows.insert(1, rows[1])
+    else:
+        marker = next(row for row in rows if row["tool"] == "sriov pre-cleanup state")
+        if fault == "skip":
+            marker["status"] = "SKIP"
+        else:
+            rows.remove(marker)
+    assert recover() == 2

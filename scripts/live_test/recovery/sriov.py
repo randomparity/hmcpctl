@@ -5,7 +5,8 @@ from __future__ import annotations
 import csv
 import re
 
-from live_test import runner
+from hmcpctl import api
+from live_test import runner, st42_history
 from live_test.config import LiveTestConfig, hmc_identity
 from live_test.recovery.common import Finding, StateUnreadable
 
@@ -41,8 +42,41 @@ def applies(document, subtasks) -> bool:
     )
 
 
-# The producer waits until cleanup to grade the earlier assignments.
-_VERIFIED = (
+# Each result label occurs at most once. Early exits skip stages, and the
+# producer waits until cleanup to grade the two assignments.
+_PRE_CLEANUP = "sriov pre-cleanup state"
+_STAGES = (
+    (23, _BASELINE),
+    (23, "baseline-abort"),
+    (23, "hmc_list_sriov_adapters (capability)"),
+    (23, "hmc_list_sriov_adapters (health check)"),
+    (23, "hmc_list_sriov_physical_ports (baseline)"),
+    (23, "sriov physical port check"),
+    (23, "sriov capacity check (pre-test)"),
+    (23, "sriov assign arm"),
+    (23, "hmc_list_sriov_logical_ports (baseline)"),
+    (23, "sriov logical port baseline"),
+    (23, "sriov logical port precondition"),
+    (23, "lp3 profile sriov_eth_logical_ports (baseline)"),
+    (23, "lp3 profile precondition"),
+    (24, "hmc_assign_sriov_logical_port"),
+    (25, "sriov post-assign state"),
+    (25, "sriov owner check"),
+    (25, "sriov capacity check"),
+    (25, "sriov profile readback (informational)"),
+    (26, "hmc_unassign_sriov_logical_port"),
+    (26, "sriov post-unassign profile verify"),
+    (26, "sriov post-unassign effective (informational)"),
+    (26, "hmc_unassign_sriov_logical_port (verified)"),
+    (27, "hmc_assign_sriov_logical_port (reassign)"),
+    (27, "sriov post-reassign verify"),
+    (28, _PRE_CLEANUP),
+    (28, "sriov cleanup: port already unconfigured"),
+    (28, "hmc_unassign_sriov_logical_port (cleanup)"),
+    (28, "chhwres -o r (effective cleanup)"),
+    (28, "hmc_list_sriov_logical_ports (final)"),
+    (28, "sriov final inventory check"),
+    *((28, label) for label in _TERMINALS),
     (28, "hmc_unassign_sriov_logical_port (cleanup verified)"),
     (25, "hmc_assign_sriov_logical_port (verified)"),
     (27, "hmc_assign_sriov_logical_port (reassign verified)"),
@@ -52,45 +86,31 @@ _VERIFIED = (
 def _complete(document):
     run = document["run"]
     group, tasks = run.get("group"), run["subtasks"]
-    if run.get("partial") is not False or tasks.count(SUBTASK) != 1:
+    if run.get("partial") is not False or SUBTASK not in tasks:
         return False
-    if group is not None and (
-        group not in ("sriov", "all") or tasks != runner.SUBTASK_GROUPS[group]
+    if group not in (None, "sriov", "all"):
+        return False
+    if (group is not None or tasks != [SUBTASK]) and tasks != runner._selected_tasks(
+        None, group
     ):
         return False
     rows = document.get("results")
-    if not isinstance(rows, list) or not all(_valid_row(row) for row in rows):
+    if not isinstance(rows, list) or not st42_history._identified_rows(rows, tasks):
         return False
-    events = [
-        (row["subtask"], row["tool"]) for row in rows if row["subtask"] in _ARM_ROWS
-    ]
-    if tasks == [SUBTASK] and len(events) != len(rows):
-        return False
-    return _ordered_markers(events)
+    return _ordered_markers([row for row in rows if row["subtask"] in _ARM_ROWS])
 
 
-def _valid_row(row):
+def _ordered_markers(rows):
+    events = [(row["subtask"], row["tool"]) for row in rows]
+    seen = set(events)
+    if events != [event for event in _STAGES if event in seen]:
+        return False
+    checked = {row["tool"] for row in rows if row["status"] != "SKIP"}
     return (
-        isinstance(row, dict)
-        and type(row.get("subtask")) is int
-        and isinstance(row.get("tool"), str)
-        and row.get("status") in ("PASS", "FAIL", "SKIP")
-        and (row["status"] != "SKIP" or row["tool"] not in (_BASELINE, *_TERMINALS))
+        {_BASELINE, _PRE_CLEANUP} <= checked
+        and sum((28, label) in seen for label in _TERMINALS) == 1
+        and not checked.isdisjoint(_TERMINALS)
     )
-
-
-def _ordered_markers(events):
-    if not events or events[0] != (SUBTASK, _BASELINE):
-        return False
-    for index, (number, label) in enumerate(events[1:], start=1):
-        if label == _BASELINE:
-            return False
-        if label in _TERMINALS:
-            after = events[index + 1 :]
-            return number == 28 and after == [
-                event for event in _VERIFIED if event in after
-            ]
-    return False
 
 
 def _target(document, connection):
@@ -107,45 +127,47 @@ def _target(document, connection):
     return config
 
 
-async def _port(call, config):
+async def _port(connection, config):
     adapter = str(config.sriov_adapter_id)
     logical = config.sriov_logical_port_id
     system = config.system_name
-    selector = {"adapter_id": adapter, "logical_port_id": logical}
-    status, data = await call(
-        "hmc_list_sriov_logical_ports", system_name_or_uuid=system, **selector
-    )
+    # The facade checks contradictions in raw unconfigured rows before
+    # projecting owner and capacity fields. The MCP projection cannot prove that.
+    async with api.HMCClient(connection) as client:
+        try:
+            data = await api.list_sriov_logical_ports(
+                client, system, adapter_id=adapter, logical_port_id=logical
+            )
+        finally:
+            await client.logoff()
     if (
-        status != "PASS"
-        or data["capability"] != "available"
-        or data["resource_kind"] != "sriov_logical_port"
-        or data["system"] != system
-        or data["selector"] != selector | {"physical_port_id": None}
-        or data["unavailable_reason"] is not None
+        data.capability != "available"
+        or data.resource_kind != "sriov_logical_port"
+        or data.system != system
+        or data.selector != api.InventorySelector(adapter, None, logical)
+        or data.unavailable_reason is not None
     ):
         raise ValueError("unavailable or mismatched inventory")
-    # Filtering by the parent would hide a conflicting second row.
-    (row,) = data["items"]
+    (row,) = data.items
     if (
-        row["system"],
-        row["adapter_id"],
-        row["physical_port_id"],
-        row["logical_port_id"],
+        row.system,
+        row.adapter_id,
+        row.physical_port_id,
+        row.logical_port_id,
     ) != (system, adapter, str(config.sriov_physical_port_id), logical):
         raise ValueError("unexpected logical port")
     return _assigned(row)
 
 
 def _assigned(row):
-    owner = row["owner_lpar"], row["owner_lpar_id"]
-    capacities = row["capacity_percent"], row["maximum_capacity_percent"]
-    if row["availability"] == "unconfigured":
+    owner = row.owner_lpar, row.owner_lpar_id
+    capacities = row.capacity_percent, row.maximum_capacity_percent
+    if row.availability == "unconfigured":
         if owner == capacities == (None, None):
             return False
         raise ValueError("conflicting unconfigured port")
     if all(
-        isinstance(value, str) and value.strip()
-        for value in (*owner, row["availability"])
+        isinstance(value, str) and value.strip() for value in (*owner, row.availability)
     ):
         return True
     raise ValueError("ambiguous port ownership")
@@ -186,9 +208,12 @@ async def check_sriov(call, inputs) -> list[Finding]:
         raise StateUnreadable("ST23 target unavailable or mismatched") from error
     findings = []
     unread = [] if _complete(document) else ["ST23 incomplete dispatch evidence"]
-    for label, read in (("logical port", _port), ("profile", _profile)):
+    for label, read, source in (
+        ("logical port", _port, connection),
+        ("profile", _profile, call),
+    ):
         try:
-            if await read(call, config):
+            if await read(source, config):
                 findings.append(
                     Finding(
                         f"SR-IOV {label}",
@@ -196,7 +221,7 @@ async def check_sriov(call, inputs) -> list[Finding]:
                         "Inspect ownership and reconcile manually.",
                     )
                 )
-        except (KeyError, TypeError, ValueError, csv.Error):
+        except (api.HMCError, OSError, KeyError, TypeError, ValueError, csv.Error):
             unread.append(f"ST23 {label} unreadable")
     if unread:
         raise StateUnreadable(", ".join(unread), findings)

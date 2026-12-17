@@ -16,17 +16,21 @@ Keep the release gate, public API and write authority unchanged.
 
 ## Success
 
-Recognize the named SR-IOV dispatch as exactly subtask 23, and honor
-explicit subtask selections alongside other generic checks. Require a
-recorded adapter baseline call as dispatch evidence and explicit
-`partial=false` for success. Arm pass/fail remains a separate verdict.
+Check subtask 23 in the named arm, explicit single subtask, default
+selection or full group. Preserve sibling checks even if the recorded
+selection contradicts its group. Require `partial=false`, declared parent
+or child rows and ordered, non-repeated SR-IOV actions, including the
+baseline, pre-cleanup read and cleanup conclusion. Assignment grades can
+follow cleanup. Arm pass/fail remains a separate verdict.
 For an interrupted attempt with a known target still report visible residue.
 
 Match recorded HMC host, port, user and TLS setting and the system,
 partition, profile, adapter, physical port and logical port to trusted
 local settings before reading the target. Use two guarded calls.
 
-1. List logical ports for the system, adapter and logical port. Check the
+1. Use the supported Python facade with the verified connection. Its
+   bounded inventory reads validate raw ownership, capacity and parent
+   claims before selecting the system, adapter and logical port. Check the
    inventory envelope and require one matching row with the expected physical
    parent. Only explicit `unconfigured` with both owner and both capacity
    fields present and null is clean.
@@ -50,8 +54,9 @@ retaining confirmed findings from the other check.
 
 ## Threat model
 
-- Boundaries — add interpretation of result fields and HMC replies. Extend
-  the recovery allowlist by the logical port read alone.
+- Boundaries — interpret result fields and HMC replies. Use only the fixed
+  facade inventory read and existing guarded MCP profile query. A failed
+  inventory session, including logoff, holds the window.
 - Actors — trust the local connection and target settings. Treat saved
   selectors and remote output as untrusted.
 - Controls — compare typed fields, restrict names to safe ASCII tokens and
