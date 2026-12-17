@@ -151,6 +151,10 @@ class Guest:
         self.read = b.hmc.get_logical_partition
         self.query = ""
         self.capped = False
+        self.unknown = False
+        self.policy_reads = 0
+        self.policy_fault = {}
+        self.policy_fault_at = 1
         self.raw_fault = None
         self.native_fault = None
         self.feed_fault = None
@@ -222,6 +226,11 @@ class Guest:
         pending["SharedProcessorPoolID"] = current["CurrentSharedProcessorPoolID"] = (
             pool
         )
+        self._policy_faults(pending, current, stage)
+        if self.unknown:
+            self._unknown_policy(cpu, current)
+
+    def _policy_faults(self, pending, current, stage):
         if self.raw_fault == "bad-pool":
             pending["SharedProcessorPoolID"] = "3"
         if self.raw_fault == "bad-weight":
@@ -232,6 +241,17 @@ class Guest:
             current["RuntimeUncappedWeight"] = "1_28"
         if self.raw_fault == f"{stage}-malformed-pool":
             pending["SharedProcessorPoolID"] = "0e1"
+
+    def _unknown_policy(self, cpu, current):
+        cpu["RuntimeSharingMode"] = "Unknown"
+        if self.raw_fault == "missing":
+            del cpu["RuntimeSharingMode"]
+        if self.raw_fault == "lowercase":
+            cpu["RuntimeSharingMode"] = "unknown"
+        if self.raw_fault == "weighted":
+            current["RuntimeUncappedWeight"] = "0"
+        if self.raw_fault == "configured":
+            cpu["SharingMode"] = "Unknown"
 
     def _runtime_cpu(self, resource, stage):
         cpu = resource["PartitionProcessorConfiguration"]
@@ -509,6 +529,26 @@ class Guest:
     async def native_cpu(self, config, command, **kwargs):
         assert "-r proc" in command and "lpar_ids=7 " in command
         row = self.row.copy()
+        if "curr_sharing_mode" in command:
+            assert command.startswith(
+                "lshwres -r proc -m sys-R1 --level lpar --filter lpar_ids=7 -F "
+            )
+            assert kwargs == {"include_stderr": True, "max_output_bytes": 65536}
+            self.policy_reads += 1
+            row.update(
+                curr_sharing_mode="cap",
+                pend_sharing_mode="cap",
+                curr_shared_proc_pool_id="0",
+                pend_shared_proc_pool_id="0",
+                curr_uncap_weight="0",
+                pend_uncap_weight="0",
+                run_uncap_weight="0",
+            )
+            if self.policy_reads == self.policy_fault_at:
+                row.update(self.policy_fault)
+            fields = command.split(" -F ")[1].split(",")
+            assert set(fields) == set(row)
+            return ",".join(row[key] for key in fields)
         if self.native_fault == "primary":
             row["run_procs"] += "_"
         return ",".join(row[key] for key in _FIELDS)
@@ -1720,3 +1760,105 @@ async def test_capped_guest_needs_no_uncapped_weight(guest):
         "pool": 0,
         "weight": None,
     }
+
+
+@pytest.fixture
+def unknown_guest(guest, monkeypatch):
+    guest.capped = guest.unknown = guest.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", guest.real_client)
+    monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+    return guest
+
+
+@pytest.mark.asyncio
+async def test_unknown_capped_round_trip(unknown_guest):
+    g = unknown_guest
+    await g.preflight()
+    assert await g.run() == 0
+    assert g.raw_calls.count("POST") == 4
+    await g.recover()
+    attempt = json.loads(g.results.read_text())["dlpar_attempt"]
+    assert attempt["baseline"]["cpu_policy"] == {
+        "mode": "capped",
+        "runtime_mode": "Unknown",
+        "pool": 0,
+        "weight": None,
+    }
+    assert g.policy_reads == 15
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("lpar_id", "8"),
+        ("lpar_name", "wrong"),
+        ("curr_proc_mode", "ded"),
+        ("pend_proc_mode", "ded"),
+        ("curr_sharing_mode", "uncap"),
+        ("pend_sharing_mode", "uncap"),
+        ("curr_shared_proc_pool_id", "1"),
+        ("pend_shared_proc_pool_id", ""),
+        ("curr_uncap_weight", "1"),
+        ("pend_uncap_weight", "0.0"),
+        ("run_uncap_weight", "1"),
+        ("run_proc_units", "2e0"),
+        ("pend_proc_units", "2.10"),
+        ("curr_procs", "2"),
+        ("run_procs", "3\nextra"),
+        ("run_procs", '"malformed'),
+        ("run_procs", "3,extra"),
+    ],
+)
+async def test_unknown_cli_refusal(unknown_guest, field, value):
+    g = unknown_guest
+    g.policy_fault = {field: value}
+    with pytest.raises(ValueError, match="ST39 (capped|requires|malformed)"):
+        await g.preflight()
+    assert g.policy_reads == 1 and not g.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["uncapped", "missing", "lowercase", "weighted", "configured"]
+)
+async def test_unknown_rest_refusal(unknown_guest, fault):
+    g = unknown_guest
+    g.capped = fault != "uncapped"
+    g.raw_fault = fault
+    with pytest.raises(ValueError, match="sharing modes"):
+        await g.preflight()
+    assert not g.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read,posts", [(2, 0), (3, 0), (4, 0), (5, 1), (14, 4), (15, 4)]
+)
+async def test_unknown_cli_drift(unknown_guest, read, posts):
+    g = unknown_guest
+    await g.preflight()
+    g.policy_fault_at = read
+    g.policy_fault = {"run_uncap_weight": "1"}
+    if read == 2:
+        with pytest.raises(ValueError, match="ST39 capped"):
+            await g.run()
+        assert all(tool == "hmc_run_command" for tool, _ in g.scratch.calls)
+        assert json.loads(g.results.read_text())["run"]["partial"]
+        assert not g.writes
+    else:
+        assert await g.run() == (0 if read == 15 else 1)
+    assert g.raw_calls.count("POST") == posts
+    with pytest.raises(g.arm.ERRORS):
+        await g.recover()
+    assert json.loads(g.receipt.read_text()) == {"held": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage,posts", [("GET", 0), ("POST", 1)])
+async def test_unknown_rest_drift(unknown_guest, stage, posts):
+    g = unknown_guest
+    await g.preflight()
+    g.raw_fault = stage + "-runtime-sharing"
+    assert await g.run() == 1
+    assert g.raw_calls.count("POST") == posts
