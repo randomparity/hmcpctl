@@ -30,6 +30,7 @@ from fastmcp import Client
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
+from hmcpctl.ssh.io_inventory import _virtual_slot_number, _virtual_slot_row_readable
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure
@@ -420,20 +421,22 @@ def _server_rows(
     )
 
 
-def _slot_row_readable(row: Mapping[str, str]) -> bool:
-    """Check each record before a filtered listing can prove absence."""
-    name = row.get("lpar_name")
-    if not isinstance(name, str) or not name.strip():
-        return False
-    if row.get("adapter_type") not in ("client", "server"):
-        return False
-    for field in ("lpar_id", "slot_num", "remote_lpar_id", "remote_slot_num"):
-        value = row.get(field)
-        if field.startswith("remote_") and value == "any":
-            continue
-        if not isinstance(value, str) or not re.fullmatch(r"0|[1-9][0-9]*", value):
-            return False
-    return True
+def _slot_inventory_consistent(
+    rows: Sequence[Mapping[str, str]], boundary: _Boundary
+) -> bool:
+    """A name and ID must agree on which rows belong to the serving VIOS."""
+    return (
+        _virtual_slot_number(boundary.lpar_id)
+        and _virtual_slot_number(boundary.vios_id)
+        and bool(boundary.vios.strip())
+        and boundary.vios_id != boundary.lpar_id
+        and all(
+            _virtual_slot_row_readable(row)
+            and (row["lpar_id"] == boundary.vios_id)
+            == (row["lpar_name"] == boundary.vios)
+            for row in rows
+        )
+    )
 
 
 def _mapping_snapshot(rows: list[object]) -> frozenset[str]:
@@ -521,18 +524,29 @@ def _mapping_readable(row: object) -> bool:
     )
 
 
+def _client_slots_readable(client: Mapping[str, object], adapter_type: str) -> bool:
+    if "VirtualSlotNumber" not in client:
+        return False
+    for field in ("VirtualSlotNumber", *_REMOTE_FIELDS[adapter_type]):
+        if field in client and not re.fullmatch(
+            r"[0-9]{1,5}", _network_text(client[field]) or ""
+        ):
+            return False
+    return True
+
+
 def _can_report_missing_slot(
-    rows: Sequence[Mapping[str, str]], clients: Listing, mappings: list[object]
+    rows: Sequence[Mapping[str, str]],
+    clients: Listing,
+    mappings: list[object],
+    boundary: _Boundary,
+    adapter_type: str,
 ) -> bool:
     """Require readable inventory before attributing an optional skip."""
     return (
-        all(_slot_row_readable(row) for row in rows)
+        _slot_inventory_consistent(rows, boundary)
         and _network_keys(clients) is not None
-        and all(
-            (slot := as_int(_network_text(client.get("VirtualSlotNumber")))) is not None
-            and slot >= 0
-            for client in clients.values()
-        )
+        and all(_client_slots_readable(c, adapter_type) for c in clients.values())
         and all(_mapping_readable(row) for row in mappings)
     )
 
@@ -1329,7 +1343,9 @@ class _Arm:
         servers = _server_rows(rows, boundary.vios_id)
         slot = _server_slot(servers, boundary.lpar_id)
         if slot is None:
-            if not _can_report_missing_slot(rows, listed, mapping_rows):
+            if not _can_report_missing_slot(
+                rows, listed, mapping_rows, boundary, adapter_type
+            ):
                 self.skip(
                     f"{adapter_type} round trip", "the baseline could not be read"
                 )

@@ -628,6 +628,56 @@ async def test_no_assigned_server_slot_names_the_unattempted_add(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("lpar_id", "vios_id", "name"),
+    [("03", "1", VIOS), ("3", "01", VIOS), ("3", "2", VIOS), ("3", "1", "other")],
+)
+async def test_slot_absence_requires_a_consistent_boundary(
+    monkeypatch, lpar_id, vios_id, name
+):
+    hmc = FakeHMC(fc=[{**FC_SERVER, "remote_lpar_id": "7"}])
+    state = _state(monkeypatch, hmc)
+    await network._Arm(None, state).client_round_trip(
+        "VirtualFibreChannelClientAdapter", network._Boundary(lpar_id, name, vios_id)
+    )
+    assert not hmc.mutations()
+    assert state.results[-1]["note"] == "the baseline could not be read"
+
+
+@pytest.mark.asyncio
+async def test_serving_id_drift_cannot_excuse_both_adapter_adds(monkeypatch):
+    hmc = FakeHMC(scsi="vios-A,01,11,server,3,2\n")
+    state = _state(monkeypatch, hmc)
+    arm = network._Arm(None, state)
+    boundary = await arm.find_boundary()
+    hmc.scsi = SCSI_TOWARD_LPAR
+    for adapter_type in REMOTE_FIELDS:
+        await arm.client_round_trip(adapter_type, boundary)
+    assert not hmc.mutations()
+    assert [row["tool"] for row in state.results if row["status"] == "SKIP"] == [
+        f"{kind} round trip" for kind in REMOTE_FIELDS
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter_type", "field"),
+    [(kind, field) for kind, fields in REMOTE_FIELDS.items() for field in fields],
+)
+async def test_slot_absence_requires_readable_client_pairing(
+    monkeypatch, adapter_type, field
+):
+    hmc = FakeHMC(scsi=SCSI_ANY, fc=[])
+    hmc.adapters[adapter_type] = {LPAR_ID: {"VirtualSlotNumber": "7", field: "bad"}}
+    state = _state(monkeypatch, hmc)
+    await network._Arm(None, state).client_round_trip(
+        adapter_type, network._Boundary("3", VIOS, "1")
+    )
+    assert not hmc.mutations()
+    assert state.results[-1]["note"] == "the baseline could not be read"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("adapter_type", "index", "result"),
     [
         ("VirtualSCSIClientAdapter", 0, ("FAIL", "read failed")),

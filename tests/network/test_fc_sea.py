@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from conftest import live_fixture, mock_uuid_resolution
 
+from hmcpctl.errors import HMCCLIError
 from hmcpctl.server_tools.virtualization.vnic import (
     hmc_list_fc_ports,
     hmc_list_sea_adapters,
@@ -103,6 +105,34 @@ def test_list_fc_ports_empty_output(monkeypatch, mock_hmc):
         result = hmc_list_fc_ports(system_name_or_uuid=SYSTEM_UUID)
 
     assert result == []
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        " \n",
+        "lpar_id=1",
+        FC_DEFAULT_OUTPUT.splitlines()[2] + ",remote_lpar_id=3",
+        FC_DEFAULT_OUTPUT.splitlines()[2] + ",=unknown",
+        FC_DEFAULT_OUTPUT.splitlines()[2] + ',"partial',
+        FC_DEFAULT_OUTPUT.splitlines()[2] + ",unknown",
+        FC_DEFAULT_OUTPUT.splitlines()[2].replace("slot_num=207", "slot_num=bad"),
+        FC_DEFAULT_OUTPUT + "No results were found.\n",
+    ],
+)
+def test_list_fc_ports_rejects_unreliable_inventory(monkeypatch, mock_hmc, output):
+    _hmc_env(monkeypatch)
+    mock_uuid_resolution(mock_hmc, SYSTEM_UUID, SYSTEM_NAME)
+    with (
+        patch(
+            "hmcpctl.ssh.transport.asyncssh.connect",
+            return_value=_make_ssh_mock(output),
+        ),
+        pytest.raises(HMCCLIError, match="Fibre Channel") as caught,
+    ):
+        hmc_list_fc_ports(system_name_or_uuid=SYSTEM_UUID)
+    assert "lpar_id=" not in str(caught.value)
 
 
 def test_list_fc_ports_correct_command(monkeypatch, mock_hmc):
