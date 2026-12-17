@@ -28,11 +28,13 @@ local settings before reading the target. Use two guarded calls.
 
 1. List logical ports for the system, adapter and logical port. Check the
    inventory envelope and require one matching row with the expected physical
-   parent. Only explicit `unconfigured` with both owner fields null is clean.
+   parent. Only explicit `unconfigured` with both owner and both capacity
+   fields present and null is clean.
    A configured port is residue, including when owned by another partition.
 2. Filter `lssyscfg -r prof` by partition and profile. Require one row echoing
    both names with `sriov_eth_logical_ports` equal to `none`. An assignment
-   on that profile is residue even if the effective port is free.
+   record on that profile is residue even if the effective port is free.
+   Unsupported text is unreadable.
 
 Use the existing exits. Both checks must pass for 0. Report residue with
 manual inspection guidance and exit 1. Incomplete runs, failed reads,
@@ -53,7 +55,8 @@ retaining confirmed findings from the other check.
 - Actors — trust the local connection and target settings. Treat saved
   selectors and remote output as untrusted.
 - Controls — compare typed fields, restrict names to safe ASCII tokens and
-  identifiers to decimal digits, build calls from local values only and
+  use the runner’s lowercase hexadecimal logical ID and numeric adapter
+  and physical IDs. Build calls from local values only and
   report fixed diagnostics without raw returned values.
 - Outside scope — a compromised workstation or lying HMC defeats independent
   local observations. The operator controls the exclusive writer window.
