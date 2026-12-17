@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import shlex
 import stat
 import subprocess  # nosec B404 — candidate check failures only
 from contextlib import contextmanager
@@ -252,6 +255,7 @@ async def _snapshot(f, hmc_config):
         observed = await processor_move.oracle(hmc, system, [peer], strict=True)
         if observed != processor_move.expected_oracle([peer]):
             raise ValueError("ST39 independent runtime observations disagree")
+        await _corroborate(hmc, f, peer, seen["detail"])
     names = sorted(inventory.splitlines())
     if (
         peer["uuid"].lower() != f["uuid"]
@@ -509,25 +513,66 @@ def _policy_number(resource, field, *, weight=False):
 def _cpu_policy(resource):
     pending = "SharedProcessorConfiguration/"
     current = "CurrentSharedProcessorConfiguration/"
-    modes, weights = set(), set()
+    modes, weights = [], set()
     for prefix in ("", "Current", "Runtime"):
         if _cpu_leaf(resource, prefix + "HasDedicatedProcessors") not in ("false", "0"):
             raise ValueError(
                 "ST39 requires shared configured, current and runtime processors"
             )
-        modes.add(_cpu_leaf(resource, prefix + "SharingMode"))
+        modes.append(_cpu_leaf(resource, prefix + "SharingMode"))
         branch = current if prefix else pending
         weights.add(
             _policy_number(resource, branch + prefix + "UncappedWeight", weight=True)
         )
-    if len(modes) != 1 or modes - {"capped", "uncapped"}:
-        raise ValueError("ST39 reported contradictory processor sharing modes")
-    if len(weights) != 1 or ("uncapped" in modes and None in weights):
-        raise ValueError("ST39 requires consistent uncapped processor weights")
     pool = _policy_number(resource, pending + "SharedProcessorPoolID")
     if pool != _policy_number(resource, current + "CurrentSharedProcessorPoolID"):
         raise ValueError("ST39 processor pool assignment is pending")
-    return {"mode": modes.pop(), "pool": pool, "weight": weights.pop()}
+    if modes == ["capped", "capped", "Unknown"] and weights == {None}:
+        return {
+            "mode": "capped",
+            "runtime_mode": modes[2],
+            "pool": pool,
+            "weight": None,
+        }
+    if len(set(modes)) != 1 or modes[0] not in ("capped", "uncapped"):
+        raise ValueError("ST39 reported contradictory processor sharing modes")
+    if len(weights) != 1 or ("uncapped" in modes and None in weights):
+        raise ValueError("ST39 requires consistent uncapped processor weights")
+    return {"mode": modes[0], "pool": pool, "weight": weights.pop()}
+
+
+async def _corroborate(hmc, f, peer, policy):
+    if policy.get("runtime_mode") != "Unknown":
+        return
+    number = f["partition_id"]
+    expected = processor_move.expected_oracle([peer])[0]["processors"]
+    expected.update(
+        curr_sharing_mode="cap",
+        pend_sharing_mode="cap",
+        curr_shared_proc_pool_id=policy["pool"],
+        pend_shared_proc_pool_id=policy["pool"],
+        curr_uncap_weight=0,
+        pend_uncap_weight=0,
+        run_uncap_weight=0,
+    )
+    output = await native.run_hmc_command(
+        hmc.config,
+        f"lshwres -r proc -m {shlex.quote(f['system_name'])} --level lpar "
+        f"--filter lpar_ids={number} -F {','.join(expected)}",
+        max_output_bytes=65536,
+        include_stderr=True,
+    )
+    try:
+        rows = list(csv.reader(io.StringIO(output), strict=True))
+    except csv.Error as error:
+        raise ValueError("ST39 malformed capped processor evidence") from error
+    if len(rows) != 1 or len(rows[0]) != len(expected):
+        raise ValueError("ST39 requires one complete capped processor record")
+    for (field, value), cell in zip(expected.items(), rows[0], strict=True):
+        if field.endswith("proc_units"):
+            cell = f"{strict_quantity(cell):.2f}"
+        if str(value) != cell:
+            raise ValueError(f"ST39 capped processor evidence differs for {field}")
 
 
 def _check_runtime_cpu(resource):
@@ -663,6 +708,9 @@ def observe(f, hmc_config, seen, *, state=None):
         if seen:
             raise ValueError("ST39 guest membership was observed out of order")
         rows = await _members(hmc, system, f, require_owner)
+        if state is not None:
+            expected = _expected_state(state, "membership")
+            await _corroborate(hmc, f, expected["peer"], expected["cpu_policy"])
         seen["membership"] = {}
         return rows
 

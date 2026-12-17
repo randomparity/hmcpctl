@@ -1095,6 +1095,19 @@ capping mode, shared pool ID and uncapped weight, including agreement across
 configured, current and runtime fields where applicable. A profile-scope
 warning is expected with sync disabled. The settings must still agree at each step.
 
+For a configured and current `capped` guest with no REST uncapped weights,
+ST39 also accepts the literal runtime sharing value `Unknown` with independent
+corroboration. The private policy records `runtime_mode` as `Unknown`.
+Changing between that value and explicit `capped` stops the attempt.
+A bounded, partition-filtered `lshwres -r proc` read must return one matching
+ID and name with shared current and pending processors, both sharing modes
+`cap`, matching pools, zero current, pending and runtime uncapped weights,
+and matching processor counts and processing units. ST39 checks this at
+preflight, before scratch, before, during and after each guest edit and
+during recovery. Missing or inconsistent evidence stops the run. This
+projection cannot establish an explicit runtime sharing mode. Independent
+runtime entitlement and restoration checks still apply.
+
 If interrupted, preserve the entire private directory, including any
 `results-observations.json` sidecar. Inspect the last guest intent, readback
 and original baseline. Stop writes on any uncertainty. If the window did not
