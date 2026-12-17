@@ -604,7 +604,7 @@ def _recover_generic_document(
 
 def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     findings: list[Finding] = []
-    sriov_selected = sriov.SUBTASK in (dispatched_subtasks(document) or [])
+    sriov_selected = sriov.applies(document, dispatched_subtasks(document) or [])
     if users or checks or sriov_selected:
         if not (connection := runner._bootstrap_config()):
             print("ERROR: no HMC credentials; cannot check the system", file=sys.stderr)
@@ -678,9 +678,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if "dlpar_attempt" in document:
         parser.error("ST39 running guest recovery requires --dlpar-sha256")
-    if sriov.conflicting_dispatch(document, dispatched_subtasks(document)):
-        print("NOT READ  ST23 dispatch conflicts with the named arm")
-        return 2
     st42 = _st42_verdict(document, args.results, custody_error)
     if st42 is not None:
         return st42

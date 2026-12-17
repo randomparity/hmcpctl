@@ -4055,11 +4055,11 @@ def sriov_attempt(tmp_path, monkeypatch):
     document = json.loads(path.read_text())
     assert document["run"]["subtasks"] == [23]
 
-    def recover(inventory=free, profile=_EMPTY_PROFILE):
+    def recover(inventory=free, profile=_EMPTY_PROFILE, *, prefix=()):
         path.write_text(json.dumps(document))
         client.call_tool.side_effect = [
             reply if isinstance(reply, Exception) else Mock(data=reply)
-            for reply in (inventory, profile)
+            for reply in (*prefix, inventory, profile)
         ]
         return recovery.main(["--results", str(path)])
 
@@ -4201,3 +4201,37 @@ def test_sriov_incomplete(sriov_attempt, capsys, fault):
     assert "NOT WITNESSED  subtasks 23" not in output
     if fault in ("partial", "mixed"):
         assert "STRANDED" in output
+
+
+@pytest.mark.parametrize("fault", ["lost", "assign", "reversed", "duplicate", "float"])
+def test_sriov_contradictory_history(sriov_attempt, fault):
+    document, _, recover = sriov_attempt
+    rows = document["results"]
+    final = next(row for row in rows if row["tool"] == "lp3 profile final check")
+    if fault in ("lost", "assign"):
+        document["run"].update(group=None, subtasks=[2])
+        rows.pop(0)
+        if fault == "assign":
+            rows[:] = [
+                row for row in rows if row["tool"] == "hmc_assign_sriov_logical_port"
+            ]
+    elif fault == "reversed":
+        rows.reverse()
+    elif fault == "duplicate":
+        rows.append(final | {"status": "FAIL"})
+    else:
+        final["subtask"] = 28.0
+    assert recover() == 2
+
+
+def test_sriov_conflict_keeps_users_check(sriov_attempt, capsys):
+    document, client, recover = sriov_attempt
+    document["run"]["subtasks"] = [11, 23]
+    assert recover(profile=_ASSIGNED_PROFILE, prefix=({"uuid": "console"}, [])) == 2
+    assert [call.args[0] for call in client.call_tool.await_args_list] == [
+        "hmc_get_console_info",
+        "hmc_list_users",
+        "hmc_list_sriov_logical_ports",
+        "hmc_run_command",
+    ]
+    assert "STRANDED" in capsys.readouterr().out

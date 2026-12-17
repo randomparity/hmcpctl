@@ -21,43 +21,52 @@ _TARGET = (
 _NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 
 
-def conflicting_dispatch(document, subtasks) -> bool:
-    """Prevent a named selection from bypassing the independent witness."""
-    run = document.get("run")
-    group = run.get("group") if isinstance(run, dict) else None
-    if group == "sriov":
-        return subtasks != [SUBTASK]
-    if subtasks and SUBTASK in subtasks:
-        return False
+_TERMINALS = (
+    "lp3 profile final check",
+    "sriov cleanup: owner mismatch",
+    "sriov cleanup: unassign failed",
+    "sriov cleanup: effective removal failed",
+)
+
+
+def applies(document, subtasks) -> bool:
+    """Include surviving arm rows when a damaged dispatch omits ST23."""
+    run = document["run"]
+    if SUBTASK in subtasks or run.get("group") == "sriov":
+        return True
+    # Dispatches 24 and 25 are other arms, but result rows 23–28 belong to ST23.
     rows = document.get("results")
     return isinstance(rows, list) and any(
-        isinstance(row, dict) and row.get("tool") == _BASELINE for row in rows
+        isinstance(row, dict) and row.get("subtask") in range(23, 29) for row in rows
     )
 
 
 def _complete(document):
     run = document["run"]
+    group, tasks = run.get("group"), run["subtasks"]
+    if run.get("partial") is not False or tasks.count(SUBTASK) != 1:
+        return False
+    if group is not None and (group != "sriov" or tasks != [SUBTASK]):
+        return False
     rows = document.get("results")
-    if run.get("group") not in (None, "sriov"):
-        return False
-    if run.get("partial") is not False or run["subtasks"].count(SUBTASK) != 1:
-        return False
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return False
-    labels = [
-        (row.get("subtask"), row.get("tool"))
-        for row in rows
-        if row.get("status") in ("PASS", "FAIL")
-    ]
-    completed = (
-        "lp3 profile final check",
-        "sriov cleanup: owner mismatch",
-        "sriov cleanup: unassign failed",
-        "sriov cleanup: effective removal failed",
-    )
-    return labels.count((SUBTASK, _BASELINE)) == 1 and any(
-        (28, label) in labels for label in completed
-    )
+    return _ordered_markers(rows)
+
+
+def _ordered_markers(rows):
+    markers = []
+    for row in rows:
+        label = row.get("tool")
+        if label != _BASELINE and label not in _TERMINALS:
+            continue
+        if type(row.get("subtask")) is not int or row.get("status") not in (
+            "PASS",
+            "FAIL",
+        ):
+            return False
+        markers.append((row["subtask"], label == _BASELINE))
+    return markers == [(SUBTASK, True), (28, False)]
 
 
 def _target(document, connection):
