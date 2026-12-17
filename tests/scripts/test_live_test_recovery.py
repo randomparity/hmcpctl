@@ -4235,3 +4235,32 @@ def test_sriov_conflict_keeps_users_check(sriov_attempt, capsys):
         "hmc_run_command",
     ]
     assert "STRANDED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fault", ["foreign", "late", "early", "unknown", "repeat"])
+def test_sriov_unexpected_actions(sriov_attempt, fault):
+    document, _, recover = sriov_attempt
+    rows = document["results"]
+    assign = next(row for row in rows if row["tool"] == "hmc_assign_sriov_logical_port")
+    if fault == "foreign":
+        rows.insert(0, _row(11, "hmc_create_user"))
+    elif fault == "late":
+        rows.append(assign)
+    elif fault == "early":
+        rows.insert(0, assign)
+    elif fault == "unknown":
+        rows.append(_row(24, "unexpected action"))
+    else:
+        rows.append(rows[-1])
+    assert recover() == 2
+
+
+def test_sriov_all_selection_accepts_the_arm_history(sriov_attempt):
+    document, _, _ = sriov_attempt
+    document["run"].update(
+        group="all", subtasks=recovery.runner._selected_tasks(None, "all")
+    )
+    call = AsyncMock(side_effect=[("PASS", _SRIOV_INVENTORY), ("PASS", _EMPTY_PROFILE)])
+    check = recovery.sriov.check_sriov
+    inputs = (document, offline_hmc_config())
+    assert asyncio.run(recovery.check_run(call, ((check, inputs),))) == []

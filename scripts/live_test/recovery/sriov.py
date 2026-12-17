@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import re
 
+from live_test import runner
 from live_test.config import LiveTestConfig, hmc_identity
 from live_test.recovery.common import Finding, StateUnreadable
 
@@ -19,8 +20,7 @@ _TARGET = (
     "sriov_logical_port_id",
 )
 _NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
-
-
+_ARM_ROWS = range(23, 29)
 _TERMINALS = (
     "lp3 profile final check",
     "sriov cleanup: owner mismatch",
@@ -37,8 +37,16 @@ def applies(document, subtasks) -> bool:
     # Dispatches 24 and 25 are other arms, but result rows 23–28 belong to ST23.
     rows = document.get("results")
     return isinstance(rows, list) and any(
-        isinstance(row, dict) and row.get("subtask") in range(23, 29) for row in rows
+        isinstance(row, dict) and row.get("subtask") in _ARM_ROWS for row in rows
     )
+
+
+# The producer waits until cleanup to grade the earlier assignments.
+_VERIFIED = (
+    (28, "hmc_unassign_sriov_logical_port (cleanup verified)"),
+    (25, "hmc_assign_sriov_logical_port (verified)"),
+    (27, "hmc_assign_sriov_logical_port (reassign verified)"),
+)
 
 
 def _complete(document):
@@ -46,27 +54,43 @@ def _complete(document):
     group, tasks = run.get("group"), run["subtasks"]
     if run.get("partial") is not False or tasks.count(SUBTASK) != 1:
         return False
-    if group is not None and (group != "sriov" or tasks != [SUBTASK]):
+    if group is not None and (
+        group not in ("sriov", "all") or tasks != runner.SUBTASK_GROUPS[group]
+    ):
         return False
     rows = document.get("results")
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+    if not isinstance(rows, list) or not all(_valid_row(row) for row in rows):
         return False
-    return _ordered_markers(rows)
+    events = [
+        (row["subtask"], row["tool"]) for row in rows if row["subtask"] in _ARM_ROWS
+    ]
+    if tasks == [SUBTASK] and len(events) != len(rows):
+        return False
+    return _ordered_markers(events)
 
 
-def _ordered_markers(rows):
-    markers = []
-    for row in rows:
-        label = row.get("tool")
-        if label != _BASELINE and label not in _TERMINALS:
-            continue
-        if type(row.get("subtask")) is not int or row.get("status") not in (
-            "PASS",
-            "FAIL",
-        ):
+def _valid_row(row):
+    return (
+        isinstance(row, dict)
+        and type(row.get("subtask")) is int
+        and isinstance(row.get("tool"), str)
+        and row.get("status") in ("PASS", "FAIL", "SKIP")
+        and (row["status"] != "SKIP" or row["tool"] not in (_BASELINE, *_TERMINALS))
+    )
+
+
+def _ordered_markers(events):
+    if not events or events[0] != (SUBTASK, _BASELINE):
+        return False
+    for index, (number, label) in enumerate(events[1:], start=1):
+        if label == _BASELINE:
             return False
-        markers.append((row["subtask"], label == _BASELINE))
-    return markers == [(SUBTASK, True), (28, False)]
+        if label in _TERMINALS:
+            after = events[index + 1 :]
+            return number == 28 and after == [
+                event for event in _VERIFIED if event in after
+            ]
+    return False
 
 
 def _target(document, connection):
