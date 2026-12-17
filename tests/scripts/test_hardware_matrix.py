@@ -1074,6 +1074,7 @@ def _write_recorded_state(root, sha, state, group):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("client_case", ["empty", "unpaired", "foreign", "duplicate"])
 @pytest.mark.parametrize(
     ("adapter_type", "servers", "operation"),
     [
@@ -1087,7 +1088,7 @@ def _write_recorded_state(root, sha, state, group):
     ],
 )
 async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
-    monkeypatch, candidate, adapter_type, servers, operation
+    monkeypatch, candidate, adapter_type, servers, operation, client_case
 ):
     from unittest.mock import AsyncMock
 
@@ -1101,8 +1102,28 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
     git(root, "commit", "-qm", "Register the actual network tools", inventory)
     sha = git(root, "rev-parse", "HEAD")
     state = runner.RunState(group="network")
+    clients = []
+    if client_case != "empty":
+        clients.append(
+            {
+                "UUID": "11111111-1111-4111-8111-111111111111",
+                "Resource": {
+                    "VirtualSlotNumber": "31",
+                    "LocalPartitionID": "7" if client_case == "foreign" else "3",
+                },
+            }
+        )
+    if client_case == "duplicate":
+        clients.append(
+            {
+                "UUID": "22222222-2222-4222-8222-222222222222",
+                "Resource": {"VirtualSlotNumber": "031"},
+            }
+        )
+    if client_case in {"duplicate", "foreign"}:
+        operation = None
     state.call = AsyncMock(
-        side_effect=[("PASS", servers), ("PASS", []), ("PASS", [{"id": None}])]
+        side_effect=[("PASS", servers), ("PASS", clients), ("PASS", [{"id": None}])]
     )
     await network._Arm(None, state).client_round_trip(
         adapter_type, network._Boundary("3", "example", "1")

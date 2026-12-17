@@ -506,12 +506,26 @@ def _mapping_readable(row: object) -> bool:
     )
 
 
-def _client_slots_readable(client: Mapping[str, object], adapter_type: str) -> bool:
-    if "VirtualSlotNumber" not in client:
-        return False
-    for field in ("VirtualSlotNumber", *_REMOTE_FIELDS[adapter_type]):
-        if field in client and not re.fullmatch(
-            r"[0-9]{1,5}", _network_text(client[field]) or ""
+def _client_number(value: object) -> str | None:
+    text = _network_text(value)
+    return str(int(text)) if text and re.fullmatch(r"[0-9]{1,5}", text) else None
+
+
+def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) -> bool:
+    slots: set[str] = set()
+    for client in clients.values():
+        slot = _client_number(client.get("VirtualSlotNumber"))
+        if slot is None or slot in slots:
+            return False
+        slots.add(slot)
+        if (
+            "LocalPartitionID" in client
+            and _client_number(client["LocalPartitionID"]) != lpar_id
+        ):
+            return False
+        if any(
+            field in client and _client_number(client[field]) is None
+            for field in _REMOTE_FIELDS[adapter_type]
         ):
             return False
     return True
@@ -537,7 +551,7 @@ def _can_report_missing_slot(
             ),
         )
         and _network_keys(clients) is not None
-        and all(_client_slots_readable(c, adapter_type) for c in clients.values())
+        and _client_slots_readable(clients, adapter_type, boundary.lpar_id)
         and all(_mapping_readable(row) for row in mappings)
     )
 
