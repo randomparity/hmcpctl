@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, get_args
 
 from ..config import HMCConfig
@@ -68,6 +68,45 @@ def _virtual_slot_row_readable(row: Mapping[str, str]) -> bool:
     )
 
 
+def _virtual_slots_consistent(
+    rows: Sequence[Mapping[str, str]],
+    *,
+    known_partitions: Sequence[tuple[str, str]] = (),
+) -> bool:
+    """A partition has one name and ID, and each local slot occurs once."""
+    slots: set[tuple[str, str]] = set()
+    partitions = list(known_partitions)
+    for row in rows:
+        if not _virtual_slot_row_readable(row):
+            return False
+        slot = row["lpar_id"], row["slot_num"]
+        if slot in slots:
+            return False
+        slots.add(slot)
+        partitions.append((row["lpar_id"], row["lpar_name"]))
+        remote = row.get("remote_lpar_name")
+        if remote and remote != "any" and row["remote_lpar_id"] != "any":
+            partitions.append((row["remote_lpar_id"], remote))
+    return _partition_names_consistent(partitions)
+
+
+def _partition_names_consistent(partitions: list[tuple[str, str]]) -> bool:
+    names: dict[str, str] = {}
+    identifiers: dict[str, str] = {}
+    for identifier, name in partitions:
+        if (
+            not _virtual_slot_number(identifier)
+            or not isinstance(name, str)
+            or not name.strip()
+        ):
+            return False
+        if names.setdefault(identifier, name) != name:
+            return False
+        if identifiers.setdefault(name, identifier) != identifier:
+            return False
+    return True
+
+
 def _fc_record(line: str) -> dict[str, str]:
     """Reject ambiguous fields before the dictionary loses duplicate keys."""
     try:
@@ -81,8 +120,6 @@ def _fc_record(line: str) -> dict[str, str]:
         if not key or not separator or key in row:
             raise HMCCLIError("Missing or repeated Fibre Channel inventory field")
         row[key] = value.strip()
-    if not _virtual_slot_row_readable(row):
-        raise HMCCLIError("Invalid Fibre Channel slot identity in inventory")
     return row
 
 
@@ -102,7 +139,10 @@ async def list_fc_ports(
         raise HMCCLIError(
             "Blank Fibre Channel inventory, expected records or no-results message"
         )
-    return [_fc_record(line.strip()) for line in text.splitlines() if line.strip()]
+    rows = [_fc_record(line.strip()) for line in text.splitlines() if line.strip()]
+    if not _virtual_slots_consistent(rows):
+        raise HMCCLIError("Invalid or contradictory Fibre Channel slot inventory")
+    return rows
 
 
 async def list_sea_adapters(

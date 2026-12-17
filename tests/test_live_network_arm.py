@@ -687,6 +687,21 @@ async def test_slot_absence_requires_readable_client_pairing(
         ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,03,2")),
         ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,7,bad")),
         ("VirtualSCSIClientAdapter", 0, ("PASS", ",1,11,server,7,2")),
+        (
+            "VirtualSCSIClientAdapter",
+            0,
+            ("PASS", "vios-A,1,11,server,7,2\nvios-A,1,11,server,9,2\n"),
+        ),
+        (
+            "VirtualFibreChannelClientAdapter",
+            0,
+            ("PASS", [{**FC_SERVER, "remote_lpar_id": "7", "remote_lpar_name": LPAR}]),
+        ),
+        (
+            "VirtualFibreChannelClientAdapter",
+            0,
+            ("PASS", [{**FC_SERVER, "remote_lpar_id": n} for n in ("7", "9")]),
+        ),
         ("VirtualFibreChannelClientAdapter", 0, ("PASS", None)),
         ("VirtualFibreChannelClientAdapter", 0, ("PASS", [{}])),
         ("VirtualFibreChannelClientAdapter", 0, ("PASS", [None])),

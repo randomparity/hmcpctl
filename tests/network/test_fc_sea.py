@@ -119,6 +119,10 @@ def test_list_fc_ports_empty_output(monkeypatch, mock_hmc):
         FC_DEFAULT_OUTPUT.splitlines()[2] + ",unknown",
         FC_DEFAULT_OUTPUT.splitlines()[2].replace("slot_num=207", "slot_num=bad"),
         FC_DEFAULT_OUTPUT + "No results were found.\n",
+        FC_DEFAULT_OUTPUT
+        + FC_DEFAULT_OUTPUT.splitlines()[2].replace(
+            "remote_lpar_id=7", "remote_lpar_id=9"
+        ),
     ],
 )
 def test_list_fc_ports_rejects_unreliable_inventory(monkeypatch, mock_hmc, output):

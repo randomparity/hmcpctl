@@ -30,7 +30,7 @@ from fastmcp import Client
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
-from hmcpctl.ssh.io_inventory import _virtual_slot_number, _virtual_slot_row_readable
+from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure
@@ -421,24 +421,6 @@ def _server_rows(
     )
 
 
-def _slot_inventory_consistent(
-    rows: Sequence[Mapping[str, str]], boundary: _Boundary
-) -> bool:
-    """A name and ID must agree on which rows belong to the serving VIOS."""
-    return (
-        _virtual_slot_number(boundary.lpar_id)
-        and _virtual_slot_number(boundary.vios_id)
-        and bool(boundary.vios.strip())
-        and boundary.vios_id != boundary.lpar_id
-        and all(
-            _virtual_slot_row_readable(row)
-            and (row["lpar_id"] == boundary.vios_id)
-            == (row["lpar_name"] == boundary.vios)
-            for row in rows
-        )
-    )
-
-
 def _mapping_snapshot(rows: list[object]) -> frozenset[str]:
     return frozenset(
         repr(sorted(m.items())) if isinstance(m, Mapping) else repr(m) for m in rows
@@ -541,10 +523,19 @@ def _can_report_missing_slot(
     mappings: list[object],
     boundary: _Boundary,
     adapter_type: str,
+    *,
+    lpar: str,
 ) -> bool:
     """Require readable inventory before attributing an optional skip."""
     return (
-        _slot_inventory_consistent(rows, boundary)
+        boundary.vios_id != boundary.lpar_id
+        and _virtual_slots_consistent(
+            rows,
+            known_partitions=(
+                (boundary.vios_id, boundary.vios),
+                (boundary.lpar_id, lpar),
+            ),
+        )
         and _network_keys(clients) is not None
         and all(_client_slots_readable(c, adapter_type) for c in clients.values())
         and all(_mapping_readable(row) for row in mappings)
@@ -1344,7 +1335,7 @@ class _Arm:
         slot = _server_slot(servers, boundary.lpar_id)
         if slot is None:
             if not _can_report_missing_slot(
-                rows, listed, mapping_rows, boundary, adapter_type
+                rows, listed, mapping_rows, boundary, adapter_type, lpar=self.lpar
             ):
                 self.skip(
                     f"{adapter_type} round trip", "the baseline could not be read"
