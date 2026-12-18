@@ -1956,63 +1956,52 @@ async def _reject_core_conflicts(matrix, root, path, recover):
     sidecar = evidence.observations_path(str(path))
     observations = json.loads(sidecar.read_text())
     assert path.stat().st_mode & 0o777 == sidecar.stat().st_mode & 0o777 == 0o600
-    for fault in (
-        "selection",
-        "group",
-        "artifact",
-        "row",
-        "expansion",
-        "misplaced",
-        "subtask",
-        "sidecar",
-        "client",
-        "observation",
-    ):
-        doc = copy.deepcopy(original)
-        if fault == "selection":
-            doc["run"]["subtasks"][0] = False
-        elif fault == "group":
-            doc["run"]["group"] = "storage"
-        elif fault == "artifact":
-            doc["artifacts"]["st42_checkpoint"] = {"group": "vg-lifecycle"}
-        elif fault == "row":
-            doc["results"][0]["tool"] = "hmc_create_volume_group"
-        elif fault == "expansion":
-            doc["results"][0]["tool"] = "hmc_extend_virtual_disk"
-        elif fault == "misplaced":
-            doc["results"][0]["tool"] = "hmc_create_virtual_disk (create)"
-        elif fault == "subtask":
-            doc["results"][-1]["subtask"] = 42
-        elif fault == "client":
-            sidecar.write_text(json.dumps(observations))
-            check = next(
-                r for r in doc["results"] if r["tool"] == "hmc_run_command (client)"
-            )
-            check["data"] = check["data"][:-1] + "0"
-        elif fault == "sidecar":
-            sidecar.write_text(
-                json.dumps(
-                    [
-                        *observations,
-                        {
-                            "operation": "storage.create_volume_group",
-                            "observation": {"id": "st42-hmc-create-volume-group"},
-                        },
-                    ]
-                )
-            )
-        else:
-            sidecar.write_text(
-                json.dumps(
-                    [r for r in observations if r["operation"] != "storage.attach_disk"]
-                )
-            )
-        path.write_text(json.dumps(doc))
-        if fault not in ("observation", "client"):
+
+    async def reject(document, *, check_recovery=True):
+        path.write_text(json.dumps(document))
+        if check_recovery:
             assert await asyncio.to_thread(recover) == 2
         assert live_test_evidence.main([str(path)]) == 1
         with pytest.raises(matrix.MatrixError):
             matrix.generate_matrix(path, root)
+
+    for block, field, value in (
+        ("config", "vdisk_volume_group_name", "other-group"),
+        ("artifacts", "vdisk_vg_name", None),
+        ("artifacts", "st42_checkpoint", {"group": "vg-lifecycle"}),
+        ("run", "subtasks", [False, 3, 40]),
+        ("run", "group", "storage"),
+    ):
+        doc = copy.deepcopy(original)
+        doc[block][field] = value
+        await reject(doc)
+    for tool in (
+        "hmc_create_volume_group",
+        "hmc_extend_virtual_disk",
+        "hmc_create_virtual_disk (create)",
+    ):
+        doc = copy.deepcopy(original)
+        doc["results"][0]["tool"] = tool
+        await reject(doc)
+
+    doc = copy.deepcopy(original)
+    doc["results"][-1]["subtask"] = 42
+    await reject(doc)
+    doc = copy.deepcopy(original)
+    check = next(r for r in doc["results"] if r["tool"] == "hmc_run_command (client)")
+    check["data"] = check["data"][:-1] + "0"
+    await reject(doc, check_recovery=False)
+
+    extra = {
+        "operation": "storage.create_volume_group",
+        "observation": {"id": "st42-hmc-create-volume-group"},
+    }
+    sidecar.write_text(json.dumps([*observations, extra]))
+    await reject(original)
+    sidecar.write_text(
+        json.dumps([r for r in observations if r["operation"] != "storage.attach_disk"])
+    )
+    await reject(original, check_recovery=False)
 
 
 def _check_storage_requirements(matrix, root, selected, matrices):

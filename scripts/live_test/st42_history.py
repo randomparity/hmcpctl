@@ -406,6 +406,19 @@ def validate_core_storage(path, document):
         raise ValueError(
             "Conflicting storage-core report, preserve the original results"
         )
+    group = artifacts.get("vdisk_vg_name")
+    if group is None:
+        # Recovery can inspect an interruption before the volume group resolved.
+        if artifacts["storage_disk_name"] is not None or any(
+            row["tool"].partition(" ")[0] in disks.VERIFIED_TOOLS for row in rows
+        ):
+            raise ValueError("Missing resolved storage-core volume group")
+    elif not (
+        isinstance(group, str)
+        and disks.LISTING_NAME.fullmatch(group)
+        and group == document["config"].get("vdisk_volume_group_name")
+    ):
+        raise ValueError("Configured and resolved storage-core volume groups disagree")
     order = tuple(n for n, _ in groupby(row["subtask"] for row in rows))
     if (
         order != disks.CORE_TASKS[: len(order)]

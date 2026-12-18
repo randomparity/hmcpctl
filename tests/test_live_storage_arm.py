@@ -1056,6 +1056,22 @@ def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
     assert any("lshwres" in str(args) for _, args in hmc.calls)
 
 
+def test_core_recovery_before_group_resolution(tmp_path, monkeypatch):
+    from live_test import st42_history
+
+    hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None)
+    monkeypatch.setitem(
+        runner.SUBTASKS, 3, AsyncMock(side_effect=RuntimeError("interrupted"))
+    )
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run()
+    document = json.loads(result.read_text())
+    assert document["artifacts"]["vdisk_vg_name"] is None
+    assert st42_history.kind(result, document) == "other"
+    assert recover() == 2
+    assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
+
+
 def test_core_storage_output_custody(tmp_path, monkeypatch):
     hmc, result, run, _ = core_attempt(monkeypatch, tmp_path, None)
     for group, subtask, name in (
