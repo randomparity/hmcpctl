@@ -301,8 +301,7 @@ and projection offline. It supplies no evidence that any hardware is ready.
 
 Choose an inactive disposable LogicalPartition and reserve the entire profile
 writer window. Set `LIVE_TEST_PARTITION_PROFILE_TARGET`, `LIVE_TEST_PARTITION_PROFILE_KIND`,
-`LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW` and positive
-`LIVE_TEST_PARTITION_PROFILE_MEMORY_MIB`. Prepare the separately authorized ST77
+and `LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW`. Prepare the separately authorized ST77
 fixture, allowlisted boot server, VIOS access and exclusive custody as described
 below. Keep all settings frozen through recovery. Use a physical private directory
 outside Git, `.hmcpctl-netboot-evidence/<attempt>/`, for that one fixture and its
@@ -343,7 +342,7 @@ the window. SIGKILL, host loss or an unreaped child can prevent automatic recove
 inspect retained artifacts and complete section 4 before another authorized attempt.
 There is no automatic resume or rollback.
 
-Run the ST77 window interactively. The runner selects `live_profiles.py --partition-lifecycle`
+Run the ST77 window interactively. The runner selects `live_profiles.py --core`
 and finally `live_lpar_netboot.py --results-file` with its private destination.
 Coordinate the switch through the private ST77 procedure. After a successful boot
 leave the partition Running while the operator restores the server assignment and
@@ -2421,6 +2420,11 @@ partition. Configure an empty system-profile inventory, disabled profile sync,
 and a memory value within the default profile's minimum/maximum range. Coordinate
 partition, saved-profile and system-profile writers for the entire run. Protected
 partitions and an occupied scratch/recovery namespace are refused.
+
+Set both `LIVE_TEST_ENV_HMC_RELEASE` and `LIVE_TEST_ENV_HARDWARE_FAMILY`
+in the private live settings file before preflight. ST46 requires these settings
+to record observations. Standalone runs may leave `HMC_SCHEMA_VERSION` unset.
+If set, use the `V<n>_<n>[_<n>...]` form. Release windows require that value.
 
 ```dotenv
 LIVE_TEST_PARTITION_PROFILE_TARGET=<disposable-partition-name-or-uuid>

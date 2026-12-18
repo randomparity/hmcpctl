@@ -1278,6 +1278,21 @@ async def main(
         )
 
 
+def validate_profile_settings(group, environment):
+    if group not in profile_evidence.GROUPS:
+        return
+    schema = env_var_value("HMC_SCHEMA_VERSION")
+    if group == partition_profiles.GROUP and not schema:
+        schema = "(not set)"
+    if environment is None or not capability_schema.matches(
+        capability_schema.SCHEMA_VERSION, schema
+    ):
+        raise ValueError(
+            "ST46 observations need LIVE_TEST_ENV_HMC_RELEASE and LIVE_TEST_ENV_HARDWARE_FAMILY "
+            "and a valid HMC_SCHEMA_VERSION (optional for standalone only)"
+        )
+
+
 async def _execute_run(
     *,
     subtask_filter: int | None,
@@ -1292,6 +1307,7 @@ async def _execute_run(
     try:
         validate_iso_bind_selection(config, subtask_filter, group)
         scenario_validation.validate_declared_outcomes(_SCENARIO_MODULES)
+        validate_profile_settings(group, environment)
         repo_root = evidence.repository_root()
     except (OSError, ValueError) as exc:
         print(f"❌ {redact_failure_text(str(exc))}")

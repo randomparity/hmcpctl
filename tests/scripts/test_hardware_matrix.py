@@ -2234,6 +2234,7 @@ def test_standalone_proof(monkeypatch, tmp_path, kind, candidate):
 
     root, _ = candidate
     service, path, run, recover = wrapper_run(monkeypatch, tmp_path, root, kind)
+    monkeypatch.delenv("HMC_SCHEMA_VERSION")
     assert run() == 0
     assert len(service.jobs) == 4
     assert recover() == 0

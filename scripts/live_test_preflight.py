@@ -1660,6 +1660,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         else:
             credentials_ok, present = _check_credentials()
+        if config and args.group in runner.profile_evidence.GROUPS:
+            try:
+                runner.validate_profile_settings(
+                    args.group, runner.evidence.read_environment()
+                )
+            except ValueError as error:
+                print(error)
+                return 1
     verdicts = (
         arm_verdicts(config, args.group)
         if config is not None and credentials_ok

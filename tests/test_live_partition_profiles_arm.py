@@ -509,7 +509,7 @@ def wrapper_run(patch, directory, candidate, kind=None):
     patch.setattr(runner.LiveTestConfig, "from_env_file", lambda: state.config)
     patch.setattr(evidence, "read_environment", lambda: ("V10R3M1060", "POWER10"))
     patch.setattr(evidence, "repository_root", lambda: candidate)
-    patch.setattr(runner, "_bootstrap_config", lambda *_: state.hmc_config)
+    patch.setattr(runner, "_bootstrap_config", lambda *_, **__: state.hmc_config)
     patch.setattr(runner, "served_client", nullcontext)
     patch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
     patch.setattr(runner.RunState, "call", staticmethod(state.call))
@@ -586,3 +586,23 @@ def test_missing_emission_fails_wrapper(monkeypatch, tmp_path):
     monkeypatch.setattr(evidence, "emit_observations", lambda *_: False)
     assert run() == 1
     assert recover() == 2
+
+
+@pytest.mark.parametrize("kind", [None, "LogicalPartition"])
+@pytest.mark.parametrize("fault", ["environment", "schema"])
+def test_observation_configuration_precedes_st46(
+    monkeypatch, tmp_path, kind, fault, capsys
+):
+    import live_test_preflight
+    from live_test import evidence
+
+    service, _, run, _ = wrapper_run(monkeypatch, tmp_path, tmp_path, kind)
+    if fault == "environment":
+        monkeypatch.setattr(evidence, "read_environment", lambda: None)
+    else:
+        monkeypatch.setenv("HMC_SCHEMA_VERSION", "invalid")
+    assert run() == 1
+    assert not service.calls
+    group = arm.GROUP if kind else CORE
+    assert live_test_preflight.main(["--group", group, "--skip-hardware"]) == 1
+    assert "ST46 observations" in capsys.readouterr().out
