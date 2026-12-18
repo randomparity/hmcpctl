@@ -5,7 +5,8 @@
 In #2324 an inactive partition no longer had applied resources by ST9. The point
 of transition is unknown. After manual application, two precise HMC refusals
 were unrecognized. A generic server error or disappearance of an arbitrary
-resource cannot establish the intended negative probe.
+resource cannot establish the intended negative probe. Offline replay also
+identified two older vSCSI and label refusal formats in the same classifier.
 
 ## Success
 
@@ -17,7 +18,8 @@ resource cannot establish the intended negative probe.
   partition ID, `Not Activated` and `resource_config` exactly `1`. Stop on
   unreadable or conflicting data. Keep both scoped REST UUID checks and the
   serving VIOS rule. Profile application remains an operator decision.
-- Keep existing coded refusals. Only the duplicate VLAN PUT to the resolved
+- Keep existing coded refusals except that HSCL3685 and HSCLC3A2 are reserved
+  for the verified messages below. Only the duplicate VLAN PUT to the resolved
   system's VirtualNetwork collection may also match HTTP 500 REST019E with
   the observed introduction and one bracketed HSCL3685 sentence. Bind its
   exact VLAN and switch to this request. Match the selected switch name
@@ -33,6 +35,20 @@ resource cannot establish the intended negative probe.
   placements check before cleanup and the fresh fixture check before deletion.
   Stop for manual recovery on uncertainty. Keep the existing rule for removing
   run networks only when a fresh read proves the VLAN free after an adapter stop.
+- Compare the full adapter listing again immediately before deletion. Require
+  the network listing at cleanup to match the proven inventory, including the
+  exact UUID, name and VLAN of each addition. An accepted duplicate can add
+  only the exact second name with the `-dup` suffix. Replacement identities
+  and unexpected suffixes require manual inspection, as does an unproven
+  post-create delta even if a later listing looks clean.
+- Accept HTTP 500 REST0126 only on the intentional vSCSI client collision
+  PUT to the resolved partition. Match the single duplicate-adapter sentence
+  and correction text for the requested occupied slot. Require the fresh
+  client placements to corroborate that slot before the PUT. Keep the independent
+  comparison of adapter placements. The vFC client cannot use this response.
+- Accept HSCLC3A2 only for the duplicate vFC group label with the exact
+  generated SSH command, exit status 1 and the full sentence naming that
+  label. The label inventory must still agree after the probe.
 
 ## Global Constraints
 
@@ -44,7 +60,8 @@ No product API, release qualification, profile application or recovery policy ch
 - **Actors and deployments** — Local authorized operator, HMC via existing
   MCP and SSH tools, offline scripted callers in tests.
 - **Invariants and assets at stake** — Preserve partition resources, unrelated
-  networks and adapter placements. No refusal credit without independent reads.
+  networks, adapter placements and group labels. No refusal credit without
+  independent reads.
 - **Accepted failure classes** — Unrecognized wording can require operator
   recovery. False negatives cost a rerun and avoid uncertain writes.
 - **Covered elsewhere** — Operator owns profile and recovery decisions.
@@ -55,7 +72,7 @@ No product API, release qualification, profile application or recovery policy ch
 
 - **Boundary inventory** — No new entry point. Existing filtered CLI output
   and switch inventory now inform eligibility and diagnostic validation.
-  Two additional HMC messages cross the refusal boundary.
+  Four additional HMC messages cross the refusal boundary.
 - **Actor model** — Trust operator selection and existing scoped tool routing.
   Device output can be malformed or stale and names may contain misleading text.
 - **Control per boundary** — Retain quoting and filter encoding, validate the
