@@ -2433,6 +2433,17 @@ async def test_a_clean_network_run_yields_no_findings():
             "ClientNetworkAdapter off its baseline",
         ),
         (
+            {
+                "hmc_list_adapters": [
+                    {
+                        **_LPAR_CNA,
+                        "Resource": {**_LPAR_CNA["Resource"], "LocalPartitionID": "4"},
+                    }
+                ]
+            },
+            "ClientNetworkAdapter off its baseline",
+        ),
+        (
             {"hmc_list_vios_fc_port_labels": [{**_FC_ROW, "port_label": "hmcl-x"}]},
             "FC-port label off its original",
         ),
@@ -2457,6 +2468,19 @@ async def test_an_unreadable_network_listing_is_not_clean(tool):
     with pytest.raises(recovery.StateUnreadable):
         await recovery.check_network(
             _caller(_clean_hmc(**{tool: None})), _network_inputs()
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partition", ["", "bad", "0", None])
+async def test_network_recovery_rejects_malformed_partition(partition):
+    row = {
+        **_LPAR_CNA,
+        "Resource": {**_LPAR_CNA["Resource"], "LocalPartitionID": partition},
+    }
+    with pytest.raises(recovery.StateUnreadable, match="could not compare"):
+        await recovery.check_network(
+            _caller(_clean_hmc(hmc_list_adapters=[row])), _network_inputs()
         )
 
 

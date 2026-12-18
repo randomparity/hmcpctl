@@ -188,6 +188,27 @@ def test_timeout_is_reported_apart_from_a_gate_failure(window, monkeypatch):
         invoke(window, "--dry-run")
 
 
+def test_st9_release_order(window):
+    root, claims, _, _ = window
+    plan = json.loads(claims.read_text())
+    plan["arms"] = ["dedicated", "sriov", "network", "vmedia", "round2"]
+    claims.write_text(json.dumps(plan))
+    settings = root / ".env"
+    settings.write_text(
+        settings.read_text() + "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME=system1\n"
+        "LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX=fixture\n"
+    )
+    result = invoke(window, "--dry-run")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["authorization"]["arms"] == [
+        "round2",
+        "network",
+        "vmedia",
+        "sriov",
+        "dedicated",
+    ]
+
+
 def test_dry_run_derives_arms_without_hardware_or_writes(window):
     root, _, output, _ = window
     before = git(root, "rev-parse", "HEAD")
