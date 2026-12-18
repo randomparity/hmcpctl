@@ -257,6 +257,37 @@ under the recovery procedure below, including after a failed attempt. Only a
 complete `storage-core` matrix can satisfy the plan's `storage` arm. The standalone
 full storage run and its results remain separate.
 
+Keep `partition-profiles` in the verification plan. Its release authorization
+must name `partition-profiles-core`, the system, agent, inactive disposable LPAR
+and exclusive writer window. Check the two-write limit. The window preflights
+`--group partition-profiles-core` and runs `scripts/live_profiles.py --core`.
+Use the [saved-profile configuration](#saved-partition-profile-lifecycle-1724)
+with `LogicalPartition` and exactly one ownership stamp for the effective agent.
+The memory setting applies only to the standalone lifecycle.
+
+ST46 lists and reads the originals, saves once under a fresh random name and
+checks the terminal job against that name and LPAR. After contained readback,
+it rechecks the profile identity, document and ETag before deleting that UUID.
+There is no patch, overwrite, copy, default change, activation or retry.
+Require the original profiles, ownership, default and sync to remain intact.
+
+Preserve all three private files together outside source control.
+
+- `test-results-partition-profiles-core.json`
+- `test-results-partition-profiles-core-observations.json`
+- `test-results-partition-profiles-core-recovery.json`
+
+Independent recovery follows the attempt, including failures. If it never
+started, use `scripts/live_test_recovery.py --results test-results-partition-profiles-core.json`
+under the recovery procedure. Recovery reserves a held receipt before reading
+the files, then checks the live job and restored baseline. Only the first
+successful check of the original files can supply a passing receipt. On failure
+or interruption, stop and reconcile manually with the window operator. Keep
+the receipt. A later clean read cannot clear that attempt. Generate filtered
+evidence only after successful recovery. The core matrix must contain list,
+read, fresh save and guarded delete in order. The standalone seven-stage
+lifecycle cannot qualify the release.
+
 Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
 Select a VIOS without a repository so ST17 can check the empty media listing.
 Keep existing operator repositories intact. A skipped listing holds qualification.

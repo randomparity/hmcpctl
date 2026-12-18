@@ -17,6 +17,7 @@ a different one. Results go to `test-results-profiles.json`.
 Use --partition-lifecycle for the separately authorized saved-profile lifecycle
 on one explicitly configured inactive disposable partition. Preflight that arm
 with --group partition-profiles; its results are test-results-partition-profiles.json.
+The release uses --core after --group partition-profiles-core preflight.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_test import runner
+from live_test.arms import partition_profiles
 
 #: The one argument vector this wrapper dispatches.
 GROUP = "profiles"
@@ -43,13 +45,25 @@ def main(argv: list[str] | None = None) -> int:
     """
     # Parse before dispatch so help and invalid options never start a live run.
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        allow_abbrev=False,
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--partition-lifecycle", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--partition-lifecycle",
+        dest="group",
+        action="store_const",
+        const=partition_profiles.GROUP,
+    )
+    modes.add_argument(
+        "--core",
+        dest="group",
+        action="store_const",
+        const=partition_profiles.CORE_GROUP,
+    )
     args = parser.parse_args(argv)
-    return runner._run_from_arguments(
-        ["--group", "partition-profiles" if args.partition_lifecycle else GROUP]
-    )
+    return runner._run_from_arguments(["--group", args.group or GROUP])
 
 
 if __name__ == "__main__":

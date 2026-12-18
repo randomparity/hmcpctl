@@ -42,7 +42,11 @@ def config():
 
 @pytest.fixture(params=["LogicalPartition", "VirtualIOServer"])
 def environment(monkeypatch, request):
-    service = NativeService(request.param)
+    return make_environment(monkeypatch, request.param)
+
+
+def make_environment(monkeypatch, kind):
+    service = NativeService(kind)
     service.parent["PartitionState"] = "not activated"
     service.hmc.__aenter__.return_value = service.hmc
     service.hmc.__aexit__.return_value = False
@@ -51,7 +55,7 @@ def environment(monkeypatch, request):
         domain, "run_hmc_command", AsyncMock(return_value="No results were found.\n")
     )
     state = runner.RunState(
-        config=replace(config(), partition_profile_kind=request.param),
+        config=replace(config(), partition_profile_kind=kind),
         group=arm.GROUP,
         hmc_config=service.hmc.config,
     )
@@ -67,6 +71,8 @@ def environment(monkeypatch, request):
             "hmc_set_default_partition_profile": domain.set_default_partition_profile,
             "hmc_delete_partition_profile": domain.delete_partition_profile,
         }
+        if tool == "hmc_save_current_partition_profile" and not args.get("overwrite"):
+            service.terminal_xml = fresh_xml(args["name"])
         tool = tool.replace("vios_partition_profile", "partition_profile")
         if "vios_name_or_uuid" in args:
             args["lpar_name_or_uuid"] = args.pop("vios_name_or_uuid")
@@ -95,13 +101,14 @@ def document(state):
         json.dumps(
             {
                 "run": {
-                    "group": arm.GROUP,
+                    "group": state.group,
                     "subtasks": [arm.SUBTASK],
                     "partial": False,
                 },
                 "hmc": hmc_identity(state.hmc_config),
                 "config": asdict(state.config),
                 "artifacts": asdict(state.artifacts),
+                "results": state.results,
             }
         )
     )
@@ -156,7 +163,8 @@ async def test_finite_profile_arm_restores_originals_and_independent_proof_reque
 async def test_failed_patch_stops_without_cleanup_or_later_mutation(environment):
     service, state, _ = environment
     service.post_status = 500
-    await arm.exercise_partition_profiles(None, state)
+    with pytest.raises(ValueError, match="uncertain"):
+        await arm.exercise_partition_profiles(None, state)
     journal = state.artifacts.partition_profile_lifecycle
     assert journal["phase"] != "complete"
     assert len([c for c in service.calls if c[0] == "JOB"]) == 1
@@ -185,6 +193,10 @@ async def test_independent_proof_does_not_trust_saved_success_flags(environment,
         field(service.docs[F], "ProfileMemory/DesiredMemory").text = "999"
     elif fault == "job":
         next(iter(service.jobs.values()))["Resource"]["Status"] = "RUNNING"
+        if service.kind == "LogicalPartition":
+            service.terminal_xml = service.terminal_xml.replace(
+                "COMPLETED_OK", "RUNNING"
+            )
     elif fault == "partial":
         doc["run"]["partial"] = True
     else:
@@ -331,3 +343,234 @@ async def test_captured_create_recovery(environment):
         with pytest.raises(ValueError):
             await arm.recover_document(state.hmc_config, doc)
         service.jobs[ident] = original
+
+
+CORE = "partition-profiles-core"
+RESULT = "test-results-partition-profiles-core.json"
+OWNER = "[hmcpctl owner:hmcpctl created:2026-10-26]"
+
+
+def core_environment(monkeypatch):
+    service, state, saved = make_environment(monkeypatch, "LogicalPartition")
+    service.parent["Description"] = OWNER
+    state.group = CORE
+    state.config = replace(state.config, partition_profile_memory_mib=0)
+    return service, state, saved
+
+
+@pytest.mark.asyncio
+async def test_core_only_saves_and_deletes_verified_uuid(monkeypatch):
+    service, state, saved = core_environment(monkeypatch)
+    invoke = state.call
+    state.call = AsyncMock(side_effect=invoke)
+    await arm.exercise_partition_profiles(None, state)
+    journal = state.artifacts.partition_profile_lifecycle
+    assert journal["group"] == CORE
+    assert [s["stage"] for s in journal["steps"]] == ["create", "delete-scratch"]
+    assert list(
+        dict.fromkeys(
+            v["partition_profile_lifecycle"]["phase"]
+            for v in saved
+            if v["partition_profile_lifecycle"]["phase"].startswith("pending:")
+        )
+    ) == ["pending:create", "pending:delete-scratch"]
+    assert [c[0] for c in service.calls if c[0] != "GET"] == ["JOB", "DELETE"]
+    assert set(service.docs) == {F, G}
+    delete = state.call.await_args_list[-1].kwargs
+    assert delete["profile_selector"] == journal["steps"][0]["outcome"]["profile_uuid"]
+    assert delete["expected_etag"] == "saved"
+    await arm.recover_document(state.hmc_config, document(state))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "owner", ["", OWNER + " " + OWNER, OWNER.replace(":hmcpctl", ":other")]
+)
+async def test_core_requires_positive_ownership(monkeypatch, owner):
+    service, state, _ = core_environment(monkeypatch)
+    service.parent["Description"] = owner
+    with pytest.raises((ValueError, PermissionError)):
+        await arm.exercise_partition_profiles(None, state)
+    assert not [c for c in service.calls if c[0] != "GET"]
+
+
+def _change_scratch(service, fault):
+    key = next(iter(set(service.docs) - {F, G}))
+    if fault == "uuid":
+        replacement = "77777777-7777-4777-8777-777777777777"
+        service.docs[replacement] = service.docs.pop(key)
+        service.etags[replacement] = service.etags.pop(key)
+        field(service.docs[replacement], "Metadata/Atom/AtomID").text = replacement
+    elif fault == "setting":
+        field(service.docs[key], "SettingID").text = "replacement"
+    elif fault == "etag":
+        service.etags[key] = "newer"
+    elif fault == "parent":
+        field(service.docs[key], "AssociatedPartition").set(
+            "href", f"https://hmc.test:443/rest/api/uom/LogicalPartition/{G}"
+        )
+    elif fault == "original":
+        service.etags[F] = "changed"
+    else:
+        changes = {
+            "default": {"DefaultProfileName": "source"},
+            "sync": {"CurrentProfileSync": "On"},
+            "owner": {"Description": ""},
+        }
+        service.parent.update(changes.get(fault, {}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "uuid",
+        "setting",
+        "etag",
+        "parent",
+        "original",
+        "default",
+        "sync",
+        "owner",
+        "generic",
+        "no-job",
+        "wrong-name",
+        "delete",
+    ],
+)
+async def test_core_refuses_unsafe_cleanup_or_uncertain_result(monkeypatch, fault):
+    service, state, _ = core_environment(monkeypatch)
+    invoke = state.call
+    original = arm.snapshot
+
+    async def call(client, tool, **args):
+        status, data = await invoke(client, tool, **args)
+        if tool == "hmc_save_current_partition_profile":
+            if fault in {"generic", "wrong-name"}:
+                service.terminal_xml = (
+                    None if fault == "generic" else fresh_xml("other")
+                )
+            if fault == "no-job":
+                data["job"] = None
+        return status, data
+
+    async def snapshot(*a, **kw):
+        if (
+            state.artifacts.partition_profile_lifecycle.get("phase")
+            == "confirmed:create"
+        ):
+            _change_scratch(service, fault)
+        return await original(*a, **kw)
+
+    if fault == "delete":
+        service.delete_status = 202
+    state.call = call
+    monkeypatch.setattr(arm, "snapshot", snapshot)
+    with pytest.raises((ValueError, PermissionError)):
+        await arm.exercise_partition_profiles(None, state)
+    assert len([c for c in service.calls if c[0] == "JOB"]) == 1
+    assert len([c for c in service.calls if c[0] == "DELETE"]) == int(fault == "delete")
+    assert not state.observations
+    with pytest.raises(ValueError):
+        await arm.recover_document(state.hmc_config, document(state))
+
+
+def test_standalone_refuses_storage_path(tmp_path):
+    with pytest.raises(ValueError):
+        runner._prepare_selection(
+            None, arm.GROUP, str(tmp_path / "test-results-storage-core.json")
+        )
+
+
+def wrapper_run(patch, directory, candidate, kind=None):
+    from contextlib import nullcontext
+
+    import live_profiles
+    import live_test_recovery
+    from live_test import evidence
+
+    service, state, _ = (
+        make_environment(patch, kind) if kind else core_environment(patch)
+    )
+    patch.chdir(directory)
+    patch.setenv("HMC_SCHEMA_VERSION", "V1_0")
+    patch.setattr(runner.LiveTestConfig, "from_env_file", lambda: state.config)
+    patch.setattr(evidence, "read_environment", lambda: ("V10R3M1060", "POWER10"))
+    patch.setattr(evidence, "repository_root", lambda: candidate)
+    patch.setattr(runner, "_bootstrap_config", lambda *_: state.hmc_config)
+    patch.setattr(runner, "served_client", nullcontext)
+    patch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    patch.setattr(runner.RunState, "call", staticmethod(state.call))
+    path = directory / ("test-results-partition-profiles.json" if kind else RESULT)
+
+    def recover():
+        return live_test_recovery.main(["--results", str(path)])
+
+    return (
+        service,
+        path,
+        lambda: live_profiles.main(["--partition-lifecycle" if kind else "--core"]),
+        recover,
+    )
+
+
+async def release_profile_matrix(monkeypatch, matrix, root):
+    import asyncio
+
+    import live_test_evidence
+    from live_test import evidence
+
+    with monkeypatch.context() as patch:
+        patch.setattr(matrix, "ROOT", root)
+        service, path, run, recover = wrapper_run(patch, root.parent, root)
+        assert await asyncio.to_thread(run) == 0
+        assert await asyncio.to_thread(run) == 1
+        assert set(service.docs) == {F, G}
+        assert live_test_evidence.main([str(path)]) == 1
+        assert await asyncio.to_thread(recover) == 0
+        assert live_test_evidence.main([str(path)]) == 0
+        value = matrix.generate_matrix(path, root)
+        assert value["group"] == CORE
+        assert [r["operation"] for r in value["observations"]] == [
+            "lpar_profile." + a for a in ("list", "read", "save_current", "delete")
+        ]
+        assert P not in json.dumps(value)
+        for target in (path, evidence.observations_path(str(path))):
+            raw = target.read_bytes()
+            target.write_bytes(raw + b" ")
+            with pytest.raises(matrix.MatrixError):
+                matrix.generate_matrix(path, root)
+            target.write_bytes(raw)
+        return value
+
+
+@pytest.mark.parametrize("group", [arm.GROUP, CORE])
+def test_empty_arm_fails(monkeypatch, tmp_path, group):
+    import live_profiles
+
+    wrapper_run(monkeypatch, tmp_path, None)
+    monkeypatch.setitem(runner.SUBTASKS, 46, AsyncMock())
+    assert (
+        live_profiles.main(["--core" if group == CORE else "--partition-lifecycle"])
+        == 1
+    )
+
+
+@pytest.mark.parametrize("suffix", ["", "-observations", "-recovery"])
+def test_core_custody(monkeypatch, tmp_path, suffix):
+    monkeypatch.chdir(tmp_path)
+    path = Path(RESULT.replace(".json", suffix + ".json"))
+    with pytest.raises(ValueError):
+        runner._prepare_selection(None, "profiles", str(path))
+    path.symlink_to("missing")
+    with pytest.raises(ValueError):
+        runner._prepare_selection(None, CORE, RESULT)
+
+
+def test_missing_emission_fails_wrapper(monkeypatch, tmp_path):
+    from live_test import evidence
+
+    _, _, run, recover = wrapper_run(monkeypatch, tmp_path, tmp_path)
+    monkeypatch.setattr(evidence, "emit_observations", lambda *_: False)
+    assert run() == 1
+    assert recover() == 2

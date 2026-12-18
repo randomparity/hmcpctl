@@ -158,22 +158,13 @@ def _release_binding(
             digest,
         )
     if arm == "partition-profiles":
-        partition_profiles.configured(config)
-        if config.partition_profile_kind != "LogicalPartition":
-            raise WindowError("select an inactive disposable LogicalPartition")
-        results = Path("test-results-partition-profiles.json")
-        for out in (results, Path(evidence.observations_path(str(results)))):
-            if out.exists() or out.is_symlink():
-                raise WindowError(
-                    "preserve old partition profile results before dispatch"
-                )
+        partition_profiles.configured(config, core=True)
+        runner._prepare_selection(
+            None, partition_profiles.CORE_GROUP, partition_profiles.CORE_RESULT
+        )
         return (
-            results,
-            (
-                f"{connection}, system {config.system_name}, "
-                f"exclusive writer for LPAR {config.partition_profile_target}, "
-                f"scratch memory {config.partition_profile_memory_mib} MiB"
-            ),
+            Path(partition_profiles.CORE_RESULT),
+            f"{connection}, agent {hmc.agent_id or 'hmcpctl'}, {partition_profiles.boundary(config)}",
             None,
         )
     path = Path(config.netboot_fixture)
@@ -209,7 +200,10 @@ def _release_binding(
 
 
 def _release_group(arm: str) -> str:
-    return CORE_GROUP if arm == "storage" else arm
+    return {
+        "storage": CORE_GROUP,
+        partition_profiles.GROUP: partition_profiles.CORE_GROUP,
+    }.get(arm, arm)
 
 
 @live_config.startup_inputs()
@@ -290,7 +284,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "storage",
     } & selected:
         _, binding, _ = _release_binding(arm, config, hmc, candidate)
-        if arm == "storage":
+        if arm in {"storage", partition_profiles.GROUP}:
             boundary[arm] = [binding]
         else:
             boundary[arm].append(binding)
@@ -578,10 +572,8 @@ def _command(
     )
     if binding not in authorization["mutation_boundary"][arm]:
         raise WindowError("arm configuration changed, obtain fresh authorization")
-    if arm == "storage":
+    if arm in {"storage", partition_profiles.GROUP}:
         arguments.append("--core")
-    elif arm == "partition-profiles":
-        arguments.append("--partition-lifecycle")
     else:
         arguments.extend(["--results-file", result])
     return plan["root"] / result, arguments, digest

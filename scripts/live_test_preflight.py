@@ -695,11 +695,22 @@ def _profile_artifacts_verdict(config: live_config.LiveTestConfig) -> ArmVerdict
     )
 
 
-def _partition_profiles_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+def _partition_profiles_verdict(
+    config: live_config.LiveTestConfig, *, core=False
+) -> ArmVerdict:
+    group = partition_profiles.CORE_GROUP if core else partition_profiles.GROUP
     try:
-        partition_profiles.configured(config)
+        partition_profiles.configured(config, core=core)
     except (ValueError, TypeError) as exc:
-        return ArmVerdict("partition-profiles", False, str(exc), (), config.system_name)
+        return ArmVerdict(group, False, str(exc), (), config.system_name)
+    if core:
+        return ArmVerdict(
+            group,
+            True,
+            "owned inactive disposable LPAR and exclusive writers required; configuration only",
+            (partition_profiles.boundary(config),),
+            config.system_name,
+        )
     return ArmVerdict(
         "partition-profiles",
         True,
@@ -1241,6 +1252,9 @@ _ARM_VERDICTS = {
     "profile-artifacts": _profile_artifacts_verdict,
     "system-profiles": _system_profiles_verdict,
     "partition-profiles": _partition_profiles_verdict,
+    partition_profiles.CORE_GROUP: functools.partial(
+        _partition_profiles_verdict, core=True
+    ),
     "partition-profile-contract": _profile_contract_verdict,
     "vios-backup": _vios_backup_verdict,
     "lpar-config": _lpar_config_verdict,
@@ -1322,6 +1336,7 @@ _ARM_TEMPLATE_FIELDS = {
     storage_resize.GROUP: ("lp3_name", "vdisk_volume_group_name"),
     "vios-backup": ("lp3_name",),
     "partition-profiles": ("protected_lpar_names",),
+    partition_profiles.CORE_GROUP: ("protected_lpar_names",),
     "lpar-memory-move": _MOVE_FIELDS,
     "lpar-processor-move": _MOVE_FIELDS,
     "lpar-memory-statistics": ("lp3_name", "protected_lpar_names"),

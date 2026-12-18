@@ -22,6 +22,7 @@ from hmcpctl.documents.partition_profile import (
     one,
     parse_profile,
 )
+from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_owner
 from hmcpctl.operations.lpar.profiles import core as domain
 from hmcpctl.resource_identity import is_uuid
 
@@ -30,6 +31,9 @@ from ..observation import Assertion
 
 SUBTASK = 46
 GROUP = "partition-profiles"
+CORE_GROUP = "partition-profiles-core"
+CORE_RESULT = f"test-results-{CORE_GROUP}.json"
+CORE_STAGES = ("create", "delete-scratch")
 PREFIX = "hmcpctl-live-partprof-"
 SCENARIO = "st46-partition-profile-lifecycle"
 STAGES = (
@@ -43,7 +47,16 @@ STAGES = (
 )
 
 
-def configured(config):
+def boundary(config):
+    return (
+        f"{CORE_GROUP}: ST46 only on system {config.system_name}, "
+        f"exclusive writer for owned inactive disposable LPAR {config.partition_profile_target}, "
+        "two writes maximum: one fresh random save and guarded deletion of that profile only, "
+        "no patch, overwrite, copy, default change, activation or retry"
+    )
+
+
+def configured(config, *, core=False):
     if (
         not isinstance(config.partition_profile_target, str)
         or not config.partition_profile_target.strip()
@@ -53,6 +66,10 @@ def configured(config):
         raise ValueError("partition-profiles requires a recognized partition kind")
     if config.partition_profile_writer_window is not True:
         raise ValueError("partition-profiles requires coordinated exclusive writers")
+    if core:
+        if config.partition_profile_kind != "LogicalPartition":
+            raise ValueError("select an owned inactive disposable LogicalPartition")
+        return
     if (
         type(config.partition_profile_memory_mib) is not int
         or config.partition_profile_memory_mib <= 0
@@ -60,8 +77,8 @@ def configured(config):
         raise ValueError("partition-profiles requires positive patch memory")
 
 
-async def snapshot(hmc_config, config):
-    configured(config)
+async def snapshot(hmc_config, config, *, core=False):
+    configured(config, core=core)
     pinned = hmc_config.model_copy(update={"port": hmc_config.port})
     async with asyncio.timeout(300), HMCClient(pinned) as hmc:
         target = await domain._target(
@@ -78,6 +95,14 @@ async def snapshot(hmc_config, config):
             raise ValueError(
                 "partition-profiles requires an inactive unprotected target"
             )
+        description = domain._text(target.resource.get("Description"))
+        if core and (
+            not description.isprintable()
+            or description.count("[hmcpctl") != 1
+            or parse_lpar_ownership_owner(description)
+            != (hmc_config.agent_id or "hmcpctl")
+        ):
+            raise ValueError("core ST46 requires one matching ownership stamp")
         if domain._text(target.resource.get("CurrentProfileSync")) not in {
             "Disabled",
             "Suspended",
@@ -93,13 +118,14 @@ async def snapshot(hmc_config, config):
             raise ValueError(
                 "partition-profiles requires complete original profile ETags"
             )
-        default = domain._choose(
-            profiles, domain._text(target.resource.get("DefaultProfileName"))
-        )
-        apply_profile_patch(
-            default.element,
-            ProfilePatch(desired_memory=config.partition_profile_memory_mib),
-        )
+        if not core:
+            default = domain._choose(
+                profiles, domain._text(target.resource.get("DefaultProfileName"))
+            )
+            apply_profile_patch(
+                default.element,
+                ProfilePatch(desired_memory=config.partition_profile_memory_mib),
+            )
         result = {
             "system": target.system,
             "partition": target.uuid,
@@ -144,9 +170,13 @@ def _baseline(before, current, owned, default):
         )
     old = {p["uuid"]: p for p in before["profiles"]}
     new = {p["uuid"]: p for p in current["profiles"]}
+    if len(old) != len(before["profiles"]) or len(new) != len(current["profiles"]):
+        raise ValueError("ambiguous profile list")
     for uuid, row in old.items():
-        if uuid not in new:
-            raise ValueError("original profile missing")
+        if uuid not in new or any(
+            row[k] != new[uuid][k] for k in ("name", "setting_id")
+        ):
+            raise ValueError("original profile missing or changed")
         require_fresh_profile(_native(row), _native(new[uuid]))
     if {p["name"] for p in current["profiles"] if p["uuid"] not in old} != set(owned):
         raise ValueError("unexpected or missing scratch profile")
@@ -168,6 +198,15 @@ def successful(outcome):
             or outcome.get("recovery_verified") is True
         )
     )
+
+
+def _delete_uuid(journal, current, name):
+    saved = journal["created"]
+    selected = next(p for p in current["profiles"] if p["name"] == name)
+    require_fresh_profile(_native(saved), _native(selected))
+    if selected["setting_id"] != saved["setting_id"]:
+        raise ValueError("scratch profile setting changed")
+    return saved["uuid"]
 
 
 def _request(config, journal, current, stage):
@@ -201,14 +240,15 @@ def _request(config, journal, current, stage):
         name = journal["before"]["resource"]["DefaultProfileName"]
     if action == "save_current":
         args["name"] = name
-        if stage == "overwrite":
-            args["overwrite"] = True
+        args["overwrite"] = stage == "overwrite"
     else:
         args["profile_selector"] = name
     if stage in {"patch", "overwrite", "delete-scratch", "delete-recovery"}:
         args["expected_etag"] = next(
             p["etag"] for p in current["profiles"] if p["name"] == name
         )
+    if stage == "delete-scratch" and journal["group"] == CORE_GROUP:
+        args["profile_selector"] = _delete_uuid(journal, current, name)
     if stage == "patch":
         args["patch"] = {"desired_memory": config.partition_profile_memory_mib}
         source = parse_profile(
@@ -280,12 +320,61 @@ def _check_fresh_save(before, after, name, outcome):
         raise ValueError("save did not identify one fresh scratch profile")
 
 
+def _check_copy(journal, after, outcome, owned):
+    journal["recovery"] = outcome["recovery_profile"]
+    owned.add(journal["recovery"]["name"])
+    journal["copy_witness"] = next(
+        p["raw"] for p in after["profiles"] if p["name"] == journal["recovery"]["name"]
+    )
+    if not compare_profiles(
+        parse_profile(journal["copy_source"]),
+        parse_profile(journal["copy_witness"]),
+        recovery=True,
+    ).equal:
+        raise ValueError("recovery witness equality failed")
+
+
+async def _track_changes(state, journal, after, owned, default):
+    before = journal["before"]
+    step = journal["steps"][-1]
+    stage, outcome = step["stage"], step["outcome"]
+    if stage == "create":
+        owned.add(journal["name"])
+        if before["kind"] == "LogicalPartition":
+            _check_fresh_save(before, after, journal["name"], outcome)
+            journal["created"] = next(
+                row for row in after["profiles"] if row["name"] == journal["name"]
+            )
+            state.checkpoint()
+            async with HMCClient(
+                state.hmc_config.model_copy(update={"port": state.hmc_config.port})
+            ) as hmc:
+                await _confirm_create(hmc, journal, outcome)
+    elif stage == "overwrite":
+        _check_copy(journal, after, outcome, owned)
+    elif stage.startswith("default-"):
+        default = (
+            journal["name"]
+            if stage == "default-scratch"
+            else before["resource"]["DefaultProfileName"]
+        )
+    elif stage.startswith("delete-"):
+        owned.remove(
+            journal["name"]
+            if stage == "delete-scratch"
+            else journal["recovery"]["name"]
+        )
+    return default
+
+
 async def _exercise(client, state):
-    before = await snapshot(state.hmc_config, state.config)
+    core = state.group == CORE_GROUP
+    before = await snapshot(state.hmc_config, state.config, core=core)
     if any(p["name"].startswith((PREFIX, "hmcprec-")) for p in before["profiles"]):
         raise ValueError("reserved scratch/recovery namespace is not empty")
     journal: dict[str, Any] = {
         "before": before,
+        "group": state.group,
         "name": PREFIX + secrets.token_hex(4),
         "steps": [],
         "phase": "prepared",
@@ -295,8 +384,8 @@ async def _exercise(client, state):
     evidence = await _reads(client, state, before)
     owned = set()
     default = before["resource"]["DefaultProfileName"]
-    for stage in STAGES:
-        current = await snapshot(state.hmc_config, state.config)
+    for stage in CORE_STAGES if core else STAGES:
+        current = await snapshot(state.hmc_config, state.config, core=core)
         _baseline(before, current, owned, default)
         tool, args = _request(state.config, journal, current, stage)
         if stage == "overwrite":
@@ -305,54 +394,28 @@ async def _exercise(client, state):
             )
         journal["phase"] = "pending:" + stage
         state.checkpoint()
-        status, data = await dispatch(client, state, tool, args)
-        outcome = data
+        status, outcome = await dispatch(client, state, tool, args)
         journal["steps"].append({"stage": stage, "outcome": outcome})
-        journal["phase"] = "confirmed:" + stage
         state.checkpoint()
         if status != "PASS" or not successful(outcome):
-            return
-        after = await snapshot(state.hmc_config, state.config)
-        if stage == "create":
-            owned.add(journal["name"])
-            if before["kind"] == "LogicalPartition":
-                _check_fresh_save(before, after, journal["name"], outcome)
-        elif stage == "overwrite":
-            journal["recovery"] = outcome["recovery_profile"]
-            owned.add(journal["recovery"]["name"])
-            journal["copy_witness"] = next(
-                p["raw"]
-                for p in after["profiles"]
-                if p["name"] == journal["recovery"]["name"]
+            raise ValueError(
+                f"uncertain ST46 {stage}; preserve results and reconcile manually"
             )
-            if not compare_profiles(
-                parse_profile(journal["copy_source"]),
-                parse_profile(journal["copy_witness"]),
-                recovery=True,
-            ).equal:
-                raise ValueError("recovery witness equality failed")
-        elif stage.startswith("default-"):
-            default = (
-                journal["name"]
-                if stage == "default-scratch"
-                else before["resource"]["DefaultProfileName"]
-            )
-        elif stage.startswith("delete-"):
-            owned.remove(
-                journal["name"]
-                if stage == "delete-scratch"
-                else journal["recovery"]["name"]
-            )
+        _check_stage(journal, stage, outcome)
+        after = await snapshot(state.hmc_config, state.config, core=core)
+        default = await _track_changes(state, journal, after, owned, default)
         _baseline(before, after, owned, default)
         save_stage = "create" if before["kind"] == "LogicalPartition" else "overwrite"
-        if stage in {"patch", save_stage, "default-original", "delete-recovery"}:
+        delete_stage = "delete-scratch" if core else "delete-recovery"
+        if stage in {"patch", save_stage, "default-original", delete_stage}:
             action = {
                 "patch": "update",
                 save_stage: "save_current",
                 "default-original": "set_default",
-                "delete-recovery": "delete",
+                delete_stage: "delete",
             }[stage]
             evidence.append((tool, action, outcome))
+        journal["phase"] = "confirmed:" + stage
         state.checkpoint()
     journal["phase"] = "complete"
     state.checkpoint()
@@ -364,9 +427,9 @@ async def _exercise(client, state):
 
 
 async def exercise_partition_profiles(client, state):
-    if state.group != GROUP:
+    if state.group not in (GROUP, CORE_GROUP):
         return
-    configured(state.config)
+    configured(state.config, core=state.group == CORE_GROUP)
     if state.hmc_config is None or state.checkpoint is None:
         raise ValueError(
             "partition-profiles requires transport and a durable checkpoint"
@@ -377,12 +440,18 @@ async def exercise_partition_profiles(client, state):
 
 def _check_create_witness(hmc, journal, outcome):
     before = journal["before"]
-    root, source = _parse_profile_document(journal["copy_source"])
+    created = journal["created"]
+    root, source = _parse_profile_document(created["raw"])
     _validate_parent(hmc, source, before["kind"], before["partition"], before["system"])
     name = journal["name"]
     uuid = _profile_entry(root, source)["UUID"]
     if (
         not name.startswith(PREFIX)
+        or created["name"] != name
+        or created["uuid"] != uuid
+        or not created["etag"]
+        or created["etag"] != outcome.get("after_etag")
+        or one(source, "SettingID").text != created["setting_id"]
         or one(source, "ProfileName").text != name
         or not isinstance(uuid, str)
         or not is_uuid(uuid)
@@ -390,11 +459,6 @@ def _check_create_witness(hmc, journal, outcome):
         != uuid.casefold()
         or any(row["name"] == name for row in before["profiles"])
         or outcome.get("before_etag") is not None
-        or outcome.get("return_code") != "0"
-        or outcome["job"].get("status") != "COMPLETED_OK"
-        or outcome["job"].get("error") is not None
-        or outcome["job"].get("found") is not True
-        or outcome["job"].get("timed_out") is not False
     ):
         raise ValueError("Unconfirmed fresh profile job")
     domain._check_fresh_profile_entry(
@@ -405,12 +469,54 @@ def _check_create_witness(hmc, journal, outcome):
     )
 
 
-async def recover_document(hmc_config, document):
-    if document.get("hmc") != hmc_identity(hmc_config):
-        raise ValueError("partition-profile recovery HMC identity differs")
+async def _confirm_create(hmc, journal, outcome):
+    ident = outcome["job"]["job_id"]
+    fresh = domain._FreshSave(ident, journal["before"]["partition"], journal["name"])
+    entry = await fresh.read(hmc)
+    domain._job_identity(hmc, entry, ident)
+    if not fresh.matched:
+        raise ValueError("fresh profile job does not confirm this partition and name")
+    _check_create_witness(hmc, journal, outcome)
+
+
+def _check_stage(journal, stage, outcome):
+    before = journal["before"]
+    job = outcome.get("job")
+    if stage in {"create", "overwrite", "default-scratch", "default-original"}:
+        if not (
+            isinstance(job, dict)
+            and isinstance(job.get("job_id"), str)
+            and job["job_id"].strip()
+            and job.get("status") == "COMPLETED_OK"
+            and job.get("found") is True
+            and job.get("timed_out") is False
+            and job.get("error") is None
+            and outcome.get("return_code") == "0"
+        ):
+            raise ValueError("uncertain ST46 job")
+    elif job is not None:
+        raise ValueError("unexpected ST46 job")
+    if journal["group"] == CORE_GROUP and stage == "delete-scratch":
+        created = journal["created"]
+        expected = {
+            "action": "delete",
+            "profile_uuid": created["uuid"],
+            "profile_name": created["name"],
+            "partition_uuid": before["partition"],
+            "system_uuid": before["system"],
+            "partition_type": "LogicalPartition",
+            "before_etag": created["etag"],
+            "preservation": "verified",
+            "recovery_profile": None,
+        }
+        if any(outcome.get(k) != v for k, v in expected.items()):
+            raise ValueError("ST46 deletion does not match the saved profile")
+
+
+def completed_steps(document):
     run = document.get("run", {})
     if (
-        run.get("group") != GROUP
+        run.get("group") not in (GROUP, CORE_GROUP)
         or run.get("subtasks") != [SUBTASK]
         or run.get("partial") is not False
     ):
@@ -418,31 +524,53 @@ async def recover_document(hmc_config, document):
             "partition-profile recovery requires complete named-arm evidence"
         )
     config = decode_saved_config(document.get("config"))
-    configured(config)
+    core = run["group"] == CORE_GROUP
+    configured(config, core=core)
     journal = document["artifacts"]["partition_profile_lifecycle"]
     steps = journal.get("steps", [])
     if (
         journal.get("phase") != "complete"
-        or [s.get("stage") for s in steps] != list(STAGES)
+        or journal.get("group") != run["group"]
+        or [s.get("stage") for s in steps] != list(CORE_STAGES if core else STAGES)
         or not all(successful(s.get("outcome")) for s in steps)
     ):
         raise ValueError("partition-profile lifecycle is incomplete or uncertain")
+    jobs = set()
+    for step in steps:
+        _check_stage(journal, step["stage"], step["outcome"])
+        job = step["outcome"].get("job")
+        if job:
+            if job["job_id"] in jobs:
+                raise ValueError("ST46 job identity repeated")
+            jobs.add(job["job_id"])
+    return config, journal, steps
+
+
+async def recover_document(hmc_config, document):
+    if document.get("hmc") != hmc_identity(hmc_config):
+        raise ValueError("partition-profile recovery HMC identity differs")
+    config, journal, steps = completed_steps(document)
+    core = journal["group"] == CORE_GROUP
     _baseline(
         journal["before"],
-        await snapshot(hmc_config, config),
+        await snapshot(hmc_config, config, core=core),
         set(),
         journal["before"]["resource"]["DefaultProfileName"],
     )
-    comparison = compare_profiles(
-        parse_profile(journal["copy_source"]),
-        parse_profile(journal["copy_witness"]),
-        recovery=True,
-    )
-    if not comparison.equal or not comparison.complete:
-        raise ValueError("retained recovery witness does not match original")
+    if not core:
+        comparison = compare_profiles(
+            parse_profile(journal["copy_source"]),
+            parse_profile(journal["copy_witness"]),
+            recovery=True,
+        )
+        if not comparison.equal or not comparison.complete:
+            raise ValueError("retained recovery witness does not match original")
     pinned = hmc_config.model_copy(update={"port": hmc_config.port})
     async with asyncio.timeout(300), HMCClient(pinned) as hmc:
-        await _confirm_jobs(hmc, journal, steps)
+        if core:
+            await _confirm_create(hmc, journal, steps[0]["outcome"])
+        else:
+            await _confirm_jobs(hmc, journal, steps)
 
 
 async def _confirm_jobs(hmc, journal, steps):
@@ -451,23 +579,21 @@ async def _confirm_jobs(hmc, journal, steps):
         for s in steps
         if s["outcome"].get("job")
     }
-    if (
-        set(jobs) != {"create", "overwrite", "default-original", "default-scratch"}
-        or len(set(jobs.values())) != 4
-    ):
-        raise ValueError("finite lifecycle job identities incomplete or repeated")
     before = journal["before"]
     for stage, ident in jobs.items():
-        fresh = None
         if stage == "create" and before["kind"] == "LogicalPartition":
-            fresh = domain._FreshSave(ident, before["partition"], journal["name"])
-            entry = await fresh.read(hmc)
-        else:
-            entry = await hmc.get_job_entry(ident)
-        domain._job_identity(hmc, entry, ident)
-        if fresh and fresh.matched:
-            _check_create_witness(hmc, journal, steps[0]["outcome"])
+            await _confirm_create(hmc, journal, steps[0]["outcome"])
+            source = _parse_profile_document(journal["copy_source"])
+            domain._check_fresh_profile_entry(
+                hmc,
+                before["partition"],
+                before["system"],
+                journal["created"]["uuid"],
+                source[0],
+            )
             continue
+        entry = await hmc.get_job_entry(ident)
+        domain._job_identity(hmc, entry, ident)
         values = domain._result_values(entry)
         if not isinstance(entry, dict):
             raise TypeError("native job readback missing")
