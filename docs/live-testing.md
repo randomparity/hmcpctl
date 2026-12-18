@@ -676,7 +676,10 @@ every change whatever the call returned, and verifies restoration:
 - **Preconditions.** Before mutation, the filtered `lssyscfg -r lpar` read must
   return exactly one row for the configured name with a positive partition ID,
   state `Not Activated` and `resource_config` equal to `1`. The arm also resolves
-  the managed system and scoped partition UUIDs. A collision requires a coded
+  the managed system and scoped partition UUIDs. Any reported partition name,
+  ID or state must agree with the CLI row. Client adapter create responses and
+  listings must match this partition whenever they expose `LocalPartitionID`.
+  A collision requires a coded
   refusal of the intended PUT (HTTP 400 or 409). The duplicate VLAN probe also
   accepts HTTP 500 REST019E with the single bracketed HSCL3685 for the selected
   VLAN and unique switch name, omitting a terminal `(Default)` inventory suffix.

@@ -529,6 +529,13 @@ def _client_number(value: object) -> str | None:
     return str(int(text)) if text and re.fullmatch(r"[0-9]{1,5}", text) else None
 
 
+def _local_partition_matches(resource: Mapping[str, object], lpar_id: str) -> bool:
+    return (
+        "LocalPartitionID" not in resource
+        or _client_number(resource["LocalPartitionID"]) == lpar_id
+    )
+
+
 def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) -> bool:
     slots: set[str] = set()
     for client in clients.values():
@@ -536,10 +543,7 @@ def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) ->
         if slot is None or slot in slots:
             return False
         slots.add(slot)
-        if (
-            "LocalPartitionID" in client
-            and _client_number(client["LocalPartitionID"]) != lpar_id
-        ):
+        if not _local_partition_matches(client, lpar_id):
             return False
         if any(
             field in client and _client_number(client[field]) is None
@@ -641,7 +645,8 @@ def _network_fixture(
     identity: object,
     vlan: int,
     switch: int,
-    expected_placement: tuple[str, ...] | None = None,
+    *,
+    lpar_id: str,
 ) -> str | None:
     keys, original = _network_keys(listed), _network_keys(baseline)
     if (
@@ -654,18 +659,19 @@ def _network_fixture(
     wanted = identity.casefold()
     if wanted in original or set(keys) != set(original) | {wanted} or listed is None:
         return None
-    if not all(isinstance(resource, Mapping) for resource in listed.values()):
+    if not all(
+        isinstance(resource, Mapping) and _local_partition_matches(resource, lpar_id)
+        for resource in listed.values()
+    ):
         return None
     placed = _placements(listed)
     if any(placed[keys[key]] != baseline[original[key]] for key in original):
         return None
-    resource, placement = listed[keys[wanted]], placed[keys[wanted]]
+    resource = listed[keys[wanted]]
     if (
         as_int(_network_text(resource.get("PortVLANID"))) != vlan
         or as_int(_network_text(resource.get("VirtualSwitchID"))) != switch
     ):
-        return None
-    if expected_placement is not None and placement != expected_placement:
         return None
     return keys[wanted]
 
@@ -676,6 +682,8 @@ def _storage_fixture(
     response: object,
     adapter_type: str,
     pairing: tuple[str, str],
+    *,
+    lpar_id: str,
 ) -> str | None:
     """The listed UUID of the run's own storage client, or None unless it is certain.
 
@@ -695,12 +703,17 @@ def _storage_fixture(
     identity, created = response.get("UUID"), response.get("Resource")
     if not isinstance(identity, str) or not is_uuid(identity):
         return None
-    if not isinstance(created, Mapping):
+    if not isinstance(created, Mapping) or not _local_partition_matches(
+        created, lpar_id
+    ):
         return None
     wanted = identity.casefold()
     if wanted in original or set(keys) != set(original) | {wanted}:
         return None
-    if not all(isinstance(resource, Mapping) for resource in listed.values()):
+    if not all(
+        isinstance(resource, Mapping) and _local_partition_matches(resource, lpar_id)
+        for resource in listed.values()
+    ):
         return None
     placed = _placements(listed)
     if any(placed[keys[key]] != baseline[original[key]] for key in original):
@@ -908,6 +921,7 @@ class _Arm:
         self.lpar = state.config.lp3_name
         self.system_uuid = ""
         self.lpar_uuid = ""
+        self.lpar_id = ""
         self.switch_name: str | None = None
         self.tag = secrets.token_hex(4)
         self.baselines: dict[str, tuple[Callable[[], Any], object]] = {}
@@ -1092,7 +1106,7 @@ class _Arm:
 
     # -- preconditions -------------------------------------------------------
 
-    async def resolve_rest_targets(self) -> bool:
+    async def resolve_rest_targets(self, boundary: _Boundary) -> bool:
         """Resolve the parent of each negative REST probe before any mutation."""
         system = await self.state.call(
             self.client, "hmc_get_system", system_name_or_uuid=self.system
@@ -1106,13 +1120,37 @@ class _Arm:
             system_name_or_uuid=self.system,
             lpar_name_or_uuid=self.lpar,
         )
+        self.lpar_id = boundary.lpar_id
         self.lpar_uuid = self.probe_target("hmc_get_lpar", partition)
         return bool(self.lpar_uuid)
+
+    def partition_matches(self, entry: Mapping[str, object]) -> bool:
+        resource = entry.get("Resource", entry)
+        return (
+            isinstance(resource, Mapping)
+            and (
+                "PartitionName" not in resource
+                or leaf_text(resource["PartitionName"]) == self.lpar
+            )
+            and (
+                "PartitionID" not in resource
+                or _client_number(resource["PartitionID"]) == self.lpar_id
+            )
+            and (
+                "PartitionState" not in resource
+                or leaf_text(resource["PartitionState"]) == "not activated"
+            )
+        )
 
     def probe_target(self, tool: str, result: tuple[str, Any]) -> str:
         status, data = result
         identity = _uuid(data) if isinstance(data, Mapping) else None
-        if status != "PASS" or not identity or not is_uuid(identity):
+        if (
+            status != "PASS"
+            or not identity
+            or not is_uuid(identity)
+            or (tool == "hmc_get_lpar" and not self.partition_matches(data))
+        ):
             self.state.record(
                 SUBTASK, tool, "FAIL", data, "cannot identify REST probe target"
             )
@@ -1384,8 +1422,17 @@ class _Arm:
         )
         added = self.note("test VLAN", "hmc_add_network_adapter", result)
         after = await self.adapters(kind, "after add")
-        identity = result[1].get("UUID") if isinstance(result[1], Mapping) else None
-        fixture = _network_fixture(after, baseline, identity, vlan, switch)
+        response = result[1]
+        identity = None
+        if isinstance(response, Mapping):
+            created = response.get("Resource", response)
+            if isinstance(created, Mapping) and _local_partition_matches(
+                created, self.lpar_id
+            ):
+                identity = response.get("UUID")
+        fixture = _network_fixture(
+            after, baseline, identity, vlan, switch, lpar_id=self.lpar_id
+        )
         after_keys = _network_keys(after)
         if (
             added == "FAIL"
@@ -1398,7 +1445,6 @@ class _Arm:
                 "N1 creation identity is unverified",
                 "inspect adapter residue; no automatic cleanup or retry",
             )
-        placement = _placements(after)[fixture]
         unknown = str(uuid.uuid4())
         if unknown.casefold() in {key.casefold() for key in after}:
             self.manual(
@@ -1418,7 +1464,9 @@ class _Arm:
         unknown_refused = (
             refused == "REFUSED"
             and unchanged == after
-            and _network_fixture(unchanged, baseline, fixture, vlan, switch, placement)
+            and _network_fixture(
+                unchanged, baseline, fixture, vlan, switch, lpar_id=self.lpar_id
+            )
             is not None
         )
         if not unknown_refused:
@@ -1467,7 +1515,9 @@ class _Arm:
         current = await self.adapters(
             "ClientNetworkAdapter", "before verified fixture delete"
         )
-        target = _network_fixture(current, baseline, fixture, vlan, switch)
+        target = _network_fixture(
+            current, baseline, fixture, vlan, switch, lpar_id=self.lpar_id
+        )
         if current != verified or target is None:
             self.manual(
                 "adapter drift before fixture cleanup",
@@ -1640,7 +1690,12 @@ class _Arm:
         )
         after = await self.adapters(adapter_type, "after add")
         fixture = _storage_fixture(
-            after, baseline, response, adapter_type, (boundary.vios_id, slot)
+            after,
+            baseline,
+            response,
+            adapter_type,
+            (boundary.vios_id, slot),
+            lpar_id=boundary.lpar_id,
         )
         if added != "PASS" or after is None or fixture is None:
             return added, None, False, unproven
@@ -1995,7 +2050,7 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
         return
     arm = _Arm(client, state)
     boundary = await arm.find_boundary()
-    if boundary is None or not await arm.resolve_rest_targets():
+    if boundary is None or not await arm.resolve_rest_targets(boundary):
         return
     try:
         await arm.vlan_round_trip()

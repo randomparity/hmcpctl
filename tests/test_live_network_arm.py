@@ -513,6 +513,38 @@ async def test_st9_requires_one_applied_partition(monkeypatch, row):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"PartitionID": "4"},
+        {"PartitionID": None},
+        {"PartitionName": "other"},
+        {"PartitionState": "running"},
+        {"PartitionState": ""},  # live-vocabulary: allow malformed state must stop ST9
+    ],
+)
+async def test_st9_rest_must_agree_with_cli(monkeypatch, change):
+    hmc = FakeHMC()
+    resource = {
+        "PartitionName": LPAR,
+        "PartitionID": "3",
+        "PartitionState": "not activated",
+    }
+    monkeypatch.setattr(
+        hmc,
+        "_hmc_get_lpar",
+        lambda kwargs: ("PASS", {"UUID": LPAR_ID, "Resource": resource | change}),
+    )
+    state = await _run(monkeypatch, hmc)
+    if change:
+        assert not hmc.mutations()
+        assert any(row["status"] == "FAIL" for row in state.results)
+    else:
+        assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
+
+
+@pytest.mark.asyncio
 async def test_an_activated_partition_changes_nothing(monkeypatch):
     hmc = FakeHMC(state="Running")
 
@@ -1364,6 +1396,33 @@ async def test_n1_sends_only_the_minimal_request(monkeypatch):
     assert set(observation["assertions"]) == {"adapter-added", "pvid-matches"}
     assert observation["result"] == "passed"
     assert hmc.adapters == _pre_existing()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["ClientNetworkAdapter", *STORAGE])
+@pytest.mark.parametrize(
+    ("response", "listed"), [("3", "3"), ("4", "3"), ("3", "4"), ("4", "4"), ("3", "")]
+)
+async def test_st9_fixture_partition(monkeypatch, kind, response, listed):
+    hmc = FakeHMC()
+    tool = ADD_TOOL.get(kind, "hmc_add_network_adapter")
+    original = getattr(hmc, "_" + tool)
+
+    def add(kwargs):
+        status, data = original(kwargs)
+        if status == "PASS":
+            data["Resource"]["LocalPartitionID"] = response
+            hmc.adapters[kind][data["UUID"]]["LocalPartitionID"] = listed
+        return status, data
+
+    monkeypatch.setattr(hmc, "_" + tool, add)
+    state = await _run(monkeypatch, hmc)
+    if response == listed == "3":
+        assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
+    else:
+        assert _manual(state)
+        assert not _storage_deletes(hmc, kind)
+        assert hmc.mutations()[-1] == tool
 
 
 @pytest.mark.asyncio
