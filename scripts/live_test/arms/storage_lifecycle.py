@@ -44,6 +44,13 @@ if TYPE_CHECKING:
 SUBTASK = 40
 GROUP = "storage"
 DISK_INCOMPLETE = "ST40 completion and cleanup required"
+VERIFIED_TOOLS = {
+    "hmc_create_virtual_disk",
+    "hmc_map_storage_to_lpar",
+    "hmc_detach_storage_mapping",
+    "hmc_delete_virtual_disk",
+    "hmc_attach_disk_to_lpar",
+}
 LIFECYCLE_SCENARIO = "st40-disk-lifecycle"
 ATTACH_SCENARIO = "st40-attach-disk"
 #: 13 characters: the VIOS limits a logical-volume name to 15.
@@ -813,18 +820,11 @@ async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
 def disk_lifecycle_complete(results: list[dict[str, Any]], pending: str | None) -> bool:
     """Require verified completion and no failed or skipped calls, including cleanup."""
     rows = [row for row in results if row["subtask"] == SUBTASK]
-    required = {
-        "hmc_create_virtual_disk",
-        "hmc_map_storage_to_lpar",
-        "hmc_detach_storage_mapping",
-        "hmc_delete_virtual_disk",
-        "hmc_attach_disk_to_lpar",
-    }
     verified = {row["tool"] for row in rows if row["result"] == "passed"}
     return (
         pending is None
         and all(row["status"] == "PASS" for row in rows)
-        and verified == required
+        and verified == VERIFIED_TOOLS
     )
 
 

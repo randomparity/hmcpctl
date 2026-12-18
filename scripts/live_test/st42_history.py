@@ -132,6 +132,10 @@ def _ordinary_storage_row(row):
     """Reject ST42 evidence even under a different subtask number."""
     valid = {"PASS": ("observed", "passed"), "FAIL": ("failed",), "SKIP": ("skipped",)}
     tool = row["tool"]
+    if row["subtask"] == disks.SUBTASK:
+        valid["PASS"] = ("passed",) if tool in disks.VERIFIED_TOOLS else ("observed",)
+    elif tool in disks.VERIFIED_TOOLS:
+        return False
     return (
         row.get("result") in valid[row["status"]]
         and row.keys() == _STORAGE_ROW

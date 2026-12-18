@@ -515,6 +515,19 @@ def _reject_contradictions(report, result):
                 report, result | {"artifacts": result["artifacts"] | conflict}
             )
     rows = result["results"]
+    clean = result | {"artifacts": result["artifacts"] | {"storage_disk_name": None}}
+    for label, wrong in (
+        ("hmc_run_command (client)", "passed"),
+        ("hmc_attach_disk_to_lpar", "observed"),
+    ):
+        altered = [r | {"result": wrong} if r["tool"] == label else r for r in rows]
+        with pytest.raises(ValueError):
+            st42_history.kind(report, clean | {"results": altered})
+    misplaced = next(r for r in rows if r["tool"] == "hmc_attach_disk_to_lpar")
+    with pytest.raises(ValueError):
+        st42_history.kind(
+            report, result | {"results": [misplaced | {"subtask": 0}, *rows]}
+        )
     skip = rows[-1]
     counts = {"native_storage_dispatches": {"PUT": 1, "POST": 0, "DELETE": 0}}
     with pytest.raises(ValueError):
