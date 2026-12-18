@@ -395,20 +395,15 @@ def _plain_label(value: str) -> bool:
     )
 
 
-def _run_networks(current: Networks | None, vlan: int, name: str) -> Networks | None:
-    """The networks this run created: on its VLAN, under its own name.
-
-    The VLAN was unused at baseline and the name carries the run's tag, so a
-    network matching both is the run's own whatever call created it. Anything
-    else on the VLAN is never deleted: the baseline compare reports it.
-    """
-    if current is None:
+def _added_network(
+    before: Networks, after: Networks, vlan: int, name: str
+) -> str | None:
+    """Return the single new UUID only if every earlier network is unchanged."""
+    added = after.keys() - before.keys()
+    if len(added) != 1 or not before.items() <= after.items():
         return None
-    return {
-        key: value
-        for key, value in current.items()
-        if value[0] == vlan and value[1].startswith(name)
-    }
+    identity = next(iter(added))
+    return identity if after[identity] == (vlan, name) else None
 
 
 def _server_rows(
@@ -1173,24 +1168,33 @@ class _Arm:
 
     async def verify_vlan_probe(
         self, baseline: Networks, name: str, vlan: int, switch: int
-    ) -> tuple[bool, bool]:
-        """Return whether creation was visible and the duplicate was refused unchanged."""
+    ) -> tuple[Networks | None, bool]:
+        """Return the proven inventory for cleanup and whether the duplicate was refused."""
         current = await self.networks("after create")
-        ours = _run_networks(current, vlan, name)
-        if ours is None or list(ours.values()) != [(vlan, name)]:
-            return False, False
-        if current != baseline | ours or len(current) != len(baseline) + 1:
-            self.manual("network drift after create", "inspect networks before cleanup")
-        self.state.artifacts.test_network_uuid = next(iter(ours))
+        if current == baseline:
+            return baseline, False
+        if current is None:
+            self.manual(
+                "unreadable network inventory", "inspect networks before cleanup"
+            )
+        identity = _added_network(baseline, current, vlan, name)
+        if identity is None:
+            return None, False
+        self.state.artifacts.test_network_uuid = identity
+        duplicate_name = f"{name}-dup"
         duplicate = await self.create_network(
-            "duplicate VLAN", f"{name}-dup", vlan, switch
+            "duplicate VLAN", duplicate_name, vlan, switch
         )
         again = await self.networks("after duplicate")
-        if again is None or (duplicate != "PASS" and again != current):
-            self.manual(
-                "network drift after duplicate", "inspect networks before cleanup"
-            )
-        return True, duplicate == "REFUSED"
+        if again == current:
+            return current, duplicate == "REFUSED"
+        if (
+            duplicate == "PASS"
+            and again is not None
+            and _added_network(current, again, vlan, duplicate_name)
+        ):
+            return again, False
+        self.manual("network drift after duplicate", "inspect networks before cleanup")
 
     async def vlan_round_trip(self) -> None:
         found = await self.vlan_baseline()
@@ -1199,7 +1203,7 @@ class _Arm:
         baseline, vlan, switch, cna = found
         name = f"{NAME_PREFIX}vlan{vlan}-{self.tag}"
         created = await self.create_network("create", name, vlan, switch)
-        listed, duplicate_refused = await self.verify_vlan_probe(
+        expected, duplicate_refused = await self.verify_vlan_probe(
             baseline, name, vlan, switch
         )
         stopped: _Stop | None = None
@@ -1210,13 +1214,13 @@ class _Arm:
                 residue = await self.adapters("ClientNetworkAdapter", "after stop")
                 if not _vlan_free(residue, vlan):
                     self.manual(
-                        f"networks named {name}* were not deleted: the adapter on "
+                        f"networks named {name} were not deleted: the adapter on "
                         f"VLAN {vlan} was not removed first",
-                        f"remove the adapter, then delete networks {name}* on "
-                        f"{self.system}",
+                        f"inspect the adapter first, then compare {name} with the "
+                        f"recorded UUID and baseline on {self.system}",
                     )
                 stopped = stop
-        deleted, restored = await self.delete_run_networks(baseline, vlan, name)
+        deleted, restored = await self.delete_run_networks(baseline, expected)
         self.state.record_verified(
             SUBTASK,
             "hmc_create_virtual_network",
@@ -1224,16 +1228,16 @@ class _Arm:
             scenario="st9-virtual-network-round-trip",
             assertions=[
                 Assertion("create-accepted", created == "PASS"),
-                Assertion("network-listed", listed),
+                Assertion(
+                    "network-listed", expected is not None and expected != baseline
+                ),
                 Assertion("duplicate-vlan-refused", duplicate_refused),
             ],
             cleanup="passed" if restored else "failed",
             data=None,
         )
         if deleted is None:
-            self.skip(
-                "hmc_delete_virtual_network", "the create left no network to delete"
-            )
+            self.skip("hmc_delete_virtual_network", "no proven run network to delete")
         else:
             self.state.record_verified(
                 SUBTASK,
@@ -1250,26 +1254,24 @@ class _Arm:
         if not restored:
             self.manual(
                 f"virtual networks on test VLAN {vlan} remain",
-                f"delete every network named {name}* on {self.system}",
+                f"inspect {name}, the recorded UUID and baseline on {self.system}",
             )
         if stopped is not None:
             raise stopped
 
     async def delete_run_networks(
-        self, baseline: Networks, vlan: int, name: str
+        self, baseline: Networks, expected: Networks | None
     ) -> tuple[bool | None, bool]:
-        """Delete every network the run left on its VLAN.
-
-        Returns whether every delete was accepted (None when there was nothing to
-        delete) and whether the set read back equals the baseline.
-        """
-        ours = _run_networks(await self.networks("before delete"), vlan, name)
-        if ours is None or not {key.casefold() for key in baseline}.isdisjoint(
-            key.casefold() for key in ours
-        ):
+        """Delete only proven additions when the fresh inventory still agrees."""
+        current = await self.networks("before delete")
+        if expected is None:
+            return None, False
+        if current != expected:
             return False, False
         accepted: bool | None = None
-        for network_uuid in ours:
+        for network_uuid in expected:
+            if network_uuid in baseline:
+                continue
             result = await self.state.call(
                 self.client,
                 "hmc_delete_virtual_network",
@@ -1346,7 +1348,7 @@ class _Arm:
                 "inspect residue; no automatic cleanup or retry",
             )
         deleted, restored = await self.delete_network_fixture(
-            baseline, fixture, vlan, switch, placement
+            baseline, fixture, vlan, switch, after
         )
         self.state.record_verified(
             SUBTASK,
@@ -1380,14 +1382,14 @@ class _Arm:
         fixture: str,
         vlan: int,
         switch: int,
-        placement: tuple[str, ...],
+        verified: Listing,
     ) -> tuple[bool, bool]:
         """Delete only the independently proven network fixture, never a delta."""
         current = await self.adapters(
             "ClientNetworkAdapter", "before verified fixture delete"
         )
-        target = _network_fixture(current, baseline, fixture, vlan, switch, placement)
-        if target is None:
+        target = _network_fixture(current, baseline, fixture, vlan, switch)
+        if current != verified or target is None:
             self.manual(
                 "adapter drift before fixture cleanup",
                 "inspect residue; no automatic deletion",

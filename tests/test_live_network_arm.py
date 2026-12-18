@@ -1759,6 +1759,7 @@ async def test_an_adapter_on_the_vlan_keeps_the_network(monkeypatch):
 
     assert "hmc_delete_virtual_network" not in hmc.mutations()
     assert any("networks named" in text for text in _manual(state))
+    assert all("*" not in text for text in _manual(state))
 
 
 @pytest.mark.asyncio
@@ -2017,6 +2018,72 @@ async def test_st9_never_deletes_a_baseline_uuid_alias(monkeypatch, phase):
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
     assert "hmc_delete_virtual_network" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replace", "suffix"])
+async def test_st9_cleanup_refuses_new_network_ids(
+    monkeypatch, observed_network, change
+):
+    hmc = observed_network
+    read = hmc._hmc_list_virtual_networks
+
+    def changed(kwargs):
+        if "hmc_delete_adapter" in hmc.mutations() and FOREIGN not in hmc.networks:
+            fixture = next(reversed(hmc.networks))
+            vlan, name = hmc.networks[fixture]
+            if change == "replace":
+                del hmc.networks[fixture]
+            else:
+                name += "-archive"
+            hmc.networks[FOREIGN] = vlan, name
+        return read(kwargs)
+
+    monkeypatch.setattr(hmc, "_hmc_list_virtual_networks", changed)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert "hmc_delete_virtual_network" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
+async def test_st9_cleanup_rechecks_tagged_vlans(monkeypatch, observed_network):
+    hmc = observed_network
+    read = hmc._hmc_list_adapters
+    after_probe = 0
+
+    def changed(kwargs):
+        nonlocal after_probe
+        if "hmc_delete_adapter" in hmc.mutations():
+            after_probe += 1
+            if after_probe == 2:
+                next(iter(hmc.adapters["ClientNetworkAdapter"].values()))[
+                    "TaggedVLANIDs"
+                ] = "5"
+        return read(kwargs)
+
+    monkeypatch.setattr(hmc, "_hmc_list_adapters", changed)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert hmc.mutations().count("hmc_delete_adapter") == 1
+    assert "hmc_delete_virtual_network" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
+async def test_st9_cleanup_stops_on_transient_drift(monkeypatch):
+    hmc = FakeHMC()
+    original = hmc._hmc_list_virtual_networks
+
+    def changed(kwargs):
+        status, rows = original(kwargs)
+        if len(rows) == 2:
+            rows.pop(0)
+            hmc.networks = dict(EXISTING)
+        return status, rows
+
+    monkeypatch.setattr(hmc, "_hmc_list_virtual_networks", changed)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert hmc.mutations() == ["hmc_create_virtual_network"]
 
 
 @pytest.mark.asyncio
