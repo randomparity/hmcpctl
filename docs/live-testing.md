@@ -1126,6 +1126,14 @@ capping mode, shared pool ID and uncapped weight, including agreement across
 configured, current and runtime fields where applicable. A profile-scope
 warning is expected with sync disabled. The settings must still agree at each step.
 
+For Advanced partition reads and write replies, ST39 accepts two Atom links
+in either order when both explicitly declare `SELF`, use the configured origin
+and carry exactly `?group=Advanced`. One path must be
+`/rest/api/uom/LogicalPartition/{P}` and the other
+`/rest/api/uom/LogicalPartition/{P}/{P}`. Each `P` must match the selected guest
+UUID ignoring case. The repeated path is invalid alone or with other companions.
+The MCP reply must retain the exact link selected from the verified POST pair.
+
 For a configured and current `capped` guest with no REST uncapped weights,
 ST39 also accepts the literal runtime sharing value `Unknown` with independent
 corroboration. The private policy records `runtime_mode` as `Unknown`.

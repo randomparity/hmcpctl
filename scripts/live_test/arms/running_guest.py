@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import shlex
 import stat
 import subprocess  # nosec B404 — candidate check failures only
@@ -439,7 +440,7 @@ def _check_link(link, f, base_url):
         raise ValueError("ST39 guest response has an unrelated partition link")
 
 
-def _check_reply(data, f, base_url):
+def _check_reply(data, f, base_url, *, verified=()):
     resource = inventory._resource(data)
     inventory._check_identity(resource, f["uuid"], "PartitionUUID")
     inventory._parent(resource, f["system_uuid"], base_url)
@@ -451,7 +452,10 @@ def _check_reply(data, f, base_url):
     ):
         raise ValueError("ST39 guest write echoed a different or ambiguous partition")
     link = data.get("link")
-    if link is not None:
+    if verified:
+        if link not in verified:
+            raise ValueError("ST39 guest link differs from the verified response")
+    elif link is not None:
         _check_link(link, f, base_url)
 
 
@@ -594,15 +598,43 @@ def _check_quantity_field(name, value):
         strict_quantity(value, whole=True)
 
 
-def _check_original_fields(entry, resource, f, base_url):
+def _check_original_fields(resource):
     inventory._check_partition_resource(resource)
     for prefix, names in _SCALARS.items():
         for name in names:
             value = _api_xml.scalar(resource, prefix + name)
             _check_quantity_field(name, value)
-    for link in entry.findall("{http://www.w3.org/2005/Atom}link"):
-        if link.get("rel", "SELF").upper() == "SELF":
-            _check_link(link.get("href"), f, base_url)
+
+
+def _advanced_path(link, base_url):
+    href = link.get("href", "")
+    match = re.fullmatch(r"(?:https://[^/?#\s]+)?(/[^?#\s]*)\?group=Advanced", href)
+    if link.get("rel", "").upper() != "SELF" or not match:
+        raise ValueError("ST39 requires explicit Advanced partition links")
+    try:
+        path = inventory._reference(href, base_url, "group=Advanced")
+    except ValueError:
+        raise ValueError("ST39 invalid Advanced partition reference") from None
+    if inventory._path(match[1]) != path:
+        raise ValueError("ST39 guest link has unexpected path segments")
+    return path
+
+
+def _checked_links(entry, path, f, base_url):
+    links = entry.findall("{http://www.w3.org/2005/Atom}link")
+    if len(links) < 2:
+        if links and links[0].get("rel", "SELF").upper() == "SELF":
+            _check_link(links[0].get("href"), f, base_url)
+        return ()
+    direct = f"/rest/api/uom/LogicalPartition/{f['uuid']}"
+    if path != direct + "?group=Advanced" or len(links) != 2:
+        raise ValueError("ST39 unexpected companion partition links")
+    if {_advanced_path(link, base_url) for link in links} != {
+        direct,
+        f"{direct}/{f['uuid']}",
+    }:
+        raise ValueError("ST39 conflicting Advanced partition links")
+    return tuple(link.get("href") for link in links)
 
 
 def _original(response, path, f, base_url):
@@ -617,13 +649,14 @@ def _original(response, path, f, base_url):
         raise ValueError("ST39 requires a single typed Atom partition")
     entry, resource = observed
     assert entry is not None
-    _check_original_fields(entry, resource, f, base_url)
+    _check_original_fields(resource)
+    verified = _checked_links(entry, path, f, base_url)
     _check_runtime_cpu(resource)
     data = _api_xml.flatten(entry, resource)
     if not processor_move._same(data["UUID"], f["uuid"], "UUID"):
         raise ValueError("ST39 response has a different Atom UUID")
-    _check_reply(data, f, base_url)
-    return data, resource
+    _check_reply(data, f, base_url, verified=verified)
+    return data, resource, verified
 
 
 _OBSERVATIONS = ["membership", "detail", "owner", "GET", "POST"]
@@ -721,19 +754,19 @@ def observe(f, hmc_config, seen, *, state=None):
         seen["owner"] = {}
 
     def check(response, path):
-        checked = _original(response, path, f, hmc_config.base_url)
-        require_owner(_api_xml.scalar(checked[1], "Description") or "", native=False)
+        data, resource, verified = _original(response, path, f, hmc_config.base_url)
+        require_owner(_api_xml.scalar(resource, "Description") or "", native=False)
         stage = response.request.method if "?" in path else "detail"
         if list(seen) + [stage] != _OBSERVATIONS[: len(seen) + 1]:
             raise ValueError("ST39 guest observations are duplicated or out of order")
-        policy = _cpu_policy(checked[1])
+        policy = _cpu_policy(resource)
         if state is not None:
             expected = _expected_state(state, stage)
             if policy != expected["cpu_policy"]:
                 raise ValueError("ST39 guest CPU policy differs from the baseline")
-            _check_configuration(checked[0], expected["peer"])
-        seen[stage] = policy
-        return checked
+            _check_configuration(data, expected["peer"])
+        seen[stage] = {"link": data["link"]} if verified and stage == "POST" else policy
+        return data, resource
 
     witness = _OwnerWitness(
         f["system_uuid"], f["system_name"], f["uuid"], f["name"], native_owner
@@ -773,7 +806,9 @@ async def _write(client, state, resources):
         or data.get("warnings", []) not in ([], [ChangeLocation(**location).summary()])
     ):
         raise ValueError("ST39 guest write was refused or ambiguous")
-    _check_reply(data, f, state.hmc_config.base_url)
+    post = state.dlpar_documents["POST"]
+    verified = (post["link"],) if "link" in post else ()
+    _check_reply(data, f, state.hmc_config.base_url, verified=verified)
 
 
 async def exercise(client, state):
