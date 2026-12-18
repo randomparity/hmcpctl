@@ -272,6 +272,10 @@ def _request(config, journal, current, stage):
     return f"hmc_{action}_{suffix}", args
 
 
+def _read_identity(row):
+    return row["uuid"], row["name"], row["setting_id"], row["etag"]
+
+
 def check_read(before, action, data):
     if not isinstance(data, dict):
         raise TypeError("profile read returned no structured identity")
@@ -281,11 +285,11 @@ def check_read(before, action, data):
             or data.get("partition_uuid") != before["partition"]
             or data.get("partition_type") != before["kind"]
             or len(data.get("profiles", [])) != len(before["profiles"])
-            or {p["uuid"] for p in data.get("profiles", [])}
-            != {p["uuid"] for p in before["profiles"]}
+            or {_read_identity(p) for p in data["profiles"]}
+            != {_read_identity(p) for p in before["profiles"]}
         ):
             raise ValueError("product profile list identity differs from baseline")
-    elif data.get("uuid") != before["profiles"][0]["uuid"]:
+    elif _read_identity(data) != _read_identity(before["profiles"][0]):
         raise ValueError("product profile read identity differs from baseline")
 
 

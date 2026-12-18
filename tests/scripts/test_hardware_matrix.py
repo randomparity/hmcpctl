@@ -2184,6 +2184,7 @@ def _damage_profile_run(document, service, fault, sidecar, observed):
     [
         "list",
         "read",
+        "stale",
         "foreign",
         "job",
         "baseline",
@@ -2213,6 +2214,8 @@ def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidat
         profiles.append(profiles[0])
     elif fault == "read":
         del document["results"][1]["data"]
+    elif fault == "stale":
+        document["results"][1]["data"]["etag"] = "foreign"
     else:
         _damage_profile_run(document, service, fault, sidecar, observed)
     if document != json.loads(raw):

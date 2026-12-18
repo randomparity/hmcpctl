@@ -406,6 +406,26 @@ async def test_core_rejects_stale_named_target(monkeypatch):
     assert not service.calls
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["list", "read"])
+@pytest.mark.parametrize("key", ["name", "setting_id", "etag"])
+async def test_read_identity_before_write(monkeypatch, action, key):
+    service, state, _ = core_environment(monkeypatch)
+    invoke = state.call
+
+    async def call(client, tool, **args):
+        status, data = await invoke(client, tool, **args)
+        if tool.startswith(f"hmc_{action}_"):
+            row = data["profiles"][0] if action == "list" else data
+            row[key] = "foreign"
+        return status, data
+
+    state.call = call
+    with pytest.raises(ValueError, match="identity"):
+        await arm.exercise_partition_profiles(None, state)
+    assert not [c for c in service.calls if c[0] != "GET"]
+
+
 def _change_scratch(service, fault):
     key = next(iter(set(service.docs) - {F, G}))
     if fault == "uuid":
