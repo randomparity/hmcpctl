@@ -2182,6 +2182,8 @@ def _damage_profile_run(document, service, fault, sidecar, observed):
 @pytest.mark.parametrize(
     "fault",
     [
+        "list",
+        "read",
         "foreign",
         "job",
         "baseline",
@@ -2206,7 +2208,13 @@ def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidat
     observed = sidecar.read_bytes()
     original = service.terminal_xml
     document = json.loads(raw)
-    _damage_profile_run(document, service, fault, sidecar, observed)
+    if fault == "list":
+        profiles = document["results"][0]["data"]["profiles"]
+        profiles.append(profiles[0])
+    elif fault == "read":
+        del document["results"][1]["data"]
+    else:
+        _damage_profile_run(document, service, fault, sidecar, observed)
     if document != json.loads(raw):
         path.write_text(json.dumps(document))
     assert recover() == 2

@@ -77,6 +77,12 @@ def configured(config, *, core=False):
         raise ValueError("partition-profiles requires positive patch memory")
 
 
+def _matches(selector, uuid, name):
+    if is_uuid(selector):
+        return selector.casefold() == uuid.casefold()
+    return selector == name
+
+
 async def snapshot(hmc_config, config, *, core=False):
     configured(config, core=core)
     pinned = hmc_config.model_copy(update={"port": hmc_config.port})
@@ -95,6 +101,11 @@ async def snapshot(hmc_config, config, *, core=False):
             raise ValueError(
                 "partition-profiles requires an inactive unprotected target"
             )
+        if core and not (
+            _matches(config.system_name, target.system, target.cli)
+            and _matches(config.partition_profile_target, target.uuid, target.name)
+        ):
+            raise ValueError("ST46 resolved target differs from authorized selection")
         description = domain._text(target.resource.get("Description"))
         if core and (
             not description.isprintable()
@@ -261,6 +272,23 @@ def _request(config, journal, current, stage):
     return f"hmc_{action}_{suffix}", args
 
 
+def check_read(before, action, data):
+    if not isinstance(data, dict):
+        raise TypeError("profile read returned no structured identity")
+    if action == "list":
+        if (
+            data.get("system_uuid") != before["system"]
+            or data.get("partition_uuid") != before["partition"]
+            or data.get("partition_type") != before["kind"]
+            or len(data.get("profiles", [])) != len(before["profiles"])
+            or {p["uuid"] for p in data.get("profiles", [])}
+            != {p["uuid"] for p in before["profiles"]}
+        ):
+            raise ValueError("product profile list identity differs from baseline")
+    elif data.get("uuid") != before["profiles"][0]["uuid"]:
+        raise ValueError("product profile read identity differs from baseline")
+
+
 async def _reads(client, state, before):
     suffix = (
         "vios_partition_profile"
@@ -283,19 +311,7 @@ async def _reads(client, state, before):
         status, data = await dispatch(client, state, tool, args)
         if status != "PASS":
             raise ValueError("initial product profile reads failed")
-        if not isinstance(data, dict):
-            raise TypeError("profile read returned no structured identity")
-        if action == "list":
-            if (
-                data.get("system_uuid") != before["system"]
-                or data.get("partition_uuid") != before["partition"]
-                or data.get("partition_type") != before["kind"]
-                or {p["uuid"] for p in data.get("profiles", [])}
-                != {p["uuid"] for p in before["profiles"]}
-            ):
-                raise ValueError("product profile list identity differs from baseline")
-        elif data.get("uuid") != before["profiles"][0]["uuid"]:
-            raise ValueError("product profile read identity differs from baseline")
+        check_read(before, action, data)
         values.append((tool, action, data))
     return values
 

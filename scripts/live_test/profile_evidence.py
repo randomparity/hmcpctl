@@ -136,6 +136,8 @@ def _check_records(document, observed):
         prefix + a for a in actions
     ]:
         raise ValueError("incomplete profile observations")
+    for action, row in zip(actions[:2], rows[:2], strict=True):
+        arm.check_read(journal["before"], action, row["data"])
     _check_stages(journal, core, vios, rows, run)
     for row, action, proof in zip(rows, actions, projected, strict=True):
         suffix = "vios_partition_profile" if vios else "partition_profile"

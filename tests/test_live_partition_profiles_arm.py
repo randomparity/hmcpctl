@@ -394,6 +394,18 @@ async def test_core_requires_positive_ownership(monkeypatch, owner):
     assert not [c for c in service.calls if c[0] != "GET"]
 
 
+@pytest.mark.asyncio
+async def test_core_rejects_stale_named_target(monkeypatch):
+    service, state, _ = core_environment(monkeypatch)
+    state.config = replace(state.config, partition_profile_target="authorized")
+    service.hmc.list_logical_partitions = AsyncMock(
+        return_value=[{"UUID": P, "Resource": {"PartitionName": "authorized"}}]
+    )
+    with pytest.raises(ValueError, match="authorized"):
+        await arm.exercise_partition_profiles(None, state)
+    assert not service.calls
+
+
 def _change_scratch(service, fault):
     key = next(iter(set(service.docs) - {F, G}))
     if fault == "uuid":
