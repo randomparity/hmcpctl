@@ -54,6 +54,30 @@ VERIFIED_TOOLS = {
     "hmc_delete_virtual_disk",
     "hmc_attach_disk_to_lpar",
 }
+# One inventory for private recovery and the corresponding filtered operations.
+CORE_TOOLS = {
+    0: {
+        "hmc_get_lpar",
+        "hmc_lpar_summary",
+        "hmc_get_lpar_description",
+        "hmc_get_lpar_msp",
+        "hmc_get_lpar_proc_compat",
+        "hmc_list_adapters",
+        "hmc_list_vios",
+        "hmc_run_command",
+    },
+    3: {
+        "hmc_list_volume_groups",
+        "hmc_run_command",
+        "hmc_list_clusters",
+        "hmc_list_shared_storage_pools",
+        "hmc_get_shared_storage_pool",
+        "hmc_list_io_slots",
+        "hmc_list_memory_pools",
+    },
+    SUBTASK: VERIFIED_TOOLS
+    | {"hmc_list_volume_groups", "hmc_run_command", "hmc_list_storage_mappings"},
+}
 LIFECYCLE_SCENARIO = "st40-disk-lifecycle"
 ATTACH_SCENARIO = "st40-attach-disk"
 #: 13 characters: the VIOS limits a logical-volume name to 15.

@@ -401,7 +401,7 @@ def validate_core_storage(path, document):
         and _no_group_activity(artifacts)
         and isinstance(rows, list)
         and _identified_rows(rows, disks.CORE_TASKS)
-        and all(_ordinary_storage_row(r) and not _group_tool(r["tool"]) for r in rows)
+        and all(_ordinary_storage_row(r) and _core_tool(r) for r in rows)
     ):
         raise ValueError(
             "Conflicting storage-core report, preserve the original results"
@@ -415,9 +415,14 @@ def validate_core_storage(path, document):
         raise ValueError("Inconsistent storage-core result order")
 
 
-def _group_tool(tool):
-    name = tool.partition(" ")[0]
-    return name.endswith("_volume_group") or name == "hmc_list_physical_volumes"
+def _core_tool(row):
+    task, tool = row["subtask"], row["tool"]
+    if row["status"] != "PASS" and (task, tool) in {
+        (3, "select configured volume group"),
+        (disks.SUBTASK, "storage lifecycle"),
+    }:
+        return True
+    return tool.partition(" ")[0] in disks.CORE_TOOLS[task]
 
 
 def kind(path, document):

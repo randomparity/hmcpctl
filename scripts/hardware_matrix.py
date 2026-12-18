@@ -231,16 +231,19 @@ _STORAGE_PROOFS = {
 def _validate_core_storage(value):
     from itertools import groupby
 
+    from hmcpctl.tool_catalog import TOOL_SECURITY
+
     outcomes = value["outcomes"]
+    expected = {
+        (task, TOOL_SECURITY[tool].operation)
+        for task, tools in disks.CORE_TOOLS.items()
+        for tool in tools
+    }
     require(
         tuple(n for n, _ in groupby(row["subtask"] for row in outcomes))
         == disks.CORE_TASKS
         and all(row["status"] == "PASS" for row in outcomes)
-        and not any(
-            (row["operation"] or "").endswith("_volume_group")
-            or row["operation"] == "storage.list_physical_volumes"
-            for row in outcomes
-        ),
+        and {(row["subtask"], row["operation"]) for row in outcomes} == expected,
         "inconsistent storage-core activity",
     )
     proofs = {row["operation"]: row for row in value["observations"]}
@@ -1018,6 +1021,9 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     outcomes = []
     for result in rows:
         tool = str(result.get("tool", "")).split(" (")[0]
+        if run["group"] == disks.CORE_GROUP:
+            # ST0 and ST3 also label plain reads before the parenthesized detail.
+            tool = tool.partition(" ")[0]
         security = runner.TOOL_SECURITY.get(tool)
         outcomes.append(
             {

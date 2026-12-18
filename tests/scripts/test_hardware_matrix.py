@@ -1935,6 +1935,13 @@ async def _release_storage_matrix(monkeypatch, matrix, root):
         assert not any(
             "hpvg12345678" in json.dumps(row) for row in value["observations"]
         )
+        for operation in ("storage.extend_disk", "storage.create_disk"):
+            altered = copy.deepcopy(value)
+            altered["outcomes"].insert(
+                0, {"operation": operation, "subtask": 0, "status": "PASS"}
+            )
+            with pytest.raises(matrix.MatrixError, match="storage-core activity"):
+                matrix.validate_matrix(altered)
         await _reject_core_conflicts(matrix, root, path, recover)
         return value
 
@@ -1954,6 +1961,8 @@ async def _reject_core_conflicts(matrix, root, path, recover):
         "group",
         "artifact",
         "row",
+        "expansion",
+        "misplaced",
         "subtask",
         "sidecar",
         "client",
@@ -1968,6 +1977,10 @@ async def _reject_core_conflicts(matrix, root, path, recover):
             doc["artifacts"]["st42_checkpoint"] = {"group": "vg-lifecycle"}
         elif fault == "row":
             doc["results"][0]["tool"] = "hmc_create_volume_group"
+        elif fault == "expansion":
+            doc["results"][0]["tool"] = "hmc_extend_virtual_disk"
+        elif fault == "misplaced":
+            doc["results"][0]["tool"] = "hmc_create_virtual_disk (create)"
         elif fault == "subtask":
             doc["results"][-1]["subtask"] = 42
         elif fault == "client":
