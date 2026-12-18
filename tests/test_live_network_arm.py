@@ -2024,6 +2024,35 @@ async def test_failed_add_preserves_vlan_cleanup_recovery(monkeypatch, restored)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("partition", ["4", "bad"])
+@pytest.mark.parametrize("phase", ["baseline", "after stop"])
+async def test_st9_client_partition_blocks_network_changes(
+    monkeypatch, partition, phase
+):
+    hmc = FakeHMC(adapter_add_status="FAIL", adapter_add_takes_effect=False)
+    read = hmc._hmc_list_adapters
+    calls = 0
+
+    def inventory(kwargs):
+        nonlocal calls
+        status, rows = read(kwargs)
+        if kwargs["adapter_type"] == "ClientNetworkAdapter":
+            calls += 1
+            if calls == (1 if phase == "baseline" else 3):
+                rows[0]["Resource"]["LocalPartitionID"] = partition
+        return status, rows
+
+    monkeypatch.setattr(hmc, "_hmc_list_adapters", inventory)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    if phase == "baseline":
+        assert not hmc.mutations()
+    else:
+        assert hmc.mutations()[-1] == "hmc_add_network_adapter"
+        assert hmc.networks != EXISTING
+
+
+@pytest.mark.asyncio
 async def test_an_adapter_on_the_vlan_keeps_the_network(monkeypatch):
     hmc = FakeHMC(adapter_add_status="FAIL")
 

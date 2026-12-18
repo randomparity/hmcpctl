@@ -626,12 +626,19 @@ def _trunked_switches(vioses: Iterable[Mapping[str, object]]) -> frozenset[int] 
     return frozenset(found)
 
 
-def _vlan_free(listed: Listing | None, vlan: int) -> bool:
+def _local_adapters(listed: Listing, lpar_id: str) -> bool:
+    return all(
+        isinstance(resource, Mapping) and _local_partition_matches(resource, lpar_id)
+        for resource in listed.values()
+    )
+
+
+def _vlan_free(listed: Listing | None, vlan: int, lpar_id: str) -> bool:
     """Whether a client-adapter read proves no adapter is on `vlan`.
 
     An unparsable PortVLANID or TaggedVLANIDs proves nothing, so it reads as occupied.
     """
-    if listed is None:
+    if listed is None or not _local_adapters(listed, lpar_id):
         return False
     for resource in listed.values():
         port = as_int(_network_text(resource.get("PortVLANID")))
@@ -664,10 +671,7 @@ def _network_fixture(
     wanted = identity.casefold()
     if wanted in original or set(keys) != set(original) | {wanted} or listed is None:
         return None
-    if not all(
-        isinstance(resource, Mapping) and _local_partition_matches(resource, lpar_id)
-        for resource in listed.values()
-    ):
+    if not _local_adapters(listed, lpar_id):
         return None
     placed = _placements(listed)
     if any(placed[keys[key]] != baseline[original[key]] for key in original):
@@ -715,10 +719,7 @@ def _storage_fixture(
     wanted = identity.casefold()
     if wanted in original or set(keys) != set(original) | {wanted}:
         return None
-    if not all(
-        isinstance(resource, Mapping) and _local_partition_matches(resource, lpar_id)
-        for resource in listed.values()
-    ):
+    if not _local_adapters(listed, lpar_id):
         return None
     placed = _placements(listed)
     if any(placed[keys[key]] != baseline[original[key]] for key in original):
@@ -1224,8 +1225,13 @@ class _Arm:
             self.client, "hmc_list_vios", system_name_or_uuid=self.system
         )
         vioses = self.data("trunk adapters", "hmc_list_vios", result)
-        cna = await self.placements("ClientNetworkAdapter", "baseline")
-        if baseline is None or switches is None or cna is None:
+        clients = await self.adapters("ClientNetworkAdapter", "baseline")
+        if clients is not None and not _local_adapters(clients, self.lpar_id):
+            self.manual(
+                "client network inventory contradicts the target partition",
+                "verify the partition and its adapters before any mutation",
+            )
+        if baseline is None or switches is None or clients is None:
             self.skip("hmc_create_virtual_network", "the baseline could not be read")
             return None
         config = self.state.config
@@ -1251,6 +1257,7 @@ class _Arm:
                 "no virtual switch carries a VIOS trunk adapter",
             )
             return None
+        cna = _placements(clients)
         self.switch_name = _switch_name(switches, switch)
         self.state.artifacts.test_vlan_id = vlan
         self.state.artifacts.test_vswitch_id = switch
@@ -1327,10 +1334,10 @@ class _Arm:
                 await self.client_network_adapter(vlan, switch, cna)
             except _Stop as stop:
                 residue = await self.adapters("ClientNetworkAdapter", "after stop")
-                if not _vlan_free(residue, vlan):
+                if not _vlan_free(residue, vlan, self.lpar_id):
                     self.manual(
-                        f"networks named {name} were not deleted: the adapter on "
-                        f"VLAN {vlan} was not removed first",
+                        f"networks named {name} were not deleted: cannot confirm "
+                        f"that VLAN {vlan} is free on the target partition",
                         f"inspect the adapter first, then compare {name} with the "
                         f"recorded UUID and baseline on {self.system}",
                     )
