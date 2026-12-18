@@ -207,6 +207,25 @@ def reserve_recovery(path):
             os.close(directory)
 
 
+def finish_report(path, write_results, *, core):
+    try:
+        write_results(partial=False)
+        check_files(path)
+    except BaseException:
+        # A failed directory sync can leave a complete report visible. Hold
+        # core recovery before the release window runs its independent check.
+        if core:
+            try:
+                reserve_recovery(path)
+            except (OSError, ValueError):
+                if not os.path.lexists(path.with_name(RECEIPT)):
+                    write_results(partial=True)
+                raise
+        else:
+            write_results(partial=True)
+        raise
+
+
 def _publish_recovery(receipt, proof):
     try:
         evidence.write_results(receipt, json.dumps(proof), durable=True)

@@ -616,7 +616,9 @@ def completed_steps(document):
 def _check_saved_baseline(hmc, before):
     resource = before["resource"]
     if (
-        domain._partition_snapshot(resource) != resource
+        not isinstance(before["system_name"], str)
+        or not before["system_name"].strip()
+        or domain._partition_snapshot(resource) != resource
         or len(json.dumps(before).encode()) > domain.LIMIT
     ):
         raise ValueError("invalid partition-profile baseline")
@@ -624,6 +626,8 @@ def _check_saved_baseline(hmc, before):
         _check_profile_witness(hmc, before, row)[1] for row in before["profiles"]
     )
     domain._profile_ids([{"UUID": p.uuid} for p in profiles])
+    for profile in profiles:
+        domain._check_profile_identity_fields(profile.element, profile.uuid)
     if len({p.name for p in profiles}) != len(profiles) or any(
         p.name.startswith((PREFIX, "hmcprec-")) for p in profiles
     ):

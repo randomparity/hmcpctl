@@ -1507,8 +1507,11 @@ async def _execute_run(
                 state.artifacts.partition_profile_lifecycle["observations_sha256"] = (
                     profile_evidence.file_digest(sidecar)
                 )
-            write_results(partial=False)
-            profile_evidence.check_files(Path(results_path))
+            profile_evidence.finish_report(
+                Path(results_path),
+                write_results,
+                core=group == partition_profiles.CORE_GROUP,
+            )
         except (KeyError, IndexError, TypeError, AttributeError, OSError, ValueError):
             print("ST46 incomplete; preserve private outputs and reconcile manually")
             return 1

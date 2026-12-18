@@ -2205,27 +2205,33 @@ def _damage_profile_baseline(journal, fault):
         del before["profiles"][0]["raw"]
     elif fault == "original_identity":
         before["profiles"][0]["raw"] = journal["created"]["raw"]
+    elif fault == "original_inner":
+        _damage_profile_xml(before["profiles"][0], fault)
+    elif fault == "original_system":
+        before["system_name"] = " "
     elif fault == "original_default":
         del before["resource"]["DefaultProfileName"]
     else:
         before["resource"]["LastActivatedProfile"] = "unknown"
 
 
-def _damage_created_xml(created, fault):
+def _damage_profile_xml(row, fault):
     import xml.etree.ElementTree as ET
 
     from lpar.test_partition_profiles import field
 
     from hmcpctl.documents.partition_profile import _parse_profile_document
 
-    root, profile = _parse_profile_document(created["raw"])
-    if fault == "mixed_setting":
+    root, profile = _parse_profile_document(row["raw"])
+    if fault == "original_inner":
+        field(profile, "Metadata/Atom/AtomID").text = _OTHER_UUID
+    elif fault == "mixed_setting":
         setting = field(profile, "SettingID")
         ET.SubElement(setting, setting.tag).text = "other"
     else:
         atom = field(profile, "Metadata/Atom")
         atom.remove(field(atom, "AtomCreated"))
-    created["raw"] = ET.tostring(root, encoding="unicode")
+    row["raw"] = ET.tostring(root, encoding="unicode")
 
 
 def _damage_saved_identity(document, fault):
@@ -2235,7 +2241,7 @@ def _damage_saved_identity(document, fault):
     elif fault == "owner":
         journal["before"]["resource"]["Description"] = ""
     elif fault in {"mixed_setting", "missing_created"}:
-        _damage_created_xml(journal["created"], fault)
+        _damage_profile_xml(journal["created"], fault)
     elif fault == "missing_document":
         del journal["created"]["raw"]
     elif fault == "list":
@@ -2245,7 +2251,8 @@ def _damage_saved_identity(document, fault):
         del document["results"][1]["data"]
     elif fault == "stale":
         document["results"][1]["data"]["etag"] = "foreign"
-    elif fault == "readback":
+    else:
+        assert fault == "readback"
         journal["created"]["setting_id"] = "different"
 
 
@@ -2265,6 +2272,8 @@ def _damage_saved_identity(document, fault):
         "readback",
         "original_document",
         "original_identity",
+        "original_system",
+        "original_inner",
         "original_default",
         "original_current",
         "missing_document",
@@ -2308,7 +2317,37 @@ def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidat
         hardware_matrix.generate_matrix(path, root)
 
 
-def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate):
+def _fail_profile_sync(patch, fault, path, receipt):
+    sync = os.fsync
+    failures = []
+
+    def fail_after_replace(fd):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            return sync(fd)
+        if fault == "receipt":
+            complete = "results" in json.loads(receipt.read_text())
+        else:
+            complete = json.loads(path.read_text())["run"]["partial"] is False
+        if complete:
+            failures.append(fd)
+            raise OSError("directory sync failed after replacement")
+        sync(fd)
+
+    original_open = Path.open
+
+    def refuse_hold(target, *args, **kwargs):
+        if target == receipt:
+            raise OSError("cannot create hold")
+        return original_open(target, *args, **kwargs)
+
+    if fault == "no_hold":
+        patch.setattr(Path, "open", refuse_hold)
+    patch.setattr(os, "fsync", fail_after_replace)
+    return failures
+
+
+@pytest.mark.parametrize("fault", ["report", "receipt", "standalone", "no_hold"])
+def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate, fault):
     hardware_matrix = _matrix(monkeypatch)
     import live_test_evidence
     from live_test import profile_evidence
@@ -2316,27 +2355,25 @@ def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate):
 
     root, _ = candidate
     monkeypatch.setattr(hardware_matrix, "ROOT", root)
-    _, path, run, recover = wrapper_run(monkeypatch, tmp_path, root)
-    assert run() == 0
+    kind = "LogicalPartition" if fault == "standalone" else None
+    service, path, run, recover = wrapper_run(monkeypatch, tmp_path, root, kind)
     receipt = path.with_name(profile_evidence.RECEIPT)
-    sync = os.fsync
-    replaced = False
-
-    def fail_after_replace(fd):
-        nonlocal replaced
-        if stat.S_ISDIR(os.fstat(fd).st_mode) and "results" in json.loads(
-            receipt.read_text()
-        ):
-            replaced = True
-            raise OSError("directory sync failed after replacement")
-        sync(fd)
-
+    if fault == "receipt":
+        assert run() == 0
     with monkeypatch.context() as patch:
-        patch.setattr(os, "fsync", fail_after_replace)
-        assert recover() == 2
-    assert replaced
-    assert json.loads(receipt.read_text()) == {"held": True}
+        failures = _fail_profile_sync(patch, fault, path, receipt)
+        if fault == "receipt":
+            assert recover() == 2
+        else:
+            assert run() == 1
+    assert failures
+    service.hmc.reset_mock()
     assert recover() == 2
+    assert not service.hmc.mock_calls
+    if fault in {"standalone", "no_hold"}:
+        assert json.loads(path.read_text())["run"]["partial"]
+    else:
+        assert json.loads(receipt.read_text()) == {"held": True}
     with pytest.raises(hardware_matrix.MatrixError):
         hardware_matrix.generate_matrix(path, root)
     assert live_test_evidence.main([str(path)]) == 1
