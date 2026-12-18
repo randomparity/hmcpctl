@@ -55,7 +55,19 @@ def read_result(path):
         raw = stream.read(MAX_RESULT + 1)
     if len(raw) > MAX_RESULT:
         raise ValueError(f"ST42 report grew beyond its limit at {path}")
-    document = json.loads(raw)
+    core = (disks.CORE_RESULT, evidence.observations_path(disks.CORE_RESULT).name)
+    if path.name.casefold() in core:
+        from capability_evidence import schema
+
+        try:
+            document = json.loads(raw, object_pairs_hook=schema.unique_pairs)
+        except schema.InventoryError as error:
+            # Keep the parsed inputs solely for the independent read-only probes.
+            raise CustodyError(
+                "Duplicate fields in storage-core evidence", json.loads(raw)
+            ) from error
+    else:
+        document = json.loads(raw)
     if named(path, document):
         parent = path.parent.lstat()
         if (
@@ -332,11 +344,125 @@ def _identified_rows(rows, tasks):
     )
 
 
+def core_selection(path, document):
+    """Recognize the release-only route by either end of the path/group binding."""
+    run = document.get("run")
+    return (
+        path.name.casefold() == disks.CORE_RESULT
+        or document.get("group") == disks.CORE_GROUP
+        or isinstance(run, dict)
+        and run.get("group") == disks.CORE_GROUP
+    )
+
+
+def _check_core_sidecar(path, document):
+    """A failed run may lack a sidecar. An existing one belongs to this run."""
+    sidecar = evidence.observations_path(str(path))
+    if not os.path.lexists(sidecar):
+        return
+    from hardware_matrix import _project_run_observations, source_time
+
+    observed = read_result(sidecar)
+    if not isinstance(observed, list):
+        raise TypeError("Expected storage-core observations")
+    run = document["run"]
+    _project_run_observations(
+        document["results"], observed, run, source_time(run.get("finished"))
+    )
+
+
+def _private_core_files(path):
+    for output in (path, evidence.observations_path(str(path))):
+        if st42_output._receipt(output) is not None:
+            return False
+        try:
+            info = output.lstat()
+        except FileNotFoundError:
+            return output != path
+        if not (
+            stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid()
+        ):
+            return False
+    return True
+
+
+def validate_core_storage(path, document):
+    """Reject contradictory custody without requiring completion for recovery."""
+    run = document.get("run")
+    artifacts = document.get("artifacts")
+    rows = document.get("results")
+    if not (
+        path.name == disks.CORE_RESULT
+        and _private_core_files(path)
+        and conventional(path) is None
+        and set(document) == {"run", "config", "hmc", "artifacts", "results"}
+        and isinstance(document["config"], dict)
+        and isinstance(document["hmc"], dict)
+        and isinstance(run, dict)
+        and run.get("group") == disks.CORE_GROUP
+        and run.get("subtasks") == list(disks.CORE_TASKS)
+        and all(type(n) is int for n in run["subtasks"])
+        and type(run.get("partial")) is bool
+        and run.get("detach_probe", False) is False
+        and isinstance(artifacts, dict)
+        and "storage_volume_group_name" in artifacts
+        and "storage_disk_name" in artifacts
+        and _no_group_activity(artifacts)
+        and isinstance(rows, list)
+        and _identified_rows(rows, disks.CORE_TASKS)
+        and all(_ordinary_storage_row(r) and _core_tool(r) for r in rows)
+    ):
+        raise ValueError(
+            "Conflicting storage-core report, preserve the original results"
+        )
+    if not run["partial"] and all(row["status"] == "PASS" for row in rows):
+        labels = tuple(r["tool"] for r in rows if r["subtask"] == disks.SUBTASK)
+        if labels != disks.CORE_DISK_ROWS:
+            raise ValueError("Inconsistent storage-core disk cycles")
+    group = artifacts.get("vdisk_vg_name")
+    if group is None:
+        # Recovery can inspect an interruption before the volume group resolved.
+        if artifacts["storage_disk_name"] is not None or any(
+            row["tool"].partition(" ")[0] in disks.VERIFIED_TOOLS for row in rows
+        ):
+            raise ValueError("Missing resolved storage-core volume group")
+    elif not (
+        isinstance(group, str)
+        and disks.LISTING_NAME.fullmatch(group)
+        and group == document["config"].get("vdisk_volume_group_name")
+    ):
+        raise ValueError("Configured and resolved storage-core volume groups disagree")
+    order = tuple(n for n, _ in groupby(row["subtask"] for row in rows))
+    if (
+        order != disks.CORE_TASKS[: len(order)]
+        or not run["partial"]
+        and order != disks.CORE_TASKS
+    ):
+        raise ValueError("Inconsistent storage-core result order")
+
+
+def _core_tool(row):
+    task, tool = row["subtask"], row["tool"]
+    if row["status"] != "PASS" and (task, tool) in {
+        (3, "select configured volume group"),
+        (disks.SUBTASK, "storage lifecycle"),
+    }:
+        return True
+    return tool.partition(" ")[0] in disks.CORE_TOOLS[task]
+
+
 def kind(path, document):
     """Return named/legacy-skip/other; ambiguous storage history raises."""
     implied = conventional(path)
     if not isinstance(document, dict):
         raise TypeError("ST42 result is not a document")
+    if core_selection(path, document):
+        validate_core_storage(path, document)
+        _check_core_sidecar(path, document)
+        return "other"
     run = document.get("run")
     run = run if isinstance(run, dict) else {}
     group = run.get("group")

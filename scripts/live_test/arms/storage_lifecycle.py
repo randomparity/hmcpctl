@@ -43,6 +43,9 @@ if TYPE_CHECKING:
 
 SUBTASK = 40
 GROUP = "storage"
+CORE_GROUP = "storage-core"
+CORE_TASKS = (0, 3, SUBTASK)
+CORE_RESULT = f"test-results-{CORE_GROUP}.json"
 DISK_INCOMPLETE = "ST40 completion and cleanup required"
 VERIFIED_TOOLS = {
     "hmc_create_virtual_disk",
@@ -50,6 +53,74 @@ VERIFIED_TOOLS = {
     "hmc_detach_storage_mapping",
     "hmc_delete_virtual_disk",
     "hmc_attach_disk_to_lpar",
+}
+# The filtered matrix loses labels. Check them before projection, and check
+# the same successful sequence by operation when reading the matrix back.
+_BASELINE_AND_CLIENT = (
+    "hmc_list_volume_groups (baseline)",
+    "hmc_run_command (baseline volumes)",
+    "hmc_list_storage_mappings (baseline)",
+    "hmc_run_command (baseline adapters lpar_ids)",
+    "hmc_run_command (baseline adapters lpar_names)",
+    "hmc_run_command (client)",
+)
+CORE_DISK_ROWS = (
+    *_BASELINE_AND_CLIENT,
+    "hmc_create_virtual_disk (run disk)",
+    "hmc_run_command (post-create volumes)",
+    "hmc_list_volume_groups (post-create)",
+    "hmc_map_storage_to_lpar (run disk)",
+    "hmc_list_storage_mappings (post-map)",
+    "hmc_run_command (after the guarded delete volumes)",
+    "hmc_delete_virtual_disk (while mapped)",
+    "hmc_detach_storage_mapping (run disk)",
+    "hmc_list_storage_mappings (post-run disk)",
+    "hmc_run_command (post-detach adapters lpar_ids)",
+    "hmc_run_command (post-detach adapters lpar_names)",
+    "hmc_run_command (post-detach volumes)",
+    "hmc_detach_storage_mapping",
+    "hmc_map_storage_to_lpar",
+    "hmc_delete_virtual_disk (run disk)",
+    "hmc_run_command (post-run disk volumes)",
+    "hmc_list_volume_groups (post-delete)",
+    "hmc_delete_virtual_disk",
+    "hmc_create_virtual_disk",
+    *_BASELINE_AND_CLIENT,
+    "hmc_attach_disk_to_lpar (run disk)",
+    "hmc_run_command (post-attach volumes)",
+    "hmc_list_storage_mappings (post-attach)",
+    "hmc_detach_storage_mapping (attach cleanup)",
+    "hmc_list_storage_mappings (post-attach cleanup)",
+    "hmc_delete_virtual_disk (attach cleanup)",
+    "hmc_run_command (post-attach cleanup volumes)",
+    "hmc_run_command (post-cleanup volumes)",
+    "hmc_list_storage_mappings (post-cleanup)",
+    "hmc_run_command (post-cleanup adapters lpar_ids)",
+    "hmc_run_command (post-cleanup adapters lpar_names)",
+    "hmc_list_volume_groups (post-cleanup)",
+    "hmc_attach_disk_to_lpar",
+)
+CORE_TOOLS = {
+    0: {
+        "hmc_get_lpar",
+        "hmc_lpar_summary",
+        "hmc_get_lpar_description",
+        "hmc_get_lpar_msp",
+        "hmc_get_lpar_proc_compat",
+        "hmc_list_adapters",
+        "hmc_list_vios",
+        "hmc_run_command",
+    },
+    3: {
+        "hmc_list_volume_groups",
+        "hmc_run_command",
+        "hmc_list_clusters",
+        "hmc_list_shared_storage_pools",
+        "hmc_get_shared_storage_pool",
+        "hmc_list_io_slots",
+        "hmc_list_memory_pools",
+    },
+    SUBTASK: {label.partition(" ")[0] for label in CORE_DISK_ROWS},
 }
 LIFECYCLE_SCENARIO = "st40-disk-lifecycle"
 ATTACH_SCENARIO = "st40-attach-disk"
@@ -130,6 +201,20 @@ def _map_assertions(accepted: bool, listed: bool, kept: bool) -> list[Assertion]
         Assertion("mapping-listed", listed),
         Assertion("baseline-mappings-kept", kept),
     ]
+
+
+def applied_client(listing: object, name: str, uuid: str) -> bool:
+    if not isinstance(listing, str) or len(listing) > _MAX_CLIENT_ROW:
+        return False
+    ending = "\r\n" if listing.endswith("\r\n") else "\n"
+    fields = listing.removesuffix(ending).split(",")
+    return (
+        len(fields) == 4
+        and fields[0] == name
+        and is_uuid(fields[1])
+        and fields[1].lower() == uuid.lower()
+        and fields[2:] == ["Not Activated", "1"]
+    )
 
 
 class _Scenario:
@@ -260,19 +345,6 @@ class _Scenario:
         lpar = row[1]
         return isinstance(lpar, str) and lpar.casefold() == self.lpar_uuid.casefold()
 
-    def applied_client(self, listing: object) -> bool:
-        if not isinstance(listing, str) or len(listing) > _MAX_CLIENT_ROW:
-            return False
-        ending = "\r\n" if listing.endswith("\r\n") else "\n"
-        fields = listing.removesuffix(ending).split(",")
-        return (
-            len(fields) == 4
-            and fields[0] == self.config.lp3_name
-            and is_uuid(fields[1])
-            and fields[1].lower() == self.lpar_uuid.lower()
-            and fields[2:] == ["Not Activated", "1"]
-        )
-
     async def require_applied(self) -> None:
         """A rejected mapping can leave a VIOS adapter even when the disk is removed."""
         selection = build_filter([("lpar_names", self.config.lp3_name)])
@@ -285,7 +357,9 @@ class _Scenario:
             "client",
             await self.state.call(self.client, "hmc_run_command", cmd=cmd),
         )
-        if status != "PASS" or not self.applied_client(listing):
+        if status != "PASS" or not applied_client(
+            listing, self.config.lp3_name, self.lpar_uuid
+        ):
             self.skip(
                 "require one matching Not Activated client with resource_config=1"
             )
@@ -796,7 +870,7 @@ async def _clear_restored_disk(scenario: _Scenario) -> bool:
 
 async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
     print("\n=== ST40: Virtual Disk Lifecycle ===")
-    if state.group != GROUP:
+    if state.group not in (GROUP, CORE_GROUP):
         state.skip(SUBTASK, "storage lifecycle", "runs only in the storage arm")
         return
     vios_id = _preconditions(state)

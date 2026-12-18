@@ -640,11 +640,25 @@ def _vdisk_resize_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     )
 
 
-def _storage_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+def _scratch_group_scope(config: live_config.LiveTestConfig) -> str:
+    if not storage_volume_group.configured_scratch(
+        config.scratch_pv_name, config.scratch_vg_name
+    ):
+        return "ST42 SKIPs: both valid LIVE_TEST_SCRATCH_PV_NAME and LIVE_TEST_SCRATCH_VG_NAME required"
+    return (
+        f"ST42 creates scratch group {config.scratch_vg_name} on explicit physical "
+        f"volume {config.scratch_pv_name}, only after free/no-VG identity guards; "
+        "cleanup uses empty-single-PV reducevg and exact snapshot restoration"
+    )
+
+
+def _storage_verdict(
+    config: live_config.LiveTestConfig, *, core: bool = False
+) -> ArmVerdict:
     """Name what the storage arm (#1348) changes, each removed by the arm itself."""
     volume = f"{storage_lifecycle.DISK_PREFIX}<8 hex>"
     return ArmVerdict(
-        "storage",
+        storage_lifecycle.CORE_GROUP if core else "storage",
         True,
         "configuration validated",
         (
@@ -658,15 +672,9 @@ def _storage_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
                 "then created and mapped the same way by attach-disk, detached and "
                 "deleted"
             ),
-            (
-                f"ST42 creates scratch group {config.scratch_vg_name} on explicit physical "
-                f"volume {config.scratch_pv_name}, only after free/no-VG identity guards; "
-                "cleanup uses empty-single-PV reducevg and exact snapshot restoration"
-                if storage_volume_group.configured_scratch(
-                    config.scratch_pv_name, config.scratch_vg_name
-                )
-                else "ST42 SKIPs: both valid LIVE_TEST_SCRATCH_PV_NAME and LIVE_TEST_SCRATCH_VG_NAME required"
-            ),
+            "storage-core: ST0, ST3 and ST40 only, applied client required"
+            if core
+            else _scratch_group_scope(config),
         ),
         config.system_name,
     )
@@ -1253,6 +1261,7 @@ _ARM_VERDICTS = {
         for group in provision_boot.NATIVE_GROUPS
     },
     "storage": _storage_verdict,
+    storage_lifecycle.CORE_GROUP: functools.partial(_storage_verdict, core=True),
 }
 
 
@@ -1305,6 +1314,7 @@ _ARM_TEMPLATE_FIELDS = {
     "network": ("lp3_name",),
     "sriov": ("lp3_name", "sriov_profile_name"),
     "storage": _STORAGE_FIELDS,
+    storage_lifecycle.CORE_GROUP: _STORAGE_FIELDS,
     "vmedia": (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),
     "vmedia-media-change": (*_STORAGE_FIELDS, "iso_media_name"),
     "vg-lifecycle": ("lp3_name",),

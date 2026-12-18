@@ -136,6 +136,9 @@ from live_test.arms.provisioning import (
 from live_test.arms.sriov import exercise_sriov_assignment
 from live_test.arms.storage import inventory_storage
 from live_test.arms.storage_lifecycle import (
+    CORE_GROUP,
+    CORE_RESULT,
+    CORE_TASKS,
     DISK_INCOMPLETE,
     disk_lifecycle_complete,
     exercise_disk_lifecycle,
@@ -795,6 +798,7 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     "lpar-linux-roles": [53],
     # ST40 mutates the VIOS's storage, so only its own arm dispatches it (#1348).
     "storage": [0, 3, 40, 42],
+    CORE_GROUP: list(CORE_TASKS),
     # Not in "all": the arm creates, powers, provisions and deletes its own
     # partitions and a VIOS volume (#1346).
     "lpar-power": [41],
@@ -899,6 +903,36 @@ def _fresh_results_required(
     return True
 
 
+def _core_storage_selection(
+    group: str | None, tasks: list[int], results_path: str
+) -> bool:
+    result = Path(results_path)
+    paths = (result, evidence.observations_path(results_path))
+    if group != CORE_GROUP:
+        reserved = (CORE_RESULT, evidence.observations_path(CORE_RESULT).name)
+        if any(path.name.casefold() in reserved for path in paths):
+            raise ValueError(
+                "The storage-core result and sidecar require --group storage-core"
+            )
+        return False
+    if tuple(tasks) != CORE_TASKS or result.name != CORE_RESULT:
+        raise ValueError(
+            "Use storage-core with its exact selection and default result name"
+        )
+    from . import st42_output
+
+    if any(
+        os.path.lexists(path)
+        or st42_output._receipt(path)
+        or not evidence.destination_is_ignored(path)
+        for path in paths
+    ):
+        raise ValueError(
+            "Preserve prior storage-core outputs and use fresh private results"
+        )
+    return True
+
+
 def _prepare_selection(
     subtask: int | None,
     group: str | None,
@@ -916,6 +950,9 @@ def _prepare_selection(
     conventional = st42_history.conventional(Path(results_path))
     if conventional and conventional != group:
         raise ValueError("ST42 results cannot use a different arm's conventional name")
+    tasks = _selected_tasks(subtask, group)
+    if _core_storage_selection(group, tasks, results_path):
+        return tasks, []
     if group == "vg-lifecycle":
         if subtask is not None:
             raise ValueError(
@@ -924,7 +961,6 @@ def _prepare_selection(
         private_destination(results_path)
         st42_history.protect_history()
         return [0, 42], []
-    tasks = _selected_tasks(subtask, group)
     _validate_private_results(tasks, group, results_path)
     if _fresh_results_required(tasks, results_path, state):
         return tasks, []
@@ -1451,4 +1487,9 @@ async def _execute_run(
             if r["status"] == "FAIL":
                 print(f"  ST{r['subtask']} {r['tool']}")
                 print(f"    {str(redact_failure_data(r['data']))[:200]}")
+    if group == CORE_GROUP and not disk_lifecycle_complete(
+        state.results, state.artifacts.storage_disk_name
+    ):
+        print(DISK_INCOMPLETE)
+        return 1
     return 1 if failed else 0

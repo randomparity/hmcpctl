@@ -1436,3 +1436,67 @@ def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
     with pytest.raises(command.WindowError):
         command._attempt("lpar-config", reviewed, execution)
     assert not execution.phases
+
+
+def test_core_storage_release_boundary(window, monkeypatch):
+    from argparse import Namespace
+    from dataclasses import replace
+
+    import live_test_preflight as preflight
+    import run_release_window as command
+
+    root, claims, output, env = window
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(root)
+    selected = json.loads(claims.read_text())
+    selected["arms"] = ["storage"]
+    claims.write_text(json.dumps(selected))
+    config = replace(
+        live_config.LiveTestConfig.from_env_file(),
+        scratch_pv_name="hdisk9",
+        scratch_vg_name="hpvg12345678",
+        lp3_name="client",
+        system_name="sys-A",
+        protected_lpar_names=("vios",),
+        vdisk_volume_group_name="data",
+    )
+    monkeypatch.setattr(live_config.LiveTestConfig, "from_env_file", lambda: config)
+    prepared = command.prepare(Namespace(plan=claims))
+    boundary = prepared["authorization"]["mutation_boundary"]["storage"]
+    assert "storage-core" in str(boundary)
+    assert "ST42" not in str(boundary) and "hdisk9" not in str(boundary)
+    assert config.lp3_name in str(boundary) and config.vdisk_volume_group_name in str(
+        boundary
+    )
+    assert all(
+        item in str(boundary)
+        for item in preflight.arm_verdicts(config, "storage-core")[0].mutates
+    )
+    assert preflight.main(["--group", "storage-core", "--skip-hardware"]) == 0
+
+    execution = command.Execution(root, output)
+    calls = []
+
+    def run(label, arguments, *, recovery=False):
+        calls.append((arguments, recovery))
+        return label != "storage-arm"
+
+    monkeypatch.setattr(execution, "run", run)
+    assert command._attempt("storage", prepared, execution) is None
+    result = root / "test-results-storage-core.json"
+    assert calls == [
+        (["scripts/live_test_preflight.py", "--group", "storage-core"], False),
+        (["scripts/live_storage.py", "--core"], False),
+        (["scripts/live_test_recovery.py", "--results", result], True),
+    ]
+    monkeypatch.setattr(
+        live_config.LiveTestConfig,
+        "from_env_file",
+        lambda: replace(config, lp3_name="other"),
+    )
+    with pytest.raises(command.WindowError, match="authorization"):
+        command._command("storage", prepared)
+    result.with_name("test-results-storage-core-observations.json").symlink_to(result)
+    with pytest.raises(command.WindowError, match="prior"):
+        command.prepare(Namespace(plan=claims))

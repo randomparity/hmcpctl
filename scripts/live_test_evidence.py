@@ -426,6 +426,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {args.results} is not a results document", file=sys.stderr)
         return 1
 
+    from live_test import st42_history
+
+    if st42_history.core_selection(args.results, document):
+        import hardware_matrix
+
+        try:
+            hardware_matrix.generate_matrix(args.results, hardware_matrix.ROOT)
+        except hardware_matrix.MatrixError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
+
     matrix = render(document)
     if matrix is None:
         print(

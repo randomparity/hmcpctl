@@ -240,10 +240,22 @@ with all seven assertions on each operation.
 
 The standalone SMS diagnostic cannot qualify. A refusal, skip, partial arm,
 missing readback or unsuccessful recovery holds the window.
-For the [storage arm](#the-storage-arm), arrange explicit operator release of one
-free physical volume for ST42. Set `LIVE_TEST_SCRATCH_PV_NAME` and
-`LIVE_TEST_SCRATCH_VG_NAME` as described there. Without them ST42 skips the
-scratch volume group, which prevents the release window from qualifying.
+Keep `storage` in the verification plan. Check the authorization for
+`storage-core` and the intended client, system and volume group. The window runs
+`scripts/live_test_preflight.py --group storage-core` and
+`scripts/live_storage.py --core` for ST0, ST3 and ST40 only. ST42 stays outside
+the release even when scratch settings are present. No physical volume release
+is needed. Prepare the [inactive client with an applied configuration](#the-storage-arm).
+Both disk cycles, including attach, mapped deletion refusal and cleanup, must pass.
+The runner never applies a profile.
+
+Preserve prior results outside the checkout before starting. The window uses
+`test-results-storage-core.json` for independent recovery and filtered evidence.
+Keep it and `test-results-storage-core-observations.json` private. If automatic
+recovery stops, use `scripts/live_test_recovery.py --results test-results-storage-core.json`
+under the recovery procedure below, including after a failed attempt. Only a
+complete `storage-core` matrix can satisfy the plan's `storage` arm. The standalone
+full storage run and its results remain separate.
 
 Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
 Select a VIOS without a repository so ST17 can check the empty media listing.
@@ -277,7 +289,7 @@ Dry run validates local configuration but launches no hardware phase or output. 
 JSON contains private mutation descriptions. Save only its `authorization` object in
 a private file; set `authorized` to true and explicitly set `vios_access` to true when
 the listed arms include VIOS baselines. Keep the candidate, entire verification plan,
-arms and mutation boundary unchanged. For the guest, profile and netboot arms, check
+arms and mutation boundary unchanged. For the guest, storage, profile and netboot arms, check
 the effective HMC TLS verification mode (`verify_ssl`) in the mutation description.
 A changed mode requires fresh authorization. The authorization must match exactly.
 Set `WINDOW_AUTHORIZATION` to that file, then invoke once for that authorized attempt:
@@ -342,6 +354,7 @@ below. The table does not grant hardware or VIOS access.
 | pcm | `uv run --no-sync python scripts/live_pcm.py` | subtask 38 |
 | network | `uv run --no-sync python scripts/live_network.py` | subtasks 2 and 9 |
 | lpar-config | `uv run --no-sync python scripts/live_lpar_config.py` | subtask 39 |
+| storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40 |
 | storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42 |
 | lpar-power | `uv run --no-sync python scripts/live_lpar_power.py` | subtask 41 |
 | lpar-reconfigure | `uv run --no-sync python scripts/live_lpar_reconfigure.py` | subtask 70 |
@@ -1697,7 +1710,7 @@ these sets of them:
 | 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
-| 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
+| 0, 3, 40 (storage-core) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
 | 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
 | 41 (lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command) |
 | 72 (provision-boot and the native boot-started groups) | everything 41 reads, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |

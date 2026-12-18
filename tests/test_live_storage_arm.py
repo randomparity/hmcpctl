@@ -981,3 +981,112 @@ async def test_mapped_guard_needs_refusal_and_preserved_disk(arm, refused):
     await _run(state, 0, 40)
     (guard,) = [row for row in state.results if row["tool"].endswith("(while mapped)")]
     assert guard["status"] == ("PASS" if refused else "FAIL")
+
+
+def core_attempt(monkeypatch, directory, candidate):
+    """Run the named wrapper with real disk scenarios and synthetic external calls."""
+    import live_storage
+    import live_test_recovery
+    from live_test import evidence
+
+    config = replace(
+        live_config.LiveTestConfig(),
+        system_name=SYSTEM,
+        lp3_name=LPAR,
+        protected_lpar_names=("vios-A",),
+        scratch_pv_name="hdisk9",
+        scratch_vg_name="hpvg12345678",
+    )
+    hmc = FakeHMC(configured_name=config.vdisk_volume_group_name)
+    monkeypatch.chdir(directory)
+    monkeypatch.setenv("HMC_SCHEMA_VERSION", "V1_0")
+    monkeypatch.setattr(live_config.LiveTestConfig, "from_env_file", lambda: config)
+    monkeypatch.setattr(evidence, "read_environment", lambda: ("V10R3M1060", "POWER10"))
+    monkeypatch.setattr(evidence, "repository_root", lambda: candidate)
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda *_: offline_hmc_config())
+    monkeypatch.setattr(runner, "served_client", nullcontext)
+    monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    monkeypatch.setattr(runner.RunState, "call", hmc.call)
+    group = AsyncMock()
+    monkeypatch.setitem(runner.SUBTASKS, 42, group)
+    result = directory / "test-results-storage-core.json"
+
+    def run():
+        status = live_storage.main(["--core"])
+        group.assert_not_awaited()
+        return status
+
+    def recover():
+        hmc.calls.clear()
+        return live_test_recovery.main(["--results", str(result)])
+
+    return hmc, result, run, recover
+
+
+@pytest.mark.parametrize(
+    "fault", ["client", "cleanup", "missing-attach", "interrupted"]
+)
+def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
+    hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None)
+    if fault == "client":
+        hmc.client_reads = [("PASS", CLIENT[:-1] + "0")]
+    if fault == "cleanup":
+        hmc.lose_cleanup_reply = True
+
+    async def disk(client, state):
+        await storage_lifecycle.exercise_disk_lifecycle(client, state)
+        if fault == "interrupted":
+            raise RuntimeError("interrupted")
+        if fault == "missing-attach":
+            state.results[:] = [
+                r for r in state.results if r["tool"] != "hmc_attach_disk_to_lpar"
+            ]
+
+    monkeypatch.setitem(runner.SUBTASKS, 40, disk)
+    if fault == "interrupted":
+        with pytest.raises(RuntimeError, match="interrupted"):
+            run()
+        assert json.loads(result.read_text())["run"]["partial"]
+    else:
+        assert run() == 1
+    if fault == "client":
+        assert not _mutations(hmc)
+    recover()
+    assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
+    assert any("lshwres" in str(args) for _, args in hmc.calls)
+
+
+def test_core_recovery_before_group_resolution(tmp_path, monkeypatch):
+    from live_test import st42_history
+
+    hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None)
+    monkeypatch.setitem(
+        runner.SUBTASKS, 3, AsyncMock(side_effect=RuntimeError("interrupted"))
+    )
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run()
+    document = json.loads(result.read_text())
+    assert document["artifacts"]["vdisk_vg_name"] is None
+    assert st42_history.kind(result, document) == "other"
+    assert recover() == 2
+    assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
+
+
+def test_core_storage_output_custody(tmp_path, monkeypatch):
+    hmc, result, run, _ = core_attempt(monkeypatch, tmp_path, None)
+    for group, subtask, name in (
+        ("storage-core", 40, result.name),
+        ("storage-core", None, "test-results-other.json"),
+        ("storage", None, result.name),
+        ("storage", None, "test-results-storage-core-observations.json"),
+    ):
+        with pytest.raises(ValueError):
+            runner._prepare_selection(subtask, group, name)
+    stale = tmp_path / "test-results-storage-core-observations.json"
+    stale.write_text("[]")
+    assert run() == 1
+    assert not hmc.calls
+    stale.unlink()
+    result.symlink_to(stale)
+    assert run() == 1
+    assert not hmc.calls
