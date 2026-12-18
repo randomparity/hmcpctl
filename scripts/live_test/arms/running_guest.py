@@ -606,18 +606,43 @@ def _check_original_fields(resource):
             _check_quantity_field(name, value)
 
 
-def _advanced_path(link, base_url):
-    href = link.get("href", "")
-    match = re.fullmatch(r"(?:https://[^/?#\s]+)?(/[^?#\s]*)\?group=Advanced", href)
-    if link.get("rel", "").lower() != "self" or not match:
-        raise ValueError("ST39 requires explicit Advanced partition links")
+def _verified_path(href, base_url, query):
     try:
-        path = inventory._reference(href, base_url, "group=Advanced")
+        return inventory._reference(href, base_url, query)
     except ValueError:
-        raise ValueError("ST39 invalid Advanced partition reference") from None
+        raise ValueError("ST39 invalid partition reference") from None
+
+
+def _pair_path(link, base_url, query):
+    href = link.get("href", "")
+    match = re.fullmatch(r"(?:https://[^/?#\s]+)?(/[^?#\s]*)(\?group=Advanced)?", href)
+    if link.get("rel", "").lower() != "self" or not match:
+        raise ValueError("ST39 requires explicit partition links")
+    path = _verified_path(href, base_url, query)
     if inventory._path(match[1]) != path:
         raise ValueError("ST39 guest link has unexpected path segments")
     return path
+
+
+def _partition_links(entry, base_url):
+    links = entry.findall("{http://www.w3.org/2005/Atom}link")
+    consoles = [link for link in links if link.get("rel") == "MANAGEMENT_CONSOLE"]
+    if not consoles:
+        return links
+    if len(consoles) != 1 or len(links) not in (2, 3):
+        raise ValueError("ST39 unexpected management console companion")
+    console = consoles[0]
+    href = console.get("href", "")
+    match = re.fullmatch(
+        r"https://[^/?#\s]+/rest/api/uom/ManagementConsole/([^/?#\s]+)", href
+    )
+    if set(console.attrib) != {"rel", "href"} or not match or not is_uuid(match[1]):
+        raise ValueError("ST39 malformed management console companion")
+    _verified_path(href, base_url, "")
+    links.remove(console)
+    if any(link.get("rel", "SELF").lower() != "self" for link in links):
+        raise ValueError("ST39 console requires a partition link")
+    return links
 
 
 def _check_single_link(link, f, base_url):
@@ -632,19 +657,24 @@ def _check_single_link(link, f, base_url):
 
 
 def _checked_links(entry, path, f, base_url):
-    links = entry.findall("{http://www.w3.org/2005/Atom}link")
+    links = _partition_links(entry, base_url)
     if len(links) < 2:
         for link in links:
             _check_single_link(link, f, base_url)
         return ()
     direct = f"/rest/api/uom/LogicalPartition/{f['uuid']}"
-    if path != direct + "?group=Advanced" or len(links) != 2:
+    route, sep, query = path.partition("?")
+    if (
+        inventory._path(route) != direct
+        or sep + query not in ("", "?group=Advanced")
+        or len(links) != 2
+    ):
         raise ValueError("ST39 unexpected companion partition links")
-    if {_advanced_path(link, base_url) for link in links} != {
+    if {_pair_path(link, base_url, query) for link in links} != {
         direct,
         f"{direct}/{f['uuid']}",
     }:
-        raise ValueError("ST39 conflicting Advanced partition links")
+        raise ValueError("ST39 conflicting partition links")
     return tuple(link.get("href") for link in links)
 
 

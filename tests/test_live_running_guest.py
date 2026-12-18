@@ -1554,8 +1554,71 @@ async def test_advanced_links(guest, monkeypatch, stage, links, fault, writes):
 
 def test_advanced_links_port_diagnostic(guest):
     link = {"rel": "SELF", "href": _DOUBLE.replace("443", "marker")}
-    with pytest.raises(ValueError, match="^ST39 invalid Advanced partition reference$"):
-        guest.arm._advanced_path(link, "https://hmc.test:443")
+    with pytest.raises(ValueError, match="^ST39 invalid partition reference$"):
+        guest.arm._pair_path(link, "https://hmc.test:443", "group=Advanced")
+
+
+_CONSOLE_URL = f"https://hmc.test:443/rest/api/uom/ManagementConsole/{SYSTEM}"
+_CONSOLE = f'<link rel="MANAGEMENT_CONSOLE" href="{_CONSOLE_URL}"/>'
+_PLAIN = tuple(href.split("?")[0] for href in _PAIR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "links", "console", "writes"),
+    [
+        ("detail", _PLAIN, "", 4),
+        ("detail", _PLAIN[::-1], _CONSOLE, 4),
+        ("detail", _PLAIN[:1], _CONSOLE, 4),
+        ("both", _PAIR, _CONSOLE, 4),
+        ("both", _PAIR[:1], _CONSOLE, 4),
+        ("detail", _PAIR, _CONSOLE, 0),
+        ("GET", _PLAIN, _CONSOLE, 0),
+        ("GET", _PAIR[1:], _CONSOLE, 0),
+        ("GET", (), _CONSOLE, 0),
+        ("GET", _PAIR, _CONSOLE * 2, 0),
+        ("GET", _PAIR, _CONSOLE.replace("/>", "><nested/></link>"), 0),
+        ("GET", _PAIR, _CONSOLE.replace("MANAGEMENT_CONSOLE", "related"), 0),
+        ("GET", _PAIR, _CONSOLE.replace("hmc.test", "other.test"), 0),
+        ("GET", _PAIR, _CONSOLE.replace("https://hmc.test:443", ""), 0),
+        ("GET", _PAIR, _CONSOLE.replace(SYSTEM, "not-uuid"), 0),
+        ("GET", _PAIR, _CONSOLE.replace(SYSTEM, SYSTEM + "/extra"), 0),
+        ("GET", _PAIR, _CONSOLE.replace(SYSTEM, SYSTEM + "?group=Advanced"), 0),
+        ("GET", _PAIR, _CONSOLE.replace(SYSTEM, SYSTEM + "#"), 0),
+        ("GET", _PAIR, _CONSOLE.replace("/>", ' type="extra"/>'), 0),
+        ("POST", _PAIR, _CONSOLE.replace(":443", ":444"), 1),
+    ],
+)
+async def test_partition_companion(guest, monkeypatch, stage, links, console, writes):
+    await guest.preflight()
+    guest.use_mcp = True
+    monkeypatch.setattr(runner, "served_client", guest.real_client)
+    monkeypatch.setattr(runner, "served_schemas", guest.real_schemas)
+    raw = console + "".join(f'<link rel="SELF" href="{href}"/>' for href in links)
+    guest.links = (
+        dict.fromkeys(("GET", "POST"), raw) if stage == "both" else {stage: raw}
+    )
+    assert await guest.run() == (0 if writes == 4 else 1)
+    assert guest.raw_calls.count("POST") == writes
+    if writes == 4:
+        await guest.recover()
+
+
+def test_partition_request_case(guest):
+    from xml.etree import ElementTree
+
+    entry = ElementTree.Element("entry")
+    for href in _PLAIN:
+        ElementTree.SubElement(
+            entry, "{http://www.w3.org/2005/Atom}link", rel="SELF", href=href
+        )
+
+    def read(path):
+        return guest.arm._checked_links(entry, path, fixture_data(), guest.hmc.base_url)
+
+    assert read(_ROOT + SOURCE.upper()) == _PLAIN
+    with pytest.raises(ValueError):
+        read(_ROOT.lower() + SOURCE)
 
 
 @pytest.mark.asyncio
