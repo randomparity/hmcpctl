@@ -1487,9 +1487,12 @@ _MANAGED = f"/rest/api/uom/ManagedSystem/{SYSTEM}/LogicalPartition/{SOURCE}"
     ("stage", "links", "fault", "writes"),
     [
         ("both", (_MANAGED,), None, 4),
+        ("both", (f"/rest/api/uom/ManagedSystem/{SYSTEM}",), "related", 4),
         ("both", _PAIR, None, 4),
         ("both", _PAIR[::-1], None, 4),
         ("GET", (_DOUBLE,), None, 0),
+        ("GET", (_DOUBLE,), "related", 0),
+        ("POST", (_DOUBLE,), "related", 1),
         ("GET", (_MANAGED + "?group=Advanced", _DOUBLE), None, 0),
         ("GET", _PAIR, "GET-runtime", 0),
         ("GET", _PAIR, "related", 0),
@@ -1539,7 +1542,7 @@ async def test_advanced_links(guest, monkeypatch, stage, links, fault, writes):
     }
     if fault in relations:
         rel = relations[fault]
-        raw = raw.replace(f'rel="SELF" href="{_DOUBLE}"', f'{rel}href="{_DOUBLE}"')
+        raw = raw.replace(f'rel="SELF" href="{links[-1]}"', f'{rel}href="{links[-1]}"')
     guest.links = (
         dict.fromkeys(("GET", "POST"), raw) if stage == "both" else {stage: raw}
     )

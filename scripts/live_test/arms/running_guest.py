@@ -620,11 +620,22 @@ def _advanced_path(link, base_url):
     return path
 
 
+def _check_single_link(link, f, base_url):
+    if link.get("rel", "SELF").upper() == "SELF":
+        _check_link(link.get("href"), f, base_url)
+        return
+    # Flattening drops other relations, which must not hide a repeated UUID.
+    path = link.get("href", "").partition("?")[0].partition("#")[0]
+    repeated = re.search(r"/LogicalPartition/([^/]+)/([^/]+)(?:/|$)", path)
+    if repeated and is_uuid(repeated[1]) and is_uuid(repeated[2]):
+        raise ValueError("ST39 unexpected standalone partition link")
+
+
 def _checked_links(entry, path, f, base_url):
     links = entry.findall("{http://www.w3.org/2005/Atom}link")
     if len(links) < 2:
-        if links and links[0].get("rel", "SELF").upper() == "SELF":
-            _check_link(links[0].get("href"), f, base_url)
+        for link in links:
+            _check_single_link(link, f, base_url)
         return ()
     direct = f"/rest/api/uom/LogicalPartition/{f['uuid']}"
     if path != direct + "?group=Advanced" or len(links) != 2:
