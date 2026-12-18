@@ -1388,7 +1388,7 @@ def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
     monkeypatch.chdir(root)
     monkeypatch.setattr(private_files, "validate_deployed_candidate", lambda _: None)
     selected = json.loads(claims.read_text())
-    selected["arms"] = ["lpar-config"]
+    selected["arms"] = ["storage", "vmedia", "network", "round2", "lpar-config"]
     claims.write_text(json.dumps(selected))
     with pytest.raises(ValueError):
         command.prepare(Namespace(plan=claims))
@@ -1404,6 +1404,13 @@ def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
         + f"LIVE_TEST_DLPAR_FIXTURE={path}\n"
     )
     reviewed = command.prepare(Namespace(plan=claims))
+    assert reviewed["authorization"]["arms"] == [
+        "round2",
+        "network",
+        "lpar-config",
+        "storage",
+        "vmedia",
+    ]
     boundary = str(reviewed["authorization"]["mutation_boundary"]["lpar-config"])
     assert all(
         token in boundary

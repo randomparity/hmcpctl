@@ -24,6 +24,9 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client
 
+from hmcpctl.documents.native_records import build_filter
+from hmcpctl.resource_identity import is_uuid
+
 from ..observation import Assertion, CallFailure
 from ..results import field
 from .storage import (
@@ -49,7 +52,7 @@ _RUN_DISK = re.compile(rf"{DISK_PREFIX}[0-9a-f]{{8}}")
 #: The names a VIOS-side listing may carry: `viosvrcmd` hands its `-c` string to
 #: the VIOS shell, so a name is admitted only from a closed character set.
 LISTING_NAME = re.compile(r"[A-Za-z0-9_.-]+")
-_NOT_ACTIVATED = "not activated"
+_MAX_CLIENT_ROW = 4096
 
 
 class _Stop(Exception):
@@ -249,6 +252,37 @@ class _Scenario:
         lpar = row[1]
         return isinstance(lpar, str) and lpar.casefold() == self.lpar_uuid.casefold()
 
+    def applied_client(self, listing: object) -> bool:
+        if not isinstance(listing, str) or len(listing) > _MAX_CLIENT_ROW:
+            return False
+        ending = "\r\n" if listing.endswith("\r\n") else "\n"
+        fields = listing.removesuffix(ending).split(",")
+        return (
+            len(fields) == 4
+            and fields[0] == self.config.lp3_name
+            and is_uuid(fields[1])
+            and fields[1].lower() == self.lpar_uuid.lower()
+            and fields[2:] == ["Not Activated", "1"]
+        )
+
+    async def require_applied(self) -> None:
+        """A rejected mapping can leave a VIOS adapter even when the disk is removed."""
+        selection = build_filter([("lpar_names", self.config.lp3_name)])
+        cmd = (
+            f"lssyscfg -r lpar -m {shlex.quote(self.config.system_name)} "
+            f"--filter {shlex.quote(selection)} -F name,uuid,state,resource_config"
+        )
+        status, listing = self.note(
+            "hmc_run_command",
+            "client",
+            await self.state.call(self.client, "hmc_run_command", cmd=cmd),
+        )
+        if status != "PASS" or not self.applied_client(listing):
+            self.skip(
+                "require one matching Not Activated client with resource_config=1"
+            )
+            raise _Stop("client eligibility unconfirmed")
+
     def new_name(self) -> str:
         name = f"{DISK_PREFIX}{secrets.token_hex(4)}"
         # Stored before the create, so a create whose response is lost is still
@@ -377,6 +411,7 @@ class _Lifecycle(_Scenario):
 
     async def run(self, baseline: _Baseline) -> bool:
         """Run the lifecycle; True when the VIOS is back at its baseline."""
+        await self.require_applied()
         self.name = self.new_name()
         created = await self.create(baseline)
         if created is None:
@@ -619,6 +654,7 @@ class _Attach(_Scenario):
     """`hmc_attach_disk_to_lpar`, then detach and delete (st40-attach-disk)."""
 
     async def run(self, baseline: _Baseline) -> None:
+        await self.require_applied()
         name = self.new_name()
         st, data = self.note(
             "hmc_attach_disk_to_lpar",
@@ -698,7 +734,7 @@ class _Attach(_Scenario):
         return same and volumes == baseline.volumes and free == baseline.free_mib
 
 
-async def _preconditions(client: Client, state: RunState) -> int | None:
+def _preconditions(state: RunState) -> int | None:
     """The VIOS partition id when ST40 may start; otherwise SKIP and None."""
     config = state.config
     artifacts = state.artifacts
@@ -718,29 +754,17 @@ async def _preconditions(client: Client, state: RunState) -> int | None:
         return None
     if not all(
         LISTING_NAME.fullmatch(name)
-        for name in (config.system_name, config.vdisk_volume_group_name)
+        for name in (
+            config.system_name,
+            config.lp3_name,
+            config.vdisk_volume_group_name,
+        )
     ):
         # The recovery check reads the volumes only for such names, so the arm
         # never mutates what it could not confirm clean.
         skip(
-            "the system or LIVE_TEST_VDISK_VOLUME_GROUP_NAME is not a plain name "
+            "the system, test partition or volume group is not a plain name "
             "(letters, digits, '_', '.', '-')"
-        )
-        return None
-    st, lpar_state = await state.call(
-        client,
-        "hmc_get_lpar_state",
-        system_name_or_uuid=config.system_name,
-        lpar_name_or_uuid=config.lp3_name,
-    )
-    state.record(SUBTASK, "hmc_get_lpar_state (precondition)", st, lpar_state)
-    if st != "PASS" or not isinstance(lpar_state, str):
-        skip("cannot read the test partition's state")
-        return None
-    if lpar_state.strip().lower() != _NOT_ACTIVATED:
-        skip(
-            f"the test partition is {lpar_state!r}; a map on a running partition is "
-            "a dynamic reconfiguration this arm does not exercise"
         )
         return None
     return vios_id
@@ -767,7 +791,7 @@ async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
     if state.group != GROUP:
         state.skip(SUBTASK, "storage lifecycle", "runs only in the storage arm")
         return
-    vios_id = await _preconditions(client, state)
+    vios_id = _preconditions(state)
     if vios_id is None:
         return
     lifecycle = _Lifecycle(client, state, vios_id)
@@ -783,6 +807,24 @@ async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
             await attach.run(baseline)
     except _Stop as stop:
         print(f"  ⚠  ST40 stopped: {stop}")
+
+
+def disk_lifecycle_complete(state: RunState) -> bool:
+    """Require verified completion and no failed or skipped calls, including cleanup."""
+    rows = [row for row in state.results if row["subtask"] == SUBTASK]
+    required = {
+        "hmc_create_virtual_disk",
+        "hmc_map_storage_to_lpar",
+        "hmc_detach_storage_mapping",
+        "hmc_delete_virtual_disk",
+        "hmc_attach_disk_to_lpar",
+    }
+    verified = {row["tool"] for row in rows if row["result"] == "passed"}
+    return (
+        state.artifacts.storage_disk_name is None
+        and all(row["status"] == "PASS" for row in rows)
+        and verified == required
+    )
 
 
 def disk_mapping_rows(data: object) -> list[Mapping[str, Any]]:

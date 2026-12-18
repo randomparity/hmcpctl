@@ -135,7 +135,10 @@ from live_test.arms.provisioning import (
 )
 from live_test.arms.sriov import exercise_sriov_assignment
 from live_test.arms.storage import inventory_storage
-from live_test.arms.storage_lifecycle import exercise_disk_lifecycle
+from live_test.arms.storage_lifecycle import (
+    disk_lifecycle_complete,
+    exercise_disk_lifecycle,
+)
 from live_test.arms.storage_resize import exercise_vdisk_resize
 from live_test.arms.storage_volume_group import exercise_volume_group
 from live_test.arms.system_profiles import exercise_system_profiles
@@ -1383,6 +1386,18 @@ async def _execute_run(
             async with served_client() as client:
                 state.schemas = await served_schemas(client)
                 for n in tasks:
+                    if (
+                        n == 42
+                        and group == "storage"
+                        and subtask_filter is None
+                        and not disk_lifecycle_complete(state)
+                    ):
+                        state.skip(
+                            n,
+                            "scratch volume group",
+                            "ST40 completion and cleanup required",
+                        )
+                        continue
                     fn = SUBTASKS.get(n)
                     if fn:
                         if detach_probe and n == 41:
