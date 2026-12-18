@@ -75,13 +75,19 @@ def test_every_documented_script_responds_to_help(script):
 
 @pytest.mark.parametrize(
     "flag",
-    ["--skip-hardware", "--group dedicated", "--results test-results-dedicated.json"],
+    [
+        "--core",
+        "--skip-hardware",
+        "--group dedicated",
+        "--results test-results-dedicated.json",
+    ],
 )
 def test_every_flag_the_runbook_shows_is_one_the_script_accepts(flag):
     option = flag.split()[0]
     script = {
         "--skip-hardware": "scripts/live_test_preflight.py",
         "--group": "scripts/live_test_preflight.py",
+        "--core": "scripts/live_storage.py",
         "--results": "scripts/live_test_recovery.py",
     }[option]
     result = subprocess.run(

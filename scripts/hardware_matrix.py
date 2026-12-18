@@ -16,7 +16,8 @@ from typing import Any
 
 import hardware_history as history
 from capability_evidence import registry, schema
-from live_test.arms import running_guest
+from live_test.arms import running_guest, storage
+from live_test.arms import storage_lifecycle as disks
 
 CORE_SOURCE = "docs/adr/0454-consumer-driven-release-verification.md"
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,6 +170,98 @@ _RELEASE_PROOFS = {
 }
 
 
+# The release arm still exercises attach even though it is not a separate core claim.
+_STORAGE_PROOFS = {
+    "storage.list_volume_groups": (
+        "st3-hmc-list-volume-groups",
+        storage.INVENTORY_SCENARIO,
+        "not-required",
+        {"configured-group-listed", "groups-match-vios", "no-free-space-diagnostic"},
+    ),
+    "storage.create_disk": (
+        "st40-hmc-create-virtual-disk",
+        disks.LIFECYCLE_SCENARIO,
+        "passed",
+        {
+            "create-accepted",
+            "volume-listed",
+            "free-space-reduced",
+            "baseline-volumes-kept",
+        },
+    ),
+    "storage.map": (
+        "st40-hmc-map-storage-to-lpar",
+        disks.LIFECYCLE_SCENARIO,
+        "passed",
+        {"map-accepted", "mapping-listed", "baseline-mappings-kept"},
+    ),
+    "storage.detach_mapping": (
+        "st40-hmc-detach-storage-mapping",
+        disks.LIFECYCLE_SCENARIO,
+        "not-required",
+        {
+            "detach-accepted",
+            "mapping-absent",
+            "mappings-equal-baseline",
+            "adapters-equal-baseline",
+            "volume-survives",
+        },
+    ),
+    "storage.delete_disk": (
+        "st40-hmc-delete-virtual-disk",
+        disks.LIFECYCLE_SCENARIO,
+        "not-required",
+        {
+            "refused-while-mapped",
+            "delete-accepted",
+            "volume-absent",
+            "volumes-equal-baseline",
+            "free-space-restored",
+        },
+    ),
+    "storage.attach_disk": (
+        "st40-hmc-attach-disk-to-lpar",
+        disks.ATTACH_SCENARIO,
+        "passed",
+        {"workflow-completed", "volume-listed", "mapping-listed"},
+    ),
+}
+
+
+def _validate_core_storage(value):
+    from itertools import groupby
+
+    outcomes = value["outcomes"]
+    require(
+        tuple(n for n, _ in groupby(row["subtask"] for row in outcomes))
+        == disks.CORE_TASKS
+        and all(row["status"] == "PASS" for row in outcomes)
+        and not any(
+            (row["operation"] or "").endswith("_volume_group")
+            or row["operation"] == "storage.list_physical_volumes"
+            for row in outcomes
+        ),
+        "inconsistent storage-core activity",
+    )
+    proofs = {row["operation"]: row for row in value["observations"]}
+    for operation, (
+        identifier,
+        scenario,
+        cleanup,
+        assertions,
+    ) in _STORAGE_PROOFS.items():
+        proof = proofs.get(operation)
+        require(
+            proof
+            and proof["id"] == identifier
+            and proof["scenario"] == scenario
+            and proof["result"] == "passed"
+            and proof["cleanup"] == cleanup
+            and assertions <= set(proof["assertions"]),
+            f"storage-core lacks complete proof for {operation}",
+        )
+
+
 def validate_plan(document: object, root: Path, candidate: str) -> dict[str, Any]:
     from run_release_window import ARMS
 
@@ -209,6 +302,8 @@ def validate_plan(document: object, root: Path, candidate: str) -> dict[str, Any
         {operation for operation, _ in seen} == core,
         "plan must exactly cover candidate core",
     )
+    if core.intersection(_STORAGE_PROOFS):
+        require("storage" in arms, "plan needs storage for core disk verification")
     for operation, (_, arm, scenario, assertions) in _RELEASE_PROOFS.items():
         if operation in core:
             require(
@@ -369,6 +464,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
             "passed observation lacks asserted postconditions or cleanup",
         )
     _validate_observation_outcomes(value)
+    if value["group"] == disks.CORE_GROUP:
+        _validate_core_storage(value)
     return value
 
 
@@ -427,11 +524,13 @@ def qualify(
             and value["partial"] is False,
             "matrix is not complete clean exact-candidate evidence",
         )
+        require(value["group"] != "storage", "full storage cannot qualify a release")
+        arm = "storage" if value["group"] == disks.CORE_GROUP else value["group"]
         require(
-            value["group"] in plan["arms"] and value["group"] not in arms,
+            arm in plan["arms"] and arm not in arms,
             "matrix arm is unselected or repeated",
         )
-        arms.add(value["group"])
+        arms.add(arm)
         require(
             all(
                 row["operation"] is None or row["operation"] in registered
@@ -850,8 +949,23 @@ def _project_guest_recovery(results, document, observations, projected):
             row["assertions"] = [*row["assertions"], running_guest.RECOVERY]
 
 
+def _applied_clients(document):
+    name = document["config"].get("lp3_name")
+    uuid = document["artifacts"].get("lp3_uuid")
+    listings = [
+        row["data"]
+        for row in document["results"]
+        if row["subtask"] == disks.SUBTASK and row["tool"] == "hmc_run_command (client)"
+    ]
+    return (
+        isinstance(uuid, str)
+        and len(listings) == 2
+        and all(disks.applied_client(listing, name, uuid) for listing in listings)
+    )
+
+
 def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
-    from live_test import runner
+    from live_test import runner, st42_history
 
     document = load(results)
     require(
@@ -869,7 +983,8 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
         "generate from the clean tested candidate checkout",
     )
     require(
-        run.get("group") in runner.SUBTASK_GROUPS
+        isinstance(run.get("group"), str)
+        and run.get("group") in runner.SUBTASK_GROUPS
         and run.get("subtasks") == runner.SUBTASK_GROUPS[run["group"]]
         and all(type(task) is int for task in run["subtasks"]),
         "results lack complete named-arm selection",
@@ -879,6 +994,20 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     rows = document.get("results")
     require(isinstance(rows, list), "results rows must be an array")
     sidecar = results.with_name(results.stem + "-observations.json")
+    if st42_history.core_selection(results, document):
+        try:
+            st42_history.validate_core_storage(results, document)
+        except (OSError, ValueError) as exc:
+            raise MatrixError("conflicting storage-core evidence") from exc
+        require(
+            _applied_clients(document)
+            and run.get("partial") is False
+            and run.get("tree_clean") is True
+            and disks.disk_lifecycle_complete(
+                rows, document["artifacts"]["storage_disk_name"]
+            ),
+            "incomplete storage-core lifecycle or custody",
+        )
     observations = load(sidecar) if sidecar.exists() else []
     require(isinstance(observations, list), "sidecar must be an array")
     projected, recordings = _project_run_observations(

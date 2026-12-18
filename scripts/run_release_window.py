@@ -25,6 +25,7 @@ from capability_evidence import schema as capability_schema
 from live_test import baseline, cli, evidence, private_files, runner
 from live_test import config as live_config
 from live_test.arms import partition_profiles, product_netboot, running_guest
+from live_test.arms.storage_lifecycle import CORE_GROUP, CORE_RESULT
 from live_test.capture import inside_work_tree
 
 from hmcpctl.client import _tls
@@ -137,6 +138,10 @@ def _release_binding(
         f"verify_ssl={hmc.verify_ssl}, ssh_verify_host_key={hmc.ssh_verify_host_key}, "
         f"TLS trust={trust} sha256={hashlib.sha256(source.encode()).hexdigest()}"
     )
+    if arm == "storage":
+        runner._prepare_selection(None, CORE_GROUP, CORE_RESULT)
+        targets = preflight.arm_verdicts(config, CORE_GROUP)[0].mutates
+        return Path(CORE_RESULT), f"{connection}, {', '.join(targets)}", None
     if arm == "lpar-config":
         fixture, digest = running_guest.bind(config, hmc)
         if fixture["commit"] != candidate:
@@ -203,6 +208,10 @@ def _release_binding(
     )
 
 
+def _release_group(arm: str) -> str:
+    return CORE_GROUP if arm == "storage" else arm
+
+
 @live_config.startup_inputs()
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     root = Path.cwd().resolve()
@@ -234,7 +243,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     )
     selected = set(verification_plan["arms"])
     arms = [arm for arm in ARMS if arm in selected]
-    stale = {"round2", "vmedia", *arms}
+    stale = {"round2", "vmedia", *arms, *map(_release_group, arms)}
     if any(
         (root / f"test-results-{arm}{suffix}.json").exists()
         or (root / f"test-results-{arm}{suffix}.json").is_symlink()
@@ -257,7 +266,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         verdicts = [
             preflight._lpar_config_verdict(config, guest=True)
             if arm == "lpar-config"
-            else preflight.arm_verdicts(config, arm)[0]
+            else preflight.arm_verdicts(config, _release_group(arm))[0]
             for arm in arms
         ]
     if any(not item.runnable for item in verdicts):
@@ -271,12 +280,20 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         )
     )
     boundary = {
-        item.group: [f"HMC {hmc.host}:{hmc.port}, account {hmc.user}", *item.mutates]
-        for item in verdicts
+        arm: [f"HMC {hmc.host}:{hmc.port}, account {hmc.user}", *item.mutates]
+        for arm, item in zip(arms, verdicts, strict=True)
     }
-    for arm in {"partition-profiles", "lpar-netboot", "lpar-config"} & selected:
+    for arm in {
+        "partition-profiles",
+        "lpar-netboot",
+        "lpar-config",
+        "storage",
+    } & selected:
         _, binding, _ = _release_binding(arm, config, hmc, candidate)
-        boundary[arm].append(binding)
+        if arm == "storage":
+            boundary[arm] = [binding]
+        else:
+            boundary[arm].append(binding)
     if "round2" in arms:
         boundary["round2"].extend(
             [
@@ -546,7 +563,7 @@ def _command(
     arm: str, plan: dict[str, Any]
 ) -> tuple[Path, list[str | Path], str | None]:
     arguments: list[str | Path] = ["scripts/" + ARMS[arm]]
-    if arm not in {"partition-profiles", "lpar-netboot", "lpar-config"}:
+    if arm not in {"partition-profiles", "lpar-netboot", "lpar-config", "storage"}:
         return plan["root"] / f"test-results-{arm}.json", arguments, None
     authorization = plan["authorization"]
     if git(plan["root"], "rev-parse", "HEAD") != authorization["candidate"] or git(
@@ -561,7 +578,9 @@ def _command(
     )
     if binding not in authorization["mutation_boundary"][arm]:
         raise WindowError("arm configuration changed, obtain fresh authorization")
-    if arm == "partition-profiles":
+    if arm == "storage":
+        arguments.append("--core")
+    elif arm == "partition-profiles":
         arguments.append("--partition-lifecycle")
     else:
         arguments.extend(["--results-file", result])
@@ -586,7 +605,8 @@ def _attempt(arm: str, plan: dict[str, Any], execution: Execution) -> Path | Non
             raise WindowError("ST39 requires explicit guest authorization")
         digest = ["--dlpar-sha256", bound[2]]
     if not execution.run(
-        f"{arm}-preflight", ["scripts/live_test_preflight.py", "--group", arm, *digest]
+        f"{arm}-preflight",
+        ["scripts/live_test_preflight.py", "--group", _release_group(arm), *digest],
     ):
         return None
     result, arguments, _ = bound or _command(arm, plan)

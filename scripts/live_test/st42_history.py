@@ -332,11 +332,103 @@ def _identified_rows(rows, tasks):
     )
 
 
+def core_selection(path, document):
+    """Recognize the release-only route by either end of the path/group binding."""
+    run = document.get("run")
+    return (
+        path.name.casefold() == disks.CORE_RESULT
+        or document.get("group") == disks.CORE_GROUP
+        or isinstance(run, dict)
+        and run.get("group") == disks.CORE_GROUP
+    )
+
+
+def _check_core_sidecar(path, document):
+    """A failed run may lack a sidecar. An existing one belongs to this run."""
+    sidecar = evidence.observations_path(str(path))
+    if not os.path.lexists(sidecar):
+        return
+    from hardware_matrix import _project_run_observations, source_time
+
+    observed = read_result(sidecar)
+    if not isinstance(observed, list):
+        raise TypeError("Expected storage-core observations")
+    run = document["run"]
+    _project_run_observations(
+        document["results"], observed, run, source_time(run.get("finished"))
+    )
+
+
+def _private_core_files(path):
+    for output in (path, evidence.observations_path(str(path))):
+        if st42_output._receipt(output) is not None:
+            return False
+        try:
+            info = output.lstat()
+        except FileNotFoundError:
+            return output != path
+        if not (
+            stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid()
+        ):
+            return False
+    return True
+
+
+def validate_core_storage(path, document):
+    """Reject contradictory custody without requiring completion for recovery."""
+    run = document.get("run")
+    artifacts = document.get("artifacts")
+    rows = document.get("results")
+    if not (
+        path.name == disks.CORE_RESULT
+        and _private_core_files(path)
+        and conventional(path) is None
+        and set(document) == {"run", "config", "hmc", "artifacts", "results"}
+        and isinstance(document["config"], dict)
+        and isinstance(document["hmc"], dict)
+        and isinstance(run, dict)
+        and run.get("group") == disks.CORE_GROUP
+        and run.get("subtasks") == list(disks.CORE_TASKS)
+        and all(type(n) is int for n in run["subtasks"])
+        and type(run.get("partial")) is bool
+        and run.get("detach_probe", False) is False
+        and isinstance(artifacts, dict)
+        and "storage_volume_group_name" in artifacts
+        and "storage_disk_name" in artifacts
+        and _no_group_activity(artifacts)
+        and isinstance(rows, list)
+        and _identified_rows(rows, disks.CORE_TASKS)
+        and all(_ordinary_storage_row(r) and not _group_tool(r["tool"]) for r in rows)
+    ):
+        raise ValueError(
+            "Conflicting storage-core report, preserve the original results"
+        )
+    order = tuple(n for n, _ in groupby(row["subtask"] for row in rows))
+    if (
+        order != disks.CORE_TASKS[: len(order)]
+        or not run["partial"]
+        and order != disks.CORE_TASKS
+    ):
+        raise ValueError("Inconsistent storage-core result order")
+
+
+def _group_tool(tool):
+    name = tool.partition(" ")[0]
+    return name.endswith("_volume_group") or name == "hmc_list_physical_volumes"
+
+
 def kind(path, document):
     """Return named/legacy-skip/other; ambiguous storage history raises."""
     implied = conventional(path)
     if not isinstance(document, dict):
         raise TypeError("ST42 result is not a document")
+    if core_selection(path, document):
+        validate_core_storage(path, document)
+        _check_core_sidecar(path, document)
+        return "other"
     run = document.get("run")
     run = run if isinstance(run, dict) else {}
     group = run.get("group")
