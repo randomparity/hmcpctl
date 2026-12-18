@@ -29,7 +29,8 @@ stages and recorded operations before accepting private evidence.
 Keep the exclusive writer, owned inactive unprotected disposable, empty system
 profile inventory and scratch namespace, current/default and disabled or suspended
 sync checks. Core requires a LogicalPartition and has no patch-memory prerequisite.
-Retain original profile documents and ETags. Check those and parent identity
+Require one valid owner stamp matching the authorized agent on each core snapshot,
+including independent recovery. Retain original profile documents and ETags. Check those and parent identity
 before and after each write. Persist the selection and intent durably before each
 write, then retain the outcome. Never retry a mutation.
 
@@ -45,9 +46,14 @@ comparison and four distinct job confirmations.
 
 On uncertainty, stop subsequent writes, fail the arm and retain private state
 for manual reconciliation. Require complete stage and observation sets for
-success. Independent recovery after an attempt rechecks selection, HMC identity,
+success. Core requires exactly list, read, save_current and delete in that order,
+including persisted observations for guarded scratch deletion. Enforce this set
+at arm completion, recovery, filtered generation and qualification.
+Independent recovery after an attempt rechecks selection, HMC identity,
 original baseline, scratch absence and live jobs without hardware writes.
-Bind a private core recovery receipt to both files including run and candidate.
+Reserve a held private core receipt before recovery and record success only on
+the first complete check, binding both files including run and candidate.
+Later diagnostic reads cannot clear an interrupted or failed attempt.
 Missing, stale, partial or inconsistent proof fails closed. Require complete
 evidence before filtered publication. Only the core group may satisfy the plan
 arm, including the fresh save and restoration assertions. Keep standalone
