@@ -516,10 +516,14 @@ async def test_st9_requires_one_applied_partition(monkeypatch, row):
 @pytest.mark.parametrize(
     "change",
     [
+        None,
         {},
         {"PartitionID": "4"},
         {"PartitionID": None},
         {"PartitionName": "other"},
+        {"PartitionName": {"text": LPAR, "value": "other"}},
+        {"PartitionState": {"text": "not activated", "value": "running"}},
+        {"PartitionState": {"text": "not activated"}},
         {"PartitionState": "running"},
         {"PartitionState": ""},  # live-vocabulary: allow malformed state must stop ST9
     ],
@@ -531,10 +535,17 @@ async def test_st9_rest_must_agree_with_cli(monkeypatch, change):
         "PartitionID": "3",
         "PartitionState": "not activated",
     }
+    if change is None:
+        resource = {
+            key: {"@attrs": {"ksv": "V1_2_0"}, "text": value}
+            for key, value in resource.items()
+        }
+    else:
+        resource.update(change)
     monkeypatch.setattr(
         hmc,
         "_hmc_get_lpar",
-        lambda kwargs: ("PASS", {"UUID": LPAR_ID, "Resource": resource | change}),
+        lambda kwargs: ("PASS", {"UUID": LPAR_ID, "Resource": resource}),
     )
     state = await _run(monkeypatch, hmc)
     if change:

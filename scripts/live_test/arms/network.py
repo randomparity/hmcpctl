@@ -589,13 +589,18 @@ def _network_keys(snapshot: Mapping[str, object] | None) -> dict[str, str] | Non
     return keys
 
 
-def _network_text(value: object) -> str | None:
+def _network_leaf(value: object) -> str | None:
     if isinstance(value, dict) and (
         set(value) != {"@attrs", "text"} or not isinstance(value.get("@attrs"), dict)
     ):
         return None
     text = leaf_text(value)
-    return text.strip() if isinstance(text, str) else None
+    return text if isinstance(text, str) else None
+
+
+def _network_text(value: object) -> str | None:
+    text = _network_leaf(value)
+    return text.strip() if text is not None else None
 
 
 def _trunked_switches(vioses: Iterable[Mapping[str, object]]) -> frozenset[int] | None:
@@ -1130,7 +1135,7 @@ class _Arm:
             isinstance(resource, Mapping)
             and (
                 "PartitionName" not in resource
-                or leaf_text(resource["PartitionName"]) == self.lpar
+                or _network_leaf(resource["PartitionName"]) == self.lpar
             )
             and (
                 "PartitionID" not in resource
@@ -1138,7 +1143,7 @@ class _Arm:
             )
             and (
                 "PartitionState" not in resource
-                or leaf_text(resource["PartitionState"]) == "not activated"
+                or _network_leaf(resource["PartitionState"]) == "not activated"
             )
         )
 
