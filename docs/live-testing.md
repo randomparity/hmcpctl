@@ -257,6 +257,45 @@ under the recovery procedure below, including after a failed attempt. Only a
 complete `storage-core` matrix can satisfy the plan's `storage` arm. The standalone
 full storage run and its results remain separate.
 
+Keep `partition-profiles` in the verification plan. Its release authorization
+must name `partition-profiles-core`, the system, agent, inactive disposable LPAR
+and exclusive writer window. Check the two-write limit. The window preflights
+`--group partition-profiles-core` and runs `scripts/live_profiles.py --core`.
+Use the [saved-profile configuration](#saved-partition-profile-lifecycle-1724)
+with `LogicalPartition` and exactly one ownership stamp for the effective agent.
+The memory setting applies only to the standalone lifecycle.
+
+ST46 lists and reads the originals, saves once under a fresh random name and
+checks the terminal job against that name and LPAR. After contained readback,
+it rechecks the profile identity, document and ETag before deleting that UUID.
+There is no patch, overwrite, copy, default change, activation or retry.
+Require the original profiles, ownership, default and sync to remain intact.
+
+Preserve all three private files together outside source control.
+
+- `test-results-partition-profiles-core.json`
+- `test-results-partition-profiles-core-observations.json`
+- `test-results-partition-profiles-core-recovery.json`
+
+Both ST46 routes reserve a private `*-st46-pending.json` marker before publishing
+a completed report or recovery proof. If the marker remains, preserve it with
+the other files and stop for manual reconciliation. Removing it can make an
+incomplete publication appear eligible.
+
+Independent recovery follows the attempt, including failures. If it never
+started, use `scripts/live_test_recovery.py --results test-results-partition-profiles-core.json`
+under the recovery procedure. Recovery reserves a held receipt before reading
+the files, then checks the live job and restored baseline. Only the first
+successful check of the original files can supply a passing receipt. On failure
+or interruption, stop and reconcile manually with the window operator. Keep
+the receipt. An incomplete or inconsistent journal cannot authorize diagnostic
+reads. The operator must arrange manual read-only reconciliation of the target,
+originals, scratch state and any known jobs. A later clean read cannot clear
+that attempt. Generate filtered evidence only after successful recovery.
+The core matrix must contain list,
+read, fresh save and guarded delete in order. The standalone seven-stage
+lifecycle cannot qualify the release.
+
 Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
 Select a VIOS without a repository so ST17 can check the empty media listing.
 Keep existing operator repositories intact. A skipped listing holds qualification.
@@ -270,8 +309,7 @@ and projection offline. It supplies no evidence that any hardware is ready.
 
 Choose an inactive disposable LogicalPartition and reserve the entire profile
 writer window. Set `LIVE_TEST_PARTITION_PROFILE_TARGET`, `LIVE_TEST_PARTITION_PROFILE_KIND`,
-`LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW` and positive
-`LIVE_TEST_PARTITION_PROFILE_MEMORY_MIB`. Prepare the separately authorized ST77
+and `LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW`. Prepare the separately authorized ST77
 fixture, allowlisted boot server, VIOS access and exclusive custody as described
 below. Keep all settings frozen through recovery. Use a physical private directory
 outside Git, `.hmcpctl-netboot-evidence/<attempt>/`, for that one fixture and its
@@ -312,7 +350,7 @@ the window. SIGKILL, host loss or an unreaped child can prevent automatic recove
 inspect retained artifacts and complete section 4 before another authorized attempt.
 There is no automatic resume or rollback.
 
-Run the ST77 window interactively. The runner selects `live_profiles.py --partition-lifecycle`
+Run the ST77 window interactively. The runner selects `live_profiles.py --core`
 and finally `live_lpar_netboot.py --results-file` with its private destination.
 Coordinate the switch through the private ST77 procedure. After a successful boot
 leave the partition Running while the operator restores the server assignment and
@@ -2390,6 +2428,11 @@ partition. Configure an empty system-profile inventory, disabled profile sync,
 and a memory value within the default profile's minimum/maximum range. Coordinate
 partition, saved-profile and system-profile writers for the entire run. Protected
 partitions and an occupied scratch/recovery namespace are refused.
+
+Set both `LIVE_TEST_ENV_HMC_RELEASE` and `LIVE_TEST_ENV_HARDWARE_FAMILY`
+in the private live settings file before preflight. ST46 requires these settings
+to record observations. Standalone runs may leave `HMC_SCHEMA_VERSION` unset.
+If set, use the `V<n>_<n>[_<n>...]` form. Release windows require that value.
 
 ```dotenv
 LIVE_TEST_PARTITION_PROFILE_TARGET=<disposable-partition-name-or-uuid>

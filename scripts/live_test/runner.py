@@ -75,7 +75,8 @@ from hmcpctl.config import HMCConfig, env_var_value
 from hmcpctl.server import TOOL_SECURITY, _gates, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from live_test import config as live_config
-from live_test import evidence, private_files, scenario_validation
+from live_test import evidence, private_files, profile_evidence, scenario_validation
+from live_test.arms import partition_profiles
 from live_test.arms.accelerator_qos import exercise_accelerator_qos
 from live_test.arms.bare_cec import exercise_bare_cec
 from live_test.arms.connectivity import inventory_connectivity
@@ -118,7 +119,6 @@ from live_test.arms.metrics import (
 from live_test.arms.network import inventory_network, mutate_virtual_networking
 from live_test.arms.paging_switchover import exercise_paging_switchover
 from live_test.arms.partition_processor_pool import exercise_partition_processor_pool
-from live_test.arms.partition_profiles import exercise_partition_profiles
 from live_test.arms.processor_move import exercise_processor_move
 from live_test.arms.processor_pool import exercise_processor_pool
 from live_test.arms.processor_quantities import exercise_processor_quantities
@@ -712,7 +712,7 @@ SUBTASKS = {
     43: exercise_backup_artifacts,
     44: exercise_system_profiles,
     45: exercise_profile_contract,
-    46: exercise_partition_profiles,
+    46: partition_profiles.exercise_partition_profiles,
     47: exercise_lpar_settings,
     48: exercise_lpar_reporting,
     49: exercise_lpar_physical_io,
@@ -757,7 +757,8 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     "profiles": [0, 4, 10, 15],
     "profile-artifacts": [43],
     "system-profiles": [44],
-    "partition-profiles": [46],
+    partition_profiles.GROUP: [46],
+    partition_profiles.CORE_GROUP: [46],
     "partition-profile-contract": [45],
     "users": [11],
     # ST9 runs only here: its round trips need the operator's network authorization.
@@ -952,6 +953,8 @@ def _prepare_selection(
         raise ValueError("ST42 results cannot use a different arm's conventional name")
     tasks = _selected_tasks(subtask, group)
     if _core_storage_selection(group, tasks, results_path):
+        return tasks, []
+    if profile_evidence.selection(group, subtask, Path(results_path), tasks):
         return tasks, []
     if group == "vg-lifecycle":
         if subtask is not None:
@@ -1275,6 +1278,21 @@ async def main(
         )
 
 
+def validate_profile_settings(group, environment):
+    if group not in profile_evidence.GROUPS:
+        return
+    schema = env_var_value("HMC_SCHEMA_VERSION")
+    omitted = group == partition_profiles.GROUP and not schema
+    valid = schema != "(not set)" and capability_schema.matches(
+        capability_schema.SCHEMA_VERSION, schema
+    )
+    if environment is None or not (omitted or valid):
+        raise ValueError(
+            "ST46 observations need LIVE_TEST_ENV_HMC_RELEASE and LIVE_TEST_ENV_HARDWARE_FAMILY "
+            "and a valid HMC_SCHEMA_VERSION (optional for standalone only)"
+        )
+
+
 async def _execute_run(
     *,
     subtask_filter: int | None,
@@ -1289,6 +1307,7 @@ async def _execute_run(
     try:
         validate_iso_bind_selection(config, subtask_filter, group)
         scenario_validation.validate_declared_outcomes(_SCENARIO_MODULES)
+        validate_profile_settings(group, environment)
         repo_root = evidence.repository_root()
     except (OSError, ValueError) as exc:
         print(f"❌ {redact_failure_text(str(exc))}")
@@ -1402,7 +1421,7 @@ async def _execute_run(
                 indent=2,
                 default=str,
             ),
-            durable=group in {"lpar-netboot", "vg-lifecycle"}
+            durable=group in {"lpar-netboot", "vg-lifecycle", *profile_evidence.GROUPS}
             or state.dlpar_attempt is not None,
             **(
                 {"st42_owner": state.st42_output_owner}
@@ -1445,7 +1464,7 @@ async def _execute_run(
                             await fn(client, state)
                     else:
                         state.record(n, "runner", "FAIL", f"Unknown sub-task {n}")
-    except BaseException:
+    except BaseException as error:
         # An interrupted run is the one whose operator needs the ST0 baseline and
         # the run marker to restore by hand, so persist what was gathered before
         # re-raising. A failed write must not replace the run's own failure.
@@ -1456,22 +1475,42 @@ async def _execute_run(
             print(
                 f"⚠️  Could not write partial results: {redact_failure_text(str(exc))}"
             )
+        if group in profile_evidence.GROUPS and isinstance(error, Exception):
+            print(f"ST46 failed ({type(error).__name__}); reconcile manually")
+            return 1
         raise
     finally:
         state.iso_http_server.close()
 
-    write_results(partial=False)
+    if group not in profile_evidence.GROUPS:
+        write_results(partial=False)
 
+    emitted = False
     if repo_root is None:
         print("not inside the hmcpctl repository — observations not written")
     else:
-        evidence.emit_observations(
+        emitted = evidence.emit_observations(
             state,
             evidence.observations_path(results_path),
             environment,
             schema_version,
             repo_root,
         )
+
+    if group in profile_evidence.GROUPS:
+        try:
+            if not emitted:
+                write_results(partial=True)
+                return 1
+            if group == partition_profiles.CORE_GROUP:
+                sidecar = evidence.observations_path(results_path)
+                state.artifacts.partition_profile_lifecycle["observations_sha256"] = (
+                    profile_evidence.file_digest(sidecar)
+                )
+            profile_evidence.finish_report(Path(results_path), write_results)
+        except (KeyError, IndexError, TypeError, AttributeError, OSError, ValueError):
+            print("ST46 incomplete; preserve private outputs and reconcile manually")
+            return 1
 
     total = len(state.results)
     passed = sum(1 for r in state.results if r["status"] == "PASS")

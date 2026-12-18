@@ -1231,6 +1231,12 @@ def test_named_release_arms_bind_effective_connection(
     assert not list(output.iterdir())
 
 
+def test_profile_window_requires_real_schema_version(directed, monkeypatch):
+    monkeypatch.setenv("HMC_SCHEMA_VERSION", "(not set)")
+    with pytest.raises(ValueError, match="HMC_SCHEMA_VERSION"):
+        directed()
+
+
 def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(
     directed, monkeypatch
 ):
@@ -1244,6 +1250,8 @@ def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(
     assert sorted(path.parent.iterdir()) == [path]
     boundary = authorization["mutation_boundary"]
     assert "disposable" in str(boundary["partition-profiles"])
+    assert "partition-profiles-core" in str(boundary["partition-profiles"])
+    assert "memory" not in str(boundary["partition-profiles"])
     assert "192.0.2.10" in str(boundary["lpar-netboot"])
     settings = Path(".env")
     settings.write_text(settings.read_text().replace("disposable", "different"))
@@ -1310,8 +1318,13 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
         assert command.run_window(plan, execution) is (not fault)
     assert calls["partition-profiles-arm"] == [
         "scripts/live_profiles.py",
-        "--partition-lifecycle",
+        "--core",
     ]
+    assert calls["partition-profiles-preflight"][-1] == "partition-profiles-core"
+    assert (
+        Path(calls["partition-profiles-recovery"][-1]).name
+        == "test-results-partition-profiles-core.json"
+    )
     assert list(calls)[:4] == [
         "partition-profiles-preflight",
         "partition-profiles-arm",

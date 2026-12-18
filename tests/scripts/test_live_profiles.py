@@ -69,7 +69,16 @@ def test_partition_lifecycle_flag_dispatches_only_its_explicit_named_arm(monkeyp
         runner, "_run_from_arguments", lambda argv: seen.append(argv) or 0
     )
     assert wrapper.main(["--partition-lifecycle"]) == 0
-    assert seen == [["--group", "partition-profiles"]]
+    assert wrapper.main(["--core"]) == 0
+    with pytest.raises(SystemExit):
+        wrapper.main(["--core", "--partition-lifecycle"])
+    with pytest.raises(SystemExit):
+        wrapper.main(["--co"])
+    assert seen == [
+        ["--group", "partition-profiles"],
+        ["--group", "partition-profiles-core"],
+    ]
+    assert runner.SUBTASK_GROUPS["partition-profiles-core"] == [46]
     assert runner.SUBTASK_GROUPS["partition-profiles"] == [46]
     assert runner.SUBTASK_GROUPS["partition-profile-contract"] == [45]
     assert runner.SUBTASKS[46].__module__.endswith(".partition_profiles")

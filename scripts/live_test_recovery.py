@@ -660,10 +660,12 @@ def main(argv: list[str] | None = None) -> int:
         result = delegate(args, parser)
         if result is not None:
             return result
-    from live_test import st42_history
+    from live_test import profile_evidence, st42_history
 
     custody_error = None
     try:
+        if args.results.name == profile_evidence.arm.CORE_RESULT:
+            profile_evidence.reserve_recovery(args.results)
         document = st42_history.read_result(args.results)
     except st42_history.CustodyError as error:
         # Untrusted custody forbids resolving the reservation, not the
@@ -677,6 +679,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if "dlpar_attempt" in document:
         parser.error("ST39 running guest recovery requires --dlpar-sha256")
+    if profile_evidence.selected(args.results, document):
+        if (
+            custody_error
+            or st42_history.core_selection(args.results, document)
+            or st42_history.conventional(args.results)
+        ):
+            return 2
+        return profile_evidence.recover(args.results, document)
     st42 = _st42_verdict(document, args.results, custody_error)
     if st42 is not None:
         return st42

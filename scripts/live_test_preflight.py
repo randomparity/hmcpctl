@@ -695,11 +695,22 @@ def _profile_artifacts_verdict(config: live_config.LiveTestConfig) -> ArmVerdict
     )
 
 
-def _partition_profiles_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+def _partition_profiles_verdict(
+    config: live_config.LiveTestConfig, *, core=False
+) -> ArmVerdict:
+    group = partition_profiles.CORE_GROUP if core else partition_profiles.GROUP
     try:
-        partition_profiles.configured(config)
+        partition_profiles.configured(config, core=core)
     except (ValueError, TypeError) as exc:
-        return ArmVerdict("partition-profiles", False, str(exc), (), config.system_name)
+        return ArmVerdict(group, False, str(exc), (), config.system_name)
+    if core:
+        return ArmVerdict(
+            group,
+            True,
+            "owned inactive disposable LPAR and exclusive writers required; configuration only",
+            (partition_profiles.boundary(config),),
+            config.system_name,
+        )
     return ArmVerdict(
         "partition-profiles",
         True,
@@ -1241,6 +1252,9 @@ _ARM_VERDICTS = {
     "profile-artifacts": _profile_artifacts_verdict,
     "system-profiles": _system_profiles_verdict,
     "partition-profiles": _partition_profiles_verdict,
+    partition_profiles.CORE_GROUP: functools.partial(
+        _partition_profiles_verdict, core=True
+    ),
     "partition-profile-contract": _profile_contract_verdict,
     "vios-backup": _vios_backup_verdict,
     "lpar-config": _lpar_config_verdict,
@@ -1322,6 +1336,7 @@ _ARM_TEMPLATE_FIELDS = {
     storage_resize.GROUP: ("lp3_name", "vdisk_volume_group_name"),
     "vios-backup": ("lp3_name",),
     "partition-profiles": ("protected_lpar_names",),
+    partition_profiles.CORE_GROUP: ("protected_lpar_names",),
     "lpar-memory-move": _MOVE_FIELDS,
     "lpar-processor-move": _MOVE_FIELDS,
     "lpar-memory-statistics": ("lp3_name", "protected_lpar_names"),
@@ -1645,6 +1660,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         else:
             credentials_ok, present = _check_credentials()
+        if config and args.group in runner.profile_evidence.GROUPS:
+            try:
+                runner.validate_profile_settings(
+                    args.group, runner.evidence.read_environment()
+                )
+            except ValueError as error:
+                print(error)
+                return 1
     verdicts = (
         arm_verdicts(config, args.group)
         if config is not None and credentials_ok
@@ -1737,16 +1760,20 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"credentials    {'OK  ' if credentials_ok else 'FAIL'}  {detail or 'connection settings unresolved'}"
     )
-    # Reported, never gated: the variable is opt-in and a run starts either way
-    # (#875). It is on its own row because `MISSING` on the credentials row read
-    # as a defect to fix, which is what made the runner demand it.
+    # Standalone runs retain #875's optional schema. Core release evidence
+    # requires an explicit version before the operator authorizes writes.
+    core_profile = args.group == partition_profiles.CORE_GROUP
+    requirement = "required" if core_profile else "optional"
     presence = "set" if env_var_value("HMC_SCHEMA_VERSION") else "not set"
     print(
-        f"schema version INFO  HMC_SCHEMA_VERSION={presence} — optional; recorded "
+        f"schema version INFO  HMC_SCHEMA_VERSION={presence} — {requirement}; recorded "
         "so a run's evidence names its request environment (docs/compatibility.md)"
     )
     if verdicts:
         _print_arms(verdicts, envelopes, provision_vlan)
+        if core_profile and not verdicts[0].runnable:
+            print("Core ST46 refused — correct the selected profile configuration")
+            return 1
 
     if config is None or not credentials_ok:
         print("\nthe runner would not start — fix the FAIL rows above")

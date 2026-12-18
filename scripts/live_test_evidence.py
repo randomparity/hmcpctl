@@ -426,9 +426,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {args.results} is not a results document", file=sys.stderr)
         return 1
 
-    from live_test import st42_history
+    from live_test import profile_evidence, st42_history
 
-    if st42_history.core_selection(args.results, document):
+    if st42_history.core_selection(args.results, document) or profile_evidence.selected(
+        args.results, document
+    ):
         import hardware_matrix
 
         try:

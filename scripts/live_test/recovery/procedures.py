@@ -203,12 +203,6 @@ def recover_document_group(
         )
         return 2
     protocols = {
-        "partition-profiles": (
-            "partition_profiles",
-            "partition-profiles recovery unreadable",
-            "partition-profiles recovery",
-            "CLEAN: partition-profile original baseline and terminal sequence confirmed",
-        ),
         "partition-profile-contract": (
             "profile_contract_run",
             "profile contract recovery",

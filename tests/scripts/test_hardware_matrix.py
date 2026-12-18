@@ -6,6 +6,7 @@ import copy
 import importlib
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -1781,7 +1782,11 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         requirements.append(
             {"operation": operation, "scenario": scenario, "assertions": [assertion]}
         )
-        if group in {"vmedia", "storage"} or int(subtask) in {10, 12, 39}:
+        if group in {"vmedia", "storage", "partition-profiles"} or int(subtask) in {
+            10,
+            12,
+            39,
+        }:
             continue
         tool = next(
             name
@@ -1819,8 +1824,13 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         matrix.generate_matrix(guest.results, root)
     await guest.recover()
     storage = await _release_storage_matrix(monkeypatch, matrix, root)
+    from test_live_partition_profiles_arm import release_profile_matrix
+
+    profile = await release_profile_matrix(monkeypatch, matrix, root)
     matrices = [
-        storage
+        profile
+        if group == "partition-profiles"
+        else storage
         if group == "storage"
         else matrix.generate_matrix(
             guest.results
@@ -1834,6 +1844,15 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     assert coverage["matrices"] == matrices
     assert "unfiltered" not in json.dumps(coverage)
 
+    for field, value in (
+        ("group", "partition-profiles"),
+        ("outcomes", profile["outcomes"][:-1]),
+        ("observations", profile["observations"][:-1]),
+    ):
+        invalid = copy.deepcopy(matrices)
+        invalid[-2][field] = value
+        with pytest.raises(matrix.MatrixError):
+            matrix.qualify(selected, invalid, root)
     _check_storage_requirements(matrix, root, selected, matrices)
     _check_storage_outcomes(matrix, root, selected, matrices)
     _check_guest_requirements(matrix, root, selected, matrices, guest.digest)
@@ -1894,7 +1913,7 @@ def _check_profile_and_netboot_requirements(matrix, root, selected, matrices):
             ("cleanup", "not-required"),
         ):
             altered = copy.deepcopy(matrices)
-            altered[index]["observations"][0][key] = value
+            altered[index]["observations"][-2 if index == -2 else 0][key] = value
             with pytest.raises(matrix.MatrixError):
                 matrix.qualify(selected, altered, root)
         for key, value in (("tested_commit", "b" * 40), ("partial", True)):
@@ -2135,3 +2154,252 @@ def _check_storage_requirements(matrix, root, selected, matrices):
                 attach["cleanup"] = "not-required"
         with pytest.raises(matrix.MatrixError):
             matrix.qualify(selected, altered, root)
+
+
+def _damage_profile_run(document, service, fault, sidecar, observed):
+    from test_live_partition_profiles_arm import F, fresh_xml
+
+    if fault == "job":
+        service.terminal_xml = fresh_xml("wrong")
+    elif fault == "baseline":
+        service.etags[F] = "foreign"
+    elif fault == "sidecar":
+        sidecar.write_bytes(observed + b" ")
+    else:
+        _damage_saved_profile(document, fault)
+
+
+_OTHER_UUID = "88888888-8888-4888-8888-888888888888"
+_PROFILE_SELECTOR_FAULTS = {
+    "target_uuid": {"partition_profile_target": _OTHER_UUID},
+    "target_name": {"partition_profile_target": "other"},
+    "system_uuid": {"system_name": _OTHER_UUID},
+    "system_name": {"system_name": "other"},
+    "kind": {"partition_profile_kind": "VirtualIOServer"},
+}
+
+
+def _damage_saved_profile(document, fault):
+    from test_live_partition_profiles_arm import arm
+
+    journal = document["artifacts"]["partition_profile_lifecycle"]
+    if fault == "foreign":
+        document["artifacts"]["st42_attempt"] = "foreign"
+    elif fault == "group":
+        document["run"]["group"] = "profiles"
+    elif fault == "selection":
+        journal["group"] = arm.GROUP
+    elif fault == "activity":
+        document["results"].pop()
+    elif fault.startswith("original_"):
+        _damage_profile_baseline(journal, fault)
+    elif fault == "partial":
+        document["run"]["partial"] = True
+    else:
+        _damage_saved_identity(document, fault)
+
+
+def _damage_profile_baseline(journal, fault):
+    before = journal["before"]
+    if fault == "original_document":
+        del before["profiles"][0]["raw"]
+    elif fault == "original_identity":
+        before["profiles"][0]["raw"] = journal["created"]["raw"]
+    elif fault == "original_inner":
+        _damage_profile_xml(before["profiles"][0], fault)
+    elif fault == "original_system":
+        before["system_name"] = " "
+    elif fault == "original_default":
+        del before["resource"]["DefaultProfileName"]
+    else:
+        before["resource"]["LastActivatedProfile"] = "unknown"
+
+
+def _damage_profile_xml(row, fault):
+    import xml.etree.ElementTree as ET
+
+    from lpar.test_partition_profiles import field
+
+    from hmcpctl.documents.partition_profile import _parse_profile_document
+
+    root, profile = _parse_profile_document(row["raw"])
+    if fault == "original_inner":
+        field(profile, "Metadata/Atom/AtomID").text = _OTHER_UUID
+    elif fault == "mixed_setting":
+        setting = field(profile, "SettingID")
+        ET.SubElement(setting, setting.tag).text = "other"
+    else:
+        atom = field(profile, "Metadata/Atom")
+        atom.remove(field(atom, "AtomCreated"))
+    row["raw"] = ET.tostring(root, encoding="unicode")
+
+
+def _damage_saved_identity(document, fault):
+    journal = document["artifacts"]["partition_profile_lifecycle"]
+    if fault in _PROFILE_SELECTOR_FAULTS:
+        document["config"].update(_PROFILE_SELECTOR_FAULTS[fault])
+    elif fault == "owner":
+        journal["before"]["resource"]["Description"] = ""
+    elif fault in {"mixed_setting", "missing_created"}:
+        _damage_profile_xml(journal["created"], fault)
+    elif fault == "missing_document":
+        del journal["created"]["raw"]
+    elif fault == "list":
+        profiles = document["results"][0]["data"]["profiles"]
+        profiles.append(profiles[0])
+    elif fault == "read":
+        del document["results"][1]["data"]
+    elif fault == "stale":
+        document["results"][1]["data"]["etag"] = "foreign"
+    else:
+        assert fault == "readback"
+        journal["created"]["setting_id"] = "different"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "list",
+        "read",
+        "stale",
+        "foreign",
+        "job",
+        "baseline",
+        "group",
+        "selection",
+        "activity",
+        "partial",
+        "readback",
+        "original_document",
+        "original_identity",
+        "original_system",
+        "original_inner",
+        "original_default",
+        "original_current",
+        "missing_document",
+        "missing_created",
+        "mixed_setting",
+        "target_uuid",
+        "target_name",
+        "system_uuid",
+        "system_name",
+        "kind",
+        "owner",
+        "sidecar",
+    ],
+)
+def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidate):
+    hardware_matrix = _matrix(monkeypatch)
+    from live_test import evidence
+    from test_live_partition_profiles_arm import F, wrapper_run
+
+    root, _ = candidate
+    service, path, run, recover = wrapper_run(monkeypatch, tmp_path, root)
+    assert run() == 0
+    raw = path.read_bytes()
+    sidecar = evidence.observations_path(str(path))
+    observed = sidecar.read_bytes()
+    original = service.terminal_xml
+    document = json.loads(raw)
+    _damage_profile_run(document, service, fault, sidecar, observed)
+    if document != json.loads(raw):
+        path.write_text(json.dumps(document))
+    service.hmc.reset_mock()
+    assert recover() == 2
+    if fault not in {"job", "baseline"}:
+        assert not service.hmc.mock_calls
+    path.write_bytes(raw)
+    sidecar.write_bytes(observed)
+    service.terminal_xml = original
+    service.etags[F] = "e1"
+    assert recover() == 2
+    with pytest.raises(hardware_matrix.MatrixError):
+        hardware_matrix.generate_matrix(path, root)
+
+
+def _deny_profile_writes(patch):
+    original_open = os.open
+    original_path_open = Path.open
+
+    def read_only(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+            raise OSError("read-only storage")
+        return original_open(path, flags, *args, **kwargs)
+
+    def read_only_path(path, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in "wax+"):
+            raise OSError("read-only storage")
+        return original_path_open(path, mode, *args, **kwargs)
+
+    patch.setattr(os, "open", read_only)
+    patch.setattr(Path, "open", read_only_path)
+
+
+def _fail_profile_sync(patch, fault, path, receipt):
+    sync = os.fsync
+    failures = []
+
+    def fail_after_replace(fd):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode) or not path.exists():
+            return sync(fd)
+        if fault == "receipt":
+            complete = receipt.exists() and "results" in json.loads(receipt.read_text())
+        else:
+            complete = json.loads(path.read_text())["run"]["partial"] is False
+        if complete:
+            failures.append(fd)
+            _deny_profile_writes(patch)
+            raise OSError("directory sync failed after replacement")
+        sync(fd)
+
+    patch.setattr(os, "fsync", fail_after_replace)
+    return failures
+
+
+@pytest.mark.parametrize("fault", ["report", "receipt", "standalone"])
+def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate, fault):
+    hardware_matrix = _matrix(monkeypatch)
+    import live_test_evidence
+    from live_test import profile_evidence
+    from test_live_partition_profiles_arm import wrapper_run
+
+    root, _ = candidate
+    monkeypatch.setattr(hardware_matrix, "ROOT", root)
+    kind = "LogicalPartition" if fault == "standalone" else None
+    service, path, run, recover = wrapper_run(monkeypatch, tmp_path, root, kind)
+    receipt = path.with_name(profile_evidence.RECEIPT)
+    if fault == "receipt":
+        assert run() == 0
+    with monkeypatch.context() as patch:
+        failures = _fail_profile_sync(patch, fault, path, receipt)
+        if fault == "receipt":
+            assert recover() == 2
+        else:
+            assert run() == 1
+    assert failures
+    service.hmc.reset_mock()
+    assert recover() == 2
+    assert not service.hmc.mock_calls
+    pending = path.with_name(path.stem + "-st46-pending.json")
+    assert json.loads(pending.read_text()) == {"held": True}
+    assert json.loads(path.read_text())["run"]["partial"] is False
+    with pytest.raises(hardware_matrix.MatrixError):
+        hardware_matrix.generate_matrix(path, root)
+    assert live_test_evidence.main([str(path)]) == 1
+
+
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+def test_standalone_proof(monkeypatch, tmp_path, kind, candidate):
+    _matrix(monkeypatch)
+    from test_live_partition_profiles_arm import wrapper_run
+
+    root, _ = candidate
+    service, path, run, recover = wrapper_run(monkeypatch, tmp_path, root, kind)
+    monkeypatch.delenv("HMC_SCHEMA_VERSION")
+    assert run() == 0
+    assert len(service.jobs) == 4
+    assert recover() == 0
+    document = json.loads(path.read_bytes())
+    document["results"][2]["data"] = {}
+    path.write_text(json.dumps(document))
+    assert recover() == 2

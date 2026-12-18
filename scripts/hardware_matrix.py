@@ -16,6 +16,8 @@ from typing import Any
 
 import hardware_history as history
 from capability_evidence import registry, schema
+from live_test import profile_evidence
+from live_test.arms import partition_profiles as profiles
 from live_test.arms import running_guest, storage
 from live_test.arms import storage_lifecycle as disks
 
@@ -387,6 +389,33 @@ def _validate_observation_outcomes(value: dict[str, Any]) -> None:
         coordinates[coordinate] -= 1
 
 
+def _validate_core_profiles(value):
+    from live_test import runner
+
+    expected = profile_evidence.CORE_OPERATIONS
+    require(
+        value["outcomes"]
+        == [{"operation": op, "subtask": 46, "status": "PASS"} for op in expected]
+        and [r["operation"] for r in value["observations"]] == list(expected),
+        "inconsistent core profile activity",
+    )
+    for row in value["observations"]:
+        operation = row["operation"]
+        action = operation.split(".")[1]
+        tool = f"hmc_{action}_partition_profile" + ("s" if action == "list" else "")
+        required = {"original-baseline-restored"}
+        if action == "save_current":
+            required.add("fresh-profile-saved")
+        require(
+            row["scenario"] == profiles.SCENARIO
+            and row["id"] == runner._observation_id(46, tool)
+            and row["result"] == "passed"
+            and row["cleanup"] == "passed"
+            and set(row["assertions"]) == required,
+            "inconsistent core profile assertions",
+        )
+
+
 def validate_matrix(document: object) -> dict[str, Any]:
     value = fields(
         document,
@@ -477,6 +506,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
     _validate_observation_outcomes(value)
     if value["group"] == disks.CORE_GROUP:
         _validate_core_storage(value)
+    if value["group"] == profiles.CORE_GROUP:
+        _validate_core_profiles(value)
     return value
 
 
@@ -536,7 +567,13 @@ def qualify(
             "matrix is not complete clean exact-candidate evidence",
         )
         require(value["group"] != "storage", "full storage cannot qualify a release")
-        arm = "storage" if value["group"] == disks.CORE_GROUP else value["group"]
+        require(
+            value["group"] != profiles.GROUP,
+            "full profile lifecycle cannot qualify a release",
+        )
+        arm = {disks.CORE_GROUP: "storage", profiles.CORE_GROUP: profiles.GROUP}.get(
+            value["group"], value["group"]
+        )
         require(
             arm in plan["arms"] and arm not in arms,
             "matrix arm is unselected or repeated",
@@ -565,7 +602,8 @@ def qualify(
                 ]
                 if proof["scenario"] == scenario:
                     require(
-                        value["group"] == arm
+                        value["group"]
+                        == (profiles.CORE_GROUP if arm == profiles.GROUP else arm)
                         and proof["id"] == identifier
                         and proof["cleanup"] == "passed"
                         and set(assertions) <= set(proof["assertions"]),
@@ -1005,6 +1043,18 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     rows = document.get("results")
     require(isinstance(rows, list), "results rows must be an array")
     sidecar = results.with_name(results.stem + "-observations.json")
+    if profile_evidence.selected(results, document):
+        try:
+            profile_evidence.check_files(results, recovered=True)
+        except (
+            KeyError,
+            IndexError,
+            AttributeError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise MatrixError("incomplete ST46 profile proof") from exc
     if st42_history.core_selection(results, document):
         try:
             st42_history.validate_core_storage(results, document)
