@@ -22,6 +22,7 @@ from lpar.test_partition_profile_operations import (
 from lpar.test_partition_profiles import field
 
 from hmcpctl.documents.partition_profile import ProfilePatch
+from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.profiles import core as domain
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
@@ -45,7 +46,7 @@ def environment(monkeypatch, request):
     return make_environment(monkeypatch, request.param)
 
 
-def make_environment(monkeypatch, kind):
+def make_environment(monkeypatch, kind, create_xml=fresh_xml):
     service = NativeService(kind)
     service.parent["PartitionState"] = "not activated"
     service.hmc.__aenter__.return_value = service.hmc
@@ -72,7 +73,7 @@ def make_environment(monkeypatch, kind):
             "hmc_delete_partition_profile": domain.delete_partition_profile,
         }
         if tool == "hmc_save_current_partition_profile" and not args.get("overwrite"):
-            service.terminal_xml = fresh_xml(args["name"])
+            service.terminal_xml = create_xml(args["name"])
         tool = tool.replace("vios_partition_profile", "partition_profile")
         if "vios_name_or_uuid" in args:
             args["lpar_name_or_uuid"] = args.pop("vios_name_or_uuid")
@@ -350,8 +351,10 @@ RESULT = "test-results-partition-profiles-core.json"
 OWNER = "[hmcpctl owner:hmcpctl created:2026-10-26]"
 
 
-def core_environment(monkeypatch):
-    service, state, saved = make_environment(monkeypatch, "LogicalPartition")
+def core_environment(monkeypatch, create_xml=fresh_xml):
+    service, state, saved = make_environment(
+        monkeypatch, "LogicalPartition", create_xml
+    )
     service.parent["Description"] = OWNER
     state.group = CORE
     state.config = replace(state.config, partition_profile_memory_mib=0)
@@ -628,3 +631,44 @@ def test_observation_configuration_precedes_st46(
     group = arm.GROUP if kind else CORE
     assert live_test_preflight.main(["--group", group, "--skip-hardware"]) == 1
     assert "ST46 observations" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", [True, False])
+async def test_bound_three_field_create_is_standalone_only(monkeypatch, core):
+    def three_fields(name):
+        extra = "".join(
+            f"<JobParameter><ParameterName>{key}</ParameterName><ParameterValue/></JobParameter>"
+            for key in ("result", "detailedStatus")
+        )
+        return fresh_xml(name).replace("</Results>", extra + "</Results>")
+
+    service, state, _ = (
+        core_environment(monkeypatch, three_fields)
+        if core
+        else make_environment(monkeypatch, "LogicalPartition", three_fields)
+    )
+    if core:
+        with pytest.raises(ValueError, match="fresh profile job"):
+            await arm.exercise_partition_profiles(None, state)
+        assert not [c for c in service.calls if c[0] == "DELETE"]
+        return
+    await arm.exercise_partition_profiles(None, state)
+    doc = document(state)
+    assert len(service.jobs) == 4
+    assert set(service.docs) == {F, G}
+    await arm.recover_document(state.hmc_config, doc)
+    original = service.terminal_xml
+    for old, new in (
+        ("SaveCurrentConfig", "Other"),
+        (state.artifacts.partition_profile_lifecycle["name"], "wrong"),
+        ("<ParameterValue/>", '<ParameterValue errorData="failed"/>'),
+        ("<TargetUuid>", "<TargetUuid>other"),
+        ("<JobID>", "<JobID>other"),
+        ("<ParameterValue/>", "<ParameterValue>failed</ParameterValue>"),
+        (">0<", ">9<"),
+    ):
+        service.terminal_xml = original.replace(old, new)
+        assert service.terminal_xml != original
+        with pytest.raises((ValueError, HMCError)):
+            await arm.recover_document(state.hmc_config, doc)

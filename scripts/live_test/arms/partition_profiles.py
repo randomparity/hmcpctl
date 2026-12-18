@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+from copy import deepcopy
 from typing import Any
 
 from hmcpctl.client.client_profiles import (
@@ -83,6 +84,21 @@ def _matches(selector, uuid, name):
     return selector == name
 
 
+def _check_core_target(hmc_config, config, target):
+    if not (
+        _matches(config.system_name, target.system, target.cli)
+        and _matches(config.partition_profile_target, target.uuid, target.name)
+    ):
+        raise ValueError("ST46 resolved target differs from authorized selection")
+    description = domain._text(target.resource.get("Description"))
+    if (
+        not description.isprintable()
+        or description.count("[hmcpctl") != 1
+        or parse_lpar_ownership_owner(description) != (hmc_config.agent_id or "hmcpctl")
+    ):
+        raise ValueError("core ST46 requires one matching ownership stamp")
+
+
 async def snapshot(hmc_config, config, *, core=False):
     configured(config, core=core)
     pinned = hmc_config.model_copy(update={"port": hmc_config.port})
@@ -101,19 +117,8 @@ async def snapshot(hmc_config, config, *, core=False):
             raise ValueError(
                 "partition-profiles requires an inactive unprotected target"
             )
-        if core and not (
-            _matches(config.system_name, target.system, target.cli)
-            and _matches(config.partition_profile_target, target.uuid, target.name)
-        ):
-            raise ValueError("ST46 resolved target differs from authorized selection")
-        description = domain._text(target.resource.get("Description"))
-        if core and (
-            not description.isprintable()
-            or description.count("[hmcpctl") != 1
-            or parse_lpar_ownership_owner(description)
-            != (hmc_config.agent_id or "hmcpctl")
-        ):
-            raise ValueError("core ST46 requires one matching ownership stamp")
+        if core:
+            _check_core_target(hmc_config, config, target)
         if domain._text(target.resource.get("CurrentProfileSync")) not in {
             "Disabled",
             "Suspended",
@@ -489,9 +494,42 @@ def _check_create_witness(hmc, journal, outcome):
     )
 
 
+class _StandaloneSave(domain._FreshSave):
+    """Check the standalone CLI result fields separately from the fresh save binding."""
+
+    def inspect_root(self, root):
+        super().inspect_root(root)
+        if self.matched or not self.correlated or not self.consistent:
+            return
+        # Validate the original three fields before projecting a copy for the
+        # existing one-field classifier. Keep the actual job readback intact.
+        copy = deepcopy(root)
+        web = f"{{{domain.WEB_NS}}}"
+        results = copy.find(
+            f"{{{domain.ATOM_NS}}}content/{web}JobResponse/{web}Results"
+        )
+        if results is None:
+            return
+        domain.require_element_content(results)
+        parameters = domain._prior_result_parameters(results, domain.WEB_NS)
+        if len(parameters) != 3:
+            return
+        for item in parameters:
+            if any(
+                not node.tag.startswith(web)
+                or node.attrib.keys() - {"kb", "kxe", "schemaVersion"}
+                for node in item.iter()
+            ):
+                raise ValueError("unexpected standalone profile result metadata")
+            if item.findtext(web + "ParameterName") in {"result", "detailedStatus"}:
+                results.remove(item)
+        super().inspect_root(copy)
+
+
 async def _confirm_create(hmc, journal, outcome):
     ident = outcome["job"]["job_id"]
-    fresh = domain._FreshSave(ident, journal["before"]["partition"], journal["name"])
+    reader = _StandaloneSave if journal["group"] == GROUP else domain._FreshSave
+    fresh = reader(ident, journal["before"]["partition"], journal["name"])
     entry = await fresh.read(hmc)
     domain._job_identity(hmc, entry, ident)
     if not fresh.matched:
