@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from contextlib import nullcontext
@@ -17,7 +18,7 @@ from live_connection import offline_hmc_config
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
 from live_test import config as live_config  # noqa: E402
-from live_test import observation, runner  # noqa: E402
+from live_test import observation, runner, st42_history  # noqa: E402
 from live_test.arms import storage, storage_lifecycle  # noqa: E402
 
 ABSENT_POOL = UUID("00000000-0000-4000-8000-000000000000")
@@ -405,11 +406,22 @@ async def test_client_refusal(arm, reply):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["success", "lost", "failed", "cleanup", "pending", "incomplete"]
+    "case",
+    [
+        "success",
+        "lost",
+        "failed",
+        "cleanup",
+        "pending",
+        "incomplete",
+        "detach",
+        "retry",
+    ],
 )
 async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
     state, hmc = arm
-    if case == "lost":
+    hmc.detach_fails = case == "detach"
+    if case in {"lost", "retry"}:
         hmc.client_reads = [("PASS", CLIENT + "\r\n"), ("PASS", CLIENT[:-1] + "0")]
     hmc.attach_map_fails = case == "failed"
     hmc.lose_cleanup_reply = case == "cleanup"
@@ -427,10 +439,9 @@ async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
     monkeypatch.setitem(runner.SUBTASKS, 40, disk)
     monkeypatch.setitem(runner.SUBTASKS, 42, group)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(runner.evidence, "repository_root", lambda: None)
     monkeypatch.setattr(runner, "served_client", nullcontext)
     monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
-    report = tmp_path / "results.json"
+    report = tmp_path / "test-results-storage.json"
     await runner.main(
         group="storage",
         config=state.config,
@@ -442,13 +453,83 @@ async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
     rows = result["results"]
     if case != "success":
         assert any(r["subtask"] == 42 and r["status"] == "SKIP" for r in rows)
+    if case == "retry":
+        await _retry_without_identity(state, hmc, report, monkeypatch)
+    elif case in {"lost", "detach"}:
+        await _recover_storage(hmc, report, case, monkeypatch)
+    elif case != "success":
+        assert st42_history.kind(report, result) == "legacy-skip"
+    if case == "pending":
+        _reject_contradictions(report, result)
     if case == "cleanup":
         assert sum(r["subtask"] == 40 and r["result"] == "passed" for r in rows) == 5
         assert any(r["subtask"] == 40 and r["status"] == "FAIL" for r in rows)
         assert result["artifacts"]["storage_disk_name"] is None
-    if case == "lost":
-        assert "hmc_create_virtual_disk" in _mutations(hmc)
-        assert "hmc_attach_disk_to_lpar" not in _mutations(hmc)
+
+
+async def _recover_storage(hmc, report, case, monkeypatch):
+    import live_test_recovery as recovery
+
+    assert "hmc_create_virtual_disk" in _mutations(hmc)
+    assert "hmc_attach_disk_to_lpar" not in _mutations(hmc)
+    monkeypatch.setattr(runner, "_bootstrap_config", offline_hmc_config)
+    hmc.calls.clear()
+    code = await asyncio.to_thread(recovery.main, ["--results", str(report)])
+    assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
+    assert any("lshwres" in str(args) for _, args in hmc.calls)
+    assert {
+        args.get("lpar_name_or_uuid")
+        for t, args in hmc.calls
+        if t == "hmc_list_storage_mappings"
+    } == {None, LPAR}
+    assert code == (1 if case == "detach" else 0)
+
+
+async def _retry_without_identity(state, hmc, report, monkeypatch):
+    async def failed_refresh(_state, client, tool, **kwargs):
+        if tool == "hmc_get_lpar":
+            return "FAIL", _failure("identity unavailable")
+        return await hmc.call(client, tool, **kwargs)
+
+    assert json.loads(report.read_text())["artifacts"]["lp3_uuid"] == LPAR_UUID
+    monkeypatch.setattr(runner.RunState, "call", failed_refresh)
+    hmc.calls.clear()
+    await runner.main(
+        group="storage",
+        config=state.config,
+        hmc_config=offline_hmc_config(),
+        results_path=str(report),
+    )
+    assert not _mutations(hmc)
+    assert json.loads(report.read_text())["artifacts"]["lp3_uuid"] is None
+
+
+def _reject_contradictions(report, result):
+    for conflict in (
+        {"storage_disk_name": None},
+        {"st42_checkpoint": {"phase": "create"}},
+        {"storage_volume_group_name": "hpvg12345678"},
+    ):
+        with pytest.raises(ValueError):
+            st42_history.kind(
+                report, result | {"artifacts": result["artifacts"] | conflict}
+            )
+    rows = result["results"]
+    skip = rows[-1]
+    counts = {"native_storage_dispatches": {"PUT": 1, "POST": 0, "DELETE": 0}}
+    with pytest.raises(ValueError):
+        st42_history.kind(report, result | {"results": [*rows[:-1], skip | counts]})
+    for number, tool in (
+        (42, "hmc_create_volume_group"),
+        (40, "hmc_run_command (scratch group cleanup)"),
+        (40, "scratch disk reservation"),
+        (40, "ST42 native storage dispatches"),
+    ):
+        activity = rows[-2] | {"tool": tool, "subtask": number, "result": "observed"}
+        with pytest.raises(ValueError):
+            st42_history.kind(
+                report, result | {"results": [*rows[:-1], activity, skip]}
+            )
 
 
 @pytest.mark.asyncio

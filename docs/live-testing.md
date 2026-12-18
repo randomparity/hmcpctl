@@ -873,7 +873,7 @@ partition. Subtask 3 reads the inventory before the disk and scratch group cycle
   periods or hyphens) for the system, partition and volume group. The group in
   `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` must have 1 GiB free. Before each disk
   creation, including attach, a fresh filtered `lssyscfg` read must return one
-  row matching the configured name and subtask 0 UUID with `Not Activated`
+  row matching the configured name and this run’s subtask 0 UUID with `Not Activated`
   and `resource_config=1`. A failed or uncertain check skips the cycle and
   stops subtask 40. The runner does not apply a profile.
 - **Lifecycle.** The arm reads its baselines: the group's free space, its logical
@@ -895,7 +895,10 @@ it expects to be refused.
 **Scratch volume group (subtask 42, #1370).** In a full storage run, this step
 requires verified passes for create, map, detach, delete and attach. A failed
 or skipped subtask 40 call or a pending disk blocks it even if a later read
-looks clean. Separate subtask 42 and volume-group runs retain their own guards.
+looks clean. Run recovery even after this skip. It checks for disks, mappings
+and server adapters independently. Conflicting group activity or reservation
+evidence leaves recovery unresolved. Separate subtask 42 and volume-group runs
+retain their own guards.
 
 The scratch group step is disabled unless both
 optional `.env` settings are supplied: `LIVE_TEST_SCRATCH_PV_NAME=hdisk<n>` and

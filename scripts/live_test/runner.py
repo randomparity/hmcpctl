@@ -136,6 +136,7 @@ from live_test.arms.provisioning import (
 from live_test.arms.sriov import exercise_sriov_assignment
 from live_test.arms.storage import inventory_storage
 from live_test.arms.storage_lifecycle import (
+    DISK_INCOMPLETE,
     disk_lifecycle_complete,
     exercise_disk_lifecycle,
 )
@@ -1334,6 +1335,11 @@ async def _execute_run(
                 return 1
             break
 
+    full_storage = group == "storage" and subtask_filter is None
+    if full_storage:
+        # A failed ST0 refresh must not leave a previous run's UUID in force.
+        state.artifacts.lp3_uuid = None
+
     def write_results(partial: bool) -> None:
         evidence.write_results(
             Path(results_path),
@@ -1388,15 +1394,12 @@ async def _execute_run(
                 for n in tasks:
                     if (
                         n == 42
-                        and group == "storage"
-                        and subtask_filter is None
-                        and not disk_lifecycle_complete(state)
-                    ):
-                        state.skip(
-                            n,
-                            "scratch volume group",
-                            "ST40 completion and cleanup required",
+                        and full_storage
+                        and not disk_lifecycle_complete(
+                            state.results, state.artifacts.storage_disk_name
                         )
+                    ):
+                        state.skip(n, "scratch volume group", DISK_INCOMPLETE)
                         continue
                     fn = SUBTASKS.get(n)
                     if fn:
