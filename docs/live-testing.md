@@ -220,8 +220,11 @@ profile and entering firmware with a normal activation cannot supply those proof
 The offline matrix test
 `test_source_backed_release_route_qualifies_only_complete_generated_evidence`
 covers the 45 operations with these arms. It uses
-`round2`, `vmedia`, `sriov`, `dedicated`, `network`, `lpar-config`, `storage`,
+`round2`, `network`, `vmedia`, `sriov`, `dedicated`, `lpar-config`, `storage`,
 `lpar-power`, `logical-workflow`, `partition-profiles` and `lpar-netboot`.
+The release window runs selected arms in its own order. When selected, network
+runs immediately after round2 and before vmedia, sriov and dedicated. ST9 still
+checks applied resources independently before mutation.
 Check every arm's runbook and mutation list before authorizing the window. Require
 nonempty reference codes on the inventory target, a supported disposable ISO and
 restorable boot order, scratch capacity, same-system dedicated configuration with three eligible unpinned slots, and
@@ -670,12 +673,19 @@ operations (#629). Subtask 2 only reads. Subtask 9 runs only in this arm; round2
 and `all` skip it. Each round trip reads its own baseline first, re-reads after
 every change whatever the call returned, and verifies restoration:
 
-- **Preconditions.** The test partition must read `Not Activated`, or nothing is
-  changed. Before mutation the arm resolves both the managed system and scoped
-  partition UUIDs. A collision must report a coded refusal of the intended PUT
-  (HTTP 400 or 409). The unknown adapter probe requires the matching DELETE
-  and HTTP 404. The label probes require a completed nonzero SSH exit and the
-  expected coded response. Other diagnostics fail the probe.
+- **Preconditions.** Before mutation, the filtered `lssyscfg -r lpar` read must
+  return exactly one row for the configured name with a positive partition ID,
+  state `Not Activated` and `resource_config` equal to `1`. The arm also resolves
+  the managed system and scoped partition UUIDs. A collision requires a coded
+  refusal of the intended PUT (HTTP 400 or 409). The duplicate VLAN probe also
+  accepts HTTP 500 REST019E with the single bracketed HSCL3685 for the selected
+  VLAN and unique switch name, omitting a terminal `(Default)` inventory suffix.
+  The independent network listing must remain unchanged before adapter creation.
+  The unknown adapter probe requires HTTP 404 on the exact DELETE for the absent
+  UUID, either bare or with the REST000B invalid-URL diagnostic, and an unchanged
+  independent adapter listing. Unexpected drift after a refusal stops automatic
+  cleanup for operator inspection. The label probes require a completed nonzero
+  SSH exit and the expected coded response. Other diagnostics fail the probe.
   The adapter and label round trips also need exactly one VIOS with a
   vSCSI server adapter toward the test partition (the serving VIOS); otherwise
   only the VLAN round trip runs. The test partition also needs an applied current

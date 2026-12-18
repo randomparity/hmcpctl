@@ -34,6 +34,7 @@ ARMS = {
     name: f"live_{name.replace('-', '_')}.py"
     for name in (
         "round2",
+        "network",
         "vmedia",
         "sriov",
         "dedicated",
@@ -42,7 +43,6 @@ ARMS = {
         "users",
         "vios-backup",
         "pcm",
-        "network",
         "lpar-config",
         "storage",
         "lpar-power",

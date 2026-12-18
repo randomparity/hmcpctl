@@ -149,7 +149,7 @@ class FakeHMC:
     def _hmc_run_command(self, kwargs):
         cmd = kwargs["cmd"]
         if cmd.startswith("lssyscfg"):
-            return "PASS", f"3,{self.state}\n"
+            return "PASS", f"{LPAR},3,{self.state},1\n"
         if "--rsubtype scsi" in cmd:
             return "PASS", self.scsi or "No results were found.\n"
         return "FAIL", f"unscripted command {cmd}"
@@ -476,6 +476,37 @@ async def test_other_groups_skip_without_any_call(monkeypatch):
 
     assert hmc.calls == []
     assert not state.results
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "row",
+    [
+        None,
+        "",
+        "3,Not Activated",
+        "3,Not Activated,0",
+        "3,Not Activated,01",
+        "3,Not Activated,1 ",
+        "3,Not Activated,1,0",
+        "0,Not Activated,1",
+        ",Not Activated,1",
+        "x,Not Activated,1",
+        "3,Running,1",
+        f"3,Not Activated,1\n{LPAR},4,Not Activated,0",
+    ],
+)
+async def test_st9_requires_one_applied_partition(monkeypatch, row):
+    hmc = FakeHMC()
+    reply = f"{LPAR},{row}" if row is not None else "other,3,Not Activated,1"
+    monkeypatch.setattr(hmc, "_hmc_run_command", lambda kwargs: ("PASS", reply))
+    state = await _run(monkeypatch, hmc)
+    assert not state.observations
+    assert len(hmc.calls) == 1
+    assert hmc.calls[0][1]["cmd"] == (
+        f"lssyscfg -r lpar -m {SYSTEM} --filter lpar_names={LPAR} "
+        "-F name,lpar_id,state,resource_config"
+    )
 
 
 @pytest.mark.asyncio
@@ -1797,6 +1828,195 @@ async def test_rest_refusal_requires_exact_mutation(monkeypatch, tool, old, new)
         row["status"] == "FAIL" and row["tool"].startswith(tool + " (")
         for row in state.results
     )
+
+
+@pytest.fixture
+def observed_network(monkeypatch):
+    hmc = FakeHMC()
+    create = hmc._hmc_create_virtual_network
+    delete = hmc._hmc_delete_adapter
+
+    def put(kwargs):
+        if not kwargs["name"].endswith("-dup"):
+            return create(kwargs)
+        return "FAIL", _device_refusal(
+            "ToolError: Error calling tool 'hmc_create_virtual_network': "
+            f"PUT /rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualNetwork "
+            "failed (HTTP 500): REST019E Please find error details below\n"
+            "[HSCL3685 A virtual network already exists for virtual switch "
+            "ETHERNET0 and VLAN ID 3101.\n]"
+        )
+
+    def remove(kwargs):
+        if kwargs["adapter_uuid"] in hmc.adapters[kwargs["adapter_type"]]:
+            return delete(kwargs)
+        return "FAIL", _device_refusal(
+            "ToolError: Error calling tool 'hmc_delete_adapter': "
+            f"DELETE /rest/api/uom/LogicalPartition/{LPAR_ID}/ClientNetworkAdapter/"
+            f"{kwargs['adapter_uuid']} failed (HTTP 404): REST000B The URL presented "
+            "to the Management Console REST Web Services is not valid."
+        )
+
+    monkeypatch.setattr(hmc, "_hmc_create_virtual_network", put)
+    monkeypatch.setattr(hmc, "_hmc_delete_adapter", remove)
+    monkeypatch.setattr(
+        hmc,
+        "_hmc_list_virtual_switches",
+        lambda kwargs: (
+            "PASS",
+            [{"SwitchID": "0", "SwitchName": "ETHERNET0(Default)"}],
+        ),
+    )
+    return hmc
+
+
+@pytest.mark.asyncio
+async def test_st9_observed_refusals_require_restoration(monkeypatch, observed_network):
+    state = await _run(monkeypatch, observed_network)
+    assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
+    assert observed_network.networks == EXISTING
+    assert observed_network.adapters == _pre_existing()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "switches",
+    [
+        [{"SwitchID": "0"}],
+        [{"SwitchID": "0", "SwitchName": "ETHERNET1"}],
+        [{"SwitchID": "0", "SwitchName": "ETHERNET0"}] * 2,
+        [
+            {"SwitchID": "0", "SwitchName": "ETHERNET0(Default)"},
+            {"SwitchID": "1", "SwitchName": "ETHERNET0"},
+        ],
+    ],
+)
+async def test_st9_duplicate_needs_unique_switch(
+    monkeypatch, observed_network, switches
+):
+    hmc = observed_network
+    monkeypatch.setattr(
+        hmc, "_hmc_list_virtual_switches", lambda kwargs: ("PASS", switches)
+    )
+    state = await _run(monkeypatch, hmc)
+    assert _results(state)["network.create_network"] == "failed"
+    assert "hmc_add_network_adapter" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool,old,new",
+    [
+        ("create_virtual_network", "hmc_create_virtual_network", "hmc_delete_adapter"),
+        ("create_virtual_network", SYSTEM_ID, FOREIGN),
+        ("create_virtual_network", "PUT ", "POST "),
+        ("create_virtual_network", "500", "409"),
+        ("create_virtual_network", "REST019E", "REST000B"),
+        ("create_virtual_network", "HSCL3685", "HSCL3686"),
+        ("create_virtual_network", "3101", "3100"),
+        ("create_virtual_network", "]", "HSCL3685]"),
+        ("delete_adapter", "hmc_delete_adapter", "hmc_add_network_adapter"),
+        ("delete_adapter", LPAR_ID, FOREIGN),
+        ("delete_adapter", "DELETE ", "GET "),
+        ("delete_adapter", "404", "500"),
+        ("delete_adapter", "REST000B", "REST000C"),
+        ("delete_adapter", "not valid.", "not valid.\nextra"),
+        ("delete_adapter", "ClientNetworkAdapter/", f"ClientNetworkAdapter/{FOREIGN}/"),
+    ],
+)
+async def test_st9_rejects_near_misses(monkeypatch, observed_network, tool, old, new):
+    hmc = observed_network
+    method = "_hmc_" + tool
+    original = getattr(hmc, method)
+
+    def altered(kwargs):
+        status, data = original(kwargs)
+        if status == "FAIL":
+            assert old in data.message
+            data = _device_refusal(data.message.replace(old, new))
+        return status, data
+
+    monkeypatch.setattr(hmc, method, altered)
+    state = await _run(monkeypatch, hmc)
+    assert any(row["status"] == "FAIL" and tool in row["tool"] for row in state.results)
+    if tool == "delete_adapter":
+        assert _manual(state)
+        assert hmc.mutations()[-1] == "hmc_delete_adapter"
+        assert hmc.mutations().count("hmc_delete_adapter") == 1
+    else:
+        assert _results(state)["network.create_network"] == "failed"
+        assert "hmc_add_network_adapter" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "override",
+    [{"denied": True}, {"exception_type": "TimeoutError"}, {"http_status": 403}],
+)
+async def test_st9_failure_metadata_must_agree(monkeypatch, observed_network, override):
+    from dataclasses import replace
+
+    hmc = observed_network
+    original = hmc._hmc_delete_adapter
+
+    def altered(kwargs):
+        status, failure = original(kwargs)
+        return status, replace(failure, **override)
+
+    monkeypatch.setattr(hmc, "_hmc_delete_adapter", altered)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert hmc.mutations()[-1] == "hmc_delete_adapter"
+    assert hmc.mutations().count("hmc_delete_adapter") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["duplicate", "unknown"])
+async def test_st9_drift_stops_cleanup(monkeypatch, observed_network, probe):
+    hmc = observed_network
+    method = (
+        "_hmc_create_virtual_network" if probe == "duplicate" else "_hmc_delete_adapter"
+    )
+    original = getattr(hmc, method)
+
+    def drift(kwargs):
+        result = original(kwargs)
+        if result[0] == "FAIL":
+            if probe == "duplicate":
+                hmc.networks.clear()
+            else:
+                next(iter(hmc.adapters["ClientNetworkAdapter"].values()))[
+                    "TaggedVLANIDs"
+                ] = "5"
+        return result
+
+    monkeypatch.setattr(hmc, method, drift)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert hmc.mutations()[-1] == method[1:]
+    assert hmc.mutations().count("hmc_delete_adapter") == int(probe == "unknown")
+    assert "hmc_delete_virtual_network" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["after create", "before delete"])
+async def test_st9_never_deletes_a_baseline_uuid_alias(monkeypatch, phase):
+    hmc = FakeHMC()
+    read = hmc._hmc_list_virtual_networks
+
+    def alias(kwargs):
+        before_delete = "hmc_delete_adapter" in hmc.mutations()
+        if len(hmc.networks) == 2 and before_delete == (phase == "before delete"):
+            original = next(iter(EXISTING))
+            run = hmc.networks.pop(next(reversed(hmc.networks)))
+            hmc.networks.pop(original)
+            hmc.networks[original.lower()] = run
+        return read(kwargs)
+
+    monkeypatch.setattr(hmc, "_hmc_list_virtual_networks", alias)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert "hmc_delete_virtual_network" not in hmc.mutations()
 
 
 @pytest.mark.asyncio
