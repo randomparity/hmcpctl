@@ -1231,6 +1231,12 @@ def test_named_release_arms_bind_effective_connection(
     assert not list(output.iterdir())
 
 
+def test_profile_window_requires_real_schema_version(directed, monkeypatch):
+    monkeypatch.setenv("HMC_SCHEMA_VERSION", "(not set)")
+    with pytest.raises(ValueError, match="HMC_SCHEMA_VERSION"):
+        directed()
+
+
 def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(
     directed, monkeypatch
 ):

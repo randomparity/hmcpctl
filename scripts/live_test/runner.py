@@ -1282,11 +1282,11 @@ def validate_profile_settings(group, environment):
     if group not in profile_evidence.GROUPS:
         return
     schema = env_var_value("HMC_SCHEMA_VERSION")
-    if group == partition_profiles.GROUP and not schema:
-        schema = "(not set)"
-    if environment is None or not capability_schema.matches(
+    omitted = group == partition_profiles.GROUP and not schema
+    valid = schema != "(not set)" and capability_schema.matches(
         capability_schema.SCHEMA_VERSION, schema
-    ):
+    )
+    if environment is None or not (omitted or valid):
         raise ValueError(
             "ST46 observations need LIVE_TEST_ENV_HMC_RELEASE and LIVE_TEST_ENV_HARDWARE_FAMILY "
             "and a valid HMC_SCHEMA_VERSION (optional for standalone only)"

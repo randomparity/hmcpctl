@@ -159,6 +159,9 @@ def _release_binding(
         )
     if arm == "partition-profiles":
         partition_profiles.configured(config, core=True)
+        runner.validate_profile_settings(
+            partition_profiles.CORE_GROUP, evidence.read_environment()
+        )
         runner._prepare_selection(
             None, partition_profiles.CORE_GROUP, partition_profiles.CORE_RESULT
         )

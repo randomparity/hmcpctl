@@ -609,7 +609,7 @@ def test_missing_emission_fails_wrapper(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("kind", [None, "LogicalPartition"])
-@pytest.mark.parametrize("fault", ["environment", "schema"])
+@pytest.mark.parametrize("fault", ["environment", "schema", "placeholder"])
 def test_observation_configuration_precedes_st46(
     monkeypatch, tmp_path, kind, fault, capsys
 ):
@@ -620,7 +620,9 @@ def test_observation_configuration_precedes_st46(
     if fault == "environment":
         monkeypatch.setattr(evidence, "read_environment", lambda: None)
     else:
-        monkeypatch.setenv("HMC_SCHEMA_VERSION", "invalid")
+        monkeypatch.setenv(
+            "HMC_SCHEMA_VERSION", "(not set)" if fault == "placeholder" else "invalid"
+        )
     assert run() == 1
     assert not service.calls
     group = arm.GROUP if kind else CORE
