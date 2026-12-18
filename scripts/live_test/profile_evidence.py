@@ -189,18 +189,36 @@ def check_files(path, *, recovered=False):
     return document, proof
 
 
+def _mark_held(output):
+    output.write(b'{"held":true}')
+    output.flush()
+    os.fsync(output.fileno())
+
+
 def reserve_recovery(path):
     receipt = path.with_name(RECEIPT)
     with st42_output.publish(receipt) as destination, destination.open("xb") as output:
         os.fchmod(output.fileno(), 0o600)
-        output.write(b'{"held":true}')
-        output.flush()
-        os.fsync(output.fileno())
+        _mark_held(output)
         directory = os.open(destination.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+def _publish_recovery(receipt, proof):
+    try:
+        evidence.write_results(receipt, json.dumps(proof), durable=True)
+    except BaseException:
+        # A directory sync can fail after replacement. Invalidate the visible
+        # digests before reporting failure, even if another sync fails.
+        with st42_output.publish(receipt) as destination:
+            _private(destination)
+            fd = os.open(destination, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+            with os.fdopen(fd, "wb") as output:
+                _mark_held(output)
+        raise
 
 
 def recover(path, document):
@@ -217,7 +235,7 @@ def recover(path, document):
         if core:
             if check_files(path) != (saved, proof):
                 raise ValueError("ST46 files changed during recovery")
-            evidence.write_results(receipt, json.dumps(proof), durable=True)
+            _publish_recovery(receipt, proof)
     except Exception as exc:  # noqa: BLE001 - an unreadable independent proof cannot attest restoration
         print(
             f"ST46 recovery unconfirmed ({type(exc).__name__}). "

@@ -6,6 +6,7 @@ import copy
 import importlib
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -2190,10 +2191,24 @@ def _damage_saved_profile(document, fault):
         journal["group"] = arm.GROUP
     elif fault == "activity":
         document["results"].pop()
+    elif fault.startswith("original_"):
+        _damage_profile_baseline(journal, fault)
     elif fault == "partial":
         document["run"]["partial"] = True
     else:
         _damage_saved_identity(document, fault)
+
+
+def _damage_profile_baseline(journal, fault):
+    before = journal["before"]
+    if fault == "original_document":
+        del before["profiles"][0]["raw"]
+    elif fault == "original_identity":
+        before["profiles"][0]["raw"] = journal["created"]["raw"]
+    elif fault == "original_default":
+        del before["resource"]["DefaultProfileName"]
+    else:
+        before["resource"]["LastActivatedProfile"] = "unknown"
 
 
 def _damage_created_xml(created, fault):
@@ -2248,6 +2263,10 @@ def _damage_saved_identity(document, fault):
         "activity",
         "partial",
         "readback",
+        "original_document",
+        "original_identity",
+        "original_default",
+        "original_current",
         "missing_document",
         "missing_created",
         "mixed_setting",
@@ -2287,6 +2306,40 @@ def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidat
     assert recover() == 2
     with pytest.raises(hardware_matrix.MatrixError):
         hardware_matrix.generate_matrix(path, root)
+
+
+def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate):
+    hardware_matrix = _matrix(monkeypatch)
+    import live_test_evidence
+    from live_test import profile_evidence
+    from test_live_partition_profiles_arm import wrapper_run
+
+    root, _ = candidate
+    monkeypatch.setattr(hardware_matrix, "ROOT", root)
+    _, path, run, recover = wrapper_run(monkeypatch, tmp_path, root)
+    assert run() == 0
+    receipt = path.with_name(profile_evidence.RECEIPT)
+    sync = os.fsync
+    replaced = False
+
+    def fail_after_replace(fd):
+        nonlocal replaced
+        if stat.S_ISDIR(os.fstat(fd).st_mode) and "results" in json.loads(
+            receipt.read_text()
+        ):
+            replaced = True
+            raise OSError("directory sync failed after replacement")
+        sync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_after_replace)
+        assert recover() == 2
+    assert replaced
+    assert json.loads(receipt.read_text()) == {"held": True}
+    assert recover() == 2
+    with pytest.raises(hardware_matrix.MatrixError):
+        hardware_matrix.generate_matrix(path, root)
+    assert live_test_evidence.main([str(path)]) == 1
 
 
 @pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])

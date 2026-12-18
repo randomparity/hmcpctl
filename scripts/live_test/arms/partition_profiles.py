@@ -163,13 +163,13 @@ async def snapshot(hmc_config, config, *, core=False):
         return result
 
 
-def _native(row):
+def _native(row, source=None):
     return NativeProfile(
         row["uuid"],
         row["name"],
         row["setting_id"],
         row["etag"],
-        parse_profile(row["raw"]),
+        parse_profile(row["raw"]) if source is None else source,
         row["raw"],
         {},
     )
@@ -468,24 +468,32 @@ async def exercise_partition_profiles(client, state):
         await _exercise(client, state)
 
 
+def _check_profile_witness(hmc, before, row):
+    root, source = _parse_profile_document(row["raw"])
+    _validate_parent(hmc, source, before["kind"], before["partition"], before["system"])
+    uuid = _profile_entry(root, source)["UUID"]
+    if (
+        not isinstance(uuid, str)
+        or not is_uuid(uuid)
+        or row["uuid"].casefold() != uuid.casefold()
+        or not isinstance(row["etag"], str)
+        or not row["etag"].strip()
+        or _profile_fields(source) != (row["name"], row["setting_id"])
+    ):
+        raise ValueError("saved profile identity or ETag is inconsistent")
+    return root, _native(row, source)
+
+
 def _check_create_witness(hmc, journal, outcome):
     before = journal["before"]
     created = journal["created"]
-    root, source = _parse_profile_document(created["raw"])
-    _validate_parent(hmc, source, before["kind"], before["partition"], before["system"])
+    root, profile = _check_profile_witness(hmc, before, created)
     name = journal["name"]
-    uuid = _profile_entry(root, source)["UUID"]
-    profile_name, setting_id = _profile_fields(source)
+    uuid = profile.uuid
     if (
         not name.startswith(PREFIX)
-        or created["name"] != name
-        or created["uuid"] != uuid
-        or not created["etag"]
-        or created["etag"] != outcome.get("after_etag")
-        or setting_id != created["setting_id"]
-        or profile_name != name
-        or not isinstance(uuid, str)
-        or not is_uuid(uuid)
+        or profile.name != name
+        or profile.etag != outcome.get("after_etag")
         or any(row["name"] == name for row in before["profiles"])
         or outcome.get("before_etag") is not None
     ):
@@ -605,6 +613,25 @@ def completed_steps(document):
     return config, journal, steps
 
 
+def _check_saved_baseline(hmc, before):
+    resource = before["resource"]
+    if (
+        domain._partition_snapshot(resource) != resource
+        or len(json.dumps(before).encode()) > domain.LIMIT
+    ):
+        raise ValueError("invalid partition-profile baseline")
+    profiles = tuple(
+        _check_profile_witness(hmc, before, row)[1] for row in before["profiles"]
+    )
+    domain._profile_ids([{"UUID": p.uuid} for p in profiles])
+    if len({p.name for p in profiles}) != len(profiles) or any(
+        p.name.startswith((PREFIX, "hmcprec-")) for p in profiles
+    ):
+        raise ValueError("ambiguous or reserved original profile name")
+    for key in ("DefaultProfileName", "LastActivatedProfile"):
+        domain._choose(profiles, resource[key])
+
+
 def _check_recovery_inputs(hmc, config, journal, steps):
     before = journal["before"]
     resource = before["resource"]
@@ -625,6 +652,7 @@ def _check_recovery_inputs(hmc, config, journal, steps):
     ):
         raise ValueError("invalid saved ST46 target")
     _check_target(hmc.config, config, target, core=journal["group"] == CORE_GROUP)
+    _check_saved_baseline(hmc, before)
 
     if target.kind == "LogicalPartition":
         _check_create_witness(hmc, journal, steps[0]["outcome"])
