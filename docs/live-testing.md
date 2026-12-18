@@ -745,8 +745,11 @@ every change whatever the call returned, and verifies restoration:
   `hmcl-<8 hex>`, tries the same on port `fcs9999` (expected refused),
   removes the label and puts back the original. It creates a vFC group label
   `hmcl-<8 hex>` (the HMC caps a group label at 16 characters), tries to create it again (expected refused), renames
-  it with `-r` and removes it. A label the tools cannot write back exactly, or a
-  label read the HMC refuses, SKIPs that round trip.
+  it with `-r` and removes it. The group must list the serving VIOS alone.
+  ST9 compares complete group rows before renaming and before removing the
+  verified renamed label. A changed or unreadable listing after a write
+  requires manual inspection. A label the tools cannot write back exactly,
+  or a baseline read the HMC refuses, SKIPs that round trip.
 
 A reversal that fails or cannot be confirmed is a FAIL row marked
 `MANUAL RECOVERY REQUIRED`, and nothing after it runs. The arm ends with one

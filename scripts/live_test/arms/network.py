@@ -355,6 +355,21 @@ _REMOTE_FIELDS = {
 
 Listing = dict[str, Mapping[str, object]]
 Networks = dict[str, tuple[int, str]]
+Groups = dict[str, dict[str, str]]
+
+
+def _group_member(row: dict[str, str], boundary: _Boundary) -> bool:
+    """Confirm the run's single serving VIOS in the HMC's header-driven listing."""
+    expected = {
+        "vios": f"{boundary.vios}/{boundary.vios_id}",
+        "vios_names": boundary.vios,
+        "vios_ids": boundary.vios_id,
+        "resource": "vfc",
+        "type": "include",
+    }
+    return bool({"vios", "vios_names"} & row.keys()) and all(
+        row[key] == expected[key] for key in row.keys() & expected.keys()
+    )
 
 
 def _uuid(entry: Mapping[str, object]) -> str | None:
@@ -1052,7 +1067,7 @@ class _Arm:
             if isinstance(row, Mapping)
         }
 
-    async def groups(self, label: str) -> frozenset[str] | None:
+    async def groups(self, label: str) -> Groups | None:
         result = await self.state.call(
             self.client,
             "hmc_list_vios_vfc_group_labels",
@@ -1063,9 +1078,17 @@ class _Arm:
         )
         if not isinstance(data, list):
             return None
-        return frozenset(
-            str(group_name(row)) for row in data if isinstance(row, Mapping)
-        )
+        groups: Groups = {}
+        for row in data:
+            if not isinstance(row, dict) or not all(
+                isinstance(value, str) for value in row.values()
+            ):
+                return None
+            name = row.get("name")
+            if not name or not name.strip() or name in groups:
+                return None
+            groups[name] = dict(row)
+        return groups
 
     # -- preconditions -------------------------------------------------------
 
@@ -1857,28 +1880,32 @@ class _Arm:
         )
         return self.note("rename", "hmc_update_vios_vfc_group_label", result)
 
-    async def remove_run_groups(
-        self, baseline: frozenset[str], names: frozenset[str]
-    ) -> bool | None:
-        """Remove every group the run left; None when there was none to remove."""
-        current = await self.groups("before remove")
-        removed: bool | None = None
-        for label in sorted(names if current is None else (current - baseline) & names):
-            result = await self.state.call(
-                self.client,
-                "hmc_remove_vios_vfc_group_label",
-                system_name_or_uuid=self.system,
-                label=label,
-            )
-            status = self.note("remove", "hmc_remove_vios_vfc_group_label", result)
-            removed = removed is not False and status == "PASS"
-        return removed
+    async def rename_and_remove_group(
+        self, baseline: Groups, group: dict[str, str], renamed: str
+    ) -> tuple[bool, bool | None]:
+        """Remove only the proven renamed group while the entire inventory agrees."""
+        expected = baseline | {renamed: group | {"name": renamed}}
+        status = await self.rename_group(group["name"], renamed)
+        current = await self.groups("after rename")
+        if status != "PASS" or current != expected:
+            return False, None
+        if await self.groups("before remove") != expected:
+            return True, None
+        result = await self.state.call(
+            self.client,
+            "hmc_remove_vios_vfc_group_label",
+            system_name_or_uuid=self.system,
+            label=renamed,
+        )
+        return True, self.note(
+            "remove", "hmc_remove_vios_vfc_group_label", result
+        ) == "PASS"
 
     async def group_label_round_trip(self, boundary: _Boundary) -> None:
         baseline = await self.groups("baseline")
         name = f"{LABEL_PREFIX}{self.tag}"
         renamed = f"{name}-r"
-        if baseline is None or {name, renamed} & baseline:
+        if baseline is None or {name, renamed} & baseline.keys():
             self.skip(
                 "hmc_create_vios_vfc_group_label", "the group labels could not be read"
             )
@@ -1886,20 +1913,23 @@ class _Arm:
         self.baseline("vFC group labels", lambda: self.groups("final"), baseline)
         created = await self.create_group("create", boundary, name)
         after_create = await self.groups("after create")
-        listed = created == "PASS" and after_create == baseline | {name}
-        duplicate = await self.create_group("duplicate", boundary, name)
-        after_duplicate = await self.groups("after duplicate")
-        duplicate_refused = (
-            duplicate == "REFUSED"
-            and after_duplicate is not None
-            and after_duplicate == after_create
-        )
-        renamed_ok = False
-        if listed:
-            await self.rename_group(name, renamed)
-            renamed_ok = await self.groups("after rename") == baseline | {renamed}
-        removed = await self.remove_run_groups(baseline, frozenset({name, renamed}))
-        restored = await self.groups("after remove") == baseline
+        group = after_create.get(name) if after_create is not None else None
+        listed = duplicate_refused = False
+        renamed_ok = removed = None
+        if (
+            created == "PASS"
+            and group is not None
+            and _group_member(group, boundary)
+            and after_create == baseline | {name: group}
+        ):
+            listed = True
+            duplicate = await self.create_group("duplicate", boundary, name)
+            if await self.groups("after duplicate") == after_create:
+                duplicate_refused = duplicate == "REFUSED"
+                renamed_ok, removed = await self.rename_and_remove_group(
+                    baseline, group, renamed
+                )
+        restored = removed is not None and await self.groups("after remove") == baseline
         cleanup = "passed" if restored else "failed"
         self.state.record_verified(
             SUBTASK,
@@ -1913,7 +1943,7 @@ class _Arm:
             cleanup=cleanup,
             data=None,
         )
-        if listed:
+        if renamed_ok is not None:
             self.state.record_verified(
                 SUBTASK,
                 "hmc_update_vios_vfc_group_label",
@@ -1938,8 +1968,8 @@ class _Arm:
             )
         if not restored:
             self.manual(
-                f"vFC group labels {name}* remain",
-                f"labelvios -m {shlex.quote(self.system)} -o r -l <label>",
+                f"vFC group labels {name} and {renamed} are unverified",
+                "inspect names and VIOS members against the baseline before removal",
             )
 
 

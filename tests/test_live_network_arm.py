@@ -316,7 +316,10 @@ class FakeHMC:
     def _hmc_list_vios_vfc_group_labels(self, _kwargs):
         if self.labels_refused:
             return "FAIL", "HSCL label administration is not supported"
-        return "PASS", [{"name": name, "resources": "vfc"} for name in self.groups]
+        return "PASS", [
+            {"name": name, "resource": "vfc", "type": "include", "vios": f"{VIOS}/1"}
+            for name in self.groups
+        ]
 
     def _hmc_create_vios_vfc_group_label(self, kwargs):
         if len(kwargs["label"]) > 16:
@@ -874,9 +877,73 @@ async def test_st9_native_label_collision(monkeypatch, fault):
 
     monkeypatch.setattr(hmc, "_hmc_create_vios_vfc_group_label", collide)
     state = await _run(monkeypatch, hmc)
+    if fault == "drift":
+        assert _manual(state)
+        assert hmc.mutations()[-1] == "hmc_create_vios_vfc_group_label"
     result = _observation(state, "vios_label.create_vfc_group")
     assert ("duplicate-refused" in result["assertions"]) == (not fault)
     assert result["result"] == ("failed" if fault else "passed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "fault"),
+    [
+        (2, "member"),
+        (2, "missing"),
+        (3, "baseline"),
+        (3, "duplicate"),
+        (3, "rename"),
+        (3, "failed"),
+        (4, "member"),
+        (5, "member"),
+    ],
+)
+async def test_st9_group_custody(monkeypatch, phase, fault):
+    hmc = FakeHMC()
+    read = hmc._hmc_list_vios_vfc_group_labels
+    reads = 0
+
+    def inventory(kwargs):
+        nonlocal reads
+        reads += 1
+        status, rows = read(kwargs)
+        if reads != phase:
+            return status, rows
+        group = next(row for row in rows if row["name"] != PRE_EXISTING_GROUP)
+        if fault == "failed":
+            return "FAIL", "unreadable"
+        if fault == "duplicate":
+            rows.append(dict(group))
+        elif fault == "rename":
+            group["name"] += "-r"
+        elif fault == "missing":
+            del group["vios"]
+        elif fault == "baseline":
+            next(row for row in rows if row["name"] == PRE_EXISTING_GROUP)["vios"] = (
+                "other/2"
+            )
+        else:
+            group["vios"] = "other/2"
+        return status, rows
+
+    monkeypatch.setattr(hmc, "_hmc_list_vios_vfc_group_labels", inventory)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert "hmc_remove_vios_vfc_group_label" not in hmc.mutations()
+    assert ("hmc_update_vios_vfc_group_label" in hmc.mutations()) == (phase >= 4)
+
+
+@pytest.mark.asyncio
+async def test_st9_group_custody_with_vios_names(monkeypatch):
+    hmc = FakeHMC()
+
+    def inventory(kwargs):
+        return "PASS", [{"name": name, "vios_names": VIOS} for name in hmc.groups]
+
+    monkeypatch.setattr(hmc, "_hmc_list_vios_vfc_group_labels", inventory)
+    state = await _run(monkeypatch, hmc)
+    assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
 
 
 @pytest.mark.asyncio
