@@ -1835,6 +1835,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     assert "unfiltered" not in json.dumps(coverage)
 
     _check_storage_requirements(matrix, root, selected, matrices)
+    _check_storage_outcomes(matrix, root, selected, matrices)
     _check_guest_requirements(matrix, root, selected, matrices, guest.digest)
     standalone = matrices.copy()
     standalone[list(states).index("lpar-config")] = matrix.generate_matrix(
@@ -2002,6 +2003,34 @@ async def _reject_core_conflicts(matrix, root, path, recover):
         json.dumps([r for r in observations if r["operation"] != "storage.attach_disk"])
     )
     await reject(original, check_recovery=False)
+
+
+def _check_storage_outcomes(matrix, root, selected, matrices):
+    for fault in (
+        "deduplicate",
+        "storage.detach_mapping",
+        "storage.delete_disk",
+        "command.run",
+    ):
+        altered = copy.deepcopy(matrices)
+        arm = altered[selected["arms"].index("storage")]
+        rows = arm["outcomes"]
+        if fault == "deduplicate":
+            arm["outcomes"] = list(
+                {(r["subtask"], r["operation"]): r for r in rows}.values()
+            )
+        else:
+            matches = [
+                i
+                for i, r in enumerate(rows)
+                if r["subtask"] == 40 and r["operation"] == fault
+            ]
+            for index in reversed(
+                matches[1:] if fault == "command.run" else matches[-1:]
+            ):
+                rows.pop(index)
+        with pytest.raises(matrix.MatrixError, match="storage-core"):
+            matrix.qualify(selected, altered, root)
 
 
 def _check_storage_requirements(matrix, root, selected, matrices):
