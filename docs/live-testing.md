@@ -283,8 +283,11 @@ under the recovery procedure. Recovery reserves a held receipt before reading
 the files, then checks the live job and restored baseline. Only the first
 successful check of the original files can supply a passing receipt. On failure
 or interruption, stop and reconcile manually with the window operator. Keep
-the receipt. A later clean read cannot clear that attempt. Generate filtered
-evidence only after successful recovery. The core matrix must contain list,
+the receipt. An incomplete or inconsistent journal cannot authorize diagnostic
+reads. The operator must arrange manual read-only reconciliation of the target,
+originals, scratch state and any known jobs. A later clean read cannot clear
+that attempt. Generate filtered evidence only after successful recovery.
+The core matrix must contain list,
 read, fresh save and guarded delete in order. The standalone seven-stage
 lifecycle cannot qualify the release.
 

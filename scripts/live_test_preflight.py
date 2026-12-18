@@ -1760,16 +1760,20 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"credentials    {'OK  ' if credentials_ok else 'FAIL'}  {detail or 'connection settings unresolved'}"
     )
-    # Reported, never gated: the variable is opt-in and a run starts either way
-    # (#875). It is on its own row because `MISSING` on the credentials row read
-    # as a defect to fix, which is what made the runner demand it.
+    # Standalone runs retain #875's optional schema. Core release evidence
+    # requires an explicit version before the operator authorizes writes.
+    core_profile = args.group == partition_profiles.CORE_GROUP
+    requirement = "required" if core_profile else "optional"
     presence = "set" if env_var_value("HMC_SCHEMA_VERSION") else "not set"
     print(
-        f"schema version INFO  HMC_SCHEMA_VERSION={presence} — optional; recorded "
+        f"schema version INFO  HMC_SCHEMA_VERSION={presence} — {requirement}; recorded "
         "so a run's evidence names its request environment (docs/compatibility.md)"
     )
     if verdicts:
         _print_arms(verdicts, envelopes, provision_vlan)
+        if core_profile and not verdicts[0].runnable:
+            print("Core ST46 refused — correct the selected profile configuration")
+            return 1
 
     if config is None or not credentials_ok:
         print("\nthe runner would not start — fix the FAIL rows above")

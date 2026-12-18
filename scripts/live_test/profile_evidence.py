@@ -220,7 +220,8 @@ def recover(path, document):
             evidence.write_results(receipt, json.dumps(proof), durable=True)
     except Exception as exc:  # noqa: BLE001 - an unreadable independent proof cannot attest restoration
         print(
-            f"ST46 recovery unconfirmed ({type(exc).__name__}); preserve the attempt",
+            f"ST46 recovery unconfirmed ({type(exc).__name__}). "
+            "Preserve the attempt for manual read-only reconciliation.",
             file=sys.stderr,
         )
         return 2

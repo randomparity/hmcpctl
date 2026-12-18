@@ -408,6 +408,7 @@ async def _exercise(client, state):
     state.checkpoint()
     evidence = await _reads(client, state, before)
     owned = set()
+    jobs = set()
     default = before["resource"]["DefaultProfileName"]
     for stage in CORE_STAGES if core else STAGES:
         current = await snapshot(state.hmc_config, state.config, core=core)
@@ -426,7 +427,7 @@ async def _exercise(client, state):
             raise ValueError(
                 f"uncertain ST46 {stage}; preserve results and reconcile manually"
             )
-        _check_stage(journal, stage, outcome)
+        _check_stage(journal, stage, outcome, jobs)
         after = await snapshot(state.hmc_config, state.config, core=core)
         default = await _track_changes(state, journal, after, owned, default)
         _baseline(before, after, owned, default)
@@ -537,7 +538,7 @@ async def _confirm_create(hmc, journal, outcome):
     _check_create_witness(hmc, journal, outcome)
 
 
-def _check_stage(journal, stage, outcome):
+def _check_stage(journal, stage, outcome, jobs):
     before = journal["before"]
     job = outcome.get("job")
     if stage in {"create", "overwrite", "default-scratch", "default-original"}:
@@ -552,6 +553,9 @@ def _check_stage(journal, stage, outcome):
             and outcome.get("return_code") == "0"
         ):
             raise ValueError("uncertain ST46 job")
+        if job["job_id"] in jobs:
+            raise ValueError("ST46 job identity repeated")
+        jobs.add(job["job_id"])
     elif job is not None:
         raise ValueError("unexpected ST46 job")
     if journal["group"] == CORE_GROUP and stage == "delete-scratch":
@@ -595,12 +599,7 @@ def completed_steps(document):
         raise ValueError("partition-profile lifecycle is incomplete or uncertain")
     jobs = set()
     for step in steps:
-        _check_stage(journal, step["stage"], step["outcome"])
-        job = step["outcome"].get("job")
-        if job:
-            if job["job_id"] in jobs:
-                raise ValueError("ST46 job identity repeated")
-            jobs.add(job["job_id"])
+        _check_stage(journal, step["stage"], step["outcome"], jobs)
     return config, journal, steps
 
 

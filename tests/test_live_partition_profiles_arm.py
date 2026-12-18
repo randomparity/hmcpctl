@@ -602,13 +602,57 @@ def test_core_custody(monkeypatch, tmp_path, suffix):
         runner._prepare_selection(None, CORE, RESULT)
 
 
-def test_missing_emission_fails_wrapper(monkeypatch, tmp_path):
+@pytest.mark.asyncio
+async def test_repeated_default_job_stops_before_either_delete(environment):
+    service, state, _ = environment
+    original = service.hmc.submit_job.side_effect
+
+    def repeated_job(path, payload):
+        if service.job_number == 3:
+            service.job_number -= 1
+        return original(path, payload)
+
+    service.hmc.submit_job.side_effect = repeated_job
+    with pytest.raises(ValueError, match="job identity repeated"):
+        await arm.exercise_partition_profiles(None, state)
+    assert not [c for c in service.calls if c[0] == "DELETE"]
+    assert not state.observations
+    assert (
+        state.artifacts.partition_profile_lifecycle["phase"]
+        == "pending:default-original"
+    )
+    with pytest.raises(ValueError):
+        await arm.recover_document(state.hmc_config, document(state))
+
+
+@pytest.mark.parametrize("fault", ["kind", "writers", ""])
+def test_explicit_core_preflight_status(monkeypatch, tmp_path, fault, capsys):
+    import live_test_preflight
+
+    service, _, _, _ = wrapper_run(monkeypatch, tmp_path, tmp_path)
+    settings = replace(
+        config(),
+        partition_profile_kind="VirtualIOServer"
+        if fault == "kind"
+        else "LogicalPartition",
+        partition_profile_writer_window=fault != "writers",
+        protected_lpar_names=("keep-R1",),
+    )
+    monkeypatch.setattr(runner.LiveTestConfig, "from_env_file", lambda: settings)
+    result = live_test_preflight.main(["--group", CORE, "--skip-hardware"])
+    assert result == int(bool(fault))
+    assert "HMC_SCHEMA_VERSION=set — required" in capsys.readouterr().out
+    assert not service.calls
+
+
+def test_missing_emission_fails_wrapper(monkeypatch, tmp_path, capsys):
     from live_test import evidence
 
     _, _, run, recover = wrapper_run(monkeypatch, tmp_path, tmp_path)
     monkeypatch.setattr(evidence, "emit_observations", lambda *_: False)
     assert run() == 1
     assert recover() == 2
+    assert "manual read-only reconciliation" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("kind", [None, "LogicalPartition"])
