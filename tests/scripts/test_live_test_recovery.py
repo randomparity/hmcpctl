@@ -2433,6 +2433,17 @@ async def test_a_clean_network_run_yields_no_findings():
             "ClientNetworkAdapter off its baseline",
         ),
         (
+            {
+                "hmc_list_adapters": [
+                    {
+                        **_LPAR_CNA,
+                        "Resource": {**_LPAR_CNA["Resource"], "LocalPartitionID": "4"},
+                    }
+                ]
+            },
+            "ClientNetworkAdapter off its baseline",
+        ),
+        (
             {"hmc_list_vios_fc_port_labels": [{**_FC_ROW, "port_label": "hmcl-x"}]},
             "FC-port label off its original",
         ),
