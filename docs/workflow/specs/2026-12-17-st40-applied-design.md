@@ -15,12 +15,18 @@ Moving storage earlier reduces intervening changes but cannot prove eligibility.
   selected system with a filtered native inventory command. Replace the state-only check.
   Require one row with the exact client name, ST0 UUID (case insensitive),
   `Not Activated` and `resource_config=1`. A failed or uncertain read skips that cycle
-  and stops ST40. Do not apply a profile or repair the fixture.
+  and stops ST40. Full storage runs require this invocation’s ST0 UUID, including
+  when resuming from a saved report. Do not apply a profile or repair the fixture.
 - Only in a full storage run, the runner skips ST42 before dispatch unless ST40 rows
   are successful, create, map, detach, delete and attach have verified passes, and no
   run disk remains pending. Use this invocation's results. A failed check still blocks
   if cleanup succeeds. Preserve explicit ST42 selection, vg-if-match, vg-lifecycle
   and the existing physical-volume checks and reservations.
+- The history reader admits the pre-dispatch skip for generic recovery only on a
+  complete full-storage report. Require a single terminal ST42 skip, evidence that
+  ST40 was incomplete or unsuccessful or retained a disk, and no ST42 activity,
+  reservation evidence or residue. Contradictions remain unresolved. Independent
+  ST40 recovery still checks disks, mappings and adapters.
 
 ## Global Constraints
 
@@ -38,6 +44,7 @@ Python >=3.11 with existing dependencies. Offline fixtures only. No production o
 ## Threat model
 
 - Added boundary — ST40 consumes a native client listing through the existing command tool.
+  The existing history reader also checks the skip against the saved disk results.
   No permissions expand.
 - Actors — the operator and runner are trusted. Treat names and HMC output as potentially malformed.
 - Controls — validate selectors, quote filters, admit a bounded single row and compare against
