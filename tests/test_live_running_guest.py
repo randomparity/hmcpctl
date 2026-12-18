@@ -1495,6 +1495,7 @@ _MANAGED = f"/rest/api/uom/ManagedSystem/{SYSTEM}/LogicalPartition/{SOURCE}"
         ("GET", _PAIR, "related", 0),
         ("POST", _PAIR, "related", 1),
         ("GET", _PAIR, "implicit", 0),
+        ("GET", _PAIR, "long-s", 0),
         ("GET", (_DIRECT, _DOUBLE.replace("443", "marker")), None, 0),
         ("detail", _PAIR, None, 0),
         ("GET", (*_PAIR, _DIRECT), None, 0),
@@ -1531,8 +1532,13 @@ async def test_advanced_links(guest, monkeypatch, stage, links, fault, writes):
     guest.real_call = echo
     guest.raw_fault = fault
     raw = "".join(f'<link rel="SELF" href="{href}"/>' for href in links)
-    if fault in ("related", "implicit"):
-        rel = 'rel="related" ' if fault == "related" else ""
+    relations = {
+        "related": 'rel="related" ',
+        "implicit": "",
+        "long-s": 'rel="&#x17F;elf" ',
+    }
+    if fault in relations:
+        rel = relations[fault]
         raw = raw.replace(f'rel="SELF" href="{_DOUBLE}"', f'{rel}href="{_DOUBLE}"')
     guest.links = (
         dict.fromkeys(("GET", "POST"), raw) if stage == "both" else {stage: raw}

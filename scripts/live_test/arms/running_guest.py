@@ -609,7 +609,7 @@ def _check_original_fields(resource):
 def _advanced_path(link, base_url):
     href = link.get("href", "")
     match = re.fullmatch(r"(?:https://[^/?#\s]+)?(/[^?#\s]*)\?group=Advanced", href)
-    if link.get("rel", "").upper() != "SELF" or not match:
+    if link.get("rel", "").lower() != "self" or not match:
         raise ValueError("ST39 requires explicit Advanced partition links")
     try:
         path = inventory._reference(href, base_url, "group=Advanced")
