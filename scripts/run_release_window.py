@@ -35,6 +35,8 @@ ARMS = {
     for name in (
         "round2",
         "network",
+        "lpar-config",
+        "storage",
         "vmedia",
         "sriov",
         "dedicated",
@@ -43,8 +45,6 @@ ARMS = {
         "users",
         "vios-backup",
         "pcm",
-        "lpar-config",
-        "storage",
         "lpar-power",
         "logical-workflow",
     )

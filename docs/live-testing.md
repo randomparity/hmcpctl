@@ -219,12 +219,12 @@ profile and entering firmware with a normal activation cannot supply those proof
 
 The offline matrix test
 `test_source_backed_release_route_qualifies_only_complete_generated_evidence`
-covers the 45 operations with these arms. It uses
-`round2`, `network`, `vmedia`, `sriov`, `dedicated`, `lpar-config`, `storage`,
-`lpar-power`, `logical-workflow`, `partition-profiles` and `lpar-netboot`.
-The release window runs selected arms in its own order. When selected, network
-runs immediately after round2 and before vmedia, sriov and dedicated. ST9 still
-checks applied resources independently before mutation.
+covers the 45 operations with the following arms, listed in release-window order.
+The window runs only the selected arms.
+`round2`, `network`, `lpar-config` and `storage` come first, followed by
+`vmedia`, `sriov`, `dedicated`, `lpar-power`, `logical-workflow`,
+`partition-profiles` and `lpar-netboot`. ST9 and ST40 each check applied resources
+before mutation.
 Check every arm's runbook and mutation list before authorizing the window. Require
 nonempty reference codes on the inventory target, a supported disposable ISO and
 restorable boot order, scratch capacity, same-system dedicated configuration with three eligible unpinned slots, and
@@ -862,16 +862,20 @@ Fixtures taken from that corpus follow `tests/fixtures/live/README.md`, and
 
 The storage arm verifies the volume-group, virtual-disk, mapping and cluster
 reads and the disk lifecycle (#1348). Subtask 0 resolves the VIOS and the test
-partition; subtask 3 reads the inventory; subtasks 40 and 42 run only in this arm.
+partition. Subtask 3 reads the inventory before the disk and scratch group cycles.
 
 - **Inventory (subtask 3).** The volume-group listing is compared with the VIOS's
   own `lsvg`. Clusters and shared storage pools are promoted only when the HMC
   lists some; an empty feed stays a plain row. An absent pool UUID must come back
   empty or not found, and a listed pool is read back.
 - **Preconditions (subtask 40).** The test partition must not be in
-  `LIVE_TEST_PROTECTED_LPAR_NAMES` and must read `Not Activated`, and
-  `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` must have 1 GiB free. Each failed
-  precondition is a SKIP naming why.
+  `LIVE_TEST_PROTECTED_LPAR_NAMES`. Use plain names (letters, digits, underscores,
+  periods or hyphens) for the system, partition and volume group. The group in
+  `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` must have 1 GiB free. Before each disk
+  creation, including attach, a fresh filtered `lssyscfg` read must return one
+  row matching the configured name and this run’s subtask 0 UUID with `Not Activated`
+  and `resource_config=1`. A failed or uncertain check skips the cycle and
+  stops subtask 40. The runner does not apply a profile.
 - **Lifecycle.** The arm reads its baselines: the group's free space, its logical
   volumes through `viosvrcmd … -c 'lsvg -lv <group>'`, every storage mapping on
   the VIOS, and the vSCSI adapter rows of the VIOS and the test partition. It
@@ -888,7 +892,15 @@ that clears it. The arm never removes an adapter. It deletes the volume only
 after a listing shows no mapping backed by it, except for the one guarded delete
 it expects to be refused.
 
-**Scratch volume group (subtask 42, #1370).** This step is disabled unless both
+**Scratch volume group (subtask 42, #1370).** In a full storage run, this step
+requires verified passes for create, map, detach, delete and attach. A failed
+or skipped subtask 40 call or a pending disk blocks it even if a later read
+looks clean. Run recovery even after this skip. It checks for disks, mappings
+and server adapters independently. Conflicting group activity or reservation
+evidence leaves recovery unresolved. Separate subtask 42 and volume-group runs
+retain their own guards.
+
+The scratch group step is disabled unless both
 optional `.env` settings are supplied: `LIVE_TEST_SCRATCH_PV_NAME=hdisk<n>` and
 `LIVE_TEST_SCRATCH_VG_NAME=hpvg<8 lowercase hex>`. Use the one physical volume
 explicitly released by the operator and an absent group name for this authorized

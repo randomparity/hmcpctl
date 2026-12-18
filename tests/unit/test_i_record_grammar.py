@@ -984,6 +984,7 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "find_boundary",
         "list_vios_backups",
         "preconditions",
+        "require_applied",
         "rmc_active",
         "raw_listing",
         "list_vios_fc_port_labels",

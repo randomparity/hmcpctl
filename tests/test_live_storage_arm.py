@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from contextlib import nullcontext
@@ -17,7 +18,7 @@ from live_connection import offline_hmc_config
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
 from live_test import config as live_config  # noqa: E402
-from live_test import observation, runner  # noqa: E402
+from live_test import observation, runner, st42_history  # noqa: E402
 from live_test.arms import storage, storage_lifecycle  # noqa: E402
 
 ABSENT_POOL = UUID("00000000-0000-4000-8000-000000000000")
@@ -25,6 +26,7 @@ POOL_GET = f"GET /rest/api/uom/SharedStoragePool/{ABSENT_POOL} failed"
 SYSTEM = "sys-A"
 LPAR = "sys-A-lp3"
 LPAR_UUID = "0000AAAA-0000-4000-8000-000000000003"
+CLIENT = f"{LPAR},{LPAR_UUID.lower()},Not Activated,1"
 VIOS = "vios-A-uuid"
 VIOS_ID = 1
 ROOTVG = "vg-root-uuid"
@@ -59,7 +61,8 @@ class FakeHMC:
     )
     vios_rows: set[str] = field(default_factory=lambda: set(VIOS_ROWS))
     lpar_rows: set[str] = field(default_factory=lambda: set(LPAR_ROWS))
-    lpar_state: str = "Not Activated"
+    client_reads: list[tuple[str, Any]] = field(default_factory=list)
+    lose_cleanup_reply: bool = False
     vios_groups: str | None = None
     clusters: list[dict[str, Any]] = field(default_factory=list)
     pools: list[dict[str, Any]] = field(default_factory=list)
@@ -98,6 +101,11 @@ class FakeHMC:
         )
 
     def _command(self, cmd: str) -> tuple[str, Any]:
+        if cmd == (
+            f"lssyscfg -r lpar -m {SYSTEM} --filter lpar_names={LPAR} "
+            "-F name,uuid,state,resource_config"
+        ):
+            return self.client_reads.pop(0) if self.client_reads else ("PASS", CLIENT)
         if "lsvg -lv" in cmd:
             return "PASS", self._volume_listing()
         if cmd.endswith("-c lsvg"):
@@ -132,6 +140,10 @@ class FakeHMC:
         if name not in self.volumes:
             return "FAIL", _failure("HMCError: HTTP 404")
         self.free_mib += self.volumes.pop(name)
+        if self.lose_cleanup_reply and any(
+            t == "hmc_attach_disk_to_lpar" for t, _ in self.calls
+        ):
+            return "FAIL", _failure("lost response")
         return "PASS", {}
 
     def _map(self, name: str) -> tuple[str, Any]:
@@ -172,8 +184,6 @@ class FakeHMC:
             return "PASS", [{"UUID": VIOS, "Resource": {"PartitionID": str(VIOS_ID)}}]
         if tool == "hmc_get_lpar":
             return "PASS", {"uuid": LPAR_UUID}
-        if tool == "hmc_get_lpar_state":
-            return "PASS", self.lpar_state
         if tool == "hmc_list_volume_groups":
             return "PASS", [
                 {"uuid": ROOTVG, "name": "rootvg", "free_space_gib": 100},
@@ -349,6 +359,7 @@ async def test_a_protected_test_partition_is_a_gap(arm):
     [
         {"vdisk_volume_group_name": "datavg; rmlv x"},
         {"system_name": "sys A"},
+        {"lp3_name": "bad name"},
     ],
 )
 @pytest.mark.asyncio
@@ -365,14 +376,173 @@ async def test_a_name_the_recovery_listing_cannot_carry_is_refused(arm, names):
 
 
 @pytest.mark.asyncio
-async def test_a_running_test_partition_is_not_mapped(arm):
+@pytest.mark.parametrize(
+    "reply",
+    [
+        ("FAIL", CLIENT),
+        ("PASS", None),
+        ("PASS", ""),
+        ("PASS", CLIENT + "\n" + CLIENT),
+        ("PASS", CLIENT.replace(LPAR, "different")),
+        ("PASS", CLIENT.replace("0000aaaa", "0000bbbb")),
+        ("PASS", CLIENT.replace("Not Activated", "Running")),
+        ("PASS", CLIENT[:-1] + "0"),
+        ("PASS", CLIENT[:-2]),
+        ("PASS", CLIENT + ",extra"),
+        ("PASS", CLIENT + "\n\n"),
+        ("PASS", "A" * 4097),
+        ("PASS", CLIENT + "\n[stderr]\nwarning"),
+    ],
+)
+async def test_client_refusal(arm, reply):
     state, hmc = arm
-    hmc.lpar_state = "Running"
-
+    hmc.client_reads = [reply]
     await _run(state, 0, 40)
+    assert not _mutations(hmc)
+    assert any(
+        r["status"] == "SKIP" and "resource_config" in r["note"] for r in state.results
+    )
 
-    assert _mutations(hmc) == []
-    assert any("dynamic reconfiguration" in r["note"] for r in state.results)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "lost",
+        "failed",
+        "cleanup",
+        "pending",
+        "incomplete",
+        "detach",
+        "retry",
+    ],
+)
+async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
+    state, hmc = arm
+    hmc.detach_fails = case == "detach"
+    if case in {"lost", "retry"}:
+        hmc.client_reads = [("PASS", CLIENT + "\r\n"), ("PASS", CLIENT[:-1] + "0")]
+    hmc.attach_map_fails = case == "failed"
+    hmc.lose_cleanup_reply = case == "cleanup"
+
+    async def disk(client, run):
+        await storage_lifecycle.exercise_disk_lifecycle(client, run)
+        if case == "pending":
+            run.artifacts.storage_disk_name = "hpctl12345678"
+        if case == "incomplete":
+            run.results[:] = [
+                r for r in run.results if r["tool"] != "hmc_attach_disk_to_lpar"
+            ]
+
+    group = AsyncMock()
+    monkeypatch.setitem(runner.SUBTASKS, 40, disk)
+    monkeypatch.setitem(runner.SUBTASKS, 42, group)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner, "served_client", nullcontext)
+    monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    report = tmp_path / "test-results-storage.json"
+    await runner.main(
+        group="storage",
+        config=state.config,
+        hmc_config=offline_hmc_config(),
+        results_path=str(report),
+    )
+    assert group.await_count == (1 if case == "success" else 0)
+    result = json.loads(report.read_text())
+    rows = result["results"]
+    if case != "success":
+        assert any(r["subtask"] == 42 and r["status"] == "SKIP" for r in rows)
+    if case == "retry":
+        await _retry_without_identity(state, hmc, report, monkeypatch)
+    elif case in {"lost", "detach"}:
+        await _recover_storage(hmc, report, case, monkeypatch)
+    elif case != "success":
+        assert st42_history.kind(report, result) == "legacy-skip"
+    if case == "pending":
+        _reject_contradictions(report, result)
+    if case == "cleanup":
+        assert sum(r["subtask"] == 40 and r["result"] == "passed" for r in rows) == 5
+        assert any(r["subtask"] == 40 and r["status"] == "FAIL" for r in rows)
+        assert result["artifacts"]["storage_disk_name"] is None
+
+
+async def _recover_storage(hmc, report, case, monkeypatch):
+    import live_test_recovery as recovery
+
+    assert "hmc_create_virtual_disk" in _mutations(hmc)
+    assert "hmc_attach_disk_to_lpar" not in _mutations(hmc)
+    monkeypatch.setattr(runner, "_bootstrap_config", offline_hmc_config)
+    hmc.calls.clear()
+    code = await asyncio.to_thread(recovery.main, ["--results", str(report)])
+    assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
+    assert any("lshwres" in str(args) for _, args in hmc.calls)
+    assert {
+        args.get("lpar_name_or_uuid")
+        for t, args in hmc.calls
+        if t == "hmc_list_storage_mappings"
+    } == {None, LPAR}
+    assert code == (1 if case == "detach" else 0)
+
+
+async def _retry_without_identity(state, hmc, report, monkeypatch):
+    async def failed_refresh(_state, client, tool, **kwargs):
+        if tool == "hmc_get_lpar":
+            return "FAIL", _failure("identity unavailable")
+        return await hmc.call(client, tool, **kwargs)
+
+    assert json.loads(report.read_text())["artifacts"]["lp3_uuid"] == LPAR_UUID
+    monkeypatch.setattr(runner.RunState, "call", failed_refresh)
+    hmc.calls.clear()
+    await runner.main(
+        group="storage",
+        config=state.config,
+        hmc_config=offline_hmc_config(),
+        results_path=str(report),
+    )
+    assert not _mutations(hmc)
+    assert json.loads(report.read_text())["artifacts"]["lp3_uuid"] is None
+
+
+def _reject_contradictions(report, result):
+    for conflict in (
+        {"storage_disk_name": None},
+        {"st42_checkpoint": {"phase": "create"}},
+        {"storage_volume_group_name": "hpvg12345678"},
+    ):
+        with pytest.raises(ValueError):
+            st42_history.kind(
+                report, result | {"artifacts": result["artifacts"] | conflict}
+            )
+    rows = result["results"]
+    clean = result | {"artifacts": result["artifacts"] | {"storage_disk_name": None}}
+    for label, wrong in (
+        ("hmc_run_command (client)", "passed"),
+        ("hmc_attach_disk_to_lpar", "observed"),
+    ):
+        altered = [r | {"result": wrong} if r["tool"] == label else r for r in rows]
+        with pytest.raises(ValueError):
+            st42_history.kind(report, clean | {"results": altered})
+    misplaced = next(r for r in rows if r["tool"] == "hmc_attach_disk_to_lpar")
+    with pytest.raises(ValueError):
+        st42_history.kind(
+            report, result | {"results": [misplaced | {"subtask": 0}, *rows]}
+        )
+    skip = rows[-1]
+    counts = {"native_storage_dispatches": {"PUT": 1, "POST": 0, "DELETE": 0}}
+    with pytest.raises(ValueError):
+        st42_history.kind(report, result | {"results": [*rows[:-1], skip | counts]})
+    for number, tool in (
+        (42, "hmc_create_volume_group"),
+        (40, "hmc_run_command (scratch group cleanup)"),
+        (40, "scratch disk reservation"),
+        (40, "ST42 native storage dispatches"),
+    ):
+        activity = rows[-2] | {"tool": tool, "subtask": number, "result": "observed"}
+        with pytest.raises(ValueError):
+            st42_history.kind(
+                report, result | {"results": [*rows[:-1], activity, skip]}
+            )
 
 
 @pytest.mark.asyncio

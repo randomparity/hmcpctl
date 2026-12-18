@@ -135,7 +135,11 @@ from live_test.arms.provisioning import (
 )
 from live_test.arms.sriov import exercise_sriov_assignment
 from live_test.arms.storage import inventory_storage
-from live_test.arms.storage_lifecycle import exercise_disk_lifecycle
+from live_test.arms.storage_lifecycle import (
+    DISK_INCOMPLETE,
+    disk_lifecycle_complete,
+    exercise_disk_lifecycle,
+)
 from live_test.arms.storage_resize import exercise_vdisk_resize
 from live_test.arms.storage_volume_group import exercise_volume_group
 from live_test.arms.system_profiles import exercise_system_profiles
@@ -1331,6 +1335,11 @@ async def _execute_run(
                 return 1
             break
 
+    full_storage = group == "storage" and subtask_filter is None
+    if full_storage:
+        # A failed ST0 refresh must not leave a previous run's UUID in force.
+        state.artifacts.lp3_uuid = None
+
     def write_results(partial: bool) -> None:
         evidence.write_results(
             Path(results_path),
@@ -1383,6 +1392,15 @@ async def _execute_run(
             async with served_client() as client:
                 state.schemas = await served_schemas(client)
                 for n in tasks:
+                    if (
+                        n == 42
+                        and full_storage
+                        and not disk_lifecycle_complete(
+                            state.results, state.artifacts.storage_disk_name
+                        )
+                    ):
+                        state.skip(n, "scratch volume group", DISK_INCOMPLETE)
+                        continue
                     fn = SUBTASKS.get(n)
                     if fn:
                         if detach_probe and n == 41:

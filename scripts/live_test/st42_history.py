@@ -7,10 +7,12 @@ import os
 import re
 import stat
 from dataclasses import asdict
+from itertools import groupby
 from pathlib import Path
 
 from . import evidence, private_files, st42_output
 from . import st42_reservation as reservation
+from .arms import storage_lifecycle as disks
 from .arms import storage_volume_group as legacy
 from .config import decode_saved_config
 
@@ -109,6 +111,79 @@ def _provenance(run, hmc):
         and type(hmc.get("port")) is int
         and 1 <= hmc["port"] <= 65535
         and type(hmc.get("verify_ssl")) is bool
+    )
+
+
+_STORAGE_ROW = {"subtask", "tool", "status", "result", "timestamp", "note", "data"}
+
+
+def _no_group_activity(artifacts):
+    return (
+        artifacts.get("storage_volume_group_name") is None
+        and "storage_volume_group_witness" not in artifacts
+        and "st42_attempt" in artifacts
+        and artifacts["st42_attempt"] is None
+        and artifacts.get("st42_connection") == {}
+        and artifacts.get("st42_checkpoint") == {}
+    )
+
+
+def _ordinary_storage_row(row):
+    """Reject ST42 evidence even under a different subtask number."""
+    valid = {"PASS": ("observed", "passed"), "FAIL": ("failed",), "SKIP": ("skipped",)}
+    tool = row["tool"]
+    if row["subtask"] == disks.SUBTASK:
+        valid["PASS"] = ("passed",) if tool in disks.VERIFIED_TOOLS else ("observed",)
+    elif tool in disks.VERIFIED_TOOLS:
+        return False
+    return (
+        row.get("result") in valid[row["status"]]
+        and row.keys() == _STORAGE_ROW
+        and not tool.startswith(("ST42 ", "scratch ", "If-Match probe"))
+        and not tool.endswith(
+            (
+                "(before create)",
+                f"({legacy.LOCKED_SNAPSHOT})",
+                "(after create)",
+                "(cleanup membership)",
+                "(cleanup volumes)",
+                "(scratch group cleanup)",
+                "(after cleanup)",
+            )
+        )
+    )
+
+
+def _disk_skip(document, selected):
+    """Only a terminal pre-dispatch skip can hand recovery back to ST40."""
+    rows = document["results"]
+    artifacts = document["artifacts"]
+    if (
+        document["run"].get("group") != disks.GROUP
+        or document.keys() != {"run", "hmc", "config", "artifacts", "results"}
+        or len(selected) != 1
+        or rows[-1] is not selected[0]
+        or not _no_group_activity(artifacts)
+    ):
+        return False
+    skip = selected[0]
+    expected = {
+        "tool": "scratch volume group",
+        "status": "SKIP",
+        "result": "skipped",
+        "data": "None",
+        "note": disks.DISK_INCOMPLETE,
+    }
+    if skip.keys() != _STORAGE_ROW or not expected.items() <= skip.items():
+        return False
+    disk = artifacts.get("storage_disk_name")
+    order = [n for n, _ in groupby(row["subtask"] for row in rows)]
+    return (
+        order == LEGACY[disks.GROUP]
+        and "storage_disk_name" in artifacts
+        and (disk is None or disks.is_run_disk_name(disk))
+        and all(_ordinary_storage_row(row) for row in rows[:-1])
+        and not disks.disk_lifecycle_complete(rows, disk)
     )
 
 
@@ -356,7 +431,10 @@ def kind(path, document):
         <= document["config"].keys()
         and {"storage_volume_group_name", "vios_uuid", "vios_partition_id"}
         <= artifacts.keys()
-        and _legacy_skip(group, document["config"], artifacts, selected)
+        and (
+            _legacy_skip(group, document["config"], artifacts, selected)
+            or _disk_skip(document, selected)
+        )
     ):
         return "legacy-skip"
     raise ValueError(
