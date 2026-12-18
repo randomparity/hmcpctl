@@ -783,19 +783,37 @@ async def test_a_vfc_slot_open_to_any_partition_skips_the_vfc_round_trip(monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault",
-    ["", "partition", "slot", "status", "code", "tool", "extra", "drift", "vfc"],
+    [
+        "",
+        "partition",
+        "slot",
+        "status",
+        "code",
+        "tool",
+        "extra",
+        "drift",
+        "vfc",
+        "foreign",
+        "missing",
+    ],
 )
 async def test_st9_native_slot_collision(monkeypatch, fault):
     hmc = FakeHMC()
     kind = STORAGE[1] if fault == "vfc" else STORAGE[0]
     tool = ADD_TOOL[kind]
     original = getattr(hmc, "_" + tool)
+    adapter = next(iter(hmc.adapters[STORAGE[0]].values()))
+    adapter["LocalPartitionID"] = "3"
 
     def collide(kwargs):
         if kwargs.get("slot_number") is None:
             return original(kwargs)
         if fault == "drift":
             hmc.adapters[kind][FOREIGN] = {}
+        elif fault == "foreign":
+            adapter["LocalPartitionID"] = "4"
+        elif fault == "missing":
+            del adapter["LocalPartitionID"]
         message = (
             f"ToolError: Error calling tool '{tool}': "
             f"PUT /rest/api/uom/LogicalPartition/{LPAR_ID}/{kind} failed (HTTP 500): "
@@ -862,9 +880,10 @@ async def test_st9_native_label_collision(monkeypatch, fault):
 
 
 @pytest.mark.asyncio
-async def test_st9_native_slot_must_still_be_occupied(monkeypatch):
+@pytest.mark.parametrize("field", ["VirtualSlotNumber", "LocalPartitionID"])
+async def test_st9_native_slot_must_still_be_occupied(monkeypatch, field):
     hmc = FakeHMC()
-    next(iter(hmc.adapters[STORAGE[0]].values()))["VirtualSlotNumber"] = "9"
+    next(iter(hmc.adapters[STORAGE[0]].values()))[field] = "9"
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
     assert "hmc_add_vscsi_adapter" not in hmc.mutations()

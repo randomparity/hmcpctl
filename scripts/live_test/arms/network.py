@@ -440,7 +440,7 @@ def _server_slot(servers: Iterable[tuple[str, ...]], lpar_id: str) -> str | None
     return slots[0] if slots else None
 
 
-#: The fields that place a client adapter: its slot, VLAN and server pairing.
+#: The fields that place a client adapter on a partition, slot, VLAN and server.
 _PLACEMENT_FIELDS = (
     "VirtualSlotNumber",
     "PortVLANID",
@@ -448,6 +448,7 @@ _PLACEMENT_FIELDS = (
     "RemoteSlotNumber",
     "ConnectingPartitionID",
     "ConnectingVirtualSlotNumber",
+    "LocalPartitionID",
 )
 
 #: A partition's adapters of one type: UUID -> placement.
@@ -1502,6 +1503,11 @@ class _Arm:
                 f"{self.lpar} (gap: slots open to any partition are not used)",
             )
             return None
+        if not _client_slots_readable(listed, adapter_type, boundary.lpar_id):
+            self.manual(
+                f"{self.lpar}'s {adapter_type} slots or partition IDs are inconsistent",
+                "inspect the baseline; no adapter was created",
+            )
         clients = _placements(listed)
         self.baseline(
             f"{boundary.vios} {adapter_type} servers",
@@ -1569,13 +1575,8 @@ class _Arm:
         occupied = _client_number(boundary.used_slot)
         if occupied is None:
             return False
-        if (
-            adapter_type == "VirtualSCSIClientAdapter"
-            and sum(
-                _client_number(placement[0]) == occupied
-                for placement in clients.values()
-            )
-            != 1
+        if adapter_type == "VirtualSCSIClientAdapter" and not any(
+            _client_number(placement[0]) == occupied for placement in clients.values()
         ):
             return False
         status, _ = await self.add_client(
