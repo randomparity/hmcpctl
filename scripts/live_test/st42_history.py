@@ -55,7 +55,19 @@ def read_result(path):
         raw = stream.read(MAX_RESULT + 1)
     if len(raw) > MAX_RESULT:
         raise ValueError(f"ST42 report grew beyond its limit at {path}")
-    document = json.loads(raw)
+    core = (disks.CORE_RESULT, evidence.observations_path(disks.CORE_RESULT).name)
+    if path.name.casefold() in core:
+        from capability_evidence import schema
+
+        try:
+            document = json.loads(raw, object_pairs_hook=schema.unique_pairs)
+        except schema.InventoryError as error:
+            # Keep the parsed inputs solely for the independent read-only probes.
+            raise CustodyError(
+                "Duplicate fields in storage-core evidence", json.loads(raw)
+            ) from error
+    else:
+        document = json.loads(raw)
     if named(path, document):
         parent = path.parent.lstat()
         if (

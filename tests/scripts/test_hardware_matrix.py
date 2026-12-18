@@ -1943,8 +1943,38 @@ async def _release_storage_matrix(monkeypatch, matrix, root):
             )
             with pytest.raises(matrix.MatrixError, match="storage-core activity"):
                 matrix.validate_matrix(altered)
+        await _reject_duplicate_fields(matrix, root, path, recover, hmc)
         await _reject_core_conflicts(matrix, root, path, recover)
         return value
+
+
+async def _reject_duplicate_fields(matrix, root, path, recover, hmc):
+    import asyncio
+
+    import live_test_evidence
+    from live_test import evidence
+
+    for target, field, conflict in (
+        (path, "group", "storage"),
+        (path, "subtasks", [0, 3, 40, 42]),
+        (
+            evidence.observations_path(str(path)),
+            "operation",
+            "storage.create_volume_group",
+        ),
+    ):
+        original = target.read_text()
+        key = f'"{field}":'
+        assert key in original
+        target.write_text(
+            original.replace(key, f"{key} {json.dumps(conflict)}, {key}", 1)
+        )
+        assert await asyncio.to_thread(recover) == 2
+        assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
+        assert live_test_evidence.main([str(path)]) == 1
+        with pytest.raises(matrix.MatrixError):
+            matrix.generate_matrix(path, root)
+        target.write_text(original)
 
 
 async def _reject_core_conflicts(matrix, root, path, recover):
