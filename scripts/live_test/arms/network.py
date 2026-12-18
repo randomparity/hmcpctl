@@ -500,7 +500,9 @@ def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
 def adapter_placements(data: Any) -> Adapters | None:
     """A `hmc_list_adapters` result as UUID -> placement; None when not a listing."""
     listed = _by_uuid(data)
-    return None if listed is None else _placements(listed)
+    if listed is None or not _local_adapters(listed, lpar_id=None):
+        return None
+    return _placements(listed)
 
 
 def _storage_number(value: object) -> str | None:
@@ -529,11 +531,14 @@ def _client_number(value: object) -> str | None:
     return str(int(text)) if text and re.fullmatch(r"[0-9]{1,5}", text) else None
 
 
-def _local_partition_matches(resource: Mapping[str, object], lpar_id: str) -> bool:
-    return (
-        "LocalPartitionID" not in resource
-        or _client_number(resource["LocalPartitionID"]) == lpar_id
-    )
+def _local_partition_matches(
+    resource: Mapping[str, object], lpar_id: str | None
+) -> bool:
+    """Recovery has only the two snapshots, so validate each ID before comparison."""
+    if "LocalPartitionID" not in resource:
+        return True
+    reported = _client_number(resource["LocalPartitionID"])
+    return reported not in {None, "0"} and (lpar_id is None or reported == lpar_id)
 
 
 def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) -> bool:
@@ -626,7 +631,7 @@ def _trunked_switches(vioses: Iterable[Mapping[str, object]]) -> frozenset[int] 
     return frozenset(found)
 
 
-def _local_adapters(listed: Listing, lpar_id: str) -> bool:
+def _local_adapters(listed: Listing, lpar_id: str | None) -> bool:
     return all(
         isinstance(resource, Mapping) and _local_partition_matches(resource, lpar_id)
         for resource in listed.values()
@@ -1024,7 +1029,9 @@ class _Arm:
     async def placements(self, adapter_type: str, label: str) -> Adapters | None:
         """The partition's adapters of a type, each with its slot and pairing."""
         listed = await self.adapters(adapter_type, label)
-        return None if listed is None else _placements(listed)
+        if listed is None or not _local_adapters(listed, self.lpar_id):
+            return None
+        return _placements(listed)
 
     async def scsi_rows(self, label: str) -> list[dict[str, str]] | None:
         text = await self.command(

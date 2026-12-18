@@ -2471,6 +2471,19 @@ async def test_an_unreadable_network_listing_is_not_clean(tool):
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partition", ["", "bad", "0", None])
+async def test_network_recovery_rejects_malformed_partition(partition):
+    row = {
+        **_LPAR_CNA,
+        "Resource": {**_LPAR_CNA["Resource"], "LocalPartitionID": partition},
+    }
+    with pytest.raises(recovery.StateUnreadable, match="could not compare"):
+        await recovery.check_network(
+            _caller(_clean_hmc(hmc_list_adapters=[row])), _network_inputs()
+        )
+
+
 def test_a_network_run_is_witnessed_and_can_exit_clean(tmp_path, monkeypatch, capsys):
     async def checks(checks, *, users=False):
         network_inputs = dict(checks).get(recovery.check_network)

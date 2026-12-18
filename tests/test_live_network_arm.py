@@ -866,6 +866,7 @@ async def test_a_vfc_slot_open_to_any_partition_skips_the_vfc_round_trip(monkeyp
         "vfc",
         "foreign",
         "missing",
+        "empty",
     ],
 )
 async def test_st9_native_slot_collision(monkeypatch, fault):
@@ -874,7 +875,8 @@ async def test_st9_native_slot_collision(monkeypatch, fault):
     tool = ADD_TOOL[kind]
     original = getattr(hmc, "_" + tool)
     adapter = next(iter(hmc.adapters[STORAGE[0]].values()))
-    adapter["LocalPartitionID"] = "3"
+    if fault != "empty":
+        adapter["LocalPartitionID"] = "3"
     adapter["VirtualSlotNumber"] = {"@attrs": {"ksv": "V1_2_0"}, "text": "2"}
 
     def collide(kwargs):
@@ -882,8 +884,8 @@ async def test_st9_native_slot_collision(monkeypatch, fault):
             return original(kwargs)
         if fault == "drift":
             hmc.adapters[kind][FOREIGN] = {}
-        elif fault == "foreign":
-            adapter["LocalPartitionID"] = "4"
+        elif fault in {"foreign", "empty"}:
+            adapter["LocalPartitionID"] = "4" if fault == "foreign" else ""
         elif fault == "missing":
             del adapter["LocalPartitionID"]
         message = (
@@ -908,6 +910,7 @@ async def test_st9_native_slot_collision(monkeypatch, fault):
     if fault:
         assert _manual(state)
         assert hmc.mutations()[-1] == tool
+        assert not _paired_added(hmc, kind)
     else:
         assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
 
