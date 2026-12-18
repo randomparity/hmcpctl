@@ -616,6 +616,31 @@ async def test_a_failed_adapter_reversal_stops_every_later_mutation(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["failed", "drift", "missing"])
+async def test_st9_duplicate_delete_requires_unchanged_remainder(monkeypatch, fault):
+    hmc = FakeHMC(duplicate_vlan_accepted=True)
+    delete = hmc._hmc_delete_virtual_network
+
+    def changed(kwargs):
+        result = delete(kwargs)
+        remaining = hmc.networks.keys() - EXISTING.keys()
+        if remaining:
+            if fault == "failed":
+                return "FAIL", "failed after applying"
+            key = next(iter(remaining))
+            if fault == "missing":
+                del hmc.networks[key]
+            else:
+                hmc.networks[key] = 3102, "other"
+        return result
+
+    monkeypatch.setattr(hmc, "_hmc_delete_virtual_network", changed)
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert hmc.mutations().count("hmc_delete_virtual_network") == 1
+
+
+@pytest.mark.asyncio
 async def test_a_failed_network_delete_records_manual_recovery_and_stops(monkeypatch):
     hmc = FakeHMC(network_delete_fails=True)
 
@@ -807,6 +832,7 @@ async def test_st9_native_slot_collision(monkeypatch, fault):
     original = getattr(hmc, "_" + tool)
     adapter = next(iter(hmc.adapters[STORAGE[0]].values()))
     adapter["LocalPartitionID"] = "3"
+    adapter["VirtualSlotNumber"] = {"@attrs": {"ksv": "V1_2_0"}, "text": "2"}
 
     def collide(kwargs):
         if kwargs.get("slot_number") is None:

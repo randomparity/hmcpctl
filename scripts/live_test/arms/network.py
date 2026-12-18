@@ -1341,6 +1341,7 @@ class _Arm:
         if current != expected:
             return False, False
         accepted: bool | None = None
+        remaining = expected.copy()
         for network_uuid in expected:
             if network_uuid in baseline:
                 continue
@@ -1351,8 +1352,14 @@ class _Arm:
                 network_uuid=network_uuid,
             )
             status = self.note("delete", "hmc_delete_virtual_network", result)
-            accepted = accepted is not False and status == "PASS"
-        restored = await self.networks("after delete") == baseline
+            accepted = status == "PASS"
+            del remaining[network_uuid]
+            current = await self.networks("after delete")
+            if current != remaining:
+                return accepted, False
+            if not accepted:
+                break
+        restored = current == baseline
         if restored:
             self.state.artifacts.test_network_uuid = None
         return accepted, restored
@@ -1531,6 +1538,18 @@ class _Arm:
                 f"{self.lpar}'s {adapter_type} slots or partition IDs are inconsistent",
                 "inspect the baseline; no adapter was created",
             )
+        occupied = _client_number(boundary.used_slot)
+        if (
+            adapter_type == "VirtualSCSIClientAdapter"
+            and boundary.used_slot
+            and not any(
+                _client_number(client["VirtualSlotNumber"]) == occupied
+                for client in listed.values()
+            )
+        ):
+            self.manual(
+                "occupied vSCSI slot not found", "check the client's slot inventory"
+            )
         clients = _placements(listed)
         self.baseline(
             f"{boundary.vios} {adapter_type} servers",
@@ -1597,10 +1616,6 @@ class _Arm:
             return None
         occupied = _client_number(boundary.used_slot)
         if occupied is None:
-            return False
-        if adapter_type == "VirtualSCSIClientAdapter" and not any(
-            _client_number(placement[0]) == occupied for placement in clients.values()
-        ):
             return False
         status, _ = await self.add_client(
             "slot collision", adapter_type, boundary, slot, int(occupied)
