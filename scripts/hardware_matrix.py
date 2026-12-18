@@ -246,18 +246,12 @@ def _validate_core_storage(value):
         and {(row["subtask"], row["operation"]) for row in outcomes} == expected,
         "inconsistent storage-core activity",
     )
-    # Each mutation has a call row and a verified row. The mapped refusal
-    # adds a delete, and attach cleanup adds one detach and one delete.
-    counts = Counter(
-        row["operation"] for row in outcomes if row["subtask"] == disks.SUBTASK
-    )
     require(
-        counts["storage.create_disk"] == 2
-        and counts["storage.map"] == 2
-        and counts["storage.attach_disk"] == 2
-        and counts["storage.detach_mapping"] == 3
-        and counts["storage.delete_disk"] == 4
-        and counts["command.run"] >= 2,  # One applied-client read per cycle.
+        [row["operation"] for row in outcomes if row["subtask"] == disks.SUBTASK]
+        == [
+            TOOL_SECURITY[label.partition(" ")[0]].operation
+            for label in disks.CORE_DISK_ROWS
+        ],
         "inconsistent storage-core disk cycles",
     )
     proofs = {row["operation"]: row for row in value["observations"]}

@@ -54,7 +54,52 @@ VERIFIED_TOOLS = {
     "hmc_delete_virtual_disk",
     "hmc_attach_disk_to_lpar",
 }
-# One inventory for private recovery and the corresponding filtered operations.
+# The filtered matrix loses labels. Check them before projection, and check
+# the same successful sequence by operation when reading the matrix back.
+_BASELINE_AND_CLIENT = (
+    "hmc_list_volume_groups (baseline)",
+    "hmc_run_command (baseline volumes)",
+    "hmc_list_storage_mappings (baseline)",
+    "hmc_run_command (baseline adapters lpar_ids)",
+    "hmc_run_command (baseline adapters lpar_names)",
+    "hmc_run_command (client)",
+)
+CORE_DISK_ROWS = (
+    *_BASELINE_AND_CLIENT,
+    "hmc_create_virtual_disk (run disk)",
+    "hmc_run_command (post-create volumes)",
+    "hmc_list_volume_groups (post-create)",
+    "hmc_map_storage_to_lpar (run disk)",
+    "hmc_list_storage_mappings (post-map)",
+    "hmc_run_command (after the guarded delete volumes)",
+    "hmc_delete_virtual_disk (while mapped)",
+    "hmc_detach_storage_mapping (run disk)",
+    "hmc_list_storage_mappings (post-run disk)",
+    "hmc_run_command (post-detach adapters lpar_ids)",
+    "hmc_run_command (post-detach adapters lpar_names)",
+    "hmc_run_command (post-detach volumes)",
+    "hmc_detach_storage_mapping",
+    "hmc_map_storage_to_lpar",
+    "hmc_delete_virtual_disk (run disk)",
+    "hmc_run_command (post-run disk volumes)",
+    "hmc_list_volume_groups (post-delete)",
+    "hmc_delete_virtual_disk",
+    "hmc_create_virtual_disk",
+    *_BASELINE_AND_CLIENT,
+    "hmc_attach_disk_to_lpar (run disk)",
+    "hmc_run_command (post-attach volumes)",
+    "hmc_list_storage_mappings (post-attach)",
+    "hmc_detach_storage_mapping (attach cleanup)",
+    "hmc_list_storage_mappings (post-attach cleanup)",
+    "hmc_delete_virtual_disk (attach cleanup)",
+    "hmc_run_command (post-attach cleanup volumes)",
+    "hmc_run_command (post-cleanup volumes)",
+    "hmc_list_storage_mappings (post-cleanup)",
+    "hmc_run_command (post-cleanup adapters lpar_ids)",
+    "hmc_run_command (post-cleanup adapters lpar_names)",
+    "hmc_list_volume_groups (post-cleanup)",
+    "hmc_attach_disk_to_lpar",
+)
 CORE_TOOLS = {
     0: {
         "hmc_get_lpar",
@@ -75,8 +120,7 @@ CORE_TOOLS = {
         "hmc_list_io_slots",
         "hmc_list_memory_pools",
     },
-    SUBTASK: VERIFIED_TOOLS
-    | {"hmc_list_volume_groups", "hmc_run_command", "hmc_list_storage_mappings"},
+    SUBTASK: {label.partition(" ")[0] for label in CORE_DISK_ROWS},
 }
 LIFECYCLE_SCENARIO = "st40-disk-lifecycle"
 ATTACH_SCENARIO = "st40-attach-disk"

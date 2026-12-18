@@ -418,6 +418,10 @@ def validate_core_storage(path, document):
         raise ValueError(
             "Conflicting storage-core report, preserve the original results"
         )
+    if not run["partial"] and all(row["status"] == "PASS" for row in rows):
+        labels = tuple(r["tool"] for r in rows if r["subtask"] == disks.SUBTASK)
+        if labels != disks.CORE_DISK_ROWS:
+            raise ValueError("Inconsistent storage-core disk cycles")
     group = artifacts.get("vdisk_vg_name")
     if group is None:
         # Recovery can inspect an interruption before the volume group resolved.

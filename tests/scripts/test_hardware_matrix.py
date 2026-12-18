@@ -1943,9 +1943,48 @@ async def _release_storage_matrix(monkeypatch, matrix, root):
             )
             with pytest.raises(matrix.MatrixError, match="storage-core activity"):
                 matrix.validate_matrix(altered)
+        await _reject_disk_order(matrix, root, path, recover, value)
         await _reject_duplicate_fields(matrix, root, path, recover, hmc)
         await _reject_core_conflicts(matrix, root, path, recover)
         return value
+
+
+async def _reject_disk_order(matrix, root, path, recover, value):
+    import asyncio
+
+    import live_test_evidence
+
+    original = path.read_text()
+    document = json.loads(original)
+    rows = document["results"]
+    clients = [
+        i for i, row in enumerate(rows) if row["tool"] == "hmc_run_command (client)"
+    ]
+    assert len(clients) == 2
+    altered = copy.deepcopy(value)
+    for i in reversed(clients):
+        altered["outcomes"].pop(i)
+    with pytest.raises(matrix.MatrixError, match="storage-core"):
+        matrix.validate_matrix(altered)
+
+    cleanup = next(
+        i
+        for i, row in enumerate(rows)
+        if row["tool"] == "hmc_detach_storage_mapping (attach cleanup)"
+    )
+    altered = copy.deepcopy(value)
+    outcomes = altered["outcomes"]
+    outcomes.insert(clients[0], outcomes.pop(cleanup))
+    with pytest.raises(matrix.MatrixError, match="storage-core"):
+        matrix.validate_matrix(altered)
+
+    rows[cleanup]["tool"] = "hmc_detach_storage_mapping (run disk)"
+    path.write_text(json.dumps(document))
+    assert await asyncio.to_thread(recover) == 2
+    assert live_test_evidence.main([str(path)]) == 1
+    with pytest.raises(matrix.MatrixError):
+        matrix.generate_matrix(path, root)
+    path.write_text(original)
 
 
 async def _reject_duplicate_fields(matrix, root, path, recover, hmc):
