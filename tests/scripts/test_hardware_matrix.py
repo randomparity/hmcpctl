@@ -2196,12 +2196,31 @@ def _damage_saved_profile(document, fault):
         _damage_saved_identity(document, fault)
 
 
+def _damage_created_xml(created, fault):
+    import xml.etree.ElementTree as ET
+
+    from lpar.test_partition_profiles import field
+
+    from hmcpctl.documents.partition_profile import _parse_profile_document
+
+    root, profile = _parse_profile_document(created["raw"])
+    if fault == "mixed_setting":
+        setting = field(profile, "SettingID")
+        ET.SubElement(setting, setting.tag).text = "other"
+    else:
+        atom = field(profile, "Metadata/Atom")
+        atom.remove(field(atom, "AtomCreated"))
+    created["raw"] = ET.tostring(root, encoding="unicode")
+
+
 def _damage_saved_identity(document, fault):
     journal = document["artifacts"]["partition_profile_lifecycle"]
     if fault in _PROFILE_SELECTOR_FAULTS:
         document["config"].update(_PROFILE_SELECTOR_FAULTS[fault])
     elif fault == "owner":
         journal["before"]["resource"]["Description"] = ""
+    elif fault in {"mixed_setting", "missing_created"}:
+        _damage_created_xml(journal["created"], fault)
     elif fault == "missing_document":
         del journal["created"]["raw"]
     elif fault == "list":
@@ -2230,6 +2249,8 @@ def _damage_saved_identity(document, fault):
         "partial",
         "readback",
         "missing_document",
+        "missing_created",
+        "mixed_setting",
         "target_uuid",
         "target_name",
         "system_uuid",

@@ -11,6 +11,7 @@ from typing import Any
 from hmcpctl.client.client_profiles import (
     NativeProfile,
     _profile_entry,
+    _profile_fields,
     _validate_parent,
     require_fresh_profile,
 )
@@ -20,7 +21,6 @@ from hmcpctl.documents.partition_profile import (
     _parse_profile_document,
     apply_profile_patch,
     compare_profiles,
-    one,
     parse_profile,
 )
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_owner
@@ -475,18 +475,17 @@ def _check_create_witness(hmc, journal, outcome):
     _validate_parent(hmc, source, before["kind"], before["partition"], before["system"])
     name = journal["name"]
     uuid = _profile_entry(root, source)["UUID"]
+    profile_name, setting_id = _profile_fields(source)
     if (
         not name.startswith(PREFIX)
         or created["name"] != name
         or created["uuid"] != uuid
         or not created["etag"]
         or created["etag"] != outcome.get("after_etag")
-        or one(source, "SettingID").text != created["setting_id"]
-        or one(source, "ProfileName").text != name
+        or setting_id != created["setting_id"]
+        or profile_name != name
         or not isinstance(uuid, str)
         or not is_uuid(uuid)
-        or (one(source, "Metadata/Atom/AtomID").text or "").casefold()
-        != uuid.casefold()
         or any(row["name"] == name for row in before["profiles"])
         or outcome.get("before_etag") is not None
     ):
