@@ -2156,15 +2156,34 @@ def _check_storage_requirements(matrix, root, selected, matrices):
 
 
 def _damage_profile_run(document, service, fault, sidecar, observed):
-    from test_live_partition_profiles_arm import F, arm, fresh_xml
+    from test_live_partition_profiles_arm import F, fresh_xml
+
+    if fault == "job":
+        service.terminal_xml = fresh_xml("wrong")
+    elif fault == "baseline":
+        service.etags[F] = "foreign"
+    elif fault == "sidecar":
+        sidecar.write_bytes(observed + b" ")
+    else:
+        _damage_saved_profile(document, fault)
+
+
+_OTHER_UUID = "88888888-8888-4888-8888-888888888888"
+_PROFILE_SELECTOR_FAULTS = {
+    "target_uuid": {"partition_profile_target": _OTHER_UUID},
+    "target_name": {"partition_profile_target": "other"},
+    "system_uuid": {"system_name": _OTHER_UUID},
+    "system_name": {"system_name": "other"},
+    "kind": {"partition_profile_kind": "VirtualIOServer"},
+}
+
+
+def _damage_saved_profile(document, fault):
+    from test_live_partition_profiles_arm import arm
 
     journal = document["artifacts"]["partition_profile_lifecycle"]
     if fault == "foreign":
         document["artifacts"]["st42_attempt"] = "foreign"
-    elif fault == "job":
-        service.terminal_xml = fresh_xml("wrong")
-    elif fault == "baseline":
-        service.etags[F] = "foreign"
     elif fault == "group":
         document["run"]["group"] = "profiles"
     elif fault == "selection":
@@ -2173,10 +2192,27 @@ def _damage_profile_run(document, service, fault, sidecar, observed):
         document["results"].pop()
     elif fault == "partial":
         document["run"]["partial"] = True
+    else:
+        _damage_saved_identity(document, fault)
+
+
+def _damage_saved_identity(document, fault):
+    journal = document["artifacts"]["partition_profile_lifecycle"]
+    if fault in _PROFILE_SELECTOR_FAULTS:
+        document["config"].update(_PROFILE_SELECTOR_FAULTS[fault])
+    elif fault == "owner":
+        journal["before"]["resource"]["Description"] = ""
+    elif fault == "missing_document":
+        del journal["created"]["raw"]
+    elif fault == "list":
+        profiles = document["results"][0]["data"]["profiles"]
+        profiles.append(profiles[0])
+    elif fault == "read":
+        del document["results"][1]["data"]
+    elif fault == "stale":
+        document["results"][1]["data"]["etag"] = "foreign"
     elif fault == "readback":
         journal["created"]["setting_id"] = "different"
-    elif fault == "sidecar":
-        sidecar.write_bytes(observed + b" ")
 
 
 @pytest.mark.parametrize(
@@ -2193,6 +2229,13 @@ def _damage_profile_run(document, service, fault, sidecar, observed):
         "activity",
         "partial",
         "readback",
+        "missing_document",
+        "target_uuid",
+        "target_name",
+        "system_uuid",
+        "system_name",
+        "kind",
+        "owner",
         "sidecar",
     ],
 )
@@ -2209,18 +2252,13 @@ def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidat
     observed = sidecar.read_bytes()
     original = service.terminal_xml
     document = json.loads(raw)
-    if fault == "list":
-        profiles = document["results"][0]["data"]["profiles"]
-        profiles.append(profiles[0])
-    elif fault == "read":
-        del document["results"][1]["data"]
-    elif fault == "stale":
-        document["results"][1]["data"]["etag"] = "foreign"
-    else:
-        _damage_profile_run(document, service, fault, sidecar, observed)
+    _damage_profile_run(document, service, fault, sidecar, observed)
     if document != json.loads(raw):
         path.write_text(json.dumps(document))
+    service.hmc.reset_mock()
     assert recover() == 2
+    if fault not in {"job", "baseline"}:
+        assert not service.hmc.mock_calls
     path.write_bytes(raw)
     sidecar.write_bytes(observed)
     service.terminal_xml = original

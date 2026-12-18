@@ -49,6 +49,7 @@ def environment(monkeypatch, request):
 def make_environment(monkeypatch, kind, create_xml=fresh_xml):
     service = NativeService(kind)
     service.parent["PartitionState"] = "not activated"
+    service.hmc._http = AsyncMock(name="transport")
     service.hmc.__aenter__.return_value = service.hmc
     service.hmc.__aexit__.return_value = False
     monkeypatch.setattr(arm, "HMCClient", lambda *args, **kwargs: service.hmc)

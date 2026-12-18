@@ -84,19 +84,19 @@ def _matches(selector, uuid, name):
     return selector == name
 
 
-def _check_core_target(hmc_config, config, target):
+def _check_target(hmc_config, config, target, *, core):
     if not (
         _matches(config.system_name, target.system, target.cli)
         and _matches(config.partition_profile_target, target.uuid, target.name)
     ):
         raise ValueError("ST46 resolved target differs from authorized selection")
     description = domain._text(target.resource.get("Description"))
+    if not core and "[hmcpctl" not in description:
+        return
     if (
-        not description.isprintable()
-        or description.count("[hmcpctl") != 1
-        or parse_lpar_ownership_owner(description) != (hmc_config.agent_id or "hmcpctl")
-    ):
-        raise ValueError("core ST46 requires one matching ownership stamp")
+        core and (not description.isprintable() or description.count("[hmcpctl") != 1)
+    ) or parse_lpar_ownership_owner(description) != (hmc_config.agent_id or "hmcpctl"):
+        raise ValueError("ST46 requires a matching ownership stamp")
 
 
 async def snapshot(hmc_config, config, *, core=False):
@@ -117,8 +117,7 @@ async def snapshot(hmc_config, config, *, core=False):
             raise ValueError(
                 "partition-profiles requires an inactive unprotected target"
             )
-        if core:
-            _check_core_target(hmc_config, config, target)
+        _check_target(hmc_config, config, target, core=core)
         if domain._text(target.resource.get("CurrentProfileSync")) not in {
             "Disabled",
             "Suspended",
@@ -144,6 +143,7 @@ async def snapshot(hmc_config, config, *, core=False):
             )
         result = {
             "system": target.system,
+            "system_name": target.cli,
             "partition": target.uuid,
             "kind": target.kind,
             "resource": domain._partition_snapshot(target.resource),
@@ -178,7 +178,10 @@ def _native(row):
 def _baseline(before, current, owned, default):
     expected = dict(before["resource"], DefaultProfileName=default)
     if (
-        any(before[k] != current[k] for k in ("system", "partition", "kind"))
+        any(
+            before[k] != current[k]
+            for k in ("system", "system_name", "partition", "kind")
+        )
         or current["resource"] != expected
     ):
         raise ValueError(
@@ -374,6 +377,7 @@ async def _track_changes(state, journal, after, owned, default):
             async with HMCClient(
                 state.hmc_config.model_copy(update={"port": state.hmc_config.port})
             ) as hmc:
+                _check_create_witness(hmc, journal, outcome)
                 await _confirm_create(hmc, journal, outcome)
     elif stage == "overwrite":
         _check_copy(journal, after, outcome, owned)
@@ -535,7 +539,6 @@ async def _confirm_create(hmc, journal, outcome):
     domain._job_identity(hmc, entry, ident)
     if not fresh.matched:
         raise ValueError("fresh profile job does not confirm this partition and name")
-    _check_create_witness(hmc, journal, outcome)
 
 
 def _check_stage(journal, stage, outcome, jobs):
@@ -603,18 +606,30 @@ def completed_steps(document):
     return config, journal, steps
 
 
-async def recover_document(hmc_config, document):
-    if document.get("hmc") != hmc_identity(hmc_config):
-        raise ValueError("partition-profile recovery HMC identity differs")
-    config, journal, steps = completed_steps(document)
-    core = journal["group"] == CORE_GROUP
-    _baseline(
-        journal["before"],
-        await snapshot(hmc_config, config, core=core),
-        set(),
-        journal["before"]["resource"]["DefaultProfileName"],
+def _check_recovery_inputs(hmc, config, journal, steps):
+    before = journal["before"]
+    resource = before["resource"]
+    target = domain._Target(
+        before["system"],
+        before["system_name"],
+        before["partition"],
+        resource["PartitionName"],
+        before["kind"],
+        resource,
     )
-    if not core:
+    if (
+        target.kind != config.partition_profile_kind
+        or not is_uuid(target.system)
+        or not is_uuid(target.uuid)
+        or target.name in config.protected_lpar_names
+        or resource["CurrentProfileSync"] not in {"Disabled", "Suspended"}
+    ):
+        raise ValueError("invalid saved ST46 target")
+    _check_target(hmc.config, config, target, core=journal["group"] == CORE_GROUP)
+
+    if target.kind == "LogicalPartition":
+        _check_create_witness(hmc, journal, steps[0]["outcome"])
+    if journal["group"] == GROUP:
         comparison = compare_profiles(
             parse_profile(journal["copy_source"]),
             parse_profile(journal["copy_witness"]),
@@ -622,8 +637,37 @@ async def recover_document(hmc_config, document):
         )
         if not comparison.equal or not comparison.complete:
             raise ValueError("retained recovery witness does not match original")
+        if target.kind == "LogicalPartition":
+            source = _parse_profile_document(journal["copy_source"])
+            domain._check_fresh_profile_entry(
+                hmc,
+                target.uuid,
+                target.system,
+                journal["created"]["uuid"],
+                source[0],
+            )
+
+
+async def recover_document(hmc_config, document):
+    if document.get("hmc") != hmc_identity(hmc_config):
+        raise ValueError("partition-profile recovery HMC identity differs")
+    config, journal, steps = completed_steps(document)
+    core = journal["group"] == CORE_GROUP
     pinned = hmc_config.model_copy(update={"port": hmc_config.port})
-    async with asyncio.timeout(300), HMCClient(pinned) as hmc:
+    # Construct the origin for local XML checks. Only context entry logs on.
+    hmc = HMCClient(pinned)
+    try:
+        _check_recovery_inputs(hmc, config, journal, steps)
+        _baseline(
+            journal["before"],
+            await snapshot(hmc_config, config, core=core),
+            set(),
+            journal["before"]["resource"]["DefaultProfileName"],
+        )
+    except BaseException:
+        await hmc._http.aclose()
+        raise
+    async with asyncio.timeout(300), hmc:
         if core:
             await _confirm_create(hmc, journal, steps[0]["outcome"])
         else:
@@ -640,14 +684,6 @@ async def _confirm_jobs(hmc, journal, steps):
     for stage, ident in jobs.items():
         if stage == "create" and before["kind"] == "LogicalPartition":
             await _confirm_create(hmc, journal, steps[0]["outcome"])
-            source = _parse_profile_document(journal["copy_source"])
-            domain._check_fresh_profile_entry(
-                hmc,
-                before["partition"],
-                before["system"],
-                journal["created"]["uuid"],
-                source[0],
-            )
             continue
         entry = await hmc.get_job_entry(ident)
         domain._job_identity(hmc, entry, ident)
