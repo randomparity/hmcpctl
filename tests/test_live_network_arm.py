@@ -781,6 +781,96 @@ async def test_a_vfc_slot_open_to_any_partition_skips_the_vfc_round_trip(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    ["", "partition", "slot", "status", "code", "tool", "extra", "drift", "vfc"],
+)
+async def test_st9_native_slot_collision(monkeypatch, fault):
+    hmc = FakeHMC()
+    kind = STORAGE[1] if fault == "vfc" else STORAGE[0]
+    tool = ADD_TOOL[kind]
+    original = getattr(hmc, "_" + tool)
+
+    def collide(kwargs):
+        if kwargs.get("slot_number") is None:
+            return original(kwargs)
+        if fault == "drift":
+            hmc.adapters[kind][FOREIGN] = {}
+        message = (
+            f"ToolError: Error calling tool '{tool}': "
+            f"PUT /rest/api/uom/LogicalPartition/{LPAR_ID}/{kind} failed (HTTP 500): "
+            "REST0126 Please find error details below\n"
+            "[More than one virtual adapter has been specified for virtual slot number 2.  "
+            "Please correct the configuration data and retry the command.\n]"
+        )
+        altered = {
+            "partition": message.replace(LPAR_ID, FOREIGN),
+            "slot": message.replace("number 2", "number 12"),
+            "status": message.replace("500", "409"),
+            "code": message.replace("REST0126", "REST019E"),
+            "tool": message.replace(tool, ADD_TOOL[STORAGE[1]]),
+            "extra": message + " more",
+        }
+        return "FAIL", _device_refusal(altered.get(fault, message))
+
+    monkeypatch.setattr(hmc, "_" + tool, collide)
+    state = await _run(monkeypatch, hmc)
+    if fault:
+        assert _manual(state)
+        assert hmc.mutations()[-1] == tool
+    else:
+        assert _results(state) == dict.fromkeys(ST9_OPERATIONS, "passed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["", "command", "label", "exit", "code", "extra", "drift", "short"]
+)
+async def test_st9_native_label_collision(monkeypatch, fault):
+    hmc = FakeHMC()
+    original = hmc._hmc_create_vios_vfc_group_label
+
+    def collide(kwargs):
+        label = kwargs["label"]
+        if label not in hmc.groups:
+            return original(kwargs)
+        if fault == "drift":
+            hmc.groups.add("other")
+        command = _group_command(kwargs)
+        message = (
+            "ToolError: Error calling tool 'hmc_create_vios_vfc_group_label': "
+            f"SSH command {command!r} failed with exit status 1: "
+            f"HSCLC3A2 A VIOS group label with the name {label} "
+            "already exists on the managed system."
+        )
+        altered = {
+            "command": message.replace(VIOS, "other"),
+            "label": message.replace(f"name {label}", "name other"),
+            "short": message.split("status 1:")[0]
+            + f"status 2: HSCLC3A2 label {label} exists",
+            "exit": message.replace("status 1", "status 2"),
+            "code": message.replace("HSCLC3A2", "HSCLC3A4"),
+            "extra": message + "\nmore",
+        }
+        return "FAIL", _device_refusal(altered.get(fault, message))
+
+    monkeypatch.setattr(hmc, "_hmc_create_vios_vfc_group_label", collide)
+    state = await _run(monkeypatch, hmc)
+    result = _observation(state, "vios_label.create_vfc_group")
+    assert ("duplicate-refused" in result["assertions"]) == (not fault)
+    assert result["result"] == ("failed" if fault else "passed")
+
+
+@pytest.mark.asyncio
+async def test_st9_native_slot_must_still_be_occupied(monkeypatch):
+    hmc = FakeHMC()
+    next(iter(hmc.adapters[STORAGE[0]].values()))["VirtualSlotNumber"] = "9"
+    state = await _run(monkeypatch, hmc)
+    assert _manual(state)
+    assert "hmc_add_vscsi_adapter" not in hmc.mutations()
+
+
+@pytest.mark.asyncio
 async def test_a_client_slot_collision_is_refused_and_asserted(monkeypatch):
     hmc = FakeHMC()
 
@@ -1802,6 +1892,7 @@ async def test_missing_rest_identity_blocks_mutations(monkeypatch, tool):
         ("hmc_create_virtual_network", "409", "403"),
         ("hmc_create_virtual_network", "409", "500"),
         ("hmc_create_virtual_network", "HSCL", "partial reply: HSCL"),
+        ("hmc_create_virtual_network", "HSCL1234", "HSCL3685"),
         ("hmc_add_vscsi_adapter", LPAR_ID, FOREIGN),
         (
             "hmc_add_vfc_adapter",

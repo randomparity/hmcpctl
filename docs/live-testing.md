@@ -684,8 +684,12 @@ every change whatever the call returned, and verifies restoration:
   The unknown adapter probe requires HTTP 404 on the exact DELETE for the absent
   UUID, either bare or with the REST000B invalid-URL diagnostic, and an unchanged
   independent adapter listing. Unexpected drift after a refusal stops automatic
-  cleanup for operator inspection. The label probes require a completed nonzero
-  SSH exit and the expected coded response. Other diagnostics fail the probe.
+  cleanup for operator inspection. Only the vSCSI collision PUT also accepts
+  HTTP 500 REST0126 with the single duplicate-adapter diagnostic for the occupied
+  slot and unchanged client placements. The label probes require a completed
+  nonzero SSH exit and the expected coded response. For the duplicate vFC group
+  label, the exact command with exit status 1 and HSCLC3A2 naming the label
+  also qualifies with unchanged group inventory. Other diagnostics fail the probe.
   The adapter and label round trips also need exactly one VIOS with a
   vSCSI server adapter toward the test partition (the serving VIOS); otherwise
   only the VLAN round trip runs. The test partition also needs an applied current

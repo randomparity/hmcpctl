@@ -729,20 +729,20 @@ def _client_assertions(
 def _label_probe(
     system: str, vios: str, label: str, port: str | None = None
 ) -> tuple[str, str] | None:
-    """Build the exact command echo and device response for the negative probe."""
+    """Return the exact SSH command and the port or label named in its diagnostic."""
     try:
         if port is not None:
             operation = "s"
             record = build_attribute_record(
                 [("resource", "fcport"), ("port_name", port), ("vios_names", vios)]
             )
-            response = f"port {port} not found"
+            subject = port
         else:
             operation = "a"
             record = build_attribute_record(
                 [("resource", "vfc"), ("vios_names", vios)], quoted={"vios_names"}
             )
-            response = f"label {label} exists"
+            subject = label
     except HMCError:
         # An unrepresentable selector cannot prove a device refusal. Leave
         # the failed call in the results and let the arm restore its state.
@@ -751,7 +751,7 @@ def _label_probe(
         f"labelvios -m {shlex.quote(system)} -o {operation} -l {shlex.quote(label)} "
         f"-i {shlex.quote(record)}"
     )
-    return command, response
+    return command, subject
 
 
 def _switch_name(switches: object, selected: int) -> str | None:
@@ -782,10 +782,34 @@ class _DuplicateVlan:
     switch_name: str | None
 
 
+_Probe = str | int | tuple[str, str] | _DuplicateVlan
+_LEGACY_CODE = r"HSCL(?!C3A2|3685)[A-Z0-9]{4} "
+
+
+def _label_refused(
+    tool: str, prefix: str, message: str, probe: tuple[str, str]
+) -> bool:
+    command, subject = probe
+    prefix += f"SSH command {command!r} failed with exit status "
+    if tool == "hmc_create_vios_vfc_group_label":
+        if message == prefix + (
+            f"1: HSCLC3A2 A VIOS group label with the name {subject} "
+            "already exists on the managed system."
+        ):
+            return True
+        response = f"label {subject} exists"
+    elif tool == "hmc_set_vios_fc_port_label":
+        response = f"port {subject} not found"
+    else:
+        return False
+    refusal = r"[1-9][0-9]*: " + _LEGACY_CODE + re.escape(response) + r"\.?"
+    return re.fullmatch(re.escape(prefix) + refusal, message) is not None
+
+
 def _expected_refusal(
     tool: str,
     data: object,
-    expected: str | tuple[str, str] | _DuplicateVlan,
+    expected: _Probe,
     system_uuid: str,
     lpar_uuid: str,
 ) -> bool:
@@ -806,32 +830,56 @@ def _expected_refusal(
             request + ": REST000B The URL presented to the Management Console "
             "REST Web Services is not valid.",
         }
-    if isinstance(expected, _DuplicateVlan):
-        if tool != "hmc_create_virtual_network":
-            return False
-        if data.http_status == 500:
-            return expected.switch_name is not None and data.message == prefix + (
-                f"PUT /rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork "
-                "failed (HTTP 500): REST019E Please find error details below\n"
-                "[HSCL3685 A virtual network already exists for virtual switch "
-                f"{expected.switch_name} and VLAN ID {expected.vlan}.\n]"
-            )
-        expected = f"VLAN {expected.vlan} already in use"
     if isinstance(expected, tuple):
-        command, response = expected
-        prefix += f"SSH command {command!r} failed with exit status "
-        refusal = r"[1-9][0-9]*: HSCL[A-Z0-9]{4} " + re.escape(response) + r"\.?"
-        return re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
-    refusal = r"HSCL[A-Z0-9]{4} " + re.escape(expected) + r"\.?"
+        return _label_refused(tool, prefix, data.message, expected)
+    return _put_refused(tool, data, expected, system_uuid, lpar_uuid)
+
+
+def _put_refused(
+    tool: str,
+    data: CallFailure,
+    expected: str | int | _DuplicateVlan,
+    system_uuid: str,
+    lpar_uuid: str,
+) -> bool:
     resources = {
         "hmc_create_virtual_network": f"ManagedSystem/{system_uuid}/VirtualNetwork",
         "hmc_add_vscsi_adapter": f"LogicalPartition/{lpar_uuid}/VirtualSCSIClientAdapter",
         "hmc_add_vfc_adapter": f"LogicalPartition/{lpar_uuid}/VirtualFibreChannelClientAdapter",
     }
-    if tool not in resources or data.http_status not in {400, 409}:
+    if tool not in resources:
         return False
-    prefix += f"PUT /rest/api/uom/{resources[tool]} failed (HTTP {data.http_status}): "
-    return re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
+    prefix = (
+        f"ToolError: Error calling tool '{tool}': "
+        f"PUT /rest/api/uom/{resources[tool]} failed (HTTP {data.http_status}): "
+    )
+    if isinstance(expected, _DuplicateVlan) and tool == "hmc_create_virtual_network":
+        if data.http_status == 500:
+            return expected.switch_name is not None and data.message == prefix + (
+                "REST019E Please find error details below\n"
+                "[HSCL3685 A virtual network already exists for virtual switch "
+                f"{expected.switch_name} and VLAN ID {expected.vlan}.\n]"
+            )
+        response = f"VLAN {expected.vlan} already in use"
+    elif isinstance(expected, int) and tool in {
+        "hmc_add_vscsi_adapter",
+        "hmc_add_vfc_adapter",
+    }:
+        if data.http_status == 500:
+            return tool == "hmc_add_vscsi_adapter" and data.message == prefix + (
+                "REST0126 Please find error details below\n"
+                "[More than one virtual adapter has been specified for virtual slot "
+                f"number {expected}.  Please correct the configuration data and retry "
+                "the command.\n]"
+            )
+        response = f"slot {expected} in use"
+    else:
+        return False
+    refusal = _LEGACY_CODE + re.escape(response) + r"\.?"
+    return (
+        data.http_status in {400, 409}
+        and re.fullmatch(re.escape(prefix) + refusal, data.message) is not None
+    )
 
 
 class _Arm:
@@ -857,12 +905,12 @@ class _Arm:
         tool: str,
         result: tuple[str, Any],
         *,
-        probe: str | tuple[str, str] | _DuplicateVlan | None = None,
+        probe: _Probe | None = None,
     ) -> str:
         """Record one call's row and return its status."""
         status, data = result
         if (
-            probe
+            probe is not None
             and status == "FAIL"
             and _expected_refusal(tool, data, probe, self.system_uuid, self.lpar_uuid)
         ):
@@ -1490,9 +1538,7 @@ class _Arm:
                 label,
                 "hmc_add_vscsi_adapter",
                 result,
-                probe=f"slot {slot_number} in use"
-                if label == "slot collision"
-                else None,
+                probe=slot_number if label == "slot collision" else None,
             ), result[1]
         result = await self.state.call(
             self.client,
@@ -1507,7 +1553,7 @@ class _Arm:
             label,
             "hmc_add_vfc_adapter",
             result,
-            probe=f"slot {slot_number} in use" if label == "slot collision" else None,
+            probe=slot_number if label == "slot collision" else None,
         ), result[1]
 
     async def slot_collision(
@@ -1520,8 +1566,20 @@ class _Arm:
         """
         if not boundary.used_slot:
             return None
+        occupied = _client_number(boundary.used_slot)
+        if occupied is None:
+            return False
+        if (
+            adapter_type == "VirtualSCSIClientAdapter"
+            and sum(
+                _client_number(placement[0]) == occupied
+                for placement in clients.values()
+            )
+            != 1
+        ):
+            return False
         status, _ = await self.add_client(
-            "slot collision", adapter_type, boundary, slot, int(boundary.used_slot)
+            "slot collision", adapter_type, boundary, slot, int(occupied)
         )
         after = await self.placements(adapter_type, "after slot collision")
         return status == "REFUSED" and after == clients
