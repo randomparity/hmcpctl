@@ -2317,36 +2317,46 @@ def test_first_failed_recovery_stays_held(monkeypatch, tmp_path, fault, candidat
         hardware_matrix.generate_matrix(path, root)
 
 
+def _deny_profile_writes(patch):
+    original_open = os.open
+    original_path_open = Path.open
+
+    def read_only(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+            raise OSError("read-only storage")
+        return original_open(path, flags, *args, **kwargs)
+
+    def read_only_path(path, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in "wax+"):
+            raise OSError("read-only storage")
+        return original_path_open(path, mode, *args, **kwargs)
+
+    patch.setattr(os, "open", read_only)
+    patch.setattr(Path, "open", read_only_path)
+
+
 def _fail_profile_sync(patch, fault, path, receipt):
     sync = os.fsync
     failures = []
 
     def fail_after_replace(fd):
-        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode) or not path.exists():
             return sync(fd)
         if fault == "receipt":
-            complete = "results" in json.loads(receipt.read_text())
+            complete = receipt.exists() and "results" in json.loads(receipt.read_text())
         else:
             complete = json.loads(path.read_text())["run"]["partial"] is False
         if complete:
             failures.append(fd)
+            _deny_profile_writes(patch)
             raise OSError("directory sync failed after replacement")
         sync(fd)
 
-    original_open = Path.open
-
-    def refuse_hold(target, *args, **kwargs):
-        if target == receipt:
-            raise OSError("cannot create hold")
-        return original_open(target, *args, **kwargs)
-
-    if fault == "no_hold":
-        patch.setattr(Path, "open", refuse_hold)
     patch.setattr(os, "fsync", fail_after_replace)
     return failures
 
 
-@pytest.mark.parametrize("fault", ["report", "receipt", "standalone", "no_hold"])
+@pytest.mark.parametrize("fault", ["report", "receipt", "standalone"])
 def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate, fault):
     hardware_matrix = _matrix(monkeypatch)
     import live_test_evidence
@@ -2370,10 +2380,9 @@ def test_failed_profile_receipt_sync(monkeypatch, tmp_path, candidate, fault):
     service.hmc.reset_mock()
     assert recover() == 2
     assert not service.hmc.mock_calls
-    if fault in {"standalone", "no_hold"}:
-        assert json.loads(path.read_text())["run"]["partial"]
-    else:
-        assert json.loads(receipt.read_text()) == {"held": True}
+    pending = path.with_name(path.stem + "-st46-pending.json")
+    assert json.loads(pending.read_text()) == {"held": True}
+    assert json.loads(path.read_text())["run"]["partial"] is False
     with pytest.raises(hardware_matrix.MatrixError):
         hardware_matrix.generate_matrix(path, root)
     assert live_test_evidence.main([str(path)]) == 1

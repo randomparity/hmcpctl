@@ -592,7 +592,7 @@ def test_empty_arm_fails(monkeypatch, tmp_path, group):
     )
 
 
-@pytest.mark.parametrize("suffix", ["", "-observations", "-recovery"])
+@pytest.mark.parametrize("suffix", ["", "-observations", "-recovery", "-st46-pending"])
 def test_core_custody(monkeypatch, tmp_path, suffix):
     monkeypatch.chdir(tmp_path)
     path = Path(RESULT.replace(".json", suffix + ".json"))
@@ -601,6 +601,21 @@ def test_core_custody(monkeypatch, tmp_path, suffix):
     path.symlink_to("missing")
     with pytest.raises(ValueError):
         runner._prepare_selection(None, CORE, RESULT)
+
+
+def test_publication_preserves_replaced_hold(tmp_path):
+    from live_test import profile_evidence
+
+    path = tmp_path / RESULT
+    marker = path.with_name(path.stem + "-st46-pending.json")
+    with (
+        pytest.raises(ValueError, match="hold changed"),
+        profile_evidence._publishing(path),
+    ):
+        marker.rename(tmp_path / "original")
+        marker.write_text("replacement")
+        marker.chmod(0o600)
+    assert marker.read_text() == "replacement"
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import sys
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from live_test.arms import partition_profiles as arm
 from live_test.artifacts import LiveTestArtifacts
 
 GROUPS = (arm.GROUP, arm.CORE_GROUP)
+PENDING = "-st46-pending.json"
 RECEIPT = Path(arm.CORE_RESULT).stem + "-recovery.json"
 RESERVED = (arm.CORE_RESULT, evidence.observations_path(arm.CORE_RESULT).name, RECEIPT)
 CORE_OPERATIONS = (
@@ -26,12 +28,19 @@ CORE_OPERATIONS = (
 )
 
 
+def _pending(path):
+    return path.with_name(path.stem + PENDING)
+
+
 def selection(group, subtask, result, tasks):
     paths = (result, evidence.observations_path(str(result)))
+    if result.name.casefold().endswith(PENDING):
+        raise ValueError("Preserve the private ST46 publication hold")
     if group != arm.CORE_GROUP and any(p.name.casefold() in RESERVED for p in paths):
         raise ValueError("Use partition-profiles-core for its reserved outputs")
     if group not in GROUPS:
         return False
+    paths += (_pending(result),)
     if tasks != [arm.SUBTASK]:
         raise ValueError("select ST46 only for partition profiles")
     if group == arm.CORE_GROUP:
@@ -160,6 +169,14 @@ def file_digest(path):
 
 
 def check_files(path, *, recovered=False):
+    try:
+        _pending(path).lstat()
+    except FileNotFoundError:
+        return _check_files(path, recovered=recovered)
+    raise ValueError("ST46 publication incomplete")
+
+
+def _check_files(path, *, recovered=False):
     from hardware_matrix import load
 
     sidecar = evidence.observations_path(str(path))
@@ -189,55 +206,49 @@ def check_files(path, *, recovered=False):
     return document, proof
 
 
-def _mark_held(output):
-    output.write(b'{"held":true}')
-    output.flush()
-    os.fsync(output.fileno())
-
-
-def reserve_recovery(path):
-    receipt = path.with_name(RECEIPT)
-    with st42_output.publish(receipt) as destination, destination.open("xb") as output:
+def _reserve(path):
+    with st42_output.publish(path) as destination, destination.open("xb") as output:
         os.fchmod(output.fileno(), 0o600)
-        _mark_held(output)
+        output.write(b'{"held":true}')
+        output.flush()
+        os.fsync(output.fileno())
         directory = os.open(destination.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
         finally:
             os.close(directory)
+        return os.fstat(output.fileno())
 
 
-def finish_report(path, write_results, *, core):
-    try:
+def reserve_recovery(path):
+    _reserve(path.with_name(RECEIPT))
+
+
+@contextmanager
+def _publishing(path):
+    # Directory sync can fail after replacement, with no further writes
+    # possible. Make a retained hold sufficient to disqualify visible files.
+    pending = _pending(path)
+    identity = _reserve(pending)
+    yield
+    _private(pending)
+    current = pending.lstat()
+    if (
+        not os.path.samestat(identity, current)
+        or current.st_ctime_ns != identity.st_ctime_ns
+    ):
+        raise ValueError("ST46 publication hold changed")
+    pending.unlink()
+
+
+def finish_report(path, write_results):
+    with _publishing(path):
+        sidecar = evidence.observations_path(str(path))
+        _private(sidecar)
+        with sidecar.open("rb") as observations:
+            os.fsync(observations.fileno())
         write_results(partial=False)
-        check_files(path)
-    except BaseException:
-        # A failed directory sync can leave a complete report visible. Hold
-        # core recovery before the release window runs its independent check.
-        if core:
-            try:
-                reserve_recovery(path)
-            except (OSError, ValueError):
-                if not os.path.lexists(path.with_name(RECEIPT)):
-                    write_results(partial=True)
-                raise
-        else:
-            write_results(partial=True)
-        raise
-
-
-def _publish_recovery(receipt, proof):
-    try:
-        evidence.write_results(receipt, json.dumps(proof), durable=True)
-    except BaseException:
-        # A directory sync can fail after replacement. Invalidate the visible
-        # digests before reporting failure, even if another sync fails.
-        with st42_output.publish(receipt) as destination:
-            _private(destination)
-            fd = os.open(destination, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
-            with os.fdopen(fd, "wb") as output:
-                _mark_held(output)
-        raise
+        _check_files(path)
 
 
 def recover(path, document):
@@ -254,7 +265,10 @@ def recover(path, document):
         if core:
             if check_files(path) != (saved, proof):
                 raise ValueError("ST46 files changed during recovery")
-            _publish_recovery(receipt, proof)
+            with _publishing(path):
+                evidence.write_results(receipt, json.dumps(proof), durable=True)
+                if _check_files(path, recovered=True) != (saved, proof):
+                    raise ValueError("ST46 files changed during publication")
     except Exception as exc:  # noqa: BLE001 - an unreadable independent proof cannot attest restoration
         print(
             f"ST46 recovery unconfirmed ({type(exc).__name__}). "

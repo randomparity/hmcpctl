@@ -277,6 +277,11 @@ Preserve all three private files together outside source control.
 - `test-results-partition-profiles-core-observations.json`
 - `test-results-partition-profiles-core-recovery.json`
 
+Both ST46 routes reserve a private `*-st46-pending.json` marker before publishing
+a completed report or recovery proof. If the marker remains, preserve it with
+the other files and stop for manual reconciliation. Removing it can make an
+incomplete publication appear eligible.
+
 Independent recovery follows the attempt, including failures. If it never
 started, use `scripts/live_test_recovery.py --results test-results-partition-profiles-core.json`
 under the recovery procedure. Recovery reserves a held receipt before reading
