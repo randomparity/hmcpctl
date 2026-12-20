@@ -150,7 +150,10 @@ def test_fixture_preserves_hmc_uuid_spelling_and_masks_invalid_input(fixture):
 
 
 @pytest.mark.asyncio
-async def test_profile_warning_prevents_console_and_activation(fixture, monkeypatch):
+@pytest.mark.parametrize("saved", ["020000000001", None, "020000000002"])
+async def test_interruption_profile_prevents_unsafe_activation(
+    fixture, monkeypatch, saved
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -187,6 +190,14 @@ async def test_profile_warning_prevents_console_and_activation(fixture, monkeypa
         "VirtualFibreChannelClientAdapter": [{"Resource": {"VirtualSlotNumber": "9"}}],
     }
 
+    if saved:
+        resource = current["LogicalPartitionProfile"][0]["Resource"]
+        adapters = resource["IOConfigurationInstance"]["ProfileVirtualIOAdapters"]
+        adapter = adapters["ProfileVirtualIOAdapterSubclass"][0][
+            "ProfileClientNetworkAdapter"
+        ]
+        adapter["MaCAddressValue"] = saved
+
     async def read(kind, resource_id, child):
         return current.get(child, [])
 
@@ -199,7 +210,8 @@ async def test_profile_warning_prevents_console_and_activation(fixture, monkeypa
     ):
         monkeypatch.setattr(arm, method, AsyncMock(return_value=value))
     config = SimpleNamespace(system_name="system", lp3_name="partition")
-    with pytest.raises(ValueError, match="omit a current adapter"):
+    expected = "omit a current adapter" if saved == "020000000001" else "saved MAC"
+    with pytest.raises(ValueError, match=expected):
         await arm._baseline(hmc, SimpleNamespace(config=config), AsyncMock(), fixture)
     hmc.submit_job.assert_not_awaited()
 

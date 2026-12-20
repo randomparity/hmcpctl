@@ -230,6 +230,9 @@ def _check_profile(rows, f, inventory):
         str(f.vlan),
     ):
         raise ValueError("Saved profile Ethernet slot or VLAN differs")
+    saved = leaf_text(nic.get("MaCAddressValue"))
+    if not isinstance(saved, str) or saved.lower() != _mac(f.netboot.adapter_mac):
+        raise ValueError("Profile saved MAC missing or different from the fixture")
     if tuple(
         leaf_text(disk[k])
         for k in ("VirtualSlotNumber", "RemoteSlotNumber", "RemotePartitionID")
@@ -634,6 +637,7 @@ class RecoveryFacts:
     guest_result: str = "unobserved"
     console_release: str = "not opened"
     slot_location: str | None = None
+    unanswered: bool = False
 
 
 def _job_record(phase, data, facts):
@@ -702,6 +706,12 @@ def _read_stages(rows, baseline, facts, directory):
     for row in rows:
         phase, data = row.get("tool"), row.get("data")
         if phase == WITNESS and row.get("status") == "FAIL":
+            if (
+                row is rows[-1]
+                and invitation
+                and index == ordered.index("switch accepted")
+            ):
+                return invitation
             raise ValueError("ST77 operation incomplete")
         if (
             phase == "sealed console release"
@@ -786,6 +796,44 @@ def _read_stages(rows, baseline, facts, directory):
             facts.witnessed = True
 
 
+def _unanswered_invitation(document, directory, rows, facts, binding):
+    """Check the original failed run and reject extra or contradictory receipts."""
+    run = document["run"]
+    failure = rows[-1]
+    if (
+        run.get("group") != GROUP
+        or run.get("subtasks") != [SUBTASK]
+        or run.get("tree_clean") is not True
+        or run.get("partial") is not False
+        or document["results"] != rows
+        or failure.get("result") != "failed"
+        or not isinstance(failure.get("data"), str)
+        or not re.fullmatch(
+            r"Netboot incomplete \([a-zA-Z]+\); inspect stage receipts and recovery",
+            failure["data"],
+        )
+        or any(row.get("result") != "observed" for row in rows[:-1])
+        or any(row.get("note") != "" for row in rows)
+        or not isinstance(facts.before, dict)
+        or facts.before.get("state") != "not activated"
+    ):
+        raise ValueError("Incomplete or contradictory ST77 failure report")
+    fields = (
+        {"binding"},
+        {"binding", "job_id"},
+        {"binding", "job_id", "status"},
+        {"binding"},
+        {"binding", "discovery_job_id", "slot_location"},
+    )
+    for row, expected in zip(rows[1:-1], fields, strict=True):
+        if set(row["data"]) != expected:
+            raise ValueError("Unexpected ST77 checkpoint fields")
+    path = Path(document["config"]["netboot_fixture"])
+    fixture_data = netboot_handoff._verify_unanswered(directory, binding, path)
+    if _validated_fixture(fixture_data) != facts.fixture:
+        raise ValueError("Original ST77 fixture differs from baseline")
+
+
 def recovery_input(document, directory):
     rows = [
         row
@@ -826,9 +874,17 @@ def recovery_input(document, directory):
     ):
         print(netboot_jobs.CONSOLE_CONFLICT)
     try:
-        _read_stages(rows[1:], baseline, facts, directory)
+        unanswered = _read_stages(rows[1:], baseline, facts, directory)
+        if unanswered:
+            _unanswered_invitation(document, directory, rows, facts, unanswered)
+            facts.unanswered = True
     except (ValueError, OSError, TypeError, KeyError):
         # Later intent rows can warn of side effects even when their evidence is unusable.
+        if any(
+            row.get("tool") in ("switch invitation intent", "switch accepted")
+            for row in rows
+        ):
+            facts.restoration = "outstanding"
         if any(row.get("tool") == "directed submission intent" for row in rows):
             facts.directed_intent = True
         if facts.console_release == "not opened" and any(
@@ -849,6 +905,7 @@ def recovery_input(document, directory):
             )
         except (ValueError, OSError, TypeError):
             facts.restoration = "outstanding"
+            facts.unanswered = False
         print(f"ST77 operator assignment restoration: {facts.restoration}")
     if facts.directed_intent and "directed" not in facts.receipts:
         print("ST77 directed submission uncertain: intent without verified receipt")
@@ -858,43 +915,15 @@ def recovery_input(document, directory):
     return facts
 
 
-async def recover(call, facts):
-    f, before, witnessed, receipts = (
-        facts.fixture,
-        facts.before,
-        facts.witnessed,
-        facts.receipts,
-    )
-    if facts.connection is not None and hmc_identity(HMCConfig()) != facts.connection:
-        raise StateUnreadable("ST77 recovery requires the original HMC connection")
-    unread = []
-    findings = []
-    try:
-        actual = await _inventory(call, f)
-        current = actual["state"]
-        print(
-            f"ST77 observed partition state: {current if current in {'running', 'not activated', 'starting', 'shutting down', 'open firmware'} else 'other'}"
-        )
-        expected_state = "not activated" if not facts.directed_intent else current
-        if receipts.get("directed", (None, None))[1] in SUCCESSFUL_JOB_STATUSES:
-            expected_state = "running"
-        if actual != {**before, "state": expected_state}:
-            findings.append(
-                Finding(
-                    "ST77 target differs",
-                    "Power state, adapter or disk changed",
-                    "Inspect the designated partition without another boot.",
-                )
-            )
-    except (ValueError, KeyError, TypeError, HMCError, OSError, StateUnreadable):
-        unread.append("Cannot independently verify netboot partition and disk")
-
-    for kind, (identifier, previous) in receipts.items():
+async def _recheck_jobs(call, facts, unread, config):
+    for kind, (identifier, previous) in facts.receipts.items():
         try:
             status, data = await call("hmc_get_job", job_id=identifier)
             if status != "PASS" or not isinstance(data, dict):
                 raise ValueError("job unavailable")
             if data.get("found") is False and data.get("job") is None:
+                if facts.unanswered:
+                    raise ValueError("Missing ST77 discovery readback")
                 current = "unavailable"
             else:
                 entry = data["job"]
@@ -905,10 +934,17 @@ async def recover(call, facts):
                     or (previous is not None and current != previous)
                 ):
                     raise ValueError("job readback differs")
+                if facts.unanswered:
+                    netboot_jobs._check_discovery(
+                        data,
+                        facts.fixture,
+                        facts.slot_location,
+                        config,
+                    )
                 if kind == "directed":
                     netboot_jobs.check_directed_echo(
                         entry,
-                        f,
+                        facts.fixture,
                         facts.slot_location,
                         (facts.connection or {}).get("port"),
                     )
@@ -925,11 +961,64 @@ async def recover(call, facts):
                 f"ST77 {kind} prior {previous or 'unknown'}; current job unreadable or contradictory"
             )
 
+
+async def recover(call, facts):
+    f, before, witnessed, receipts = (
+        facts.fixture,
+        facts.before,
+        facts.witnessed,
+        facts.receipts,
+    )
+    config = HMCConfig() if facts.connection is not None else None
+    if config is not None and hmc_identity(config) != facts.connection:
+        raise StateUnreadable("ST77 recovery requires the original HMC connection")
+    unread = []
+    findings = []
+    try:
+        actual = await _inventory(call, f)
+        current = actual["state"]
+        states = {
+            "running",
+            "not activated",
+            "starting",
+            "shutting down",
+            "open firmware",
+        }
+        print(
+            f"ST77 observed partition state: {current if current in states else 'other'}"
+        )
+        expected_state = "not activated" if not facts.directed_intent else current
+        if receipts.get("directed", (None, None))[1] in SUCCESSFUL_JOB_STATUSES:
+            expected_state = "running"
+        if actual != {**before, "state": expected_state}:
+            findings.append(
+                Finding(
+                    "ST77 target differs",
+                    "Power state, adapter or disk changed",
+                    "Inspect the designated partition without another boot.",
+                )
+            )
+    except (ValueError, KeyError, TypeError, HMCError, OSError, StateUnreadable):
+        unread.append("Cannot independently verify netboot partition and disk")
+
+    await _recheck_jobs(call, facts, unread, config)
     if facts.error:
         unread.append(facts.error)
     if facts.restoration == "outstanding":
+        guidance = "stop and reconcile possible effects before any retry"
+        if facts.unanswered and not unread and not findings:
+            guidance = (
+                "pre-acceptance interruption, operator review only. "
+                "If the old service is unavailable, stop unless records prove "
+                "continuous custody, first use, unchanged saved MAC, profile and disk, "
+                "isolation from the original service, verified starting assignment, "
+                "directed boot capability and restore path. Require a fresh baseline "
+                "and fresh authorization for a separate attempt. "
+                "Keep the original failure and hold."
+            )
         unread.append(
-            "ST77 operator assignment restoration outstanding; retain custody"
+            "ST77 operator assignment restoration outstanding; retain custody, "
+            + guidance
         )
     if unread:
         raise StateUnreadable(". ".join(unread), findings)

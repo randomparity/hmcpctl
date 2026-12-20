@@ -787,7 +787,7 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
     return discover, poll, put, terminal, directed_id
 
 
-def _st77_fixture(arm, cfg, fixture_path):
+def _st77_fixture(arm, cfg, fixture_path, *, server=SERVER):
     fixture = arm.Fixture.model_validate(
         {
             "commit": "a" * 40,
@@ -804,7 +804,7 @@ def _st77_fixture(arm, cfg, fixture_path):
             "nic_slot": 2,
             "scsi_slot": 3,
             "vlan": 1,
-            "netboot": Netboot(**NETWORK),
+            "netboot": Netboot(**(NETWORK | {"server_ip_address": server})),
             "initial_assignment": "fedora",
             "release_selection": "centos_9le_stream",
             "interactive_install": True,
@@ -1406,3 +1406,272 @@ def test_st77_guest_expectations_accept_the_boot_servers_mac_case():
     )
     expected = arm._guest_expectations(fixture, assignment)
     assert netboot_guest.guest_result(console, expected) == "verified"
+
+
+def _disrupt_interruption(arm, directory, rows, fault):
+    request_path = directory / arm.netboot_handoff.REQUEST
+    request = arm.private_files.read(str(request_path))
+    if fault != "timeout-only":
+        note = {
+            "attempt": request["attempt"],
+            "baseline_sha256": request["baseline_sha256"],
+            "assignment": "outstanding",
+        }
+        if fault == "wrong-attempt":
+            note["attempt"] = "other"
+        arm.private_files.write(
+            str(directory / "switch-restoration.json"), note, fresh=True
+        )
+    if fault == "hidden-receipt":
+        rows[1]["data"]["job_id"] = "unaccounted"
+    if fault == "corrupt-pending":
+        arm.private_files.write(str(directory / "passive-console.json"), {"pending": 1})
+    if fault == "bad-confirmation":
+        rows[-1]["data"] = "Netboot incomplete (possibly submitted)"
+    if fault == "contradiction":
+        rows[3]["data"]["job_id"] = "other"
+    if fault == "after-failure":
+        rows.append({**rows[1], "tool": "directed submission intent"})
+    if fault == "missing-challenge":
+        del request["challenge"]
+        arm.private_files.write(str(request_path), request)
+    if fault == "different-receipt":
+        arm.private_files.write(
+            str(directory / "fixture.json.attempt"), {"attempt": "other"}
+        )
+    if fault == "contradictory-note":
+        rows[-1]["note"] = "switch accepted"
+    if fault == "missing-invitation":
+        request_path.unlink()
+    if fault == "different-location":
+        arm.private_files.write(
+            str(request_path), {**request, "slot_location": "other"}
+        )
+    if fault == "unreadable":
+        request_path.chmod(0o644)
+    if fault == "response":
+        (directory / f"switch-response-{request['challenge']}.json").touch()
+    if fault == "acceptance":
+        (directory / arm.netboot_handoff.ACCEPTED).symlink_to(directory / "lost")
+    if fault == "capture":
+        arm.private_files.write(
+            str(directory / "passive-console.json"), {"raw_base64": ""}
+        )
+    if fault == "lost-binding":
+        (directory / "fixture.json.attempt").unlink()
+    if fault == "wrong-fixture":
+        fixture_path = directory / "fixture.json"
+        raw = arm.private_files.read(str(fixture_path))
+        arm.private_files.write(str(fixture_path), {**raw, "disk": "different"})
+    if fault == "custody":
+        directory.chmod(0o755)
+
+
+def _interruption_reader(arm, fault):
+    from dataclasses import asdict
+
+    async def read(tool, *, job_id):
+        assert tool == "hmc_get_job" and job_id == "discovery-1"
+        if fault == "reaped":
+            return "PASS", {"found": False, "job": None}
+        if fault == "unreadable-job":
+            raise OSError("private")
+        job = result_job(DEVICE)
+        if fault == "changed-slot":
+            job = result_job(DEVICE.replace("TEST-C4", "other"))
+        if fault == "missing-device":
+            del job["Resource"]["Results"]
+        if fault == "mismatched-mac":
+            job = result_job(DEVICE.replace("020000000010", "020000000011"))
+        if fault == "wrong-target":
+            job["Resource"]["TargetUuid"] = PROFILE
+        if fault == "wrong-profile":
+            job["Resource"]["JobRequestInstance"] = {
+                "JobParameters": {
+                    "JobParameter": {
+                        "ParameterName": "LogicalPartitionProfileUUID",
+                        "ParameterValue": LPAR,
+                    }
+                }
+            }
+
+        result = asdict(arm.job_outcome(job_id, job))
+        if fault == "wrong-link":
+            result["job_href"] = "/rest/api/uom/jobs/other"
+        if fault == "missing-job":
+            del result["job_id"]
+        if fault == "disagreeing-status":
+            result["status"] = "RUNNING"
+        return "PASS", result
+
+    return read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "timeout-only",
+        "wrong-attempt",
+        "hidden-receipt",
+        "corrupt-pending",
+        "bad-confirmation",
+        "disagreeing-status",
+        "wrong-profile",
+        "wrong-link",
+        "wrong-fixture",
+        "missing-job",
+        "contradictory-note",
+        "missing-challenge",
+        "partial",
+        "different-receipt",
+        "mismatched-mac",
+        "missing-mac",
+        "first-use",
+        "custody-attestation",
+        "contradiction",
+        "after-failure",
+        "missing-invitation",
+        "different-location",
+        "unreadable",
+        "response",
+        "acceptance",
+        "capture",
+        "lost-binding",
+        "custody",
+        "checkpoint:switch accepted",
+        "post-switch-drift",
+        "uncertain",
+        "reaped",
+        "drifted",
+        "missing-device",
+        "changed-slot",
+        "wrong-target",
+        "unreadable-job",
+    ],
+)
+async def test_st77_interruption(mock_hmc, monkeypatch, tmp_path, fault):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "scripts"))
+    from live_test.arms import product_netboot as arm
+
+    directory = tmp_path.resolve() / "original"
+    directory.mkdir(mode=0o700)
+    path = directory / "fixture.json"
+    server = SERVER if fault else "192.0.2.11"
+    cfg = make_config(netboot_server_allowlist=server)
+    fixture = _st77_fixture(arm, cfg, path, server=server)
+    failure = (
+        fault
+        if fault in {"checkpoint:switch accepted", "post-switch-drift", "uncertain"}
+        else "unconfirmed"
+    )
+    events = []
+    routes = _st77_http(arm, mock_hmc, directory, events, failure)
+    _st77_inventory_and_operator(
+        arm, monkeypatch, fixture, directory, events, routes, failure
+    )
+    state = _st77_state(arm, cfg, path, events, failure)
+    await arm.exercise_product_netboot(None, state)
+    rows = state.results
+    assert rows[-1]["status"] == "FAIL" and not state.observations
+    _disrupt_interruption(arm, directory, rows, fault)
+    document = {
+        "results": rows,
+        "config": {"netboot_fixture": str(path)},
+        "hmc": arm.hmc_identity(cfg),
+        "run": {
+            "tested_commit": fixture.commit,
+            "group": arm.GROUP,
+            "subtasks": [77],
+            "tree_clean": True,
+            "partial": fault == "partial",
+        },
+    }
+    if fault in {"missing-mac", "first-use", "custody-attestation"}:
+        original = rows[0]["data"]["fixture"]
+        if fault == "missing-mac":
+            del original["netboot"]["adapter_mac"]
+        else:
+            original[
+                "first_use_attested"
+                if fault == "first-use"
+                else "exclusive_custody_attested"
+            ] = False
+        with pytest.raises(ValueError, match="Invalid private ST77 fixture"):
+            arm.recovery_input(document, directory)
+        return
+    facts = arm.recovery_input(document, directory)
+    monkeypatch.setattr(arm, "HMCConfig", lambda: cfg)
+    if fault == "drifted":
+        monkeypatch.setattr(
+            arm,
+            "_inventory",
+            AsyncMock(return_value={**facts.before, "nic": "changed"}),
+        )
+
+    with pytest.raises(arm.StateUnreadable) as error:
+        await arm.recover(_interruption_reader(arm, fault), facts)
+    assert not facts.witnessed and facts.restoration == "outstanding"
+    message = str(error.value)
+    assert "assignment restoration outstanding" in message
+    assert "private" not in message and MAC not in message
+    if fault:
+        assert "stop and reconcile" in message and "operator review" not in message
+        return
+    assert "operator review" in message and "stop unless" in message
+    for gate in (
+        "custody",
+        "first use",
+        "isolation",
+        "starting assignment",
+        "directed boot",
+        "restore path",
+        "fresh baseline",
+        "authorization",
+    ):
+        assert gate in message
+    assert not routes[2].called
+
+    await _replay_isolated_replacement(arm, mock_hmc, monkeypatch, directory, fixture)
+    assert rows[-1]["status"] == "FAIL" and not state.observations
+    assert (
+        arm.netboot_handoff.restoration_status(
+            directory,
+            rows[0]["data"]["attempt"],
+            arm.netboot_jobs.binding(rows[0]["data"]),
+        )
+        == "outstanding"
+    )
+
+
+async def _replay_isolated_replacement(arm, mock_hmc, monkeypatch, original, prior):
+    """Rehearse a separately approved, isolated service with its own handoff and restore."""
+    directory = original.parent / (original.name + "-replacement")
+    directory.mkdir(mode=0o700)
+    path = directory / "fixture.json"
+    cfg = make_config(netboot_server_allowlist=SERVER)
+    fixture = _st77_fixture(arm, cfg, path)
+    assert fixture.netboot.server_ip_address != prior.netboot.server_ip_address
+    assert fixture.initial_assignment == "fedora"
+    assert fixture.exclusive_custody_attested and fixture.first_use_attested
+    assert (
+        fixture.disk == prior.disk
+        and fixture.netboot.adapter_mac == prior.netboot.adapter_mac
+    )
+    events = []
+    mock_hmc.reset()
+    routes = _st77_http(arm, mock_hmc, directory, events, "")
+    _st77_inventory_and_operator(
+        arm, monkeypatch, fixture, directory, events, routes, ""
+    )
+    _st77_passive_console(monkeypatch, events, routes, "")
+    state = _st77_state(arm, cfg, path, events, "")
+    await arm.exercise_product_netboot(None, state)
+    _assert_st77_delegations(arm, fixture, events, routes, "")
+    facts = _assert_st77_recovery(
+        arm, cfg, fixture, directory, state.results, routes[-1], ""
+    )
+    assert facts.witnessed and facts.restoration == "restored"

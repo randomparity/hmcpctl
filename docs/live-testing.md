@@ -458,7 +458,8 @@ uv run --no-sync python scripts/live_test_evidence.py "$private_results"
 
 ST77 records discovery intent and its distinct JobID, confirms terminal success,
 then verifies that the partition is inactive with its original profile, disk
-and adapters. Wait for the private `switch-request.json` invitation.
+and adapters. The saved profile MAC must match the fixture and live NIC.
+Wait for the private `switch-request.json` invitation.
 The caller binds the original fixture and discovered slot to the attempt.
 The coordinator relays its challenge on the agreed private channel. The operator
 then assigns the interactive CentOS Stream 9 entry and confirms its precedence
@@ -557,6 +558,45 @@ publish or transcribe it. A possible directed submission spends the
 first-use opportunity. A later trial requires a separately qualified signal
 and fresh authorization. Keep raw receipts and console data private. Publish
 only the commit-stamped, filtered evidence from the evidence script.
+
+#### If the original boot service is unavailable
+
+Keep the failed result and the historical assignment hold, even if the service
+is retired. A timeout proves neither restoration nor safety. Stop the child and
+end the reply exchange before recovery. Record `outstanding` explicitly if the
+assignment cannot be verified. Keep the original private directory intact.
+Never redirect recovery to a replacement.
+
+Recovery still exits with an unresolved assignment. It offers **operator review
+only** for a failed attempt ending at a verified invitation. It checks the
+original fixture and attempt binding, successful discovery and MAC-selected
+location, pending console, unanswered invitation, outstanding report and
+independent job and inactive inventory readback. Stop and reconcile any gap,
+contradiction, drift or possible effect. A reply, a durable `switch-accepted.json`
+even without its checkpoint, or any directed intent rules out this path.
+
+Under [ADR 0463](adr/0463-release-evidence-reuse.md), the operator must verify
+all of the following privately before considering a separate attempt.
+
+1. Trace the original receipts and operator records through the interruption.
+   Verify uninterrupted custody, no acceptance or directed intent, no other
+   activation and continued first-use eligibility. Independently compare the
+   saved profile including its MAC, live adapters, inactive partition and
+   protected disk and mapping against the original baseline. A matching
+   attachment alone cannot establish that the disk was untouched.
+2. Obtain evidence from the lab operator that the old service cannot answer
+   or influence the replacement boot, even if it returns. Check the effective
+   network path and assignment precedence for the actual client and MAC.
+   A different server address alone cannot prove isolation. Verify the
+   replacement's effective Fedora starting assignment, directed CentOS boot
+   capability, interactive installers and a working path to restore Fedora.
+3. Stop if any proof is missing. Require a fresh baseline, explicit new
+   authorization and a new private attempt directory. Repeat preflight, the
+   switch decision, restoration and independent recovery for that attempt.
+   Preserve the original failure and hold separately.
+
+This review cannot authorize a boot or provision a service. The current release
+procedure remains in force pending #2344.
 
 ### Reading the output
 

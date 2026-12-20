@@ -328,3 +328,49 @@ def restoration_status(
             except FileNotFoundError:
                 return "unchanged"
         return "outstanding"
+
+
+def _verify_unanswered(directory, binding, fixture_path):
+    """Check the retained pre-acceptance files after the child and responder stop."""
+    if fixture_path.parent != directory:
+        raise ValueError("Original ST77 fixture directory differs")
+    with _private_directory(directory) as fd:
+        request = _read(fd, REQUEST)
+        challenge = request.get("challenge")
+        _response_name(challenge)
+        issued = request.get("issued_monotonic_ns")
+        if (
+            type(issued) is not int
+            or issued < 0
+            or request
+            != {
+                **asdict(binding),
+                "challenge": challenge,
+                "issued_monotonic_ns": issued,
+            }
+        ):
+            raise ValueError("ST77 invitation differs from the verified discovery")
+        if _read(fd, fixture_path.name + ".attempt") != {
+            "attempt": binding.attempt,
+            "binding": binding.baseline_sha256,
+        }:
+            raise ValueError("ST77 attempt receipt differs")
+        pending = _read(fd, "passive-console.json")
+        if set(pending) != {"pending"} or pending["pending"] is not True:
+            raise ValueError("Unexpected ST77 console evidence")
+        # A reply alone claims an effective change. Acceptance can also outlive
+        # a failed checkpoint, so refuse even unreadable or dangling entries.
+        files = {
+            name for name in os.listdir(fd) if name.startswith(("switch-", ".handoff-"))
+        }
+        if files != {REQUEST, "switch-restoration.json"}:
+            raise ValueError("ST77 switch records missing or possible switch activity")
+        if _read(fd, "switch-restoration.json") != {
+            "attempt": binding.attempt,
+            "baseline_sha256": binding.baseline_sha256,
+            "assignment": "outstanding",
+        }:
+            raise ValueError(
+                "Expected explicit outstanding testimony for this invitation"
+            )
+        return _read(fd, fixture_path.name)
