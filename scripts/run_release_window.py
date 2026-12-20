@@ -1118,9 +1118,7 @@ def _assess_attempt(root, arm, plan, attempt, reasons):
     _verify_readings(attempt, plan, document)
     if attempt.arm == "lpar-netboot":
         _verify_handoff(attempt.original.parent, document, record)
-    if attempt.arm != arm:
-        return
-    values = _reading(attempt, "current", plan["readings"][arm])
+    values = _reading(attempt, "current", plan["readings"][attempt.arm])
     original = attempt.before["values"]
     if values != original:
         reasons.add("changed")
@@ -1131,6 +1129,8 @@ def _assess_attempt(root, arm, plan, attempt, reasons):
             reasons.add("reconcile")
     if record["arm_passed"] is not True or record["proof_complete"] is not True:
         reasons.add("incomplete")
+    if attempt.arm != arm:
+        return
     matrix = hardware_matrix.generate_matrix(attempt.original, root)
     saved = hardware_matrix.load(attempt.window / f"{arm}-matrix.json")
     _require_proof(hardware_matrix.digest(saved) == hardware_matrix.digest(matrix))
@@ -1164,8 +1164,8 @@ def assess_group(
         ):
             reasons.add("reconcile")
         reports.append(frozenset(reasons))
-        if "reconcile" in reasons:
-            holds.add("reconcile")
+        # No isolation proof here permits ignoring a sibling's deployment drift.
+        holds.update(reasons.intersection({"changed", "reconcile"}))
         if attempt.arm == arm:
             matching += 1
             holds.update(reasons)

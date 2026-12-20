@@ -2459,21 +2459,26 @@ def release_plan(monkeypatch, candidate):
     return root, dict(plan(sha), arms=arms, requirements=requirements)
 
 
-def _network_report(root, selected, failures=0):
+def _group_report(root, selected, failures=0, group="network"):
     from dataclasses import asdict
 
     from live_test import runner
     from live_test.observation import Assertion
 
-    state = runner.RunState(group="network")
-    for task, item in zip((2, 9), selected["requirements"][14:16], strict=True):
+    state = runner.RunState(group=group)
+    for line, item in zip(
+        _RELEASE_ROUTE.splitlines(), selected["requirements"], strict=True
+    ):
+        arm, task, *_ = line.split()
+        if arm != group:
+            continue
         tool = next(
             name
             for name, meta in runner.TOOL_SECURITY.items()
             if meta.operation == item["operation"]
         )
         state.record_verified(
-            task,
+            int(task),
             tool,
             operation=item["operation"],
             scenario=item["scenario"],
@@ -2489,7 +2494,7 @@ def _network_report(root, selected, failures=0):
             {},
             "service unavailable" if i == 0 else "unmet: readback",
         )
-    result = _write_recorded_state(root, selected["candidate"], state, "network")
+    result = _write_recorded_state(root, selected["candidate"], state, group)
     report = json.loads(result.read_bytes())
     report.update(
         config=asdict(state.config),
@@ -2500,9 +2505,9 @@ def _network_report(root, selected, failures=0):
             "verify_ssl": True,
         },
     )
-    original = root / "test-results-network.json"
+    original = root / f"test-results-{group}.json"
     original.write_text(json.dumps(report))
-    original.with_name("test-results-network-observations.json").write_bytes(
+    original.with_name(f"test-results-{group}-observations.json").write_bytes(
         result.with_name("recorded-observations.json").read_bytes()
     )
     return original
@@ -2512,7 +2517,7 @@ def test_group_requirements(monkeypatch, release_plan):
     matrix = _matrix(monkeypatch)
     assert hasattr(matrix, "check_group")
     root, selected = release_plan
-    result = matrix.generate_matrix(_network_report(root, selected), root)
+    result = matrix.generate_matrix(_group_report(root, selected), root)
     matrix.check_group(selected, "network", result, root)
     for key, replacement in (
         ("group", "round2"),
@@ -2528,6 +2533,7 @@ def test_group_requirements(monkeypatch, release_plan):
             matrix.check_group(selected, "network", result | {key: replacement}, root)
     for key, replacement in (
         ("assertions", ["other"]),
+        ("assertions", [*selected["requirements"][0]["assertions"], "extra-claim"]),
         ("scenario", "st9-other"),
         ("operation", "lpar.power_on"),
     ):
@@ -2573,7 +2579,9 @@ def _vios_snapshot(output, baseline):
     return before, snapshot
 
 
-def _network_attempt(root, selected, monkeypatch, *, failures=0, swap=False):
+def _group_attempt(
+    root, selected, monkeypatch, *, failures=0, swap=False, group="network"
+):
     import tempfile
 
     import hardware_matrix as matrix
@@ -2582,7 +2590,7 @@ def _network_attempt(root, selected, monkeypatch, *, failures=0, swap=False):
 
     output = Path(tempfile.mkdtemp(dir=root.parent))
     execution = window.Execution(root, output)
-    result = _network_report(root, selected, failures)
+    result = _group_report(root, selected, failures, group)
     doc = json.loads(result.read_bytes())
     auth = {
         "candidate": selected["candidate"],
@@ -2599,18 +2607,18 @@ def _network_attempt(root, selected, monkeypatch, *, failures=0, swap=False):
     before, snapshot = _vios_snapshot(output, baseline)
 
     def run(label, args, **options):
-        if label == "network-recovery" and swap:
+        if label == f"{group}-recovery" and swap:
             result.write_bytes(result.read_bytes() + b" ")
         if label.endswith("-after"):
             (output / (label + ".json")).write_text(json.dumps(snapshot))
-        if label == "network-matrix":
-            (output / "network-matrix.json").write_text(
+        if label == f"{group}-matrix":
+            (output / f"{group}-matrix.json").write_text(
                 json.dumps(matrix.generate_matrix(result, root))
             )
         (output / (label + (".md" if options.get("markdown") else ".log"))).write_text(
             "offline"
         )
-        passed = not (failures and label == "network-arm")
+        passed = not (failures and label == f"{group}-arm")
         execution.phases.append(
             {
                 "phase": label,
@@ -2625,7 +2633,7 @@ def _network_attempt(root, selected, monkeypatch, *, failures=0, swap=False):
 
     monkeypatch.setattr(execution, "run", run)
     current = {"root": root, "systems": ["test"], "authorization": auth}
-    window._attempt("network", current, execution, [(0, "test", before, [7])])
+    window._attempt(group, current, execution, [(0, "test", before, [7])])
     fields = {
         "host": doc["hmc"]["host"],
         "connection": matrix.digest(doc["hmc"]),
@@ -2647,19 +2655,19 @@ def _network_attempt(root, selected, monkeypatch, *, failures=0, swap=False):
     def reading(stage):
         return {
             "stage": stage,
-            "arm": "network",
+            "arm": group,
             "window": str(output),
             "values": fields.copy(),
         }
 
-    current.update(snapshots=[snapshot], readings={"network": reading("current")})
+    current.update(snapshots=[snapshot], readings={group: reading("current")})
     attempt = window.Attempt(
-        arm="network",
+        arm=group,
         window=output,
         original=result,
         grant_sha256=grant,
         attempt_sha256=window.profile_evidence.file_digest(
-            output / "network-attempt.json"
+            output / f"{group}-attempt.json"
         ),
         before=reading("before"),
         after=reading("after"),
@@ -2676,7 +2684,7 @@ def test_group_eligibility(release_plan, monkeypatch):
 
     assert hasattr(window, "assess_group")
     root, selected = release_plan
-    current, attempt = _network_attempt(root, selected, monkeypatch)
+    current, attempt = _group_attempt(root, selected, monkeypatch)
 
     def assess(record=attempt, plan=current):
         return window.assess_group(root, "network", plan, [record])
@@ -2733,7 +2741,7 @@ def test_group_history(release_plan, monkeypatch):
 
     assert hasattr(window, "assess_group")
     root, selected = release_plan
-    current, good = _network_attempt(root, selected, monkeypatch)
+    current, good = _group_attempt(root, selected, monkeypatch)
 
     def assess(*history):
         return window.assess_group(root, "network", current, history)
@@ -2747,18 +2755,18 @@ def test_group_history(release_plan, monkeypatch):
     changed = copy.deepcopy(good.after)
     changed["values"]["applied"] = "a" * 64
     assert "reconcile" in assess(replace(good, after=changed)).reasons
-    _, swapped = _network_attempt(root, selected, monkeypatch, swap=True)
+    _, swapped = _group_attempt(root, selected, monkeypatch, swap=True)
     assert "reconcile" in assess(swapped).reasons
-    _, outage = _network_attempt(root, selected, monkeypatch, failures=1)
+    _, outage = _group_attempt(root, selected, monkeypatch, failures=1)
     assert "unavailable" in assess(outage).reasons
     assert "product" not in assess(outage).reasons
-    _, mixed = _network_attempt(root, selected, monkeypatch, failures=2)
+    _, mixed = _group_attempt(root, selected, monkeypatch, failures=2)
     verdict = assess(mixed, good)
     assert not verdict.eligible
     assert {"unavailable", "product"} <= verdict.attempts[0]
     (mixed.window / "network-matrix.json").rename(mixed.window / "lost")
     assert {"reconcile", "unavailable", "product"} <= assess(mixed).reasons
-    _, later = _network_attempt(root, selected, monkeypatch)
+    _, later = _group_attempt(root, selected, monkeypatch)
     assert {"reconcile", "unavailable", "product"} <= assess(mixed, later).reasons
 
 
@@ -2768,7 +2776,7 @@ def test_group_phases(release_plan, monkeypatch):
     import run_release_window as window
 
     root, selected = release_plan
-    current, attempt = _network_attempt(root, selected, monkeypatch)
+    current, attempt = _group_attempt(root, selected, monkeypatch)
     path = attempt.window / "network-attempt.json"
     record = json.loads(path.read_bytes())
     for field, value in (
@@ -2799,3 +2807,31 @@ def test_group_phases(release_plan, monkeypatch):
             "reconcile"
             in window.assess_group(root, "network", current, [changed]).reasons
         )
+
+
+def test_shared_history(release_plan, monkeypatch):
+    from dataclasses import replace
+
+    import run_release_window as window
+
+    root, selected = release_plan
+    plan, network = _group_attempt(root, selected, monkeypatch)
+    other, dedicated = _group_attempt(root, selected, monkeypatch, group="dedicated")
+    plan["readings"].update(other["readings"])
+    for target, sibling in ((network, dedicated), (dedicated, network)):
+
+        def assess(readings, sibling=sibling, target=target):
+            return window.assess_group(
+                root, target.arm, plan | {"readings": readings}, [sibling, target]
+            )
+
+        assert assess(plan["readings"]).eligible
+        assert (
+            "reconcile"
+            in assess(plan["readings"], replace(sibling, effects_clear=False)).reasons
+        )
+        assert not assess({target.arm: plan["readings"][target.arm]}).eligible
+        for key in ("applied", "ownership", "resources", "shared"):
+            altered = copy.deepcopy(plan["readings"])
+            altered[sibling.arm]["values"][key] = "c" * 64
+            assert not assess(altered).eligible

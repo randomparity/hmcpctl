@@ -668,8 +668,8 @@ def _group_requirements(plan, arm):
     )
     for key, (_, assertions) in route.items():
         require(
-            assertions <= set(requirements[key]["assertions"]),
-            "release assertions weakened",
+            assertions == set(requirements[key]["assertions"]),
+            "release plan assertions differ",
         )
     return [row for key, row in requirements.items() if route[key][0] == arm]
 
