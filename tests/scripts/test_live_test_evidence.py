@@ -129,7 +129,7 @@ def test_every_allowlisted_field_has_a_column_title():
 
 def test_a_pipe_in_a_value_cannot_forge_a_table_column(tmp_path, capsys):
     document = _document()
-    document["results"][0]["result"] = "passed | FAIL | forged"
+    document["results"][0]["tool"] = "label | FAIL | forged"
 
     assert evidence.main([str(_write(tmp_path, document))]) == 0
 
@@ -711,3 +711,7 @@ def test_vnic_source_refusal_exits_without_output(tmp_path, capsys):
     assert captured.out == ""
     assert "cannot be attributed" in captured.err
     assert "run.tested_commit" not in captured.err.splitlines()[0]
+
+
+def test_unknown_result_is_private():
+    assert evidence.allowlisted_row({"result": _SENTINEL})["result"] == "?"

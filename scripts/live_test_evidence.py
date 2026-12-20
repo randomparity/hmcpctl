@@ -83,6 +83,8 @@ def allowlisted_row(row: Any) -> dict[str, str]:
         return dict.fromkeys(_ROW_ALLOWLIST, "?")
     rendered = {key: str(row.get(key, "")) for key in _ROW_ALLOWLIST}
     rendered["tool"] = sanitise_tool(row.get("tool", ""))
+    if rendered["result"] not in ("observed", "skipped", "failed", "passed"):
+        rendered["result"] = "?"
     return rendered
 
 
