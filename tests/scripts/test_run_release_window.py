@@ -1752,7 +1752,13 @@ def test_group_proof_cli(window, tmp_path):
     assert (output / "round2-results.json").read_bytes() == (
         window[0] / "test-results-round2.json"
     ).read_bytes()
-    assert json.loads((output / "round2-attempt.json").read_text())["recovered"]
+    record = json.loads((output / "round2-attempt.json").read_text())
+    assert record["recovered"]
+    assert record.get("window") == str(output)
+    assert (
+        record["recovery_inputs"]["results"] == record["files"]["round2-results.json"]
+    )
+    assert record["files"]["round2-recovery.log"]
     for name in ("round2-matrix.json", "round2-evidence.md"):
         assert "PRIVATE-CHILD-MARKER" not in (output / name).read_text()
     assert not (output / "candidate-coverage.json").exists()
@@ -1795,3 +1801,57 @@ def test_refuse_unsafe_raw_copy(tmp_path, kind):
     assert not json.loads((output / "round2-attempt.json").read_text())[
         "proof_complete"
     ]
+
+
+@pytest.mark.asyncio
+async def test_group_handoff(tmp_path, monkeypatch, mock_hmc):
+    import run_release_window as window
+    from conftest import make_config
+    from live_test.arms import product_netboot as arm
+    from lpar import test_netboot as boot
+
+    assert hasattr(window, "_verify_handoff")
+    directory = tmp_path.resolve()
+    path = directory / "fixture.json"
+    events = []
+    cfg = make_config(netboot_server_allowlist=boot.SERVER)
+    fixture = boot._st77_fixture(arm, cfg, path)
+    routes = boot._st77_http(arm, mock_hmc, directory, events, "")
+    boot._st77_inventory_and_operator(
+        arm, monkeypatch, fixture, directory, events, routes, ""
+    )
+    boot._st77_passive_console(monkeypatch, events, routes, "")
+    state = boot._st77_state(arm, cfg, path, events, "")
+    await arm.exercise_product_netboot(None, state)
+    boot._assert_st77_recovery(
+        arm, cfg, fixture, directory, state.results, routes[-1], ""
+    )
+    doc = {
+        "results": state.results,
+        "hmc": arm.hmc_identity(cfg),
+        "run": {"tested_commit": fixture.commit},
+        "config": {"netboot_fixture": str(path)},
+    }
+    record = {"restored": True, "inactive": True, "recovered": True}
+    window._verify_handoff(directory, doc, record)
+    for field in record:
+        with pytest.raises(ValueError):
+            window._verify_handoff(directory, doc, record | {field: False})
+    for name in (
+        "fixture.json",
+        "fixture.json.attempt",
+        "passive-console.json",
+        "switch-restoration.json",
+        "switch-accepted.json",
+    ):
+        file = directory / name
+        saved = file.read_bytes()
+        file.unlink()
+        with pytest.raises((OSError, ValueError)):
+            window._verify_handoff(directory, doc, record)
+        arm.private_files.write(str(file), {"attempt": "other"}, fresh=True)
+        with pytest.raises((OSError, ValueError)):
+            window._verify_handoff(directory, doc, record)
+        file.write_bytes(saved)
+    with pytest.raises(ValueError):
+        window._verify_handoff(directory, doc | {"results": state.results[:-1]}, record)

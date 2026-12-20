@@ -1853,6 +1853,9 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         invalid[-2][field] = value
         with pytest.raises(matrix.MatrixError):
             matrix.qualify(selected, invalid, root)
+    for arm, result in zip(selected["arms"], matrices, strict=True):
+        matrix.check_group(selected, arm, result, root)
+    _check_recovery_receipts(matrix, root, guest.results)
     _check_storage_requirements(matrix, root, selected, matrices)
     _check_storage_outcomes(matrix, root, selected, matrices)
     _check_guest_requirements(matrix, root, selected, matrices, guest.digest)
@@ -1874,6 +1877,27 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         matrix.qualify(selected, rejected, root)
 
     _check_profile_and_netboot_requirements(matrix, root, selected, matrices)
+
+
+def _check_recovery_receipts(matrix, root, guest):
+    profile = root.parent / matrix.profiles.CORE_RESULT
+    guest_receipt = guest.with_name("recovery.json")
+    profile_receipt = profile.with_name(matrix.profile_evidence.RECEIPT)
+    originals = guest_receipt.read_bytes(), profile_receipt.read_bytes()
+    for result, receipt, other in (
+        (guest, guest_receipt, originals[1]),
+        (profile, profile_receipt, originals[0]),
+    ):
+        original = receipt.read_bytes()
+        receipt.write_bytes(other)
+        with pytest.raises(matrix.MatrixError):
+            matrix.generate_matrix(result, root)
+        receipt.rename(receipt.with_suffix(".saved"))
+        with pytest.raises(matrix.MatrixError):
+            matrix.generate_matrix(result, root)
+        receipt.with_suffix(".saved").rename(receipt)
+        receipt.write_bytes(original)
+        matrix.generate_matrix(result, root)
 
 
 def _check_guest_requirements(matrix, root, selected, matrices, digest):
@@ -2403,3 +2427,375 @@ def test_standalone_proof(monkeypatch, tmp_path, kind, candidate):
     document["results"][2]["data"] = {}
     path.write_text(json.dumps(document))
     assert recover() == 2
+
+
+@pytest.fixture
+def release_plan(monkeypatch, candidate):
+    from test_live_running_guest import REQUIRED
+
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    for name in (matrix.CORE_SOURCE, "docs/capabilities/operations.json"):
+        (root / name).write_bytes((ROOT / name).read_bytes())
+    git(root, "add", "docs")
+    git(root, "commit", "-qm", "Full release core")
+    (root / ".git/info/exclude").write_text("test-results-*.json\n")
+    sha = git(root, "rev-parse", "HEAD")
+    sites = matrix.registry.discover_observation_sites()
+    arms, requirements = [], []
+    for line in _RELEASE_ROUTE.splitlines():
+        arm, task, operation, assertion = line.split()
+        if arm not in arms:
+            arms.append(arm)
+        requirements.append(
+            {
+                "operation": operation,
+                "scenario": sites[operation, int(task)],
+                "assertions": list(REQUIRED)
+                if operation.startswith("lpar.dlpar_")
+                else [assertion],
+            }
+        )
+    return root, dict(plan(sha), arms=arms, requirements=requirements)
+
+
+def _network_report(root, selected, failures=0):
+    from dataclasses import asdict
+
+    from live_test import runner
+    from live_test.observation import Assertion
+
+    state = runner.RunState(group="network")
+    for task, item in zip((2, 9), selected["requirements"][14:16], strict=True):
+        tool = next(
+            name
+            for name, meta in runner.TOOL_SECURITY.items()
+            if meta.operation == item["operation"]
+        )
+        state.record_verified(
+            task,
+            tool,
+            operation=item["operation"],
+            scenario=item["scenario"],
+            assertions=[Assertion(item["assertions"][0], True)],
+            cleanup="passed",
+            data={},
+        )
+    for i in range(failures):
+        state.record(
+            9,
+            "diagnostic",
+            "FAIL",
+            {},
+            "service unavailable" if i == 0 else "unmet: readback",
+        )
+    result = _write_recorded_state(root, selected["candidate"], state, "network")
+    report = json.loads(result.read_bytes())
+    report.update(
+        config=asdict(state.config),
+        hmc={
+            "host": "hmc.example.test",
+            "user": "test",
+            "port": 443,
+            "verify_ssl": True,
+        },
+    )
+    original = root / "test-results-network.json"
+    original.write_text(json.dumps(report))
+    original.with_name("test-results-network-observations.json").write_bytes(
+        result.with_name("recorded-observations.json").read_bytes()
+    )
+    return original
+
+
+def test_group_requirements(monkeypatch, release_plan):
+    matrix = _matrix(monkeypatch)
+    assert hasattr(matrix, "check_group")
+    root, selected = release_plan
+    result = matrix.generate_matrix(_network_report(root, selected), root)
+    matrix.check_group(selected, "network", result, root)
+    for key, replacement in (
+        ("group", "round2"),
+        ("partial", True),
+        ("tree_clean", False),
+        ("observations", result["observations"][:1]),
+        (
+            "outcomes",
+            [*result["outcomes"], {"operation": None, "subtask": 9, "status": "FAIL"}],
+        ),
+    ):
+        with pytest.raises(matrix.MatrixError):
+            matrix.check_group(selected, "network", result | {key: replacement}, root)
+    for key, replacement in (
+        ("assertions", ["other"]),
+        ("scenario", "st9-other"),
+        ("operation", "lpar.power_on"),
+    ):
+        altered = copy.deepcopy(selected)
+        altered["requirements"][0][key] = replacement
+        with pytest.raises(matrix.MatrixError):
+            matrix.check_group(altered, "network", result, root)
+    with pytest.raises(matrix.MatrixError):
+        matrix.check_group(
+            selected | {"requirements": selected["requirements"][:-1]},
+            "network",
+            result,
+            root,
+        )
+
+
+def _vios_snapshot(output, baseline):
+    tables = {name: [] for name in baseline.TABLES}
+    tables.update(
+        system=[{"name": "test", "type_model": "9009-42A", "serial_num": "anonymous"}],
+        partitions=[
+            {
+                "lpar_id": "7",
+                "lpar_env": "vioserver",
+                "name": "vios",
+                "state": "Running",
+            }
+        ],
+    )
+    snapshot = {
+        "version": 1,
+        "scope": {"host": "hmc.example.test", "system": "test", "vios_ids": []},
+        "tables": tables,
+    }
+    (output / "baseline-0-discovery.json").write_text(json.dumps(snapshot))
+    tables["vios"] = [
+        {"id": "7", "name": "vios", "uuid": "00000000-0000-4000-8000-000000000007"}
+    ]
+    snapshot["scope"]["vios_ids"] = [7]
+    before = output / "baseline-0-before.json"
+    before.write_text(json.dumps(snapshot))
+
+    return before, snapshot
+
+
+def _network_attempt(root, selected, monkeypatch, *, failures=0, swap=False):
+    import tempfile
+
+    import hardware_matrix as matrix
+    import run_release_window as window
+    from live_test import baseline
+
+    output = Path(tempfile.mkdtemp(dir=root.parent))
+    execution = window.Execution(root, output)
+    result = _network_report(root, selected, failures)
+    doc = json.loads(result.read_bytes())
+    auth = {
+        "candidate": selected["candidate"],
+        "verification_plan": selected,
+        "arms": [a for a in window.ARMS if a in selected["arms"]],
+        "mutation_boundary": {a: ["target"] for a in selected["arms"]},
+        "authorized": False,
+        "vios_access": False,
+    }
+    grant = matrix.digest(dict(auth, authorized=True, vios_access=True))
+    inputs = {"requested": auth, "systems": ["test"], "grant_sha256": grant}
+    (output / "inputs.json").write_text(json.dumps(inputs))
+    (output / "verification-plan.json").write_text(json.dumps(selected))
+    before, snapshot = _vios_snapshot(output, baseline)
+
+    def run(label, args, **options):
+        if label == "network-recovery" and swap:
+            result.write_bytes(result.read_bytes() + b" ")
+        if label.endswith("-after"):
+            (output / (label + ".json")).write_text(json.dumps(snapshot))
+        if label == "network-matrix":
+            (output / "network-matrix.json").write_text(
+                json.dumps(matrix.generate_matrix(result, root))
+            )
+        (output / (label + (".md" if options.get("markdown") else ".log"))).write_text(
+            "offline"
+        )
+        passed = not (failures and label == "network-arm")
+        execution.phases.append(
+            {
+                "phase": label,
+                "exit_code": 0 if passed else 1,
+                "passed": passed,
+                "output_truncated": False,
+                "orphaned_output": False,
+                "orchestration_error": None,
+            }
+        )
+        return passed
+
+    monkeypatch.setattr(execution, "run", run)
+    current = {"root": root, "systems": ["test"], "authorization": auth}
+    window._attempt("network", current, execution, [(0, "test", before, [7])])
+    fields = {
+        "host": doc["hmc"]["host"],
+        "connection": matrix.digest(doc["hmc"]),
+        "configuration": matrix.digest(doc["config"]),
+        **{
+            k: matrix.digest(k)
+            for k in (
+                "target",
+                "ownership",
+                "fixtures",
+                "capabilities",
+                "shared",
+                "resources",
+                "applied",
+            )
+        },
+    }
+
+    def reading(stage):
+        return {
+            "stage": stage,
+            "arm": "network",
+            "window": str(output),
+            "values": fields.copy(),
+        }
+
+    current.update(snapshots=[snapshot], readings={"network": reading("current")})
+    attempt = window.Attempt(
+        arm="network",
+        window=output,
+        original=result,
+        grant_sha256=grant,
+        attempt_sha256=window.profile_evidence.file_digest(
+            output / "network-attempt.json"
+        ),
+        before=reading("before"),
+        after=reading("after"),
+        effects_clear=True,
+        unavailable_rows=frozenset({2}) if failures else frozenset(),
+    )
+    return current, attempt
+
+
+def test_group_eligibility(release_plan, monkeypatch):
+    from dataclasses import replace
+
+    import run_release_window as window
+
+    assert hasattr(window, "assess_group")
+    root, selected = release_plan
+    current, attempt = _network_attempt(root, selected, monkeypatch)
+
+    def assess(record=attempt, plan=current):
+        return window.assess_group(root, "network", plan, [record])
+
+    assert assess().eligible
+    assert not assess(replace(attempt, grant_sha256="0" * 64)).eligible
+    assert not assess(replace(attempt, after=attempt.before)).eligible
+    assert not assess(
+        replace(attempt, original=attempt.window / "network-results.json")
+    ).eligible
+    for key in current["readings"]["network"]["values"]:
+        altered = copy.deepcopy(current)
+        altered["readings"]["network"]["values"][key] = "b" * 64
+        verdict = assess(plan=altered)
+        assert not verdict.eligible
+        if key in {"applied", "resources"}:
+            assert "reconcile" in verdict.reasons
+    for name in (
+        "network-results.json",
+        "network-observations.json",
+        "network-recovery.log",
+        "baseline-0-before.json",
+        "baseline-0-network-after.json",
+        "inputs.json",
+        "network-matrix.json",
+    ):
+        path = attempt.window / name
+        saved = path.read_bytes()
+        path.write_bytes(saved + b" ")
+        assert "reconcile" in assess().reasons
+        path.write_bytes(saved)
+        path.rename(path.with_suffix(".saved"))
+        assert not assess().eligible
+        path.with_suffix(".saved").rename(path)
+    for field in ("serial_num", "uuid"):
+        drift = copy.deepcopy(current)
+        table = "system" if field == "serial_num" else "vios"
+        drift["snapshots"][0]["tables"][table][0][field] = "other"
+        assert not assess(plan=drift).eligible
+    altered = copy.deepcopy(current)
+    altered["authorization"]["mutation_boundary"]["network"] = ["other"]
+    assert not assess(plan=altered).eligible
+    (root / "dirty").touch()
+    assert not assess().eligible
+    git(root, "add", "dirty")
+    git(root, "commit", "-qm", "Change candidate")
+    assert not assess().eligible
+
+
+def test_group_history(release_plan, monkeypatch):
+    from dataclasses import replace
+
+    import run_release_window as window
+
+    assert hasattr(window, "assess_group")
+    root, selected = release_plan
+    current, good = _network_attempt(root, selected, monkeypatch)
+
+    def assess(*history):
+        return window.assess_group(root, "network", current, history)
+
+    assert not assess().eligible
+    assert "reconcile" in assess(good, good).reasons
+    assert (
+        "reconcile"
+        in assess(replace(good, arm="storage", effects_clear=False), good).reasons
+    )
+    changed = copy.deepcopy(good.after)
+    changed["values"]["applied"] = "a" * 64
+    assert "reconcile" in assess(replace(good, after=changed)).reasons
+    _, swapped = _network_attempt(root, selected, monkeypatch, swap=True)
+    assert "reconcile" in assess(swapped).reasons
+    _, outage = _network_attempt(root, selected, monkeypatch, failures=1)
+    assert "unavailable" in assess(outage).reasons
+    assert "product" not in assess(outage).reasons
+    _, mixed = _network_attempt(root, selected, monkeypatch, failures=2)
+    verdict = assess(mixed, good)
+    assert not verdict.eligible
+    assert {"unavailable", "product"} <= verdict.attempts[0]
+    (mixed.window / "network-matrix.json").rename(mixed.window / "lost")
+    assert {"reconcile", "unavailable", "product"} <= assess(mixed).reasons
+    _, later = _network_attempt(root, selected, monkeypatch)
+    assert {"reconcile", "unavailable", "product"} <= assess(mixed, later).reasons
+
+
+def test_group_phases(release_plan, monkeypatch):
+    from dataclasses import replace
+
+    import run_release_window as window
+
+    root, selected = release_plan
+    current, attempt = _network_attempt(root, selected, monkeypatch)
+    path = attempt.window / "network-attempt.json"
+    record = json.loads(path.read_bytes())
+    for field, value in (
+        ("recovered", False),
+        ("phases", record["phases"][::-1]),
+        ("proof_complete", False),
+        ("arm_passed", False),
+    ):
+        path.write_text(json.dumps(record | {field: value}))
+        changed = replace(
+            attempt, attempt_sha256=window.profile_evidence.file_digest(path)
+        )
+        assert not window.assess_group(root, "network", current, [changed]).eligible
+    for key, value in (
+        ("exit_code", False),
+        ("passed", False),
+        ("output_truncated", True),
+        ("orphaned_output", True),
+        ("orchestration_error", "error"),
+    ):
+        bad = copy.deepcopy(record)
+        bad["phases"][2][key] = value
+        path.write_text(json.dumps(bad))
+        changed = replace(
+            attempt, attempt_sha256=window.profile_evidence.file_digest(path)
+        )
+        assert (
+            "reconcile"
+            in window.assess_group(root, "network", current, [changed]).reasons
+        )

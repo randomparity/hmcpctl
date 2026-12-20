@@ -549,6 +549,165 @@ def _candidate_operations(root: Path, candidate: str) -> set[str]:
     return set(operations)
 
 
+def _require_named_proofs(value):
+    for proof in value["observations"]:
+        if proof["operation"] in _RELEASE_PROOFS:
+            identifier, arm, scenario, assertions = _RELEASE_PROOFS[proof["operation"]]
+            if proof["scenario"] == scenario:
+                require(
+                    value["group"]
+                    == (profiles.CORE_GROUP if arm == profiles.GROUP else arm)
+                    and proof["id"] == identifier
+                    and proof["cleanup"] == "passed"
+                    and set(assertions) <= set(proof["assertions"]),
+                    "missing named release proof",
+                )
+
+
+def _require_assertions(requirements, observations):
+    by_scenario: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in observations:
+        by_scenario.setdefault((row["operation"], row["scenario"]), []).append(row)
+    for requirement in requirements:
+        matches = by_scenario.get(
+            (requirement["operation"], requirement["scenario"]), []
+        )
+        require(
+            matches and all(row["result"] == "passed" for row in matches),
+            "required scenario is missing or failed",
+        )
+        assertions = set(requirement["assertions"])
+        require(
+            any(assertions <= set(row["assertions"]) for row in matches),
+            "required asserted postconditions are missing",
+        )
+
+
+# Recording sites, not dispatch numbers, identify the required scenario. In
+# particular ST41 and ST77 both exercise power_on with different witnesses.
+_GROUP_WITNESSES = {
+    "round2": (
+        (1, "system.list", "system-list-non-empty"),
+        (1, "system.get", "system-uuid-present"),
+        (1, "lpar.list", "lpar-list-non-empty"),
+        (1, "lpar.get", "lpar-uuid-present"),
+        (1, "capacity.report", "boundary-system-reported"),
+        (1, "vios.list", "vios-list-non-empty"),
+        (1, "lpar.list_ownership", "test-partition-listed"),
+        (1, "boot_order.read", "boot-order-names-partition"),
+        (1, "lpar.get_state", "partition-state-returned"),
+        (1, "lpar.list_refcodes", "partition-refcodes-returned"),
+        (4, "lpar.get_description", "description-is-text"),
+        (10, "lpar.set_description", "baseline-description-restored"),
+        (12, "job.get", "job-identity-matches"),
+        (12, "job.wait", "job-identity-matches"),
+    ),
+    "network": (
+        (2, "network.list_switches", "switch-ids-integral"),
+        (9, "adapter.add_network", "adapter-added"),
+    ),
+    "dedicated": (
+        (29, "pcie.list_sriov_adapters", "adapter-rows-parsed"),
+        (29, "pcie.list_sriov_logical_ports", "ports-belong-to-adapter"),
+    ),
+    "sriov": (
+        (25, "sriov.assign_logical_port", "logical-port-configured"),
+        (26, "sriov.unassign_logical_port", "profile-ports-cleared"),
+    ),
+    "storage": (
+        (3, "storage.list_volume_groups", "groups-match-vios"),
+        (40, "storage.create_disk", "volume-listed"),
+        (40, "storage.map", "mapping-listed"),
+        (40, "storage.detach_mapping", "mapping-absent"),
+        (40, "storage.delete_disk", "volume-absent"),
+    ),
+    "vmedia": (
+        (18, "media.upload_iso", "upload-accepted"),
+        (18, "media.list", "uploaded-media-listed"),
+        (19, "media.mount", "mapping-listed"),
+        (19, "media.unmount", "mapping-absent"),
+        (19, "media.delete", "media-absent"),
+        (19, "media.list_mappings", "mounted-media-listed"),
+    ),
+    "lpar-power": (
+        (41, "lpar.create", "ownership-stamped"),
+        (41, "lpar.power_on", "profile-activation-reached-firmware"),
+        (41, "lpar.power_off", "immediate-shutdown-not-activated"),
+        (41, "lpar.capture_console", "console-released"),
+        (41, "lpar.delete", "lpar-name-absent"),
+    ),
+    "logical-workflow": (
+        (73, "provision.lpar", "workflow-completed"),
+        (73, "lpar.inspect", "reports-the-owned-mapping"),
+        (73, "lpar.prepare_host_handoff", "hold-placed"),
+        (73, "lpar.power", "started-with-the-change"),
+        (73, "lpar.decommission", "resource-deleted"),
+    ),
+}
+
+
+def _group_requirements(plan, arm):
+    sites = registry.discover_observation_sites()
+    route = {}
+    for group, witnesses in _GROUP_WITNESSES.items():
+        for task, operation, assertion in witnesses:
+            scenario = sites.get((operation, task))
+            require(scenario, "release recording site is missing")
+            route[operation, scenario] = group, {assertion}
+    for operation, (_, group, scenario, assertions) in _RELEASE_PROOFS.items():
+        route[operation, scenario] = group, set(assertions)
+    require(
+        {owner for owner, _ in route.values()} == set(plan["arms"]),
+        "use the full release group plan",
+    )
+    requirements = {
+        (row["operation"], row["scenario"]): row for row in plan["requirements"]
+    }
+    require(
+        requirements.keys() == route.keys(), "full release scenario coverage required"
+    )
+    for key, (_, assertions) in route.items():
+        require(
+            assertions <= set(requirements[key]["assertions"]),
+            "release assertions weakened",
+        )
+    return [row for key, row in requirements.items() if route[key][0] == arm]
+
+
+def check_group(plan: dict, arm: str, matrix: dict, root: Path) -> None:
+    """Verify one arm's witnesses in the context of the entire candidate plan."""
+    from run_release_window import _release_group
+
+    candidate = git(root, "rev-parse", "HEAD")
+    validate_plan(plan, root, candidate)
+    required = _group_requirements(plan, arm)
+    value = validate_matrix(matrix)
+    require(
+        required
+        and value["group"] == _release_group(arm)
+        and value["tested_commit"] == candidate
+        and value["tree_clean"]
+        and not value["partial"]
+        and not git(root, "status", "--porcelain", "--untracked-files=all"),
+        "check original clean candidate and group",
+    )
+    registered = _candidate_operations(root, candidate)
+    require(
+        all(
+            row["status"] == "PASS"
+            and (row["operation"] is None or row["operation"] in registered)
+            for row in value["outcomes"]
+        )
+        and all(
+            row["result"] == "passed" and row["operation"] in registered
+            for row in value["observations"]
+        ),
+        "failed, skipped or unregistered group result",
+    )
+    _require_named_proofs(value)
+    _require_assertions(required, value["observations"])
+
+
 def qualify(
     plan: dict[str, Any], matrices: list[dict[str, Any]], root: Path
 ) -> dict[str, Any]:
@@ -595,38 +754,10 @@ def qualify(
             ),
             "required or unattributed result failed/skipped",
         )
-        for proof in value["observations"]:
-            if proof["operation"] in _RELEASE_PROOFS:
-                identifier, arm, scenario, assertions = _RELEASE_PROOFS[
-                    proof["operation"]
-                ]
-                if proof["scenario"] == scenario:
-                    require(
-                        value["group"]
-                        == (profiles.CORE_GROUP if arm == profiles.GROUP else arm)
-                        and proof["id"] == identifier
-                        and proof["cleanup"] == "passed"
-                        and set(assertions) <= set(proof["assertions"]),
-                        "missing named release proof",
-                    )
+        _require_named_proofs(value)
         observations.extend(value["observations"])
     require(arms == set(plan["arms"]), "selected arm matrix is missing")
-    by_scenario: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for row in observations:
-        by_scenario.setdefault((row["operation"], row["scenario"]), []).append(row)
-    for requirement in plan["requirements"]:
-        matches = by_scenario.get(
-            (requirement["operation"], requirement["scenario"]), []
-        )
-        require(
-            matches and all(row["result"] == "passed" for row in matches),
-            "required scenario is missing or failed",
-        )
-        assertions = set(requirement["assertions"])
-        require(
-            any(assertions <= set(row["assertions"]) for row in matches),
-            "required asserted postconditions are missing",
-        )
+    _require_assertions(plan["requirements"], observations)
     return {"format_version": 1, "plan": plan, "matrices": matrices}
 
 
