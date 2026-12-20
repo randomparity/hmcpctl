@@ -1880,6 +1880,12 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
 
 
 def _check_recovery_receipts(matrix, root, guest):
+    preflight = guest.with_name("preflight.json")
+    original = preflight.read_bytes()
+    preflight.write_bytes(b"{}")
+    with pytest.raises(matrix.MatrixError):
+        matrix.generate_matrix(guest, root)
+    preflight.write_bytes(original)
     profile = root.parent / matrix.profiles.CORE_RESULT
     guest_receipt = guest.with_name("recovery.json")
     profile_receipt = profile.with_name(matrix.profile_evidence.RECEIPT)
@@ -2835,3 +2841,42 @@ def test_shared_history(release_plan, monkeypatch):
             altered = copy.deepcopy(plan["readings"])
             altered[sibling.arm]["values"][key] = "c" * 64
             assert not assess(altered).eligible
+
+
+def test_sibling_projection(release_plan, monkeypatch):
+    from dataclasses import replace
+
+    import run_release_window as window
+
+    root, selected = release_plan
+    plan, network = _group_attempt(root, selected, monkeypatch)
+    other, dedicated = _group_attempt(root, selected, monkeypatch, group="dedicated")
+    plan["readings"].update(other["readings"])
+    # Independently captured files may still disagree, even when each pin is intact.
+    saved = dedicated.window / "dedicated-matrix.json"
+    saved.write_bytes((network.window / "network-matrix.json").read_bytes())
+    path = dedicated.window / "dedicated-attempt.json"
+    receipt = json.loads(path.read_bytes())
+    receipt["files"][saved.name] = window.profile_evidence.file_digest(saved)
+    path.write_text(json.dumps(receipt))
+    changed = replace(
+        dedicated, attempt_sha256=window.profile_evidence.file_digest(path)
+    )
+    for arm in ("network", "dedicated"):
+        verdict = window.assess_group(root, arm, plan, [network, changed])
+        assert "reconcile" in verdict.reasons
+        assert "reconcile" in verdict.attempts[1]
+
+
+def test_profile_baseline_refusal(release_plan, monkeypatch, capsys):
+    import run_release_window as window
+
+    root, selected = release_plan
+    plan, network = _group_attempt(root, selected, monkeypatch)
+    plan["snapshots"][0]["tables"]["profiles"] = [
+        {"lpar_name": "test", "name": "test", "io_slots": "PRIVATE-MALFORMED-SLOT"}
+    ]
+    verdict = window.assess_group(root, "network", plan, [network, network])
+    assert len(verdict.attempts) == 2
+    assert all("reconcile" in reasons for reasons in verdict.attempts)
+    assert "PRIVATE-MALFORMED-SLOT" not in str(capsys.readouterr())

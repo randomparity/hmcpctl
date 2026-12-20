@@ -31,6 +31,7 @@ from live_test.capture import inside_work_tree
 
 from hmcpctl.client import _tls
 from hmcpctl.config import HMCConfig
+from hmcpctl.errors import HMCCLIError
 
 ARMS = {
     name: f"live_{name.replace('-', '_')}.py"
@@ -908,6 +909,13 @@ def _verify_handoff(directory: Path, document: dict, record: dict) -> None:
     fixture = Path(document["config"]["netboot_fixture"])
     _require_proof(fixture.parent == directory and fixture == fixture.resolve())
     receipt = private_files.private_path(Path(str(fixture) + ".attempt"))
+    for path in (
+        fixture,
+        receipt,
+        directory / "passive-console.json",
+        *directory.glob("switch-*.json"),
+    ):
+        _require_proof(path.lstat().st_nlink == 1)
     _require_proof(
         hardware_matrix.load(receipt)
         == {"attempt": source["attempt"], "binding": netboot_jobs.binding(source)}
@@ -1110,7 +1118,7 @@ def _failures(attempt, document, reasons):
         reasons.add("incomplete")
 
 
-def _assess_attempt(root, arm, plan, attempt, reasons):
+def _assess_attempt(root, plan, attempt, reasons):
     record, document = _verify_files(root, attempt, plan["systems"], reasons)
     _verify_phases(attempt.arm, record, plan["systems"])
     _require_proof(attempt.effects_clear is True)
@@ -1129,15 +1137,14 @@ def _assess_attempt(root, arm, plan, attempt, reasons):
             reasons.add("reconcile")
     if record["arm_passed"] is not True or record["proof_complete"] is not True:
         reasons.add("incomplete")
-    if attempt.arm != arm:
-        return
+    # Projection checks original recovery dependencies even for sibling arms.
     matrix = hardware_matrix.generate_matrix(attempt.original, root)
-    saved = hardware_matrix.load(attempt.window / f"{arm}-matrix.json")
+    saved = hardware_matrix.load(attempt.window / f"{attempt.arm}-matrix.json")
     _require_proof(hardware_matrix.digest(saved) == hardware_matrix.digest(matrix))
     if any(row["result"] == "failed" for row in matrix["observations"]):
         reasons.add("product")
     if not reasons:
-        hardware_matrix.check_group(frozen, arm, matrix, root)
+        hardware_matrix.check_group(frozen, attempt.arm, matrix, root)
 
 
 def assess_group(
@@ -1150,8 +1157,9 @@ def assess_group(
     for attempt in attempts:
         reasons = set()
         try:
-            _assess_attempt(root, arm, plan, attempt, reasons)
+            _assess_attempt(root, plan, attempt, reasons)
         except (
+            HMCCLIError,
             ValueError,
             OSError,
             TypeError,

@@ -1834,6 +1834,14 @@ async def test_group_handoff(tmp_path, monkeypatch, mock_hmc):
     }
     record = {"restored": True, "inactive": True, "recovered": True}
     window._verify_handoff(directory, doc, record)
+    for original in list(directory.iterdir()):
+        alias = directory / "alias"
+        alias.hardlink_to(original)
+        try:
+            with pytest.raises(ValueError):
+                window._verify_handoff(directory, doc, record)
+        finally:
+            alias.unlink()
     for field in record:
         with pytest.raises(ValueError):
             window._verify_handoff(directory, doc, record | {field: False})
