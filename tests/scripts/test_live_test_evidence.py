@@ -75,6 +75,14 @@ def test_no_sentinel_from_data_note_or_the_hmc_block_reaches_the_output(
     assert "hmc_list_dedicated_pcie_slots" in captured.out
 
 
+@pytest.mark.parametrize("field", ["tool", "status", "timestamp", "subtask"])
+@pytest.mark.parametrize("delimiter", ["\n", "\r", "\x1b"])
+def test_control_characters_cannot_inject_markdown(field, delimiter):
+    document = _document()
+    document["results"][0][field] = f"diagnostic{delimiter}{_SENTINEL}"
+    assert _SENTINEL not in evidence.render(document)
+
+
 def test_a_tool_label_built_from_an_hmc_response_is_truncated(tmp_path, capsys):
     """`vmedia.py` builds labels as `f"tool ({name})"` from HMC text."""
     document = _document()

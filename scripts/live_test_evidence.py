@@ -81,8 +81,13 @@ def allowlisted_row(row: Any) -> dict[str, str]:
     """One result row reduced to the fields that may be published."""
     if not isinstance(row, dict):
         return dict.fromkeys(_ROW_ALLOWLIST, "?")
-    rendered = {key: str(row.get(key, "")) for key in _ROW_ALLOWLIST}
-    rendered["tool"] = sanitise_tool(row.get("tool", ""))
+    rendered = {}
+    for key in _ROW_ALLOWLIST:
+        value = row.get(key, "")
+        if key == "subtask" and type(value) is int:
+            value = str(value)
+        rendered[key] = value if isinstance(value, str) and value.isprintable() else "?"
+    rendered["tool"] = sanitise_tool(rendered["tool"])
     if rendered["result"] not in ("observed", "skipped", "failed", "passed"):
         rendered["result"] = "?"
     return rendered
