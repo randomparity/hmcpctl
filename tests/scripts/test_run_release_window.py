@@ -56,6 +56,7 @@ def window(tmp_path):
     )
     for name in (
         "run_release_window.py",
+        "live_test_evidence.py",
         "live_test_baseline.py",
         "check_capability_inventory.py",
         "hardware_matrix.py",
@@ -318,6 +319,11 @@ def run(phase):
         tool = next(tool for tool in capability_registry.discover_registry() if tool.operation == "system.get")
         observation = {"id": "st1-hmc-get-system", "channel": "live", "result": "passed", "scenario": "st1-system-inventory", "tested_commit": head, "observed_at": observed, "hmc_release": "V10R3", "hardware_family": "POWER10", "schema_version": "V1_0", "cleanup": "not-required", "assertions": ["response-validated"]}
         result = {"run": {"tested_commit": head, "tree_clean": True, "group": "round2", "subtasks": runner.SUBTASK_GROUPS["round2"], "schema_version": "V1_0", "finished": now.isoformat(), "partial": False}, "config": {"private": "PRIVATE-CHILD-MARKER"}, "results": [{"subtask": 1, "tool": "hmc_get_system", "status": "PASS", "result": "passed", "timestamp": observed, "note": "", "data": {}}]}
+        if os.environ.get("STUB_CANCEL_RECOVERED"):
+            row = dict(
+                result["results"][0], tool="diagnostic PRIVATE-CHILD-MARKER", result="observed"
+            )
+            result["results"].append(row)
         Path("test-results-round2.json").write_text(json.dumps(result))
         Path("test-results-round2-observations.json").write_text(json.dumps([{"operation": "system.get", "observation": observation}]))
     return 0
@@ -1739,6 +1745,10 @@ def test_group_proof_cli(window, tmp_path):
     assert json.loads((output / "inputs.json").read_text())[
         "grant_sha256"
     ] == hardware_matrix.digest(json.loads(auth.read_text()))
+    assert (
+        "diagnostic PRIVATE-CHILD-MARKER"
+        in (output / "round2-results.json").read_text()
+    )
     assert (output / "round2-results.json").read_bytes() == (
         window[0] / "test-results-round2.json"
     ).read_bytes()

@@ -7,7 +7,6 @@ cases below are the load-bearing ones: a leak here is public.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -83,6 +82,25 @@ def test_control_characters_cannot_inject_markdown(field, delimiter):
     assert _SENTINEL not in evidence.render(document)
 
 
+@pytest.mark.parametrize("field", ["tool", "timestamp", "subtask", "status"])
+def test_unknown_printable_row_values_remain_private(field):
+    document = _document()
+    row = dict(document["results"][0], result="observed")
+    row[field] = f"diagnostic {_SENTINEL}"
+    document["results"].append(row)
+    rendered = evidence.render(document)
+    assert rendered and _SENTINEL not in rendered
+    assert _SENTINEL in row[field]
+
+
+@pytest.mark.parametrize("field", ["group", "schema_version", "subtasks", "finished"])
+def test_private_run_labels_are_not_exported(field):
+    document = _document()
+    document["run"][field] = [_SENTINEL] if field == "subtasks" else _SENTINEL
+    rendered = evidence.render(document)
+    assert rendered and _SENTINEL not in rendered
+
+
 def test_a_tool_label_built_from_an_hmc_response_is_truncated(tmp_path, capsys):
     """`vmedia.py` builds labels as `f"tool ({name})"` from HMC text."""
     document = _document()
@@ -101,8 +119,11 @@ def test_a_tool_label_built_from_an_hmc_response_is_truncated(tmp_path, capsys):
         ("hmc_list_lpars", "hmc_list_lpars"),
         ("hmc_delete_optical_media (secret.iso)", "hmc_delete_optical_media"),
         ("hmc_run_command (chsyscfg -r prof -i 'x(y)')", "hmc_run_command"),
-        ("  padded  ", "padded"),
-        ("(leading)", ""),
+        ("  hmc_list_lpars  ", "hmc_list_lpars"),
+        ("CLI jobs show", "CLI jobs show"),
+        ("hmc_unregistered", "?"),
+        (None, "?"),
+        ("(leading)", "?"),
     ],
 )
 def test_tool_sanitisation_keeps_only_the_leading_identifier(label, expected):
@@ -135,18 +156,10 @@ def test_every_allowlisted_field_has_a_column_title():
     assert set(evidence._ROW_ALLOWLIST) <= set(evidence._COLUMN_TITLES)
 
 
-def test_a_pipe_in_a_value_cannot_forge_a_table_column(tmp_path, capsys):
-    document = _document()
-    document["results"][0]["tool"] = "label | FAIL | forged"
-
-    assert evidence.main([str(_write(tmp_path, document))]) == 0
-
-    row = next(
-        line for line in capsys.readouterr().out.splitlines() if "forged" in line
-    )
-    assert "\\|" in row
-    delimiters = len(re.findall(r"(?<!\\)\|", row))
-    assert delimiters == len(evidence._ROW_ALLOWLIST) + 1
+def test_a_pipe_in_a_value_cannot_forge_a_table_column():
+    value = "label | FAIL | forged"
+    assert evidence.allowlisted_row({"tool": value})["tool"] == "?"
+    assert evidence._cell("tool", value) == r"`label \| FAIL \| forged`"
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +169,15 @@ def test_a_pipe_in_a_value_cannot_forge_a_table_column(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "run",
-    [None, {}, {"tested_commit": None}, {"tested_commit": ""}, {"tested_commit": "  "}],
-    ids=["no-block", "empty-block", "null", "empty", "blank"],
+    [
+        None,
+        {},
+        {"tested_commit": None},
+        {"tested_commit": ""},
+        {"tested_commit": "  "},
+        {"tested_commit": _SENTINEL},
+    ],
+    ids=["no-block", "empty-block", "null", "empty", "blank", "private"],
 )
 def test_a_document_without_a_commit_is_refused_with_no_output(tmp_path, capsys, run):
     document = _document()
@@ -198,10 +218,11 @@ def test_a_json_document_that_is_not_an_object_is_refused(tmp_path, capsys):
 
 def test_totals_and_rows_match_the_document(tmp_path, capsys):
     document = _document()
+    tools = ["hmc_get_system", "hmc_list_lpars", "CLI jobs show", "hmc_run_command"]
     document["results"] = [
         {
             "subtask": n,
-            "tool": f"tool_{n}",
+            "tool": tools[n],
             "status": status,
             "result": "r",
             "timestamp": "t",
@@ -213,8 +234,8 @@ def test_totals_and_rows_match_the_document(tmp_path, capsys):
 
     output = capsys.readouterr().out
     assert "**TOTAL 4** · PASS 2 · FAIL 1 · SKIP 1" in output
-    for n in range(4):
-        assert f"`tool_{n}`" in output
+    for tool in tools:
+        assert f"`{tool}`" in output
 
 
 def test_the_commit_and_group_appear_in_the_header(tmp_path, capsys):
@@ -255,7 +276,7 @@ def test_a_newline_in_the_schema_version_cannot_add_a_line(tmp_path, capsys):
 
     assert evidence.main([str(_write(tmp_path, document))]) == 0
 
-    assert "Schema version: `V1_0 | forged | row |`" in capsys.readouterr().out
+    assert "forged" not in capsys.readouterr().out
 
 
 def test_a_dirty_tree_is_stated_beside_the_commit(tmp_path, capsys):
