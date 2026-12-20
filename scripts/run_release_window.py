@@ -22,7 +22,7 @@ from typing import Any
 import hardware_matrix
 import live_test_preflight as preflight
 from capability_evidence import schema as capability_schema
-from live_test import baseline, cli, evidence, private_files, runner
+from live_test import baseline, cli, evidence, private_files, profile_evidence, runner
 from live_test import config as live_config
 from live_test.arms import partition_profiles, product_netboot, running_guest
 from live_test.arms.storage_lifecycle import CORE_GROUP, CORE_RESULT
@@ -357,7 +357,7 @@ def cli_coverage(
     return coverage
 
 
-def authorize(plan: Mapping[str, Any], path: Path | None) -> None:
+def authorize(plan: Mapping[str, Any], path: Path | None) -> str:
     if path is None:
         raise WindowError(
             "explicit authorization file required; inspect --dry-run first"
@@ -376,6 +376,7 @@ def authorize(plan: Mapping[str, Any], path: Path | None) -> None:
         raise WindowError(
             "authorization does not exactly match this candidate and mutation boundary"
         )
+    return hardware_matrix.digest(supplied)
 
 
 def private_directory(path: Path, root: Path) -> Path:
@@ -429,6 +430,19 @@ class Execution:
                 return
             raise
 
+    def _close_child(self, process: subprocess.Popen[bytes]) -> None:
+        if not self.safe:
+            self.stop(process, signal.SIGKILL)
+            try:
+                process.wait(timeout=GRACE)
+                self.safe = True
+            except subprocess.TimeoutExpired:
+                self.safe = False
+        if process.stdout is not None:
+            process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
+
     def run(
         self,
         label: str,
@@ -447,21 +461,29 @@ class Execution:
         orchestration_error = None
         operation = "open phase log"
         try:
-            with path.open("xb") as log:
+            with contextlib.ExitStack() as stack:
+                log = stack.enter_context(path.open("xb"))
                 operation = "spawn child"
                 # Fixed phase scripts and ARMS entries run under the current interpreter.
                 process = subprocess.Popen(  # nosec B603
                     [sys.executable, *map(str, arguments)],
                     cwd=self.root,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
+                    stderr=subprocess.PIPE if markdown else subprocess.STDOUT,
                     start_new_session=True,
                 )
                 self.safe = False
                 operation = "set up child output selector"
                 with selectors.DefaultSelector() as selector:
                     assert process.stdout is not None
-                    selector.register(process.stdout, selectors.EVENT_READ)
+                    selector.register(process.stdout, selectors.EVENT_READ, log)
+                    if process.stderr is not None:
+                        diagnostic = stack.enter_context(
+                            path.with_suffix(".log").open("xb")
+                        )
+                        selector.register(
+                            process.stderr, selectors.EVENT_READ, diagnostic
+                        )
                     written, stage, deadline = 0, 0, 0.0
                     exited = None
                     while selector.get_map() or process.poll() is None:
@@ -494,7 +516,7 @@ class Execution:
                                 continue
                             room = MAX_LOG - written
                             operation = "write phase log"
-                            log.write(chunk[:room])
+                            key.data.write(chunk[:room])
                             written += min(room, len(chunk))
                             truncated |= len(chunk) > room
                     operation = "close child output selector"
@@ -507,15 +529,7 @@ class Execution:
             orchestration_error = f"{operation}: {type(exc).__name__}: {exc}"[:1024]
         finally:
             if process is not None:
-                if not self.safe:
-                    self.stop(process, signal.SIGKILL)
-                    try:
-                        process.wait(timeout=GRACE)
-                        self.safe = True
-                    except subprocess.TimeoutExpired:
-                        pass
-                if process.stdout is not None:
-                    process.stdout.close()
+                self._close_child(process)
             passed = (
                 code == 0
                 and not truncated
@@ -549,7 +563,10 @@ def capture(
     ]
     for vios in ids:
         argv.extend(["--vios-id", str(vios)])
-    if not execution.run(f"baseline-{index}-{when}", argv):
+    # Once recovery clears, finish read-only proof even if cancellation arrives.
+    if not execution.run(
+        f"baseline-{index}-{when}", argv, recovery=when.endswith("-after")
+    ):
         raise WindowError(
             "baseline capture failed; inspect the private phase record and output"
         )
@@ -592,7 +609,134 @@ def _confirm(execution: Execution, prompt: str, token: str) -> bool:
     return False
 
 
-def _attempt(arm: str, plan: dict[str, Any], execution: Execution) -> Path | None:
+def _original(path: Path) -> bytes | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise WindowError("inspect non-regular or linked evidence")
+    limit = 16 * 1024 * 1024
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise WindowError("inspect oversized evidence")
+    return data
+
+
+def _retain(arm: str, result: Path, output: Path) -> dict[Path, str]:
+    sources = {
+        "results": result,
+        "observations": evidence.observations_path(str(result)),
+    }
+    if arm == "lpar-config":
+        sources["receipt"] = result.with_name("recovery.json")
+    if arm == "partition-profiles":
+        sources["receipt"] = result.with_name(profile_evidence.RECEIPT)
+    saved = {}
+    for kind, source in sources.items():
+        data = _original(source)
+        if data is not None:
+            with (output / f"{arm}-{kind}.json").open("xb") as stream:
+                stream.write(data)
+            saved[source] = hashlib.sha256(data).hexdigest()
+    return saved
+
+
+_Baselines = Sequence[tuple[int, str, Path, list[int]]]
+
+
+def _compare_and_export(
+    arm: str, result: Path, execution: Execution, captures: _Baselines
+) -> bool:
+    for index, system, before, ids in captures:
+        after = capture(execution, index, system, f"{arm}-after", ids)
+        if not execution.run(
+            f"baseline-{index}-{arm}-compare",
+            ["scripts/live_test_baseline.py", "compare", before, after],
+            recovery=True,
+        ):
+            return False
+    if not execution.run(
+        f"{arm}-evidence",
+        ["scripts/live_test_evidence.py", result],
+        markdown=True,
+        recovery=True,
+    ):
+        return False
+    matrix = execution.output / f"{arm}-matrix.json"
+    return execution.run(
+        f"{arm}-matrix",
+        ["scripts/hardware_matrix.py", "matrix", result, "--output", matrix],
+        recovery=True,
+    )
+
+
+def _finish(
+    arm: str,
+    result: Path,
+    execution: Execution,
+    captures: _Baselines,
+    saved: dict[Path, str],
+    *,
+    candidate: str,
+) -> bool:
+    if not _compare_and_export(arm, result, execution, captures):
+        return False
+    for path, digest in saved.items():
+        data = _original(path)
+        if data is None or hashlib.sha256(data).hexdigest() != digest:
+            raise WindowError("original evidence changed during export")
+    document = read_json(result, 16 * 1024 * 1024)
+    sidecar = evidence.observations_path(str(result))
+    observations = read_json(sidecar, 16 * 1024 * 1024) if sidecar in saved else []
+    # The matrix already checks that each observation matches a distinct row.
+    passed = [row for row in document["results"] if row.get("result") == "passed"]
+    expected = sum("cli_observation" not in row for row in passed)
+    witnessed = sum(item["observation"]["result"] == "passed" for item in observations)
+    run = document["run"]
+    return (
+        run["group"] == _release_group(arm)
+        and run.get("tested_commit") == candidate
+        and run.get("tree_clean") is True
+        and run.get("partial") is False
+        and bool(passed)
+        and witnessed == expected
+    )
+
+
+def _dispatch(
+    arm: str,
+    execution: Execution,
+    arguments: list[str | Path],
+    recovery: list[str | Path],
+    record: dict[str, Any],
+) -> None:
+    try:
+        record["arm_passed"] = execution.run(f"{arm}-arm", arguments)
+        if arm == "lpar-netboot" and record["arm_passed"]:
+            record["restored"] = _confirm(
+                execution,
+                "Leave the partition Running. Record switch restoration privately.",
+                "RESTORED",
+            )
+    finally:
+        if execution.safe:
+            record["recovered"] = execution.run(
+                f"{arm}-recovery", recovery, recovery=True
+            )
+    if record["restored"] and record["recovered"] and not execution.cancelled:
+        record["inactive"] = _confirm(
+            execution,
+            "Capture console events. Obtain separate authority and restore inactive state.",
+            "INACTIVE",
+        )
+
+
+def _attempt(
+    arm: str, plan: dict[str, Any], execution: Execution, captures: _Baselines = ()
+) -> Path | None:
+    start = len(execution.phases)
     bound = _command(arm, plan) if arm == "lpar-config" else None
     digest = []
     if bound:
@@ -605,32 +749,55 @@ def _attempt(arm: str, plan: dict[str, Any], execution: Execution) -> Path | Non
     ):
         return None
     result, arguments, _ = bound or _command(arm, plan)
-    netboot = arm == "lpar-netboot"
-    recovery_ok = False
+    record: dict[str, Any] = {
+        "original": str(result),
+        "arm_passed": False,
+        "recovered": False,
+        "restored": None,
+        "inactive": None,
+        "proof_complete": False,
+    }
     try:
-        arm_ok = execution.run(f"{arm}-arm", [*arguments, *digest])
-        if netboot and arm_ok:
-            arm_ok = _confirm(
+        try:
+            _dispatch(
+                arm,
                 execution,
-                "Leave the partition Running. Record switch restoration privately.",
-                "RESTORED",
-            )
-    finally:
-        if execution.safe:
-            recovery_ok = execution.run(
-                f"{arm}-recovery",
+                [*arguments, *digest],
                 ["scripts/live_test_recovery.py", "--results", result, *digest],
-                recovery=True,
+                record,
             )
-    if not arm_ok or not recovery_ok or execution.cancelled:
+        finally:
+            saved = _retain(arm, result, execution.output) if execution.safe else {}
+        if (
+            record["recovered"]
+            and result in saved
+            and (arm != "lpar-netboot" or record["inactive"])
+        ):
+            record["proof_complete"] = _finish(
+                arm,
+                result,
+                execution,
+                captures,
+                saved,
+                candidate=plan["authorization"]["candidate"],
+            )
+        if (
+            record["arm_passed"]
+            and record["proof_complete"]
+            and not execution.cancelled
+        ):
+            return result
         return None
-    if netboot and not _confirm(
-        execution,
-        "Capture console events. Obtain separate authority and restore inactive state.",
-        "INACTIVE",
-    ):
-        return None
-    return result
+    finally:
+        with (execution.output / f"{arm}-attempt.json").open("x") as stream:
+            json.dump(
+                {
+                    **record,
+                    "interrupted": execution.cancelled,
+                    "phases": execution.phases[start:],
+                },
+                stream,
+            )
 
 
 def run_window(plan: dict[str, Any], execution: Execution) -> bool:
@@ -659,36 +826,18 @@ def run_window(plan: dict[str, Any], execution: Execution) -> bool:
         if ids:
             before = capture(execution, index, system, "before", ids)
         captures.append((index, system, before, ids))
-    results = []
     for arm in arms:
-        result = _attempt(arm, plan, execution)
+        if execution.cancelled:
+            return False
+        result = _attempt(arm, plan, execution, captures)
         if result is None:
             return False
-        results.append(result)
         if arm == "bare-cec":
             plan["cli_coverage"] = cli_coverage(
                 plan["cli_coverage"],
                 [read_json(result, 16 * 1024 * 1024)],
                 plan["authorization"]["candidate"],
             )
-    for index, system, before, ids in captures:
-        after = capture(execution, index, system, "after", ids)
-        if not execution.run(
-            f"baseline-{index}-compare",
-            ["scripts/live_test_baseline.py", "compare", before, after],
-        ):
-            return False
-    for arm, result in zip(arms, results, strict=True):
-        if not execution.run(
-            f"{arm}-evidence", ["scripts/live_test_evidence.py", result], markdown=True
-        ):
-            return False
-        matrix = execution.output / f"{arm}-matrix.json"
-        if not execution.run(
-            f"{arm}-matrix",
-            ["scripts/hardware_matrix.py", "matrix", result, "--output", matrix],
-        ):
-            return False
     if git(plan["root"], "rev-parse", "HEAD") != plan["authorization"][
         "candidate"
     ] or git(plan["root"], "status", "--porcelain", "--untracked-files=all"):
@@ -703,7 +852,7 @@ def run_window(plan: dict[str, Any], execution: Execution) -> bool:
     ]
     for arm in arms:
         arguments.extend(["--matrix", execution.output / f"{arm}-matrix.json"])
-    return execution.run("candidate-coverage", arguments)
+    return execution.run("candidate-coverage", arguments) and not execution.cancelled
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -741,7 +890,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 0
-        authorize(plan, args.authorization)
+        grant = authorize(plan, args.authorization)
         execution = Execution(
             plan["root"], private_directory(args.output_dir, plan["root"])
         )
@@ -750,6 +899,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         snapshot = execution.output / "verification-plan.json"
         with snapshot.open("x") as stream:
             json.dump(plan["authorization"]["verification_plan"], stream)
+        with (execution.output / "inputs.json").open("x") as stream:
+            json.dump(
+                {
+                    "grant_sha256": grant,
+                    "requested": plan["authorization"],
+                    "systems": plan["systems"],
+                },
+                stream,
+            )
         plan["plan_path"] = snapshot
         passed = run_window(plan, execution)
         exit_code = 0 if passed else 1

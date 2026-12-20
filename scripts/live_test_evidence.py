@@ -26,10 +26,10 @@ fails closed as partial; a document without the key renders as before.
 **Renders through a closed allowlist.** Result rows are HMC-derived and are
 *not* uniformly redacted — `RunState.record` applies its redaction pass only
 when `status == "FAIL"`, and the `tool` label on no path at all. So this emits
-only `subtask`, `status`, `result`, `timestamp`, and a `tool` truncated at its
-first `(`; never a row's `data` or `note`, and never the document's `hmc`
-block, which carries the HMC hostname and account name. An allowlist fails
-closed as the document grows a field.
+only numeric subtasks, known statuses and results, UTC timestamps and registered
+tool, CLI or observation labels without parenthetical detail. Unknown labels become `?`.
+It withholds row `data` and `note` and the document's `hmc` block, which
+carries the HMC hostname and account name.
 """
 
 from __future__ import annotations
@@ -38,8 +38,14 @@ import argparse
 import json
 import re
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Any
+
+from capability_evidence import registry, schema
+from live_test import cli
+
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 #: Everything this script will print from a result row. Adding a field here is
 #: a deliberate act with a redaction question attached; the default is silence.
@@ -67,6 +73,13 @@ def _cell(key: str, value: str) -> str:
     return f"`{escaped}`" if key == "tool" else escaped
 
 
+@cache
+def _observation_labels() -> frozenset[str]:
+    # Discovery reads all recording sites. Cache only source literals, never input.
+    labels = registry.discover_observation_labels()
+    return frozenset(label for group in labels.values() for label in group)
+
+
 def sanitise_tool(label: Any) -> str:
     """The tool identifier alone, with any HMC-derived parenthetical dropped.
 
@@ -74,16 +87,43 @@ def sanitise_tool(label: Any) -> str:
     from an HMC response, and nothing redacts a `tool` value on any path. The
     identifier before the first `(` is the part this repository writes.
     """
-    return str(label).split("(")[0].strip()
+    if not isinstance(label, str):
+        return "?"
+    name = label.partition("(")[0].strip()
+    if (
+        name in TOOL_SECURITY
+        or name in cli.LABELS.values()
+        or label in _observation_labels()
+    ):
+        return name
+    return "?"
+
+
+def _timestamp(value: Any) -> str:
+    if isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)",
+        value,
+    ):
+        return value
+    return "?"
 
 
 def allowlisted_row(row: Any) -> dict[str, str]:
     """One result row reduced to the fields that may be published."""
     if not isinstance(row, dict):
         return dict.fromkeys(_ROW_ALLOWLIST, "?")
-    rendered = {key: str(row.get(key, "")) for key in _ROW_ALLOWLIST}
-    rendered["tool"] = sanitise_tool(row.get("tool", ""))
-    return rendered
+    subtask = row.get("subtask")
+    status = row.get("status")
+    result = row.get("result")
+    return {
+        "subtask": str(subtask) if type(subtask) is int else "?",
+        "tool": sanitise_tool(row.get("tool")),
+        "status": status if status in _STATUSES else "?",
+        "result": result
+        if result in ("observed", "skipped", "failed", "passed")
+        else "?",
+        "timestamp": _timestamp(row.get("timestamp")),
+    }
 
 
 def _provenance(document: dict[str, Any]) -> tuple[str, str] | None:
@@ -92,7 +132,7 @@ def _provenance(document: dict[str, Any]) -> tuple[str, str] | None:
     if not isinstance(run, dict):
         return None
     commit = run.get("tested_commit")
-    if not isinstance(commit, str) or not commit.strip():
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         return None
     if run.get("tree_clean") is False:
         return commit, (
@@ -107,9 +147,28 @@ def _provenance(document: dict[str, Any]) -> tuple[str, str] | None:
 def _schema_version(run: dict[str, Any]) -> str:
     """The recorded `HMC_SCHEMA_VERSION`, on one line, or a placeholder for older documents."""
     recorded = run.get("schema_version")
-    if isinstance(recorded, str) and recorded.strip():
-        return " ".join(recorded.split())
+    if isinstance(recorded, str) and schema.SCHEMA_VERSION.fullmatch(recorded):
+        return recorded
     return "(not recorded)"
+
+
+def _selection(run: dict[str, Any], partial: bool) -> str:
+    from live_test import runner
+
+    group = run.get("group")
+    if not isinstance(group, str) or group not in runner.SUBTASK_GROUPS:
+        group = "(none)" if group is None else "?"
+    tasks = run.get("subtasks")
+    if not isinstance(tasks, list) or not all(type(task) is int for task in tasks):
+        tasks = "?"
+    subtasks_label = (
+        "Subtasks selected (not all ran)" if partial else "Subtasks dispatched"
+    )
+    finished_label = "Interrupted" if partial else "Finished"
+    return (
+        f"Group: `{group}` · Schema version: `{_schema_version(run)}` · "
+        f"{subtasks_label}: `{tasks}` · {finished_label}: `{_timestamp(run.get('finished'))}`"
+    )
 
 
 def _is_partial(run: dict[str, Any]) -> bool:
@@ -366,16 +425,6 @@ def render(document: dict[str, Any]) -> str | None:
     }
 
     partial = _is_partial(run)
-    subtasks_label = (
-        "Subtasks selected (not all ran)" if partial else "Subtasks dispatched"
-    )
-    finished_label = "Interrupted" if partial else "Finished"
-    selection = (
-        f"Group: `{run.get('group') or '(none)'}` · "
-        f"Schema version: `{_schema_version(run)}` · "
-        f"{subtasks_label}: `{run.get('subtasks')}` · "
-        f"{finished_label}: `{run.get('finished')}`"
-    )
     totals = (
         f"**TOTAL {len(rows)}** · PASS {counts['PASS']} · "
         f"FAIL {counts['FAIL']} · SKIP {counts['SKIP']}"
@@ -392,7 +441,7 @@ def render(document: dict[str, Any]) -> str | None:
         *interruption,
         f"Live run on `{commit}`{qualifier}",
         "",
-        selection,
+        _selection(run, partial),
         "",
         totals,
         "",

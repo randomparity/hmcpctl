@@ -56,6 +56,7 @@ def window(tmp_path):
     )
     for name in (
         "run_release_window.py",
+        "live_test_evidence.py",
         "live_test_baseline.py",
         "check_capability_inventory.py",
         "hardware_matrix.py",
@@ -294,6 +295,8 @@ def run(phase):
     if phase == "arm" and os.environ.get("STUB_INTERRUPT"):
         os.kill(os.getppid(), signal.SIGTERM)
         time.sleep(60)
+    if phase == "recovery" and os.environ.get("STUB_CANCEL_RECOVERED"):
+        os.kill(os.getppid(), signal.SIGTERM)
     if phase == "recovery" and os.environ.get("STUB_INTERRUPT"):
         os.kill(os.getppid(), signal.SIGTERM)
         time.sleep(0.01)
@@ -316,6 +319,11 @@ def run(phase):
         tool = next(tool for tool in capability_registry.discover_registry() if tool.operation == "system.get")
         observation = {"id": "st1-hmc-get-system", "channel": "live", "result": "passed", "scenario": "st1-system-inventory", "tested_commit": head, "observed_at": observed, "hmc_release": "V10R3", "hardware_family": "POWER10", "schema_version": "V1_0", "cleanup": "not-required", "assertions": ["response-validated"]}
         result = {"run": {"tested_commit": head, "tree_clean": True, "group": "round2", "subtasks": runner.SUBTASK_GROUPS["round2"], "schema_version": "V1_0", "finished": now.isoformat(), "partial": False}, "config": {"private": "PRIVATE-CHILD-MARKER"}, "results": [{"subtask": 1, "tool": "hmc_get_system", "status": "PASS", "result": "passed", "timestamp": observed, "note": "", "data": {}}]}
+        if os.environ.get("STUB_CANCEL_RECOVERED"):
+            row = dict(
+                result["results"][0], tool="diagnostic PRIVATE-CHILD-MARKER", result="observed"
+            )
+            result["results"].append(row)
         Path("test-results-round2.json").write_text(json.dumps(result))
         Path("test-results-round2-observations.json").write_text(json.dumps([{"operation": "system.get", "observation": observation}]))
     return 0
@@ -482,6 +490,7 @@ def test_summary_write_failure_cannot_return_success(tmp_path, monkeypatch):
     output.mkdir(mode=0o700)
     plan = {
         "root": root,
+        "systems": [],
         "authorization": {
             "candidate": "candidate",
             "arms": ["round2"],
@@ -665,6 +674,56 @@ def test_candidate_refusals_never_start_hardware(window, condition):
     assert not list(output.iterdir())
 
 
+def _write_system_snapshot(path):
+    from live_test import baseline
+
+    tables = {name: [] for name in baseline.TABLES}
+    tables["system"] = [
+        {
+            "name": "test",
+            "type_model": "9009-42A",
+            "serial_num": "anonymous",
+        }
+    ]
+    tables["partitions"] = [
+        {
+            "lpar_id": "3",
+            "lpar_env": "vioserver",
+            "name": "vios",
+            "state": "Running",
+        }
+    ]
+    snapshot = {
+        "version": 1,
+        "scope": {
+            "host": "hmc.example.test",
+            "system": "test",
+            "vios_ids": [],
+        },
+        "tables": tables,
+    }
+    path.write_text(json.dumps(snapshot))
+
+
+def _write_group_report(path, group, candidate, fault=None):
+    run = {
+        "group": group,
+        "tree_clean": True,
+        "partial": fault == "partial",
+        "tested_commit": "b" * 40 if fault == "wrong-commit" else candidate,
+    }
+    rows = [{"subtask": 1, "tool": "hmc_get_system", "result": "passed"}]
+    if fault == "incomplete":
+        rows.append({"subtask": 1, "tool": "hmc_list_systems", "result": "passed"})
+    path.write_text(json.dumps({"run": run, "results": rows}))
+    if fault != "missing":
+        path.with_name(path.stem + "-observations.json").write_text(
+            json.dumps(
+                [] if fault == "empty" else [{"observation": {"result": "passed"}}]
+            )
+        )
+
+
 @pytest.mark.parametrize(
     "failed", ["round2-evidence", "round2-matrix", "candidate-coverage"]
 )
@@ -676,7 +735,14 @@ def test_post_recovery_phase_failure_stops_exactly_at_failed_phase(
     execution = command.Execution(tmp_path, tmp_path)
     phases = []
 
-    def run(label, *args, **kwargs):
+    def run(label, args, **kwargs):
+        if label.endswith("-recovery"):
+            result = Path(args[args.index("--results") + 1])
+            _write_group_report(
+                result,
+                command._release_group(label.removesuffix("-recovery")),
+                plan["authorization"]["candidate"],
+            )
         phases.append(label)
         return label != failed
 
@@ -796,9 +862,10 @@ def test_cli_coverage_requires_exact_complete_candidate():
     ].startswith("gap:")
 
 
-def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
+@pytest.mark.parametrize("missing", [False, True])
+def test_window_collects_bare_cec_cli_coverage_after_recovery(
+    tmp_path, monkeypatch, missing
+):
     import run_release_window as window_module
     from live_test import cli
     from live_test.observation import Assertion
@@ -815,6 +882,8 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
         data={},
         surface="cli",
     )
+    if missing:
+        run.results.append({"subtask": 1, "tool": "hmc_get_system", "result": "passed"})
     (tmp_path / "test-results-bare-cec.json").write_text(
         json.dumps(
             {
@@ -854,7 +923,8 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
         phases.append(label)
         return True
 
-    execution = SimpleNamespace(run=child, safe=True, cancelled=False, output=tmp_path)
+    execution = window_module.Execution(tmp_path, tmp_path)
+    monkeypatch.setattr(execution, "run", child)
     plan = {
         "root": tmp_path,
         "plan_path": tmp_path / "verification-plan.json",
@@ -864,7 +934,10 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
             ["job.get", "system.get"], [], candidate
         ),
     }
-    assert window_module.run_window(plan, execution)
+    assert window_module.run_window(plan, execution) is not missing
+    if missing:
+        assert "candidate-coverage" not in phases
+        return
     assert plan["cli_coverage"] == {
         "job.get": "exercised: bare-cec CLI at candidate",
         "system.get": "gap: CLI not verified in this window",
@@ -1281,6 +1354,8 @@ def test_named_release_arms_prepare_without_hardware_and_bind_both_targets(
         "cancel",
         "recovery",
         "inactive",
+        "inactive-error",
+        "restored-error",
         "noninteractive",
     ],
 )
@@ -1296,7 +1371,26 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
     calls = {}
     master, slave = pty.openpty()
 
+    def confirm(execution, prompt, token):
+        if fault == token.lower() + "-error":
+            raise OSError("terminal closed")
+        return True
+
+    if fault.endswith("-error"):
+        monkeypatch.setattr(command, "_confirm", confirm)
+
     def run(label, args, **options):
+        if label.endswith("-recovery"):
+            result = Path(args[args.index("--results") + 1])
+            _write_group_report(
+                result,
+                command._release_group(label.removesuffix("-recovery")),
+                plan["authorization"]["candidate"],
+            )
+            if label == "partition-profiles-recovery":
+                result.with_name(
+                    "test-results-partition-profiles-core-recovery.json"
+                ).write_text("profile receipt")
         calls[label] = args
         if label == "lpar-netboot-arm":
             if fault == "cancel":
@@ -1315,7 +1409,11 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
             assert not calls
             return
         monkeypatch.setattr(sys, "stdin", terminal)
-        assert command.run_window(plan, execution) is (not fault)
+        if fault.endswith("-error"):
+            with pytest.raises(OSError, match="terminal closed"):
+                command.run_window(plan, execution)
+        else:
+            assert command.run_window(plan, execution) is (not fault)
     assert calls["partition-profiles-arm"] == [
         "scripts/live_profiles.py",
         "--core",
@@ -1325,15 +1423,21 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
         Path(calls["partition-profiles-recovery"][-1]).name
         == "test-results-partition-profiles-core.json"
     )
-    assert list(calls)[:4] == [
+    assert (
+        execution.output / "partition-profiles-receipt.json"
+    ).read_text() == "profile receipt"
+    assert list(calls)[:6] == [
         "partition-profiles-preflight",
         "partition-profiles-arm",
         "partition-profiles-recovery",
+        "partition-profiles-evidence",
+        "partition-profiles-matrix",
         "lpar-netboot-preflight",
     ]
     if fault == "preflight":
-        assert len(calls) == 4
+        assert len(calls) == 6
         return
+    _check_netboot_handoff(execution, fault, calls)
     result = path.with_name("results.json")
     assert calls["lpar-netboot-arm"] == [
         "scripts/live_lpar_netboot.py",
@@ -1346,7 +1450,7 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
         result,
     ]
     if fault:
-        assert len(calls) == 6
+        assert len(calls) == 8
     else:
         assert (
             calls["lpar-netboot-evidence"][1]
@@ -1354,6 +1458,15 @@ def test_named_window_keeps_private_results_and_recovers_before_operator_power_c
             == result
         )
         assert list(calls)[-1] == "candidate-coverage"
+
+
+def _check_netboot_handoff(execution, fault, calls):
+    outcome = json.loads((execution.output / "lpar-netboot-attempt.json").read_text())
+    assert (execution.output / "lpar-netboot-results.json").exists()
+    if fault in ("restored-error", "inactive-error", "inactive"):
+        assert outcome["recovered"] and not outcome["inactive"]
+        assert outcome["restored"] is (None if fault == "restored-error" else True)
+        assert "lpar-netboot-evidence" not in calls
 
 
 def test_dlpar_attempt_passes_same_binding_to_finally_recovery(tmp_path, monkeypatch):
@@ -1378,7 +1491,9 @@ def test_dlpar_attempt_passes_same_binding_to_finally_recovery(tmp_path, monkeyp
             digest[1],
         ),
     )
+    result.with_name("recovery.json").write_text("held")
     assert command._attempt("lpar-config", {}, execution) is None
+    assert (tmp_path / "lpar-config-receipt.json").read_text() == "held"
     assert [label for label, _ in calls] == [
         "lpar-config-preflight",
         "lpar-config-arm",
@@ -1513,3 +1628,170 @@ def test_core_storage_release_boundary(window, monkeypatch):
     result.with_name("test-results-storage-core-observations.json").symlink_to(result)
     with pytest.raises(command.WindowError, match="prior"):
         command.prepare(Namespace(plan=claims))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "later",
+        "cancel",
+        "unsafe",
+        "compare",
+        "evidence",
+        "matrix",
+        "partial",
+        "changed",
+        "wrong-commit",
+        "capture",
+        "empty",
+        "incomplete",
+        "missing",
+        "ok",
+    ],
+)
+def test_group_proof(tmp_path, monkeypatch, fault):
+    import run_release_window as command
+
+    output = tmp_path / "private"
+    output.mkdir()
+    execution = command.Execution(tmp_path, output)
+    events = []
+    candidate = "a" * 40
+    plan = {
+        "root": tmp_path,
+        "systems": [],
+        "plan_path": tmp_path / "plan",
+        "authorization": {"arms": ["round2", "network"], "candidate": candidate},
+    }
+    monkeypatch.setattr(
+        command, "git", lambda _, *args: candidate if args[0] == "rev-parse" else ""
+    )
+    comparisons = []
+    result = tmp_path / "test-results-round2.json"
+
+    def run(label, args, **options):
+        events.append(label)
+        if label.startswith("baseline-"):
+            if args[1] == "compare":
+                comparisons.append(tuple(args[2:]))
+            else:
+                _write_system_snapshot(Path(args[args.index("--output") + 1]))
+        if label.endswith("-arm"):
+            arm = label.removesuffix("-arm")
+            path = tmp_path / f"test-results-{arm}.json"
+            if fault == "later" and arm == "network":
+                path.write_text("failed partial")
+                return False
+            _write_group_report(path, arm, candidate, fault)
+        if options.get("recovery") is not True and execution.cancelled:
+            pytest.fail("started new work after cancellation")
+        if label == "round2-recovery" and fault == "cancel":
+            execution.interrupt()
+        if label == "round2-matrix" and fault == "changed":
+            result.write_text("{}")
+        if label == "round2-recovery" and fault == "unsafe":
+            return False
+        if label == "network-recovery" and fault == "later":
+            return False
+        return label not in {f"round2-{fault}", f"baseline-0-round2-{fault}"}
+
+    monkeypatch.setattr(execution, "run", run)
+    if fault == "capture":
+        (output / "round2-results.json").touch()
+    if fault in ("compare", "ok", "later"):
+        plan["systems"] = ["test"]
+    if fault in ("capture", "changed"):
+        with pytest.raises((FileExistsError, command.WindowError)):
+            command.run_window(plan, execution)
+    else:
+        assert command.run_window(plan, execution) is (fault == "ok")
+        assert (output / "round2-results.json").read_bytes() == result.read_bytes()
+        if fault != "missing":
+            assert (output / "round2-observations.json").read_bytes() == (
+                tmp_path / "test-results-round2-observations.json"
+            ).read_bytes()
+    if fault in ("ok", "later"):
+        arms = ["round2"] if fault == "later" else ["round2", "network"]
+        assert comparisons == [
+            (output / "baseline-0-before.json", output / f"baseline-0-{arm}-after.json")
+            for arm in arms
+        ]
+        assert all(p.exists() for pair in comparisons for p in pair)
+        assert (
+            events.index("baseline-0-round2-compare")
+            < events.index("round2-matrix")
+            < events.index("network-preflight")
+        )
+    else:
+        assert "network-preflight" not in events
+    if fault == "later":
+        assert (output / "network-results.json").read_text() == "failed partial"
+    if fault == "cancel":
+        assert events[-1] == "round2-matrix"
+    if fault == "unsafe":
+        assert events[-1] == "round2-recovery"
+    assert ("candidate-coverage" in events) == (fault == "ok")
+
+
+def test_group_proof_cli(window, tmp_path):
+    import hardware_matrix
+
+    enable_boundaries(window, tmp_path)
+    auth = approval(window, tmp_path)
+    window[3]["STUB_CANCEL_RECOVERED"] = "yes"
+    result = invoke(window, "--authorization", str(auth))
+    report, output = summary(window)
+    assert result.returncode != 0 and report["interrupted"]
+    assert json.loads((output / "inputs.json").read_text())[
+        "grant_sha256"
+    ] == hardware_matrix.digest(json.loads(auth.read_text()))
+    assert (
+        "diagnostic PRIVATE-CHILD-MARKER"
+        in (output / "round2-results.json").read_text()
+    )
+    assert (output / "round2-results.json").read_bytes() == (
+        window[0] / "test-results-round2.json"
+    ).read_bytes()
+    assert json.loads((output / "round2-attempt.json").read_text())["recovered"]
+    for name in ("round2-matrix.json", "round2-evidence.md"):
+        assert "PRIVATE-CHILD-MARKER" not in (output / name).read_text()
+    assert not (output / "candidate-coverage.json").exists()
+
+
+def test_markdown_separates_diagnostics(tmp_path):
+    import run_release_window as command
+
+    execution = command.Execution(tmp_path, tmp_path)
+    assert execution.run(
+        "proof",
+        ["-c", "import sys;print('good');print('secret',file=sys.stderr)"],
+        markdown=True,
+    )
+    assert (tmp_path / "proof.md").read_text().strip() == "good"
+    assert (tmp_path / "proof.log").read_text().strip() == "secret"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "oversize"])
+def test_refuse_unsafe_raw_copy(tmp_path, kind):
+    import run_release_window as command
+
+    original = tmp_path / "source"
+    output = tmp_path / "private"
+    output.mkdir()
+    result = tmp_path / "test-results-round2.json"
+    original.write_text("private")
+    if kind == "symlink":
+        result.symlink_to(original)
+    elif kind == "hardlink":
+        result.hardlink_to(original)
+    else:
+        with result.open("xb") as stream:
+            stream.truncate(16 * 1024 * 1024 + 1)
+    execution = command.Execution(tmp_path, output)
+    execution.run = lambda *args, **kwargs: True
+    with pytest.raises(command.WindowError):
+        command._attempt("round2", {"root": tmp_path}, execution)
+    assert not (output / "round2-results.json").exists()
+    assert not json.loads((output / "round2-attempt.json").read_text())[
+        "proof_complete"
+    ]
