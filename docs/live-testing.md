@@ -442,7 +442,10 @@ custody. The fixture includes:
   The effective CentOS install-tree URL comes from the private switch reply.
 
 Verify deployed revision, independently capture the inactive inventory and
-rehearse the handoff on synthetic files first. Keep the host awake. Allow
+rehearse the handoff on synthetic files first. Before starting the arm, privately
+save the original profile including the adapter MAC and arrange with the lab
+operator to document that the protected disk remains untouched throughout
+custody. The runner baseline alone cannot establish this. Keep the host awake. Allow
 time for both 300-second HMC jobs, 60-second discovery settlement, five-minute
 operator window, 60-second recheck, 60-second readiness, 45-second console
 acquisition, 900-second capture and cleanup. From the tested checkout:
@@ -562,9 +565,11 @@ only the commit-stamped, filtered evidence from the evidence script.
 #### If the original boot service is unavailable
 
 Keep the failed result and the historical assignment hold, even if the service
-is retired. A timeout proves neither restoration nor safety. Stop the child and
-end the reply exchange before recovery. Record `outstanding` explicitly if the
-assignment cannot be verified. Keep the original private directory intact.
+is retired. A timeout proves neither restoration nor safety. End the reply
+exchange. When safe, let the child finish its bounded wait and exit before
+recovery. Cancellation can leave a partial report and requires reconciliation.
+Record `outstanding` explicitly if the assignment cannot be verified.
+Keep the original private directory intact.
 Never redirect recovery to a replacement. If the release window already ran
 recovery before the testimony was recorded, preserve that failure. Once both
 the child and reply exchange have stopped and the note is in place, repeat
