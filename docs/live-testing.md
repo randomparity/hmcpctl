@@ -565,7 +565,11 @@ Keep the failed result and the historical assignment hold, even if the service
 is retired. A timeout proves neither restoration nor safety. Stop the child and
 end the reply exchange before recovery. Record `outstanding` explicitly if the
 assignment cannot be verified. Keep the original private directory intact.
-Never redirect recovery to a replacement.
+Never redirect recovery to a replacement. If the release window already ran
+recovery before the testimony was recorded, preserve that failure. Once both
+the child and reply exchange have stopped and the note is in place, repeat
+only the read-only recovery command above against the original results for
+updated guidance. Leave the release window on hold.
 
 Recovery still exits with an unresolved assignment. It offers **operator review
 only** for a failed attempt ending at a verified invitation. It checks the
