@@ -542,7 +542,7 @@ Record this private testimony under the runner account in mode-0600
 `switch-restoration.json` in the original directory, with `attempt` and
 `baseline_sha256` copied from the invitation and `assignment` equal to
 `restored`, `unchanged` or `outstanding`. Keep custody when restoration
-is unknown. After an accepted switch, an unchanged report leaves restoration
+is unknown. After a reply or accepted switch, an unchanged report leaves restoration
 outstanding until the operator confirms that Fedora is effective again. This note records what the operator observed on the boot server.
 
 Always run the named recovery, including after failure. It compares attached
@@ -571,7 +571,8 @@ Recovery still exits with an unresolved assignment. It offers **operator review
 only** for a failed attempt ending at a verified invitation. It checks the
 original fixture and attempt binding, successful discovery and MAC-selected
 location, pending console, unanswered invitation, outstanding report and
-independent job and inactive inventory readback. Stop and reconcile any gap,
+independent job and inactive inventory readback. Duplicate report fields or an
+unexpected observations file also block this path. Stop and reconcile any gap,
 contradiction, drift or possible effect. A reply, a durable `switch-accepted.json`
 even without its checkpoint, or any directed intent rules out this path.
 

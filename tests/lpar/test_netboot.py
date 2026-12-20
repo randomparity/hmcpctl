@@ -1467,6 +1467,31 @@ def _disrupt_interruption(arm, directory, rows, fault):
         directory.chmod(0o755)
 
 
+def _interrupted_report(arm, directory, document, fault):
+    import json
+
+    from live_test import st42_history
+
+    report = directory / "results.json"
+    if fault == "custody":
+        return document
+    arm.private_files.write(str(report), document, fresh=True)
+    if fault == "duplicate-report":
+        intent = {"tool": "directed submission intent", "subtask": 77}
+        report.write_text(
+            '{"results":' + json.dumps([intent]) + "," + report.read_text()[1:]
+        )
+    if fault == "observations":
+        arm.private_files.write(
+            str(directory / "results-observations.json"),
+            {"scenario": "st77-product-netboot", "result": "passed"},
+            fresh=True,
+        )
+    if fault == "unreadable-observations":
+        (directory / "results-observations.json").symlink_to(directory / "missing")
+    return st42_history.read_result(report)
+
+
 def _interruption_reader(arm, fault):
     from dataclasses import asdict
 
@@ -1512,9 +1537,13 @@ def _interruption_reader(arm, fault):
     "fault",
     [
         "",
+        "overlapping-service",
         "timeout-only",
         "wrong-attempt",
         "hidden-receipt",
+        "duplicate-report",
+        "observations",
+        "unreadable-observations",
         "corrupt-pending",
         "bad-confirmation",
         "disagreeing-status",
@@ -1560,7 +1589,8 @@ async def test_st77_interruption(mock_hmc, monkeypatch, tmp_path, fault):
     directory = tmp_path.resolve() / "original"
     directory.mkdir(mode=0o700)
     path = directory / "fixture.json"
-    server = SERVER if fault else "192.0.2.11"
+    review = fault in {"", "overlapping-service"}
+    server = "192.0.2.11" if review else SERVER
     cfg = make_config(netboot_server_allowlist=server)
     fixture = _st77_fixture(arm, cfg, path, server=server)
     failure = (
@@ -1603,7 +1633,9 @@ async def test_st77_interruption(mock_hmc, monkeypatch, tmp_path, fault):
         with pytest.raises(ValueError, match="Invalid private ST77 fixture"):
             arm.recovery_input(document, directory)
         return
+    document = _interrupted_report(arm, directory, document, fault)
     facts = arm.recovery_input(document, directory)
+    assert "discovery" in facts.receipts
     monkeypatch.setattr(arm, "HMCConfig", lambda: cfg)
     if fault == "drifted":
         monkeypatch.setattr(
@@ -1618,23 +1650,22 @@ async def test_st77_interruption(mock_hmc, monkeypatch, tmp_path, fault):
     message = str(error.value)
     assert "assignment restoration outstanding" in message
     assert "private" not in message and MAC not in message
-    if fault:
+    if not review:
         assert "stop and reconcile" in message and "operator review" not in message
         return
-    assert "operator review" in message and "stop unless" in message
-    for gate in (
-        "custody",
-        "first use",
-        "isolation",
-        "starting assignment",
-        "directed boot",
-        "restore path",
-        "fresh baseline",
-        "authorization",
-    ):
-        assert gate in message
+    _assert_review_gates(message)
     assert not routes[2].called
 
+    # The lab operator verifies who can answer for the reserved MAC, including
+    # the old service after it returns. Only the operator can release a new arm.
+    responders = {MAC: {SERVER}}
+    if fault == "overlapping-service":
+        responders[MAC].add(server)
+    if server in responders[fixture.netboot.adapter_mac]:
+        assert "Stop if the original service can still answer for this MAC" in message
+        assert not routes[2].called and not (directory.parent / "replacement").exists()
+        return
+    assert responders[fixture.netboot.adapter_mac] == {SERVER}
     await _replay_isolated_replacement(arm, mock_hmc, monkeypatch, directory, fixture)
     assert rows[-1]["status"] == "FAIL" and not state.observations
     assert (
@@ -1647,9 +1678,24 @@ async def test_st77_interruption(mock_hmc, monkeypatch, tmp_path, fault):
     )
 
 
+def _assert_review_gates(message):
+    assert "operator review" in message and "stop unless" in message
+    for gate in (
+        "custody",
+        "first use",
+        "isolation",
+        "starting assignment",
+        "directed boot",
+        "restore path",
+        "fresh baseline",
+        "authorization",
+    ):
+        assert gate in message
+
+
 async def _replay_isolated_replacement(arm, mock_hmc, monkeypatch, original, prior):
     """Rehearse a separately approved, isolated service with its own handoff and restore."""
-    directory = original.parent / (original.name + "-replacement")
+    directory = original.parent / "replacement"
     directory.mkdir(mode=0o700)
     path = directory / "fixture.json"
     cfg = make_config(netboot_server_allowlist=SERVER)

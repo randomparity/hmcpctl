@@ -66,9 +66,9 @@ def _unique_fields(pairs):
     return result
 
 
-def _decode(raw):
-    if len(raw) > LIMIT:
-        raise ValueError("Netboot handoff exceeds 8 KiB")
+def _decode(raw, *, limit=LIMIT):
+    if len(raw) > limit:
+        raise ValueError(f"Netboot handoff exceeds {limit // 1024} KiB")
     try:
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError) as exc:
@@ -128,7 +128,7 @@ def require_fresh_directory(directory):
             raise ValueError("Netboot handoff requires an unused attempt directory")
 
 
-def _read(directory, name):
+def _read(directory, name, *, limit=LIMIT):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
         info = os.fstat(fd)
@@ -136,10 +136,12 @@ def _read(directory, name):
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_size > LIMIT
+            or info.st_size > limit
         ):
-            raise ValueError("Expected a private regular handoff file (0600, <=8 KiB)")
-        raw = os.read(fd, LIMIT + 1)
+            raise ValueError(
+                "Expected a private regular handoff file (0600, bounded size)"
+            )
+        raw = os.read(fd, limit + 1)
         try:
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
@@ -158,7 +160,7 @@ def _read(directory, name):
             raise ValueError("Netboot handoff changed while being read")
     finally:
         os.close(fd)
-    return _decode(raw)
+    return _decode(raw, limit=limit)
 
 
 def _publish(directory, name, document):
@@ -322,19 +324,25 @@ def restoration_status(
             raise ValueError("Restoration note differs from the original attempt")
         if note["assignment"] != "unchanged":
             return note["assignment"]
-        if not acceptance_reported:
-            try:
-                os.stat(ACCEPTED, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                return "unchanged"
-        return "outstanding"
+        if acceptance_reported or any(
+            name.casefold() == ACCEPTED
+            or name.casefold().startswith("switch-response-")
+            for name in os.listdir(fd)
+        ):
+            return "outstanding"
+        return "unchanged"
 
 
-def _verify_unanswered(directory, binding, fixture_path):
+def _verify_unanswered(directory, binding, fixture_path, document):
     """Check the retained pre-acceptance files after the child and responder stop."""
     if fixture_path.parent != directory:
         raise ValueError("Original ST77 fixture directory differs")
     with _private_directory(directory) as fd:
+        # Generic recovery can probe a parsed report even when duplicate fields
+        # made it ambiguous. Only an exact, unambiguous original supports review.
+        retained = _read(fd, "results.json", limit=1024 * 1024)
+        if _json_bytes(retained) != _json_bytes(document):
+            raise ValueError("ST77 report differs from original")
         request = _read(fd, REQUEST)
         challenge = request.get("challenge")
         _response_name(challenge)
@@ -361,7 +369,10 @@ def _verify_unanswered(directory, binding, fixture_path):
         # A reply alone claims an effective change. Acceptance can also outlive
         # a failed checkpoint, so refuse even unreadable or dangling entries.
         files = {
-            name for name in os.listdir(fd) if name.startswith(("switch-", ".handoff-"))
+            name
+            for name in os.listdir(fd)
+            if name.casefold().startswith(("switch-", ".handoff-"))
+            or name.casefold() == "results-observations.json"
         }
         if files != {REQUEST, "switch-restoration.json"}:
             raise ValueError("ST77 switch records missing or possible switch activity")

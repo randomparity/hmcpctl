@@ -829,7 +829,9 @@ def _unanswered_invitation(document, directory, rows, facts, binding):
         if set(row["data"]) != expected:
             raise ValueError("Unexpected ST77 checkpoint fields")
     path = Path(document["config"]["netboot_fixture"])
-    fixture_data = netboot_handoff._verify_unanswered(directory, binding, path)
+    fixture_data = netboot_handoff._verify_unanswered(
+        directory, binding, path, document
+    )
     if _validated_fixture(fixture_data) != facts.fixture:
         raise ValueError("Original ST77 fixture differs from baseline")
 
@@ -1009,6 +1011,7 @@ async def recover(call, facts):
         if facts.unanswered and not unread and not findings:
             guidance = (
                 "pre-acceptance interruption, operator review only. "
+                "Stop if the original service can still answer for this MAC. "
                 "If the old service is unavailable, stop unless records prove "
                 "continuous custody, first use, unchanged saved MAC, profile and disk, "
                 "isolation from the original service, verified starting assignment, "
