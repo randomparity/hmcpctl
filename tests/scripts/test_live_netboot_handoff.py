@@ -433,3 +433,33 @@ def test_unchanged_note_requires_no_evidence_of_acceptance(private, acceptance):
     assert handoff.restoration_status(
         private, BINDING.attempt, token, acceptance_reported=acceptance == "recorded"
     ) == ("unchanged" if acceptance == "absent" else "outstanding")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", ["unchanged", "restored"])
+async def test_effective_reply_requires_restore_even_before_acceptance(
+    private, monkeypatch, reported
+):
+    async def respond(_):
+        handoff.publish_confirmation(private, encoded(confirmation(private)))
+        raise TimeoutError
+
+    monkeypatch.setattr(handoff, "sleep", respond)
+    with pytest.raises(TimeoutError):
+        await handoff.await_assignment(private, BINDING)
+    assert not (private / handoff.ACCEPTED).exists()
+    note = private / "switch-restoration.json"
+    note.write_bytes(
+        encoded(
+            {
+                "attempt": BINDING.attempt,
+                "baseline_sha256": BINDING.baseline_sha256,
+                "assignment": reported,
+            }
+        )
+    )
+    note.chmod(0o600)
+    status = handoff.restoration_status(
+        private, BINDING.attempt, BINDING.baseline_sha256
+    )
+    assert status == ("restored" if reported == "restored" else "outstanding")

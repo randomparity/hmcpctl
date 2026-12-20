@@ -129,18 +129,7 @@ def _echo_object(parent, key):
     return value
 
 
-def _check_parameters(request, fixture, location):
-    expected = {
-        "OperationType": "netboot",
-        "LogicalPartitionProfileUUID": fixture.profile_uuid.lower(),
-        "SlotPhysicalLocationCode": location,
-        "ConnectionSpeed": "auto",
-        "DuplexMode": "auto",
-        "IPAddress": fixture.netboot.ip_address,
-        "ServerIPAddress": fixture.netboot.server_ip_address,
-        "Gateway": fixture.netboot.gateway,
-        "SubnetMask": fixture.netboot.subnet_mask,
-    }
+def _check_parameters(request, expected):
     parameters = _echo_object(request, "JobParameters").get("JobParameter", [])
     if not isinstance(parameters, list):
         parameters = [parameters]
@@ -154,19 +143,61 @@ def _check_parameters(request, fixture, location):
             or name not in expected
             or not isinstance(value, str)
         ):
-            raise ValueError("Unexpected ST77 directed job parameter")
+            raise ValueError("Unexpected ST77 job parameter")
         if name == "LogicalPartitionProfileUUID":
             value = value.lower()
         if value != expected.pop(name):
-            raise ValueError("ST77 directed job parameter differs")
+            raise ValueError("ST77 job parameter differs")
 
 
 def check_directed_echo(entry, fixture, location, port):
+    request = _check_echo(entry, fixture, port, "PowerOn", "PowerOn2")
+    _check_parameters(
+        request,
+        {
+            "OperationType": "netboot",
+            "LogicalPartitionProfileUUID": fixture.profile_uuid.lower(),
+            "SlotPhysicalLocationCode": location,
+            "ConnectionSpeed": "auto",
+            "DuplexMode": "auto",
+            "IPAddress": fixture.netboot.ip_address,
+            "ServerIPAddress": fixture.netboot.server_ip_address,
+            "Gateway": fixture.netboot.gateway,
+            "SubnetMask": fixture.netboot.subnet_mask,
+        },
+    )
+
+
+def _check_discovery(outcome, fixture, location, config):
+    entry = outcome["job"]
+    if (
+        outcome["job_id"] != raw_id(entry)
+        or outcome["status"] != entry["Resource"]["Status"]
+        or outcome["timed_out"] is not False
+        or outcome["error"] is not None
+    ):
+        raise ValueError("ST77 discovery outcome differs")
+
+    identifier = outcome["job_id"]
+    check_href(outcome["job_href"], identifier, config)
+    if entry.get("link") != f"nulljobs/{identifier}":
+        check_href(entry.get("link"), identifier, config)
+    request = _check_echo(
+        entry, fixture, config.port, "GetNetworkBootDevices", "GetNetworkBootDevices"
+    )
+    _check_parameters(
+        request, {"LogicalPartitionProfileUUID": fixture.profile_uuid.lower()}
+    )
+    if _matching_location(entry, fixture.netboot.adapter_mac) != location:
+        raise ValueError("ST77 discovery location differs")
+
+
+def _check_echo(entry, fixture, port, operation_name, echoed_name):
     resource = entry["Resource"]
     if "TargetUuid" in resource:
         target = leaf_text(resource["TargetUuid"])
         if not isinstance(target, str) or target.lower() != fixture.partition.lower():
-            raise ValueError("ST77 directed job target differs")
+            raise ValueError("ST77 job target differs")
     if "RequestURL" in resource:
         href = _echo_object(resource, "RequestURL").get("href")
         if isinstance(href, str) and href.startswith("LogicalPartition/"):
@@ -177,20 +208,20 @@ def check_directed_echo(entry, fixture, location, port):
         if (
             collection != "/rest/api/uom/LogicalPartition"
             or partition.lower() != fixture.partition.lower()
-            or operation != "PowerOn"
+            or operation != operation_name
         ):
-            raise ValueError("ST77 directed job RequestURL differs")
+            raise ValueError("ST77 job RequestURL differs")
     request = _echo_object(resource, "JobRequestInstance")
     operation = _echo_object(request, "RequestedOperation")
     # The HMC records a netboot PowerOn, submitted to /do/PowerOn, as the job
     # "PowerOn2", as the captured directed netboot job entry shows.
     for key, expected in (
-        ("OperationName", "PowerOn2"),
+        ("OperationName", echoed_name),
         ("GroupName", "LogicalPartition"),
     ):
         if key in operation and leaf_text(operation[key]) != expected:
-            raise ValueError(f"ST77 directed job {key} differs")
-    _check_parameters(request, fixture, location)
+            raise ValueError(f"ST77 job {key} differs")
+    return request
 
 
 class ObservedClient(HMCClient):
