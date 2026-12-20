@@ -706,10 +706,15 @@ def _write_group_report(path, group, candidate, fault=None):
         "partial": fault == "partial",
         "tested_commit": "b" * 40 if fault == "wrong-commit" else candidate,
     }
-    path.write_text(json.dumps({"run": run}))
+    rows = [{"subtask": 1, "tool": "hmc_get_system", "result": "passed"}]
+    if fault == "incomplete":
+        rows.append({"subtask": 1, "tool": "hmc_list_systems", "result": "passed"})
+    path.write_text(json.dumps({"run": run, "results": rows}))
     if fault != "missing":
         path.with_name(path.stem + "-observations.json").write_text(
-            "[]" if fault == "empty" else "[1]"
+            json.dumps(
+                [] if fault == "empty" else [{"observation": {"result": "passed"}}]
+            )
         )
 
 
@@ -851,7 +856,10 @@ def test_cli_coverage_requires_exact_complete_candidate():
     ].startswith("gap:")
 
 
-def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", [False, True])
+def test_window_collects_bare_cec_cli_coverage_after_recovery(
+    tmp_path, monkeypatch, missing
+):
     import run_release_window as window_module
     from live_test import cli
     from live_test.observation import Assertion
@@ -868,6 +876,8 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
         data={},
         surface="cli",
     )
+    if missing:
+        run.results.append({"subtask": 1, "tool": "hmc_get_system", "result": "passed"})
     (tmp_path / "test-results-bare-cec.json").write_text(
         json.dumps(
             {
@@ -918,7 +928,10 @@ def test_window_collects_bare_cec_cli_coverage_after_recovery(tmp_path, monkeypa
             ["job.get", "system.get"], [], candidate
         ),
     }
-    assert window_module.run_window(plan, execution)
+    assert window_module.run_window(plan, execution) is not missing
+    if missing:
+        assert "candidate-coverage" not in phases
+        return
     assert plan["cli_coverage"] == {
         "job.get": "exercised: bare-cec CLI at candidate",
         "system.get": "gap: CLI not verified in this window",
@@ -1625,6 +1638,7 @@ def test_core_storage_release_boundary(window, monkeypatch):
         "wrong-commit",
         "capture",
         "empty",
+        "incomplete",
         "missing",
         "ok",
     ],
@@ -1687,9 +1701,9 @@ def test_group_proof(tmp_path, monkeypatch, fault):
         assert command.run_window(plan, execution) is (fault == "ok")
         assert (output / "round2-results.json").read_bytes() == result.read_bytes()
         if fault != "missing":
-            assert (output / "round2-observations.json").read_text() == (
-                "[]" if fault == "empty" else "[1]"
-            )
+            assert (output / "round2-observations.json").read_bytes() == (
+                tmp_path / "test-results-round2-observations.json"
+            ).read_bytes()
     if fault in ("ok", "later"):
         arms = ["round2"] if fault == "later" else ["round2", "network"]
         assert comparisons == [

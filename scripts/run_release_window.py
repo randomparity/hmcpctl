@@ -690,15 +690,18 @@ def _finish(
     document = read_json(result, 16 * 1024 * 1024)
     sidecar = evidence.observations_path(str(result))
     observations = read_json(sidecar, 16 * 1024 * 1024) if sidecar in saved else []
+    # The matrix already checks that each observation matches a distinct row.
+    passed = [row for row in document["results"] if row.get("result") == "passed"]
+    expected = sum("cli_observation" not in row for row in passed)
+    witnessed = sum(item["observation"]["result"] == "passed" for item in observations)
     run = document["run"]
     return (
         run["group"] == _release_group(arm)
         and run.get("tested_commit") == candidate
         and run.get("tree_clean") is True
         and run.get("partial") is False
-        and (
-            arm == "bare-cec" or (isinstance(observations, list) and bool(observations))
-        )
+        and bool(passed)
+        and witnessed == expected
     )
 
 
