@@ -84,5 +84,6 @@ coverage can qualify, even if one group remains. #2279 stays paused through #234
   independently proven work exposes protected resources to unnecessary changes.
 - **Carry evidence across a documentation edit.** `verified:` ADR 0454 requires
   the hardware-tested commit even for documentation changes.
-- **Trust passing rows alone.** `verified:` The audit records 83 passing steps in
-  ST42 before recovery refused the evidence.
+- **Trust passing rows alone.** `verified:` The
+  [storage arm](https://github.com/randomparity/hmcpctl/issues/2258#issuecomment-7844650367)
+  reported 83 passes before independent recovery rejected the ST42 report.
