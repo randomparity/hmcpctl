@@ -1593,6 +1593,8 @@ async def test_st77_interruption(mock_hmc, monkeypatch, tmp_path, fault):
     server = "192.0.2.11" if review else SERVER
     cfg = make_config(netboot_server_allowlist=server)
     fixture = _st77_fixture(arm, cfg, path, server=server)
+    if review:
+        path.write_bytes(path.read_bytes().ljust(8193, b" "))
     failure = (
         fault
         if fault in {"checkpoint:switch accepted", "post-switch-drift", "uncertain"}

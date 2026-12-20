@@ -335,12 +335,14 @@ def restoration_status(
 
 def _verify_unanswered(directory, binding, fixture_path, document):
     """Check the retained pre-acceptance files after the child and responder stop."""
+    from live_test import private_files
+
     if fixture_path.parent != directory:
         raise ValueError("Original ST77 fixture directory differs")
     with _private_directory(directory) as fd:
         # Generic recovery can probe a parsed report even when duplicate fields
         # made it ambiguous. Only an exact, unambiguous original supports review.
-        retained = _read(fd, "results.json", limit=1024 * 1024)
+        retained = _read(fd, "results.json", limit=private_files.LIMIT)
         if _json_bytes(retained) != _json_bytes(document):
             raise ValueError("ST77 report differs from original")
         request = _read(fd, REQUEST)
@@ -384,4 +386,4 @@ def _verify_unanswered(directory, binding, fixture_path, document):
             raise ValueError(
                 "Expected explicit outstanding testimony for this invitation"
             )
-        return _read(fd, fixture_path.name)
+        return _read(fd, fixture_path.name, limit=private_files.LIMIT)
