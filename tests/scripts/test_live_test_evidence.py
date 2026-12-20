@@ -130,6 +130,26 @@ def test_tool_sanitisation_keeps_only_the_leading_identifier(label, expected):
     assert evidence.sanitise_tool(label) == expected
 
 
+@pytest.mark.parametrize(
+    "label",
+    [
+        "chsyscfg-io-slots-add",
+        "chsyscfg-io-slots-remove",
+        "chsyscfg-io-slots-remove-last",
+        "chsyscfg-io-slots-remove-required",
+        "hmc_modify_lpar-dedicated",
+    ],
+)
+def test_source_verification_labels_require_an_exact_match(label):
+    document = _document()
+    row = document["results"][0]
+    row["tool"] = label
+    document["results"].append(dict(row, tool=f"{label}-{_SENTINEL}"))
+    rendered = evidence.render(document)
+    assert rendered and f"`{label}`" in rendered
+    assert _SENTINEL not in rendered
+
+
 def test_the_allowlist_is_closed_over_a_document_that_grew_a_field(tmp_path, capsys):
     """A field added to a row later must not appear merely by existing."""
     document = _document()

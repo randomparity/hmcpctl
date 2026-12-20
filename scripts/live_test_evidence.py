@@ -27,7 +27,7 @@ fails closed as partial; a document without the key renders as before.
 *not* uniformly redacted — `RunState.record` applies its redaction pass only
 when `status == "FAIL"`, and the `tool` label on no path at all. So this emits
 only numeric subtasks, known statuses and results, UTC timestamps and registered
-tool or CLI names without parenthetical detail. Unknown labels become `?`.
+tool, CLI or observation labels without parenthetical detail. Unknown labels become `?`.
 It withholds row `data` and `note` and the document's `hmc` block, which
 carries the HMC hostname and account name.
 """
@@ -38,10 +38,11 @@ import argparse
 import json
 import re
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Any
 
-from capability_evidence import schema
+from capability_evidence import registry, schema
 from live_test import cli
 
 from hmcpctl.tool_catalog import TOOL_SECURITY
@@ -72,6 +73,13 @@ def _cell(key: str, value: str) -> str:
     return f"`{escaped}`" if key == "tool" else escaped
 
 
+@cache
+def _observation_labels() -> frozenset[str]:
+    # Discovery reads all recording sites. Cache only source literals, never input.
+    labels = registry.discover_observation_labels()
+    return frozenset(label for group in labels.values() for label in group)
+
+
 def sanitise_tool(label: Any) -> str:
     """The tool identifier alone, with any HMC-derived parenthetical dropped.
 
@@ -82,7 +90,13 @@ def sanitise_tool(label: Any) -> str:
     if not isinstance(label, str):
         return "?"
     name = label.partition("(")[0].strip()
-    return name if name in TOOL_SECURITY or name in cli.LABELS.values() else "?"
+    if (
+        name in TOOL_SECURITY
+        or name in cli.LABELS.values()
+        or label in _observation_labels()
+    ):
+        return name
+    return "?"
 
 
 def _timestamp(value: Any) -> str:
