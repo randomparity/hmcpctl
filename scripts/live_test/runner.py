@@ -1439,6 +1439,7 @@ async def _execute_run(
         )
 
     state.checkpoint = lambda: write_results(partial=True)
+    stopped_early = False
 
     try:
         observer = (
@@ -1475,6 +1476,7 @@ async def _execute_run(
                     if group == ROUND2_CORE and any(
                         row["status"] != "PASS" for row in state.results
                     ):
+                        stopped_early = n != tasks[-1]
                         break
     except BaseException as error:
         # An interrupted run is the one whose operator needs the ST0 baseline and
@@ -1495,7 +1497,7 @@ async def _execute_run(
         state.iso_http_server.close()
 
     if group not in profile_evidence.GROUPS:
-        write_results(partial=False)
+        write_results(partial=stopped_early)
 
     emitted = False
     if repo_root is None:
@@ -1543,4 +1545,4 @@ async def _execute_run(
     ):
         print(DISK_INCOMPLETE)
         return 1
-    return 1 if failed else 0
+    return 1 if failed or stopped_early else 0

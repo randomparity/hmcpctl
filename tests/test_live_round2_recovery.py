@@ -247,6 +247,7 @@ async def test_st14_refuses_foreign_cleanup(state, monkeypatch):
         "missing",
         "scope",
         "partial",
+        "missing-disposition",
         "unreadable",
     ],
 )
@@ -280,6 +281,8 @@ def test_actual_round2_recovery_has_independent_witness(
         document["hmc"]["host"] = "other.example.test"
     if fault == "partial":
         document["run"]["partial"] = True
+    if fault == "missing-disposition":
+        del document["run"]["partial"]
     reads = []
 
     async def capture(config, system, ids):
@@ -321,15 +324,12 @@ def test_actual_round2_recovery_has_independent_witness(
     monkeypatch.setattr(baseline_recovery, "HMCConfig", lambda: CONFIG)
     path = tmp_path / "results.json"
     path.write_text(json.dumps(document))
-    expected = (
-        0
-        if fault is None
-        else (
-            2
-            if fault in {"missing", "scope", "partial", "unreadable", "selection"}
-            else 1
-        )
-    )
+    if fault == "missing-disposition":
+        expected = 2 if group == "round2-core" else 0
+    elif fault in {"missing", "scope", "partial", "unreadable", "selection"}:
+        expected = 2
+    else:
+        expected = 0 if fault is None else 1
     assert recovery.main(["--results", str(path)]) == expected
     assert reads == (
         []
@@ -946,6 +946,7 @@ async def test_round2_core_evidence(monkeypatch, fault):
         "bad-uuid",
         "original-uuid",
         "substitution",
+        "mismatch",
     ],
 )
 async def test_round2_core_stops_before_unsafe_writes(monkeypatch, tmp_path, fault):
@@ -982,7 +983,19 @@ async def test_round2_core_stops_before_unsafe_writes(monkeypatch, tmp_path, fau
         assert doc["artifacts"]["lp3_baseline"]["round2_snapshot"]
         return
     assert await attempt == 1
-    assert path.exists()
+    from live_test_evidence import _selection
+
+    doc = json.loads(path.read_text())
+    run = doc["run"]
+    assert run["subtasks"] == [0, 1, 4, 8, 10, 12]
+    report = _selection(run, run["partial"])
+    if fault == "mismatch":
+        assert doc["results"][-1]["subtask"] == 12
+        assert run["partial"] is False
+        assert "Subtasks dispatched" in report
+        return
+    assert run["partial"] is True
+    assert "Subtasks selected (not all ran)" in report
     assert "hmc_power_on_lpar" not in hardware.calls
     assert "hmc_delete_lpar" not in hardware.calls
     assert "hmc_set_lpar_description" not in hardware.calls

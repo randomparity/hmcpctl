@@ -510,6 +510,14 @@ def _recover_generic_document(
     round2_inputs = None
     try:
         round2_inputs = round2_inputs_from_document(document, subtasks)
+        if (
+            round2_inputs
+            and round2_inputs.core_uuid
+            and "partial" not in document["run"]
+        ):
+            unread.append(
+                "round2-core lacks run.partial. Verify the original dispatch."
+            )
     except (ValueError, TypeError, KeyError) as error:
         if message := str(error):
             unread.append(message)
