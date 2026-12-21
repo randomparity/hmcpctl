@@ -41,14 +41,27 @@ At `e1bfa0bdb`, #2366 owns the following cases in
 Python operands.
 
 - `holds.py` lines 90, 147, 173, 186, 243, 245 and 295 use equality
-  with durable keys. Preserve existing spelling and lookup semantics.
+  with durable keys. Lines 112–113 fold system and partition identifiers
+  to check for active operations. Preserve stored spelling and lookup semantics.
 - `store.py` lines 76 and 95 define key constraints. Lines 763 and 997
   fold both IDs. Lines 826, 937 and 1021 compare stored spelling. Lines
   958–966 use NOCASE for partitions only.
 - `store.py` lines 687–697 fold selected mapping fields. Line 980 compares
   generic keys by value in `ledgered_elsewhere`. Review its callers in
   LPAR reconfiguration and provisioning with mixed-case UUIDs and exact
-  disk names. #2378 reconciles this inventory at closure.
+  disk names. Line 1028 compares decoded fields in `remove_ledger` during
+  decommission. Line 787 of `engine.py` compares a saved partition tuple.
+
+Other mapping and indirect identity checks found by inspection at the same
+commit have the following owners. #2378 reconciles the inventory at closure.
+
+- #2369 owns the candidate set in `client/client_resolution.py:29`.
+- #2372 owns readback field loops in LPAR `accelerator.py:201`,
+  `memory/current.py:239`, `memory/move.py:161` and `processors/current.py:515`.
+- In `scripts/live_test/arms/`, #2380 owns `partition_profiles.py:182,343,584`,
+  #2381 owns `memory_statistics.py:538`, and #2383 owns
+  `ethernet_update.py:530,673` and `vnic_creation_policy.py:2269,2368`.
+  Distinguish identity checks from required exact journal bindings.
 
 ## Success
 
