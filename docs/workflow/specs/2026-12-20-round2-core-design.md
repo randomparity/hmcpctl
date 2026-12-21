@@ -31,22 +31,35 @@ assertions stay fixed. The existing procedure governs and #2279 stays paused thr
   mutation. A matching empty string is valid. ST8 admits an absent scratch name and
   creates, powers and removes the scratch partition to obtain a job. Omit its
   unrelated modification. Do not power or remove on failed creation or uncertain
-  identity. Hold the run for reconciliation.
+  identity. Verify scratch absence on the selected system after deletion.
+- Core ST8 submits each power operation with `wait=False`. Require a fresh PowerOn
+  submission and wait by submitted ID alone, never by SELF link. Read the scratch
+  state by UUID and system and require an activated state. Submit immediate PowerOff
+  and wait by its own distinct ID before deleting. Each wait requires a matching
+  raw and normalized ID and successful status, without timeout or error. Hold
+  uncertain effects for independent reconciliation before further mutation.
 - ST10 requires a writable baseline and a distinct probe, then verifies change and
   restoration. Skip the other property probes and ST15's redundant writes. ST12
-  gets and waits on the same fresh power job. Reject missing identifiers, mismatches
+  gets and waits on the original PowerOn job. Reject missing identifiers, mismatches
   and failed reads. Require identity in the original job entry of each reply as
-  well as its normalized ID. Keep existing success and cleanup assertions.
+  well as its normalized ID. For both ST8 submissions and all ST8 and ST12 job replies,
+  require a nonempty Resource.JobID. An Atom UUID or SELF link cannot stand in for
+  the submitted identifier. Keep existing success and cleanup assertions.
 - Default round2 retains diagnostics and ST14 with its own baseline and recovery.
   ST2 and ST3 remain with integration for adapter and storage discovery. Core safety
   depends on ST0, ST1 and scoped scratch admission, independent of those subtasks.
   A failed or interrupted attempt keeps private evidence for independent recovery.
-  Both groups require their exact task list, target, system and VIOS comparison and
-  original property readback. Partial or unreadable recovery cannot clear.
+  A premature stop marks the report partial and retains the complete selected list.
+  A last-task failure remains fully dispatched. Both groups require their exact task list,
+  target, system and VIOS comparison and original property readback. Partial or
+  unreadable recovery cannot clear. Core requires explicit completion, even if
+  independent comparison succeeds.
 - Keep the existing matrix schema. Map only the core group to the round2 release
   arm, using the existing 14 witnesses. Check attribution, retained subtask order
-  and passing proof. Full integration cannot substitute. No change to selection of
-  outstanding work or to the broader qualification and tag policy.
+  and passing proof. Independently check both submission and wait pairs, activation
+  and ST12 agreement against saved rows before projection. Full integration cannot
+  substitute. No change to selection of outstanding work or to the broader
+  qualification and tag policy.
 
 ## Failure model
 
