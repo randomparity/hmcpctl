@@ -64,34 +64,34 @@ def _field(node: ast.AST) -> bool:
     )
 
 
+def _raw_call(node: ast.Call) -> bool:
+    name = _name(node.func)
+    if name == "removeprefix" and node.args and isinstance(node.args[0], ast.Constant):
+        return node.args[0].value == "urn:uuid:"
+    if name in {"_scalar", "scalar", "findtext", "read"}:
+        return any(
+            _field(arg.right if isinstance(arg, ast.BinOp) else arg)
+            for arg in node.args
+        )
+    if name == "get":
+        return bool(node.args and _field(node.args[0]))
+    if name == "str" and node.args:
+        return _raw(node.args[0])
+    if isinstance(node.func, ast.Attribute) and name in {
+        "strip",
+        "lstrip",
+        "rstrip",
+    }:
+        return _raw(node.func.value)
+    return _uuid(name) and name != "is_uuid"
+
+
 def _raw(node: ast.AST) -> bool:
     """Recognize operands without looking through calls that may validate them."""
     if isinstance(node, ast.Subscript):
         return _field(node.slice) or _uuid(_name(node.value))
     if isinstance(node, ast.Call):
-        name = _name(node.func)
-        if (
-            name == "removeprefix"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-        ):
-            return node.args[0].value == "urn:uuid:"
-        if name in {"_scalar", "scalar", "findtext", "read"}:
-            return any(
-                _field(arg.right if isinstance(arg, ast.BinOp) else arg)
-                for arg in node.args
-            )
-        if name == "get":
-            return bool(node.args and _field(node.args[0]))
-        if name == "str" and node.args:
-            return _raw(node.args[0])
-        if isinstance(node.func, ast.Attribute) and name in {
-            "strip",
-            "lstrip",
-            "rstrip",
-        }:
-            return _raw(node.func.value)
-        return _uuid(name) and name not in {"resource_uuid_key", "is_uuid"}
+        return _raw_call(node)
     if isinstance(node, ast.BoolOp):
         return any(map(_raw, node.values))
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
@@ -459,7 +459,8 @@ def check(root: Path) -> list[str]:
         if entries.pop(site, None) is None:
             path, scope, rule, _, _ = site
             errors.append(
-                f"{path}:{number}: {scope}: local UUID {rule}, use hmcpctl._resource_uuid.{REPLACEMENT[rule]}"
+                f"{path}:{number}: {scope}: local UUID {rule}, "
+                f"use hmcpctl._resource_uuid.{REPLACEMENT[rule]}"
             )
     for site, line in entries.items():
         errors.append(
