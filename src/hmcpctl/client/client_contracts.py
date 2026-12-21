@@ -12,9 +12,9 @@ from xml.etree.ElementTree import Element  # nosec B405
 
 import httpx
 
+from .._resource_uuid import is_uuid
 from ..config import HMCConfig
 from ..errors import HMCError
-from ..resource_identity import is_uuid
 
 PartitionDocumentParser = Callable[[httpx.Response, str], Element]
 
@@ -40,7 +40,7 @@ STORAGE_ADAPTER_TYPES = frozenset(get_args(StorageAdapterType))
 
 def _reject_non_uuid_path_argument(argument: str, value: str) -> None:
     """Refuse a path identity outside the canonical UUID shape."""
-    if not is_uuid(value):
+    if not isinstance(value, str) or not is_uuid(value):
         raise ValueError(f"{argument} must be a UUID")
 
 

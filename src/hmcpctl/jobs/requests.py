@@ -9,10 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from typing import Literal, get_args
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.documents import boot
 
 from ..xmlutil import WEB_NS, escapes_string_arguments
@@ -156,12 +156,8 @@ def _validate_netboot_options(
     if operation_type == "netboot":
         if not profile_uuid:
             raise ValueError("PowerOn netboot requires partition_profile_uuid")
-        try:
-            UUID(profile_uuid)
-        except ValueError as exc:
-            raise ValueError(
-                "PowerOn netboot requires a valid partition_profile_uuid"
-            ) from exc
+        if not isinstance(profile_uuid, str) or not is_uuid(profile_uuid):
+            raise ValueError("PowerOn netboot requires a valid partition_profile_uuid")
         if not isinstance(netboot, Netboot):
             raise ValueError(
                 "PowerOn netboot requires netboot with adapter_mac, ip_address, "

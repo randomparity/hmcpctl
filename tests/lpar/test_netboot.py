@@ -10,6 +10,7 @@ import pytest
 from conftest import JOB_ENTRY, live_fixture, make_config
 from defusedxml import ElementTree as ET
 from pydantic import ValidationError
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, VALID_UUIDS
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import DiscoveryJobIdentity
@@ -1723,3 +1724,29 @@ async def _replay_isolated_replacement(arm, mock_hmc, monkeypatch, original, pri
         arm, cfg, fixture, directory, state.results, routes[-1], ""
     )
     assert facts.witnessed and facts.restoration == "restored"
+
+
+@pytest.mark.parametrize("value", INVALID_UUIDS + NON_STRING_UUIDS)
+def test_uuid_input_invalid_profile(value):
+    with pytest.raises(ValueError, match="partition_profile_uuid"):
+        PowerOnActivation(
+            operation_type="netboot",
+            partition_profile_uuid=value,
+            netboot=Netboot(**NETWORK),
+        )
+    with pytest.raises(ValueError, match="profile_uuid must be a UUID"):
+        DiscoveryJobIdentity(LPAR, value)
+
+
+@pytest.mark.parametrize("value", VALID_UUIDS)
+def test_uuid_input_profile(value):
+    profile = DiscoveryJobIdentity(LPAR, value).profile_uuid
+    activation = PowerOnActivation(
+        operation_type="netboot",
+        partition_profile_uuid=profile,
+        netboot=Netboot(**NETWORK),
+    )
+    xml = power_on_lpar_job(activation, slot_physical_location_code="TEST")
+    assert value in [
+        node.text for node in ET.fromstring(xml).findall(".//{*}ParameterValue")
+    ]

@@ -13,6 +13,7 @@ import httpx
 import pytest
 from conftest import make_config, mock_system_summaries
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, VALID_UUIDS
 
 from hmcpctl import errors as hmc_errors
 from hmcpctl.client.core import HMCClient
@@ -2021,3 +2022,14 @@ async def test_partition_post_tls_failure_keeps_identity_and_never_recovers(
     assert caught.value is failure
     assert len(attempts) == 1
     assert get.call_count == 1 and post.call_count == 0
+
+
+@pytest.mark.parametrize("value", VALID_UUIDS + INVALID_UUIDS)
+def test_uuid_input_sharing(value):
+    lpar = _observed_lpar()
+    _find(lpar, "Metadata/Atom/AtomID").text = value
+    if value in VALID_UUIDS:
+        assert _observe(lpar)["uuid"] == value
+    else:
+        with pytest.raises(ValueError, match="LogicalPartition has a malformed UUID"):
+            _observe(lpar)

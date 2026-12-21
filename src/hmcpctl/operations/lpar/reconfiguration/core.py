@@ -21,6 +21,7 @@ from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
+from hmcpctl._resource_uuid import ResourceUUID
 from hmcpctl.errors import (
     HMCError,
     HMCTLSFingerprintError,
@@ -200,7 +201,6 @@ UNMAP_KIND, DISK_KIND, MAP_KIND = (
 )
 SAVE_KEY = "profile_save"
 MAX_DISKS = 4
-_UUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 SETTLE_SECONDS = 120
 POLL_SECONDS = 5
 _NOT_ACTIVATED = "not activated"
@@ -215,10 +215,8 @@ class DiskAdd(BaseModel):
     """A virtual disk to create in a volume group and map to the partition."""
 
     model_config = ConfigDict(extra="forbid")
-    vios_uuid: StrictStr = Field(pattern=_UUID, description="UUID of the VIOS.")
-    vg_uuid: StrictStr = Field(
-        pattern=_UUID, description="UUID of the volume group on that VIOS."
-    )
+    vios_uuid: ResourceUUID = Field(description="UUID of the VIOS.")
+    vg_uuid: ResourceUUID = Field(description="UUID of the volume group on that VIOS.")
     name: StrictStr = Field(
         min_length=1,
         description="New virtual disk name; a name the VIOS already has is refused, "
@@ -240,7 +238,7 @@ class DiskDetach(BaseModel):
     """A virtual disk whose one mapping to the partition is removed; the disk stays."""
 
     model_config = ConfigDict(extra="forbid")
-    vios_uuid: StrictStr = Field(pattern=_UUID, description="UUID of the VIOS.")
+    vios_uuid: ResourceUUID = Field(description="UUID of the VIOS.")
     name: StrictStr = Field(min_length=1, description="The mapped virtual disk's name.")
 
 

@@ -1,13 +1,3 @@
-#2363	src/hmcpctl/client/client_optical_media.py	OpticalMediaMixin._web_file_create	pattern	1	_UUID_PATTERN.match(file_uuid)
-#2363	src/hmcpctl/client/client_storage.py	<module>	pattern	1	r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\\Z"
-#2363	src/hmcpctl/client/client_storage.py	StorageMixin.create_virtual_disk	pattern	1	_UUID_PATTERN.fullmatch(value)
-#2363	src/hmcpctl/documents/lpar.py	sharing_observation	parse	1	UUID(identity)
-#2363	src/hmcpctl/jobs/core.py	<module>	pattern	1	r"(/rest/api/(?:uom|templates)/jobs/[^/?#]+)/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
-#2363	src/hmcpctl/jobs/requests.py	_validate_netboot_options	parse	1	UUID(profile_uuid)
-#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	<module>	pattern	1	r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskAdd	schema	1	Field(\n        pattern=_UUID, description="UUID of the volume group on that VIOS."\n    )
-#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskAdd	schema	1	Field(pattern=_UUID, description="UUID of the VIOS.")
-#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskDetach	schema	1	Field(pattern=_UUID, description="UUID of the VIOS.")
 #2366	src/hmcpctl/_api_workflows.py	_check_power_receipt	compare	1	(submitted_uuid.lower() if action == "PowerOff" else submitted_uuid) != uuid
 #2366	src/hmcpctl/_api_workflows.py	_check_power_receipt	fold	1	submitted_uuid.lower()
 #2366	src/hmcpctl/operations/logical/holds.py	_row	fold	1	partition_uuid.lower()
