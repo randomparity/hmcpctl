@@ -253,7 +253,7 @@ async def test_st14_refuses_foreign_cleanup(state, monkeypatch):
 )
 @pytest.mark.parametrize("group", ["round2", "round2-core"])
 def test_actual_round2_recovery_has_independent_witness(
-    state, monkeypatch, tmp_path, fault, group
+    state, monkeypatch, tmp_path, capsys, fault, group
 ):
     before = snapshot(state)
     state.artifacts.lp3_uuid = LPAR_UUID
@@ -331,6 +331,13 @@ def test_actual_round2_recovery_has_independent_witness(
     else:
         expected = 0 if fault is None else 1
     assert recovery.main(["--results", str(path)]) == expected
+    if group == "round2-core" and fault in {"partial", "missing-disposition"}:
+        report = capsys.readouterr().out
+        assert report.startswith("PARTIAL ")
+        assert "completion unconfirmed" in report
+        assert "finished" not in report
+        assert "in flight" not in report
+        assert "CLEAN" not in report
     assert reads == (
         []
         if fault in {"missing", "scope", "selection"}
@@ -1107,19 +1114,21 @@ async def test_round2_core_stops_before_unsafe_writes(monkeypatch, tmp_path, fau
         assert doc["artifacts"]["lp3_baseline"]["round2_snapshot"]
         return
     assert await attempt == 1
-    from live_test_evidence import _selection
+    from live_test_evidence import render
 
     doc = json.loads(path.read_text())
     run = doc["run"]
     assert run["subtasks"] == [0, 1, 4, 8, 10, 12]
-    report = _selection(run, run["partial"])
+    report = render(doc)
     if fault == "mismatch":
         assert doc["results"][-1]["subtask"] == 12
         assert run["partial"] is False
         assert "Subtasks dispatched" in report
         return
     assert run["partial"] is True
-    assert "Subtasks selected (not all ran)" in report
+    assert "Subtasks selected" in report
+    assert "completion unconfirmed" in report
+    assert "in flight" not in report
     assert "hmc_power_on_lpar" not in hardware.calls
     assert "hmc_delete_lpar" not in hardware.calls
     assert "hmc_set_lpar_description" not in hardware.calls

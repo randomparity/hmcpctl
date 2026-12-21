@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..inventory import ROUND2_CORE
 from .common import Finding
 
 
 def is_partial(document: dict[str, Any]) -> bool:
-    """Whether the run was interrupted; anything but an absent key or `false` is."""
+    """Core requires explicit completion. Older groups may predate the marker."""
     run = document.get("run")
-    return isinstance(run, dict) and run.get("partial", False) is not False
+    if not isinstance(run, dict):
+        return False
+    return run.get("partial", run.get("group") == ROUND2_CORE) is not False
 
 
 def report(
@@ -22,11 +25,14 @@ def report(
     run = value if isinstance(value := document.get("run"), dict) else {}
     artifacts = document.get("artifacts")
     partial = is_partial(document)
+    phase = "interrupted" if partial else "finished"
+    if partial and run.get("group") == ROUND2_CORE:
+        phase = "completion unconfirmed at"
     print(
         f"{'PARTIAL ' if partial else ''}recovery check for the "
         f"{run.get('group') or '(no group)'} run at "
         f"{run.get('tested_commit') or '(no commit)'}, "
-        f"{'interrupted' if partial else 'finished'} "
+        f"{phase} "
         f"{run.get('finished') or '(unknown)'}"
     )
     marker = artifacts.get("pcie_run_marker") if isinstance(artifacts, dict) else None
@@ -49,7 +55,12 @@ def report(
             "\nThis script issues no mutating call. Run the commands above "
             "yourself, then re-run this check."
         )
-    if partial:
+    if partial and run.get("group") == ROUND2_CORE:
+        print(
+            "PARTIAL  Inspect the saved rows and independent checks before proceeding "
+            "(docs/live-testing.md). An interrupted call may have no row."
+        )
+    elif partial:
         print(
             "PARTIAL  the run was interrupted: the call in flight has no row, so "
             "inspect its partial evidence and independent checks (docs/live-testing.md)"
