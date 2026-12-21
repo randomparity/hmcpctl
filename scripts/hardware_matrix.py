@@ -410,7 +410,10 @@ _ROUND2_ACTIVITY = {
         "lpar.create",
         "lpar.get",
         "lpar.power_on",
+        "job.wait",
+        "lpar.get_state",
         "lpar.power_off",
+        "job.wait",
         "lpar.delete",
         "lpar.list",
     ),
@@ -427,22 +430,34 @@ _ROUND2_ACTIVITY = {
 def _check_round2_job(rows):
     from live_test.arms import lpar, metrics
 
-    data = {
-        row.get("tool"): row.get("data")
-        for row in rows
-        if row.get("subtask") in (8, 12) and isinstance(row.get("tool"), str)
-    }
-    job = lpar.power_job_id(
-        data.get("hmc_power_on_lpar"), power_on=True
-    ) or lpar.power_job_id(data.get("hmc_power_off_lpar"), power_on=False)
+    expected = [
+        "hmc_power_on_lpar",
+        "hmc_wait_for_job (power on)",
+        "hmc_get_lpar_state (activation)",
+        "hmc_power_off_lpar",
+        "hmc_wait_for_job (power off)",
+    ]
+    power = [
+        row for row in rows if row.get("subtask") == 8 and row.get("tool") in expected
+    ]
+    checks = [row for row in rows if row.get("subtask") == 12]
     require(
-        job
-        and all(
-            assertion.holds
-            for tool in ("hmc_get_job", "hmc_wait_for_job")
-            for assertion in metrics.job_assertions(data.get(tool), job, core=True)
-        ),
-        "ST12 replies must identify a successful ST8 power job",
+        [row.get("tool") for row in power] == expected
+        and [row.get("tool") for row in checks] == ["hmc_get_job", "hmc_wait_for_job"],
+        "missing or misordered ST8 power or ST12 job checks",
+    )
+    on, activated, state, off, stopped = (row.get("data") for row in power)
+    original = lpar.core_submission_id(on, power_on=True)
+    shutdown = lpar.core_submission_id(off, power_on=False)
+    require(
+        original
+        and shutdown
+        and original != shutdown
+        and metrics.confirms_core_job(activated, original)
+        and lpar.scratch_activated(state)
+        and metrics.confirms_core_job(stopped, shutdown)
+        and all(metrics.confirms_core_job(row.get("data"), original) for row in checks),
+        "ST8 needs distinct successful power jobs, activation and matching ST12 replies",
     )
 
 

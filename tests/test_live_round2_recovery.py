@@ -777,7 +777,9 @@ class Round2Core:
             self.scratch = "foreign-lpar-name"
         if fault == "original-uuid":
             self.scratch = _st1_responses()["hmc_get_lpar"]["UUID"]
+        self.waits = []
         self.job = {"Resource": {"JobID": "power", "Status": "COMPLETED_OK"}}
+        self.shutdown = {"Resource": {"JobID": "shutdown", "Status": "COMPLETED_OK"}}
         self.responses = {
             **_st1_responses(),
             "hmc_get_lpar": {
@@ -804,17 +806,27 @@ class Round2Core:
                 "ownership_stamped": True,
                 "lpar": {"UUID": self.scratch},
             },
-            "hmc_power_on_lpar": {
-                "job": self.job if fault not in {"fallback", "missing"} else {}
-            },
-            "hmc_power_off_lpar": self.job if fault == "fallback" else {},
+            "hmc_power_on_lpar": {"already_activated": False, "job": self.job},
+            "hmc_power_off_lpar": self.shutdown,
             "hmc_delete_lpar": {},
         }
 
     async def call(self, client, tool, **kwargs):
-        from hmcpctl.jobs import job_outcome
-
         self.calls.append(tool)
+        if tool in ("hmc_power_on_lpar", "hmc_power_off_lpar"):
+            assert kwargs["wait"] is False
+        if tool == "hmc_power_off_lpar":
+            assert kwargs["immediate"] is True
+        if tool == "hmc_get_lpar_state" and self.calls.count(tool) == 2:
+            assert kwargs == {
+                "system_name_or_uuid": live_config.LiveTestConfig().system_name,
+                "lpar_name_or_uuid": self.scratch,
+            }
+            return (
+                "PASS",
+                "Not Activated" if self.fault == "inactive" else "Open Firmware",
+            )
+
         if tool == "hmc_list_lpars" and self.calls.count(tool) == 2:
             assert kwargs == {
                 "system_name_or_uuid": live_config.LiveTestConfig().system_name
@@ -861,17 +873,36 @@ class Round2Core:
                 "UUID": "foreign" if self.fault == "foreign" else self.scratch
             }
         if tool in {"hmc_get_job", "hmc_wait_for_job"}:
-            assert kwargs["job_id"] == "power"
-            raw = copy.deepcopy(self.job)
-            if self.fault == tool:
-                del raw["Resource"]["JobID"]
-            if self.fault == "mismatch":
-                raw["Resource"]["JobID"] = "other"
-            outcome = plain_data(job_outcome("power", raw))
-            if self.fault == "status":
-                outcome["job"]["Resource"]["Status"] = "COMPLETED_WITH_ERROR"
-            return "FAIL" if self.fault == "failed" else "PASS", outcome
+            assert "job_href" not in kwargs
+            return self._job_result(tool, kwargs["job_id"])
         return "PASS", plain_data(self.responses[tool])
+
+    def _job_result(self, tool, identifier):
+        from hmcpctl.jobs import job_outcome
+
+        if tool == "hmc_wait_for_job":
+            self.waits.append(identifier)
+        if "hmc_delete_lpar" not in self.calls:
+            assert tool == "hmc_wait_for_job"
+            raw = self.shutdown if "hmc_power_off_lpar" in self.calls else self.job
+            outcome = plain_data(job_outcome(identifier, raw))
+            if self.fault == "timeout":
+                outcome["timed_out"] = True
+            if self.fault == "shutdown-wait" and raw is self.shutdown:
+                outcome["job"]["Resource"]["Status"] = "COMPLETED_WITH_ERROR"
+            return "PASS", outcome
+
+        assert identifier == "power"
+        raw = copy.deepcopy(self.job)
+        if self.fault == tool:
+            del raw["Resource"]["JobID"]
+            raw["link"] = "/unrelated/power"
+        if self.fault == "mismatch":
+            raw["Resource"]["JobID"] = "other"
+        outcome = plain_data(job_outcome(identifier, raw))
+        if self.fault == "status":
+            outcome["job"]["Resource"]["Status"] = "COMPLETED_WITH_ERROR"
+        return "FAIL" if self.fault == "failed" else "PASS", outcome
 
 
 async def core_run(monkeypatch, hardware, original=None):
@@ -885,7 +916,102 @@ async def core_run(monkeypatch, hardware, original=None):
         )
         for task in runner.SUBTASK_GROUPS[state.group]:
             await runner.SUBTASKS[task](None, state)
+            if any(row["status"] != "PASS" for row in state.results):
+                break
     return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "waits"),
+    [
+        ("missing", []),
+        ("link-only", []),
+        ("already", []),
+        ("failed-submission", []),
+        ("timeout", ["power"]),
+        ("inactive", ["power"]),
+        ("missing-shutdown", ["power"]),
+        ("duplicate-shutdown", ["power"]),
+        ("shutdown-wait", ["power", "shutdown"]),
+    ],
+)
+async def test_round2_core_holds_uncertain_power(monkeypatch, fault, waits):
+    hardware = Round2Core(fault)
+    if fault == "missing":
+        hardware.responses["hmc_power_on_lpar"] = {}
+    elif fault == "link-only":
+        hardware.responses["hmc_power_on_lpar"]["job"] = {"link": "/unrelated/power"}
+    elif fault == "already":
+        hardware.responses["hmc_power_on_lpar"]["already_activated"] = True
+    elif fault == "failed-submission":
+        hardware.responses["hmc_power_on_lpar"]["job"] = {
+            "Resource": {"JobID": "power", "Status": "FAILED_TO_START"}
+        }
+    elif fault == "missing-shutdown":
+        hardware.responses["hmc_power_off_lpar"] = {}
+    elif fault == "duplicate-shutdown":
+        hardware.responses["hmc_power_off_lpar"] = hardware.job
+    state = await core_run(monkeypatch, hardware)
+    assert hardware.waits == waits
+    assert state.results[-1]["subtask"] == 8
+    assert state.results[-1]["status"] == "FAIL"
+    assert state.artifacts.scratch_uuid == hardware.scratch
+    assert not state.artifacts.job_uuid_sample
+    assert "hmc_delete_lpar" not in hardware.calls
+    assert "hmc_get_job" not in hardware.calls
+    if fault in {
+        "missing",
+        "link-only",
+        "already",
+        "failed-submission",
+        "timeout",
+        "inactive",
+    }:
+        assert "hmc_power_off_lpar" not in hardware.calls
+
+
+@pytest.mark.asyncio
+async def test_round2_core_waits_by_submission_even_with_conflicting_link(monkeypatch):
+    from hmcpctl.client.core import HMCClient
+    from hmcpctl.operations.lpar.activation import power_on_lpar
+
+    class Offline:
+        config = HMCConfig.from_mapping(
+            {"host": "hmc.test", "user": "fixture", "authorize_power_operations": False}
+        )
+        wait_for_job_entry = HMCClient.wait_for_job_entry
+        get_job_entry = HMCClient.get_job_entry
+        entered = False
+
+        async def get_quick_property(self, *args):
+            return "Running" if self.entered else "Not Activated"
+
+        async def submit_job(self, path, document):
+            self.entered = True
+            return {
+                "Resource": {"JobID": "submitted-A"},
+                "link": "/rest/api/uom/jobs/power",
+            }
+
+        async def _web_get(self, path):
+            assert path == "/rest/api/uom/jobs/power"
+            return (
+                b'<entry xmlns="http://www.w3.org/2005/Atom"><id>urn:uuid:power</id>'
+                b"<content><JobResponse><JobID>power</JobID><Status>COMPLETED_OK</Status>"
+                b"</JobResponse></content></entry>"
+            )
+
+    hardware = Round2Core()
+    waited = await power_on_lpar(Offline(), hardware.scratch, wait=True)
+    assert waited.job["Resource"]["JobID"] == "power"
+    submitted = await power_on_lpar(Offline(), hardware.scratch, wait=False)
+    hardware.responses["hmc_power_on_lpar"] = plain_data(submitted)
+    state = await core_run(monkeypatch, hardware)
+    assert hardware.waits == ["submitted-A"]
+    assert state.results[-1]["status"] == "FAIL"
+    assert "hmc_power_off_lpar" not in hardware.calls
+    assert "hmc_delete_lpar" not in hardware.calls
 
 
 @pytest.mark.asyncio
@@ -893,9 +1019,7 @@ async def core_run(monkeypatch, hardware, original=None):
     "fault",
     [
         "",
-        "fallback",
         "empty",
-        "missing",
         "hmc_get_job",
         "hmc_wait_for_job",
         "mismatch",
@@ -920,14 +1044,14 @@ async def test_round2_core_evidence(monkeypatch, fault):
     elif fault == "restore":
         assert errors == {10}
         assert hardware.description != "original"
-    elif fault in ("", "fallback", "empty"):
+    elif fault in ("", "empty"):
         assert not errors
+        assert hardware.waits == ["power", "shutdown", "power"]
+        assert hardware.calls.count("hmc_get_lpar_state") == 2
         assert len(state.observations) == 14
         assert hardware.description == ("" if fault == "empty" else "original")
     else:
         assert errors == {12}
-        if fault == "missing":
-            assert "hmc_get_job" not in hardware.calls
     assert "hmc_create_lpar" in hardware.calls
     assert "hmc_delete_lpar" in hardware.calls
     assert "hmc_create_virtual_disk" not in hardware.calls

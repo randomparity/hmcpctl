@@ -11,9 +11,8 @@ from fastmcp import Client
 from hmcpctl.jobs import (
     SUCCESSFUL_JOB_STATUSES,
     JobOutcome,
-    job_identifier,
-    job_outcome,
 )
+from hmcpctl.operations.jobs import _require_job_id
 
 from ..inventory import ROUND2_CORE
 from ..observation import Assertion, ExpectedOutcome
@@ -78,6 +77,17 @@ def _as_outcome(data: Any) -> JobOutcome | None:
         return None
 
 
+def core_job_id(job: object) -> str | None:
+    """Require the stable JobID, independent of entry UUID or SELF link."""
+    resource = job.get("Resource") if isinstance(job, dict) else None
+    if not isinstance(resource, dict):
+        return None
+    try:
+        return _require_job_id(resource.get("JobID"))
+    except ValueError:
+        return None
+
+
 def job_assertions(data: object, job_uuid: str, *, core: bool) -> list[Assertion]:
     """The postconditions a job inspection must hold to count as evidence."""
     outcome = _as_outcome(data)
@@ -87,29 +97,37 @@ def job_assertions(data: object, job_uuid: str, *, core: bool) -> list[Assertion
         and outcome.status in SUCCESSFUL_JOB_STATUSES
     )
     if core and outcome:
+        resource = (
+            outcome.job.get("Resource") if isinstance(outcome.job, dict) else None
+        )
+        status = resource.get("Status") if isinstance(resource, dict) else None
         successful = (
             successful
-            and isinstance(outcome.job, dict)
-            and job_outcome(job_uuid, outcome.job).status == outcome.status
+            and isinstance(status, str)
+            and status.strip() == outcome.status
             and outcome.timed_out is False
             and outcome.error is None
         )
     return [
-        Assertion("job-found", bool(outcome and outcome.found)),
+        Assertion(
+            "job-found",
+            bool(outcome and (outcome.found is True if core else outcome.found)),
+        ),
         Assertion(
             "job-identity-matches",
             bool(
                 outcome
                 and outcome.job_id == job_uuid
-                and (
-                    not core
-                    or isinstance(outcome.job, dict)
-                    and job_identifier(outcome.job) == job_uuid
-                )
+                and (not core or core_job_id(outcome.job) == job_uuid)
             ),
         ),
         Assertion("job-status-successful", successful),
     ]
+
+
+def confirms_core_job(data: object, job_id: str) -> bool:
+    """Both reported and original identities and statuses must agree."""
+    return all(check.holds for check in job_assertions(data, job_id, core=True))
 
 
 # ---------------------------------------------------------------------------
