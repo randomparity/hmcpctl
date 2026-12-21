@@ -88,10 +88,10 @@ def test_absent_valid_operation_resolves_to_explicit_unrecorded_values(
 @pytest.mark.parametrize(
     "operation", ["", "system", "System.list", "system/list", "system.list.extra"]
 )
-def test_invalid_operation_id_is_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+def test_invalid_operation_id_is_rejected_before_resource_read(
+    monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
-    _install_projection(tmp_path, monkeypatch, _projection())
+    monkeypatch.setattr(maturity, "_read_projection_document", pytest.fail)
 
     with pytest.raises(maturity.OperationMaturityError, match="operation ID"):
         maturity.operation_maturity(operation)
@@ -180,6 +180,8 @@ def test_historical_attribution_and_exact_tag_remain_separate(tmp_path, monkeypa
     value["operations"][0].update(first=[row], last=[row])
     _install_projection(tmp_path, monkeypatch, value)
     projected = maturity.operation_maturity("system.list")
+    projected.metadata()["last"][0]["provenance"]["limitations"].clear()
+    assert projected.metadata()["last"] == [row]
     assert projected.verification == "hardware-verified"
     assert maturity.operation_maturity_meta("system.list")["last"] == [row]
     assert projected.label == "hardware-verified (last 2000-01-01)"
