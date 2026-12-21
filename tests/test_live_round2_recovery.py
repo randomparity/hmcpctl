@@ -642,6 +642,8 @@ class Round2Core:
         self.description = "" if fault == "empty" else "original"
         if fault == "same":
             self.description = "MCP live-test probe R2 safe to clear"
+        if fault == "caller":
+            self.description = "[caller T-1] notes"
         if fault == "unwritable":
             self.description = "two\nlines"
         self.scratch = "00000000-0000-4000-8000-000000000009"
@@ -743,6 +745,7 @@ async def core_run(monkeypatch, hardware):
         "failed",
         "same",
         "unwritable",
+        "caller",
         "restore",
     ],
 )
@@ -750,7 +753,7 @@ async def test_round2_core_evidence(monkeypatch, fault):
     hardware = Round2Core(fault)
     state = await core_run(monkeypatch, hardware)
     errors = {row["subtask"] for row in state.results if row["status"] != "PASS"}
-    if fault in {"same", "unwritable"}:
+    if fault in {"same", "unwritable", "caller"}:
         assert errors == {10}
         assert "hmc_set_lpar_description" not in hardware.calls
     elif fault == "restore":

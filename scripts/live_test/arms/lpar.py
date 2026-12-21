@@ -11,6 +11,7 @@ from fastmcp import Client
 from hmcpctl.documents.native_records import build_filter
 from hmcpctl.jobs import job_identifier
 from hmcpctl.operations.lpar.configuration import ProcessorCompatibilityMode
+from hmcpctl.operations.lpar.ownership import _require_parseable_stamp
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.commands import parse_hmc_result_rows
 from hmcpctl.ssh.lpar import validate_lpar_description
@@ -861,16 +862,22 @@ async def _check_memory_pool_removal_refusal(client: Client, state: RunState) ->
     )
 
 
+def _can_restore_after_probe(state: RunState) -> bool:
+    description = _baseline_description(state)
+    if description is None or description.endswith(_PROBE_DESCRIPTION):
+        return False
+    try:
+        _require_parseable_stamp(description)
+    except ValueError:
+        return False
+    return _unrestorable_description(description) is None
+
+
 async def mutate_lpar_properties(client: Client, state: RunState) -> None:
     """Run the ordered ST10 property round trips against the baseline LPAR."""
     print("\n=== ST10: LPAR Properties Mutations ===")
     if state.group == ROUND2_CORE:
-        description = _baseline_description(state)
-        if (
-            description is None
-            or _unrestorable_description(description)
-            or description.endswith(_PROBE_DESCRIPTION)
-        ):
+        if not _can_restore_after_probe(state):
             state.record(
                 10,
                 "description baseline",
