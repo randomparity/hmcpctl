@@ -78,3 +78,8 @@ repos:
         entry: just scenario-gap
         language: system
         pass_filenames: false
+      - id: resource-uuid
+        name: Resource UUID guard
+        entry: just resource-uuid
+        language: system
+        pass_filenames: false

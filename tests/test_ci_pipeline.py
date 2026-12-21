@@ -142,6 +142,7 @@ STATIC_GATES = {
     "doc-links",
     "live-vocabulary",
     "scenario-gap",
+    "resource-uuid",
 }
 SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 NATIVE_MATRIX = [("amd64", "ubuntu-24.04", version) for version in SUPPORTED_PYTHONS]
