@@ -15,7 +15,8 @@ Keep name resolution and guard policy there. Document the boundary in AGENTS.md.
 Provide strict Pydantic `ResourceUUID` with an anchored pattern and 36-character
 limit from the same grammar. Require a whole-string match in Python.
 `resource_uuid_key` accepts an object and yields lowercase text only after
-validation. Keep original spelling for wire use.
+validation. Keep original spelling for wire use. Include the leaf in the
+VIOS AME and boot source lists for individual hashing.
 
 ### Failure model
 
@@ -37,13 +38,13 @@ validation. Keep original spelling for wire use.
 
 For #2360 and #2361, admit only ASCII hexadecimal 8-4-4-4-12 in either case,
 including nil and unrestricted version and variant. Case variants share a key.
-Names stay exact. Only optional system selectors receive ADR 0094 trimming.
-Supplied scope still binds under ADR 0226. Public exports remain unchanged.
+Names stay exact. Existing selector rules, including ADR 0094 trimming, stay with callers.
+ADR 0226 scope still binds. Preserve public exports. Both VIOS arms reject changed UUID source.
 
 ## Validation
 
-Use the reusable inputs in `tests/resource_uuid_cases.py`. Run each focused check with
-`uv run --no-sync pytest tests/unit/test_{resource_uuid,blank_system_selector,common_resolvers,public_api}.py`.
+Use `tests/resource_uuid_cases.py`. Run focused checks with `uv run --no-sync pytest --no-cov`
+on `tests/unit/test_{resource_uuid,blank_system_selector,common_resolvers,public_api,system_identity_quick_all}.py`.
 
 - Mode: focused-test. Predicate, strict schema and emitted constraints agree on
   valid, malformed, whitespace, Unicode, missing and non-string cases. Removing
@@ -54,5 +55,6 @@ Use the reusable inputs in `tests/resource_uuid_cases.py`. Run each focused chec
   unloaded. A back import fails. A local predicate breaks shared identity.
 - Mode: focused-test. Changing wire casing, folding a name, mishandling blanks or
   bypassing supplied scope fails selector tests. Added exports fail the API check.
-- Mode: task-test-not-applicable. AGENTS.md guides humans and agents. No parser
-  consumes its wording.
+- Mode: focused-test. `tests/test_live_vios_boot_source_arm.py -k "attestation or source_mutation"`
+  catches a missing UUID path or acceptance of changed bytes in either arm.
+- Mode: task-test-not-applicable. No parser consumes AGENTS.md guidance.

@@ -21,9 +21,9 @@ Clients can validate raw identities without loading resolution. Keep original
 text for requests. The key proves syntax only. Callers still decide containment,
 duplicates, missing evidence and protocol envelope handling.
 
-The VIOS AME and boot source packets select `resource_identity.py` for
-individual hashing. Their commit and tree checks cover the new module,
-which falls outside the selected file list (ADR 0357).
+The VIOS AME and boot source packets must hash both `resource_identity.py`
+and `_resource_uuid.py` (ADR 0357). Packets without the new file hash fail
+the existing exact file list check.
 
 ## Considered & rejected
 
