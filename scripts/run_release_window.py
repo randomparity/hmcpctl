@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from live_test.capture import inside_work_tree
 
 from hmcpctl.client import _tls
 from hmcpctl.config import HMCConfig
+from hmcpctl.errors import HMCCLIError
 
 ARMS = {
     name: f"live_{name.replace('-', '_')}.py"
@@ -624,7 +626,7 @@ def _original(path: Path) -> bytes | None:
     return data
 
 
-def _retain(arm: str, result: Path, output: Path) -> dict[Path, str]:
+def _sources(arm: str, result: Path) -> dict[str, Path]:
     sources = {
         "results": result,
         "observations": evidence.observations_path(str(result)),
@@ -633,8 +635,12 @@ def _retain(arm: str, result: Path, output: Path) -> dict[Path, str]:
         sources["receipt"] = result.with_name("recovery.json")
     if arm == "partition-profiles":
         sources["receipt"] = result.with_name(profile_evidence.RECEIPT)
+    return sources
+
+
+def _retain(arm: str, result: Path, output: Path) -> dict[Path, str]:
     saved = {}
-    for kind, source in sources.items():
+    for kind, source in _sources(arm, result).items():
         data = _original(source)
         if data is not None:
             with (output / f"{arm}-{kind}.json").open("xb") as stream:
@@ -705,6 +711,34 @@ def _finish(
     )
 
 
+def _fingerprint(path: Path) -> str | None:
+    # Loss of custody must never prevent the recovery child from running.
+    try:
+        data = _original(path)
+    except (WindowError, OSError):
+        return None
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+def _input_files(systems):
+    names = ["inputs.json", "verification-plan.json"]
+    for index in range(len(systems)):
+        names.extend(
+            [f"baseline-{index}-discovery.json", f"baseline-{index}-before.json"]
+        )
+    return names
+
+
+def _group_files(arm, result, systems):
+    return [
+        *(f"{arm}-{key}.json" for key in _sources(arm, result)),
+        f"{arm}-recovery.log",
+        f"{arm}-matrix.json",
+        f"{arm}-evidence.md",
+        *(f"baseline-{i}-{arm}-after.json" for i in range(len(systems))),
+    ]
+
+
 def _dispatch(
     arm: str,
     execution: Execution,
@@ -722,6 +756,12 @@ def _dispatch(
             )
     finally:
         if execution.safe:
+            original = Path(record["original"])
+            record["recovery_inputs"] = {
+                name: _fingerprint(path)
+                for name, path in _sources(arm, original).items()
+                if name != "receipt"
+            }
             record["recovered"] = execution.run(
                 f"{arm}-recovery", recovery, recovery=True
             )
@@ -751,6 +791,12 @@ def _attempt(
     result, arguments, _ = bound or _command(arm, plan)
     record: dict[str, Any] = {
         "original": str(result),
+        "arm": arm,
+        "window": str(execution.output),
+        "files": {
+            name: _fingerprint(execution.output / name)
+            for name in _input_files(captures)
+        },
         "arm_passed": False,
         "recovered": False,
         "restored": None,
@@ -789,6 +835,13 @@ def _attempt(
             return result
         return None
     finally:
+        if execution.safe:
+            record["files"].update(
+                {
+                    name: _fingerprint(execution.output / name)
+                    for name in _group_files(arm, result, captures)
+                }
+            )
         with (execution.output / f"{arm}-attempt.json").open("x") as stream:
             json.dump(
                 {
@@ -798,6 +851,343 @@ def _attempt(
                 },
                 stream,
             )
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """Original pins and independent readings supplied under operator custody."""
+
+    arm: str
+    window: Path
+    original: Path
+    grant_sha256: str
+    attempt_sha256: str
+    before: dict
+    after: dict
+    effects_clear: bool
+    unavailable_rows: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
+class GroupAssessment:
+    """Ordered attempt reasons survive later passes and aggregate holds."""
+
+    eligible: bool
+    reasons: frozenset[str]
+    attempts: tuple[frozenset[str], ...]
+
+
+def _require_proof(condition: object) -> None:
+    if not condition:
+        raise WindowError(
+            "reconcile the original private attempt and independent readings"
+        )
+
+
+def _verify_handoff(directory: Path, document: dict, record: dict) -> None:
+    from live_test import netboot_handoff
+    from live_test.arms import netboot_jobs
+
+    _require_proof(
+        all(record[key] is True for key in ("restored", "recovered", "inactive"))
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        facts = product_netboot.recovery_input(document, directory)
+    _require_proof(
+        facts.witnessed
+        and not facts.error
+        and facts.restoration == "restored"
+        and facts.console_release == "verified"
+        and facts.guest_result in product_netboot.WITNESSED
+        and facts.directed_intent
+        and "directed" in facts.receipts
+    )
+    source = next(
+        row["data"]
+        for row in document["results"]
+        if row["tool"] == product_netboot.BASELINE and row["subtask"] == 77
+    )
+    fixture = Path(document["config"]["netboot_fixture"])
+    _require_proof(fixture.parent == directory and fixture == fixture.resolve())
+    receipt = private_files.private_path(Path(str(fixture) + ".attempt"))
+    with netboot_handoff._private_directory(directory) as fd:
+        request = netboot_handoff._read(fd, netboot_handoff.REQUEST)
+    for path in (
+        fixture,
+        receipt,
+        directory / "passive-console.json",
+        directory / netboot_handoff.REQUEST,
+        directory / netboot_handoff.ACCEPTED,
+        directory / netboot_handoff._response_name(request["challenge"]),
+        directory / "switch-restoration.json",
+    ):
+        _require_proof(path.lstat().st_nlink == 1)
+    _require_proof(
+        hardware_matrix.load(receipt)
+        == {"attempt": source["attempt"], "binding": netboot_jobs.binding(source)}
+    )
+    _require_proof(
+        product_netboot.Fixture.model_validate(
+            hardware_matrix.load(private_files.private_path(fixture))
+        )
+        == facts.fixture
+    )
+
+
+def _verify_files(
+    root: Path, attempt: Attempt, systems: list, reasons: set
+) -> tuple[dict, dict]:
+    arm, result, directory = attempt.arm, attempt.original, attempt.window
+    _require_proof(
+        arm in ARMS
+        and directory == evidence._physical_destination(directory)
+        and directory.is_dir()
+        and directory.stat().st_uid == os.getuid()
+        and stat.S_IMODE(directory.stat().st_mode) == 0o700
+        and root != directory
+        and root not in directory.parents
+    )
+    _require_proof(result == evidence._physical_destination(result))
+    if arm in {"lpar-config", "lpar-netboot"}:
+        _require_proof(result.name == "results.json" and root not in result.parents)
+    else:
+        _require_proof(result == root / f"test-results-{_release_group(arm)}.json")
+    path = directory / f"{arm}-attempt.json"
+    _require_proof(
+        attempt.attempt_sha256 and _fingerprint(path) == attempt.attempt_sha256
+    )
+    record = hardware_matrix.load(path)
+    _require_proof(
+        record["arm"] == arm
+        and record["window"] == str(directory)
+        and record["original"] == str(result)
+    )
+    # Read failures from the pinned copy even if a later phase or the original is lost.
+    copy = directory / f"{arm}-results.json"
+    expected = record["files"][copy.name]
+    _require_proof(expected and _fingerprint(copy) == expected)
+    document = hardware_matrix.load(copy)
+    _failures(attempt, document, reasons)
+    names = _input_files(systems) + _group_files(arm, result, systems)
+    for name in names:
+        digest = record["files"][name]
+        _require_proof(digest and _fingerprint(directory / name) == digest)
+    for key, source in _sources(arm, result).items():
+        expected = record["files"][f"{arm}-{key}.json"]
+        _require_proof(_fingerprint(source) == expected)
+        if key != "receipt":
+            _require_proof(record["recovery_inputs"][key] == expected)
+    return record, document
+
+
+def _verify_phases(arm: str, record: dict, systems: list) -> None:
+    labels = [f"{arm}-preflight", f"{arm}-arm", f"{arm}-recovery"]
+    for i in range(len(systems)):
+        labels.extend([f"baseline-{i}-{arm}-after", f"baseline-{i}-{arm}-compare"])
+    labels.extend([f"{arm}-evidence", f"{arm}-matrix"])
+    phases = record["phases"]
+    _require_proof(
+        [row["phase"] for row in phases] == labels and record["recovered"] is True
+    )
+    for i, phase in enumerate(phases):
+        _require_proof(
+            phase["output_truncated"] is False
+            and phase["orphaned_output"] is False
+            and phase["orchestration_error"] is None
+            and type(phase["exit_code"]) is int
+        )
+        expected = phase["exit_code"] == 0
+        _require_proof(phase["passed"] is expected and (expected or i == 1))
+    _require_proof(record["arm_passed"] is phases[1]["passed"])
+
+
+def _verify_authorization(attempt, plan, document):
+    inputs = hardware_matrix.load(attempt.window / "inputs.json")
+    frozen = hardware_matrix.load(attempt.window / "verification-plan.json")
+    auth = inputs["requested"]
+    _require_proof(
+        auth["candidate"] == frozen["candidate"] == document["run"]["tested_commit"]
+        and auth["authorized"] is False
+        and auth["vios_access"] is False
+        and auth["arms"] == [arm for arm in ARMS if arm in frozen["arms"]]
+        and attempt.arm in auth["arms"]
+        and set(auth["mutation_boundary"]) == set(auth["arms"])
+    )
+    for boundary in auth["mutation_boundary"].values():
+        _require_proof(
+            isinstance(boundary, list)
+            and boundary
+            and all(isinstance(text, str) and text.strip() for text in boundary)
+        )
+    granted = dict(
+        auth, authorized=True, vios_access=bool(VIOS_ARMS.intersection(auth["arms"]))
+    )
+    _require_proof(
+        hardware_matrix.digest(granted)
+        == inputs["grant_sha256"]
+        == attempt.grant_sha256
+        and hardware_matrix.digest(frozen)
+        == hardware_matrix.digest(auth["verification_plan"])
+        and hardware_matrix.digest(auth)
+        == hardware_matrix.digest(plan["authorization"])
+        and inputs["systems"] == plan["systems"]
+    )
+    return frozen
+
+
+_READING_KEYS = {
+    "connection",
+    "configuration",
+    "target",
+    "ownership",
+    "fixtures",
+    "capabilities",
+    "shared",
+    "resources",
+    "applied",
+}
+
+
+def _reading(attempt: Attempt, stage: str, reading: dict):
+    _require_proof(
+        reading["stage"] == stage
+        and reading["arm"] == attempt.arm
+        and reading["window"] == str(attempt.window)
+    )
+    values = reading["values"]
+    _require_proof(set(values) == _READING_KEYS | {"host"})
+    for key in _READING_KEYS:
+        value = values[key]
+        _require_proof(
+            isinstance(value, str)
+            and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value)
+        )
+    return values
+
+
+def _verify_readings(attempt, plan, document):
+    original = _reading(attempt, "before", attempt.before)
+    _require_proof(original == _reading(attempt, "after", attempt.after))
+    _require_proof(
+        original["host"] == document["hmc"]["host"]
+        and original["connection"] == hardware_matrix.digest(document["hmc"])
+        and original["configuration"] == hardware_matrix.digest(document["config"])
+    )
+    _require_proof(isinstance(document["config"], dict) and document["config"])
+    systems = plan["systems"]
+    _require_proof(
+        systems
+        and len(systems) == len(set(systems))
+        and len(plan["snapshots"]) == len(systems)
+    )
+    for index, system in enumerate(systems):
+
+        def snapshot(name, index=index):
+            return baseline.validate(
+                hardware_matrix.load(attempt.window / f"baseline-{index}-{name}.json")
+            )
+
+        discovery = snapshot("discovery")
+        before = snapshot("before")
+        after = snapshot(f"{attempt.arm}-after")
+        ids = sorted(
+            int(row["lpar_id"])
+            for row in discovery["tables"]["partitions"]
+            if row["lpar_env"] == "vioserver"
+        )
+        _require_proof(
+            ids
+            and discovery["scope"]
+            == {"system": system, "host": original["host"], "vios_ids": []}
+            and before["scope"] == dict(discovery["scope"], vios_ids=ids)
+        )
+        for table, rows in discovery["tables"].items():
+            if not table.startswith("vios"):
+                _require_proof(before["tables"][table] == rows)
+        _require_proof(before == after == baseline.validate(plan["snapshots"][index]))
+
+
+def _failures(attempt, document, reasons):
+    failures = {
+        i for i, row in enumerate(document["results"]) if row["status"] == "FAIL"
+    }
+    unavailable = attempt.unavailable_rows
+    _require_proof(all(type(i) is int and i in failures for i in unavailable))
+    if unavailable:
+        reasons.add("unavailable")
+    if failures - unavailable or any(
+        str(row.get("note", "")).startswith("unmet:") for row in document["results"]
+    ):
+        reasons.add("product")
+    if any(row["status"] == "SKIP" for row in document["results"]):
+        reasons.add("incomplete")
+
+
+def _assess_attempt(root, plan, attempt, reasons):
+    record, document = _verify_files(root, attempt, plan["systems"], reasons)
+    _verify_phases(attempt.arm, record, plan["systems"])
+    _require_proof(attempt.effects_clear is True)
+    frozen = _verify_authorization(attempt, plan, document)
+    _verify_readings(attempt, plan, document)
+    if attempt.arm == "lpar-netboot":
+        _verify_handoff(attempt.original.parent, document, record)
+    values = _reading(attempt, "current", plan["readings"][attempt.arm])
+    original = attempt.before["values"]
+    if values != original:
+        reasons.add("changed")
+        if any(
+            values[key] != original[key]
+            for key in ("applied", "resources", "ownership")
+        ):
+            reasons.add("reconcile")
+    if record["arm_passed"] is not True or record["proof_complete"] is not True:
+        reasons.add("incomplete")
+    # Projection checks original recovery dependencies even for sibling arms.
+    matrix = hardware_matrix.generate_matrix(attempt.original, root)
+    saved = hardware_matrix.load(attempt.window / f"{attempt.arm}-matrix.json")
+    _require_proof(hardware_matrix.digest(saved) == hardware_matrix.digest(matrix))
+    if any(row["result"] == "failed" for row in matrix["observations"]):
+        reasons.add("product")
+    if not reasons:
+        hardware_matrix.check_group(frozen, attempt.arm, matrix, root)
+
+
+def assess_group(
+    root: Path, arm: str, plan: dict, attempts: Sequence[Attempt]
+) -> GroupAssessment:
+    """Check supplied history and independent readings offline, without selecting work."""
+    reports = []
+    holds = set()
+    matching = 0
+    for attempt in attempts:
+        reasons = set()
+        try:
+            _assess_attempt(root, plan, attempt, reasons)
+        except (
+            HMCCLIError,
+            ValueError,
+            OSError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            ArithmeticError,
+            IndexError,
+            RuntimeError,  # Includes pathlib symlink loops on Python 3.11/3.12.
+            StopIteration,
+        ):
+            reasons.add("reconcile")
+        reports.append(frozenset(reasons))
+        # No isolation proof here permits ignoring a sibling's deployment drift.
+        holds.update(reasons.intersection({"changed", "reconcile"}))
+        if attempt.arm == arm:
+            matching += 1
+            holds.update(reasons)
+    if not matching:
+        holds.add("incomplete")
+    elif matching > 1:
+        holds.add("reconcile")
+    return GroupAssessment(not holds, frozenset(holds), tuple(reports))
 
 
 def run_window(plan: dict[str, Any], execution: Execution) -> bool:
