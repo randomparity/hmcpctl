@@ -2,26 +2,18 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.client.client_resolution import summary_for
 from hmcpctl.errors import HMCValidationError
 
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
-
-# Canonical UUID shape: 8-4-4-4-12 hex groups. Any 36-char dash-containing
-# string is NOT a UUID (system/partition names can collide with that shape), so
-# the predicate must reject non-hex characters or name/uuid disambiguation
-# silently misroutes them as UUIDs.
-_UUID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
 
 
 @dataclass(frozen=True)
@@ -88,11 +80,6 @@ class ResourceNotFoundError(HMCValidationError):
         super().__init__(message)
         self.resource_kind = resource_kind
         self.selector = selector
-
-
-def is_uuid(value: str) -> bool:
-    """True if *value* is a canonical 8-4-4-4-12 hex UUID."""
-    return _UUID_RE.fullmatch(value) is not None
 
 
 def optional_system_selector(value: str | None) -> str | None:

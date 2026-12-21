@@ -357,6 +357,7 @@ def test_attestation_exact_selected_closure(tmp_path, monkeypatch):
         "src/hmcpctl/documents/partition_profile.py",
         "src/hmcpctl/operations/partition_creation.py",
         "src/hmcpctl/operations/vios/core.py",
+        "src/hmcpctl/_resource_uuid.py",
         "src/hmcpctl/resource_identity.py",
         "src/hmcpctl/ssh/commands.py",
         "src/hmcpctl/ssh/description_validation.py",
@@ -390,6 +391,7 @@ def test_attestation_exact_selected_closure(tmp_path, monkeypatch):
         "src/hmcpctl/documents/partition_profile.py",
         "src/hmcpctl/operations/partition_creation.py",
         "src/hmcpctl/operations/vios/core.py",
+        "src/hmcpctl/_resource_uuid.py",
         "src/hmcpctl/resource_identity.py",
         "src/hmcpctl/ssh/commands.py",
         "src/hmcpctl/ssh/description_validation.py",
@@ -1865,12 +1867,11 @@ def test_selected_source_set_is_closed(tmp_path, arm, change):
     "source_path",
     [
         "src/hmcpctl/documents/native_records.py",
+        "src/hmcpctl/_resource_uuid.py",
         "scripts/live_test/vios_source_support.py",
     ],
 )
-def test_native_record_source_mutation_invalidates_capture(
-    tmp_path, monkeypatch, arm, source_path
-):
+def test_source_mutation_invalidates_capture(tmp_path, monkeypatch, arm, source_path):
     from test_live_vios_ame_source_arm import packet as ame_packet
 
     selected, make_packet = (ame, ame_packet) if arm == "ame" else (source, packet)
@@ -1908,11 +1909,12 @@ def test_native_record_source_mutation_invalidates_capture(
     selected._attest(p)
     target = root / codec
     original = target.read_bytes()
-    changed = (
-        original.replace(b"RECORD_DELIMITERS.items()", b"{}.items()")
-        if source_path.endswith("native_records.py")
-        else original.replace(b'"snapshot", 68, 1', b'"snapshot", 67, 1')
-    )
+    if source_path.endswith("native_records.py"):
+        changed = original.replace(b"RECORD_DELIMITERS.items()", b"{}.items()")
+    elif source_path.endswith("vios_source_support.py"):
+        changed = original.replace(b'"snapshot", 68, 1', b'"snapshot", 67, 1')
+    else:
+        changed = original + b"\n"
     assert original != changed
     target.write_bytes(changed)
     assert fingerprints() != p["imported_source_sha256"]
