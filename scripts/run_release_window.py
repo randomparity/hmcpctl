@@ -947,7 +947,6 @@ def _verify_files(
         and root != directory
         and root not in directory.parents
     )
-    _require_proof(result == evidence._physical_destination(result))
     if arm in {"lpar-config", "lpar-netboot"}:
         _require_proof(result.name == "results.json" and root not in result.parents)
     else:
@@ -968,6 +967,7 @@ def _verify_files(
     _require_proof(expected and _fingerprint(copy) == expected)
     document = hardware_matrix.load(copy)
     _failures(attempt, document, reasons)
+    _require_proof(result == evidence._physical_destination(result))
     names = _input_files(systems) + _group_files(arm, result, systems)
     for name in names:
         digest = record["files"][name]

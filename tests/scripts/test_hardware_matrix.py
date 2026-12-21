@@ -2882,20 +2882,45 @@ def test_profile_baseline_refusal(release_plan, monkeypatch, capsys):
     assert "PRIVATE-MALFORMED-SLOT" not in str(capsys.readouterr())
 
 
-def test_private_path_loop_refusal(release_plan, monkeypatch, capsys):
-    from dataclasses import replace
+def test_original_loop_keeps_verified_failures(release_plan, monkeypatch, capsys):
     from types import SimpleNamespace
 
     import run_release_window as window
 
     root, selected = release_plan
-    plan, good = _group_attempt(root, selected, monkeypatch)
-    loop = good.window / "PRIVATE-LOOP"
-    loop.symlink_to(loop)
+    plan, mixed = _group_attempt(root, selected, monkeypatch, failures=2)
+    other, later = _group_attempt(root, selected, monkeypatch, group="dedicated")
+    plan["readings"].update(other["readings"])
+    mixed.original.unlink()
+    mixed.original.symlink_to(mixed.original)
     # Exercise the pathlib reader even on Darwin's descriptor-based host.
     monkeypatch.setattr(window.evidence, "sys", SimpleNamespace(platform="linux"))
-    bad = replace(good, original=loop)
-    verdict = window.assess_group(root, "network", plan, [bad, good])
-    assert verdict.attempts == ({"reconcile"}, set())
+    verdict = window.assess_group(root, "network", plan, [mixed, later])
+    expected = {"reconcile", "unavailable", "product"}
+    assert verdict.attempts == (expected, set())
+    assert verdict.reasons == expected
     assert not verdict.eligible
+    assert mixed.original.name not in str(capsys.readouterr())
+
+
+def test_original_loop_rejects_unverified_failures(release_plan, monkeypatch, capsys):
+    from dataclasses import replace
+
+    import run_release_window as window
+
+    root, selected = release_plan
+    plan, mixed = _group_attempt(root, selected, monkeypatch, failures=2)
+    mixed.original.unlink()
+    mixed.original.symlink_to(mixed.original)
+
+    def assess(attempt):
+        return window.assess_group(root, "network", plan, [attempt]).reasons
+
+    wrong = mixed.window / "PRIVATE-LOOP"
+    wrong.symlink_to(wrong)
+    assert assess(replace(mixed, original=wrong)) == {"reconcile"}
+    assert assess(replace(mixed, attempt_sha256="0" * 64)) == {"reconcile"}
+    saved = mixed.window / "network-results.json"
+    saved.write_bytes(saved.read_bytes() + b" ")
+    assert assess(mixed) == {"reconcile"}
     assert "PRIVATE-LOOP" not in str(capsys.readouterr())
