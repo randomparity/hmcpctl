@@ -42,8 +42,8 @@ Supplied scope still binds under ADR 0226. Public exports remain unchanged.
 
 ## Validation
 
-Run `uv run --no-sync pytest tests/unit/test_resource_uuid.py` for each focused
-entry with reusable inputs from `tests/resource_uuid_cases.py`.
+Use the reusable inputs in `tests/resource_uuid_cases.py`. Run each focused check with
+`uv run --no-sync pytest tests/unit/test_{resource_uuid,blank_system_selector,common_resolvers,public_api}.py`.
 
 - Mode: focused-test. Predicate, strict schema and emitted constraints agree on
   valid, malformed, whitespace, Unicode, missing and non-string cases. Removing
@@ -52,6 +52,7 @@ entry with reusable inputs from `tests/resource_uuid_cases.py`.
   Skipping validation or lowercasing fails key tests.
 - Mode: focused-test. A cold import of the leaf must leave both resolution modules
   unloaded. A back import fails. A local predicate breaks shared identity.
-- Mode: focused-test. A normalized wire value or folded name fails selector tests.
+- Mode: focused-test. Changing wire casing, folding a name, mishandling blanks or
+  bypassing supplied scope fails selector tests. Added exports fail the API check.
 - Mode: task-test-not-applicable. AGENTS.md guides humans and agents. No parser
   consumes its wording.

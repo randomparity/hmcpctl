@@ -21,6 +21,10 @@ Clients can validate raw identities without loading resolution. Keep original
 text for requests. The key proves syntax only. Callers still decide containment,
 duplicates, missing evidence and protocol envelope handling.
 
+The VIOS AME and boot source packets select `resource_identity.py` for
+individual hashing. Their commit and tree checks cover the new module,
+which falls outside the selected file list (ADR 0357).
+
 ## Considered & rejected
 
 - Keep the predicate in resolution. verified: at `0108a5c0f`,
