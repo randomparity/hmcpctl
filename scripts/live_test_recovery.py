@@ -38,10 +38,10 @@ or a complete unarmed ST58 record was classified SKIPPED with no fixture work.
 That SKIPPED disposition is not independent baseline or live verification.
 Exit 1 means something is, and the output names it with the command that
 clears it. Exit 2 means some state could not be read, or the run dispatched a
-subtask this script does not witness, which is not the same as clean. A run
-that an exception or interrupt stopped (`run.partial` present and not `false`)
-also exits 2 whatever the checks found, under a PARTIAL header: the call in
-flight at the stop may have no row, so complete execution is not attested.
+subtask this script does not witness, which is not the same as clean. An incomplete
+run also exits 2 whatever the checks found. A PARTIAL header indicates an
+interruption, early stop or unconfirmed completion. The round2 core group
+requires explicit `run.partial=false` to confirm completion.
 
 **This never remediates.** It issues no mutating call: a remediator acting on
 a partial read strands exactly what the arm's cleanup guards exist to refuse.
@@ -541,9 +541,7 @@ def _recover_generic_document(
     except (ValueError, TypeError, KeyError) as error:
         if message := str(error):
             unread.append(message)
-    witnessed = _WITNESSED_SUBTASKS | (
-        set(runner.SUBTASK_GROUPS["round2"]) if round2_inputs else set()
-    )
+    witnessed = _WITNESSED_SUBTASKS | (set(subtasks) if round2_inputs else set())
     unwitnessed = sorted(set(subtasks) - witnessed)
     pcie = inputs_from_document(document)
     partition = lpar_inputs_from_document(document, subtasks)

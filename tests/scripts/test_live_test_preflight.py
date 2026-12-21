@@ -270,6 +270,24 @@ def test_the_dedicated_verdict_names_system_prefix_and_slot(
     assert "RUNNABLE" in output
 
 
+def test_core_round2_verdict_names_only_release_changes(workspace, monkeypatch, capsys):
+    (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
+    _credentials(monkeypatch)
+    assert preflight.main(["--group", "round2-core", "--skip-hardware"]) == 0
+    output = capsys.readouterr().out
+    for target in (
+        "sys-R1",
+        "guest-R1",
+        "scratch-R1",
+        "VIOS",
+        "power",
+        "description",
+        "restoration",
+    ):
+        assert target in output
+    assert "hp14" not in output and "provision VLAN" not in output
+
+
 def test_the_profiles_verdict_names_each_change_it_makes(
     workspace, monkeypatch, capsys
 ):
@@ -770,8 +788,8 @@ def test_an_unreachable_hmc_reports_the_provision_vlan_as_unknown(
 
 @pytest.mark.parametrize(
     "argv",
-    [["--skip-hardware"], ["--group", "dedicated"]],
-    ids=["skip-hardware", "other-arm"],
+    [["--skip-hardware"], ["--group", "dedicated"], ["--group", "round2-core"]],
+    ids=["skip-hardware", "other-arm", "round2-core"],
 )
 def test_the_provision_vlan_is_not_probed_without_round2_hardware(
     workspace, monkeypatch, argv

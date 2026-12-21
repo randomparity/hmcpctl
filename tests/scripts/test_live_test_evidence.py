@@ -370,6 +370,25 @@ def test_a_complete_or_older_run_renders_as_before(tmp_path, capsys, partial):
     assert "Finished: `2026-09-21T10:00:00+00:00`" in output
 
 
+@pytest.mark.parametrize("marker", [True, None])
+def test_round2_core_reports_unconfirmed_completion(tmp_path, capsys, marker):
+    document = _document()
+    document["run"].update(group="round2-core", subtasks=[0, 1, 4, 8, 10, 12])
+    if marker is not None:
+        document["run"]["partial"] = marker
+    document["results"][0].update(
+        subtask=4, tool="hmc_get_lpar_description", status="FAIL", result="failed"
+    )
+    assert evidence.main([str(_write(tmp_path, document))]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("**PARTIAL run**")
+    assert "completion unconfirmed" in output
+    assert "Subtasks selected" in output
+    assert "Finished" not in output
+    assert "in flight" not in output
+    assert _SENTINEL not in output
+
+
 def test_system_profiles_private_filtered():
     document = _document()
     document["run"]["group"] = "system-profiles"

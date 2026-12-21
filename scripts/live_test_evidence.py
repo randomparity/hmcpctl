@@ -16,12 +16,10 @@ exit, because an unattributed matrix is the failure this script exists to
 prevent. A run whose tree was dirty is rendered with that stated: the sha names
 a tree nobody exercised.
 
-**Marks an interrupted run PARTIAL.** A document whose `run.partial` is present
-and not `false` came from a run an exception or interrupt stopped: its rows end
-where the run stopped, and `run.subtasks` is the selection, not what ran. The
-matrix still renders, because its rows remain attributable, but its first line
-says PARTIAL and the selection line is labelled as such. A non-boolean marker
-fails closed as partial; a document without the key renders as before.
+**Marks incomplete runs PARTIAL.** A run can stop between tasks or during a
+call. Its rows remain attributable and `run.subtasks` records the selection.
+The round2 core group requires explicit `run.partial=false` to report completion.
+Older groups may omit the marker. A non-boolean marker fails closed as partial.
 
 **Renders through a closed allowlist.** Result rows are HMC-derived and are
 *not* uniformly redacted — `RunState.record` applies its redaction pass only
@@ -44,6 +42,8 @@ from typing import Any
 
 from capability_evidence import registry, schema
 from live_test import cli
+from live_test.inventory import ROUND2_CORE
+from live_test.recovery.reporting import is_partial
 
 from hmcpctl.tool_catalog import TOOL_SECURITY
 
@@ -165,15 +165,13 @@ def _selection(run: dict[str, Any], partial: bool) -> str:
         "Subtasks selected (not all ran)" if partial else "Subtasks dispatched"
     )
     finished_label = "Interrupted" if partial else "Finished"
+    if partial and group == ROUND2_CORE:
+        subtasks_label = "Subtasks selected"
+        finished_label = "Recorded"
     return (
         f"Group: `{group}` · Schema version: `{_schema_version(run)}` · "
         f"{subtasks_label}: `{tasks}` · {finished_label}: `{_timestamp(run.get('finished'))}`"
     )
-
-
-def _is_partial(run: dict[str, Any]) -> bool:
-    """Whether the run was interrupted; anything but an absent key or `false` is."""
-    return run.get("partial", False) is not False
 
 
 def _render_vios_ame_source(document: dict[str, Any]) -> str | None:
@@ -424,7 +422,7 @@ def render(document: dict[str, Any]) -> str | None:
         for status in _STATUSES
     }
 
-    partial = _is_partial(run)
+    partial = is_partial(document)
     totals = (
         f"**TOTAL {len(rows)}** · PASS {counts['PASS']} · "
         f"FAIL {counts['FAIL']} · SKIP {counts['SKIP']}"
@@ -436,7 +434,10 @@ def render(document: dict[str, Any]) -> str | None:
         "FAIL rows."
     )
 
-    interruption = [_PARTIAL_HEADING, ""] if partial else []
+    heading = _PARTIAL_HEADING
+    if run.get("group") == ROUND2_CORE:
+        heading = "**PARTIAL run** — completion unconfirmed. An interrupted call may have no row."
+    interruption = [heading, ""] if partial else []
     lines = [
         *interruption,
         f"Live run on `{commit}`{qualifier}",

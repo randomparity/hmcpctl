@@ -97,7 +97,7 @@ def window(tmp_path):
                     {
                         "operation": "system.get",
                         "scenario": "st1-system-inventory",
-                        "assertions": ["response-validated"],
+                        "assertions": ["system-uuid-present"],
                     }
                 ],
             }
@@ -223,7 +223,9 @@ def test_dry_run_derives_arms_without_hardware_or_writes(window):
     )
     assert plan["authorization"]["authorized"] is False
     assert plan["authorization"]["vios_access"] is False
-    assert "hp14" in str(plan["authorization"]["mutation_boundary"])
+    effects = str(plan["authorization"]["mutation_boundary"])
+    assert "hp14" not in effects and "provision" not in effects
+    assert "description" in effects and "scratch" in effects
     assert not list(output.iterdir())
     assert git(root, "rev-parse", "HEAD") == before
     assert not list(root.glob("test-results-*.json"))
@@ -276,9 +278,8 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from capability_evidence import registry as capability_registry
 from live_test import baseline
 from live_test import runner
 
@@ -315,22 +316,54 @@ def run(phase):
     if phase == "arm":
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         now = datetime.now(UTC)
-        observed = (now - timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        tool = next(tool for tool in capability_registry.discover_registry() if tool.operation == "system.get")
-        observation = {"id": "st1-hmc-get-system", "channel": "live", "result": "passed", "scenario": "st1-system-inventory", "tested_commit": head, "observed_at": observed, "hmc_release": "V10R3", "hardware_family": "POWER10", "schema_version": "V1_0", "cleanup": "not-required", "assertions": ["response-validated"]}
-        result = {"run": {"tested_commit": head, "tree_clean": True, "group": "round2", "subtasks": runner.SUBTASK_GROUPS["round2"], "schema_version": "V1_0", "finished": now.isoformat(), "partial": False}, "config": {"private": "PRIVATE-CHILD-MARKER"}, "results": [{"subtask": 1, "tool": "hmc_get_system", "status": "PASS", "result": "passed", "timestamp": observed, "note": "", "data": {}}]}
-        if os.environ.get("STUB_CANCEL_RECOVERED"):
-            row = dict(
-                result["results"][0], tool="diagnostic PRIVATE-CHILD-MARKER", result="observed"
+        assert args == ["--core"]
+        source = Path(os.environ["STUB_EVENTS"]).with_name("offline-core.json")
+        fixture = json.loads(source.read_text())
+        for item in fixture["observations"]:
+            item["observation"].update(
+                tested_commit=head,
+                hmc_release="V10R3",
+                hardware_family="POWER10",
+                schema_version="V1_0",
             )
-            result["results"].append(row)
-        Path("test-results-round2.json").write_text(json.dumps(result))
-        Path("test-results-round2-observations.json").write_text(json.dumps([{"operation": "system.get", "observation": observation}]))
+        group = "round2-core"
+        result = {
+            "run": {
+                "tested_commit": head,
+                "tree_clean": True,
+                "group": group,
+                "subtasks": runner.SUBTASK_GROUPS[group],
+                "schema_version": "V1_0",
+                "finished": now.isoformat(),
+                "partial": False,
+            },
+            "config": {"private": "PRIVATE-CHILD-MARKER"},
+            "results": fixture["results"],
+        }
+        if os.environ.get("STUB_CANCEL_RECOVERED"):
+            result["results"][0]["note"] = "diagnostic PRIVATE-CHILD-MARKER"
+        Path("test-results-round2-core.json").write_text(json.dumps(result))
+        Path("test-results-round2-core-observations.json").write_text(
+            json.dumps(fixture["observations"])
+        )
+    if phase == "preflight":
+        assert args == ["--group", "round2-core"]
+    if phase == "recovery":
+        assert Path(args[args.index("--results")+1]).name == "test-results-round2-core.json"
     return 0
 """
 
 
 def enable_boundaries(window, tmp_path):
+    import asyncio
+
+    from test_live_round2_recovery import Round2Core, core_run
+
+    with pytest.MonkeyPatch.context() as patch:
+        state = asyncio.run(core_run(patch, Round2Core()))
+    (tmp_path / "offline-core.json").write_text(
+        json.dumps({"results": state.results, "observations": state.observations})
+    )
     root, _, _, env = window
     helper = root / "tests/window_boundary.py"
     helper.write_text(BOUNDARY)
@@ -574,7 +607,7 @@ def test_arm_spawn_failure_still_attempts_recovery(tmp_path, monkeypatch):
 
     def spawn(arguments, **kwargs):
         calls.append(arguments)
-        if arguments[-1] == "scripts/live_round2.py":
+        if "scripts/live_round2.py" in arguments:
             raise OSError("spawn refused")
         return actual([sys.executable, "-c", "pass"], **kwargs)
 
@@ -1667,7 +1700,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
         command, "git", lambda _, *args: candidate if args[0] == "rev-parse" else ""
     )
     comparisons = []
-    result = tmp_path / "test-results-round2.json"
+    result = tmp_path / "test-results-round2-core.json"
 
     def run(label, args, **options):
         events.append(label)
@@ -1677,7 +1710,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
             else:
                 _write_system_snapshot(Path(args[args.index("--output") + 1]))
         if label.endswith("-arm"):
-            arm = label.removesuffix("-arm")
+            arm = command._release_group(label.removesuffix("-arm"))
             path = tmp_path / f"test-results-{arm}.json"
             if fault == "later" and arm == "network":
                 path.write_text("failed partial")
@@ -1708,7 +1741,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
         assert (output / "round2-results.json").read_bytes() == result.read_bytes()
         if fault != "missing":
             assert (output / "round2-observations.json").read_bytes() == (
-                tmp_path / "test-results-round2-observations.json"
+                tmp_path / "test-results-round2-core-observations.json"
             ).read_bytes()
     if fault in ("ok", "later"):
         arms = ["round2"] if fault == "later" else ["round2", "network"]
@@ -1750,7 +1783,7 @@ def test_group_proof_cli(window, tmp_path):
         in (output / "round2-results.json").read_text()
     )
     assert (output / "round2-results.json").read_bytes() == (
-        window[0] / "test-results-round2.json"
+        window[0] / "test-results-round2-core.json"
     ).read_bytes()
     record = json.loads((output / "round2-attempt.json").read_text())
     assert record["recovered"]
@@ -1784,7 +1817,7 @@ def test_refuse_unsafe_raw_copy(tmp_path, kind):
     original = tmp_path / "source"
     output = tmp_path / "private"
     output.mkdir()
-    result = tmp_path / "test-results-round2.json"
+    result = tmp_path / "test-results-round2-core.json"
     original.write_text("private")
     if kind == "symlink":
         result.symlink_to(original)

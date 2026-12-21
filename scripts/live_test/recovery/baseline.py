@@ -11,6 +11,7 @@ from live_test import config as live_config
 from live_test import runner
 from live_test.arms.profiles import ARTIFACT_PREFIX, backup_artifact_names
 from live_test.config import hmc_identity
+from live_test.inventory import core_partition_uuid, core_partitions_match
 from live_test.recovery.common import Finding, StateUnreadable
 
 
@@ -23,14 +24,17 @@ class Round2Inputs:
     lpar: str
     description: str
     compatibility: dict[str, Any]
+    core_uuid: str | None = None
+    scratch: str | None = None
 
 
 def round2_inputs_from_document(
     document: dict[str, Any], subtasks: list[int]
 ) -> Round2Inputs | None:
-    if document.get("run", {}).get("group") != "round2":
+    group = document.get("run", {}).get("group")
+    if group not in ("round2", runner.ROUND2_CORE):
         return None
-    if subtasks != runner.SUBTASK_GROUPS["round2"]:
+    if subtasks != runner.SUBTASK_GROUPS[group]:
         raise ValueError("round2 dispatch does not match the complete named arm")
     config = live_config.decode_saved_config(document.get("config"))
     artifacts = document.get("artifacts")
@@ -55,7 +59,20 @@ def round2_inputs_from_document(
         or not compatibility.get("profile_mode")
     ):
         raise ValueError("round2 description/profile baseline is incomplete")
-    return Round2Inputs(captured, hmc, config.lp3_name, description, compatibility)
+    core_uuid = None
+    if group == runner.ROUND2_CORE:
+        core_uuid = core_partition_uuid(saved.get("lpars"), config.lp3_name)
+        if not core_uuid or core_uuid != artifacts.get("lp3_uuid"):
+            raise ValueError("round2 partition identity differs from its baseline")
+    return Round2Inputs(
+        captured,
+        hmc,
+        config.lp3_name,
+        description,
+        compatibility,
+        core_uuid,
+        config.scratch_name,
+    )
 
 
 async def check_round2(call, inputs: Round2Inputs) -> list[Finding]:
@@ -76,6 +93,29 @@ async def check_round2(call, inputs: Round2Inputs) -> list[Finding]:
                 "inspect the retained baseline and current system; restore manually",
             )
         )
+    if inputs.core_uuid is not None:
+        status, listing = await call(
+            "hmc_list_lpars", system_name_or_uuid=scope["system"]
+        )
+        expected = any(
+            row["name"] == inputs.scratch
+            for row in inputs.snapshot["tables"]["partitions"]
+        )
+        if (
+            status != "PASS"
+            or not inputs.scratch
+            or not core_partitions_match(
+                listing,
+                inputs.lpar,
+                inputs.core_uuid,
+                inputs.scratch,
+                scratch_present=expected,
+            )
+        ):
+            raise StateUnreadable(
+                "round2 partition identity or scratch presence conflicts with the baseline",
+                findings,
+            )
     for tool, expected in (
         ("hmc_get_lpar_description", inputs.description),
         ("hmc_get_lpar_proc_compat", inputs.compatibility),

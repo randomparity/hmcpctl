@@ -10852,8 +10852,9 @@ def test_live_observations_have_no_currency_cache_interface():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["", "foreign", "missing", "blank", "state"])
-async def test_partition_inventory_records_same_target_and_actual_state(fault):
-    state = runner.RunState(group="round2")
+@pytest.mark.parametrize("group", ["round2", "round2-core"])
+async def test_partition_inventory_records_same_target_and_actual_state(fault, group):
+    state = runner.RunState(group=group)
     row = {"lpar_name": "foreign" if fault == "foreign" else state.config.lp3_name}
     if fault != "missing":
         row["refcode"] = " " if fault == "blank" else "CA000001"

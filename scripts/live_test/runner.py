@@ -161,7 +161,12 @@ from live_test.arms.vmedia_media_change import vmedia_media_change
 from live_test.artifacts import LiveTestArtifacts, decode_artifacts
 from live_test.config import LiveTestConfig, decode_saved_config, hmc_identity
 from live_test.http_fixture import IsoHttpServer
-from live_test.inventory import capture_lpar_baseline
+from live_test.inventory import (
+    ROUND2_CORE,
+    ROUND2_RESULT,
+    ROUND2_TASKS,
+    capture_lpar_baseline,
+)
 from live_test.observation import (
     SCENARIO_ID,
     Assertion,
@@ -749,6 +754,7 @@ DEFAULT_SUBTASKS = (*range(26), *range(37, 44), *range(47, 52))
 
 SUBTASK_GROUPS: dict[str, list[int]] = {
     # ST11 creates an HMC user, so only its own arm dispatches it (#632).
+    ROUND2_CORE: list(ROUND2_TASKS),
     "round2": [n for n in range(16) if n != 11],
     "vmedia": list(range(16, 23)),
     "sriov": [23],
@@ -904,21 +910,23 @@ def _fresh_results_required(
     return True
 
 
-def _core_storage_selection(
-    group: str | None, tasks: list[int], results_path: str
-) -> bool:
+def _core_selection(group: str | None, tasks: list[int], results_path: str) -> bool:
     result = Path(results_path)
     paths = (result, evidence.observations_path(results_path))
-    if group != CORE_GROUP:
-        reserved = (CORE_RESULT, evidence.observations_path(CORE_RESULT).name)
-        if any(path.name.casefold() in reserved for path in paths):
-            raise ValueError(
-                "The storage-core result and sidecar require --group storage-core"
-            )
+    selections = {
+        CORE_GROUP: (CORE_RESULT, CORE_TASKS),
+        ROUND2_CORE: (ROUND2_RESULT, ROUND2_TASKS),
+    }
+    for name, (filename, _) in selections.items():
+        reserved = (filename, evidence.observations_path(filename).name)
+        if group != name and any(path.name.casefold() in reserved for path in paths):
+            raise ValueError(f"The {name} result and sidecar require --group {name}")
+    if group not in selections:
         return False
-    if tuple(tasks) != CORE_TASKS or result.name != CORE_RESULT:
+    filename, expected = selections[group]
+    if tuple(tasks) != expected or result.name != filename:
         raise ValueError(
-            "Use storage-core with its exact selection and default result name"
+            f"Use {group} with its exact selection and default result name"
         )
     from . import st42_output
 
@@ -929,7 +937,7 @@ def _core_storage_selection(
         for path in paths
     ):
         raise ValueError(
-            "Preserve prior storage-core outputs and use fresh private results"
+            f"Preserve prior {group} outputs and use fresh private results"
         )
     return True
 
@@ -952,7 +960,7 @@ def _prepare_selection(
     if conventional and conventional != group:
         raise ValueError("ST42 results cannot use a different arm's conventional name")
     tasks = _selected_tasks(subtask, group)
-    if _core_storage_selection(group, tasks, results_path):
+    if _core_selection(group, tasks, results_path):
         return tasks, []
     if profile_evidence.selection(group, subtask, Path(results_path), tasks):
         return tasks, []
@@ -1431,6 +1439,7 @@ async def _execute_run(
         )
 
     state.checkpoint = lambda: write_results(partial=True)
+    stopped_early = False
 
     try:
         observer = (
@@ -1464,6 +1473,11 @@ async def _execute_run(
                             await fn(client, state)
                     else:
                         state.record(n, "runner", "FAIL", f"Unknown sub-task {n}")
+                    if group == ROUND2_CORE and any(
+                        row["status"] != "PASS" for row in state.results
+                    ):
+                        stopped_early = n != tasks[-1]
+                        break
     except BaseException as error:
         # An interrupted run is the one whose operator needs the ST0 baseline and
         # the run marker to restore by hand, so persist what was gathered before
@@ -1483,7 +1497,7 @@ async def _execute_run(
         state.iso_http_server.close()
 
     if group not in profile_evidence.GROUPS:
-        write_results(partial=False)
+        write_results(partial=stopped_early)
 
     emitted = False
     if repo_root is None:
@@ -1531,4 +1545,4 @@ async def _execute_run(
     ):
         print(DISK_INCOMPLETE)
         return 1
-    return 1 if failed else 0
+    return 1 if failed or stopped_early else 0

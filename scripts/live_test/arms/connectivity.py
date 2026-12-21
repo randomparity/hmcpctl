@@ -9,6 +9,7 @@ from fastmcp import Client
 
 from hmcpctl.xmlutil import console_version
 
+from ..inventory import ROUND2_CORE, core_partition_uuid
 from ..observation import Assertion
 from ..results import entries, field
 from ..results import resource as get_resource
@@ -216,12 +217,23 @@ async def _discover_partitions(client: Client, state: RunState) -> None:
         data=data,
     )
 
-    st, data = await state.call(
-        client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
-    )
-    lpar_uuid = None
-    if st == "PASS" and isinstance(data, dict):
-        lpar_uuid = data.get("uuid") or data.get("UUID")
+    if state.group == ROUND2_CORE:
+        st, data = await state.call(
+            client,
+            "hmc_get_lpar",
+            lpar_name_or_uuid=config.lp3_name,
+            system_name_or_uuid=config.system_name,
+        )
+        lpar_uuid = core_partition_uuid(data, config.lp3_name) if st == "PASS" else None
+        if lpar_uuid != artifacts.lp3_uuid:
+            lpar_uuid = None
+    else:
+        st, data = await state.call(
+            client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
+        )
+        lpar_uuid = None
+        if st == "PASS" and isinstance(data, dict):
+            lpar_uuid = data.get("uuid") or data.get("UUID")
     state.record_verified(
         1,
         "hmc_get_lpar",
@@ -307,6 +319,8 @@ async def _probe_capacity_and_resources(
         cleanup="not-required",
         data=data,
     )
+    if state.group == ROUND2_CORE:
+        return
     await _find_placement(client, state, feed, boundary)
 
     st, data = await state.call(
@@ -471,6 +485,8 @@ async def _read_partition_views(client: Client, state: RunState) -> None:
         data=data,
     )
 
+    if state.group == ROUND2_CORE:
+        return
     st, data = await state.call(
         client,
         "hmc_inspect_lpar",
@@ -804,16 +820,20 @@ async def _release_partition_reads(client: Client, state: RunState) -> None:
 
 async def inventory_connectivity(client: Client, state: RunState) -> None:
     print("\n=== ST1: Connectivity & Inventory ===")
-    console = await _discover_console(client, state)
+    core = state.group == ROUND2_CORE
+    console = None if core else await _discover_console(client, state)
     feed = await _probe_system_feed(client, state)
     system_state = await _discover_system(client, state, feed)
     await _discover_partitions(client, state)
     await _discover_vios(client, state)
     await _probe_capacity_and_resources(client, state, feed)
-    await _record_inventory_summaries(client, state)
+    if not core:
+        await _record_inventory_summaries(client, state)
     await _read_partition_views(client, state)
-    if state.group == "round2":
+    if state.group == "round2" or core:
         await _release_partition_reads(client, state)
+    if core:
+        return
     await _capture_snapshot(client, state)
     await _read_logical_inventory(client, state)
     await _read_fleet_health(client, state, feed, system_state)

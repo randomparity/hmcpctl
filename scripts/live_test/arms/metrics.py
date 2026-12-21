@@ -8,8 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client
 
-from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, JobOutcome
+from hmcpctl.jobs import (
+    SUCCESSFUL_JOB_STATUSES,
+    JobOutcome,
+)
+from hmcpctl.operations.jobs import _require_job_id
 
+from ..inventory import ROUND2_CORE
 from ..observation import Assertion, ExpectedOutcome
 
 if TYPE_CHECKING:
@@ -72,16 +77,57 @@ def _as_outcome(data: Any) -> JobOutcome | None:
         return None
 
 
-def _job_assertions(outcome: JobOutcome | None, job_uuid: str) -> list[Assertion]:
+def core_job_id(job: object) -> str | None:
+    """Require the stable JobID, independent of entry UUID or SELF link."""
+    resource = job.get("Resource") if isinstance(job, dict) else None
+    if not isinstance(resource, dict):
+        return None
+    try:
+        return _require_job_id(resource.get("JobID"))
+    except ValueError:
+        return None
+
+
+def job_assertions(data: object, job_uuid: str, *, core: bool) -> list[Assertion]:
     """The postconditions a job inspection must hold to count as evidence."""
+    outcome = _as_outcome(data)
+    successful = bool(
+        outcome
+        and isinstance(outcome.status, str)
+        and outcome.status in SUCCESSFUL_JOB_STATUSES
+    )
+    if core and outcome:
+        resource = (
+            outcome.job.get("Resource") if isinstance(outcome.job, dict) else None
+        )
+        status = resource.get("Status") if isinstance(resource, dict) else None
+        successful = (
+            successful
+            and isinstance(status, str)
+            and status.strip() == outcome.status
+            and outcome.timed_out is False
+            and outcome.error is None
+        )
     return [
-        Assertion("job-found", bool(outcome and outcome.found)),
-        Assertion("job-identity-matches", bool(outcome and outcome.job_id == job_uuid)),
         Assertion(
-            "job-status-successful",
-            bool(outcome and outcome.status in SUCCESSFUL_JOB_STATUSES),
+            "job-found",
+            bool(outcome and (outcome.found is True if core else outcome.found)),
         ),
+        Assertion(
+            "job-identity-matches",
+            bool(
+                outcome
+                and outcome.job_id == job_uuid
+                and (not core or core_job_id(outcome.job) == job_uuid)
+            ),
+        ),
+        Assertion("job-status-successful", successful),
     ]
+
+
+def confirms_core_job(data: object, job_id: str) -> bool:
+    """Both reported and original identities and statuses must agree."""
+    return all(check.holds for check in job_assertions(data, job_id, core=True))
 
 
 # ---------------------------------------------------------------------------
@@ -95,22 +141,24 @@ async def inspect_metrics_jobs(client: Client, state: RunState) -> None:
     print("\n=== ST12: Job Monitoring ===")
 
     job_uuid = artifacts.job_uuid_sample
+    core = state.group == ROUND2_CORE
     if job_uuid:
-        _, data = await state.call(client, "hmc_get_job", job_id=job_uuid)
+        status, data = await state.call(client, "hmc_get_job", job_id=job_uuid)
         state.record_verified(
             12,
             "hmc_get_job",
             operation="job.get",
             scenario=_JOB_SCENARIO,
-            assertions=_job_assertions(
-                _as_outcome(data),
+            assertions=job_assertions(
+                data if status == "PASS" else None,
                 job_uuid,
+                core=core,
             ),
             cleanup="not-required",
             data=data,
         )
 
-        _, data = await state.call(
+        status, data = await state.call(
             client,
             "hmc_wait_for_job",
             job_id=job_uuid,
@@ -122,9 +170,18 @@ async def inspect_metrics_jobs(client: Client, state: RunState) -> None:
             "hmc_wait_for_job",
             operation="job.wait",
             scenario=_JOB_SCENARIO,
-            assertions=_job_assertions(_as_outcome(data), job_uuid),
+            assertions=job_assertions(
+                data if status == "PASS" else None, job_uuid, core=core
+            ),
             cleanup="not-required",
             data=data,
+        )
+    elif core:
+        state.record(
+            12,
+            "ST8 job",
+            "FAIL",
+            "No power job identity. Check ST8 before using this run.",
         )
     else:
         state.skip(12, "hmc_get_job", "no job UUID captured (ST8 may have failed)")

@@ -24,6 +24,10 @@ def test_dispatches_its_own_group_through_the_argument_entry_point(monkeypatch):
 
     assert wrapper.main([]) == 0
     assert seen == [["--group", "round2"]]
+    assert wrapper.main(["--core"]) == 0
+    assert seen[-1] == ["--group", "round2-core"]
+    assert runner.SUBTASK_GROUPS["round2-core"] == [0, 1, 4, 8, 10, 12]
+    assert {2, 3, 5, 6, 7, 13, 14, 15} <= set(runner.SUBTASK_GROUPS["round2"])
 
 
 def test_relays_the_runners_exit_status(monkeypatch):
@@ -59,5 +63,7 @@ def test_an_unknown_option_is_rejected_before_any_run(monkeypatch):
 
     with pytest.raises(SystemExit) as exit_info:
         wrapper.main(["--results-file", "x.json"])
+    with pytest.raises(SystemExit):
+        wrapper.main(["--cor"])
 
     assert exit_info.value.code != 0

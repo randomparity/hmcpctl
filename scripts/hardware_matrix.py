@@ -20,6 +20,7 @@ from live_test import profile_evidence
 from live_test.arms import partition_profiles as profiles
 from live_test.arms import running_guest, storage
 from live_test.arms import storage_lifecycle as disks
+from live_test.inventory import ROUND2_CORE
 
 CORE_SOURCE = "docs/adr/0454-consumer-driven-release-verification.md"
 ROOT = Path(__file__).resolve().parents[1]
@@ -389,6 +390,110 @@ def _validate_observation_outcomes(value: dict[str, Any]) -> None:
         coordinates[coordinate] -= 1
 
 
+_ROUND2_ACTIVITY = {
+    0: ("lpar.get", "lpar.get_description", "lpar.get_proc_compat", "vios.list"),
+    1: (
+        "console.list_resources",
+        "system.list",
+        "system.get",
+        "lpar.list",
+        "lpar.get",
+        "vios.list",
+        "capacity.report",
+        "lpar.list_ownership",
+        "boot_order.read",
+        "lpar.get_state",
+        "lpar.list_refcodes",
+    ),
+    4: ("lpar.get_description",),
+    8: (
+        "lpar.create",
+        "lpar.get",
+        "lpar.power_on",
+        "job.wait",
+        "lpar.get_state",
+        "lpar.power_off",
+        "job.wait",
+        "lpar.delete",
+        "lpar.list",
+    ),
+    10: (
+        "lpar.get_description",
+        "lpar.set_description",
+        "lpar.get_description",
+        "lpar.set_description",
+    ),
+    12: ("job.get", "job.wait"),
+}
+
+
+def _check_round2_job(rows):
+    from live_test.arms import lpar, metrics
+
+    expected = [
+        "hmc_power_on_lpar",
+        "hmc_wait_for_job (power on)",
+        "hmc_get_lpar_state (activation)",
+        "hmc_power_off_lpar",
+        "hmc_wait_for_job (power off)",
+    ]
+    power = [
+        row for row in rows if row.get("subtask") == 8 and row.get("tool") in expected
+    ]
+    checks = [row for row in rows if row.get("subtask") == 12]
+    require(
+        [row.get("tool") for row in power] == expected
+        and [row.get("tool") for row in checks] == ["hmc_get_job", "hmc_wait_for_job"],
+        "missing or misordered ST8 power or ST12 job checks",
+    )
+    on, activated, state, off, stopped = (row.get("data") for row in power)
+    original = lpar.core_submission_id(on, power_on=True)
+    shutdown = lpar.core_submission_id(off, power_on=False)
+    require(
+        original
+        and shutdown
+        and original != shutdown
+        and metrics.confirms_core_job(activated, original)
+        and lpar.scratch_activated(state)
+        and metrics.confirms_core_job(stopped, shutdown)
+        and all(metrics.confirms_core_job(row.get("data"), original) for row in checks),
+        "ST8 needs distinct successful power jobs, activation and matching ST12 replies",
+    )
+
+
+def _validate_core_round2(value):
+    require(
+        value["outcomes"]
+        == [
+            {"subtask": task, "operation": operation, "status": "PASS"}
+            for task, operations in _ROUND2_ACTIVITY.items()
+            for operation in operations
+        ],
+        "inconsistent round2-core activity",
+    )
+    proofs = {row["operation"]: row for row in value["observations"]}
+    witnesses = _GROUP_WITNESSES["round2"]
+    require(
+        len(value["observations"]) == len(witnesses),
+        "incomplete round2-core observations",
+    )
+    for task, operation, assertion in witnesses:
+        proof = proofs.get(operation)
+        required = {assertion}
+        if task == 10:
+            required.add("probe-description-read-back")
+        if task == 12:
+            required.update(("job-found", "job-status-successful"))
+        require(
+            proof
+            and proof["id"].startswith(f"st{task}-")
+            and proof["result"] == "passed"
+            and proof["cleanup"] == ("passed" if task == 10 else "not-required")
+            and required <= set(proof["assertions"]),
+            f"round2-core lacks complete proof for {operation}",
+        )
+
+
 def _validate_core_profiles(value):
     from live_test import runner
 
@@ -504,6 +609,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
             "passed observation lacks asserted postconditions or cleanup",
         )
     _validate_observation_outcomes(value)
+    if value["group"] == ROUND2_CORE:
+        _validate_core_round2(value)
     if value["group"] == disks.CORE_GROUP:
         _validate_core_storage(value)
     if value["group"] == profiles.CORE_GROUP:
@@ -730,9 +837,12 @@ def qualify(
             value["group"] != profiles.GROUP,
             "full profile lifecycle cannot qualify a release",
         )
-        arm = {disks.CORE_GROUP: "storage", profiles.CORE_GROUP: profiles.GROUP}.get(
-            value["group"], value["group"]
-        )
+        require(value["group"] != "round2", "full round2 cannot qualify a release")
+        arm = {
+            ROUND2_CORE: "round2",
+            disks.CORE_GROUP: "storage",
+            profiles.CORE_GROUP: profiles.GROUP,
+        }.get(value["group"], value["group"])
         require(
             arm in plan["arms"] and arm not in arms,
             "matrix arm is unselected or repeated",
@@ -1205,6 +1315,8 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     projected, recordings = _project_run_observations(
         rows, observations, run, finished_time
     )
+    if run["group"] == ROUND2_CORE:
+        _check_round2_job(rows)
     if run["group"] == "lpar-config":
         _project_guest_recovery(results, document, observations, projected)
     outcomes = []
