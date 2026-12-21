@@ -885,6 +885,7 @@ def _require_proof(condition: object) -> None:
 
 
 def _verify_handoff(directory: Path, document: dict, record: dict) -> None:
+    from live_test import netboot_handoff
     from live_test.arms import netboot_jobs
 
     _require_proof(
@@ -909,11 +910,16 @@ def _verify_handoff(directory: Path, document: dict, record: dict) -> None:
     fixture = Path(document["config"]["netboot_fixture"])
     _require_proof(fixture.parent == directory and fixture == fixture.resolve())
     receipt = private_files.private_path(Path(str(fixture) + ".attempt"))
+    with netboot_handoff._private_directory(directory) as fd:
+        request = netboot_handoff._read(fd, netboot_handoff.REQUEST)
     for path in (
         fixture,
         receipt,
         directory / "passive-console.json",
-        *directory.glob("switch-*.json"),
+        directory / netboot_handoff.REQUEST,
+        directory / netboot_handoff.ACCEPTED,
+        directory / netboot_handoff._response_name(request["challenge"]),
+        directory / "switch-restoration.json",
     ):
         _require_proof(path.lstat().st_nlink == 1)
     _require_proof(

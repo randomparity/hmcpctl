@@ -1840,6 +1840,13 @@ async def test_group_handoff(tmp_path, monkeypatch, mock_hmc):
         try:
             with pytest.raises(ValueError):
                 window._verify_handoff(directory, doc, record)
+            if original.name.startswith("switch-"):
+                renamed = original.rename(directory / original.name.upper())
+                try:
+                    with pytest.raises((OSError, ValueError)):
+                        window._verify_handoff(directory, doc, record)
+                finally:
+                    renamed.rename(original)
         finally:
             alias.unlink()
     for field in record:
