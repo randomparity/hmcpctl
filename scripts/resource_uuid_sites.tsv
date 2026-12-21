@@ -1,0 +1,785 @@
+#2363	src/hmcpctl/client/client_optical_media.py	OpticalMediaMixin._web_file_create	pattern	1	_UUID_PATTERN.match(file_uuid)
+#2363	src/hmcpctl/client/client_storage.py	<module>	pattern	1	r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\\Z"
+#2363	src/hmcpctl/client/client_storage.py	StorageMixin.create_virtual_disk	pattern	1	_UUID_PATTERN.fullmatch(value)
+#2363	src/hmcpctl/documents/lpar.py	sharing_observation	parse	1	UUID(identity)
+#2363	src/hmcpctl/jobs/core.py	<module>	pattern	1	r"(/rest/api/(?:uom|templates)/jobs/[^/?#]+)/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+#2363	src/hmcpctl/jobs/requests.py	_validate_netboot_options	parse	1	UUID(profile_uuid)
+#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	<module>	pattern	1	r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskAdd	schema	1	Field(\n        pattern=_UUID, description="UUID of the volume group on that VIOS."\n    )
+#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskAdd	schema	1	Field(pattern=_UUID, description="UUID of the VIOS.")
+#2363	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskDetach	schema	1	Field(pattern=_UUID, description="UUID of the VIOS.")
+#2366	src/hmcpctl/_api_workflows.py	_check_power_receipt	compare	1	(submitted_uuid.lower() if action == "PowerOff" else submitted_uuid) != uuid
+#2366	src/hmcpctl/_api_workflows.py	_check_power_receipt	fold	1	submitted_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	_row	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	enforce_system_hold	fold	1	system_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	operator_release	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	place_hold	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	place_hold	fold	1	system_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	release_hold	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/logical/holds.py	release_hold	fold	1	system_uuid.lower()
+#2366	src/hmcpctl/operations/logical/store.py	_reclaim_decommission_ledger	fold	1	row["partition_uuid"].lower()
+#2366	src/hmcpctl/operations/logical/store.py	_reclaim_decommission_ledger	fold	1	row["system_uuid"].lower()
+#2366	src/hmcpctl/operations/logical/store.py	_reclaim_decommission_ledger	fold	1	str((deleted.identity or {}).get("lpar_uuid", "")).lower()
+#2366	src/hmcpctl/operations/logical/store.py	ledger_request	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/logical/store.py	ledger_request	fold	1	system_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_children_matching_uuid	fold	1	child_uuid.casefold()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_children_matching_uuid	fold	1	lpar_name_or_uuid.casefold()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_delete_lpar_step	fold	1	lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_delete_lpar_step.delete	fold	1	lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_adapters	fold	1	adapter['uuid'].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_adapters	fold	1	inventory.lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_adapters.delete	fold	1	adapter["uuid"].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_storage_mappings	fold	1	mapping["vios_uuid"].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_storage_mappings.unmap	fold	1	mapping["vios_uuid"].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_inventory_adapters	fold	1	uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_inventory_adapters	fold	2	uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_evidence	fold	1	client.casefold()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_evidence	fold	1	lpar_uuid.casefold()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_matches_target	compare	1	link_uuid == lpar_uuid
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_power_step_with_errors	fold	1	inventory.lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_resolve_inventory_identity	fold	1	str(expected.get("lpar_uuid")).lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_resolve_inventory_identity	fold	1	target.uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_vscsi_detach_inventory	fold	1	client.casefold()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	_vscsi_detach_inventory	fold	1	lpar_uuid.casefold()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	adapter_key	fold	1	adapter_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_storage_detail	fold	1	lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_storage_detail	fold	1	system_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_storage_detail	fold	2	lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_workflow_target	fold	1	system_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_workflow_target	fold	1	target.system_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_workflow_target	fold	1	target.uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_workflow_target	fold	1	uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	decommission_lpar	fold	1	inventory.lpar_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	decommission_lpar	fold	1	inventory.system_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	decommission_lpar	fold	1	item["uuid"].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	decommission_lpar	fold	2	item["uuid"].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/core.py	unmap_key	fold	1	vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.adapter	compare	1	item["uuid"].lower() == adapter_uuid
+#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.adapter	fold	1	item["uuid"].lower()
+#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.delete	compare	1	ctx.partition[1] != lpar_uuid
+#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.delete	compare	1	str(e.get("UUID") or "").lower() == lpar_uuid
+#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.delete	fold	1	str(e.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/decommission/operation.py	owned_vios	key	1	frozenset(item.vios_uuid for item in items)
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	_references	key	1	found.setdefault((vios_uuid, kind, name), [])
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	_vios_details	fold	1	uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	compare	1	i.vios_uuid not in details
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	key	1	references.get((item.vios_uuid, item.kind, item.name), [])
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	clean_storage	compare	1	i.vios_uuid in authorized_vios
+#2366	src/hmcpctl/operations/lpar/decommission/storage.py	owned_items	fold	1	partition_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/power.py	caller_power_check.check	compare	1	_lpar_uuid(effect) != uuid
+#2366	src/hmcpctl/operations/lpar/power.py	caller_power_check.check	compare	1	ctx.partition != (system_uuid, uuid)
+#2366	src/hmcpctl/operations/lpar/provisioning/media.py	repository_group	fold	1	str(group.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._legs	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._map_guarded	fold	1	owner.uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._media	fold	1	request.storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._persist	compare	1	profile.uuid != identity.get("profile_uuid")
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_create	fold	1	uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_disk	fold	1	(storage.vg_uuid or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_disk	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_mount	fold	1	self.request.storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_storage	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_upload	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_adapter_identity	fold	1	uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_checked_mapping	fold	1	(mapping_lpar_uuid(matches[0][0]) or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_checked_mapping	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_confirmed_disk	fold	1	(storage.vg_uuid or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_confirmed_disk	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	compare	1	uuid == vios
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	1	(mapping_lpar_uuid(row) or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	1	str(server.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	2	(mapping_lpar_uuid(row) or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_observed_disk	fold	1	storage.vg_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_observed_disk	fold	1	str(row["UUID"]).lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_partition_disks	compare	1	(mapping_lpar_uuid(mapping) or "").lower() != lpar_uuid
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_partition_disks	fold	1	(mapping_lpar_uuid(mapping) or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_partition_disks	fold	1	str(vios.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_root_mappings	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_root_mappings	fold	1	(found.lpar_uuid or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_stamp_state	compare	1	str(e.get("UUID") or "").lower() == lpar_uuid
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_stamp_state	fold	1	str(e.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	boot_problem	compare	1	ctx.partition != (system_uuid, lpar_uuid)
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	boot_problem	fold	1	request.storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.create	fold	1	str(found[0].get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	compare	1	_target_uuid(effect) != storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	compare	1	str(g.get("UUID") or "").lower() == vg_uuid
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	1	(storage.vg_uuid or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	1	str(g.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	2	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.mapping	fold	1	storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.mount	fold	1	request.storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.upload	fold	1	request.storage.vios_uuid.lower()
+#2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	compare	1	str(g.get("UUID") or "").lower() == add["vg_uuid"]
+#2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	fold	1	str(g.get("UUID") or "").lower()
+#2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	reconfigure_body.body	compare	1	(system_uuid, lpar_uuid) != authorized_media.partition
+#2366	src/hmcpctl/operations/lpar/reconfiguration/media.py	recorded_media	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != partition
+#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	compare	1	entry_uuid in parents
+#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	1	parents[entry_uuid]
+#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	1	parents[uuid]
+#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	1	uuid
+#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	2	parents[uuid]
+#2369	src/hmcpctl/client/client_resolution.py	summary_for	fold	1	item["UUID"].lower()
+#2369	src/hmcpctl/client/client_resolution.py	summary_for	fold	1	system_uuid.lower()
+#2369	src/hmcpctl/resource_identity.py	hosts_partition	fold	1	partition_uuid.casefold()
+#2369	src/hmcpctl/resource_identity.py	hosts_partition	fold	1	str(entry.get("UUID") or "").casefold()
+#2369	src/hmcpctl/resource_identity.py	summary_matching	key	1	summary["UUID"]
+#2369	src/hmcpctl/ssh/lpar.py	_match_uuid_name	fold	1	row_uuid.strip().lower()
+#2369	src/hmcpctl/ssh/lpar.py	_match_uuid_name	fold	1	uuid.lower()
+#2370	src/hmcpctl/client/client_lpars.py	LparsMixin.list_logical_partitions	compare	1	bound.system_uuid == system_uuid.casefold()
+#2370	src/hmcpctl/client/client_lpars.py	LparsMixin.list_logical_partitions	fold	1	system_uuid.casefold()
+#2370	src/hmcpctl/client/client_lpars.py	_observer	compare	1	bound.uuid == uuid.casefold()
+#2370	src/hmcpctl/client/client_lpars.py	_observer	fold	1	uuid.casefold()
+#2370	src/hmcpctl/client/client_profiles.py	_validate_parent	fold	1	part.casefold()
+#2370	src/hmcpctl/client/client_profiles.py	_validate_parent	fold	2	part.casefold()
+#2370	src/hmcpctl/client/client_profiles.py	read_native_profile	fold	1	observed_uuid.casefold()
+#2370	src/hmcpctl/client/client_profiles.py	read_native_profile	fold	1	uuid.casefold()
+#2370	src/hmcpctl/client/client_profiles.py	require_fresh_profile	compare	1	before.uuid != after.uuid
+#2370	src/hmcpctl/client/client_storage.py	StorageMixin._guarded_vios	fold	1	vios_uuid.casefold()
+#2370	src/hmcpctl/client/client_storage.py	_find_vios_element	fold	1	vios_uuid.casefold()
+#2370	src/hmcpctl/client/client_storage.py	_mapping_targets_lpar	fold	1	lpar_uuid.casefold()
+#2370	src/hmcpctl/client/client_systems.py	SystemsMixin._quick_all_system_names	fold	1	entry["UUID"].lower()
+#2370	src/hmcpctl/client/client_systems.py	SystemsMixin.get_managed_system	fold	1	entry["UUID"].lower()
+#2370	src/hmcpctl/client/client_systems.py	SystemsMixin.get_managed_system	fold	1	uuid.lower()
+#2370	src/hmcpctl/client/client_systems.py	SystemsMixin.get_managed_system	fold	2	uuid.lower()
+#2370	src/hmcpctl/client/discovery.py	_require_uuid	fold	1	expected.lower()
+#2370	src/hmcpctl/client/discovery.py	_require_uuid	fold	1	value.lower()
+#2370	src/hmcpctl/client/discovery.py	_verify_partition_links	fold	1	system.lower()
+#2370	src/hmcpctl/client/inventory.py	_check_media_detail	fold	1	entry["UUID"].casefold()
+#2370	src/hmcpctl/client/inventory.py	_check_media_detail	fold	1	row["UUID"].casefold()
+#2370	src/hmcpctl/client/inventory.py	_document_rows	fold	1	_scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
+#2370	src/hmcpctl/client/mapping_inventory.py	_client	fold	1	(lpar_uuid_from_href(href) or "").casefold()
+#2370	src/hmcpctl/client/volume_group_inventory.py	_path	fold	1	part.casefold()
+#2370	src/hmcpctl/client/volume_group_inventory.py	_resource	fold	1	_scalar(node, _UOM + "PartitionUUID").casefold()
+#2370	src/hmcpctl/client/volume_group_inventory.py	parsed_inventory	fold	1	_scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_backing_owner	compare	1	uuid != owner
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_backing_owner	compare	1	uuid == linked
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_check_other_backings	fold	1	selected_uuid.casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_inventory_ids	compare	1	uuid in ids
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_inventory_ids	key	1	ids.add(uuid)
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_reconcile_groups	compare	1	uuid in advertised
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_reconcile_groups	key	1	advertised.add(uuid)
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_verify_devices	compare	1	uuid == identity[0]
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	_verify_devices	fold	1	vg_uuid.casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	delete_volume_group.listed	compare	1	vg_uuid.casefold() in uuids
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	delete_volume_group.listed	compare	2	vg_uuid.casefold() in uuids
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	delete_volume_group.listed	fold	1	vg_uuid.casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	delete_volume_group.listed	fold	2	vg_uuid.casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	delete_volume_group.listed	fold	3	vg_uuid.casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	delete_volume_group.listed	fold	4	vg_uuid.casefold()
+#2370	src/hmcpctl/client/volume_group_lifecycle.py	parent_system	fold	1	system_uuid.casefold()
+#2370	src/hmcpctl/documents/storage.py	entry_identity	fold	1	value.casefold()
+#2370	src/hmcpctl/documents/storage.py	select_volume_group	fold	1	uuid.casefold()
+#2370	src/hmcpctl/documents/storage.py	select_volume_group	fold	1	value.casefold()
+#2370	src/hmcpctl/documents/storage.py	unlisted_root_disk	fold	1	entry["UUID"].casefold()
+#2370	src/hmcpctl/documents/storage.py	volume_group_state	fold	1	expected_uuid.casefold()
+#2371	src/hmcpctl/_api_adapter_evidence.py	_check_partition	fold	1	target.uuid.casefold()
+#2371	src/hmcpctl/_api_adapter_evidence.py	_check_partition	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_adapter_evidence.py	_cli_system	fold	1	summary["UUID"].casefold()
+#2371	src/hmcpctl/_api_adapter_evidence.py	_cli_system	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_adapter_evidence.py	_system_mtms	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_check_identity	fold	1	(uuid or "").casefold()
+#2371	src/hmcpctl/_api_inventory.py	_checked_links	fold	1	row.system_uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_checked_links	fold	1	row.uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_contained_profiles	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_contained_profiles	fold	2	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_managed_entry	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_partition	fold	1	(uuid or "").casefold()
+#2371	src/hmcpctl/_api_inventory.py	_partition	fold	1	selector.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_partition_rows	fold	1	row.uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_profile_identity	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_profile_parent	fold	1	(row.uuid or "").casefold()
+#2371	src/hmcpctl/_api_inventory.py	_profile_parent	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_select_partition	fold	1	(item[0].uuid or "").casefold()
+#2371	src/hmcpctl/_api_inventory.py	_select_partition	fold	1	selector.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_summaries	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_system_snapshot	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_media.py	_matches	fold	1	(wire.mapping_lpar_uuid(row) or "").casefold()
+#2371	src/hmcpctl/_api_media.py	delete_optical_media	compare	1	row["UUID"] == uuid
+#2371	src/hmcpctl/_api_network.py	_correlate	compare	1	identity.uuid != expected
+#2371	src/hmcpctl/_api_network.py	_correlate	compare	1	identity.uuid in baseline
+#2371	src/hmcpctl/_api_profile_evidence.py	_backings	fold	1	(mapping_lpar_uuid(mapping) or "").casefold()
+#2371	src/hmcpctl/_api_profile_evidence.py	_backings	fold	1	target.uuid.casefold()
+#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	2	uuid.casefold()
+#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	3	uuid.casefold()
+#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	4	uuid.casefold()
+#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	1	uuid == group
+#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	2	uuid == group
+#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	3	uuid == group
+#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	fold	1	row["UUID"].lower()
+#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	key	1	groups[uuid]
+#2371	src/hmcpctl/_api_storage_mutations.py	_edit	fold	1	group.uuid.lower()
+#2371	src/hmcpctl/_api_storage_mutations.py	_group	compare	1	row["UUID"] == uuid
+#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	compare	1	row["UUID"].lower() != uuid
+#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	fold	1	group.uuid.lower()
+#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	fold	1	row["UUID"].lower()
+#2371	src/hmcpctl/_api_storage_mutations.py	_submit_mapping	fold	1	owner.system_uuid.casefold()
+#2371	src/hmcpctl/_api_submission.py	job_binding.check	fold	1	uuid.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_detail	compare	1	entries[0]["UUID"] != uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_detail	fold	1	uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_entries	fold	1	entry["UUID"].lower()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_entries	key	1	e["UUID"]
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_identity	fold	1	uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_observe	compare	1	p.uuid == uuid
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_provider_uuid	fold	1	part.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_provider_uuid	fold	1	parts[-1].lower()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_provider_uuid	fold	2	part.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	_raise_creation_memory_failure	compare	1	identity.uuid not in admission.preexisting
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	admit_creation_memory	compare	1	e["UUID"] == uuid
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	admit_creation_memory	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	admit_creation_memory	key	1	details[provider.uuid]
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	admit_creation_memory	key	1	details[uuid]
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	admit_creation_memory	key	1	frozenset(e["UUID"] for e in inventory)
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	admit_creation_memory	key	1	set(uuids)
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	confirm_creation_memory_identity	compare	1	e["UUID"] == target.uuid
+#2372	src/hmcpctl/operations/lpar/memory/creation.py	confirm_creation_memory_identity	compare	1	target.uuid in admission.preexisting
+#2372	src/hmcpctl/operations/lpar/memory/current.py	_admit_capacity	fold	1	str(system.get("UUID", "")).lower()
+#2372	src/hmcpctl/operations/lpar/memory/current.py	_admit_capacity	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/current.py	change_lpar_memory	compare	1	await contained_partition(hmc, system_uuid, uuid) != (kind, uuid)
+#2372	src/hmcpctl/operations/lpar/memory/hardware.py	_resource	fold	1	identity.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/hardware.py	_resource	fold	1	uuid.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/move.py	_system_bounds	fold	1	str(entry.get("UUID", "")).lower()
+#2372	src/hmcpctl/operations/lpar/memory/move.py	_system_bounds	fold	1	uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/move.py	move_lpar_memory	fold	1	destination["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/memory/move.py	move_lpar_memory	fold	1	source["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging.py	_resolve_target	compare	1	e["UUID"] == lpar_name_or_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging.py	_resolve_target	fold	1	lpar_name_or_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging.py	switch_lpar_paging_vios	compare	1	p.uuid == expected_current_paging_vios_name_or_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging.py	switch_lpar_paging_vios	fold	1	expected_current_paging_vios_name_or_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_contained_link	fold	1	part.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_contained_link	fold	2	part.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_device	compare	1	uuid == target.uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_device	fold	1	target.uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_provider	compare	1	p.uuid == uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_provider	fold	1	uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_reconcile	key	1	p.uuid
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	_reconcile	key	1	uuid
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	observe_paging	compare	1	entry["UUID"] == target.uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	observe_paging	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	observe_paging	fold	1	target.uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/paging_observation.py	observe_paging	fold	2	target.uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/persistent.py	_same_volume	fold	1	target.uuid.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/persistent.py	_same_volume	fold	1	v.uuid.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/persistent.py	_select	fold	1	selector.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/persistent.py	_select	fold	1	v.uuid.casefold()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_context	fold	1	observed.lower()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_context	fold	1	str(uuid).lower()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_context	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_context	fold	1	uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_context	fold	2	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_identity	fold	1	context["system_uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/memory/statistics.py	_identity	fold	1	context["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	compare	1	UUID(actual.uuid) != UUID(target.uuid)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	compare	1	UUID(uuid) in members
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	key	1	UUID(member)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	parse	1	UUID(actual.uuid)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	parse	1	UUID(member)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	parse	1	UUID(target.uuid)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	assignment_readback	parse	1	UUID(uuid)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	pool_source	compare	1	UUID(observed["uuid"]) != UUID(uuid)
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	pool_source	parse	1	UUID(observed["uuid"])
+#2372	src/hmcpctl/operations/lpar/processor_pool.py	pool_source	parse	1	UUID(uuid)
+#2372	src/hmcpctl/operations/lpar/processors/current.py	change_lpar_processors	compare	1	await observation.contained_partition(hmc, system_uuid, uuid) != (\n            kind,\n            uuid,\n        )
+#2372	src/hmcpctl/operations/lpar/processors/current.py	change_lpar_processors	compare	1	await observation.contained_partition(hmc, system_uuid, uuid) != (kind, uuid)
+#2372	src/hmcpctl/operations/lpar/processors/current.py	change_lpar_processors	fold	1	str(capacity["uuid"]).lower()
+#2372	src/hmcpctl/operations/lpar/processors/current.py	change_lpar_processors	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/processors/current.py	change_lpar_processors	fold	2	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/processors/current.py	change_lpar_processors	fold	3	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	_postconditions	fold	1	after["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	_postconditions	fold	1	before["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	_read_endpoint	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	_same_identity	fold	1	left[1]["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	_same_identity	fold	1	right[1]["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	1	destination["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	1	source["uuid"].lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	1	str(a["uuid"]).lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	1	str(b["uuid"]).lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	1	str(c["uuid"]).lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	1	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	2	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/processors/move.py	move_lpar_processors	fold	3	system_uuid.lower()
+#2372	src/hmcpctl/operations/lpar/sharing.py	_observation	compare	1	UUID(observed["uuid"]) != UUID(uuid)
+#2372	src/hmcpctl/operations/lpar/sharing.py	_observation	parse	1	UUID(observed["uuid"])
+#2372	src/hmcpctl/operations/lpar/sharing.py	_observation	parse	1	UUID(uuid)
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	_system_resource	fold	1	str(system.get("UUID")).casefold()
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	_system_resource	fold	1	system_uuid.casefold()
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	capacity_evidence	fold	1	uuid.casefold()
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	capacity_evidence	fold	2	uuid.casefold()
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	capacity_evidence	fold	3	uuid.casefold()
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	capacity_evidence	fold	4	uuid.casefold()
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	update_shared_processor_pool	compare	1	result.pool.uuid != target.uuid
+#2372	src/hmcpctl/operations/systems/processor_pool_update.py	update_shared_processor_pool	compare	1	result.system_uuid != system
+#2373	src/hmcpctl/operations/lpar/activation.py	_require_contained_partition_profile	fold	1	partition_profile_uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/activation.py	_require_contained_partition_profile	fold	1	str(profile.get("UUID") or "").casefold()
+#2373	src/hmcpctl/operations/lpar/boot_order.py	_boot_result	fold	1	lpar_uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/boot_order.py	set_lpar_boot_order	compare	1	observed["lpar_uuid"] != before["lpar_uuid"]
+#2373	src/hmcpctl/operations/lpar/boot_order.py	set_lpar_boot_order	fold	1	lpar_uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/handoff.py	prepare_handoff	fold	1	str(entry["UUID"]).lower()
+#2373	src/hmcpctl/operations/lpar/handoff.py	release_handoff	fold	1	str(entry["UUID"]).lower()
+#2373	src/hmcpctl/operations/lpar/ownership.py	_observed_system_pair	fold	1	uuid.lower()
+#2373	src/hmcpctl/operations/lpar/ownership.py	_require_observed_system	compare	1	uuid in systems
+#2373	src/hmcpctl/operations/lpar/ownership.py	_require_observed_system	key	1	systems.get(system_uuid)
+#2373	src/hmcpctl/operations/lpar/ownership.py	_require_observed_system	key	1	systems[uuid]
+#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	compare	1	witness.lpar_uuid == lpar_uuid.lower()
+#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	compare	1	witness.system_uuid != system_uuid.lower()
+#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	fold	1	lpar_uuid.lower()
+#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	fold	1	system_uuid.lower()
+#2373	src/hmcpctl/operations/lpar/ownership.py	stamp_created_lpar_ownership	compare	1	system_name == system_uuid
+#2373	src/hmcpctl/operations/lpar/power.py	_match	fold	1	str(entry.get("UUID") or "").lower()
+#2373	src/hmcpctl/operations/lpar/power.py	_resolve_and_authorize_power_target	fold	1	str(entry["UUID"]).lower()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_check_fresh_profile_entry	fold	1	uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_check_profile_identity_fields	fold	1	uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_choose	fold	1	r.uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_choose	fold	1	selector.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_delete_eligible	fold	1	profile.uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_fresh_profile_feed	key	1	names[uuid]
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_matches_save_xml	key	1	job["TargetUuid"]
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_profile_ids	fold	1	v.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_recovery	compare	1	recovery.uuid == before.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_same_identity	compare	1	before.uuid == after.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_saved_profile	fold	1	after.uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_saved_profile	fold	2	after.uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_target	compare	1	entry.get("UUID") != uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_target	fold	1	e["UUID"].casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	_target	fold	1	partition.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	compare	1	r.uuid != before.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	1	r.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	2	r.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	3	r.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	4	r.uuid
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	save_current_partition_profile	fold	1	r.uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/profiles/core.py	update_partition_profile	compare	1	r.uuid != before.uuid
+#2373	src/hmcpctl/operations/lpar/security_policy.py	_policy_snapshot	fold	1	str((entry or {}).get("UUID", "")).casefold()
+#2373	src/hmcpctl/operations/lpar/security_policy.py	_policy_snapshot	fold	1	uuid.casefold()
+#2373	src/hmcpctl/operations/lpar/security_policy.py	configure_lpar_security_policy	compare	1	await resolver(hmc, partition, system_name_or_uuid=system_uuid) != uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	compare	1	m.partition_uuid not in after
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	compare	1	m.partition_uuid not in before
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	1	after[m.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	1	before[m.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	2	after[m.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	2	before[m.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	3	after[m.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	4	after[m.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_activation_invariants	key	1	phase.entries[member.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_admit	key	1	m.partition_uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_admit	key	1	phase.entries[uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_contrary	compare	1	actual == fact["profile_uuid"] != member.profile_uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_facts	compare	1	p["UUID"] == actual
+#2373	src/hmcpctl/operations/systems/profiles.py	_facts	compare	1	p["UUID"] == member.profile_uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_facts	key	1	phase.entries[member.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_facts	key	1	result[member.partition_uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_member_observations	key	1	after.get(member.partition_uuid)
+#2373	src/hmcpctl/operations/systems/profiles.py	_member_observations	key	1	before.get(member.partition_uuid)
+#2373	src/hmcpctl/operations/systems/profiles.py	_metadata	compare	1	before_snapshot.system_uuid == after_snapshot.system_uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, new, member) == member.profile_uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, old, member) != member.profile_uuid
+#2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	entry.get("UUID") != system
+#2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	uuid in entries
+#2373	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	entries[uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	compare	1	pair.profile in (p["UUID"], _text(p["Resource"]["ProfileName"]))
+#2373	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	key	1	seen.add(uuid)
+#2373	src/hmcpctl/operations/systems/profiles.py	_stable	key	1	members[uuid]
+#2373	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	cells["uuid"].casefold()
+#2373	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	identity["uuid"].casefold()
+#2373	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	str((entry or {}).get("UUID", "")).casefold()
+#2373	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/configuration.py	_role_resource	fold	1	str((entry or {}).get("UUID", "")).casefold()
+#2374	src/hmcpctl/operations/lpar/configuration.py	_role_resource	fold	1	uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/configuration.py	configure_lpar_settings	fold	1	uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/core.py	_created_legacy_settings_step	fold	1	entry["UUID"].lower()
+#2374	src/hmcpctl/operations/lpar/creation/core.py	_created_legacy_settings_step	fold	1	uuid.lower()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	_inventory	fold	1	t.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	_same_identity	fold	1	left.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	_same_identity	fold	1	right.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	admit_serial_creation	fold	1	peer.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	admit_serial_creation	fold	1	t.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	confirm_serial_created	fold	1	t.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	confirm_serial_created	fold	1	target.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	confirm_serial_created	fold	2	target.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	serial_creation_step	fold	1	local.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/serial.py	serial_creation_step	fold	1	peer.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/vscsi.py	admit_vscsi_creation	fold	1	selected.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/creation/vscsi.py	admit_vscsi_creation	fold	1	t.uuid.casefold()
+#2374	src/hmcpctl/operations/lpar/plan.py	_Evaluator._qualifying	fold	1	group.uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	_Evaluator._qualifying	fold	1	storage.vg_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	_Evaluator._vioses	fold	1	vios.uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	_resolve	fold	1	candidate.uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	_resolve	fold	1	uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	plan_digest	fold	1	targets.system.uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	plan_digest	fold	1	targets.vios.uuid.lower()
+#2374	src/hmcpctl/operations/lpar/plan.py	plan_digest	fold	1	targets.volume_group.uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskPatch._distinct	fold	1	d.vios_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_disk_plan	fold	1	d.vios_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_mapping_ids	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_mapping_ids	fold	1	(found.lpar_uuid or "").lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_other_names	compare	1	str(entry.get("UUID") or "").lower() != lpar_uuid
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_other_names	fold	1	str(entry.get("UUID") or "").lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	compare	1	str(g.get("UUID") or "").lower() == vg_uuid
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	fold	1	item.vg_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	fold	1	item.vios_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	fold	1	str(g.get("UUID") or "").lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	key	1	claimed.get(vg_uuid, 0)
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	key	1	claimed[vg_uuid]
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	key	2	claimed[vg_uuid]
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_detach	fold	1	item.vios_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_resolve	fold	1	lpar_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	disk_vios_uuids	fold	1	item.vios_uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	InstallerMedia.check_plan	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != self.partition
+#2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	root_disk_path	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
+#2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	root_disk_path	fold	1	(found.lpar_uuid or "").lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	_adapter	fold	1	uuid.lower()
+#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	_listed	compare	1	a["adapter_uuid"] == uuid
+#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	_matches	compare	1	a["adapter_uuid"] not in baseline
+#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	observed_networks	compare	1	item["adapter_uuid"] in uuids
+#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	observed_networks	compare	1	uuid in uuids
+#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	observed_networks	key	1	a["adapter_uuid"]
+#2375	src/hmcpctl/operations/inventory/logical.py	read_inventory	compare	1	candidate.uuid == start[0]
+#2375	src/hmcpctl/operations/inventory/logical.py	read_inventory	key	1	c.uuid
+#2375	src/hmcpctl/operations/inventory/utilization.py	_profile_claim	fold	1	str(profile.get("UUID") or "").casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	_observe	fold	1	current_uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	_observe	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	_partition	fold	1	str(entry.get("UUID", "")).casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	_partition	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	_system	fold	1	str(entry.get("UUID", "")).casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	_system	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	set_lpar_accelerator_qos	fold	1	fresh_uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/accelerator.py	set_lpar_accelerator_qos	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/affinity_group.py	created_affinity_group_step	fold	1	str((fresh or {}).get("UUID", "")).casefold()
+#2375	src/hmcpctl/operations/lpar/affinity_group.py	created_affinity_group_step	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/lpar/inspect.py	_partition	fold	1	system_uuid.lower()
+#2375	src/hmcpctl/operations/lpar/inspect.py	inspect_lpar	fold	1	str(entry["UUID"]).lower()
+#2375	src/hmcpctl/operations/lpar/observation.py	contained_partition	fold	1	selector.lower()
+#2375	src/hmcpctl/operations/lpar/observation.py	contained_partition	fold	1	uuid.lower()
+#2375	src/hmcpctl/operations/lpar/observation.py	partition_snapshot	fold	1	str(entry.get("UUID", "")).lower()
+#2375	src/hmcpctl/operations/lpar/observation.py	partition_snapshot	fold	1	uuid.lower()
+#2375	src/hmcpctl/operations/storage/resources.py	_links_disk	fold	1	vg_uuid.lower()
+#2375	src/hmcpctl/operations/storage/resources.py	_names_disk_inline	fold	1	vg_uuid.lower()
+#2375	src/hmcpctl/operations/storage/resources.py	selected_group	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/storage/resources.py	selected_group	fold	1	value.casefold()
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	compare	1	row["UUID"] == system
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	compare	1	uuid == selector.casefold()
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	compare	1	uuid in seen
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	compare	1	volume_group_lifecycle.vios_identity(detail) != (uuid, name, owner)
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	fold	1	row["UUID"].casefold()
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	fold	1	selector.casefold()
+#2375	src/hmcpctl/operations/storage/volume_groups.py	_target	key	1	seen.add(uuid)
+#2375	src/hmcpctl/operations/systems/fleet.py	_stopped_operating	compare	1	summary.get("UUID") == uuid
+#2375	src/hmcpctl/operations/templates/core.py	_new_lpar_from_snapshots	compare	1	entry["UUID"] == new_uuid
+#2375	src/hmcpctl/operations/templates/core.py	_snapshot_uuids	key	1	uuids.add(uuid)
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_identity	fold	1	identity.casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_inventory	fold	1	entry["UUID"].casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_observation	compare	1	identity == adapter_uuid
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_observation	fold	1	entry["UUID"].casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_observation	fold	2	entry["UUID"].casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_observation	key	1	new.get(adapter_uuid)
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_observation	key	1	old[adapter_uuid]
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_parent	compare	1	str(entry.get("UUID", "")).casefold() != lpar_uuid
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_parent	fold	1	str(entry.get("UUID", "")).casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_system	compare	1	identity.casefold() == system_uuid
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_system	fold	1	identity.casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_system	fold	2	identity.casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	_network_update_system	fold	3	identity.casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	get_adapter	fold	1	adapter_uuid.casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	get_adapter	fold	1	str(entry.get("UUID") or "").casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	update_network_adapter	compare	1	adapter_uuid not in inventory
+#2375	src/hmcpctl/operations/virtualization/adapters.py	update_network_adapter	fold	1	adapter_uuid.casefold()
+#2375	src/hmcpctl/operations/virtualization/adapters.py	update_network_adapter	key	1	inventory[adapter_uuid]
+#2375	src/hmcpctl/operations/virtualization/adapters.py	update_network_adapter	key	2	inventory[adapter_uuid]
+#2376	scripts/live_capture_sweep.py	resolve_system	compare	1	system.lower() == uuid
+#2376	scripts/live_capture_sweep.py	resolve_system	fold	1	system.lower()
+#2376	scripts/live_test/arms/bare_cec.py	<module>	pattern	1	r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\\Z"
+#2376	scripts/live_test/arms/bare_cec.py	_activation_profile_uuid	pattern	1	_UUID_AT_END.search(href)
+#2376	scripts/live_test/arms/bare_cec.py	_identity_matches	compare	1	observed.lpar_uuid == fixture.lpar_uuid
+#2376	scripts/live_test/arms/connectivity.py	_discover_partitions	compare	1	lpar_uuid != artifacts.lp3_uuid
+#2376	scripts/live_test/arms/connectivity.py	_discover_system	compare	1	listed_uuids == feed
+#2376	scripts/live_test/arms/connectivity.py	_uuids	fold	1	uuid.lower()
+#2376	scripts/live_test/arms/lpar_config.py	<module>	pattern	1	r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\\Z"
+#2376	scripts/live_test/arms/lpar_config.py	_profile_uuid	pattern	1	_UUID_AT_END.search(href)
+#2376	scripts/live_test/arms/lpar_config.py	_rename_case	fold	1	(_uuid_of(data) or "").lower()
+#2376	scripts/live_test/arms/lpar_config.py	_rename_case	fold	1	(run.uuid or "").lower()
+#2376	scripts/live_test/arms/metrics.py	_document_assertions	fold	1	str(info.get("uuid", "")).lower()
+#2376	scripts/live_test/arms/metrics.py	_document_assertions	fold	1	system_uuid.lower()
+#2376	scripts/live_test/arms/metrics.py	_link_assertions	fold	1	system_uuid.lower()
+#2376	scripts/live_test/arms/metrics.py	_template_get_assertions	fold	1	str(uuid or "").lower()
+#2376	scripts/live_test/arms/metrics.py	_template_get_assertions	fold	1	template_uuid.lower()
+#2376	scripts/live_test/baseline.py	_validate_relationships	key	1	(row["vios_id"], row["uuid"])
+#2376	scripts/live_test/packets.py	_uuid	fold	1	value.casefold()
+#2376	scripts/live_test/recovery/baseline.py	round2_inputs_from_document	compare	1	core_uuid != artifacts.get("lp3_uuid")
+#2380	scripts/live_test/arms/lpar_boot_start.py	admit	key	1	baseline["partitions"].get(c["uuid"])
+#2380	scripts/live_test/arms/lpar_boot_start.py	admit	key	1	baseline["partitions"].get(target["uuid"])
+#2380	scripts/live_test/arms/lpar_boot_start.py	identity	compare	1	str(uuid.UUID(c["uuid"])) != c["uuid"]
+#2380	scripts/live_test/arms/lpar_boot_start.py	identity	parse	1	uuid.UUID(c["uuid"])
+#2380	scripts/live_test/arms/lpar_boot_start.py	protected_boot	key	1	result["partitions"][p["boot_target"]["uuid"]]
+#2380	scripts/live_test/arms/lpar_boot_start.py	protected_boot	key	2	result["partitions"][p["boot_target"]["uuid"]]
+#2380	scripts/live_test/arms/lpar_boot_start.py	recover	compare	1	target["uuid"] in document["baseline"]["partitions"]
+#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	compare	1	(system or {}).get("UUID", "").lower() != p["system_uuid"]
+#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	fold	1	(system or {}).get("UUID", "").lower()
+#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	key	1	partitions[target["uuid"]]
+#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	parse	1	uuid.UUID(raw_uid)
+#2380	scripts/live_test/arms/lpar_boot_start.py	stamp_fixture	compare	1	str((fresh or {}).get("UUID", "")).lower() != entry["identity"]["uuid"]
+#2380	scripts/live_test/arms/lpar_boot_start.py	stamp_fixture	fold	1	str((fresh or {}).get("UUID", "")).lower()
+#2380	scripts/live_test/arms/lpar_boot_start.py	validate_packet	compare	1	str(uuid.UUID(p["system_uuid"])) != p["system_uuid"]
+#2380	scripts/live_test/arms/lpar_boot_start.py	validate_packet	parse	1	uuid.UUID(p["system_uuid"])
+#2380	scripts/live_test/arms/lpar_power.py	_complete_mapping_proof	fold	1	(decoded.lpar_uuid or "").casefold()
+#2380	scripts/live_test/arms/lpar_power.py	_complete_mapping_proof	fold	1	(run.p_uuid or "").casefold()
+#2380	scripts/live_test/arms/lpar_power.py	_create_cases	compare	1	lpar_config._uuid_of(again) == run.a_uuid
+#2380	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	1	client_uuid.casefold()
+#2380	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	1	run.vios.uuid.casefold()
+#2380	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	2	client_uuid.casefold()
+#2380	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	(run.p_uuid or "").lower()
+#2380	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	client_uuid.lower()
+#2380	scripts/live_test/arms/netboot_jobs.py	_check_discovery	fold	1	fixture.profile_uuid.lower()
+#2380	scripts/live_test/arms/netboot_jobs.py	check_directed_echo	fold	1	fixture.profile_uuid.lower()
+#2380	scripts/live_test/arms/partition_profile_contract.py	Native.read_profile	fold	1	profile_uuid.lower()
+#2380	scripts/live_test/arms/partition_profile_contract.py	Native.snapshot	compare	1	system["UUID"] != self.packet["system_uuid"]
+#2380	scripts/live_test/arms/partition_profiles.py	_baseline	compare	1	p["uuid"] not in old
+#2380	scripts/live_test/arms/partition_profiles.py	_baseline	compare	1	uuid not in new
+#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	1	new[uuid]
+#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	1	p["uuid"]
+#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	2	new[uuid]
+#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	2	p["uuid"]
+#2380	scripts/live_test/arms/partition_profiles.py	_check_fresh_save	compare	1	fresh != [outcome["profile_uuid"]]
+#2380	scripts/live_test/arms/partition_profiles.py	_check_fresh_save	fold	1	row["uuid"].casefold()
+#2380	scripts/live_test/arms/partition_profiles.py	_check_profile_witness	fold	1	row["uuid"].casefold()
+#2380	scripts/live_test/arms/partition_profiles.py	_check_profile_witness	fold	1	uuid.casefold()
+#2380	scripts/live_test/arms/partition_profiles.py	_matches	fold	1	selector.casefold()
+#2380	scripts/live_test/arms/partition_profiles.py	_matches	fold	1	uuid.casefold()
+#2380	scripts/live_test/arms/partition_profiles.py	check_read	compare	1	data.get("partition_uuid") != before["partition"]
+#2380	scripts/live_test/arms/partition_profiles.py	check_read	compare	1	data.get("system_uuid") != before["system"]
+#2380	scripts/live_test/arms/product_netboot.py	<module>	pattern	1	r"^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
+#2380	scripts/live_test/arms/product_netboot.py	_check_profile	compare	1	row.get("UUID") == str(f.profile_uuid)
+#2380	scripts/live_test/arms/product_netboot.py	_inventory	compare	1	(\n        mapping["id"],\n        mapping["lpar_uuid"],\n        mapping["backing_kind"],\n        mapping["backing_name"],\n    ) != (f.mapping_id, str(f.partition), "VirtualDisk", f.disk)
+#2380	scripts/live_test/arms/product_netboot.py	_inventory	compare	1	peer[\n        "remote_vios_uuid"\n    ] != str(f.vios)
+#2380	scripts/live_test/arms/profile_contract_run.py	cleanup	compare	1	e["UUID"] == entry["UUID"]
+#2380	scripts/live_test/arms/profile_contract_run.py	fixture	compare	1	entry["UUID"] != uuid
+#2380	scripts/live_test/arms/profile_contract_run.py	recover	compare	1	e["UUID"] == journal.get("fixture_uuid")
+#2380	scripts/live_test/arms/profile_contract_run.py	stable	compare	1	e["UUID"] != fixture_uuid
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_check_inventory	compare	1	e["UUID"] == record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_check_validation	compare	1	e["UUID"] == r["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	compare	1	fact["partition"]["UUID"] != uuid
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	key	1	e["UUID"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	key	1	set(uuids)
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_create_fixture	compare	1	e["UUID"] == prior["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_create_fixture	compare	1	e["UUID"] == record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_create_fixture	compare	1	e["UUID"] not in known_ids | {entry["UUID"]}
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_create_fixture	key	1	entry["UUID"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_create_fixture	key	1	r["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_create_profile	compare	1	e["UUID"] == record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_observe	compare	1	(system or {}).get("UUID") != b["system_uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_observe	fold	1	e["UUID"].casefold()
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_observe	fold	1	p["UUID"].casefold()
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_owned	compare	1	entry["UUID"] != record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_same_fixture_facts	compare	1	fact["partition"]["UUID"] != record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_stop	compare	1	e["UUID"] == record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_stop	compare	2	e["UUID"] == record["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_validate	compare	1	e["UUID"] == r["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	facts	compare	1	e["UUID"] == rec["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	guard	compare	1	e["UUID"] in known
+#2380	scripts/live_test/arms/system_profile_activation_source.py	guard	compare	1	e["UUID"] not in known
+#2380	scripts/live_test/arms/system_profile_activation_source.py	guard	key	1	known[e["UUID"]]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	guard	key	1	r["uuid"]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	recover	compare	1	e["UUID"] not in known
+#2380	scripts/live_test/arms/system_profile_activation_source.py	recover	compare	1	entry["UUID"] in known
+#2380	scripts/live_test/arms/system_profile_activation_source.py	recover	key	1	known[entry["UUID"]]
+#2380	scripts/live_test/arms/system_profile_activation_source.py	recover	key	1	r["uuid"]
+#2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	member["partition_uuid"].casefold()
+#2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	member["profile_uuid"].casefold()
+#2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	p["UUID"].casefold()
+#2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	str(p.get("UUID", "")).casefold()
+#2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	2	str(p.get("UUID", "")).casefold()
+#2380	scripts/live_test/arms/system_profile_source.py	validate_packet	fold	1	m["partition_uuid"].casefold()
+#2380	scripts/live_test/arms/system_profiles.py	activation_baseline	key	1	item["stable"][3][member["partition_uuid"]]
+#2380	scripts/live_test/arms/system_profiles.py	exercise_system_profiles	compare	1	listing.get("system_uuid") == system
+#2380	scripts/live_test/arms/system_profiles.py	snapshot	key	1	phase.entries[member.partition_uuid]
+#2380	scripts/live_test/arms/system_profiles.py	validate_finished	compare	1	listing.get("system_uuid") != before["system_uuid"]
+#2380	scripts/live_test/arms/system_profiles.py	validate_finished	compare	1	outcome.get("system_uuid")\n            != artifacts.system_profile_baseline["before"]["system_uuid"]
+#2381	scripts/live_test/arms/accelerator_qos.py	_canonical_uuid	fold	1	value.lower()
+#2381	scripts/live_test/arms/accelerator_qos.py	admit	compare	1	_canonical_uuid(entry.get("UUID")) != uuid
+#2381	scripts/live_test/arms/accelerator_qos.py	admit	compare	1	_canonical_uuid(system_entry.get("UUID")) != system_uuid
+#2381	scripts/live_test/arms/accelerator_qos.py	admit	fold	1	selector.casefold()
+#2381	scripts/live_test/arms/accelerator_qos.py	admit	fold	1	uuid.casefold()
+#2381	scripts/live_test/arms/accelerator_qos.py	before_effect	compare	1	(system_uuid, system_name) != (baseline["system_uuid"], baseline["system"])
+#2381	scripts/live_test/arms/accelerator_qos.py	recover_document	compare	1	uuid != baseline["system_uuid"]
+#2381	scripts/live_test/arms/creation_memory.py	_canonical	fold	1	value.lower()
+#2381	scripts/live_test/arms/creation_memory.py	_current_system	compare	1	actual != state.artifacts.creation_memory["system_uuid"]
+#2381	scripts/live_test/arms/creation_memory.py	_delete	compare	1	_canonical(_uuid_of(r)) != j["uuid"]
+#2381	scripts/live_test/arms/creation_memory.py	_identity	compare	1	_canonical(_uuid_of(r)) == j["uuid"]
+#2381	scripts/live_test/arms/creation_memory.py	_identity	compare	1	r["uuid"] == j["uuid"]
+#2381	scripts/live_test/arms/creation_memory.py	_oracle	compare	1	native.uuid != selected[0].uuid
+#2381	scripts/live_test/arms/creation_memory_layout.py	_canonical_uuid	fold	1	value.lower()
+#2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	journal["system_uuid"] != system_uuid
+#2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	journal["vios_uuid"] != returned_uuid
+#2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	row["uuid"] == returned_uuid
+#2381	scripts/live_test/arms/creation_memory_layout.py	_identity	compare	1	_canonical_uuid(_uuid_of(entry)) != identity
+#2381	scripts/live_test/arms/creation_memory_layout.py	_vios_baseline	key	1	row["uuid"]
+#2381	scripts/live_test/arms/creation_memory_layout.py	_vios_fixture	compare	1	row["uuid"] == identity
+#2381	scripts/live_test/arms/lpar_hardware_memory.py	_read	compare	1	_uuid_of(entry) != run.uuid
+#2381	scripts/live_test/arms/memory_move.py	admit	compare	1	peers[0]["uuid"] == peers[1]["uuid"]
+#2381	scripts/live_test/arms/memory_quantities.py	_read_current	fold	1	str(data.get("UUID", "")).casefold()
+#2381	scripts/live_test/arms/memory_quantities.py	_read_current	fold	1	str(run.uuid).casefold()
+#2381	scripts/live_test/arms/paging_switchover.py	_baseline	compare	1	before.current_native.uuid != expected.lower()
+#2381	scripts/live_test/arms/paging_switchover.py	_baseline	compare	1	before.target.uuid != selector.lower()
+#2381	scripts/live_test/arms/paging_switchover.py	_baseline	fold	1	expected.lower()
+#2381	scripts/live_test/arms/paging_switchover.py	_baseline	fold	1	selector.lower()
+#2381	scripts/live_test/arms/paging_switchover.py	_decode_before	key	1	provider.uuid
+#2381	scripts/live_test/arms/paging_switchover.py	_decode_before	key	1	uuid
+#2381	scripts/live_test/arms/paging_switchover.py	_decode_before	key	2	provider.uuid
+#2381	scripts/live_test/arms/paging_switchover.py	exercise_paging_switchover	compare	1	current.uuid != expected.lower()
+#2381	scripts/live_test/arms/paging_switchover.py	exercise_paging_switchover	fold	1	expected.lower()
+#2381	scripts/live_test/arms/processor_move.py	_peers	fold	1	peers[0]["uuid"].lower()
+#2381	scripts/live_test/arms/processor_move.py	_peers	fold	1	peers[1]["uuid"].lower()
+#2381	scripts/live_test/arms/processor_move.py	_same	fold	1	left.lower()
+#2381	scripts/live_test/arms/processor_move.py	_same	fold	1	right.lower()
+#2381	scripts/live_test/arms/processor_pool.py	_round_trip	compare	1	observed.uuid != original.uuid
+#2381	scripts/live_test/arms/processor_pool.py	recover	compare	1	data.get("system_uuid") != baseline["system_uuid"]
+#2381	scripts/live_test/arms/processor_quantities.py	_admit_fixture	fold	1	str((system or {}).get("UUID", "")).lower()
+#2381	scripts/live_test/arms/processor_quantities.py	_admit_fixture	fold	1	system_uuid.lower()
+#2381	scripts/live_test/arms/processor_quantities.py	_read_current	fold	1	str(data.get("UUID", "")).casefold()
+#2381	scripts/live_test/arms/processor_quantities.py	_read_current	fold	1	str(run.uuid).casefold()
+#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	1	observed["uuid"].casefold()
+#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	1	str(item.get("UUID")).casefold()
+#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	1	str(run.uuid).casefold()
+#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	2	str(run.uuid).casefold()
+#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	3	str(run.uuid).casefold()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	compare	1	row["uuid"] != row["uuid"].lower()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	fold	1	item.lower()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	fold	1	row["uuid"].lower()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	key	1	r["uuid"]
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	compare	1	row["uuid"] != row["uuid"].lower()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	fold	1	identity.lower()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	fold	1	row["uuid"].lower()
+#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	key	1	r["uuid"]
+#2381	scripts/live_test/recovery/memory.py	check_creation_memory	compare	1	creation_memory._canonical(lpar_config._uuid_of(entry)) != j["system_uuid"]
+#2381	scripts/live_test/recovery/memory.py	check_creation_memory	compare	1	r["uuid"] == j["uuid"]
+#2381	scripts/live_test/recovery/memory.py	check_creation_memory	key	1	r["uuid"]
+#2381	scripts/live_test/recovery/memory.py	check_creation_memory_layout	compare	1	creation_memory_layout._canonical_uuid(lpar_config._uuid_of(entry))\n        != journal["system_uuid"]
+#2382	scripts/live_test/arms/detach_probe.py	_Probe.context	compare	1	await power._adopt(self.client, self.state, run, run.p_name) != run.p_uuid
+#2382	scripts/live_test/arms/detach_probe.py	_Probe.cycle	fold	1	run.p_uuid.lower()
+#2382	scripts/live_test/arms/lpar_reconfigure.py	_mapped_here	fold	1	(run.uuid or "").lower()
+#2382	scripts/live_test/arms/lpar_reconfigure.py	_mapped_here	fold	1	str(entry.get("lpar_uuid") or "").lower()
+#2382	scripts/live_test/arms/storage.py	_verify_pool_read	fold	1	str(data.get("UUID", "")).casefold()
+#2382	scripts/live_test/arms/storage_lifecycle.py	_Lifecycle.mapped_disk_refusal	pattern	1	r"'(?:https?://[^/'\\s]+)?/rest/api/uom/(?:ManagedSystem/[\\da-fA-F-]{36}/)?"\n            rf"LogicalPartition/(?i:{re.escape(self.lpar_uuid)})'"
+#2382	scripts/live_test/arms/storage_lifecycle.py	_Scenario.names_partition	fold	1	self.lpar_uuid.casefold()
+#2382	scripts/live_test/arms/storage_lifecycle.py	applied_client	fold	1	uuid.lower()
+#2382	scripts/live_test/arms/vios_ame_source.py	_history_matches	compare	1	actual.get("uuid") != identity
+#2382	scripts/live_test/arms/vios_ame_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]
+#2382	scripts/live_test/arms/vios_backup.py	<module>	pattern	1	r"[0-9A-Fa-f-]{36}"
+#2382	scripts/live_test/arms/vios_backup.py	_Arm.preconditions	pattern	1	_UUID.fullmatch(uuid)
+#2382	scripts/live_test/arms/vios_backup.py	_mapping_keys	key	1	frozenset(\n        (m.get("id"), m.get("lpar_uuid"), m.get("backing_kind"), m.get("backing_name"))\n        for m in data\n    )
+#2382	scripts/live_test/arms/vios_boot_source.py	_cleanup	compare	1	ident["vios_uuid"] in restored["stable"]["vios"]
+#2382	scripts/live_test/arms/vios_boot_source.py	_detail_identity	compare	1	observed != ident["vios_uuid"]
+#2382	scripts/live_test/arms/vios_boot_source.py	_detail_identity	key	1	b1["vios"][ident["vios_uuid"]]
+#2382	scripts/live_test/arms/vios_boot_source.py	_history_matches	compare	1	ident["vios_uuid"] not in b0["vios"]
+#2382	scripts/live_test/arms/vios_boot_source.py	parse_native_header	compare	1	_uuid(cells["uuid"]) != _uuid(identity["vios_uuid"])
+#2382	scripts/live_test/arms/vios_boot_source.py	recover	compare	1	document["fixture"]["vios_uuid"] not in current["stable"]["vios"]
+#2382	scripts/live_test/arms/vios_boot_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]
+#2382	scripts/live_test/arms/vmedia.py	_owns_repository	compare	1	state.artifacts.vmedia_vg_uuid == vg
+#2382	scripts/live_test/st42_identity.py	_cli_vios	fold	1	uid.lower()
+#2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	groups.get(release.group) != group.uuid
+#2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	owners != [group.uuid]
+#2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	uid == group.uuid
+#2382	scripts/live_test/st42_lifecycle.py	recover	compare	1	row["group"]["uuid"] in snapshot.groups.values()
+#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	compare	1	vg_uuid.lower() != self.group.uuid
+#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	compare	1	vios_uuid.lower() != self.target.vios_uuid
+#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	fold	1	vg_uuid.lower()
+#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	fold	1	vios_uuid.lower()
+#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_peers	fold	1	system_uuid.casefold()
+#2382	scripts/live_test/st42_native.py	_canonical_route	fold	1	part.lower()
+#2382	scripts/live_test/vios_source_support.py	_profile_links	compare	1	_uuid(bits[5]) != parent
+#2382	scripts/live_test/vios_source_support.py	_system	compare	1	identity != p["system"]["uuid"]
+#2383	scripts/live_test/arms/dedicated_pcie.py	_created_despite_failure	pattern	1	r"'UUID':\\s*'([0-9A-Fa-f-]{36})'"
+#2383	scripts/live_test/arms/dedicated_pcie.py	_fixture_creation_identity	pattern	1	r"'UUID':\\s*'([0-9A-Fa-f-]{36})'"
+#2383	scripts/live_test/arms/dedicated_pcie.py	cleanup_dedicated	compare	1	final.lpar_uuid != fixture.lpar_uuid
+#2383	scripts/live_test/arms/dedicated_pcie.py	cleanup_dedicated	compare	1	observed.lpar_uuid != fixture.lpar_uuid
+#2383	scripts/live_test/arms/ethernet_update.py	configured	key	1	inventory[packet["adapter_uuid"]]
+#2383	scripts/live_test/arms/ethernet_update.py	snapshot	compare	1	packet["adapter_uuid"] not in inventory
+#2383	scripts/live_test/arms/ethernet_update.py	snapshot	compare	1	str(console.get("UUID", "")).casefold() != packet["hmc_uuid"]
+#2383	scripts/live_test/arms/ethernet_update.py	snapshot	fold	1	str(console.get("UUID", "")).casefold()
+#2383	scripts/live_test/arms/ethernet_update.py	snapshot	key	1	inventory.get(packet["adapter_uuid"])
+#2383	scripts/live_test/arms/ethernet_update.py	validate_snapshot	compare	1	value["hmc_uuid"] != bound["hmc_uuid"]
+#2383	scripts/live_test/arms/ethernet_update.py	validate_snapshot	key	1	inventory.get(bound["adapter_uuid"])
+#2383	scripts/live_test/arms/ethernet_update.py	validate_submission	fold	1	identity.casefold()
+#2383	scripts/live_test/arms/logical_workflow.py	_same_uuid	fold	1	found.lower()
+#2383	scripts/live_test/arms/logical_workflow.py	_same_uuid	fold	1	wanted.lower()
+#2383	scripts/live_test/arms/logical_workflow.py	_same_uuid	wrapper	1	def _same_uuid(found: object, wanted: str | None) -> bool:\n    return (\n        isinstance(found, str)\n        and wanted is not None\n        and found.lower() == wanted.lower()\n    )
+#2383	scripts/live_test/arms/lpar.py	_confirm_core_scratch	compare	1	(data.get("uuid") or data.get("UUID")) == identity
+#2383	scripts/live_test/arms/lpar.py	_confirm_core_scratch	fold	1	identity.casefold()
+#2383	scripts/live_test/arms/lpar.py	_confirm_core_scratch	fold	1	str(state.artifacts.lp3_uuid).casefold()
+#2383	scripts/live_test/arms/lpar_affinity_group.py	_read	compare	1	_uuid_of(entry) != run.uuid
+#2383	scripts/live_test/arms/lpar_linux_roles.py	_read	compare	1	_uuid_of(data) != run.uuid
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	_feed	fold	1	identity.lower()
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	compare	1	e["uuid"] != identity.lower()
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	compare	1	e["uuid"] == identity.lower()
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	fold	1	str((entry or {}).get("UUID", "")).lower()
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	key	1	e["uuid"]
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	snapshot	fold	1	packet["system_uuid"].lower()
+#2383	scripts/live_test/arms/lpar_serial_adapter.py	snapshot	fold	1	str((system or {}).get("UUID", "")).lower()
+#2383	scripts/live_test/arms/network.py	_Arm.delete_run_networks	compare	1	network_uuid in baseline
+#2383	scripts/live_test/arms/network.py	_Arm.delete_run_networks	key	1	remaining[network_uuid]
+#2383	scripts/live_test/arms/network.py	_by_uuid	key	1	_uuid(entry)
+#2383	scripts/live_test/arms/network.py	_network_fixture	fold	1	identity.casefold()
+#2383	scripts/live_test/arms/network.py	_network_keys	fold	1	value.casefold()
+#2383	scripts/live_test/arms/network.py	_network_keys	fold	2	value.casefold()
+#2383	scripts/live_test/arms/network.py	_storage_fixture	fold	1	identity.casefold()
+#2383	scripts/live_test/arms/running_guest.py	_distinct	key	1	f["uuid"]
+#2383	scripts/live_test/arms/running_guest.py	_guest_peer	compare	1	uuid.lower() != f["uuid"]
+#2383	scripts/live_test/arms/running_guest.py	_guest_peer	fold	1	uuid.lower()
+#2383	scripts/live_test/arms/running_guest.py	_members	compare	1	row.uuid.casefold() == f["uuid"]
+#2383	scripts/live_test/arms/running_guest.py	_members	fold	1	row.uuid.casefold()
+#2383	scripts/live_test/arms/running_guest.py	_snapshot	compare	1	peer["uuid"].lower() != f["uuid"]
+#2383	scripts/live_test/arms/running_guest.py	_snapshot	fold	1	peer["uuid"].lower()
+#2383	scripts/live_test/arms/running_guest.py	_validate_fixture	compare	1	f["uuid"] == f["system_uuid"]
+#2383	scripts/live_test/arms/running_guest.py	_validate_fixture	compare	1	packets._uuid(f[key]) != f[key]
+#2383	scripts/live_test/arms/running_guest.py	create_scratch	compare	1	result["UUID"].lower() == f["uuid"]
+#2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	1	fresh["UUID"].lower()
+#2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	1	result["UUID"].lower()
+#2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	2	result["UUID"].lower()
+#2383	scripts/live_test/arms/users.py	_record_lifecycle	key	1	after.get(uuid)
+#2383	scripts/live_test/arms/users.py	_record_reads_and_modifies	compare	1	run.read(2, "UserProfileUUID") == run.uuid
+#2383	scripts/live_test/arms/users.py	profile_rows	key	1	rows[uuid]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_bounded.guarded_stamp	compare	1	created.get("UUID", "").casefold() != held["target"]["uuid"]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_bounded.guarded_stamp	compare	1	system_uuid != budget.packet["system_uuid"]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_bounded.guarded_stamp	fold	1	created.get("UUID", "").casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_prepare	fold	1	result.lpar["UUID"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_prepared	compare	1	prior["uuid"] != target["uuid"]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_remove	compare	1	removed.casefold() != budget.captured["uuid"]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	detail["UUID"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	packet["system_uuid"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	profile.uuid.casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	uid.casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	2	profile.uuid.casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	2	uid.casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	3	uid.casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_system	fold	1	packet["system_uuid"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_system	fold	1	system.get("UUID", "").casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_members	compare	1	uuid != packet["system_uuid"]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_members	fold	1	packet["lpar_uuid"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_members	fold	1	str(entry.get("UUID", "")).casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_target	compare	1	uuid != packet["lpar_uuid"]
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.fixture	fold	1	packet["lpar_uuid"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.fixture	fold	1	str(entry["UUID"]).casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	packet["lpar_uuid"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	packet["system_uuid"].casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	str(item.get("UUID", "")).casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	str(system.get("UUID", "")).casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	str(target.get("UUID", "")).casefold()
+#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	2	packet["lpar_uuid"].casefold()
+tests/lpar/test_netboot.py::test_st77_real_product_sequence	Recovery binds an exact generated boot attempt token.	scripts/live_test/arms/product_netboot.py	recovery_input	compare	1	str(UUID(attempt)) != attempt
+tests/lpar/test_netboot.py::test_st77_real_product_sequence	Recovery binds an exact generated boot attempt token.	scripts/live_test/arms/product_netboot.py	recovery_input	parse	1	UUID(attempt)
+tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	<module>	pattern	1	r"\\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\b"
+tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	NameCollector.add	pattern	1	UUID.fullmatch(value)
+tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	Tokenizer._uuid	compare	1	key not in self._uuids
+tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	Tokenizer._uuid	fold	1	original.lower()
+tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	Tokenizer._uuid	fold	1	original.upper()
+tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	Tokenizer._uuid	fold	1	token.upper()
+tests/scripts/test_live_capture_export.py::test_vocabulary_keeps_values_shapes_and_bindings	The vocabulary describes UUID-shaped strings in captures without resolving a resource.	scripts/live_capture_export.py	shape	pattern	1	UUID.fullmatch(v)
+tests/scripts/test_live_netboot_handoff.py::test_invalid_discovery_binding	Discovery binding requires the exact canonical attempt token.	scripts/live_test/netboot_handoff.py	DiscoveryBinding.__post_init__	compare	1	str(UUID(self.attempt)) != self.attempt
+tests/scripts/test_live_netboot_handoff.py::test_invalid_discovery_binding	Discovery binding requires the exact canonical attempt token.	scripts/live_test/netboot_handoff.py	DiscoveryBinding.__post_init__	parse	1	UUID(self.attempt)
+tests/test_live_runner.py::test_job_get_consumers_grade_normalized_outcomes_strictly	Stable JobID is opaque and exact even when the local parameter is named job_uuid.	scripts/live_test/arms/metrics.py	job_assertions	compare	1	core_job_id(outcome.job) == job_uuid
+tests/test_live_runner.py::test_job_get_consumers_grade_normalized_outcomes_strictly	Stable JobID is opaque and exact even when the local parameter is named job_uuid.	scripts/live_test/arms/metrics.py	job_assertions	compare	1	outcome.job_id == job_uuid
+tests/test_live_st42_reservation.py::test_claim_survives_replacement_and_missing_observations	Output receipt carries a generated ownership token with fixed spelling.	scripts/live_test/st42_output.py	_receipt	compare	1	str(uuid.UUID(row["owner"])) != row["owner"]
+tests/test_live_st42_reservation.py::test_claim_survives_replacement_and_missing_observations	Output receipt carries a generated ownership token with fixed spelling.	scripts/live_test/st42_output.py	_receipt	parse	1	uuid.UUID(row["owner"])
+tests/test_live_st42_reservation.py::test_later_attempt_archives_receipt_and_original_still_recovers	The exact generated attempt token identifies a receipt archive filename.	scripts/live_test/st42_reservation.py	_archive	compare	1	str(uuid.UUID(attempt)) != attempt
+tests/test_live_st42_reservation.py::test_later_attempt_archives_receipt_and_original_still_recovers	The exact generated attempt token identifies a receipt archive filename.	scripts/live_test/st42_reservation.py	_archive	parse	1	uuid.UUID(attempt)
