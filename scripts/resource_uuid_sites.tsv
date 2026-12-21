@@ -185,6 +185,7 @@
 #2371	src/hmcpctl/_api_inventory.py	_contained_profiles	fold	1	uuid.casefold()
 #2371	src/hmcpctl/_api_inventory.py	_contained_profiles	fold	2	uuid.casefold()
 #2371	src/hmcpctl/_api_inventory.py	_managed_entry	fold	1	uuid.casefold()
+#2371	src/hmcpctl/_api_inventory.py	_observed_system_uuid	wrapper	1	value if isinstance(value, str) and is_uuid(value) else None
 #2371	src/hmcpctl/_api_inventory.py	_partition	fold	1	(uuid or "").casefold()
 #2371	src/hmcpctl/_api_inventory.py	_partition	fold	1	selector.casefold()
 #2371	src/hmcpctl/_api_inventory.py	_partition_rows	fold	1	row.uuid.casefold()
@@ -376,8 +377,10 @@
 #2373	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, new, member) == member.profile_uuid
 #2373	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, old, member) != member.profile_uuid
 #2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	entry.get("UUID") != system
+#2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	pid in profile_ids
 #2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	uuid in entries
 #2373	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	entries[uuid]
+#2373	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	profile_ids.add(pid)
 #2373	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	compare	1	pair.profile in (p["UUID"], _text(p["Resource"]["ProfileName"]))
 #2373	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	key	1	seen.add(uuid)
 #2373	src/hmcpctl/operations/systems/profiles.py	_stable	key	1	members[uuid]
@@ -559,6 +562,7 @@
 #2380	scripts/live_test/arms/system_profile_activation_source.py	_check_inventory	compare	1	e["UUID"] == record["uuid"]
 #2380	scripts/live_test/arms/system_profile_activation_source.py	_check_validation	compare	1	e["UUID"] == r["uuid"]
 #2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	compare	1	fact["partition"]["UUID"] != uuid
+#2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	compare	1	u in {e["UUID"] for e in document["before"]["partitions"]}
 #2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	key	1	e["UUID"]
 #2380	scripts/live_test/arms/system_profile_activation_source.py	_completed_effects	key	1	set(uuids)
 #2380	scripts/live_test/arms/system_profile_activation_source.py	_create_fixture	compare	1	e["UUID"] == prior["uuid"]
@@ -609,6 +613,7 @@
 #2381	scripts/live_test/arms/creation_memory.py	_identity	compare	1	r["uuid"] == j["uuid"]
 #2381	scripts/live_test/arms/creation_memory.py	_oracle	compare	1	native.uuid != selected[0].uuid
 #2381	scripts/live_test/arms/creation_memory_layout.py	_canonical_uuid	fold	1	value.lower()
+#2381	scripts/live_test/arms/creation_memory_layout.py	_canonical_uuid	wrapper	1	value.lower() if isinstance(value, str) and is_uuid(value) else None
 #2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	journal["system_uuid"] != system_uuid
 #2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	journal["vios_uuid"] != returned_uuid
 #2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	row["uuid"] == returned_uuid
@@ -676,7 +681,10 @@
 #2382	scripts/live_test/arms/vios_boot_source.py	recover	compare	1	document["fixture"]["vios_uuid"] not in current["stable"]["vios"]
 #2382	scripts/live_test/arms/vios_boot_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]
 #2382	scripts/live_test/arms/vmedia.py	_owns_repository	compare	1	state.artifacts.vmedia_vg_uuid == vg
+#2382	scripts/live_test/st42_identity.py	_cli_vios	compare	1	uid in ids
 #2382	scripts/live_test/st42_identity.py	_cli_vios	fold	1	uid.lower()
+#2382	scripts/live_test/st42_identity.py	_cli_vios	key	1	ids.add(uid)
+#2382	scripts/live_test/st42_identity.py	_cli_vios	key	1	peers[uid]
 #2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	groups.get(release.group) != group.uuid
 #2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	owners != [group.uuid]
 #2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	uid == group.uuid

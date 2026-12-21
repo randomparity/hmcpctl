@@ -7,6 +7,7 @@ import os
 import re
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 GROUP_LENGTHS = [8, 4, 4, 4, 12]
@@ -146,22 +147,12 @@ def _shape(node: ast.Compare, uuid_context: bool) -> bool:
     return False
 
 
-def _comparison(node: ast.Compare, uuid_context: bool) -> str | None:
-    if _shape(node, uuid_context):
-        return "shape"
-    left = node.left
-    for operator, right in zip(node.ops, node.comparators, strict=True):
-        if (
-            isinstance(operator, (ast.Eq, ast.NotEq, ast.In, ast.NotIn))
-            and (_raw(left) or _raw(right))
-            and not any(
-                isinstance(x, ast.Constant) and x.value in (None, "")
-                for x in (left, right)
-            )
-        ):
-            return "compare"
-        left = right
-    return None
+def _missing(node: ast.expr) -> bool:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(
+            isinstance(n, ast.Constant) and n.value in (None, "") for n in node.elts
+        )
+    return isinstance(node, ast.Constant) and node.value in (None, "")
 
 
 def _pattern(text: str) -> bool:
@@ -170,26 +161,20 @@ def _pattern(text: str) -> bool:
     )
 
 
-def _imports(tree: ast.Module) -> dict[str, str]:
-    aliases = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for item in node.names:
-                aliases[item.asname or item.name] = item.name
-        if isinstance(node, ast.Assign):
-            name = _name(node.value)
-            if name:
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        aliases[target.id] = aliases.get(name, name)
-    return aliases
+def _local_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(
+            child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        ):
+            yield child
+            yield from _local_nodes(child)
 
 
 class Scanner(ast.NodeVisitor):
-    def __init__(self, path: str, source: str, tree: ast.Module):
+    def __init__(self, path: str, source: str):
         self.path = path
         self.lines = source.encode().splitlines(keepends=True)
-        self.aliases = _imports(tree)
+        self.aliases: dict[str, str] = {}
         self.scope: list[str] = []
         self.counts: Counter[tuple[str, str, str]] = Counter()
         self.sites: dict[Site, int] = {}
@@ -214,46 +199,86 @@ class Scanner(ast.NodeVisitor):
         self.counts[key] += 1
         self.sites[self.path, scope, rule, str(self.counts[key]), text] = node.lineno
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.scope.append(node.name)
+    def visit_Module(self, node: ast.Module) -> None:
+        self.inspect_scope(node)
+
+    def inspect_scope(
+        self, node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        aliases, checked = self.aliases, self.checked
+        self.aliases = aliases.copy()
+        self.checked = set()
+        # Normalization can precede the validation that identifies its operand.
+        for part in _local_nodes(node):
+            if isinstance(part, (ast.Import, ast.ImportFrom)):
+                self.visit_Import(part)
+            if isinstance(part, ast.Call) and self.resolve(part.func) == "is_uuid":
+                self.checked.update(
+                    arg.id for arg in part.args if isinstance(arg, ast.Name)
+                )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.wrapper(node)
+        self.aliases = aliases.copy()
         self.generic_visit(node)
+        self.aliases, self.checked = aliases, checked
+
+    def visit_ClassDef(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        self.scope.append(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.annotation(node.returns)
+        self.inspect_scope(node)
         self.scope.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self.scope.append(node.name)
-        self.annotation(node.returns)
-        previous = self.checked
-        self.checked = {
-            arg.id
-            for call in ast.walk(node)
-            if isinstance(call, ast.Call) and self.resolve(call.func) == "is_uuid"
-            for arg in call.args
-            if isinstance(arg, ast.Name)
-        }
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef
+
+    def wrapper(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if re.fullmatch(r"_*(same|equal|compare|matches?)_uuids?", node.name):
             self.record(node, "wrapper")
-        body = [n for n in node.body if not isinstance(n, ast.Expr)]
-        if len(body) == 1 and isinstance(body[0], ast.Return):
-            value = body[0].value
-            if isinstance(value, ast.Call) and self.resolve(value.func) in {
-                "is_uuid",
-                "resource_uuid_key",
-            }:
-                self.record(value, "wrapper")
-        self.generic_visit(node)
-        self.checked = previous
-        self.scope.pop()
+            return
+        body = [
+            n
+            for n in node.body
+            if not isinstance(n, (ast.Expr, ast.Import, ast.ImportFrom))
+        ]
+        if len(body) != 1 or not isinstance(body[0], ast.Return):
+            return
+        value = body[0].value
+        if value is None:
+            return
+        helpers = {"is_uuid", "resource_uuid_key"}
+        candidates = ast.walk(value) if _uuid(node.name) else (value,)
+        if any(
+            isinstance(n, ast.Call) and self.resolve(n.func) in helpers
+            for n in candidates
+        ):
+            self.record(value, "wrapper")
 
-    visit_AsyncFunctionDef = visit_FunctionDef
+    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None:
+        for item in node.names:
+            self.aliases[item.asname or item.name] = item.name
+
+    visit_ImportFrom = visit_Import
+
+    def identity(self, node: ast.expr) -> bool:
+        return _raw(node) or (isinstance(node, ast.Name) and node.id in self.checked)
 
     def resolve(self, node: ast.AST) -> str:
         name = _name(node)
         return self.aliases.get(name, name) if isinstance(node, ast.Name) else name
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if self.resolve(node.value) == "UUID":
-            self.record(node, "schema")
+        value = node.value
+        if isinstance(value, (ast.Name, ast.Attribute, ast.BinOp)) or (
+            isinstance(value, ast.Subscript)
+            and not isinstance(value.slice, ast.Constant)
+        ):
+            self.annotation(value)
         self.generic_visit(node)
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                self.aliases[target.id] = self.resolve(node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
         name = self.resolve(node.func)
@@ -291,22 +316,31 @@ class Scanner(ast.NodeVisitor):
                 self.record(node, "fold")
         elif name in {"add", "get", "setdefault", "set", "frozenset"} and node.args:
             first = node.args[0]
-            if _raw(first.elt if isinstance(first, ast.GeneratorExp) else first):
+            if self.identity(
+                first.elt if isinstance(first, ast.GeneratorExp) else first
+            ):
                 self.record(node, "key")
         self.generic_visit(node)
 
+    def uuid_type(self, expression: ast.expr) -> bool:
+        if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
+            try:
+                expression = ast.parse(expression.value, mode="eval").body
+            except SyntaxError:
+                return False
+        if isinstance(expression, ast.Subscript):
+            return self.resolve(expression.value) != "Literal" and self.uuid_type(
+                expression.slice
+            )
+        if isinstance(expression, ast.Tuple):
+            return any(map(self.uuid_type, expression.elts))
+        if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.BitOr):
+            return self.uuid_type(expression.left) or self.uuid_type(expression.right)
+        return self.resolve(expression) in {"UUID", "UUID1", "UUID3", "UUID4", "UUID5"}
+
     def annotation(self, node: ast.expr | None) -> None:
-        if node is None:
-            return
-        types = {"UUID", "UUID1", "UUID3", "UUID4", "UUID5"}
-        for child in ast.walk(node):
-            if self.resolve(child) in types or (
-                isinstance(child, ast.Constant)
-                and isinstance(child.value, str)
-                and self.aliases.get(child.value, child.value.split(".")[-1]) in types
-            ):
-                self.record(node, "schema")
-                return
+        if node is not None and self.uuid_type(node):
+            self.record(node, "schema")
 
     def visit_arg(self, node: ast.arg) -> None:
         self.annotation(node.annotation)
@@ -314,6 +348,8 @@ class Scanner(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.annotation(node.annotation)
+        if self.resolve(node.annotation) == "TypeAlias":
+            self.annotation(node.value)
         if (
             _uuid(_name(node.target))
             and isinstance(node.value, ast.Call)
@@ -338,13 +374,31 @@ class Scanner(ast.NodeVisitor):
 
     def visit_Set(self, node: ast.Set) -> None:
         for item in node.elts:
-            if _raw(item):
+            if self.identity(item):
                 self.record(item, "key")
         self.generic_visit(node)
 
+    def identity_pair(self, left: ast.expr, op: ast.cmpop, right: ast.expr) -> bool:
+        # is_uuid can also select the exact-name branch of a mixed selector.
+        if isinstance(op, (ast.In, ast.NotIn)):
+            return self.identity(left) or _raw(right)
+        return _raw(left) or _raw(right)
+
     def visit_Compare(self, node: ast.Compare) -> None:
-        if rule := _comparison(node, bool(self.scope and _uuid(self.scope[-1]))):
-            self.record(node, rule)
+        if _shape(node, bool(self.scope and _uuid(self.scope[-1]))):
+            self.record(node, "shape")
+        else:
+            left = node.left
+            for op, right in zip(node.ops, node.comparators, strict=True):
+                if (
+                    isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn))
+                    and not _missing(left)
+                    and not _missing(right)
+                    and self.identity_pair(left, op, right)
+                ):
+                    self.record(node, "compare")
+                    break
+                left = right
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
@@ -352,23 +406,23 @@ class Scanner(ast.NodeVisitor):
             self.record(node, "pattern")
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if _raw(node.slice):
+        if self.identity(node.slice):
             self.record(node, "key")
         self.generic_visit(node)
 
     def visit_SetComp(self, node: ast.SetComp) -> None:
-        if _raw(node.elt):
+        if self.identity(node.elt):
             self.record(node.elt, "key")
         self.generic_visit(node)
 
     def visit_DictComp(self, node: ast.DictComp) -> None:
-        if _raw(node.key):
+        if self.identity(node.key):
             self.record(node.key, "key")
         self.generic_visit(node)
 
     def visit_Dict(self, node: ast.Dict) -> None:
         for key in node.keys:
-            if key and _raw(key):
+            if key and self.identity(key):
                 self.record(key, "key")
         self.generic_visit(node)
 
@@ -437,7 +491,7 @@ def scan(root: Path, errors: list[str]) -> dict[Site, int]:
                         f"{relative}: cannot read Python ({type(error).__name__})"
                     )
                     continue
-                scanner = Scanner(relative, source, tree)
+                scanner = Scanner(relative, source)
                 scanner.visit(tree)
                 sites.update(scanner.sites)
     return sites

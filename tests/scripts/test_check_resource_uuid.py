@@ -71,7 +71,46 @@ def run(tree, *, ok=False):
         ("if len(resource_uuid) == 36: pass", "is_uuid"),
         ('raw.removeprefix("urn:uuid:").casefold()', "resource_uuid_key"),
         ('_scalar(entry, ns + "PartitionUUID").lower()', "resource_uuid_key"),
+        (
+            "from uuid import UUID as U\nResourceId = Annotated[U, Field()]",
+            "ResourceUUID",
+        ),
+        ("from uuid import UUID\nResourceId: TypeAlias = UUID", "ResourceUUID"),
+        (
+            'from uuid import UUID as U\nclass Model:\n    field: "U | None"',
+            "ResourceUUID",
+        ),
+        (
+            "def is_valid_uuid(value):\n    return isinstance(value,str) and is_uuid(value)",
+            "is_uuid",
+        ),
+        (
+            "def normalize_uuid(value):\n    return resource_uuid_key(value) if value else None",
+            "resource_uuid_key",
+        ),
+        (
+            "def accepts(value):\n    if is_uuid(value): return value in known",
+            "resource_uuid_key",
+        ),
+        (
+            "def add(item):\n    from owner import is_uuid as valid\n    if valid(item): seen.add(item)",
+            "resource_uuid_key",
+        ),
+        (
+            "def read(uid):\n    uid = uid.lower()\n    if is_uuid(uid): return uid",
+            "resource_uuid_key",
+        ),
+        ("def add(pid):\n    if is_uuid(pid): profiles.add(pid)", "resource_uuid_key"),
+        (
+            "def save(uid):\n    if is_uuid(uid): peers[uid] = value",
+            "resource_uuid_key",
+        ),
+        ("system_uuid in (None, other_uuid)", "resource_uuid_key"),
         ("found.uuid != wanted", "resource_uuid_key"),
+        (
+            'from uuid import UUID as U\ndef apply(x: Optional["U"]): pass',
+            "ResourceUUID",
+        ),
         ('entry.get("UUID") == target', "resource_uuid_key"),
         ('str(row["system_uuid"] or "").strip().casefold()', "resource_uuid_key"),
         ("value in partition_uuids", "resource_uuid_key"),
@@ -96,6 +135,18 @@ def test_detection(tree, source, replacement):
         )
 
 
+def test_local_aliases_do_not_overwrite_other_scopes(tree):
+    (tree / SITE).write_text("""from uuid import UUID as parse
+def get_id(value):
+    return parse(value)
+def unrelated(reader):
+    parse = reader.decode
+    return parse()
+""")
+    errors = run(tree).splitlines()
+    assert len(errors) == 1 and errors[0].startswith(f"{SITE}:3:")
+
+
 def test_shared_owner_and_callers(tree):
     owner = tree / "src/hmcpctl/_resource_uuid.py"
     owner.parent.mkdir()
@@ -104,6 +155,18 @@ def test_shared_owner_and_callers(tree):
 from hmcpctl._resource_uuid import is_uuid, ResourceUUID, resource_uuid_key as key
 from uuid import uuid4
 value: ResourceUUID
+ref: "ResourceUUID | None"
+tag: Literal["UUID"]
+record = row["UUID"]
+system_uuid in (None, "")
+profile_uuid not in {None, ""}
+def resolve(selector):
+    if is_uuid(selector):
+        return key(selector)
+    return name == selector
+def parse_link(href):
+    value = href.removeprefix("urn:uuid:")
+    return value if is_uuid(value) else None
 if is_uuid(value) and value is not None:
     matches = key(value) == key(row["uuid"])
     seen.add(key(row.uuid))
