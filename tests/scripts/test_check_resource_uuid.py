@@ -57,6 +57,14 @@ def run(tree, *, ok=False):
         ("def read(value: UUID): pass", "ResourceUUID"),
         ("class Data:\n    value: 'uuid.UUID'", "ResourceUUID"),
         ("class Model:\n    value: UUID4", "ResourceUUID"),
+        ("a: ResourceUUID = get()\na == b", "resource_uuid_key"),
+        (
+            (
+                "def normalize_uuid(value):\n    if value is None: return None\n"
+                "    return resource_uuid_key(value)"
+            ),
+            "resource_uuid_key",
+        ),
         (
             "class Model:\n    value: Annotated[str, StringConstraints(pattern=r'[a-f0-9-]{36}')]",
             "ResourceUUID",
@@ -93,7 +101,10 @@ def run(tree, *, ok=False):
             "resource_uuid_key",
         ),
         (
-            "def add(item):\n    from owner import is_uuid as valid\n    if valid(item): seen.add(item)",
+            (
+                "def add(item):\n    from owner import is_uuid as valid\n"
+                "    if valid(item): seen.add(item)"
+            ),
             "resource_uuid_key",
         ),
         (
@@ -135,6 +146,23 @@ def test_detection(tree, source, replacement):
         )
 
 
+@pytest.mark.parametrize("version", [1, 3, 4, 5, 6, 7, 8])
+def test_versioned_schema_types(tree, version):
+    (tree / SITE).write_text(
+        f"from pydantic import UUID{version} as U\nclass Model:\n    partition_uuid: U"
+    )
+    assert "ResourceUUID" in run(tree)
+
+
+@pytest.mark.parametrize("expression", ["a == b", "a in ids", "a.lower()", "seen[b]"])
+def test_typed_resource_operand(tree, expression):
+    (tree / SITE).write_text(
+        "from hmcpctl._resource_uuid import ResourceUUID as R\n"
+        f"def compare(a: R, b: 'R | None'): return {expression}"
+    )
+    assert "resource_uuid_key" in run(tree)
+
+
 def test_local_aliases_do_not_overwrite_other_scopes(tree):
     (tree / SITE).write_text("""from uuid import UUID as parse
 def get_id(value):
@@ -164,6 +192,10 @@ def resolve(selector):
     if is_uuid(selector):
         return key(selector)
     return name == selector
+def compare(a: ResourceUUID, b: ResourceUUID):
+    return key(a) == key(b)
+def unrelated(a, b):
+    return a == b
 def parse_link(href):
     value = href.removeprefix("urn:uuid:")
     return value if is_uuid(value) else None

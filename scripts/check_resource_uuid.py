@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 GROUP_LENGTHS = [8, 4, 4, 4, 12]
+SCHEMA_TYPES = {"UUID", "UUID1", "UUID3", "UUID4", "UUID5", "UUID6", "UUID7", "UUID8"}
 OWNER = "src/hmcpctl/_resource_uuid.py"
 INVENTORY = "scripts/resource_uuid_sites.tsv"
 MIGRATIONS = {
@@ -179,6 +180,7 @@ class Scanner(ast.NodeVisitor):
         self.counts: Counter[tuple[str, str, str]] = Counter()
         self.sites: dict[Site, int] = {}
         self.checked: set[str] = set()
+        self.typed: set[str] = set()
 
     def record(self, node: ast.expr | ast.stmt, rule: str) -> None:
         # AST columns count UTF-8 bytes. Slice only the expression's lines to
@@ -205,9 +207,10 @@ class Scanner(ast.NodeVisitor):
     def inspect_scope(
         self, node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
     ) -> None:
-        aliases, checked = self.aliases, self.checked
+        aliases, checked, typed = self.aliases, self.checked, self.typed
         self.aliases = aliases.copy()
         self.checked = set()
+        self.typed = set()
         # Normalization can precede the validation that identifies its operand.
         for part in _local_nodes(node):
             if isinstance(part, (ast.Import, ast.ImportFrom)):
@@ -220,7 +223,7 @@ class Scanner(ast.NodeVisitor):
             self.wrapper(node)
         self.aliases = aliases.copy()
         self.generic_visit(node)
-        self.aliases, self.checked = aliases, checked
+        self.aliases, self.checked, self.typed = aliases, checked, typed
 
     def visit_ClassDef(
         self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
@@ -242,9 +245,13 @@ class Scanner(ast.NodeVisitor):
             for n in node.body
             if not isinstance(n, (ast.Expr, ast.Import, ast.ImportFrom))
         ]
-        if len(body) != 1 or not isinstance(body[0], ast.Return):
+        if not body or not isinstance(body[-1], ast.Return):
             return
-        value = body[0].value
+        if len(body) > 1 and not (
+            _uuid(node.name) and all(isinstance(n, ast.If) for n in body[:-1])
+        ):
+            return
+        value = body[-1].value
         if value is None:
             return
         helpers = {"is_uuid", "resource_uuid_key"}
@@ -261,8 +268,13 @@ class Scanner(ast.NodeVisitor):
 
     visit_ImportFrom = visit_Import
 
+    def resource(self, node: ast.expr) -> bool:
+        return _raw(node) or (isinstance(node, ast.Name) and node.id in self.typed)
+
     def identity(self, node: ast.expr) -> bool:
-        return _raw(node) or (isinstance(node, ast.Name) and node.id in self.checked)
+        return self.resource(node) or (
+            isinstance(node, ast.Name) and node.id in self.checked
+        )
 
     def resolve(self, node: ast.AST) -> str:
         name = _name(node)
@@ -308,11 +320,7 @@ class Scanner(ast.NodeVisitor):
                 if node.args and _name(node.func.value) == "str"
                 else node.func.value
             )
-            if (
-                _raw(operand)
-                or _name(operand) in self.checked
-                or (self.scope and _uuid(self.scope[-1]))
-            ):
+            if self.identity(operand) or (self.scope and _uuid(self.scope[-1])):
                 self.record(node, "fold")
         elif name in {"add", "get", "setdefault", "set", "frozenset"} and node.args:
             first = node.args[0]
@@ -322,7 +330,7 @@ class Scanner(ast.NodeVisitor):
                 self.record(node, "key")
         self.generic_visit(node)
 
-    def uuid_type(self, expression: ast.expr) -> bool:
+    def uuid_type(self, expression: ast.expr, types: set[str]) -> bool:
         if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
             try:
                 expression = ast.parse(expression.value, mode="eval").body
@@ -330,24 +338,32 @@ class Scanner(ast.NodeVisitor):
                 return False
         if isinstance(expression, ast.Subscript):
             return self.resolve(expression.value) != "Literal" and self.uuid_type(
-                expression.slice
+                expression.slice, types
             )
         if isinstance(expression, ast.Tuple):
-            return any(map(self.uuid_type, expression.elts))
+            return any(self.uuid_type(item, types) for item in expression.elts)
         if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.BitOr):
-            return self.uuid_type(expression.left) or self.uuid_type(expression.right)
-        return self.resolve(expression) in {"UUID", "UUID1", "UUID3", "UUID4", "UUID5"}
+            return self.uuid_type(expression.left, types) or self.uuid_type(
+                expression.right, types
+            )
+        return self.resolve(expression) in types
 
     def annotation(self, node: ast.expr | None) -> None:
-        if node is not None and self.uuid_type(node):
+        if node is not None and self.uuid_type(node, SCHEMA_TYPES):
             self.record(node, "schema")
 
     def visit_arg(self, node: ast.arg) -> None:
         self.annotation(node.annotation)
+        if node.annotation and self.uuid_type(node.annotation, {"ResourceUUID"}):
+            self.typed.add(node.arg)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.annotation(node.annotation)
+        if isinstance(node.target, ast.Name) and self.uuid_type(
+            node.annotation, {"ResourceUUID"}
+        ):
+            self.typed.add(node.target.id)
         if self.resolve(node.annotation) == "TypeAlias":
             self.annotation(node.value)
         if (
@@ -381,8 +397,8 @@ class Scanner(ast.NodeVisitor):
     def identity_pair(self, left: ast.expr, op: ast.cmpop, right: ast.expr) -> bool:
         # is_uuid can also select the exact-name branch of a mixed selector.
         if isinstance(op, (ast.In, ast.NotIn)):
-            return self.identity(left) or _raw(right)
-        return _raw(left) or _raw(right)
+            return self.identity(left) or self.resource(right)
+        return self.resource(left) or self.resource(right)
 
     def visit_Compare(self, node: ast.Compare) -> None:
         if _shape(node, bool(self.scope and _uuid(self.scope[-1]))):
