@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib import resources
@@ -309,11 +309,17 @@ def operation_maturity_catalog() -> Mapping[str, OperationMaturity]:
     return MappingProxyType(_parse_projection(_read_projection_document()))
 
 
-def operation_maturity(operation: str) -> OperationMaturity:
+def operation_maturity(
+    operation: str,
+    *,
+    load_catalog: Callable[
+        [], Mapping[str, OperationMaturity]
+    ] = operation_maturity_catalog,
+) -> OperationMaturity:
     """Return one operation's maturity, including the sparse default."""
     if not isinstance(operation, str) or _OPERATION.fullmatch(operation) is None:
         raise OperationMaturityError(f"invalid operation ID {operation!r}")
-    catalog = operation_maturity_catalog()
+    catalog = load_catalog()
     return catalog.get(
         operation,
         OperationMaturity("unrecorded", "never-on-hardware", _RUNTIME_ELIGIBILITY),
