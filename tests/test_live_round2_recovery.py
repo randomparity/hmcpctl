@@ -240,6 +240,7 @@ async def test_st14_refuses_foreign_cleanup(state, monkeypatch):
         None,
         "state",
         "vios-identity",
+        "selection",
         "description",
         "profile",
         "missing",
@@ -248,15 +249,16 @@ async def test_st14_refuses_foreign_cleanup(state, monkeypatch):
         "unreadable",
     ],
 )
+@pytest.mark.parametrize("group", ["round2", "round2-core"])
 def test_actual_round2_recovery_has_independent_witness(
-    state, monkeypatch, tmp_path, fault
+    state, monkeypatch, tmp_path, fault, group
 ):
     before = snapshot(state)
     state.artifacts.lp3_baseline["round2_snapshot"] = before
     document = {
         "run": {
-            "group": "round2",
-            "subtasks": runner.SUBTASK_GROUPS["round2"],
+            "group": group,
+            "subtasks": runner.SUBTASK_GROUPS[group],
             "partial": False,
         },
         "config": asdict(state.config),
@@ -266,6 +268,8 @@ def test_actual_round2_recovery_has_independent_witness(
     }
     if fault == "missing":
         document["artifacts"]["lp3_baseline"].pop("round2_snapshot")
+    if fault == "selection":
+        document["run"]["subtasks"] = document["run"]["subtasks"][:-1]
     if fault == "scope":
         document["hmc"]["host"] = "other.example.test"
     if fault == "partial":
@@ -308,11 +312,17 @@ def test_actual_round2_recovery_has_independent_witness(
     expected = (
         0
         if fault is None
-        else (2 if fault in {"missing", "scope", "partial", "unreadable"} else 1)
+        else (
+            2
+            if fault in {"missing", "scope", "partial", "unreadable", "selection"}
+            else 1
+        )
     )
     assert recovery.main(["--results", str(path)]) == expected
     assert reads == (
-        [] if fault in {"missing", "scope"} else [(state.config.system_name, [7])]
+        []
+        if fault in {"missing", "scope", "selection"}
+        else [(state.config.system_name, [7])]
     )
 
 
@@ -619,3 +629,216 @@ async def test_st14_cleanup_classifies_complete_unbacked_mapping_inventory(
         assert "hp14deadbeef" in hardware.disks
         assert not any(tool == "hmc_delete_virtual_disk" for tool, _ in hardware.calls)
         assert any(row["status"] == "FAIL" for row in state.results)
+
+
+class Round2Core:
+    """Stateful offline MCP boundary. Reject calls outside the core route."""
+
+    def __init__(self, fault=""):
+        from test_live_runner import _st1_responses
+
+        self.fault = fault
+        self.calls = []
+        self.description = "" if fault == "empty" else "original"
+        if fault == "same":
+            self.description = "MCP live-test probe R2 safe to clear"
+        if fault == "unwritable":
+            self.description = "two\nlines"
+        self.scratch = "00000000-0000-4000-8000-000000000009"
+        if fault == "bad-uuid":
+            self.scratch = "foreign-lpar-name"
+        if fault == "original-uuid":
+            self.scratch = _st1_responses()["hmc_get_lpar"]["UUID"]
+        self.job = {"Resource": {"JobID": "power", "Status": "COMPLETED_OK"}}
+        self.responses = {
+            **_st1_responses(),
+            "hmc_get_lpar_proc_compat": {
+                "profile": "default",
+                "profile_mode": "default",
+            },
+            "hmc_list_vios": [{"UUID": VIOS_UUID, "Resource": {"PartitionID": "7"}}],
+            "hmc_list_lpars": [{"UUID": "original"}],
+            "hmc_get_lpar_state": "Not Activated",
+            "hmc_read_lpar_refcodes": [
+                {
+                    "lpar_name": live_config.LiveTestConfig().lp3_name,
+                    "refcode": "CA000001",
+                }
+            ],
+            "hmc_run_command": "name\nvios-R1\nexample-lt-609-lpar\n",
+            "hmc_create_lpar": {
+                "resource_created": True,
+                "workflow_completed": fault != "create",
+                "ownership_stamped": True,
+                "lpar": {"UUID": self.scratch},
+            },
+            "hmc_power_on_lpar": {
+                "job": self.job if fault not in {"fallback", "missing"} else {}
+            },
+            "hmc_power_off_lpar": self.job if fault == "fallback" else {},
+            "hmc_delete_lpar": {},
+        }
+
+    async def call(self, client, tool, **kwargs):
+        from hmcpctl.jobs import job_outcome
+
+        self.calls.append(tool)
+        if tool in ("hmc_power_on_lpar", "hmc_power_off_lpar", "hmc_delete_lpar"):
+            assert kwargs["lpar_name_or_uuid"] == self.scratch
+        if tool == "hmc_get_lpar_description":
+            if self.fault == "malformed":
+                return "PASS", {}
+            if self.fault == "conflict" and self.calls.count(tool) == 2:
+                return "PASS", "different"
+            return "PASS", self.description + "\r\n"
+        if tool == "hmc_set_lpar_description":
+            if self.fault != "restore" or self.calls.count(tool) == 1:
+                self.description = kwargs["description"]
+            if self.fault == "interrupt":
+                raise KeyboardInterrupt
+            return "PASS", "ok"
+        if (
+            tool == "hmc_get_lpar"
+            and kwargs["lpar_name_or_uuid"] == live_config.LiveTestConfig().scratch_name
+        ):
+            return "PASS", {
+                "UUID": "foreign" if self.fault == "foreign" else self.scratch
+            }
+        if tool in {"hmc_get_job", "hmc_wait_for_job"}:
+            assert kwargs["job_id"] == "power"
+            raw = copy.deepcopy(self.job)
+            if self.fault == tool:
+                del raw["Resource"]["JobID"]
+            if self.fault == "mismatch":
+                raw["Resource"]["JobID"] = "other"
+            return "FAIL" if self.fault == "failed" else "PASS", plain_data(
+                job_outcome("power", raw)
+            )
+        return "PASS", plain_data(self.responses[tool])
+
+
+async def core_run(monkeypatch, hardware):
+    from unittest.mock import AsyncMock
+
+    state = runner.RunState(group="round2-core", hmc_config=CONFIG)
+    state.call = hardware.call
+    with monkeypatch.context() as patch:
+        patch.setattr(baseline, "capture", AsyncMock(return_value=snapshot(state)))
+        for task in runner.SUBTASK_GROUPS[state.group]:
+            await runner.SUBTASKS[task](None, state)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "fallback",
+        "empty",
+        "missing",
+        "hmc_get_job",
+        "hmc_wait_for_job",
+        "mismatch",
+        "failed",
+        "same",
+        "unwritable",
+        "restore",
+    ],
+)
+async def test_round2_core_evidence(monkeypatch, fault):
+    hardware = Round2Core(fault)
+    state = await core_run(monkeypatch, hardware)
+    errors = {row["subtask"] for row in state.results if row["status"] != "PASS"}
+    if fault in {"same", "unwritable"}:
+        assert errors == {10}
+        assert "hmc_set_lpar_description" not in hardware.calls
+    elif fault == "restore":
+        assert errors == {10}
+        assert hardware.description != "original"
+    elif fault in ("", "fallback", "empty"):
+        assert not errors
+        assert len(state.observations) == 14
+        assert hardware.description == ("" if fault == "empty" else "original")
+    else:
+        assert errors == {12}
+        if fault == "missing":
+            assert "hmc_get_job" not in hardware.calls
+    assert "hmc_create_lpar" in hardware.calls
+    assert "hmc_delete_lpar" in hardware.calls
+    assert "hmc_create_virtual_disk" not in hardware.calls
+    assert "hmc_provision_lpar" not in hardware.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "malformed",
+        "conflict",
+        "foreign",
+        "create",
+        "interrupt",
+        "bad-uuid",
+        "original-uuid",
+    ],
+)
+async def test_round2_core_stops_before_unsafe_writes(monkeypatch, tmp_path, fault):
+    from unittest.mock import AsyncMock
+
+    hardware = Round2Core(fault)
+
+    @asynccontextmanager
+    async def served():
+        yield None
+
+    monkeypatch.setattr(runner, "served_client", served)
+    monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
+    monkeypatch.setattr(runner.RunState, "call", hardware.call)
+    monkeypatch.setattr(
+        baseline, "capture", AsyncMock(return_value=snapshot(runner.RunState()))
+    )
+    path = tmp_path / "test-results-round2-core.json"
+    attempt = runner._execute_run(
+        subtask_filter=None,
+        group="round2-core",
+        config=live_config.LiveTestConfig(),
+        hmc_config=CONFIG,
+        environment=None,
+        results_path=str(path),
+        detach_probe=False,
+    )
+    if fault == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            await attempt
+        doc = json.loads(path.read_text())
+        assert doc["run"]["partial"]
+        assert doc["artifacts"]["lp3_baseline"]["description"] == "original"
+        assert doc["artifacts"]["lp3_baseline"]["round2_snapshot"]
+        return
+    assert await attempt == 1
+    assert path.exists()
+    assert "hmc_power_on_lpar" not in hardware.calls
+    assert "hmc_delete_lpar" not in hardware.calls
+    assert "hmc_set_lpar_description" not in hardware.calls
+    if fault in {"conflict", "malformed"}:
+        assert "hmc_create_lpar" not in hardware.calls
+
+
+def test_round2_core_requires_fresh_exact_selection(tmp_path):
+    result = tmp_path / "test-results-round2-core.json"
+    group = "round2-core"
+    assert runner._prepare_selection(None, group, str(result)) == (
+        [0, 1, 4, 8, 10, 12],
+        [],
+    )
+    for task, selected, path in (
+        (14, group, result),
+        (None, "round2", result),
+        (None, group, tmp_path / "other.json"),
+    ):
+        with pytest.raises(ValueError):
+            runner._prepare_selection(task, selected, str(path))
+    result.with_name("test-results-round2-core-observations.json").touch()
+    with pytest.raises(ValueError):
+        runner._prepare_selection(None, group, str(result))

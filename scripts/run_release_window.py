@@ -206,6 +206,7 @@ def _release_binding(
 
 def _release_group(arm: str) -> str:
     return {
+        "round2": runner.ROUND2_CORE,
         "storage": CORE_GROUP,
         partition_profiles.GROUP: partition_profiles.CORE_GROUP,
     }.get(arm, arm)
@@ -293,14 +294,6 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             boundary[arm] = [binding]
         else:
             boundary[arm].append(binding)
-    if "round2" in arms:
-        boundary["round2"].extend(
-            [
-                f"scratch partition {config.scratch_name}: create, modify, power and delete",
-                f"partition {config.lp3_name}: description/profile property round trips",
-                f"temporary hmcpctl-live-round2-<8 hex> partition and hp14<8 hex> disk ({config.provision_disk_mib} MiB) in {config.vdisk_volume_group_name}: provision with VLAN {config.provision_vlan_id}, power on, decommission and delete; configured originals retained",
-            ]
-        )
     if VIOS_ARMS & selected:
         for arm in arms:
             boundary[arm].append(
@@ -579,6 +572,8 @@ def _command(
     arm: str, plan: dict[str, Any]
 ) -> tuple[Path, list[str | Path], str | None]:
     arguments: list[str | Path] = ["scripts/" + ARMS[arm]]
+    if arm == "round2":
+        return plan["root"] / runner.ROUND2_RESULT, [*arguments, "--core"], None
     if arm not in {"partition-profiles", "lpar-netboot", "lpar-config", "storage"}:
         return plan["root"] / f"test-results-{arm}.json", arguments, None
     authorization = plan["authorization"]

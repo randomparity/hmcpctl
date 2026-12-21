@@ -11,11 +11,12 @@ from fastmcp import Client
 from hmcpctl.documents.native_records import build_filter
 from hmcpctl.jobs import job_identifier
 from hmcpctl.operations.lpar.configuration import ProcessorCompatibilityMode
+from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.commands import parse_hmc_result_rows
 from hmcpctl.ssh.lpar import validate_lpar_description
 from hmcpctl.ssh.transport import HMCCLIError
 
-from ..inventory import read_sync_state
+from ..inventory import ROUND2_CORE, read_sync_state
 from ..observation import (
     Assertion,
     CallFailure,
@@ -51,8 +52,10 @@ async def exercise_lpar_lifecycle(client: Client, state: RunState) -> None:
         )
         return
     await _discover_system_uuid(client, state)
-    await _create_and_confirm_scratch_lpar(client, state)
-    await _modify_and_summarize_scratch_lpar(client, state)
+    if not await _create_and_confirm_scratch_lpar(client, state):
+        return
+    if state.group != ROUND2_CORE:
+        await _modify_and_summarize_scratch_lpar(client, state)
     await _power_off_and_delete_scratch_lpar(client, state)
 
 
@@ -68,7 +71,7 @@ async def _discover_system_uuid(client: Client, state: RunState) -> None:
             artifacts.system_uuid = data.get("UUID") or data.get("uuid")
 
 
-async def _create_and_confirm_scratch_lpar(client: Client, state: RunState) -> None:
+async def _create_and_confirm_scratch_lpar(client: Client, state: RunState) -> bool:
     """Create the scratch LPAR and retain its identity from either response."""
     config = state.config
     artifacts = state.artifacts
@@ -95,12 +98,60 @@ async def _create_and_confirm_scratch_lpar(client: Client, state: RunState) -> N
         if isinstance(created, dict):
             artifacts.scratch_uuid = created.get("uuid") or created.get("UUID")
 
+    if state.group == ROUND2_CORE:
+        return await _confirm_core_scratch(client, state, record_status, data)
     status, data = await state.call(
         client, "hmc_get_lpar", lpar_name_or_uuid=config.scratch_name
     )
     state.record(8, "hmc_get_lpar (confirm created)", status, data)
     if status == "PASS" and isinstance(data, dict) and not artifacts.scratch_uuid:
         artifacts.scratch_uuid = data.get("uuid") or data.get("UUID")
+    return True
+
+
+async def _confirm_core_scratch(
+    client: Client, state: RunState, status: str, created: object
+) -> bool:
+    """Only power and remove the new owned scratch partition on the selected system."""
+    identity = state.artifacts.scratch_uuid
+    if (
+        status != "PASS"
+        or not isinstance(created, dict)
+        or not all(
+            created.get(flag) is True
+            for flag in ("resource_created", "workflow_completed", "ownership_stamped")
+        )
+        or not isinstance(identity, str)
+        or not is_uuid(identity)
+        or identity.casefold() == str(state.artifacts.lp3_uuid).casefold()
+    ):
+        state.record(
+            8,
+            "scratch creation",
+            "FAIL",
+            "Unconfirmed creation or ownership. Reconcile manually.",
+        )
+        return False
+    status, data = await state.call(
+        client,
+        "hmc_get_lpar",
+        lpar_name_or_uuid=state.config.scratch_name,
+        system_name_or_uuid=state.config.system_name,
+    )
+    state.record(8, "hmc_get_lpar (confirm created)", status, data)
+    if (
+        status == "PASS"
+        and isinstance(data, dict)
+        and (data.get("uuid") or data.get("UUID")) == identity
+    ):
+        return True
+    state.record(
+        8,
+        "scratch identity",
+        "FAIL",
+        "Unconfirmed scratch UUID. Reconcile manually.",
+    )
+    return False
 
 
 async def _modify_and_summarize_scratch_lpar(client: Client, state: RunState) -> None:
@@ -127,12 +178,22 @@ async def _modify_and_summarize_scratch_lpar(client: Client, state: RunState) ->
     state.record(8, "hmc_lpar_summary (post-modify)", status, data)
 
 
+def power_job_id(data: object, *, power_on: bool) -> str | None:
+    """Power on wraps a JobRequest, power off returns the request directly."""
+    if power_on and isinstance(data, dict):
+        data = data.get("job")
+    return job_identifier(data) if isinstance(data, dict) else None
+
+
 async def _power_off_and_delete_scratch_lpar(client: Client, state: RunState) -> None:
     """Exercise power operations, then delete and confirm the scratch LPAR is gone."""
     config = state.config
     artifacts = state.artifacts
+    target = (
+        artifacts.scratch_uuid if state.group == ROUND2_CORE else config.scratch_name
+    )
     status, data = await state.call(
-        client, "hmc_power_on_lpar", lpar_name_or_uuid=config.scratch_name, wait=True
+        client, "hmc_power_on_lpar", lpar_name_or_uuid=target, wait=True
     )
     state.record(
         8,
@@ -141,25 +202,26 @@ async def _power_off_and_delete_scratch_lpar(client: Client, state: RunState) ->
         data,
         "boot failure expected — no OS installed",
     )
-    job = data.get("job") if status == "PASS" and isinstance(data, dict) else None
-    artifacts.job_uuid_sample = job_identifier(job) if isinstance(job, dict) else None
+    artifacts.job_uuid_sample = (
+        power_job_id(data, power_on=True) if status == "PASS" else None
+    )
 
     status, data = await state.call(
         client,
         "hmc_power_off_lpar",
-        lpar_name_or_uuid=config.scratch_name,
+        lpar_name_or_uuid=target,
         immediate=True,
         wait=True,
     )
     state.record(8, "hmc_power_off_lpar", status, data)
     if status == "PASS" and isinstance(data, dict) and not artifacts.job_uuid_sample:
-        artifacts.job_uuid_sample = job_identifier(data)
+        artifacts.job_uuid_sample = power_job_id(data, power_on=False)
 
     status, data = await state.call(
         client,
         "hmc_delete_lpar",
         system_name_or_uuid=config.system_name,
-        lpar_name_or_uuid=config.scratch_name,
+        lpar_name_or_uuid=target,
     )
     state.record(8, "hmc_delete_lpar", status, data)
     if status == "PASS":
@@ -802,6 +864,22 @@ async def _check_memory_pool_removal_refusal(client: Client, state: RunState) ->
 async def mutate_lpar_properties(client: Client, state: RunState) -> None:
     """Run the ordered ST10 property round trips against the baseline LPAR."""
     print("\n=== ST10: LPAR Properties Mutations ===")
+    if state.group == ROUND2_CORE:
+        description = _baseline_description(state)
+        if (
+            description is None
+            or _unrestorable_description(description)
+            or description.endswith(_PROBE_DESCRIPTION)
+        ):
+            state.record(
+                10,
+                "description baseline",
+                "FAIL",
+                "Check the original description before making a reversible change.",
+            )
+            return
+        await _exercise_description_round_trip(client, state)
+        return
     await _exercise_description_round_trip(client, state)
     await _exercise_msp_behavior(client, state)
     if state.group == "profiles":

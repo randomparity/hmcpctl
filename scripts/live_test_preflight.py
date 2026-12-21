@@ -762,6 +762,17 @@ def _profile_contract_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
 
 
 _STATIC_VERDICTS = {
+    runner.ROUND2_CORE: ArmVerdict(
+        runner.ROUND2_CORE,
+        True,
+        "configuration validated",
+        (
+            "managed system {config.system_name} and read-only VIOS baseline",
+            "scratch partition {config.scratch_name} creation, power on and off, and deletion",
+            "partition {config.lp3_name} description change and restoration",
+        ),
+        "{config.system_name}",
+    ),
     "profiles": ArmVerdict(
         "profiles",
         True,
@@ -1317,6 +1328,7 @@ _MOVE_FIELDS = ("lp3_name", "scratch_name", "protected_lpar_names")
 _STORAGE_FIELDS = ("lp3_name", "protected_lpar_names", "vdisk_volume_group_name")
 _NATIVE_BOOT_FIELDS = ("lp3_name", "vdisk_volume_group_name", "iso_advertised_host")
 _ARM_TEMPLATE_FIELDS = {
+    runner.ROUND2_CORE: ("lp3_name", "scratch_name"),
     "round2": (
         "lp3_name",
         "scratch_name",

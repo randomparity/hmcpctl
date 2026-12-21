@@ -541,9 +541,7 @@ def _recover_generic_document(
     except (ValueError, TypeError, KeyError) as error:
         if message := str(error):
             unread.append(message)
-    witnessed = _WITNESSED_SUBTASKS | (
-        set(runner.SUBTASK_GROUPS["round2"]) if round2_inputs else set()
-    )
+    witnessed = _WITNESSED_SUBTASKS | (set(subtasks) if round2_inputs else set())
     unwitnessed = sorted(set(subtasks) - witnessed)
     pcie = inputs_from_document(document)
     partition = lpar_inputs_from_document(document, subtasks)

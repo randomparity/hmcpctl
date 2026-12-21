@@ -14,6 +14,7 @@ from hmcpctl.errors import HMCCLIError
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES
 from hmcpctl.ssh.commands import _parse_lshwres_output
 
+from ..inventory import ROUND2_CORE
 from ..observation import Assertion, CallFailure
 from ..results import field
 
@@ -78,18 +79,25 @@ async def _profile_reads(client: Client, state: RunState) -> None:
         system_name_or_uuid=config.system_name,
         lpar_name_or_uuid=config.lp3_name,
     )
+    valid = isinstance(data, str) and (
+        state.group != ROUND2_CORE
+        or data.removesuffix("\n").removesuffix("\r")
+        == state.artifacts.lp3_baseline.get("description")
+    )
     state.record_verified(
         4,
         "hmc_get_lpar_description",
         operation="lpar.get_description",
         scenario=_PROFILE_READS,
-        assertions=[Assertion("description-is-text", isinstance(data, str))]
+        assertions=[Assertion("description-is-text", valid)]
         if st == "PASS"
         else [_READ_FAILED],
         cleanup="not-required",
         data=data,
     )
 
+    if state.group == ROUND2_CORE:
+        return
     st, data = await state.call(
         client,
         "hmc_get_lpar_msp",
@@ -527,6 +535,8 @@ async def _capability_reads(client: Client, state: RunState) -> None:
 async def inventory_lpar_profiles(client: Client, state: RunState) -> None:
     print("\n=== ST4: LPAR Properties & Profile Inventory ===")
     await _profile_reads(client, state)
+    if state.group == ROUND2_CORE:
+        return
     await _pool_and_vnic_reads(client, state)
     await _processor_pool_reads(client, state)
     await _score_reads(client, state)

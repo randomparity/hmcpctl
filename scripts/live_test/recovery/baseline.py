@@ -28,9 +28,10 @@ class Round2Inputs:
 def round2_inputs_from_document(
     document: dict[str, Any], subtasks: list[int]
 ) -> Round2Inputs | None:
-    if document.get("run", {}).get("group") != "round2":
+    group = document.get("run", {}).get("group")
+    if group not in ("round2", runner.ROUND2_CORE):
         return None
-    if subtasks != runner.SUBTASK_GROUPS["round2"]:
+    if subtasks != runner.SUBTASK_GROUPS[group]:
         raise ValueError("round2 dispatch does not match the complete named arm")
     config = live_config.decode_saved_config(document.get("config"))
     artifacts = document.get("artifacts")

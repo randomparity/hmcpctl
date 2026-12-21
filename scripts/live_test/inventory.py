@@ -17,6 +17,11 @@ if TYPE_CHECKING:
     from live_test.runner import RunState
 
 
+ROUND2_CORE = "round2-core"
+ROUND2_TASKS = (0, 1, 4, 8, 10, 12)
+ROUND2_RESULT = f"test-results-{ROUND2_CORE}.json"
+
+
 async def _capture_lpar_properties(client: Client, state: RunState) -> None:
     config = state.config
     artifacts = state.artifacts
@@ -29,13 +34,14 @@ async def _capture_lpar_properties(client: Client, state: RunState) -> None:
         artifacts.lp3_uuid = data.get("uuid") or data.get("UUID")
         artifacts.lp3_baseline["lpars"] = data
 
-    # 2. Composite summary
-    st, data = await state.call(
-        client, "hmc_lpar_summary", lpar_name_or_uuid=config.lp3_name
-    )
-    state.record(0, "hmc_lpar_summary (baseline)", st, data)
-    if st == "PASS":
-        artifacts.lp3_baseline["summary"] = data
+    if state.group != ROUND2_CORE:
+        # 2. Composite summary
+        st, data = await state.call(
+            client, "hmc_lpar_summary", lpar_name_or_uuid=config.lp3_name
+        )
+        state.record(0, "hmc_lpar_summary (baseline)", st, data)
+        if st == "PASS":
+            artifacts.lp3_baseline["summary"] = data
 
     # 3. Description
     st, data = await state.call(
@@ -45,7 +51,7 @@ async def _capture_lpar_properties(client: Client, state: RunState) -> None:
         lpar_name_or_uuid=config.lp3_name,
     )
     state.record(0, "hmc_get_lpar_description (baseline)", st, data)
-    if st == "PASS":
+    if st == "PASS" and (state.group != ROUND2_CORE or isinstance(data, str)):
         # Store the plain string value, not the raw result dict, so ST10/ST15
         # restore guards don't have to unwrap a nested dict at restore time.
         desc_val = data
@@ -58,16 +64,17 @@ async def _capture_lpar_properties(client: Client, state: RunState) -> None:
             "\r"
         )
 
-    # 4. MSP flag
-    st, data = await state.call(
-        client,
-        "hmc_get_lpar_msp",
-        system_name_or_uuid=config.system_name,
-        lpar_name_or_uuid=config.lp3_name,
-    )
-    state.record(0, "hmc_get_lpar_msp (baseline)", st, data)
-    if st == "PASS":
-        artifacts.lp3_baseline["msp"] = data
+    if state.group != ROUND2_CORE:
+        # 4. MSP flag
+        st, data = await state.call(
+            client,
+            "hmc_get_lpar_msp",
+            system_name_or_uuid=config.system_name,
+            lpar_name_or_uuid=config.lp3_name,
+        )
+        state.record(0, "hmc_get_lpar_msp (baseline)", st, data)
+        if st == "PASS":
+            artifacts.lp3_baseline["msp"] = data
 
     # 5. Proc compat
     st, data = await state.call(
@@ -207,15 +214,32 @@ def _print_baseline_summary(state: RunState) -> None:
 async def capture_lpar_baseline(client: Client, state: RunState) -> None:
     print("\n=== ST0: Capture baseline LPAR ===")
     await _capture_lpar_properties(client, state)
-    await _capture_adapter_topology(client, state)
+    if state.group != ROUND2_CORE:
+        await _capture_adapter_topology(client, state)
     await _capture_vios_identity(client, state)
-    await _capture_lpar_cli_dump(client, state)
-    await _capture_sync_state(client, state)
-    if state.group == "round2":
+    if state.group != ROUND2_CORE:
+        await _capture_lpar_cli_dump(client, state)
+        await _capture_sync_state(client, state)
+    if state.group in {"round2", ROUND2_CORE}:
         from live_test import baseline
 
         captured = state.artifacts.lp3_baseline
         vios_id = state.artifacts.vios_partition_id
+        compatibility = captured.get("proc_compat")
+        if state.group == ROUND2_CORE and (
+            not state.artifacts.lp3_uuid
+            or not isinstance(compatibility, dict)
+            or not compatibility.get("profile")
+            or not compatibility.get("profile_mode")
+            or not isinstance(captured.get("description"), str)
+        ):
+            state.record(
+                0,
+                "round2 baseline",
+                "FAIL",
+                "Missing partition identity, description or compatibility. Check ST0.",
+            )
+            return
         if (
             type(vios_id) is not int
             or vios_id <= 0

@@ -1698,55 +1698,23 @@ async def _record_release_media(monkeypatch, tmp_path):
         return state
 
 
-async def _record_release_properties(state, monkeypatch):
-    from live_test.arms import lpar
-    from test_live_runner import _answer, _st10_answers
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool", ["hmc_power_on_lpar", "hmc_get_job", "hmc_wait_for_job"]
+)
+async def test_round2_projection_requires_same_original_job(
+    monkeypatch, candidate, tool
+):
+    from test_live_round2_recovery import Round2Core, core_run
 
-    descriptions = iter(["MCP live-test probe R2 safe to clear", "baseline"])
-    _, scripted = _answer(
-        _st10_answers(
-            hmc_get_lpar_description=lambda _kwargs: ("PASS", next(descriptions))
-        )
-    )
-    with monkeypatch.context() as patch:
-        patch.setattr(type(state), "call", scripted)
-        await lpar.mutate_lpar_properties(None, state)
-
-
-async def _record_release_jobs(state):
-    from unittest.mock import AsyncMock
-
-    from live_test.arms import lpar, metrics
-
-    job = {"UUID": "entry", "Resource": {"JobID": "job1"}}
-    outcome = {
-        "job_id": "job1",
-        "status": "COMPLETED_OK",
-        "timed_out": False,
-        "error": None,
-        "job": job,
-        "found": True,
-        "job_href": None,
-    }
-    state.call = AsyncMock(
-        side_effect=[
-            ("PASS", value)
-            for value in (
-                {"job": job},
-                {"UUID": "entry2", "Resource": {"JobID": "job2"}},
-                {},
-                [],
-                outcome,
-                outcome,
-            )
-        ]
-    )
-    await lpar._power_off_and_delete_scratch_lpar(None, state)
-    await metrics.inspect_metrics_jobs(None, state)
-    assert [call.kwargs["job_id"] for call in state.call.await_args_list[-2:]] == [
-        "job1",
-        "job1",
-    ]
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    state = await core_run(monkeypatch, Round2Core())
+    row = next(row for row in state.results if row["tool"] == tool)
+    row["data"]["job"]["Resource"]["JobID"] = "foreign-job"
+    path = _write_recorded_state(root, sha, state, "round2-core")
+    with pytest.raises(matrix.MatrixError, match="ST8"):
+        matrix.generate_matrix(path, root)
 
 
 @pytest.mark.asyncio
@@ -1769,10 +1737,10 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     git(root, "commit", "-qm", "Real core inventory")
     sha = git(root, "rev-parse", "HEAD")
     from test_live_lpar_config_arm import DedicatedHMC, _run_dedicated
-    from test_live_runner import _st10_state
+    from test_live_round2_recovery import Round2Core, core_run
 
     sites = matrix.registry.discover_observation_sites()
-    states = {"round2": _st10_state("round2")}
+    states = {"round2": await core_run(monkeypatch, Round2Core())}
     requirements = []
     for row in _RELEASE_ROUTE.splitlines():
         group, subtask, operation, assertion = row.split()
@@ -1782,7 +1750,9 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         requirements.append(
             {"operation": operation, "scenario": scenario, "assertions": [assertion]}
         )
-        if group in {"vmedia", "storage", "partition-profiles"} or int(subtask) in {
+        if group in {"round2", "vmedia", "storage", "partition-profiles"} or int(
+            subtask
+        ) in {
             10,
             12,
             39,
@@ -1802,8 +1772,6 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             cleanup="passed",
             data={"private": "unfiltered"},
         )
-    await _record_release_properties(states["round2"], monkeypatch)
-    await _record_release_jobs(states["round2"])
     states["vmedia"] = await _record_release_media(monkeypatch, root.parent)
     states["lpar-config"] = await _run_dedicated(
         monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""
@@ -1817,6 +1785,8 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     for item in requirements:
         if item["operation"] in {"lpar.dlpar_mem", "lpar.dlpar_proc"}:
             item["assertions"] = list(REQUIRED)
+    assert len(requirements) == 46
+    assert sum(len(row["assertions"]) for row in requirements) == 58
     guest = attempt(monkeypatch, root.parent, boundary, sha)
     await guest.preflight()
     assert await guest.run() == 0
@@ -1835,13 +1805,26 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         else matrix.generate_matrix(
             guest.results
             if group == "lpar-config"
-            else _write_recorded_state(root, sha, state, group),
+            else _write_recorded_state(
+                root, sha, state, "round2-core" if group == "round2" else group
+            ),
             root,
         )
         for group, state in states.items()
     ]
     coverage = matrix.qualify(selected, matrices, root)
     assert coverage["matrices"] == matrices
+    core = matrices[0]
+    assert core["group"] == "round2-core"
+    for field, value in (
+        ("group", "round2"),
+        ("outcomes", [row for row in core["outcomes"] if row["subtask"] != 8]),
+        ("observations", core["observations"][:-1]),
+    ):
+        invalid = copy.deepcopy(matrices)
+        invalid[0][field] = value
+        with pytest.raises(matrix.MatrixError):
+            matrix.qualify(selected, invalid, root)
     assert "unfiltered" not in json.dumps(coverage)
 
     for field, value in (

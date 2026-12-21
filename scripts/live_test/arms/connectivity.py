@@ -9,6 +9,7 @@ from fastmcp import Client
 
 from hmcpctl.xmlutil import console_version
 
+from ..inventory import ROUND2_CORE
 from ..observation import Assertion
 from ..results import entries, field
 from ..results import resource as get_resource
@@ -307,6 +308,8 @@ async def _probe_capacity_and_resources(
         cleanup="not-required",
         data=data,
     )
+    if state.group == ROUND2_CORE:
+        return
     await _find_placement(client, state, feed, boundary)
 
     st, data = await state.call(
@@ -471,6 +474,8 @@ async def _read_partition_views(client: Client, state: RunState) -> None:
         data=data,
     )
 
+    if state.group == ROUND2_CORE:
+        return
     st, data = await state.call(
         client,
         "hmc_inspect_lpar",
@@ -804,16 +809,20 @@ async def _release_partition_reads(client: Client, state: RunState) -> None:
 
 async def inventory_connectivity(client: Client, state: RunState) -> None:
     print("\n=== ST1: Connectivity & Inventory ===")
-    console = await _discover_console(client, state)
+    core = state.group == ROUND2_CORE
+    console = None if core else await _discover_console(client, state)
     feed = await _probe_system_feed(client, state)
     system_state = await _discover_system(client, state, feed)
     await _discover_partitions(client, state)
     await _discover_vios(client, state)
     await _probe_capacity_and_resources(client, state, feed)
-    await _record_inventory_summaries(client, state)
+    if not core:
+        await _record_inventory_summaries(client, state)
     await _read_partition_views(client, state)
-    if state.group == "round2":
+    if state.group == "round2" or core:
         await _release_partition_reads(client, state)
+    if core:
+        return
     await _capture_snapshot(client, state)
     await _read_logical_inventory(client, state)
     await _read_fleet_health(client, state, feed, system_state)
