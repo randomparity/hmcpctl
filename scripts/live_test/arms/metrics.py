@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client
 
-from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, JobOutcome, job_identifier
+from hmcpctl.jobs import (
+    SUCCESSFUL_JOB_STATUSES,
+    JobOutcome,
+    job_identifier,
+    job_outcome,
+)
 
 from ..inventory import ROUND2_CORE
 from ..observation import Assertion, ExpectedOutcome
@@ -76,6 +81,19 @@ def _as_outcome(data: Any) -> JobOutcome | None:
 def job_assertions(data: object, job_uuid: str, *, core: bool) -> list[Assertion]:
     """The postconditions a job inspection must hold to count as evidence."""
     outcome = _as_outcome(data)
+    successful = bool(
+        outcome
+        and isinstance(outcome.status, str)
+        and outcome.status in SUCCESSFUL_JOB_STATUSES
+    )
+    if core and outcome:
+        successful = (
+            successful
+            and isinstance(outcome.job, dict)
+            and job_outcome(job_uuid, outcome.job).status == outcome.status
+            and outcome.timed_out is False
+            and outcome.error is None
+        )
     return [
         Assertion("job-found", bool(outcome and outcome.found)),
         Assertion(
@@ -90,10 +108,7 @@ def job_assertions(data: object, job_uuid: str, *, core: bool) -> list[Assertion
                 )
             ),
         ),
-        Assertion(
-            "job-status-successful",
-            bool(outcome and outcome.status in SUCCESSFUL_JOB_STATUSES),
-        ),
+        Assertion("job-status-successful", successful),
     ]
 
 

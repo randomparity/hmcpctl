@@ -867,9 +867,10 @@ class Round2Core:
                 del raw["Resource"]["JobID"]
             if self.fault == "mismatch":
                 raw["Resource"]["JobID"] = "other"
-            return "FAIL" if self.fault == "failed" else "PASS", plain_data(
-                job_outcome("power", raw)
-            )
+            outcome = plain_data(job_outcome("power", raw))
+            if self.fault == "status":
+                outcome["job"]["Resource"]["Status"] = "COMPLETED_WITH_ERROR"
+            return "FAIL" if self.fault == "failed" else "PASS", outcome
         return "PASS", plain_data(self.responses[tool])
 
 
@@ -898,6 +899,7 @@ async def core_run(monkeypatch, hardware, original=None):
         "hmc_get_job",
         "hmc_wait_for_job",
         "mismatch",
+        "status",
         "failed",
         "same",
         "unwritable",

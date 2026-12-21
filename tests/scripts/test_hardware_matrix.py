@@ -1700,10 +1700,17 @@ async def _record_release_media(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "tool", ["hmc_power_on_lpar", "hmc_get_job", "hmc_wait_for_job"]
+    ("tool", "field", "value"),
+    [
+        ("hmc_power_on_lpar", "JobID", "foreign-job"),
+        ("hmc_get_job", "JobID", "foreign-job"),
+        ("hmc_wait_for_job", "JobID", "foreign-job"),
+        ("hmc_get_job", "Status", "COMPLETED_WITH_ERROR"),
+        ("hmc_wait_for_job", "Status", "COMPLETED_WITH_ERROR"),
+    ],
 )
 async def test_round2_projection_requires_same_original_job(
-    monkeypatch, candidate, tool
+    monkeypatch, candidate, tool, field, value
 ):
     from test_live_round2_recovery import Round2Core, core_run
 
@@ -1711,7 +1718,7 @@ async def test_round2_projection_requires_same_original_job(
     root, sha = candidate
     state = await core_run(monkeypatch, Round2Core())
     row = next(row for row in state.results if row["tool"] == tool)
-    row["data"]["job"]["Resource"]["JobID"] = "foreign-job"
+    row["data"]["job"]["Resource"][field] = value
     path = _write_recorded_state(root, sha, state, "round2-core")
     with pytest.raises(matrix.MatrixError, match="ST8"):
         matrix.generate_matrix(path, root)
