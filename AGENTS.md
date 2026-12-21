@@ -76,6 +76,15 @@ subtree-specific rules in nested files, examples and troubleshooting in referenc
 
 ## Contracts and workflow
 
+- Use `hmcpctl._resource_uuid` for raw HMC resource UUIDs. Use `is_uuid` for
+  strings, `ResourceUUID` for strict schema fields and `resource_uuid_key` for
+  validated case-insensitive comparisons. Keep the original spelling on the wire.
+  Parse protocol wrappers separately and keep missing-value and duplicate policy
+  with the caller. Reuse the corpus in `tests/resource_uuid_cases.py`.
+- Keep name matching exact. Use `resource_identity.optional_system_selector`
+  for optional system scope (ADR 0094). Preserve required-selector checks and
+  verify supplied system scope even for UUIDs (ADR 0226).
+
 - Preserve the six `hmcpctl.api` connection exports (ADR 0118). Add only implemented
   stages of the [facade contract](docs/workflow/specs/2026-12-11-core-facade-contract-design.md)
   with their reachable types and errors. Pin exact exports in `tests/unit/test_public_api.py`
