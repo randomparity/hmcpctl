@@ -91,10 +91,14 @@ live-vocabulary:
 scenario-gap:
     uv run --no-sync python scripts/scenario_gap_report.py --fail-on-dispatch
 
+# require reviewed occurrences of independent HMC resource UUID handling
+resource-uuid:
+    uv run --no-sync python scripts/check_resource_uuid.py
+
 # local and hosted static-analysis gate
 static: lint format-check typecheck secrets workflow-security env-vars nicknames test-layout \
         capability-inventory tool-docs-check adr-numbering doc-freshness doc-links \
-        live-vocabulary scenario-gap
+        live-vocabulary scenario-gap resource-uuid
 
 # measure the two-module string mutation pilot on the committed checkout
 mutation-pilot:
