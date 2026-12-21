@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from functools import cache
 
 import mcp_types as mt
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import Tool
 
-from hmcpctl.operation_maturity import operation_maturity_meta
+from hmcpctl.operation_maturity import operation_maturity, operation_maturity_catalog
 from hmcpctl.tool_security import ToolSecurity
 
 MATURITY_META_KEY = "io.github.randomparity.hmcpctl/operation-maturity"
@@ -42,6 +43,7 @@ class OperationMaturityMiddleware(Middleware):
         call_next: CallNext[mt.ListToolsRequest, Sequence[Tool]],
     ) -> Sequence[Tool]:
         tools = await call_next(context)
+        load_catalog = cache(operation_maturity_catalog)
         projected: list[Tool] = []
         for tool in tools:
             if self._list_only_primary and tool.name not in self._primary_tools:
@@ -51,7 +53,9 @@ class OperationMaturityMiddleware(Middleware):
                 projected.append(tool)
                 continue
             metadata = dict(tool.meta or {})
-            metadata[MATURITY_META_KEY] = operation_maturity_meta(security.operation)
+            metadata[MATURITY_META_KEY] = operation_maturity(
+                security.operation, load_catalog=load_catalog
+            ).metadata()
             metadata[TIER_META_KEY] = (
                 "primary" if tool.name in self._primary_tools else "secondary"
             )

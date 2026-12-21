@@ -11,6 +11,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import mcp_types as mt
 import pytest
@@ -324,6 +325,59 @@ def test_mcp_discovery_adds_shared_maturity_after_ceiling_filtering() -> None:
         assert tool.annotations == before[name].annotations
     assert discovered["hmc_list_systems"].meta["existing"] == "kept"
     assert "hmc_delete_lpar" not in discovered
+
+
+def test_mcp_discovery_reads_one_fresh_projection_per_listing(monkeypatch):
+    application = create_mcp(
+        _policy("hmc_list_systems", "hmc_list_lpars"), catalog="registered"
+    )
+    document = {
+        "format_version": 2,
+        "runtime_eligibility": "existing-runtime-guards",
+        "operations": [],
+    }
+    read = Mock(return_value=document)
+    monkeypatch.setattr(operation_maturity, "_read_projection_document", read)
+
+    first = _listed_tools(application)
+    assert read.call_count == 1
+    assert set(first) == {"hmc_list_systems", "hmc_list_lpars"}
+    for tool in first.values():
+        assert tool.meta[MATURITY_META_KEY]["implementation"] == "unrecorded"
+
+    document["operations"].append(
+        {
+            "operation": "system.list",
+            "implementation": "implemented",
+            "verification": "never-on-hardware",
+            "first": [],
+            "last": [],
+            "release": None,
+        }
+    )
+    second = _listed_tools(application)
+    assert read.call_count == 2
+    assert (
+        second["hmc_list_systems"].meta[MATURITY_META_KEY]["implementation"]
+        == "implemented"
+    )
+    assert (
+        second["hmc_list_lpars"].meta[MATURITY_META_KEY]["implementation"]
+        == "unrecorded"
+    )
+
+
+def test_mcp_only_requires_a_valid_projection_for_visible_tools(monkeypatch):
+    policy = _policy("hmc_operation_status")
+    read = Mock(return_value={})
+    monkeypatch.setattr(operation_maturity, "_read_projection_document", read)
+
+    assert _listed_tools(create_mcp(policy)) == {}
+    read.assert_not_called()
+    with pytest.raises(
+        operation_maturity.OperationMaturityError, match="projection root"
+    ):
+        asyncio.run(create_mcp(policy, catalog="registered").list_tools())
 
 
 @pytest.mark.parametrize(
