@@ -9,6 +9,7 @@ from fastmcp import Client
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.native_records import build_filter
+from hmcpctl.resource_identity import is_uuid
 
 from .results import entries
 from .results import resource as get_resource
@@ -22,16 +23,35 @@ ROUND2_TASKS = (0, 1, 4, 8, 10, 12)
 ROUND2_RESULT = f"test-results-{ROUND2_CORE}.json"
 
 
+def core_partition_uuid(entry: object, name: str) -> str | None:
+    if not isinstance(entry, dict) or get_resource(entry).get("PartitionName") != name:
+        return None
+    identity = entry.get("UUID") or entry.get("uuid")
+    return identity if isinstance(identity, str) and is_uuid(identity) else None
+
+
 async def _capture_lpar_properties(client: Client, state: RunState) -> None:
     config = state.config
     artifacts = state.artifacts
     # 1. Basic LPAR info
-    st, data = await state.call(
-        client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
-    )
+    if state.group == ROUND2_CORE:
+        st, data = await state.call(
+            client,
+            "hmc_get_lpar",
+            lpar_name_or_uuid=config.lp3_name,
+            system_name_or_uuid=config.system_name,
+        )
+    else:
+        st, data = await state.call(
+            client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
+        )
     state.record(0, "hmc_get_lpar (baseline)", st, data)
     if st == "PASS" and isinstance(data, dict):
-        artifacts.lp3_uuid = data.get("uuid") or data.get("UUID")
+        artifacts.lp3_uuid = (
+            core_partition_uuid(data, config.lp3_name)
+            if state.group == ROUND2_CORE
+            else data.get("uuid") or data.get("UUID")
+        )
         artifacts.lp3_baseline["lpars"] = data
 
     if state.group != ROUND2_CORE:

@@ -22,6 +22,7 @@ from live_test.recovery import baseline as baseline_recovery
 
 from hmcpctl.config import HMCConfig
 
+LPAR_UUID = "66666666-7777-8888-9999-000000000000"
 VIOS_UUID = "00000000-0000-4000-8000-000000000007"
 CONFIG = HMCConfig.from_mapping({"host": "hmc.test", "user": "fixture"})
 
@@ -254,6 +255,11 @@ def test_actual_round2_recovery_has_independent_witness(
     state, monkeypatch, tmp_path, fault, group
 ):
     before = snapshot(state)
+    state.artifacts.lp3_uuid = LPAR_UUID
+    state.artifacts.lp3_baseline["lpars"] = {
+        "UUID": LPAR_UUID,
+        "Resource": {"PartitionName": state.config.lp3_name},
+    }
     state.artifacts.lp3_baseline["round2_snapshot"] = before
     document = {
         "run": {
@@ -289,6 +295,12 @@ def test_actual_round2_recovery_has_independent_witness(
 
     async def call(_state, _client, tool, **kwargs):
         recovery.guard_read_only(tool, kwargs)
+        if tool == "hmc_list_lpars":
+            assert kwargs == {"system_name_or_uuid": state.config.system_name}
+            return "PASS", {
+                "entries": [state.artifacts.lp3_baseline["lpars"]],
+                "unreadable_systems": [],
+            }
         if tool == "hmc_get_lpar_description":
             return "PASS", "changed" if fault == "description" else "original"
         if tool == "hmc_get_lpar_proc_compat":
@@ -324,6 +336,58 @@ def test_actual_round2_recovery_has_independent_witness(
         if fault in {"missing", "scope", "selection"}
         else [(state.config.system_name, [7])]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    ["missing", "name", "saved", "replacement", "ambiguous", "unreadable", "malformed"],
+)
+async def test_round2_core_recovery_requires_original_partition(monkeypatch, fault):
+    from unittest.mock import AsyncMock
+
+    state = await core_run(monkeypatch, Round2Core())
+    document = {
+        "run": {"group": state.group},
+        "config": json.loads(json.dumps(asdict(state.config))),
+        "hmc": hmc_identity(CONFIG),
+        "artifacts": asdict(state.artifacts),
+    }
+    tasks = runner.SUBTASK_GROUPS[state.group]
+    if fault == "missing":
+        del document["artifacts"]["lp3_uuid"]
+    if fault == "name":
+        document["config"]["lp3_name"] = "other"
+    if fault == "saved":
+        document["artifacts"]["lp3_uuid"] = VIOS_UUID
+    if fault in ("missing", "name", "saved"):
+        with pytest.raises(ValueError, match="partition"):
+            baseline_recovery.round2_inputs_from_document(document, tasks)
+        return
+    inputs = baseline_recovery.round2_inputs_from_document(document, tasks)
+    monkeypatch.setattr(baseline_recovery, "HMCConfig", lambda: CONFIG)
+    monkeypatch.setattr(baseline, "capture", AsyncMock(return_value=snapshot(state)))
+    target = {
+        "UUID": VIOS_UUID if fault == "replacement" else LPAR_UUID,
+        "Resource": {"PartitionName": state.config.lp3_name},
+    }
+
+    async def call(tool, **kwargs):
+        if tool == "hmc_list_lpars":
+            assert kwargs == {"system_name_or_uuid": state.config.system_name}
+            return "PASS", {
+                "entries": [target, None]
+                if fault == "malformed"
+                else [target] * (2 if fault == "ambiguous" else 1),
+                "unreadable_systems": ["unknown"] if fault == "unreadable" else [],
+            }
+        return (
+            "PASS",
+            inputs.description if "description" in tool else inputs.compatibility,
+        )
+
+    with pytest.raises(baseline_recovery.StateUnreadable, match="partition"):
+        await baseline_recovery.check_round2(call, inputs)
 
 
 @pytest.mark.asyncio
@@ -654,6 +718,10 @@ class Round2Core:
         self.job = {"Resource": {"JobID": "power", "Status": "COMPLETED_OK"}}
         self.responses = {
             **_st1_responses(),
+            "hmc_get_lpar": {
+                "UUID": LPAR_UUID,
+                "Resource": {"PartitionName": live_config.LiveTestConfig().lp3_name},
+            },
             "hmc_get_lpar_proc_compat": {
                 "profile": "default",
                 "profile_mode": "default",
@@ -687,6 +755,15 @@ class Round2Core:
         self.calls.append(tool)
         if tool in ("hmc_power_on_lpar", "hmc_power_off_lpar", "hmc_delete_lpar"):
             assert kwargs["lpar_name_or_uuid"] == self.scratch
+        if (
+            tool == "hmc_get_lpar"
+            and self.fault == "substitution"
+            and self.calls.count(tool) == 2
+        ):
+            return "PASS", {
+                "UUID": VIOS_UUID,
+                "Resource": {"PartitionName": live_config.LiveTestConfig().lp3_name},
+            }
         if tool == "hmc_get_lpar_description":
             if self.fault == "malformed":
                 return "PASS", {}
@@ -784,6 +861,7 @@ async def test_round2_core_evidence(monkeypatch, fault):
         "interrupt",
         "bad-uuid",
         "original-uuid",
+        "substitution",
     ],
 )
 async def test_round2_core_stops_before_unsafe_writes(monkeypatch, tmp_path, fault):
@@ -824,7 +902,7 @@ async def test_round2_core_stops_before_unsafe_writes(monkeypatch, tmp_path, fau
     assert "hmc_power_on_lpar" not in hardware.calls
     assert "hmc_delete_lpar" not in hardware.calls
     assert "hmc_set_lpar_description" not in hardware.calls
-    if fault in {"conflict", "malformed"}:
+    if fault in {"conflict", "malformed", "substitution"}:
         assert "hmc_create_lpar" not in hardware.calls
 
 

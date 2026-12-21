@@ -9,7 +9,7 @@ from fastmcp import Client
 
 from hmcpctl.xmlutil import console_version
 
-from ..inventory import ROUND2_CORE
+from ..inventory import ROUND2_CORE, core_partition_uuid
 from ..observation import Assertion
 from ..results import entries, field
 from ..results import resource as get_resource
@@ -217,12 +217,23 @@ async def _discover_partitions(client: Client, state: RunState) -> None:
         data=data,
     )
 
-    st, data = await state.call(
-        client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
-    )
-    lpar_uuid = None
-    if st == "PASS" and isinstance(data, dict):
-        lpar_uuid = data.get("uuid") or data.get("UUID")
+    if state.group == ROUND2_CORE:
+        st, data = await state.call(
+            client,
+            "hmc_get_lpar",
+            lpar_name_or_uuid=config.lp3_name,
+            system_name_or_uuid=config.system_name,
+        )
+        lpar_uuid = core_partition_uuid(data, config.lp3_name) if st == "PASS" else None
+        if lpar_uuid != artifacts.lp3_uuid:
+            lpar_uuid = None
+    else:
+        st, data = await state.call(
+            client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
+        )
+        lpar_uuid = None
+        if st == "PASS" and isinstance(data, dict):
+            lpar_uuid = data.get("uuid") or data.get("UUID")
     state.record_verified(
         1,
         "hmc_get_lpar",
