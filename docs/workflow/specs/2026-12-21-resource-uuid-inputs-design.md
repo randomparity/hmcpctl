@@ -47,7 +47,8 @@ pattern fragment would leave each consumer responsible for anchoring it.
 - No added or widened boundaries. Callers supply profiles, request identities
   and disk fields. The HMC supplies XML and links. Treat both as untrusted.
 - Constructor, path and schema checks reject invalid input before the target
-  request. Preserve field context and existing validation diagnostics.
+  request. Preserve caller messages and schema ValidationError field
+  locations. Pydantic can report the length bound for overlong values.
 - Check XML cardinality and scalar syntax before using returned identities.
   Keep sharing ValueError and web HMCError with existing response context.
   Validate the SELF suffix separately before shortening a path.
