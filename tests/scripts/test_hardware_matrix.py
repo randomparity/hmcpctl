@@ -2880,3 +2880,22 @@ def test_profile_baseline_refusal(release_plan, monkeypatch, capsys):
     assert len(verdict.attempts) == 2
     assert all("reconcile" in reasons for reasons in verdict.attempts)
     assert "PRIVATE-MALFORMED-SLOT" not in str(capsys.readouterr())
+
+
+def test_private_path_loop_refusal(release_plan, monkeypatch, capsys):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import run_release_window as window
+
+    root, selected = release_plan
+    plan, good = _group_attempt(root, selected, monkeypatch)
+    loop = good.window / "PRIVATE-LOOP"
+    loop.symlink_to(loop)
+    # Exercise the pathlib reader even on Darwin's descriptor-based host.
+    monkeypatch.setattr(window.evidence, "sys", SimpleNamespace(platform="linux"))
+    bad = replace(good, original=loop)
+    verdict = window.assess_group(root, "network", plan, [bad, good])
+    assert verdict.attempts == ({"reconcile"}, set())
+    assert not verdict.eligible
+    assert "PRIVATE-LOOP" not in str(capsys.readouterr())

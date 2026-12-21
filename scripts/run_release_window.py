@@ -1173,7 +1173,7 @@ def assess_group(
             AttributeError,
             ArithmeticError,
             IndexError,
-            RecursionError,
+            RuntimeError,  # Includes pathlib symlink loops on Python 3.11/3.12.
             StopIteration,
         ):
             reasons.add("reconcile")
