@@ -12,6 +12,7 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, VALID_UUIDS
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCTransportError
@@ -360,3 +361,18 @@ async def test_web_file_delete_raises_on_failure_status(mock_hmc):
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError, match="Web File delete failed"):
             await hmc._web_file_delete(FILE_UUID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", VALID_UUIDS + INVALID_UUIDS + (FILE_UUID + "<x/>",))
+async def test_uuid_input_web_file(mock_hmc, value):
+    mock_hmc.put(FILE_PATH).mock(
+        return_value=httpx.Response(201, text=file_response(value))
+    )
+    async with HMCClient(make_config()) as hmc:
+        if value in VALID_UUIDS:
+            assert await hmc._web_file_create(VIOS_UUID, MEDIA_NAME, 1) == value
+        else:
+            with pytest.raises(HMCError, match="exactly one UUID FileUUID") as err:
+                await hmc._web_file_create(VIOS_UUID, MEDIA_NAME, 1)
+            assert err.value.status_code == 201

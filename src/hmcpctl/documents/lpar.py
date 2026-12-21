@@ -4,10 +4,10 @@ import math
 import xml.etree.ElementTree as ET  # nosec B405 - reads an element the caller parsed with defusedxml
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal, get_args
-from uuid import UUID
 
 from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 
+from .._resource_uuid import is_uuid
 from ..errors import HMCError
 from ..xmlutil import escapes_string_arguments, localname
 from .common import UOM_NS, document_envelope
@@ -833,10 +833,8 @@ def sharing_observation(
     identity = _sharing_scalar(lpar, "Metadata/Atom/AtomID")
     if identity is None:
         raise ValueError("LogicalPartition has no UUID")
-    try:
-        UUID(identity)
-    except ValueError as exc:
-        raise ValueError("LogicalPartition has a malformed UUID") from exc
+    if not is_uuid(identity):
+        raise ValueError("LogicalPartition has a malformed UUID")
     requested = {}
     for path in paths:
         try:

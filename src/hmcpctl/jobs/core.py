@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlparse, urlsplit
 
+from .._resource_uuid import is_uuid
 from ..errors import HMCError
 from ..xmlutil import leaf_text
 
@@ -59,9 +60,7 @@ FAILED_JOB_STATUSES = TERMINAL_JOB_STATUSES - SUCCESSFUL_JOB_STATUSES
 # submission's own SELF link is the one-segment `/rest/api/{uom,templates}/jobs/{JobID}`
 # this reduces to. Only a UUID-shaped trailing segment matches; anything else is left
 # for the job-path guard.
-_READ_SELF_LINK = re.compile(
-    r"(/rest/api/(?:uom|templates)/jobs/[^/?#]+)/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
-)
+_READ_SELF_LINK = re.compile(r"(/rest/api/(?:uom|templates)/jobs/[^/?#]+)/([^/]+)")
 
 
 @dataclass(frozen=True)
@@ -121,7 +120,9 @@ DEFAULT_POLLING = PollSchedule(DEFAULT_JOB_TIMEOUT_SECONDS, DEFAULT_JOB_POLL_INT
 def canonical_job_path(path: str) -> str:
     """Reduce a read-side job SELF-link path to the stable JobID path it extends."""
     read_link = _READ_SELF_LINK.fullmatch(path)
-    return read_link.group(1) if read_link else path
+    if read_link and is_uuid(read_link.group(2)):
+        return read_link.group(1)
+    return path
 
 
 def job_identifier(job: dict[str, Any]) -> str | None:

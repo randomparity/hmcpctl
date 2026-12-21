@@ -12,6 +12,7 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, VALID_UUIDS
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -324,3 +325,28 @@ async def test_create_refuses_an_overlong_name_before_any_request(mock_hmc):
         await _create("lv_sixteen_chars")
 
     assert not any(call.request.url.path == VG_PATH for call in mock_hmc.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", INVALID_UUIDS + NON_STRING_UUIDS)
+async def test_uuid_input_disk_path(mock_hmc, value):
+    async with HMCClient(make_config()) as hmc:
+        before = len(mock_hmc.calls)
+        with pytest.raises(ValueError, match="vios_uuid must be a UUID"):
+            await hmc.create_virtual_disk(value, VG, "disk", 1024)
+        with pytest.raises(ValueError, match="vg_uuid must be a UUID"):
+            await hmc.create_virtual_disk(VIOS, value, "disk", 1024)
+        assert len(mock_hmc.calls) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", VALID_UUIDS)
+async def test_uuid_input_disk_wire(mock_hmc, value):
+    path = f"/rest/api/uom/VirtualIOServer/{value}/VolumeGroup/{value}"
+    mock_hmc.get(path).mock(
+        return_value=httpx.Response(200, text=_feed(), headers={"ETag": ETAG})
+    )
+    post = mock_hmc.post(path).mock(return_value=httpx.Response(200, text=_feed()))
+    async with HMCClient(make_config()) as hmc:
+        await hmc.create_virtual_disk(value, value, "disk", 1024)
+    assert post.called

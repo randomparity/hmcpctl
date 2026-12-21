@@ -11,6 +11,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.client.client_contracts import (
     StorageClient,
     _reject_non_uuid_path_argument,
@@ -19,7 +20,6 @@ from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import (
     _ADAPTER_SIDE_EFFECT,
     _UOM_NS,
-    _UUID_PATTERN,
     _append_mapping,
     _required_etag,
     _rmw_vios_mapping,
@@ -124,8 +124,12 @@ class OpticalMediaMixin:
                 response.status_code,
                 response.text,
             ) from exc
-        file_uuid = (identities[0].text or "").strip() if len(identities) == 1 else ""
-        if not _UUID_PATTERN.match(file_uuid):
+        file_uuid = (
+            identities[0].text
+            if len(identities) == 1 and not len(identities[0])
+            else None
+        )
+        if file_uuid is None or not is_uuid(file_uuid):
             raise HMCError(
                 "Web File create response must carry exactly one UUID FileUUID",
                 response.status_code,

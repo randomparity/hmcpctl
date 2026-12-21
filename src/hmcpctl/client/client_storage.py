@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import codecs
-import re as _re
 
 # ElementTree is retained for element construction, traversal, typing, and
 # serialization only. Every inbound HMC response is parsed with defusedxml.
@@ -53,7 +52,6 @@ _DispatchResult = TypeVar("_DispatchResult")
 _UOM_NS = "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/"
 _ATOM_NS = "http://www.w3.org/2005/Atom"
 _MEDIA_UOM = "application/vnd.ibm.powervm.uom+xml"
-_UUID_PATTERN = _re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\Z")
 
 
 def _acknowledgement_encoding(response: httpx.Response) -> str | None:
@@ -869,9 +867,8 @@ class StorageMixin:
             group's disks before retrying.
         """
 
-        for argument, value in (("vios_uuid", vios_uuid), ("vg_uuid", vg_uuid)):
-            if not _UUID_PATTERN.fullmatch(value):
-                raise ValueError(f"{argument} must be a UUID")
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
         element = DET.fromstring(build_virtual_disk_element(disk_name, capacity_mib))
         etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
         etag = _required_etag(etag)
