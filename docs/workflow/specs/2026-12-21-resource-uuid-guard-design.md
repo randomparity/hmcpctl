@@ -56,8 +56,9 @@ Other mapping and indirect identity checks found by inspection at the same
 commit have the following owners. #2378 reconciles the inventory at closure.
 
 - #2369 owns the candidate set in `client/client_resolution.py:29`.
-- #2372 owns readback field loops in LPAR `accelerator.py:201`,
+- #2372 owns the LPAR readback loops in
   `memory/current.py:239`, `memory/move.py:161` and `processors/current.py:515`.
+- #2375 owns the remaining LPAR accelerator readback in `accelerator.py:201`.
 - In `scripts/live_test/arms/`, #2380 owns `partition_profiles.py:182,343,584`,
   #2381 owns `memory_statistics.py:538`, and #2383 owns
   `ethernet_update.py:530,673` and `vnic_creation_policy.py:2269,2368`.
