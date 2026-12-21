@@ -11,7 +11,7 @@ from live_test import config as live_config
 from live_test import runner
 from live_test.arms.profiles import ARTIFACT_PREFIX, backup_artifact_names
 from live_test.config import hmc_identity
-from live_test.inventory import core_partition_uuid
+from live_test.inventory import core_partition_uuid, core_partitions_match
 from live_test.recovery.common import Finding, StateUnreadable
 
 
@@ -25,6 +25,7 @@ class Round2Inputs:
     description: str
     compatibility: dict[str, Any]
     core_uuid: str | None = None
+    scratch: str | None = None
 
 
 def round2_inputs_from_document(
@@ -64,26 +65,14 @@ def round2_inputs_from_document(
         if not core_uuid or core_uuid != artifacts.get("lp3_uuid"):
             raise ValueError("round2 partition identity differs from its baseline")
     return Round2Inputs(
-        captured, hmc, config.lp3_name, description, compatibility, core_uuid
+        captured,
+        hmc,
+        config.lp3_name,
+        description,
+        compatibility,
+        core_uuid,
+        config.scratch_name,
     )
-
-
-def _original_partition(listing: object, inputs: Round2Inputs) -> bool:
-    if not isinstance(listing, dict) or listing.get("unreadable_systems") != []:
-        return False
-    entries = listing.get("entries")
-    if not isinstance(entries, list):
-        return False
-    matches = []
-    for entry in entries:
-        resource = entry.get("Resource") if isinstance(entry, dict) else None
-        if not isinstance(resource, dict) or not isinstance(
-            resource.get("PartitionName"), str
-        ):
-            return False
-        if resource["PartitionName"] == inputs.lpar:
-            matches.append(core_partition_uuid(entry, inputs.lpar))
-    return matches == [inputs.core_uuid]
 
 
 async def check_round2(call, inputs: Round2Inputs) -> list[Finding]:
@@ -108,9 +97,24 @@ async def check_round2(call, inputs: Round2Inputs) -> list[Finding]:
         status, listing = await call(
             "hmc_list_lpars", system_name_or_uuid=scope["system"]
         )
-        if status != "PASS" or not _original_partition(listing, inputs):
+        expected = any(
+            row["name"] == inputs.scratch
+            for row in inputs.snapshot["tables"]["partitions"]
+        )
+        if (
+            status != "PASS"
+            or not inputs.scratch
+            or not core_partitions_match(
+                listing,
+                inputs.lpar,
+                inputs.core_uuid,
+                inputs.scratch,
+                scratch_present=expected,
+            )
+        ):
             raise StateUnreadable(
-                "round2 partition identity is missing or ambiguous", findings
+                "round2 partition identity or scratch presence conflicts with the baseline",
+                findings,
             )
     for tool, expected in (
         ("hmc_get_lpar_description", inputs.description),

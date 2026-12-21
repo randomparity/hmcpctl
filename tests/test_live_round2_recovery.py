@@ -340,6 +340,68 @@ def test_actual_round2_recovery_has_independent_witness(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("before", "after"), [(False, True), (True, True), (True, False)]
+)
+async def test_recovery_compares_scratch_against_original(
+    monkeypatch, state, before, after
+):
+    from unittest.mock import AsyncMock
+
+    original = snapshot(state)
+    scratch = state.config.scratch_name
+    if before:
+        original["tables"]["partitions"].append(
+            {
+                "name": scratch,
+                "lpar_id": "9",
+                "lpar_env": "aixlinux",
+                "state": "Not Activated",
+            }
+        )
+    hardware = Round2Core()
+    if before and after:
+        hardware.responses["hmc_run_command"] += f"{scratch}\n"
+    state = await core_run(monkeypatch, hardware, original)
+    assert ("hmc_create_lpar" in hardware.calls) != before
+    document = json.loads(
+        json.dumps(
+            {
+                "run": {"group": state.group},
+                "config": asdict(state.config),
+                "hmc": hmc_identity(CONFIG),
+                "artifacts": asdict(state.artifacts),
+            }
+        )
+    )
+    inputs = baseline_recovery.round2_inputs_from_document(
+        document, runner.SUBTASK_GROUPS[state.group]
+    )
+    monkeypatch.setattr(baseline_recovery, "HMCConfig", lambda: CONFIG)
+    monkeypatch.setattr(baseline, "capture", AsyncMock(return_value=original))
+
+    async def call(tool, **kwargs):
+        recovery.guard_read_only(tool, kwargs)
+        if tool == "hmc_list_lpars":
+            entries = [hardware.responses["hmc_get_lpar"]]
+            if after:
+                entries.append(
+                    {"UUID": hardware.scratch, "Resource": {"PartitionName": scratch}}
+                )
+            return "PASS", {"entries": entries, "unreadable_systems": []}
+        return (
+            "PASS",
+            inputs.description if "description" in tool else inputs.compatibility,
+        )
+
+    if before == after:
+        assert await baseline_recovery.check_round2(call, inputs) == []
+    else:
+        with pytest.raises(baseline_recovery.StateUnreadable, match="partition"):
+            await baseline_recovery.check_round2(call, inputs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "fault",
     ["missing", "name", "saved", "replacement", "ambiguous", "unreadable", "malformed"],
 )
@@ -753,6 +815,21 @@ class Round2Core:
         from hmcpctl.jobs import job_outcome
 
         self.calls.append(tool)
+        if tool == "hmc_list_lpars" and self.calls.count(tool) == 2:
+            assert kwargs == {
+                "system_name_or_uuid": live_config.LiveTestConfig().system_name
+            }
+            entries = [self.responses["hmc_get_lpar"]]
+            if self.fault == "residue":
+                entries.append(
+                    {
+                        "UUID": self.scratch,
+                        "Resource": {
+                            "PartitionName": live_config.LiveTestConfig().scratch_name
+                        },
+                    }
+                )
+            return "PASS", {"entries": entries, "unreadable_systems": []}
         if tool in ("hmc_power_on_lpar", "hmc_power_off_lpar", "hmc_delete_lpar"):
             assert kwargs["lpar_name_or_uuid"] == self.scratch
         if (
@@ -796,13 +873,15 @@ class Round2Core:
         return "PASS", plain_data(self.responses[tool])
 
 
-async def core_run(monkeypatch, hardware):
+async def core_run(monkeypatch, hardware, original=None):
     from unittest.mock import AsyncMock
 
     state = runner.RunState(group="round2-core", hmc_config=CONFIG)
     state.call = hardware.call
     with monkeypatch.context() as patch:
-        patch.setattr(baseline, "capture", AsyncMock(return_value=snapshot(state)))
+        patch.setattr(
+            baseline, "capture", AsyncMock(return_value=original or snapshot(state))
+        )
         for task in runner.SUBTASK_GROUPS[state.group]:
             await runner.SUBTASKS[task](None, state)
     return state
@@ -824,6 +903,7 @@ async def core_run(monkeypatch, hardware):
         "unwritable",
         "caller",
         "restore",
+        "residue",
     ],
 )
 async def test_round2_core_evidence(monkeypatch, fault):
@@ -833,6 +913,8 @@ async def test_round2_core_evidence(monkeypatch, fault):
     if fault in {"same", "unwritable", "caller"}:
         assert errors == {10}
         assert "hmc_set_lpar_description" not in hardware.calls
+    elif fault == "residue":
+        assert errors == {8}
     elif fault == "restore":
         assert errors == {10}
         assert hardware.description != "original"

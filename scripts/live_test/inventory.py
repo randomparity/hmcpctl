@@ -30,6 +30,37 @@ def core_partition_uuid(entry: object, name: str) -> str | None:
     return identity if isinstance(identity, str) and is_uuid(identity) else None
 
 
+def core_partitions_match(
+    listing: object,
+    name: str,
+    identity: str | None,
+    scratch: str,
+    *,
+    scratch_present: bool,
+) -> bool:
+    """Confirm the original partition and expected scratch presence on one system."""
+    if not identity:
+        return False
+    if not isinstance(listing, dict) or listing.get("unreadable_systems") != []:
+        return False
+    entries = listing.get("entries")
+    if not isinstance(entries, list):
+        return False
+    matches = []
+    scratch_count = 0
+    for entry in entries:
+        resource = entry.get("Resource") if isinstance(entry, dict) else None
+        if not isinstance(resource, dict) or not isinstance(
+            resource.get("PartitionName"), str
+        ):
+            return False
+        if resource["PartitionName"] == scratch:
+            scratch_count += 1
+        if resource["PartitionName"] == name:
+            matches.append(core_partition_uuid(entry, name))
+    return matches == [identity] and scratch_count == int(scratch_present)
+
+
 async def _capture_lpar_properties(client: Client, state: RunState) -> None:
     config = state.config
     artifacts = state.artifacts

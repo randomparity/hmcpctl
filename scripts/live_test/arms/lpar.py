@@ -17,7 +17,7 @@ from hmcpctl.ssh.commands import parse_hmc_result_rows
 from hmcpctl.ssh.lpar import validate_lpar_description
 from hmcpctl.ssh.transport import HMCCLIError
 
-from ..inventory import ROUND2_CORE, read_sync_state
+from ..inventory import ROUND2_CORE, core_partitions_match, read_sync_state
 from ..observation import (
     Assertion,
     CallFailure,
@@ -44,7 +44,18 @@ async def exercise_lpar_lifecycle(client: Client, state: RunState) -> None:
         )
     except HMCCLIError:
         names = None
-    if names is None or any(row["name"] == state.config.scratch_name for row in names):
+    scratch = state.config.scratch_name
+    if state.group == ROUND2_CORE:
+        snapshot = state.artifacts.lp3_baseline["round2_snapshot"]
+        if any(row["name"] == scratch for row in snapshot["tables"]["partitions"]):
+            state.record(
+                8,
+                "scratch admission",
+                "FAIL",
+                "Scratch partition present at ST0. Check the baseline.",
+            )
+            return
+    if names is None or any(row["name"] == scratch for row in names):
         state.record(
             8,
             "scratch admission",
@@ -225,11 +236,30 @@ async def _power_off_and_delete_scratch_lpar(client: Client, state: RunState) ->
         lpar_name_or_uuid=target,
     )
     state.record(8, "hmc_delete_lpar", status, data)
-    if status == "PASS":
-        artifacts.scratch_uuid = None
-
-    status, data = await state.call(client, "hmc_list_lpars")
+    deleted = status == "PASS"
+    if state.group == ROUND2_CORE:
+        status, data = await state.call(
+            client, "hmc_list_lpars", system_name_or_uuid=config.system_name
+        )
+        if status == "PASS" and not core_partitions_match(
+            data,
+            config.lp3_name,
+            artifacts.lp3_uuid,
+            config.scratch_name,
+            scratch_present=False,
+        ):
+            state.record(
+                8,
+                "hmc_list_lpars (confirm deleted)",
+                "FAIL",
+                "Cannot confirm the original partition and scratch deletion. Reconcile manually.",
+            )
+            return
+    else:
+        status, data = await state.call(client, "hmc_list_lpars")
     state.record(8, "hmc_list_lpars (confirm deleted)", status, data)
+    if deleted and (state.group != ROUND2_CORE or status == "PASS"):
+        artifacts.scratch_uuid = None
 
 
 # ---------------------------------------------------------------------------
