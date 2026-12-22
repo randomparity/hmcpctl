@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for [#2403](https://github.com/randomparity/hmcpctl/issues/2403#issuecomment-7950714736).
+Accepted for [#2403](https://github.com/randomparity/hmcpctl/issues/2403#issuecomment-7951979326).
 
 ## Context
 

@@ -1,6 +1,6 @@
 # Network and client Ethernet response structure
 
-[Scope](https://github.com/randomparity/hmcpctl/issues/2403#issuecomment-7950714736)
+[Scope](https://github.com/randomparity/hmcpctl/issues/2403#issuecomment-7951979326)
 and [ADR 0493](../../adr/0493-network-response-structure.md) govern this change.
 
 ## Global Constraints
@@ -26,29 +26,33 @@ updates, reconfiguration and virtualization callers keep their existing results.
 - GET requires a complete Atom feed, including an explicitly empty one. A bodyless
   HTTP 204 serves as empty for VirtualNetwork (v10r3-p8 and v11r2-p10 vocabulary)
   or explicit adapter absence (ADR 0325). Blank 200 inventory is unavailable.
+  Refuse ambiguous lengths and transfer coding on 204.
 - PUT permits no bytes, a bare expected UOM resource, a single Atom entry or
   a feed with zero or one entry. Reject bodies on 204. Check supplied declarations
-  also on empty responses. Never equate an acknowledgement with ownership.
+  also on empty responses. Preserve PUT and status in decoding errors. Acknowledgement
+  alone cannot prove success or ownership.
 
 ## Supported locations
 
 The captured `rest-virtual-network-feed.json` and offline client examples establish
-Atom feed and entry metadata, direct link siblings and exactly one nonempty entry
-id and inline content with one UOM member. Accept author details and UOM etag in
-their envelope positions. Check OpenSearch totalResults against direct entries,
+Atom metadata, direct links and one inline UOM member per entry. GET requires an
+entry ID. PUT permits absent IDs, including a single ID-less entry. Reject empty
+and duplicate supplied IDs. Accept UOM etag, author details and native envelope
+metadata as in the decommission adapter inventories. Check OpenSearch totalResults
+against direct entries,
 startIndex against 1 and itemsPerPage against the minimum page size. No resource
 can be a sibling of content, a scalar child, an author detail or bookkeeping.
 
 - UOM Metadata contains Atom with optional AtomID and AtomCreated. Keep ordinary
   field attributes such as kb, kxe and ksv. The parent review supplies DeviceName
-  and AtomCreated controls. Direct resource and parent UUIDs and associations,
-  partition and switch evidence reach the comparison point intact.
+  and AtomCreated controls. Keep explicit UUID, parent and switch evidence intact.
 - VirtualNetwork supports NetworkName, NetworkVLANID, VswitchID, VirtualSwitchName,
   TaggedNetwork and an AssociatedSwitch reference in the feed capture. The P10 and
   P11 Virtual Network references also name VSwitch.
 - ClientNetworkAdapter supports the direct fields in the adapter document builder
-  (slot, MAC and policy, VLAN membership, QoS, VSI and switch ID), AdapterID in
-  test_lpar_summary.py and the shared Ethernet fields in rest-vios-entry.json
+  (slot, MAC and policy, VLAN membership, QoS, VSI and switch ID), AdapterID from
+  test_lpar_summary.py, direct AdapterUUID from _api_network.py and shared fields
+  including the UOM link inside AssociatedVirtualSwitch in rest-vios-entry.json
   and rest-ms-vios-feed-media.json (partition, placement, status, switch and device).
   These related TrunkAdapter examples supply inherited field evidence only.
   The P10 and P11 Client Network Adapter references describe media and endpoints.
