@@ -1541,8 +1541,7 @@ async def delete_partition_profile(
     if originals.keys() != refreshed.keys():
         raise ValueError("profile namespace changed before delete")
     for key, original in originals.items():
-        # Native freshness checks the selector spelling as well as the ETag and raw XML.
-        require_fresh_profile(original, replace(refreshed[key], uuid=original.uuid))
+        require_fresh_profile(original, refreshed[key])
     selected = resource_uuid_key(before.uuid)
     _delete_eligible(hmc, target, refreshed[selected], fresh)
     await _empty_system_profiles(hmc, target)
@@ -1570,8 +1569,7 @@ async def delete_partition_profile(
                 error="delete readback differs; reconcile before retrying",
             )
         for key, record in remaining.items():
-            original = originals[key]
-            require_fresh_profile(original, replace(record, uuid=original.uuid))
+            require_fresh_profile(originals[key], record)
         return replace(
             outcome,
             requested_change="verified",
