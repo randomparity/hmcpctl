@@ -122,10 +122,9 @@ def _advertised_bound(resource: dict[str, object], name: str) -> int | None:
 
 async def _policy_system(hmc: HMCClient, system_uuid: str) -> dict:
     entry = await hmc.get_managed_system(system_uuid)
-    if (
-        entry
-        and "UUID" in entry
-        and resource_uuid_key(entry["UUID"]) != resource_uuid_key(system_uuid)
+    observed = (entry or {}).get("UUID")
+    if observed is not None and resource_uuid_key(observed) != resource_uuid_key(
+        system_uuid
     ):
         raise ValueError("Security policy managed-system identity changed")
     resource = (entry or {}).get("Resource")
@@ -137,13 +136,35 @@ async def _policy_system(hmc: HMCClient, system_uuid: str) -> dict:
 
 
 async def read_security_policy_capabilities(
-    hmc: HMCClient, system_name_or_uuid: str, *, need_power11: bool = False
+    hmc: HMCClient,
+    system_name_or_uuid: str,
+    *,
+    need_power11: bool = False,
 ) -> SecurityPolicyCapabilities:
     """Use the selected system's associated flags; query modes only when needed."""
     if type(need_power11) is not bool:
         raise TypeError("need_power11 must be a boolean")
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
+    return await _policy_capabilities(hmc, system_uuid, need_power11=need_power11)
+
+
+async def _policy_capabilities(
+    hmc: HMCClient,
+    system_uuid: str,
+    *,
+    need_power11: bool,
+    expected_name: str | None = None,
+) -> SecurityPolicyCapabilities:
     resource = await _policy_system(hmc, system_uuid)
+    system = leaf_text(resource.get("SystemName"))
+    if (
+        expected_name is not None
+        and "SystemName" in resource
+        and system != expected_name
+    ):
+        raise ValueError(
+            "Security policy managed-system name changed during authorization"
+        )
     caps = resource.get("AssociatedSystemCapabilities")
     if not isinstance(caps, dict):
         caps = {}
@@ -165,7 +186,6 @@ async def read_security_policy_capabilities(
     )
     power11 = False
     if need_power11:
-        system = leaf_text(resource.get("SystemName"))
         if not isinstance(system, str) or not system.strip():
             raise ValueError(
                 "Security policy processor-mode query requires selected-system name"
@@ -473,8 +493,8 @@ async def configure_lpar_security_policy(
         and before.settings.keystore_kbytes is not None
         and 0 < settings.keystore_kbytes < before.settings.keystore_kbytes
     )
-    capabilities = await read_security_policy_capabilities(
-        hmc, system_uuid, need_power11=need_power11
+    capabilities = await _policy_capabilities(
+        hmc, system_uuid, need_power11=need_power11, expected_name=system
     )
     admit_security_policy(
         settings, capabilities, environment=before.environment, before=before

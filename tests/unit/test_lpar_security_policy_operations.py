@@ -1302,3 +1302,46 @@ async def test_policy_binds_system_and_partition_across_reads(policy_target, fau
     )
     assert result.status == ("readback-unavailable" if fault else "verified")
     command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [None, "", "wrong", PARTITION])
+async def test_optional_policy_system_uuid_from_atom(mock_hmc, identity):
+    body = changed_xml(capture("rest-ms-entry-mtms-pair"), {"id": identity})
+    mock_hmc.get(f"/rest/api/uom/ManagedSystem/{SYSTEM}").mock(
+        return_value=httpx.Response(200, text=body)
+    )
+    async with HMCClient(make_config()) as hmc:
+        hmc.get_console_info = AsyncMock(return_value=None)
+        if identity is None:
+            caps = await read_security_policy_capabilities(hmc, SYSTEM)
+            assert caps.secure_boot
+        else:
+            with pytest.raises(ValueError):
+                await read_security_policy_capabilities(hmc, SYSTEM)
+
+
+@pytest.mark.asyncio
+async def test_policy_capability_name_drift_stops_before_mode_query(
+    policy_target, monkeypatch
+):
+    from hmcpctl.operations.lpar import security_policy
+
+    hmc, entry, command = policy_target
+    entry["Resource"]["PartitionType"] = "OS400"
+    resource = hmc.get_managed_system.return_value["Resource"]
+    hmc.get_managed_system.side_effect = [
+        {"UUID": SYSTEM, "Resource": resource},
+        {"UUID": SYSTEM.upper(), "Resource": {**resource, "SystemName": "SYS-R1"}},
+    ]
+    modes = AsyncMock(return_value=["POWER11"])
+    monkeypatch.setattr(security_policy, "get_proc_compat_modes", modes)
+    with pytest.raises(ValueError, match="managed-system name"):
+        await security_policy.configure_lpar_security_policy(
+            hmc,
+            PARTITION,
+            LparSecurityPolicy(secure_boot=1),
+            system_name_or_uuid=SYSTEM,
+        )
+    modes.assert_not_awaited()
+    command.assert_not_awaited()
