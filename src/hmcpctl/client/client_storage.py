@@ -43,8 +43,10 @@ from .client_contracts import StorageClient, _reject_non_uuid_path_argument
 from .volume_group_inventory import (
     _ATOM,
     _UOM,
+    _check_links,
     _entry_key,
     _one,
+    _path,
     _scalar,
     parsed_inventory,
     read_inventory,
@@ -74,7 +76,9 @@ def _acknowledgement_encoding(response: httpx.Response) -> str | None:
     return response.charset_encoding
 
 
-def _vios_entry_key(root: ET.Element, vios_elem: ET.Element) -> str | None:
+def _vios_entry_key(
+    root: ET.Element, vios_elem: ET.Element, response: httpx.Response
+) -> str | None:
     """Read the optional ID only from the Atom entry containing this VIOS."""
     entries = list(root.iter(_ATOM + "entry"))
     if root is vios_elem and not entries:
@@ -82,14 +86,22 @@ def _vios_entry_key(root: ET.Element, vios_elem: ET.Element) -> str | None:
     entry = _one(root, _ATOM + "entry") if root.tag == _ATOM + "feed" else root
     if entries != [entry] or list(_one(entry, _ATOM + "content")) != [vios_elem]:
         raise ValueError("unverified VirtualIOServer envelope")
+    request = str(response.request.url)
+    path = _path(response.request.url.path)
+    if root is not entry:
+        _check_links(root, {path}, request)
+    # VIOS entries can repeat the UUID in the last segment of their SELF link.
+    identity = path.rsplit("/", 1)[-1]
+    _check_links(entry, {path, f"{path}/{identity}"}, request)
     ids = _children_named(entry, "id")
     if len(ids) > 1:
         raise ValueError("ambiguous VirtualIOServer entry identity")
     return _entry_key(entry) if ids else None
 
 
-def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
+def _find_vios_element(response: httpx.Response, vios_uuid: str) -> ET.Element:
     """Return the one VIOS resource and reject ambiguous or mismatched documents."""
+    root = DET.fromstring(response.text)
     tag = f"{{{_UOM_NS}}}VirtualIOServer"
     resources = ([root] if root.tag == tag else []) + root.findall(f".//{tag}")
     if len(resources) != 1:
@@ -111,7 +123,7 @@ def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
             raise ValueError("ambiguous VirtualIOServer identity")
         if partitions:
             keys.add(resource_uuid_key(_scalar(vios_elem, _UOM + "PartitionUUID")))
-        entry_key = _vios_entry_key(root, vios_elem)
+        entry_key = _vios_entry_key(root, vios_elem, response)
         if entry_key is not None:
             keys.add(entry_key)
         if keys != {resource_uuid_key(vios_uuid)}:
@@ -593,7 +605,7 @@ async def _rmw_vios_mapping(
     ET.register_namespace("", _UOM_NS)
     ET.register_namespace("atom", _ATOM_NS)
     try:
-        vios_elem = _find_vios_element(DET.fromstring(got.text), vios_uuid)
+        vios_elem = _find_vios_element(got, vios_uuid)
     except (DET.ParseError, DefusedXmlException) as exc:
         raise HMCError(f"GET {path} response is not valid XML", 200, got.text) from exc
     mappings = vios_elem.find(f"{{{_UOM_NS}}}VirtualSCSIMappings")

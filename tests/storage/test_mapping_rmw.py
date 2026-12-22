@@ -280,6 +280,28 @@ LIVE_LPAR = "00000004-ABCD-4EF0-8ABC-000000000004"
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wrapper", ["entry", "feed"])
+async def test_detach_refuses_conflicting_vios_self(mock_hmc, wrapper):
+    root = ET.fromstring(LIVE_MAPPING["body"])
+    link = root.find("{*}link[@rel='SELF']")
+    link.set("href", link.get("href").replace(LIVE_VIOS, LIVE_LPAR))
+    if wrapper == "feed":
+        root.remove(link)
+        feed = ET.Element("{http://www.w3.org/2005/Atom}feed")
+        feed.extend([link, root])
+        root = feed
+    path = f"/rest/api/uom/VirtualIOServer/{LIVE_VIOS.lower()}?group=ViosSCSIMapping"
+    mock_hmc.get(path).mock(return_value=_ok(ET.tostring(root, encoding="unicode")))
+    post = mock_hmc.post(path).respond(200)
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="does not match"):
+            await hmc.delete_storage_mapping(
+                LIVE_VIOS.lower(), "dev-369/dev-256", LIVE_LPAR.lower()
+            )
+    assert not post.called
+
+
+@pytest.mark.asyncio
 async def test_detach_matches_upper_case_live_identities_case_insensitively(mock_hmc):
     """V10R3 prints VIOS and LPAR UUIDs upper case; a lower-case selector names them too.
 
