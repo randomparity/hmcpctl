@@ -1,6 +1,7 @@
 """Validation and work limits for ambiguous resource resolution."""
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -180,7 +181,11 @@ def _selected_summaries(
             continue
         if key not in result:
             result[key] = item if isinstance(item, dict) else dict(item)
-        elif {**item, "UUID": key} != {**result[key], "UUID": key}:
+            continue
+        # Python dictionary equality conflates JSON booleans with numbers.
+        if json.dumps({**item, "UUID": key}, sort_keys=True) != json.dumps(
+            {**result[key], "UUID": key}, sort_keys=True
+        ):
             raise ValueError(f"Conflicting summaries for managed system {uuid}")
     return result
 

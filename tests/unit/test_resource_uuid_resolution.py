@@ -194,3 +194,15 @@ async def test_conflicting_cli_names_stop_profile_sync_even_with_override(monkey
         )
     listing.assert_awaited_once()
     write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_boolean_and_number_are_conflicting_summary_evidence():
+    hmc = AsyncMock()
+    hmc.list_system_summaries.return_value = [
+        dict(PARENT, MaximumPartitions=1),
+        dict(PARENT, UUID=SYSTEM.upper(), MaximumPartitions=True),
+    ]
+    with pytest.raises(HMCError, match="conflicting"):
+        await power_system(hmc, "Frame", power_on=True)
+    hmc.power_on_system.assert_not_awaited()
