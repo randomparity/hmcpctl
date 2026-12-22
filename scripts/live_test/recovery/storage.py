@@ -298,7 +298,7 @@ async def _read_optical_mappings(call, inputs: LparResidueInputs, mounted) -> No
             mounted.setdefault(media, set()).add(
                 name
                 if isinstance(name, str)
-                and vmedia_media_change.VTD_NAME.fullmatch(name)
+                and storage_lifecycle.LISTING_NAME.fullmatch(name)
                 else None
             )
 

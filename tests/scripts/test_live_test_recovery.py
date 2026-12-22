@@ -2577,11 +2577,11 @@ def _disk_cli(tmp_path, monkeypatch, arm, reads, *, listing=_HEADER, extra=False
                 _optical(m),
                 TargetDevice={
                     "VirtualOpticalTargetDevice": {
-                        "TargetName": {"text": f"vtopt{i}", "@attrs": {"ksv": "V1_0"}}
+                        "TargetName": {"text": target, "@attrs": {"ksv": "V1_0"}}
                     }
                 },
             )
-            for i, m in enumerate(media, 1)
+            for target, m in zip(("vtopt1", "target-R2"), media, strict=True)
         ]
         script.extend(
             [
