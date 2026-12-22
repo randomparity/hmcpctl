@@ -20,13 +20,15 @@ rules. Normalizing the client response would lose request spelling and
 require changes to unrelated consumers.
 
 - Creation and Linux roles check the contained partition against the selected
-  and fresh targets before allowing dependent writes. Keep serial and vSCSI
+  and fresh targets before allowing dependent writes, including ownership
+  stamping on the role path. Keep serial and vSCSI
   peer checks, including independent name and ID uniqueness.
 - Planning checks system summaries against detail before evaluating candidates.
   Admit distinct selectors separately and keep the first spelling for equivalent
   candidates. Preserve the enumeration bound. A contradictory alias cannot win
   by arriving first. Check VIOS and group identities before filtering by state,
-  name or capacity. Check the VIOS on storage detail before inferring absence.
+  name or capacity. Corroborate supplied system links on groups and VIOSes.
+  Check the VIOS on storage detail before inferring absence.
   Only validated targets contribute to the unchanged plan digest.
 - Reconfiguration checks the resolved system and partition against supplied
   UUIDs, including before writes, and checks the partition view against the
@@ -38,7 +40,8 @@ require changes to unrelated consumers.
   Preserve the pinned MAC and unpinned VLAN selection rules. A missing create
   reply can still trigger a fresh listing. A conflicting reply cannot confirm
   the add. Delete only the freshly confirmed planned UUID and MAC. Compare
-  observed and recorded adapter identities using validated keys.
+  observed and recorded adapter identities using validated keys and check
+  supplied MAC and VLAN evidence before saving.
 
 ## Success
 
@@ -53,11 +56,12 @@ must still reject another local fold.
   - Authorized callers of the domain and registered tools, and offline CI.
 - Invariants and assets at stake
   - Partition ownership, disk access, adapter selection and reproducible plans.
-  - An unreadable observation cannot prove absence. Preserve unavailable
+  - Unreadable target identity cannot prove absence. Preserve unavailable
     blockers, failed workflow steps and uncertain post-write outcomes.
 - Accepted failure classes
-  - A concurrent change after a fresh read remains possible. Existing
-    exclusive writer requirements and readbacks bound this risk.
+  - A change after a fresh read remains possible. Existing exclusive writer
+    requirements and readbacks apply where available. Boot alone requires
+    no exclusive window. Its pending string cannot rule out remapping.
 - Covered elsewhere
   - #2363 covers raw schemas. #2366 owns journals and replay, including
     `InstallerMedia.check_plan` and `_mapping_ids` in #2398.
