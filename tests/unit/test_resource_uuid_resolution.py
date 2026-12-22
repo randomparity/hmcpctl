@@ -12,8 +12,9 @@ from hmcpctl.client.client_resolution import (
     ambiguous_parent_details,
 )
 from hmcpctl.client.core import HMCClient
-from hmcpctl.errors import HMCCLIError, HMCError
+from hmcpctl.errors import HMCCLIError, HMCError, HMCTransportError, HMCValidationError
 from hmcpctl.operations.lpar.core import delete_lpar
+from hmcpctl.operations.lpar.profiles import sync
 from hmcpctl.operations.systems.core import power_system
 from hmcpctl.resource_identity import (
     resolve_lpar_uuid,
@@ -160,7 +161,7 @@ def test_ssh_uuid_field_must_be_valid(row):
 def test_ssh_rejects_conflicting_names_and_keeps_embedded_commas():
     rows = f"{MIXED},Name,1\n{MIXED.upper()},Name,1"
     assert _match_uuid_name(rows, MIXED.lower(), "LPAR") == "Name,1"
-    with pytest.raises(HMCCLIError, match="Conflicting"):
+    with pytest.raises(HMCValidationError, match="Conflicting"):
         _match_uuid_name(f"{rows}\n{MIXED},name,1", MIXED, "LPAR")
 
 
@@ -175,3 +176,21 @@ async def test_equivalent_summaries_preserve_scoped_request_spelling(mock_hmc):
     async with HMCClient(make_config()) as hmc:
         assert await resolve_lpar_uuid(hmc, MIXED, system_name_or_uuid="Frame") == MIXED
     assert listing.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_conflicting_cli_names_stop_profile_sync_even_with_override(monkeypatch):
+    hmc = AsyncMock()
+    hmc.list_system_summaries.side_effect = [[PARENT], HMCTransportError("unavailable")]
+    hmc.list_logical_partitions.return_value = [{"UUID": MIXED.upper()}]
+    hmc.get_logical_partition.return_value = {"Resource": {"PartitionName": "Guest"}}
+    listing = AsyncMock(return_value=f"{SYSTEM},Other\n{SYSTEM.upper()},Frame")
+    monkeypatch.setattr("hmcpctl.ssh.lpar.run_hmc_command", listing)
+    write = AsyncMock()
+    monkeypatch.setattr(sync, "sync_lpar_profile", write)
+    with pytest.raises(HMCValidationError, match="Conflicting CLI names"):
+        await sync.synchronize_lpar_profile(
+            hmc, MIXED, system_name_or_uuid="Frame", ownership_override=True
+        )
+    listing.assert_awaited_once()
+    write.assert_not_awaited()

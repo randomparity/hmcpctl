@@ -36,6 +36,7 @@ from ..documents.lpar_vscsi import (
 )
 from ..documents.lpar_vtpm import LparVtpmSettings
 from ..documents.native_records import build_attribute_record, build_filter
+from ..errors import HMCValidationError
 from .description_validation import validate_lpar_description
 from .lpar_io import creation_io_record
 from .profiles import set_lpar_description
@@ -560,6 +561,7 @@ async def resolve_system_cli_name(config: HMCConfig, system_uuid: str) -> str:
 
     Raises:
         HMCCLIError: If no row matches *system_uuid* in the command output.
+        HMCValidationError: If matching rows disagree on the system name.
     """
     raw = await run_hmc_command(config, "lssyscfg -r sys -F uuid,name")
     return _match_uuid_name(raw, system_uuid, "system")
@@ -583,6 +585,7 @@ async def resolve_lpar_cli_name(
         HMCCLIError: If no row matches *lpar_uuid*; the message names each
             skipped system and its failure. A failure listing *system_name*,
             when given, is raised as it is.
+        HMCValidationError: If matching rows disagree on the partition name.
     """
     if system_name:
         return _match_uuid_name(
@@ -636,7 +639,7 @@ def _match_uuid_name(raw: str, uuid: str, what: str) -> str:
         if not name:
             continue
         if found is not None and found != name:
-            raise HMCCLIError(f"Conflicting CLI names for {what} UUID {uuid!r}")
+            raise HMCValidationError(f"Conflicting CLI names for {what} UUID {uuid!r}")
         found = name
     if found is not None:
         return found
