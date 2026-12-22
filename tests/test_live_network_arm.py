@@ -20,6 +20,7 @@ SYSTEM_ID = "11111111-1111-4111-8111-111111111111"
 LPAR_ID = "22222222-2222-4222-8222-222222222222"
 LPAR = "acmesys9-lp3"
 VIOS = "vios-A"
+VIOS_ID = "aaaa0000-aaaa-4000-8000-000000000001"
 EXISTING = {"0000000E-0000-4000-8000-00000000000E": (3100, "existing-net")}
 SCSI_TOWARD_LPAR = "vios-A,1,11,server,3,2\nacmesys9-lp3,3,2,client,1,11\n"
 SCSI_ANY = "vios-A,1,12,server,any,any\n"
@@ -163,6 +164,13 @@ class FakeHMC:
             for switch in self.switches
         ]
 
+    def _hmc_list_lpars(self, _kwargs):
+        resource = {"PartitionName": LPAR, "PartitionID": "3"}
+        return "PASS", {
+            "entries": [{"UUID": LPAR_ID, "Resource": resource}],
+            "unreadable_systems": [],
+        }
+
     def _hmc_list_vios(self, _kwargs):
         if self.vios_status != "PASS":
             return self.vios_status, "HTTP 500"
@@ -170,8 +178,9 @@ class FakeHMC:
         # A lone trunk adapter parses as a mapping, several as a list.
         group = {"TrunkAdapter": trunks[0] if len(trunks) == 1 else trunks}
         resource = {"TrunkAdapters": group} if trunks else {}
+        resource.update(PartitionName=VIOS, PartitionID="1")
         return "PASS", {
-            "entries": [{"UUID": "vios-A", "Resource": resource}],
+            "entries": [{"UUID": VIOS_ID, "Resource": resource}],
             "unreadable_systems": [],
         }
 
@@ -1905,7 +1914,10 @@ async def test_no_trunked_switch_skips_the_vlan_round_trip(monkeypatch, knobs, r
         and row["note"] == reason
         for row in state.results
     )
-    assert _results(state)["adapter.add_vscsi"] == "passed"
+    if hmc.vios_status != "PASS":
+        assert not set(ADD_TOOL.values()).intersection(hmc.mutations())
+    else:
+        assert _results(state)["adapter.add_vscsi"] == "passed"
 
 
 @pytest.mark.asyncio
