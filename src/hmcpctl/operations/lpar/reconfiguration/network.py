@@ -150,9 +150,14 @@ class NetworkPatch(BaseModel):
         return self
 
 
-def _text(entry: Mapping[str, Any], name: str) -> str | None:
-    value = leaf_text((entry.get("Resource") or {}).get(name))
-    return value.strip() if isinstance(value, str) else None
+def _number(resource: Mapping[str, Any], name: str, low: int, high: int) -> str | None:
+    if name not in resource:
+        return None
+    value = leaf_text(resource[name])
+    text = value.strip() if isinstance(value, str) else ""
+    if not re.fullmatch(r"0|[1-9][0-9]{0,4}", text) or not low <= int(text) <= high:
+        raise HMCError(f"Invalid network adapter {name}")
+    return text
 
 
 def _adapter(entry: Mapping[str, Any], lpar_uuid: str) -> dict[str, Any]:
@@ -182,16 +187,11 @@ def _adapter(entry: Mapping[str, Any], lpar_uuid: str) -> dict[str, Any]:
     mac = mac_colon_form(resource.get("MACAddress"))
     if "MACAddress" in resource and not mac:
         raise HMCError("Invalid network adapter MAC")
-    vlan = _text(entry, "PortVLANID")
-    if "PortVLANID" in resource and not (
-        vlan and re.fullmatch(r"[1-9][0-9]{0,3}", vlan) and int(vlan) <= 4094
-    ):
-        raise HMCError("Invalid network adapter port VLAN")
     return {
         "adapter_uuid": uuid,
         "mac": mac,
-        "port_vlan_id": vlan,
-        "slot": _text(entry, "VirtualSlotNumber"),
+        "port_vlan_id": _number(resource, "PortVLANID", 1, 4094),
+        "slot": _number(resource, "VirtualSlotNumber", 0, 65535),
     }
 
 

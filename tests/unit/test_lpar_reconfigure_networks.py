@@ -1027,3 +1027,11 @@ def test_incomplete_add_selector_never_proves_absence(body, field, stage):
     resumed = _submit(patch, continuation="resume")
     assert resumed.outcome == "needs_attention"
     assert _writes(body) == ["add 30"]
+
+
+@pytest.mark.parametrize("slot", ["", "fake", "65536", "03", "０", "-1"])
+def test_invalid_slot_cannot_authorize_adapter_removal(body, slot):
+    body.adapters[1]["Resource"]["VirtualSlotNumber"] = slot
+    result = _submit({"networks": {"remove": [{"mac": MAC_B}]}})
+    assert result.outcome == "failed"
+    assert _writes(body) == []
