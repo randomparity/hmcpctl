@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from ...._resource_uuid import resource_uuid_key
 from ....client.core import HMCClient
@@ -107,18 +108,52 @@ def _checked_resource(entry: Mapping[str, Any], expected: object) -> Mapping[str
     return resource
 
 
-def _volume(entry: Mapping[str, Any]) -> PersistentMemoryVolume:
+def _check_association(hmc: HMCClient, value: object, system_uuid: str) -> None:
+    """Validate supplied evidence before parse_volume can project it as absent."""
+    href = value.get("href") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(href, str)
+        or not href.isprintable()
+        or any(c.isspace() for c in href)
+    ):
+        raise ValueError("Persistent memory partition association is malformed")
+    url = urlsplit(href)
+    if (url.scheme or url.netloc) and (
+        url.scheme != "https"
+        or url.hostname != hmc.config.host
+        or (url.port if url.port is not None else 443) != hmc.config.port
+        or url.username is not None
+    ):
+        raise ValueError("Persistent memory partition association is foreign")
+    prefix, marker, identifier = url.path.rstrip("/").rpartition("/LogicalPartition/")
+    if not marker or "?" in href or "#" in href:
+        raise ValueError("Persistent memory partition association has the wrong route")
+    resource_uuid_key(identifier)
+    if prefix in ("", "/rest/api/uom"):
+        return
+    route, _, system = prefix.rpartition("/")
+    if route != "/rest/api/uom/ManagedSystem" or resource_uuid_key(
+        system
+    ) != resource_uuid_key(system_uuid):
+        raise ValueError("Persistent memory partition association has the wrong system")
+
+
+def _volume(
+    hmc: HMCClient, entry: Mapping[str, Any], system_uuid: str
+) -> PersistentMemoryVolume:
     resource = entry.get("Resource")
-    _checked_resource(
+    resource = _checked_resource(
         entry,
         leaf_text(resource.get("Uuid")) if isinstance(resource, Mapping) else None,
     )
+    if "AssociatedPartition" in resource:
+        _check_association(hmc, resource["AssociatedPartition"], system_uuid)
     return parse_volume(entry)
 
 
 async def _volumes(hmc: HMCClient, system_uuid: str) -> list[PersistentMemoryVolume]:
     entries = await hmc.list_persistent_memory_volumes(system_uuid)
-    return [_volume(entry) for entry in entries]
+    return [_volume(hmc, entry, system_uuid) for entry in entries]
 
 
 async def _partition(hmc: HMCClient, lpar_uuid: str) -> _Partition:
@@ -324,7 +359,7 @@ async def get_persistent_memory_volume(
             volume,
             f"No persistent-memory volume {volume!r} on the selected system.",
         )
-    observed = _volume(entry)
+    observed = _volume(hmc, entry, system_uuid)
     if resource_uuid_key(observed.uuid) != resource_uuid_key(volume):
         raise ValueError("Persistent memory detail identifies a different volume")
     return observed

@@ -91,6 +91,7 @@ class FakeHMC:
     """The client boundary: reads answer from state, writes are recorded."""
 
     def __init__(self, volumes: list[dict[str, Any]] | None = None) -> None:
+        self.config = make_config()
         self.volumes = list(volumes or [])
         self.system = _system()
         self.lpar = _lpar()
@@ -748,3 +749,36 @@ async def test_create_admits_matching_system_and_partition_aliases(guard):
     )
     assert result.status == "verified"
     assert len(hmc.writes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "association",
+    [
+        [{"href": f"/LogicalPartition/{LPAR}"}, {"href": f"/LogicalPartition/{NIL}"}],
+        {"href": f"/VirtualIOServer/{LPAR}"},
+        {"href": f"https://other.test/rest/api/uom/LogicalPartition/{LPAR}"},
+        {"href": f"/LogicalPartition/{NIL}/LogicalPartition/{LPAR}"},
+        {"href": f"/rest/api/uom/ManagedSystem/{NIL}/LogicalPartition/{LPAR}"},
+        None,
+    ],
+)
+async def test_malformed_assignment_cannot_authorize_delete(guard, association):
+    entry = _volume_entry()
+    entry["Resource"]["AssociatedPartition"] = association
+    hmc = FakeHMC([entry])
+    with pytest.raises(ValueError):
+        await delete_persistent_memory_volume(
+            hmc, "lp", VOLUME, acknowledge_data_loss=True, system_name_or_uuid=SYSTEM
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+async def test_omitted_assignment_link_keeps_numeric_authorization(guard):
+    hmc = FakeHMC([_volume_entry(AssociatedPartition=None)])
+    result = await delete_persistent_memory_volume(
+        hmc, "lp", VOLUME, acknowledge_data_loss=True, system_name_or_uuid=SYSTEM
+    )
+    assert result.status == "verified"
+    assert hmc.writes == [("delete", VOLUME)]
