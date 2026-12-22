@@ -77,8 +77,9 @@ async def test_lpar_fetch_returns_parent_and_adapter_inventory():
 
 @pytest.mark.asyncio
 async def test_missing_system_is_reported_before_child_fetch():
-    with pytest.raises(ValueError, match="Managed system 'system-uuid' not found"):
-        await _fetch_system_summary_data(_MissingParentClient(), "system-uuid")
+    system = "22222222-2222-4222-8222-222222222222"
+    with pytest.raises(ValueError, match=f"Managed system '{system}' not found"):
+        await _fetch_system_summary_data(_MissingParentClient(), system)
 
 
 @pytest.mark.parametrize("feed", ["lpars", "vios"])

@@ -22,6 +22,8 @@ from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 
+SYSTEM_A = "eeeeeeee-1111-2222-3333-444444444441"
+SYSTEM_B = "eeeeeeee-1111-2222-3333-444444444442"
 UUID_A = "12345678-1234-1234-1234-1234567890ab"
 UUID_B = "ABCDEFAB-CDEF-CDEF-CDEF-ABCDEFABCDEF"
 
@@ -163,15 +165,15 @@ async def test_lpar_mixin_routes_scoped_and_global_reads():
 @pytest.mark.asyncio
 async def test_lpar_finder_rejects_ambiguous_names_with_parent_systems():
     client = LparsHarness()
-    lpar_a = _entry("lpar-a", "shared", "LogicalPartition")
-    lpar_b = _entry("lpar-b", "shared", "LogicalPartition")
+    lpar_a = _entry(UUID_A, "shared", "LogicalPartition")
+    lpar_b = _entry(UUID_B, "shared", "LogicalPartition")
     client.search_uom.return_value = [lpar_b, lpar_a]
     client.list_system_summaries.return_value = [
-        _summary("sys-b", "system-b"),
-        _summary("sys-a", "system-a"),
+        _summary(SYSTEM_B, "system-b"),
+        _summary(SYSTEM_A, "system-a"),
     ]
     client.list_logical_partitions = AsyncMock(
-        side_effect=lambda uuid: [lpar_a] if uuid == "sys-a" else [lpar_b]
+        side_effect=lambda uuid: [lpar_a] if uuid == SYSTEM_A else [lpar_b]
     )
 
     with pytest.raises(ValueError) as exc_info:
@@ -179,18 +181,18 @@ async def test_lpar_finder_rejects_ambiguous_names_with_parent_systems():
 
     message = str(exc_info.value)
     assert message.index("system-a") < message.index("system-b")
-    assert all(value in message for value in ("lpar-a", "lpar-b", "sys-a", "sys-b"))
+    assert all(value in message for value in (UUID_A, UUID_B, SYSTEM_A, SYSTEM_B))
 
 
 @pytest.mark.asyncio
 async def test_lpar_finder_requires_exactly_one_parent_per_candidate():
     client = LparsHarness()
-    lpar_a = _entry("lpar-a", "shared", "LogicalPartition")
-    lpar_b = _entry("lpar-b", "shared", "LogicalPartition")
+    lpar_a = _entry(UUID_A, "shared", "LogicalPartition")
+    lpar_b = _entry(UUID_B, "shared", "LogicalPartition")
     client.search_uom.return_value = [lpar_a, lpar_b]
     client.list_system_summaries.return_value = [
-        _summary("sys-a", "system-a"),
-        _summary("sys-b", "system-b"),
+        _summary(SYSTEM_A, "system-a"),
+        _summary(SYSTEM_B, "system-b"),
     ]
     client.list_logical_partitions = AsyncMock(return_value=[lpar_a, lpar_b])
 
@@ -202,8 +204,8 @@ async def test_lpar_finder_requires_exactly_one_parent_per_candidate():
 async def test_lpar_finder_propagates_parent_discovery_failure():
     client = LparsHarness()
     client.search_uom.return_value = [
-        _entry("lpar-a", "shared", "LogicalPartition"),
-        _entry("lpar-b", "shared", "LogicalPartition"),
+        _entry(UUID_A, "shared", "LogicalPartition"),
+        _entry(UUID_B, "shared", "LogicalPartition"),
     ]
     client.list_system_summaries.side_effect = HMCError("inventory unavailable")
 
@@ -216,14 +218,14 @@ async def test_lpar_finder_propagates_parent_discovery_failure():
     "parent",
     [
         {"SystemName": "system-a", "State": "operating"},
-        {"UUID": "sys-a", "State": "operating"},
+        {"UUID": SYSTEM_A, "State": "operating"},
     ],
 )
 async def test_lpar_finder_rejects_incomplete_parent_metadata(parent):
     client = LparsHarness()
     client.search_uom.return_value = [
-        _entry("lpar-a", "shared", "LogicalPartition"),
-        _entry("lpar-b", "shared", "LogicalPartition"),
+        _entry(UUID_A, "shared", "LogicalPartition"),
+        _entry(UUID_B, "shared", "LogicalPartition"),
     ]
     client.list_system_summaries.return_value = [parent]
 
@@ -233,7 +235,7 @@ async def test_lpar_finder_rejects_incomplete_parent_metadata(parent):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scoped", [False, True])
-@pytest.mark.parametrize("candidate_ids", [[None, "lpar-b"], ["lpar-a", "lpar-a"]])
+@pytest.mark.parametrize("candidate_ids", [[None, UUID_B], [UUID_A, UUID_A]])
 async def test_lpar_finder_rejects_invalid_candidate_ids(scoped, candidate_ids):
     client = LparsHarness()
     candidates = [_entry(uuid, "shared", "LogicalPartition") for uuid in candidate_ids]
@@ -242,7 +244,7 @@ async def test_lpar_finder_rejects_invalid_candidate_ids(scoped, candidate_ids):
 
     with pytest.raises(ValueError, match="candidate UUID metadata"):
         await client.find_partition_by_name(
-            "shared", system_uuid="sys-a" if scoped else None
+            "shared", system_uuid=SYSTEM_A if scoped else None
         )
 
 
@@ -250,8 +252,8 @@ async def test_lpar_finder_rejects_invalid_candidate_ids(scoped, candidate_ids):
 async def test_lpar_parent_discovery_has_request_budget():
     client = LparsHarness()
     client.search_uom.return_value = [
-        _entry("lpar-a", "shared", "LogicalPartition"),
-        _entry("lpar-b", "shared", "LogicalPartition"),
+        _entry(UUID_A, "shared", "LogicalPartition"),
+        _entry(UUID_B, "shared", "LogicalPartition"),
     ]
     client.list_system_summaries.return_value = [
         _summary(f"sys-{index}", f"system-{index}")
@@ -266,10 +268,10 @@ async def test_lpar_parent_discovery_has_request_budget():
 async def test_lpar_parent_discovery_has_total_deadline(monkeypatch):
     client = LparsHarness()
     client.search_uom.return_value = [
-        _entry("lpar-a", "shared", "LogicalPartition"),
-        _entry("lpar-b", "shared", "LogicalPartition"),
+        _entry(UUID_A, "shared", "LogicalPartition"),
+        _entry(UUID_B, "shared", "LogicalPartition"),
     ]
-    client.list_system_summaries.return_value = [_summary("sys-a", "system-a")]
+    client.list_system_summaries.return_value = [_summary(SYSTEM_A, "system-a")]
     client.list_logical_partitions = AsyncMock(side_effect=_yield_empty)
     monkeypatch.setattr(
         "hmcpctl.client.client_resolution.PARENT_DISCOVERY_TIMEOUT_SECONDS", 0
@@ -284,38 +286,39 @@ async def test_lpar_parent_discovery_has_total_deadline(monkeypatch):
 async def test_lpar_finder_scoped_zero_one_many(count):
     client = LparsHarness()
     matches = [
-        _entry(f"lpar-{index}", "shared", "LogicalPartition") for index in range(count)
+        _entry((UUID_A, UUID_B)[index], "shared", "LogicalPartition")
+        for index in range(count)
     ]
     client.list_logical_partitions = AsyncMock(
         return_value=[*matches, _entry("other", "other", "LogicalPartition")]
     )
-    client.list_system_summaries.return_value = [_summary("sys-a", "system-a")]
+    client.list_system_summaries.return_value = [_summary(SYSTEM_A, "system-a")]
 
     if count == 2:
-        with pytest.raises(ValueError, match="lpar-0.*system-a.*lpar-1"):
-            await client.find_partition_by_name("shared", system_uuid="sys-a")
+        with pytest.raises(ValueError, match=f"{UUID_A}.*system-a.*{UUID_B}"):
+            await client.find_partition_by_name("shared", system_uuid=SYSTEM_A)
     else:
         expected = matches[0] if matches else None
         assert (
-            await client.find_partition_by_name("shared", system_uuid="sys-a")
+            await client.find_partition_by_name("shared", system_uuid=SYSTEM_A)
             == expected
         )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parent", [None, {"UUID": "sys-a", "State": "operating"}])
+@pytest.mark.parametrize("parent", [None, {"UUID": SYSTEM_A, "State": "operating"}])
 async def test_lpar_scoped_ambiguity_requires_parent_name(parent):
     client = LparsHarness()
     client.list_logical_partitions = AsyncMock(
         return_value=[
-            _entry("lpar-a", "shared", "LogicalPartition"),
-            _entry("lpar-b", "shared", "LogicalPartition"),
+            _entry(UUID_A, "shared", "LogicalPartition"),
+            _entry(UUID_B, "shared", "LogicalPartition"),
         ]
     )
     client.list_system_summaries.return_value = [parent] if parent else []
 
-    with pytest.raises(ValueError, match="cannot identify managed system sys-a"):
-        await client.find_partition_by_name("shared", system_uuid="sys-a")
+    with pytest.raises(ValueError, match=f"cannot identify managed system {SYSTEM_A}"):
+        await client.find_partition_by_name("shared", system_uuid=SYSTEM_A)
 
 
 @pytest.mark.asyncio
@@ -524,16 +527,16 @@ async def test_systems_mixin_routes_inventory_and_power_jobs():
 async def test_system_finder_rejects_ambiguous_names():
     client = SystemsHarness()
     client.search_uom.return_value = [
-        _entry("sys-b", "duplicate", "ManagedSystem"),
-        _entry("sys-a", "duplicate", "ManagedSystem"),
+        _entry(SYSTEM_B, "duplicate", "ManagedSystem"),
+        _entry(SYSTEM_A, "duplicate", "ManagedSystem"),
     ]
 
-    with pytest.raises(ValueError, match="sys-a.*sys-b"):
+    with pytest.raises(ValueError, match=f"{SYSTEM_A}.*{SYSTEM_B}"):
         await client.find_system_by_name("duplicate")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("candidate_ids", [[None, "sys-b"], ["sys-a", "sys-a"]])
+@pytest.mark.parametrize("candidate_ids", [[None, SYSTEM_B], [SYSTEM_A, SYSTEM_A]])
 async def test_system_finder_rejects_invalid_candidate_ids(candidate_ids):
     client = SystemsHarness()
     client.search_uom.return_value = [
@@ -547,17 +550,17 @@ async def test_system_finder_rejects_invalid_candidate_ids(candidate_ids):
 @pytest.mark.asyncio
 async def test_vios_finder_rejects_ambiguous_names_with_parent_systems():
     client = SystemsHarness()
-    vios_a = _entry("vios-a", "shared", "VirtualIOServer")
-    vios_b = _entry("vios-b", "shared", "VirtualIOServer")
+    vios_a = _entry(UUID_A, "shared", "VirtualIOServer")
+    vios_b = _entry(UUID_B, "shared", "VirtualIOServer")
     client.search_uom.return_value = [vios_b, vios_a]
     client.list_system_summaries = AsyncMock(
         return_value=[
-            _summary("sys-a", "system-a"),
-            _summary("sys-b", "system-b"),
+            _summary(SYSTEM_A, "system-a"),
+            _summary(SYSTEM_B, "system-b"),
         ]
     )
     client.list_vios = AsyncMock(
-        side_effect=lambda uuid: [vios_a] if uuid == "sys-a" else [vios_b]
+        side_effect=lambda uuid: [vios_a] if uuid == SYSTEM_A else [vios_b]
     )
 
     with pytest.raises(ValueError) as exc_info:
@@ -565,7 +568,7 @@ async def test_vios_finder_rejects_ambiguous_names_with_parent_systems():
 
     message = str(exc_info.value)
     assert message.index("system-a") < message.index("system-b")
-    assert all(value in message for value in ("vios-a", "vios-b", "sys-a", "sys-b"))
+    assert all(value in message for value in (UUID_A, UUID_B, SYSTEM_A, SYSTEM_B))
 
 
 @pytest.mark.asyncio
@@ -573,14 +576,14 @@ async def test_vios_finder_rejects_ambiguous_names_with_parent_systems():
     "parent",
     [
         {"SystemName": "system-a", "State": "operating"},
-        {"UUID": "sys-a", "State": "operating"},
+        {"UUID": SYSTEM_A, "State": "operating"},
     ],
 )
 async def test_vios_finder_rejects_incomplete_parent_metadata(parent):
     client = SystemsHarness()
     client.search_uom.return_value = [
-        _entry("vios-a", "shared", "VirtualIOServer"),
-        _entry("vios-b", "shared", "VirtualIOServer"),
+        _entry(UUID_A, "shared", "VirtualIOServer"),
+        _entry(UUID_B, "shared", "VirtualIOServer"),
     ]
     client.list_system_summaries = AsyncMock(return_value=[parent])
 
@@ -590,7 +593,7 @@ async def test_vios_finder_rejects_incomplete_parent_metadata(parent):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scoped", [False, True])
-@pytest.mark.parametrize("candidate_ids", [[None, "vios-b"], ["vios-a", "vios-a"]])
+@pytest.mark.parametrize("candidate_ids", [[None, UUID_B], [UUID_A, UUID_A]])
 async def test_vios_finder_rejects_invalid_candidate_ids(scoped, candidate_ids):
     client = SystemsHarness()
     candidates = [_entry(uuid, "shared", "VirtualIOServer") for uuid in candidate_ids]
@@ -599,7 +602,7 @@ async def test_vios_finder_rejects_invalid_candidate_ids(scoped, candidate_ids):
 
     with pytest.raises(ValueError, match="candidate UUID metadata"):
         await client.find_vios_by_name(
-            "shared", system_uuid="sys-a" if scoped else None
+            "shared", system_uuid=SYSTEM_A if scoped else None
         )
 
 
@@ -607,8 +610,8 @@ async def test_vios_finder_rejects_invalid_candidate_ids(scoped, candidate_ids):
 async def test_vios_parent_discovery_has_request_budget():
     client = SystemsHarness()
     client.search_uom.return_value = [
-        _entry("vios-a", "shared", "VirtualIOServer"),
-        _entry("vios-b", "shared", "VirtualIOServer"),
+        _entry(UUID_A, "shared", "VirtualIOServer"),
+        _entry(UUID_B, "shared", "VirtualIOServer"),
     ]
     client.list_system_summaries = AsyncMock(
         return_value=[
@@ -625,11 +628,11 @@ async def test_vios_parent_discovery_has_request_budget():
 async def test_vios_parent_discovery_has_total_deadline(monkeypatch):
     client = SystemsHarness()
     client.search_uom.return_value = [
-        _entry("vios-a", "shared", "VirtualIOServer"),
-        _entry("vios-b", "shared", "VirtualIOServer"),
+        _entry(UUID_A, "shared", "VirtualIOServer"),
+        _entry(UUID_B, "shared", "VirtualIOServer"),
     ]
     client.list_system_summaries = AsyncMock(
-        return_value=[_summary("sys-a", "system-a")]
+        return_value=[_summary(SYSTEM_A, "system-a")]
     )
     client.list_vios = AsyncMock(side_effect=_yield_empty)
     monkeypatch.setattr(
@@ -645,37 +648,40 @@ async def test_vios_parent_discovery_has_total_deadline(monkeypatch):
 async def test_vios_finder_scoped_zero_one_many(count):
     client = SystemsHarness()
     matches = [
-        _entry(f"vios-{index}", "shared", "VirtualIOServer") for index in range(count)
+        _entry((UUID_A, UUID_B)[index], "shared", "VirtualIOServer")
+        for index in range(count)
     ]
     client.list_vios = AsyncMock(
         return_value=[*matches, _entry("other", "other", "VirtualIOServer")]
     )
     client.list_system_summaries = AsyncMock(
-        return_value=[_summary("sys-a", "system-a")]
+        return_value=[_summary(SYSTEM_A, "system-a")]
     )
 
     if count == 2:
-        with pytest.raises(ValueError, match="vios-0.*system-a.*vios-1"):
-            await client.find_vios_by_name("shared", system_uuid="sys-a")
+        with pytest.raises(ValueError, match=f"{UUID_A}.*system-a.*{UUID_B}"):
+            await client.find_vios_by_name("shared", system_uuid=SYSTEM_A)
     else:
         expected = matches[0] if matches else None
-        assert await client.find_vios_by_name("shared", system_uuid="sys-a") == expected
+        assert (
+            await client.find_vios_by_name("shared", system_uuid=SYSTEM_A) == expected
+        )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parent", [None, {"UUID": "sys-a", "State": "operating"}])
+@pytest.mark.parametrize("parent", [None, {"UUID": SYSTEM_A, "State": "operating"}])
 async def test_vios_scoped_ambiguity_requires_parent_name(parent):
     client = SystemsHarness()
     client.list_vios = AsyncMock(
         return_value=[
-            _entry("vios-a", "shared", "VirtualIOServer"),
-            _entry("vios-b", "shared", "VirtualIOServer"),
+            _entry(UUID_A, "shared", "VirtualIOServer"),
+            _entry(UUID_B, "shared", "VirtualIOServer"),
         ]
     )
     client.list_system_summaries = AsyncMock(return_value=[parent] if parent else [])
 
-    with pytest.raises(ValueError, match="cannot identify managed system sys-a"):
-        await client.find_vios_by_name("shared", system_uuid="sys-a")
+    with pytest.raises(ValueError, match=f"cannot identify managed system {SYSTEM_A}"):
+        await client.find_vios_by_name("shared", system_uuid=SYSTEM_A)
 
 
 @pytest.mark.asyncio

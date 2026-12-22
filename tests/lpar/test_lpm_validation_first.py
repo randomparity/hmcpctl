@@ -10,6 +10,8 @@ from hmcpctl.errors import HMCError
 from hmcpctl.jobs import JobOutcome, PollSchedule
 from hmcpctl.operations.lpar.migration import LpmMigrationRequest, migrate_lpar
 
+LPAR_UUID = "11111111-1111-4111-8111-111111111111"
+
 
 @pytest.fixture(autouse=True)
 def _authorize_lpar_mutations(monkeypatch):
@@ -37,7 +39,7 @@ def _job(status: str, *, error: str | None = None) -> dict:
 
 def _client(validation: dict, migration: dict | None = None) -> AsyncMock:
     client = AsyncMock()
-    client.find_partition_by_name.return_value = {"UUID": "lpar-1"}
+    client.find_partition_by_name.return_value = {"UUID": LPAR_UUID}
     client.lpar_migrate_validate.return_value = _job("RUNNING")
     client.wait_for_job_entry.return_value = validation
     client.lpar_migrate.return_value = migration or _job("RUNNING")
@@ -75,12 +77,12 @@ async def test_default_waits_for_validation_then_submits_migration(status: str) 
     assert events == ["validate", "wait", "migrate"]
     assert (
         call.lpar_migrate_validate(
-            "lpar-1", "target", target_profile_name=None, wait_time=None
+            LPAR_UUID, "target", target_profile_name=None, wait_time=None
         )
         in client.method_calls
     )
     assert (
-        call.lpar_migrate("lpar-1", "target", target_profile_name=None, wait_time=None)
+        call.lpar_migrate(LPAR_UUID, "target", target_profile_name=None, wait_time=None)
         in client.method_calls
     )
     client.wait_for_job_entry.assert_awaited_once()
@@ -226,7 +228,7 @@ async def test_waited_migration_preserves_source_and_failed_job(status: str) -> 
         client, "lpar", LpmMigrationRequest("destination"), wait=True
     )
 
-    assert result.lpar_uuid == "lpar-1"
+    assert result.lpar_uuid == LPAR_UUID
     assert result.job.job_id == "migration-1"
     assert result.job.status == status
     assert result.job.error == "Partial migration requires operator recovery"

@@ -13,7 +13,7 @@ from hmcpctl.call_context import CallContext, calling, current_call
 from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.logical import holds
-from hmcpctl.resource_identity import install_partition_guard, resolve_system_uuid
+from hmcpctl.resource_identity import guarding_partitions, resolve_system_uuid
 from hmcpctl.server import TOOL_SECURITY, create_mcp
 from hmcpctl.ssh import transport
 
@@ -131,17 +131,18 @@ def test_unheld_system_can_reach_write_and_reads_ignore_holds(environment):
 
 
 @pytest.mark.asyncio
-async def test_resolver_rejects_malformed_identity_only_with_frontend_guard():
+async def test_resolver_refuses_malformed_identity_and_preserves_frontend_hold_error():
     client = AsyncMock()
     client.list_system_summaries.return_value = [
         {"UUID": "bad", "SystemName": "sys-R1"}
     ]
     context = CallContext("system-write", False, None, system_partition_write=True)
     holds.place_hold(SYS, LPAR, consumer_label="held", agent_id="a", connection="c")
-    with calling(context):
+    with calling(context), guarding_partitions(None):
         assert await resolve_system_uuid(client, SYS) == SYS
-        assert await resolve_system_uuid(client, "sys-R1") == "bad"
-        install_partition_guard(holds.HOLD_GUARD)
+        with pytest.raises(ValueError, match="UUID metadata"):
+            await resolve_system_uuid(client, "sys-R1")
+    with calling(context), guarding_partitions(holds.HOLD_GUARD):
         with pytest.raises(holds.HoldRefused, match="system_hold_unverified"):
             await resolve_system_uuid(client, "sys-R1")
         client.list_system_summaries.return_value = []

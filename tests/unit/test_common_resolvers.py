@@ -43,8 +43,18 @@ def test_build_config_preserves_port_provenance_across_unrelated_override(
 @pytest.mark.parametrize(
     ("resolver", "finder_name", "resource_name", "resource_uuid"),
     [
-        (resolve_lpar_uuid, "find_partition_by_name", "aix1", "lpar-uuid"),
-        (resolve_vios_uuid, "find_vios_by_name", "vios1", "vios-uuid"),
+        (
+            resolve_lpar_uuid,
+            "find_partition_by_name",
+            "aix1",
+            "11111111-1111-4111-8111-111111111111",
+        ),
+        (
+            resolve_vios_uuid,
+            "find_vios_by_name",
+            "vios1",
+            "33333333-3333-4333-8333-333333333333",
+        ),
     ],
 )
 async def test_partition_resolver_forwards_resolved_system_scope(
@@ -52,7 +62,7 @@ async def test_partition_resolver_forwards_resolved_system_scope(
 ):
     hmc = AsyncMock()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
     getattr(hmc, finder_name).return_value = {"UUID": resource_uuid}
 
@@ -63,7 +73,7 @@ async def test_partition_resolver_forwards_resolved_system_scope(
 
     hmc.list_system_summaries.assert_awaited_once_with()
     getattr(hmc, finder_name).assert_awaited_once_with(
-        resource_name, system_uuid="system-uuid"
+        resource_name, system_uuid=SYSTEM_UUID
     )
 
 

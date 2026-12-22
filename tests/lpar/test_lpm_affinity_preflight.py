@@ -313,7 +313,9 @@ async def test_passing_preflight_composes_before_canonical_validation(
 @pytest.mark.asyncio
 async def test_warning_proceeds_to_canonical_validation() -> None:
     hmc = AsyncMock()
-    hmc.find_partition_by_name.return_value = {"UUID": "uuid-1"}
+    hmc.find_partition_by_name.return_value = {
+        "UUID": "11111111-1111-4111-8111-111111111111"
+    }
     hmc.lpar_migrate_validate.return_value = {"UUID": "validate-1"}
     hmc.wait_for_job_entry.return_value = {
         "Resource": {"JobID": "validate-1", "Status": "COMPLETED_OK"}
@@ -335,7 +337,9 @@ async def test_warning_proceeds_to_canonical_validation() -> None:
 @pytest.mark.asyncio
 async def test_canonical_validation_timeout_never_submits_migration() -> None:
     hmc = AsyncMock()
-    hmc.find_partition_by_name.return_value = {"UUID": "uuid-1"}
+    hmc.find_partition_by_name.return_value = {
+        "UUID": "11111111-1111-4111-8111-111111111111"
+    }
     hmc.lpar_migrate_validate.return_value = {"UUID": "validate-1"}
     hmc.wait_for_job_entry.return_value = {
         "Resource": {"JobID": "validate-1", "Status": "RUNNING"}

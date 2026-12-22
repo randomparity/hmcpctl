@@ -8,9 +8,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from hmcpctl._resource_uuid import is_uuid
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.client_resolution import summary_for
-from hmcpctl.errors import HMCValidationError
+from hmcpctl.errors import HMCError, HMCValidationError
 
 if TYPE_CHECKING:
     from hmcpctl.client.core import HMCClient
@@ -99,26 +99,41 @@ def summary_matching(summaries: list[Any], value: str) -> dict[str, Any] | None:
 
     A UUID matches case-insensitively and a name matches ``SystemName`` exactly;
     the ``SystemName`` search times out for a system with no connection (#1501).
-    Raises ``ValueError`` when the name matches distinct systems or a matching
-    row has no UUID.
+    A lone nonempty UUID placeholder can describe a sparse system (ADR 0197).
+    It cannot establish identity for deduplication or resource resolution.
     """
     if is_uuid(value):
         return summary_for(summaries, value) or None
     matches = [
-        summary
-        for summary in summaries
-        if isinstance(summary, Mapping) and summary.get("SystemName") == value
+        row
+        for row in summaries
+        if isinstance(row, Mapping) and row.get("SystemName") == value
     ]
-    if any(not isinstance(m.get("UUID"), str) or not m["UUID"] for m in matches):
-        raise ValueError(
-            f"Cannot resolve managed-system name {value!r}: its UUID metadata is "
-            "incomplete"
-        )
-    distinct = {summary["UUID"]: summary for summary in matches}
+    if not matches:
+        return None
+    distinct: dict[str, str] = {}
+    for row in matches:
+        uuid = row.get("UUID")
+        if not isinstance(uuid, str) or not uuid:
+            raise ValueError(
+                f"Cannot resolve managed-system name {value!r}: its UUID metadata is incomplete"
+            )
+        if not is_uuid(uuid):
+            if len(matches) == 1:
+                return row
+            raise ValueError(
+                f"Ambiguous managed-system name {value!r}: invalid UUID metadata"
+            )
+        distinct.setdefault(resource_uuid_key(uuid), uuid)
     if len(distinct) > 1:
-        details = ", ".join(f"{value!r} ({uuid})" for uuid in sorted(distinct))
+        details = ", ".join(f"{value!r} ({uuid})" for uuid in sorted(distinct.values()))
         raise ValueError(f"Ambiguous managed-system name {value!r}: {details}")
-    return next(iter(distinct.values()), None)
+    try:
+        return summary_for(summaries, matches[0]["UUID"])
+    except ValueError as exc:
+        raise HMCError(
+            f"Managed-system inventory reports conflicting names or metadata for {value!r}"
+        ) from exc
 
 
 async def resolve_system_uuid(hmc: HMCClient, value: str) -> str:
@@ -132,10 +147,12 @@ async def resolve_system_uuid(hmc: HMCClient, value: str) -> str:
                 f"No managed system named {value!r} found. "
                 "Use hmc_list_systems to list available systems.",
             )
-        value = str(summary["UUID"])
+        value = summary["UUID"]
     guard = _PARTITION_GUARD.get()
     if guard is not None and guard.check_system is not None:
         guard.check_system(value)
+    if not is_uuid(value):
+        raise ValueError("Cannot resolve managed system: invalid UUID metadata")
     return value
 
 
@@ -180,9 +197,12 @@ async def resolve_system_name(hmc: HMCClient, value: str) -> str:
 
 def hosts_partition(partitions: list[dict[str, Any]], partition_uuid: str) -> bool:
     """Compare caller UUIDs with HMC feed identities without changing URL casing."""
-    wanted = partition_uuid.casefold()
+    wanted = resource_uuid_key(partition_uuid)
     return any(
-        str(entry.get("UUID") or "").casefold() == wanted for entry in partitions
+        isinstance(uuid := entry.get("UUID"), str)
+        and is_uuid(uuid)
+        and resource_uuid_key(uuid) == wanted
+        for entry in partitions
     )
 
 
@@ -227,8 +247,11 @@ async def resolve_lpar_uuid(
             f"No LPAR named {value!r} found. "
             "Use hmc_list_lpars to list available partitions.",
         )
-    guard_partition(str(entry["UUID"]))
-    return str(entry["UUID"])
+    uuid = entry["UUID"]
+    if not isinstance(uuid, str) or not is_uuid(uuid):
+        raise ValueError(f"Cannot resolve LPAR name {value!r}: invalid UUID metadata")
+    guard_partition(uuid)
+    return uuid
 
 
 async def resolve_vios_uuid(
@@ -255,4 +278,7 @@ async def resolve_vios_uuid(
             f"No VIOS named {value!r} found. "
             "Use hmc_list_vios to list available Virtual I/O Servers.",
         )
-    return str(entry["UUID"])
+    uuid = entry["UUID"]
+    if not isinstance(uuid, str) or not is_uuid(uuid):
+        raise ValueError(f"Cannot resolve VIOS name {value!r}: invalid UUID metadata")
+    return uuid

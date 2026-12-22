@@ -9,6 +9,7 @@ from dataclasses import fields, replace
 
 from pydantic import TypeAdapter
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..config import HMCConfig
 from ..documents.lpar import (
     DEFAULT_PROFILE_NAME,
@@ -620,12 +621,25 @@ def _match_uuid_name(raw: str, uuid: str, what: str) -> str:
     (malformed row) is not returned. UUIDs compare case-insensitively: V10R3
     prints LPAR UUIDs in upper case and system UUIDs in lower case.
     """
+    try:
+        wanted = resource_uuid_key(uuid)
+    except ValueError as exc:
+        raise HMCCLIError(
+            f"Could not resolve {what} UUID {uuid!r}: invalid UUID"
+        ) from exc
+    found = None
     for line in raw.splitlines():
         row_uuid, _, name = line.partition(",")
-        if row_uuid.strip().lower() == uuid.lower():
-            name = name.strip()
-            if name:
-                return name
+        if not is_uuid(row_uuid) or resource_uuid_key(row_uuid) != wanted:
+            continue
+        name = name.strip()
+        if not name:
+            continue
+        if found is not None and found != name:
+            raise HMCCLIError(f"Conflicting CLI names for {what} UUID {uuid!r}")
+        found = name
+    if found is not None:
+        return found
     raise HMCCLIError(
         f"Could not resolve {what} UUID {uuid!r} to a CLI name over SSH. "
         "No matching row in the lssyscfg uuid,name output."

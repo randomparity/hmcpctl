@@ -276,14 +276,13 @@ def test_partition_name_rejects_whitespace_only_name():
 
 def test_resolve_lpar_ownership_names_rejects_whitespace_only_partition_name():
     hmc = AsyncMock()
-    hmc.list_system_summaries.return_value = [
-        {"UUID": "sys-uuid", "SystemName": "sys1"}
-    ]
+    system = "22222222-2222-4222-8222-222222222222"
+    hmc.list_system_summaries.return_value = [{"UUID": system, "SystemName": "sys1"}]
     hmc.get_logical_partition.return_value = {"Resource": {"PartitionName": "  "}}
     with pytest.raises(ValueError, match="LPAR 'lpar-uuid' has no partition name"):
         asyncio.run(
             lpar_ownership.resolve_lpar_ownership_names(
-                hmc, "sys-uuid", "sys1", "lpar-uuid"
+                hmc, system, "sys1", "lpar-uuid"
             )
         )
 

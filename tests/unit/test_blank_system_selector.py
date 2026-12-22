@@ -36,6 +36,7 @@ from hmcpctl.resource_identity import (
 )
 
 BLANKS = pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+SYSTEM_UUID = "22222222-2222-4222-8222-222222222222"
 LPAR_UUID = "11111111-1111-4111-8111-111111111111"
 VIOS_UUID = "33333333-3333-4333-8333-333333333333"
 
@@ -142,14 +143,14 @@ async def test_a_rename_with_a_blank_system_reports_the_missing_selector(blank):
 async def test_pcm_targets_read_a_blank_system_as_absent(blank):
     hmc = _hmc()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "frame-1"}
+        {"UUID": SYSTEM_UUID, "SystemName": "frame-1"}
     ]
 
     validate_pcm_metric_target("ManagedSystem", blank)
     target = await resolve_pcm_resource(
         hmc, "ManagedSystem", "frame-1", system_name_or_uuid=blank
     )
-    assert target.resource_uuid == "system-uuid"
+    assert target.resource_uuid == SYSTEM_UUID
 
     with pytest.raises(ValueError, match="require the owning system_name_or_uuid"):
         validate_pcm_metric_target("LogicalPartition", blank)
@@ -195,7 +196,7 @@ async def test_an_affinity_power_on_strips_the_target_selector():
     hmc = _hmc()
     hmc.config.authorize_power_operations = False
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "frame-1"}
+        {"UUID": SYSTEM_UUID, "SystemName": "frame-1"}
     ]
     hmc.get_quick_property.return_value = "running"
 
@@ -261,7 +262,7 @@ async def test_vios_backup_and_restore_refuse_a_blank_required_system(blank):
 async def test_vios_backup_and_restore_send_the_stripped_system():
     hmc = _hmc()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "frame-1"}
+        {"UUID": SYSTEM_UUID, "SystemName": "frame-1"}
     ]
     cli = AsyncMock(return_value="ok")
 

@@ -11,6 +11,10 @@ from hmcpctl.operations.vios.core import power_vios
 from hmcpctl.server_tools.lpar import lifecycle as server_lpars
 from hmcpctl.server_tools.vios import core as server_vios
 
+SYSTEM_UUID = "22222222-2222-4222-8222-222222222222"
+LPAR_UUID = "11111111-1111-4111-8111-111111111111"
+VIOS_UUID = "33333333-3333-4333-8333-333333333333"
+
 
 def _client_factory(hmc):
     @asynccontextmanager
@@ -24,9 +28,9 @@ def _client_factory(hmc):
 async def test_delete_lpar_uses_required_system_to_scope_name_resolution():
     hmc = AsyncMock()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
-    hmc.find_partition_by_name.return_value = {"UUID": "lpar-uuid"}
+    hmc.find_partition_by_name.return_value = {"UUID": LPAR_UUID}
     hmc.get_logical_partition.return_value = {
         "Resource": {"PartitionName": "aix1", "Description": ""}
     }
@@ -37,21 +41,19 @@ async def test_delete_lpar_uses_required_system_to_scope_name_resolution():
         await delete_lpar(
             hmc, "aix1", system_name_or_uuid="system-name", ownership_override=True
         )
-        == "lpar-uuid"
+        == LPAR_UUID
     )
 
-    hmc.find_partition_by_name.assert_awaited_once_with(
-        "aix1", system_uuid="system-uuid"
-    )
+    hmc.find_partition_by_name.assert_awaited_once_with("aix1", system_uuid=SYSTEM_UUID)
 
 
 @pytest.mark.asyncio
 async def test_rename_lpar_uses_required_system_to_scope_name_resolution():
     hmc = AsyncMock()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
-    hmc.find_partition_by_name.return_value = {"UUID": "lpar-uuid"}
+    hmc.find_partition_by_name.return_value = {"UUID": LPAR_UUID}
     hmc.get_logical_partition.return_value = {
         "Resource": {"PartitionName": "aix1", "Description": ""}
     }
@@ -65,9 +67,7 @@ async def test_rename_lpar_uses_required_system_to_scope_name_resolution():
         ownership_override=True,
     )
 
-    hmc.find_partition_by_name.assert_awaited_once_with(
-        "aix1", system_uuid="system-uuid"
-    )
+    hmc.find_partition_by_name.assert_awaited_once_with("aix1", system_uuid=SYSTEM_UUID)
 
 
 @pytest.mark.parametrize("operation", [delete_lpar, rename_lpar])
@@ -78,7 +78,7 @@ async def test_required_uuid_scope_is_verified_before_mutation(operation, contai
     partition = "aaaa0000-0000-0000-0000-000000000001"
     hmc = AsyncMock()
     hmc.list_logical_partitions.return_value = (
-        [{"UUID": partition}] if contained else []
+        [{"UUID": partition.upper()}] if contained else [{"UUID": SYSTEM_UUID}]
     )
     hmc.get_logical_partition.return_value = {"Resource": {"PartitionName": "aix1"}}
     hmc.get_quick_property.return_value = "not activated"
@@ -115,25 +115,23 @@ async def test_power_off_lpar_forwards_optional_system_scope():
         {"host": "hmc.test", "user": "u", "password": "p"}
     )
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
-    hmc.find_partition_by_name.return_value = {"UUID": "lpar-uuid"}
+    hmc.find_partition_by_name.return_value = {"UUID": LPAR_UUID}
     hmc.submit_job.return_value = {"UUID": "job-uuid"}
 
     await power_off_lpar(hmc, "aix1", system_name_or_uuid="system-name")
 
-    hmc.find_partition_by_name.assert_awaited_once_with(
-        "aix1", system_uuid="system-uuid"
-    )
+    hmc.find_partition_by_name.assert_awaited_once_with("aix1", system_uuid=SYSTEM_UUID)
 
 
 @pytest.mark.asyncio
 async def test_power_vios_forwards_optional_system_scope():
     hmc = AsyncMock()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
-    hmc.find_vios_by_name.return_value = {"UUID": "vios-uuid"}
+    hmc.find_vios_by_name.return_value = {"UUID": VIOS_UUID}
     hmc.power_off_vios.return_value = {"UUID": "job-uuid"}
 
     await power_vios(
@@ -143,7 +141,7 @@ async def test_power_vios_forwards_optional_system_scope():
         power_on=False,
     )
 
-    hmc.find_vios_by_name.assert_awaited_once_with("vios1", system_uuid="system-uuid")
+    hmc.find_vios_by_name.assert_awaited_once_with("vios1", system_uuid=SYSTEM_UUID)
 
 
 def test_power_off_lpar_tool_forwards_system_scope(monkeypatch):
@@ -162,27 +160,27 @@ def test_power_off_lpar_tool_forwards_system_scope(monkeypatch):
 def test_delete_vios_tool_scopes_name_before_mutation(monkeypatch):
     hmc = AsyncMock()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
-    hmc.find_vios_by_name.return_value = {"UUID": "vios-uuid"}
+    hmc.find_vios_by_name.return_value = {"UUID": VIOS_UUID}
     hmc.get_quick_property.return_value = "not activated"
     monkeypatch.setattr("hmcpctl._app.client_from_env", _client_factory(hmc))
 
     server_vios.hmc_delete_vios("vios1", system_name_or_uuid="system-name")
 
-    hmc.find_vios_by_name.assert_awaited_once_with("vios1", system_uuid="system-uuid")
+    hmc.find_vios_by_name.assert_awaited_once_with("vios1", system_uuid=SYSTEM_UUID)
     hmc.get_quick_property.assert_awaited_once_with(
-        "VirtualIOServer", "vios-uuid", "PartitionState"
+        "VirtualIOServer", VIOS_UUID, "PartitionState"
     )
-    hmc.delete_vios.assert_awaited_once_with("vios-uuid")
+    hmc.delete_vios.assert_awaited_once_with(VIOS_UUID)
 
 
 def test_restore_vios_tool_forwards_system_scope(monkeypatch):
     hmc = AsyncMock()
     hmc.list_system_summaries.return_value = [
-        {"UUID": "system-uuid", "SystemName": "system-name"}
+        {"UUID": SYSTEM_UUID, "SystemName": "system-name"}
     ]
-    hmc.find_vios_by_name.return_value = {"UUID": "vios-uuid"}
+    hmc.find_vios_by_name.return_value = {"UUID": VIOS_UUID}
     command = AsyncMock(return_value="restored")
     monkeypatch.setattr("hmcpctl._app.client_from_env", _client_factory(hmc))
     monkeypatch.setattr(operations_vios, "run_hmc_cli", command)
@@ -198,7 +196,7 @@ def test_restore_vios_tool_forwards_system_scope(monkeypatch):
         == "restored"
     )
 
-    hmc.find_vios_by_name.assert_awaited_once_with("vios1", system_uuid="system-uuid")
+    hmc.find_vios_by_name.assert_awaited_once_with("vios1", system_uuid=SYSTEM_UUID)
 
 
 def test_power_off_vios_tool_forwards_system_scope(monkeypatch):

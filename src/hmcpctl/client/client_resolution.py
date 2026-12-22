@@ -1,9 +1,10 @@
 """Validation and work limits for ambiguous resource resolution."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..discovery_limits import (
     MAX_PARENT_DISCOVERY_SYSTEMS,
     PARENT_DISCOVERY_TIMEOUT_SECONDS,
@@ -20,13 +21,13 @@ def ambiguity_candidate_ids(
     candidate_ids: list[str] = []
     for entry in entries:
         uuid = entry.get("UUID")
-        if not isinstance(uuid, str) or not uuid:
+        if not isinstance(uuid, str) or not is_uuid(uuid):
             raise ValueError(
                 f"Cannot resolve ambiguous {resource_label} name {name!r}: "
-                "candidate UUID metadata is incomplete"
+                "candidate UUID metadata is incomplete or invalid"
             )
         candidate_ids.append(uuid)
-    if len(set(candidate_ids)) != len(candidate_ids):
+    if len({resource_uuid_key(value) for value in candidate_ids}) != len(candidate_ids):
         raise ValueError(
             f"Cannot resolve ambiguous {resource_label} name {name!r}: "
             "candidate UUID metadata is not distinct"
@@ -61,41 +62,47 @@ async def ambiguous_parent_details(
     not read, and is named if a candidate is then left without a parent.
     """
     candidate_ids = ambiguity_candidate_ids(entries, resource_label, name)
-    parents: dict[str, list[tuple[str, str]]] = {uuid: [] for uuid in candidate_ids}
+    candidates = {resource_uuid_key(value): value for value in candidate_ids}
+    parents: dict[str, list[tuple[str, str]]] = {key: [] for key in candidates}
     bounded_systems = bounded_parent_systems(systems, resource_label, name)
     unreadable: list[dict[str, Any]] = []
+    active: set[str] = set()
+    for system in bounded_systems:
+        if isinstance(system, dict) and not system_operating(system.get("State")):
+            unreadable.append(system)
+            continue
+        parent_uuid = system.get("UUID") if isinstance(system, dict) else None
+        parent_name = system.get("SystemName") if isinstance(system, dict) else None
+        if (
+            not isinstance(parent_uuid, str)
+            or not is_uuid(parent_uuid)
+            or not isinstance(parent_name, str)
+            or not parent_name.strip()
+        ):
+            raise ValueError(
+                f"Cannot resolve ambiguous {resource_label} name {name!r}: "
+                "cannot identify managed system from incomplete inventory metadata"
+            )
+        active.add(resource_uuid_key(parent_uuid))
     try:
         async with asyncio.timeout(PARENT_DISCOVERY_TIMEOUT_SECONDS):
-            for system in bounded_systems:
-                if isinstance(system, dict) and not system_operating(
-                    system.get("State")
-                ):
-                    unreadable.append(system)
-                    continue
-                parent_uuid = system.get("UUID") if isinstance(system, dict) else None
-                parent_name = (
-                    system.get("SystemName") if isinstance(system, dict) else None
-                )
-                if (
-                    not isinstance(parent_uuid, str)
-                    or not parent_uuid
-                    or not isinstance(parent_name, str)
-                    or not parent_name
-                ):
-                    raise ValueError(
-                        f"Cannot resolve ambiguous {resource_label} name {name!r}: "
-                        "cannot identify managed system from incomplete inventory metadata"
-                    )
+            for system in _selected_summaries(bounded_systems, active).values():
+                parent_uuid, parent_name = system["UUID"], system["SystemName"]
                 for entry in await list_children(parent_uuid):
-                    entry_uuid = str(entry.get("UUID"))
-                    if entry_uuid in parents:
-                        parents[entry_uuid].append((parent_name, parent_uuid))
+                    child = entry.get("UUID")
+                    if not isinstance(child, str) or not is_uuid(child):
+                        continue
+                    matches = parents.get(resource_uuid_key(child))
+                    if matches is not None:
+                        matches.append((parent_name, parent_uuid))
     except TimeoutError as exc:
         raise ValueError(
             f"Cannot resolve ambiguous {resource_label} name {name!r}: parent "
             "discovery timed out; supply managed-system scope"
         ) from exc
-    invalid = sorted(uuid for uuid, matches in parents.items() if len(matches) != 1)
+    invalid = sorted(
+        candidates[key] for key, matches in parents.items() if len(matches) != 1
+    )
     if invalid:
         skipped = (
             "; these managed systems are not operating, so were not read: "
@@ -108,12 +115,11 @@ async def ambiguous_parent_details(
             f"{', '.join(invalid)} must each belong to exactly one managed system"
             f"{skipped}"
         )
+    placements = sorted(
+        (*matches[0], candidates[key]) for key, matches in parents.items()
+    )
     return ", ".join(
-        f"{uuid} on {parents[uuid][0][0]!r} ({parents[uuid][0][1]})"
-        for uuid in sorted(
-            candidate_ids,
-            key=lambda value: (parents[value][0][0], parents[value][0][1], value),
-        )
+        f"{child} on {system!r} ({parent})" for system, parent, child in placements
     )
 
 
@@ -154,16 +160,29 @@ async def require_operating_system(
 
 def summary_for(summaries: list[Any], system_uuid: str) -> dict[str, Any]:
     """The quick/All summary whose ``UUID`` matches case-insensitively, or ``{}``."""
-    return next(
-        (
-            item
-            for item in summaries
-            if isinstance(item, dict)
-            and isinstance(item.get("UUID"), str)
-            and item["UUID"].lower() == system_uuid.lower()
-        ),
-        {},
-    )
+    wanted = resource_uuid_key(system_uuid)
+    return _selected_summaries(summaries, {wanted}).get(wanted, {})
+
+
+def _selected_summaries(
+    summaries: list[Any], wanted: set[str]
+) -> dict[str, dict[str, Any]]:
+    """Keep one original row per selected identity, checking even non-operating aliases."""
+    result: dict[str, dict[str, Any]] = {}
+    for item in summaries:
+        if not isinstance(item, Mapping):
+            continue
+        uuid = item.get("UUID")
+        if not isinstance(uuid, str) or not is_uuid(uuid):
+            continue
+        key = resource_uuid_key(uuid)
+        if key not in wanted:
+            continue
+        if key not in result:
+            result[key] = item if isinstance(item, dict) else dict(item)
+        elif {**item, "UUID": key} != {**result[key], "UUID": key}:
+            raise ValueError(f"Conflicting summaries for managed system {uuid}")
+    return result
 
 
 def system_operating(state: object) -> bool:
