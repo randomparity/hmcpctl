@@ -6,11 +6,10 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 import httpx
 
-from hmcpctl._api_xml import _INVALID, _payload, _root
+from hmcpctl._api_xml import _INVALID, _payload, _root, scalar
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client import inventory, mapping_inventory
 from hmcpctl.client.client_factory import client_from_env
-from hmcpctl.client.volume_group_inventory import _UOM, _scalar
 from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
 from hmcpctl.documents.storage import storage_mapping_id
 from hmcpctl.errors import HMCError
@@ -47,7 +46,7 @@ def _detail(response: httpx.Response, vios: str, scope: str, local: int) -> Elem
     if (
         parent_system(entry["Resource"]) != scope
         or inventory.number(node, "PartitionID") != local
-        or _scalar(node, _UOM + "PartitionName") != vios
+        or scalar(node, "PartitionName") != vios
     ):
         raise ValueError("Conflicting grouped VIOS identity")
     return node
@@ -80,6 +79,7 @@ def _snapshot(
     node: Element,
     request: str,
     uuid: str,
+    *,
     scope: str,
     local: int,
     selected: str,
@@ -91,8 +91,11 @@ def _snapshot(
     for row in rows:
         if row not in owners or owners[row] == server:
             raise ValueError("Missing or conflicting mapping client")
-        if mapping_inventory._adapters(row, local)[1] == local:
-            raise ValueError("Mapping client claims the VIOS number")
+        _, client_id = mapping_inventory._adapters(row, local)
+        if client_id is not None and (
+            client_id == local or not 1 <= client_id <= 99_999
+        ):
+            raise ValueError("Conflicting or invalid mapping client number")
         if row.find("{*}Storage/*[@href]") is not None:
             raise ValueError("Cannot verify linked backing")
     checked = mapping_inventory._checked_rows(
@@ -133,7 +136,13 @@ async def read(
     try:
         node = _detail(response, vios, scope, local)
         mappings = _snapshot(
-            node, str(response.request.url), uuid, scope, local, selected, remote
+            node,
+            str(response.request.url),
+            uuid,
+            scope=scope,
+            local=local,
+            selected=selected,
+            remote=remote,
         )
     except _INVALID as exc:
         raise HMCError("Incomplete ST9 mapping inventory") from exc

@@ -47,7 +47,7 @@ def network_inputs_from_document(
     document: Any, subtasks: list[int]
 ) -> NetworkInputs | None:
     """ST9's baselines, or `None` when it changed nothing (it SKIPped or never ran)."""
-    if network.SUBTASK not in subtasks or not isinstance(document, dict):
+    if not isinstance(document, dict):
         return None
     config, artifacts = document.get("config"), document.get("artifacts")
     rows = document.get("results")
@@ -59,7 +59,11 @@ def network_inputs_from_document(
         if isinstance(row, dict)
         and row.get("tool") in (network_mappings.BASELINE, network_mappings.AFTER)
     )
-    if not isinstance(config, dict) or not isinstance(artifacts, dict):
+    if (
+        network.SUBTASK not in subtasks
+        or not isinstance(config, dict)
+        or not isinstance(artifacts, dict)
+    ):
         if mapping_reads:
             return NetworkInputs("", "", None, {}, None, mapping_reads=mapping_reads)
         return None
@@ -172,7 +176,12 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
 
 def _recorded_mapping(row: dict) -> dict | None:
     data = row.get("data")
-    if row.get("subtask") != network.SUBTASK or row.get("status") != "PASS":
+    if (
+        type(row.get("subtask")) is not int
+        or row["subtask"] != network.SUBTASK
+        or row.get("status") != "PASS"
+        or row.get("result") != "observed"
+    ):
         return None
     if not isinstance(data, dict):
         return None
