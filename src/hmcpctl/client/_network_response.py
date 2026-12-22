@@ -158,9 +158,11 @@ def _link(node: Element, allowed: set[str]) -> None:
     rel = node.get("rel", "SELF")
     if len(rel.split()) != 1 or rel != rel.strip() or not node.get("href", "").strip():
         raise ValueError("Invalid link")
-    # Atom can spell a registered relation as an absolute URI (RFC 8288, A.2).
-    relation = rel.removeprefix("http://www.iana.org/assignments/relation/")
-    if relation.casefold() in {
+    # Atom permits the registry URI (RFC 8288, A.2). Its path is case-sensitive.
+    origin, path, name = rel.partition("/assignments/relation/")
+    if path and origin.casefold() == "http://www.iana.org":
+        rel = name
+    if rel.casefold() in {
         "next",
         "previous",
         "prev",

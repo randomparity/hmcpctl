@@ -154,7 +154,16 @@ async def test_invalid_structure(mock_hmc, family, method, case):
 
 
 @pytest.mark.parametrize("populated", [False, True])
-@pytest.mark.parametrize("prefix", ["", REGISTRY])
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        REGISTRY,
+        "HtTp://www.iana.org/assignments/relation/",
+        "http://WwW.IANA.org/assignments/relation/",
+        "HTTP://WWW.IANA.ORG/assignments/relation/",
+    ],
+)
 @pytest.mark.parametrize(
     "relation",
     [
@@ -163,6 +172,7 @@ async def test_invalid_structure(mock_hmc, family, method, case):
         "previous",
         "prev",
         "next",
+        "nExT",
         "prev-archive",
         "next-archive",
         "current",
@@ -186,6 +196,10 @@ async def test_unrelated_relations(mock_hmc, method, family, populated):
 
     links = [
         {"rel": REGISTRY + "related", "href": "/help/next"},
+        {"rel": "HTTP://WWW.IANA.ORG/assignments/relation/ReLaTeD", "href": "/docs"},
+        {"rel": "https://www.iana.org/assignments/relation/next", "href": "/secure"},
+        {"rel": "http://example.test/assignments/relation/next", "href": "/foreign"},
+        {"rel": "http://www.iana.org/Assignments/relation/next", "href": "/other"},
         {"rel": "https://example.test/next", "href": "/console"},
     ]
     xml = FEED + "".join(
@@ -194,7 +208,8 @@ async def test_unrelated_relations(mock_hmc, method, family, populated):
     xml += (_entry(family) if populated else "") + "</feed>"
     with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
         result = await _call(mock_hmc, method, family, httpx.Response(200, content=xml))
-    root = validate.call_args.args[1]
+    raw, root, *_ = validate.call_args.args
+    assert raw.content == xml.encode()
     assert [node.attrib for node in root.findall(f"{{{ATOM_NS}}}link")] == links
     rows = parse_feed(xml)
     expected = rows[0] if populated else None
