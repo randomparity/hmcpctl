@@ -569,3 +569,103 @@ async def test_recorded_refusal_is_not_a_creation_reply(kind):
         )
         == []
     )
+
+
+@pytest.mark.parametrize("uuid", [FOREIGN, SYSTEM_ID])
+async def test_registered_system_uuid(monkeypatch, routes, uuid):
+    system = _entry(
+        "ManagedSystem", SYSTEM_ID, f'<SystemUUID ksv="V1_2_0">{uuid}</SystemUUID>'
+    )
+    async with runner.served_client() as client:
+        routes.get(FRAME).respond(200, text=system)
+        data = await _read(client, "hmc_get_system")
+    hmc = FakeHMC()
+    monkeypatch.setattr(hmc, "_hmc_get_system", lambda _: ("PASS", data))
+    await _run(monkeypatch, hmc)
+    saved = [_row("hmc_get_system", data)]
+    if uuid == SYSTEM_ID:
+        assert all(_paired_added(hmc, kind) for kind in STORAGE)
+        assert await _recover(hmc, saved) == []
+    else:
+        assert not hmc.mutations()
+        with pytest.raises(recovery.StateUnreadable):
+            await _recover(FakeHMC(), saved)
+        with pytest.raises(recovery.StateUnreadable):
+            await _recover(
+                hmc, [_row(f"hmc_list_adapters ({STORAGE[0]}, baseline)", [])]
+            )
+
+
+_METADATA = f"<Atom><AtomID>{MIXED.lower()}</AtomID></Atom>"
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    ("original", "replacement", "valid"),
+    [
+        (
+            "</Metadata>",
+            f'</Metadata><AdapterUUID ksv="V1_2_0">{MIXED.upper()}</AdapterUUID>',
+            True,
+        ),
+        (
+            "</Metadata>",
+            f'</Metadata><AdapterUUID ksv="V1_2_0">{FOREIGN}</AdapterUUID>',
+            False,
+        ),
+        (
+            "</Metadata>",
+            f"</Metadata><ManagedSystemUUID>{FOREIGN}</ManagedSystemUUID>",
+            False,
+        ),
+        ("<AdapterType ", '<AdapterType AdapterType="Server" ', False),
+        ("<Atom>", f'<Atom AtomID="{FOREIGN}">', False),
+        (_METADATA, f'<Atom ksv="V1_2_0">{FOREIGN}</Atom>', False),
+        (_METADATA, f'<Atom AtomID="{FOREIGN}"/>', False),
+        (_METADATA, "<Atom/>", True),
+        ("<Metadata>", f'<Metadata AdapterUUID="{FOREIGN}">', False),
+        ("<AdapterType ", '<AdapterType ksv2="meta" ', True),
+    ],
+)
+async def test_registered_adapter_identity_and_metadata(
+    monkeypatch, routes, kind, original, replacement, valid
+):
+    path = f"{OWNER}/{kind}"
+    wire = _adapter(kind, MIXED, 6)
+    assert wire.count(original) == 1
+    entry = wire.replace(original, replacement)
+    options = {"lpar_name_or_uuid": LPAR}
+    async with runner.served_client() as client:
+        routes.put(path).respond(200, text=entry)
+        routes.get(path).respond(200, text=feed(path, entry))
+        listed = await _read(client, "hmc_list_adapters", **options, adapter_type=kind)
+        created = await _read(
+            client,
+            ADD_TOOL[kind],
+            **options,
+            vios_partition_id=1,
+            vios_slot=11 if kind == STORAGE[0] else 31,
+        )
+    with monkeypatch.context() as patch:
+        await _exercise_add(patch, kind, created, valid=valid)
+    hmc = FakeHMC()
+    _supply_listing(hmc, kind, listed)
+    baseline = _row(f"hmc_list_adapters ({kind}, baseline)", listed)
+    add = _row(f"{ADD_TOOL[kind]} (paired)", created)
+    if valid:
+        assert await _recover(hmc, [baseline, add]) == []
+    else:
+        with pytest.raises(recovery.StateUnreadable):
+            await _recover(hmc, [baseline])
+        with pytest.raises(recovery.StateUnreadable):
+            await _recover(FakeHMC(), [add])
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+async def test_flattened_add_cannot_prove_ownership(monkeypatch, kind):
+    reply = _client(kind)
+    reply.update(reply.pop("Resource"))
+    del reply["paired_identity"]
+    await _exercise_add(monkeypatch, kind, reply, valid=False)
+    with pytest.raises(recovery.StateUnreadable):
+        await _recover(FakeHMC(), [_row(f"{ADD_TOOL[kind]} (paired)", reply)])

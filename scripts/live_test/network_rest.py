@@ -22,6 +22,36 @@ REMOTE_FIELDS = {
 SYSTEM = "ManagedSystem"
 CLIENT = "LogicalPartition"
 VIOS = "VirtualIOServer"
+_RESOURCE_FIELDS = {
+    "Metadata",
+    "Atom",
+    "AtomID",
+    "AdapterUUID",
+    "PartitionUUID",
+    "PartitionType",
+    "PartitionName",
+    "PartitionID",
+    "PartitionState",
+    "AdapterType",
+    "LocalPartitionID",
+    "VirtualSlotNumber",
+    "ConnectingPartition",
+    "WWPNs",
+    *REMOTE_FIELDS[SCSI],
+    *REMOTE_FIELDS[FC],
+}
+_OWNER_FIELDS = _RESOURCE_FIELDS | {
+    "UUID",
+    "uuid",
+    "SystemName",
+    "SystemUUID",
+    "ManagedSystemUUID",
+    "AssociatedManagedSystem",
+    "ResourceType",
+    "text",
+    "href",
+    "value",
+}
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -30,13 +60,17 @@ def _mapping(value: object) -> Mapping[str, Any]:
     raise ValueError("Unreadable REST ownership fields")
 
 
+def _attributes(wrapper: Mapping) -> None:
+    attrs = _mapping(wrapper.get("@attrs", {}))
+    if attrs.keys() & _OWNER_FIELDS or not all(
+        isinstance(v, str) for v in attrs.values()
+    ):
+        raise ValueError("Invalid REST ownership attributes")
+
+
 def _text(value: object) -> str:
     if isinstance(value, Mapping) and set(value) == {"text", "@attrs"}:
-        attrs = _mapping(value["@attrs"])
-        if attrs.keys() & {"text", "href", "value"} or not all(
-            isinstance(v, str) for v in attrs.values()
-        ):
-            raise ValueError("Invalid REST ownership attributes")
+        _attributes(value)
         value = value["text"]
     if not isinstance(value, str) or not value or value != value.strip():
         raise ValueError("Expected one exact REST ownership value")
@@ -89,6 +123,14 @@ def _related(value: object, kind: str, parents: tuple[tuple[str, str], ...]) -> 
     return _path(link.get("href"), kind, parents)
 
 
+def _container(value: object, child: str) -> Mapping:
+    container = _mapping(value)
+    _attributes(container)
+    if container.keys() & _OWNER_FIELDS - {child}:
+        raise ValueError("Misplaced REST metadata value")
+    return container
+
+
 def _identity(entry: Mapping, resource: Mapping, kind: str) -> str:
     identity = entry.get("UUID")
     if not isinstance(identity, str) or not identity:
@@ -98,12 +140,15 @@ def _identity(entry: Mapping, resource: Mapping, kind: str) -> str:
         raise ValueError("Wrong REST resource kind")
     if "uuid" in entry:
         _same(entry["uuid"], identity)
-    metadata = _mapping(resource.get("Metadata", {}))
-    atom = metadata.get("Atom", {})
-    if atom != "" and "AtomID" in _mapping(atom):
+    metadata = _container(resource.get("Metadata", {}), "Atom")
+    raw_atom = metadata.get("Atom", {})
+    atom = _container({} if raw_atom == "" else raw_atom, "AtomID")
+    if "AtomID" in atom:
         _same(_text(atom["AtomID"]), identity)
     if "UUID" in resource:
         _same(_text(resource["UUID"]), identity)
+    if kind in REMOTE_FIELDS and "AdapterUUID" in resource:
+        _same(_text(resource["AdapterUUID"]), identity)
     return identity
 
 
@@ -124,16 +169,27 @@ def _entry(
 ):
     entry = _mapping(data)
     resource = _mapping(entry.get("Resource", entry))
+    if entry is not resource and entry.keys() & _RESOURCE_FIELDS:
+        raise ValueError("REST ownership outside resource")
+    _attributes(resource)
     identity = _identity(entry, resource, kind)
     if entry.get("link") is not None:
         _same(_path(entry["link"], kind, parents), identity)
     system = parents[0][1] if parents else identity
-    for fields in (entry, resource):
-        if "SystemName" in fields and _text(fields["SystemName"]) != system_name:
-            raise ValueError("Wrong REST system name")
-        if "AssociatedManagedSystem" in fields:
-            _same(_related(fields["AssociatedManagedSystem"], SYSTEM, ()), system)
+    _system_scope(resource, system_name, system)
+    if resource is not entry:
+        _system_scope(entry, system_name, system)
     return identity, resource
+
+
+def _system_scope(fields: Mapping, system_name: str, system: str) -> None:
+    if "SystemName" in fields and _text(fields["SystemName"]) != system_name:
+        raise ValueError("Wrong REST system name")
+    if "AssociatedManagedSystem" in fields:
+        _same(_related(fields["AssociatedManagedSystem"], SYSTEM, ()), system)
+    for key in ("SystemUUID", "ManagedSystemUUID"):
+        if key in fields:
+            _same(_text(fields[key]), system)
 
 
 def system_identity(data: object, name: str) -> str:
@@ -304,7 +360,8 @@ def created(data: object, kind: str, scope: Owners) -> dict:
     entry = _mapping(data)
     identity, fields = _adapter(entry, kind, scope)
     if (
-        entry.get("ResourceType") != kind
+        "Resource" not in entry
+        or entry.get("ResourceType") != kind
         or not set(REMOTE_FIELDS[kind]) <= fields.keys()
     ):
         raise ValueError("Incomplete REST adapter creation")
