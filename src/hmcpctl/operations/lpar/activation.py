@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.affinity.rest import (
     LparAffinityAssessmentOutcome,
@@ -195,9 +196,14 @@ async def power_on_lpar(
             raise ValueError(
                 "system_name_or_uuid is required for post-activation affinity assessment"
             )
-        # Compared raw: the assessment is measured against its own captured
-        # identity, so a padded capture must not pass as the stripped target.
-        if affinity_assessment.system_name_or_uuid != system_name_or_uuid:
+        captured = affinity_assessment.system_name_or_uuid
+        if not (
+            resource_uuid_key(captured) == resource_uuid_key(system_name_or_uuid)
+            if is_uuid(system_name_or_uuid)
+            and isinstance(captured, str)
+            and is_uuid(captured)
+            else captured == system_name_or_uuid
+        ):
             raise ValueError(
                 "affinity assessment managed-system identity must match target"
             )
@@ -277,17 +283,21 @@ async def _require_contained_partition_profile(
     profiles = await hmc.list_child(
         "LogicalPartition", lpar_uuid, "LogicalPartitionProfile"
     )
-    wanted = partition_profile_uuid.casefold()
-    if not profiles or not any(str(profile.get("UUID") or "") for profile in profiles):
+    wanted = resource_uuid_key(partition_profile_uuid)
+    identified = False
+    for profile in profiles or ():
+        observed = profile.get("UUID")
+        if isinstance(observed, str) and is_uuid(observed):
+            identified = True
+            if resource_uuid_key(observed) == wanted:
+                return profile
+    if not identified:
         raise ValueError(
             "the target partition's profile feed came back empty or carried no "
             "profile UUID, so the supplied partition profile could not be "
             "verified; read /rest/api/uom/LogicalPartition/<uuid>/"
             "LogicalPartitionProfile on the HMC to confirm the feed"
         )
-    for profile in profiles:
-        if str(profile.get("UUID") or "").casefold() == wanted:
-            return profile
     raise ValueError(
         "partition profile is not a profile of the target partition; "
         "read /rest/api/uom/LogicalPartition/<uuid>/LogicalPartitionProfile on "
@@ -465,7 +475,7 @@ async def submit_power_on_lpar(
         profile = await _require_contained_partition_profile(
             hmc, lpar_uuid, partition_profile_uuid
         )
-        partition_profile_uuid = str(profile["UUID"])
+        partition_profile_uuid = profile["UUID"]
         activation = replace(activation, partition_profile_uuid=partition_profile_uuid)
         warnings = await profile_adapter_warnings(hmc, lpar_uuid, profile)
     if netboot is not None and partition_profile_uuid is not None:

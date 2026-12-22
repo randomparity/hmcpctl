@@ -339,7 +339,8 @@ async def test_associated_profile_binding(paging_boundary, fault):
     content = (
         "<ProfileName>associated</ProfileName><SettingID>profile-setting</SettingID>"
         f"<AssociatedPartition>{link('LogicalPartition', TARGET)}</AssociatedPartition>"
-        "<Metadata><Atom><AtomID>profile-atom</AtomID><AtomCreated>timestamp</AtomCreated></Atom></Metadata>"
+        f"<Metadata><Atom><AtomID>{profile_id}</AtomID>"
+        "<AtomCreated>timestamp</AtomCreated></Atom></Metadata>"
         f"<ProfileMemory>{memory}</ProfileMemory>"
     )
     if fault == "foreign-parent":

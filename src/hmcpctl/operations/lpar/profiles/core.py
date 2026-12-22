@@ -29,6 +29,7 @@ from hmcpctl._api_xml import (
     observed_feed,
     scalar,
 )
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_profiles import (
     NativeProfile,
     PartitionKind,
@@ -233,7 +234,10 @@ async def _target(
     matches = [
         e
         for e in feed
-        if (is_uuid(partition) and e["UUID"].casefold() == partition.casefold())
+        if (
+            is_uuid(partition)
+            and resource_uuid_key(e["UUID"]) == resource_uuid_key(partition)
+        )
         or (
             not is_uuid(partition)
             and _text(e.get("Resource", {}).get("PartitionName")) == partition
@@ -247,12 +251,19 @@ async def _target(
     entry = await hmc.get_uom(kind, uuid)
     if (
         not isinstance(entry, dict)
-        or entry.get("UUID") != uuid
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        or resource_uuid_key(entry["UUID"]) != resource_uuid_key(uuid)
         or not isinstance(entry.get("Resource"), dict)
     ):
         raise ValueError("contained partition readback is unavailable or foreign")
     resource = deepcopy(entry["Resource"])
     name = profile_name(_text(resource.get("PartitionName")))
+    listed_name = (matches[0].get("Resource") or {}).get("PartitionName")
+    if listed_name is not None and _text(listed_name) != name:
+        raise ValueError(
+            "partition detail name differs from the authorized selection in the feed"
+        )
     if mutate:
         description = _text(resource.get("Description"))
         authorize_lpar_ownership_description(
@@ -265,6 +276,12 @@ async def _target(
         )
         _partition_snapshot(resource)
     return _Target(system, cli, uuid, name, kind, resource)
+
+
+def _association_key(href: str) -> str:
+    # Only UUID path segments may change spelling. Preserve the original authority.
+    prefix, sep, path = href.partition("/rest/api/uom/")
+    return prefix + sep + _path(path)
 
 
 def _partition_snapshot(resource: dict[str, Any]) -> dict[str, Any]:
@@ -290,9 +307,12 @@ def _partition_snapshot(resource: dict[str, Any]) -> dict[str, Any]:
         )
     ):
         raise ValueError("partition current/default/sync identity is unavailable")
-    snapshot["AssociatedPartitionProfile"] = deepcopy(
-        resource.get("AssociatedPartitionProfile")
-    )
+    association = deepcopy(resource.get("AssociatedPartitionProfile"))
+    if isinstance(association, dict):
+        for item in (association, association.get("link")):
+            if isinstance(item, dict) and isinstance(href := item.get("href"), str):
+                item["href"] = _association_key(href)
+    snapshot["AssociatedPartitionProfile"] = association
     return snapshot
 
 
@@ -320,7 +340,7 @@ def _profile_ids(feed: list[dict[str, Any]]) -> list[str]:
     _check_profile_envelope(feed)
     ids = [e.get("UUID") for e in feed]
     if any(not isinstance(v, str) or not is_uuid(v) for v in ids) or len(
-        {v.casefold() for v in ids if isinstance(v, str)}
+        {resource_uuid_key(v) for v in ids}
     ) != len(ids):
         raise ValueError("profile feed has missing/duplicate identities")
     return cast(list[str], ids)
@@ -335,23 +355,35 @@ def _check_fresh_profile_entry(
     _check_profile_identity_fields(profile, uuid)
     outer = (scalar(entry, "id", ATOM_NS) or "").removeprefix("urn:uuid:")
     direct = set(entry)
-    if outer.casefold() != uuid.casefold() or any(
-        node not in direct
-        for field in ("id", "link")
-        for node in entry.iter(f"{{{ATOM_NS}}}{field}")
+    if (
+        not is_uuid(outer)
+        or resource_uuid_key(outer) != resource_uuid_key(uuid)
+        or any(
+            node not in direct
+            for field in ("id", "link")
+            for node in entry.iter(f"{{{ATOM_NS}}}{field}")
+        )
     ):
         raise ValueError("Profile entry has conflicting identity")
     detail = _path(profile_path("LogicalPartition", partition, uuid))
-    scoped = detail.replace("/uom/", f"/uom/ManagedSystem/{system.casefold()}/")
+    scoped = detail.replace("/uom/", f"/uom/ManagedSystem/{resource_uuid_key(system)}/")
     _check_links(entry, {detail, scoped}, hmc._rest_base_url)
+
+
+def _check_profile_atom_id(profile: Element, uuid: str) -> None:
+    inner = scalar(profile, "Metadata/Atom/AtomID")
+    if (
+        not inner
+        or not is_uuid(inner)
+        or resource_uuid_key(inner) != resource_uuid_key(uuid)
+    ):
+        raise ValueError("Profile entry has conflicting identity")
 
 
 def _check_profile_identity_fields(profile: Element, uuid: str) -> None:
     scalar(profile, "ProfileName")
     if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
-        inner = scalar(profile, "Metadata/Atom/AtomID")
-        if not inner or inner.casefold() != uuid.casefold():
-            raise ValueError("Profile entry has conflicting identity")
+        _check_profile_atom_id(profile, uuid)
     association = _one(profile, UOM_NS, "AssociatedPartition")
     if association is not None:
         require_element_content(association)
@@ -361,7 +393,9 @@ def _check_profile_identity_fields(profile: Element, uuid: str) -> None:
                 raise ValueError("Nested profile association")
 
 
-async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str | None]:
+async def _fresh_profile_feed(
+    hmc: HMCClient, target: _Target
+) -> list[tuple[str, str | None]]:
     path = profile_path(target.kind, target.uuid)
     response = await hmc._request_with_uuid_path_arguments(
         "GET",
@@ -375,12 +409,12 @@ async def _fresh_profile_feed(hmc: HMCClient, target: _Target) -> dict[str, str 
     if len(rows) > _MAX_PROFILES:
         raise ValueError("Profile inventory exceeds its entry limit")
     ids = _profile_ids([flatten(atom, profile) for atom, profile in rows])
-    names = {}
+    names = []
     for uuid, (atom, profile) in zip(ids, rows, strict=True):
         _check_fresh_profile_entry(hmc, target.uuid, target.system, uuid, atom)
         if _one(profile, UOM_NS, "AssociatedPartition") is not None:
             _validate_parent(hmc, profile, target.kind, target.uuid, target.system)
-        names[uuid] = scalar(profile, "ProfileName")
+        names.append((uuid, scalar(profile, "ProfileName")))
     return names
 
 
@@ -391,10 +425,10 @@ async def _inventory(
         names = await _fresh_profile_feed(hmc, target)
     else:
         feed = await hmc.list_child(target.kind, target.uuid, "LogicalPartitionProfile")
-        names = dict.fromkeys(_profile_ids(feed))
+        names = [(ident, None) for ident in _profile_ids(feed)]
     records = []
     size = 0
-    for uuid, name in names.items():
+    for uuid, name in names:
         validate = None
         if fresh_readback:
             validate = partial(
@@ -403,6 +437,8 @@ async def _inventory(
         record = await read_native_profile(
             hmc, target.kind, target.uuid, uuid, target.system, validate_entry=validate
         )
+        if not fresh_readback:
+            _check_profile_atom_id(record.element, uuid)
         if name is not None and name != record.name:
             raise ValueError("Profile name differs between feed and detail")
         size += len(record.raw.encode())
@@ -420,7 +456,7 @@ def _choose(records: tuple[NativeProfile, ...], selector: str) -> NativeProfile:
         r
         for r in records
         if (
-            r.uuid.casefold() == selector.casefold()
+            resource_uuid_key(r.uuid) == resource_uuid_key(selector)
             if is_uuid(selector)
             else r.name == selector
         )
@@ -509,7 +545,7 @@ def _etag(profile: NativeProfile, expected: str | None) -> None:
 
 def _same_identity(before: NativeProfile, after: NativeProfile) -> bool:
     return (
-        before.uuid == after.uuid
+        resource_uuid_key(before.uuid) == resource_uuid_key(after.uuid)
         and before.setting_id == after.setting_id
         and all(
             one(before.element, path).text == one(after.element, path).text
@@ -549,7 +585,11 @@ async def update_partition_profile(
     _etag(before, expected_etag)
     expected = apply_profile_patch(before.element, patch)
     new_name = one(expected, "ProfileName").text
-    if any(r.uuid != before.uuid and r.name == new_name for r in records):
+    if any(
+        resource_uuid_key(r.uuid) != resource_uuid_key(before.uuid)
+        and r.name == new_name
+        for r in records
+    ):
         raise ValueError("profile rename collides with another contained profile")
     await _refresh(hmc, target, ownership_override)
     fresh = await read_native_profile(
@@ -661,6 +701,15 @@ def _check_metadata(metadata: Element) -> None:
     require_element_content(metadata[0])
 
 
+def _check_save_request_url(node: Element, partition: str) -> None:
+    _href(node)
+    match node.attrib["href"].split("/"):
+        case ["LogicalPartition", observed, "do", "SaveCurrentConfig"]:
+            if resource_uuid_key(observed) == resource_uuid_key(partition):
+                return
+    raise ValueError("Different fresh save request URL")
+
+
 def _matches_save_xml(resource: Element, ident: str, partition: str, name: str) -> bool:
     if resource.tag != f"{{{WEB_NS}}}JobResponse":
         return False
@@ -698,7 +747,6 @@ def _matches_save_xml(resource: Element, ident: str, partition: str, name: str) 
     code = _save_fields(results["JobParameter"], "ParameterName", "ParameterValue")
     fields = {
         job["JobID"]: ident,
-        job["TargetUuid"]: partition,
         job["Status"]: "COMPLETED_OK",
         operation["OperationName"]: "SaveCurrentConfig",
         operation["GroupName"]: "LogicalPartition",
@@ -707,10 +755,11 @@ def _matches_save_xml(resource: Element, ident: str, partition: str, name: str) 
         code["ParameterName"]: "returnCode",
         code["ParameterValue"]: "0",
     }
-    _href(job["RequestURL"])
+    _check_save_request_url(job["RequestURL"], partition)
+    target = job["TargetUuid"]
     return (
-        job["RequestURL"].get("href")
-        == f"LogicalPartition/{partition}/do/SaveCurrentConfig"
+        not len(target)
+        and resource_uuid_key(target.text) == resource_uuid_key(partition)
         and job["RequestURL"].get("rel") == "via"
         and all(not len(job[k]) for k in present - {"Progress"})
         and all(not len(node) and node.text == value for node, value in fields.items())
@@ -831,9 +880,8 @@ class _FreshSave:
     def check_request_echo(self, resource: Element, ns: str) -> None:
         # Generic bindings allow equivalent URLs and parameter subsets. This save needs exact echoes.
         url = _job_element(resource, ns, "RequestURL")
-        path = f"LogicalPartition/{self.partition}/do/SaveCurrentConfig"
-        if url is not None and url.get("href") != path:
-            raise ValueError("Different fresh save request URL")
+        if url is not None:
+            _check_save_request_url(url, self.partition)
         request = _job_element(resource, ns, "JobRequestInstance")
         prefix = "JobRequestInstance/" if request is not None else ""
         parameters = _job_element(resource, ns, prefix + "JobParameters")
@@ -1190,7 +1238,7 @@ async def _recovery(
 ) -> PartitionProfileOutcome:
     if selector is not None:
         recovery = _choose(records, selector)
-        if recovery.uuid == before.uuid:
+        if resource_uuid_key(recovery.uuid) == resource_uuid_key(before.uuid):
             raise ValueError("recovery profile cannot be the overwrite destination")
         outcome = replace(
             outcome, recovery_profile=RecoveryProfile(recovery.uuid, recovery.name)
@@ -1260,11 +1308,8 @@ def _saved_profile(
     after: NativeProfile,
     previous: set[str],
 ) -> PartitionProfileOutcome:
-    if outcome.execution != "completed" and (
-        after.name != outcome.profile_name
-        or after.uuid.casefold() in previous
-        or _text(one(after.element, "Metadata/Atom/AtomID").text).casefold()
-        != after.uuid.casefold()
+    if before is None and (
+        after.name != outcome.profile_name or resource_uuid_key(after.uuid) in previous
     ):
         raise ValueError(
             "Save readback did not establish the requested profile identity"
@@ -1347,7 +1392,7 @@ async def save_current_partition_profile(
         else:
             await _refresh(hmc, target, ownership_override)
             current = await _inventory(hmc, target)
-            previous = {r.uuid.casefold() for r in (*records, *current)}
+            previous = {resource_uuid_key(r.uuid) for r in (*records, *current)}
             if any(r.name == name for r in current):
                 raise ValueError(
                     "new profile name appeared before save; overwrite not submitted"
@@ -1427,9 +1472,16 @@ def _delete_eligible(
         href = association.get("href")
         if "link" in association:
             links = association["link"]
-            if not isinstance(links, dict) or href not in {None, links.get("href")}:
+            nested = links.get("href") if isinstance(links, dict) else None
+            if not isinstance(nested, str) or (
+                href is not None
+                and (
+                    not isinstance(href, str)
+                    or _association_key(href) != _association_key(nested)
+                )
+            ):
                 raise ValueError("associated active profile link is ambiguous")
-            href = links.get("href")
+            href = nested
         if (
             not isinstance(href, str)
             or not href.isprintable()
@@ -1437,24 +1489,22 @@ def _delete_eligible(
         ):
             raise ValueError("associated active profile identity unavailable")
         u = urlsplit(href)
-        prefixes = {
-            f"/rest/api/uom/{target.kind}/{target.uuid}/LogicalPartitionProfile/",
-            f"/rest/api/uom/ManagedSystem/{target.system}/{target.kind}/{target.uuid}/LogicalPartitionProfile/",
-        }
+        parent, _, active = u.path.rpartition("/")
+        detail = profile_path(target.kind, target.uuid)
+        scoped = detail.replace("/uom/", f"/uom/ManagedSystem/{target.system}/")
         if (
             u.scheme != "https"
             or u.hostname != hmc.config.host
-            or (u.port or 443) != hmc.config.port
-            or u.username
-            or u.password
-            or u.query
-            or u.fragment
-            or not any(
-                u.path.startswith(p) and is_uuid(u.path[len(p) :]) for p in prefixes
-            )
+            or (443 if u.port is None else u.port) != hmc.config.port
+            or u.username is not None
+            or u.password is not None
+            or "?" in href
+            or "#" in href
+            or _path(parent) not in {_path(detail), _path(scoped)}
+            or not is_uuid(active)
         ):
             raise ValueError("associated active profile link is foreign or malformed")
-        if u.path.rsplit("/", 1)[-1].casefold() == profile.uuid.casefold():
+        if resource_uuid_key(active) == resource_uuid_key(profile.uuid):
             raise ValueError("associated active profile is protected from deletion")
 
 
@@ -1486,11 +1536,14 @@ async def delete_partition_profile(
     await _empty_system_profiles(hmc, target)
     await _refresh(hmc, target, ownership_override)
     fresh = await _inventory(hmc, target)
-    if {r.uuid for r in records} != {r.uuid for r in fresh}:
+    originals = {resource_uuid_key(r.uuid): r for r in records}
+    refreshed = {resource_uuid_key(r.uuid): r for r in fresh}
+    if originals.keys() != refreshed.keys():
         raise ValueError("profile namespace changed before delete")
-    for original in records:
-        require_fresh_profile(original, _choose(fresh, original.uuid))
-    _delete_eligible(hmc, target, _choose(fresh, before.uuid), fresh)
+    for key, original in originals.items():
+        require_fresh_profile(original, refreshed[key])
+    selected = resource_uuid_key(before.uuid)
+    _delete_eligible(hmc, target, refreshed[selected], fresh)
     await _empty_system_profiles(hmc, target)
     outcome = _outcome("delete", target, before)
     try:
@@ -1508,16 +1561,15 @@ async def delete_partition_profile(
     )
     try:
         after = await _inventory(hmc, target)
-        if {r.uuid for r in after} != {
-            r.uuid for r in records if r.uuid != before.uuid
-        }:
+        remaining = {resource_uuid_key(r.uuid): r for r in after}
+        if remaining.keys() != originals.keys() - {selected}:
             return replace(
                 outcome,
                 requested_change="mismatched",
                 error="delete readback differs; reconcile before retrying",
             )
-        for record in after:
-            require_fresh_profile(_choose(records, record.uuid), record)
+        for key, record in remaining.items():
+            require_fresh_profile(originals[key], record)
         return replace(
             outcome,
             requested_change="verified",

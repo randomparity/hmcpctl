@@ -26,11 +26,13 @@ from conftest import (
     make_config,
 )
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL
 
 from hmcpctl import errors
 from hmcpctl.audit import sink as audit_sink
 from hmcpctl.client import _tls
 from hmcpctl.client import core as client_core
+from hmcpctl.client.client_lpars import _observe_partition, _PartitionObservation
 from hmcpctl.client.core import (
     HMCClient,
     HMCVerifySSLDefaultWarning,
@@ -1174,20 +1176,62 @@ async def test_get_managed_system_does_not_catch_runtime_errors(mock_hmc):
 
 
 @pytest.mark.asyncio
+async def test_partition_observer_matches_mixed_case_identities(mock_hmc):
+    system = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    path = f"/rest/api/uom/LogicalPartition/{MIXED.upper()}"
+    mock_hmc.get(path).mock(return_value=httpx.Response(200, text=LPAR_FEED))
+    observed = {"UUID": MIXED}
+    document = Mock(return_value=(observed, DET.fromstring(LPAR_FEED)))
+    membership = AsyncMock(return_value=[observed])
+    observer = _PartitionObservation(MIXED, system.upper(), document, membership)
+    async with HMCClient(make_config()) as hmc:
+        with _observe_partition(observer):
+            assert await hmc.get_logical_partition(MIXED.upper()) == observed
+            assert await hmc.list_logical_partitions(system) == [observed]
+        membership.assert_awaited_once_with(hmc, system)
+    assert document.call_args.args[1] == path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        (
+            f'[{{"UUID":"{MIXED}","SystemName":"System"}},'
+            f'{{"UUID":"{MIXED.upper()}","SystemName":"system"}}]'
+        ),
+        f'[{{"UUID":"{MIXED}","SystemName":"System","SystemName":"system"}}]',
+    ],
+    ids=["two-rows", "duplicate-field"],
+)
+async def test_fallback_refuses_conflicting_quick_names_before_search(mock_hmc, body):
+    mock_hmc.get(f"/rest/api/uom/ManagedSystem/{MIXED}").mock(
+        return_value=httpx.Response(500, text="Nested path contains null property")
+    )
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, text=body)
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="could not be resolved"):
+            await hmc.get_managed_system(MIXED)
+    assert all("/search/" not in call.request.url.path for call in mock_hmc.calls)
+
+
+@pytest.mark.asyncio
 async def test_quick_all_system_names_maps_uuid_to_name(mock_hmc):
     mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
         return_value=httpx.Response(
             200,
             json=[
-                {"UUID": "sys-uuid-1", "SystemName": "sys1", "State": "operating"},
-                {"UUID": "sys-uuid-2", "SystemName": "sys2", "State": "operating"},
+                {"UUID": MIXED, "SystemName": "sys1", "State": "operating"},
+                {"UUID": MIXED.upper(), "SystemName": "sys1"},
+                {"UUID": NIL, "SystemName": "sys2", "State": "operating"},
+                *({"UUID": bad, "SystemName": "ignored"} for bad in INVALID_UUIDS),
                 {"State": "operating"},
             ],
         )
     )
     async with HMCClient(make_config()) as hmc:
         names = await hmc._quick_all_system_names()
-    assert names == {"sys-uuid-1": "sys1", "sys-uuid-2": "sys2"}
+    assert names == {MIXED.lower(): "sys1", NIL: "sys2"}
 
 
 @pytest.mark.asyncio
@@ -1208,16 +1252,13 @@ async def test_quick_all_system_names_skips_unusable_names(mock_hmc):
     mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
         return_value=httpx.Response(
             200,
-            json=[
-                {"UUID": f"bad-{index}", "SystemName": name}
-                for index, name in enumerate(invalid_names)
-            ]
-            + [{"UUID": "SYS-R1", "SystemName": " frame & name "}],
+            json=[{"UUID": NIL, "SystemName": name} for name in invalid_names]
+            + [{"UUID": MIXED, "SystemName": " frame & name "}],
         )
     )
     async with HMCClient(make_config()) as hmc:
         names = await hmc._quick_all_system_names()
-    assert names == {"sys-r1": " frame & name "}
+    assert names == {MIXED.lower(): " frame & name "}
 
 
 @pytest.mark.asyncio
@@ -1264,10 +1305,7 @@ async def test_quick_all_system_names_recursion_error_raises_hmc_error(
         return_value=httpx.Response(200, text="[]")
     )
 
-    def raise_recursion_error(_response):
-        raise RecursionError
-
-    monkeypatch.setattr(httpx.Response, "json", raise_recursion_error)
+    monkeypatch.setattr(json, "loads", Mock(side_effect=RecursionError))
 
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError) as exc_info:
@@ -5220,14 +5258,14 @@ async def test_managed_system_fallback_preserves_pin_mismatch(monkeypatch, stage
     names = (
         AsyncMock(side_effect=failure)
         if stage == "summary"
-        else AsyncMock(return_value={"system-uuid": "system"})
+        else AsyncMock(return_value={NIL: "system"})
     )
     search = AsyncMock(side_effect=failure)
     monkeypatch.setattr(client, "_quick_all_system_names", names)
     monkeypatch.setattr(client, "find_system_by_name", search)
     try:
         with pytest.raises(HMCTLSFingerprintError) as caught:
-            await client.get_managed_system("system-uuid")
+            await client.get_managed_system(NIL)
         assert caught.value is failure
         if stage == "summary":
             search.assert_not_awaited()
