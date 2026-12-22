@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.inventory import group_system
-from hmcpctl.documents.storage import entry_identity
+from hmcpctl.documents.storage import entry_identity, storage_items
 from hmcpctl.operations.lpar.configuration import checked_partition_resource
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionRequest,
@@ -37,7 +37,6 @@ from hmcpctl.operations.lpar.provisioning.media import (
 from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
 from hmcpctl.operations.storage.resources import (
     VolumeGroup,
-    storage_mapping,
     virtual_disk_names,
     volume_group,
 )
@@ -557,11 +556,33 @@ def _text(value: object) -> str | None:
     return text if isinstance(text, str) else None
 
 
-def _items(value: object, key: str) -> list[Mapping[str, Any]]:
-    """``element_to_dict`` gives one child as a dict and several as a list."""
-    found = value.get(key) if isinstance(value, Mapping) else None
-    items = found if isinstance(found, list) else [found]
-    return [item for item in items if isinstance(item, Mapping)]
+def mapped_storage_name(row: object, kind: StorageKind) -> str | None:
+    """The exact name for this backing kind, or None for unrelated mappings."""
+    if not isinstance(row, Mapping):
+        raise HMCError("Unreadable storage mapping")
+    storage = row.get("Storage")
+    server = row.get("ServerAdapter")
+    backing = server.get("BackingDeviceName") if isinstance(server, Mapping) else None
+    if storage in (None, "") and not backing and isinstance(server, Mapping):
+        target = row.get("TargetDevice")
+        if (
+            not target
+            or isinstance(target, Mapping)
+            and set(target) == {"VirtualOpticalTargetDevice"}
+        ):
+            return None
+    if not isinstance(storage, Mapping) or len(storage) != 1:
+        raise HMCError("Missing or ambiguous mapping storage")
+    if kind not in storage:
+        if set(storage) <= STORAGE_KINDS | {"VirtualOpticalMedia", "LogicalUnit"}:
+            return None
+        raise HMCError("Unidentified mapping storage")
+    device = storage[kind]
+    field = "DiskName" if kind == "VirtualDisk" else "VolumeName"
+    name = _text(device.get(field)) if isinstance(device, Mapping) else None
+    if not name or backing is not None and _text(backing) != name:
+        raise HMCError("Missing or contradictory storage name")
+    return name
 
 
 @dataclass(frozen=True)
@@ -950,7 +971,21 @@ class _Evaluator:
             resource = checked_partition_resource(
                 detail, "VirtualIOServer", vios, system_uuid
             )
-        except ValueError:
+            if (
+                pair.vios.name is not None
+                and "PartitionName" in resource
+                and _text(resource["PartitionName"]) != pair.vios.name
+            ):
+                raise HMCError("VIOS name changed")
+            collection = resource.get("VirtualSCSIMappings")
+            if collection is None:
+                raise HMCError("Missing storage mappings")
+            storage = self.request.storage
+            mapped = any(
+                mapped_storage_name(row, storage.kind) == storage.storage_name
+                for row in storage_items(collection, "VirtualSCSIMapping")
+            )
+        except (HMCError, ValueError):
             blockers.append(
                 _blocker(
                     "unavailable",
@@ -961,18 +996,9 @@ class _Evaluator:
                 )
             )
             return
-        storage = self.request.storage
-        for entry in _items(resource.get("VirtualSCSIMappings"), "VirtualSCSIMapping"):
-            mapping = storage_mapping(entry)
-            if (mapping.backing_kind, mapping.backing_name) == (
-                storage.kind,
-                storage.storage_name,
-            ):
-                text = f"{storage.storage_name!r} is already mapped on VIOS {vios}"
-                blockers.append(
-                    _blocker("storage_mapped", "mapping", text, target=vios)
-                )
-                return
+        if mapped:
+            text = f"{storage.storage_name!r} is already mapped on VIOS {vios}"
+            blockers.append(_blocker("storage_mapped", "mapping", text, target=vios))
 
     async def evaluate(self, candidate: _Candidate) -> PlanCandidate:
         resource = candidate.entry.get("Resource") or {}

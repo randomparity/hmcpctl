@@ -1756,3 +1756,43 @@ def test_conflicting_system_detail_cannot_be_retried_through_an_alias():
 
     plan = _plan(Conflicting(World()), _placement(systems=("sys1", _uuid(1))))
     assert plan.selected is None
+
+
+@pytest.mark.parametrize(
+    "case", ["name", "absent", "repeated", "row", "unresolved", "wrapped"]
+)
+def test_existing_disk_requires_readable_mapping_evidence(case):
+    class Conflicting(FakeHMC):
+        async def get_vios_storage_detail(self, vios_uuid):
+            entry = await super().get_vios_storage_detail(vios_uuid)
+            resource = entry["Resource"]
+            if case == "name":
+                resource["PartitionName"] = "VIOS0"
+            elif case == "absent":
+                del resource["VirtualSCSIMappings"]
+            elif case == "repeated":
+                resource["VirtualSCSIMappings"] = [
+                    {},
+                    {"VirtualSCSIMapping": _mapping("web1_root")},
+                ]
+            elif case == "row":
+                resource["VirtualSCSIMappings"] = {"VirtualSCSIMapping": [""]}
+            elif case == "unresolved":
+                resource["VirtualSCSIMappings"] = {
+                    "VirtualSCSIMapping": {"Storage": {"href": "unresolved"}}
+                }
+            else:
+                row = _mapping("web1_root")
+                row["Storage"]["VirtualDisk"]["DiskName"] = {
+                    "text": "web1_root",
+                    "@attrs": {"ksv": "V1"},
+                }
+                resource["VirtualSCSIMappings"] = {"VirtualSCSIMapping": row}
+            return entry
+
+    world = World()
+    world.groups[_vios_uuid(1)] = [_vg(1, 0, disks=("web1_root",))]
+    plan = _plan(Conflicting(world), _request())
+    assert plan.selected is None and plan.plan_digest is None
+    expected = "storage_mapped" if case == "wrapped" else "unavailable"
+    assert expected in _codes(plan.candidates[0].blockers)

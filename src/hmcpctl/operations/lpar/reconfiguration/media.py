@@ -14,12 +14,14 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from hmcpctl._resource_uuid import resource_uuid_key
+from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.errors import (
     HMCError,
     HMCTLSFingerprintError,
     HMCValidationError,
     LparUpdateError,
 )
+from hmcpctl.operations.lpar.plan import mapped_storage_name
 from hmcpctl.operations.lpar.provisioning.media import device_path
 from hmcpctl.operations.lpar.workflow_contract import (
     DISK_LEDGER,
@@ -27,7 +29,6 @@ from hmcpctl.operations.lpar.workflow_contract import (
     PARTITION_LEDGER,
 )
 from hmcpctl.operations.storage.optical import unmount_optical_media
-from hmcpctl.operations.storage.resources import storage_mapping
 from hmcpctl.resource_identity import is_uuid, resolve_vios_uuid
 from hmcpctl.ssh.vios_optical import require_media_name
 
@@ -250,12 +251,10 @@ async def root_disk_path(
     """The device path of the root disk's one mapping to *lpar_uuid*."""
     paths = []
     for entry in await hmc.list_storage_mappings(disk["vios_uuid"]):
-        found = storage_mapping(entry)
-        if (
-            found.backing_kind == "VirtualDisk"
-            and found.backing_name == disk["disk_name"]
-        ):
-            if resource_uuid_key(found.lpar_uuid) != resource_uuid_key(lpar_uuid):
+        resource = entry.get("Resource", entry) if isinstance(entry, Mapping) else None
+        if mapped_storage_name(resource, "VirtualDisk") == disk["disk_name"]:
+            client = mapping_lpar_uuid(resource)
+            if resource_uuid_key(client) != resource_uuid_key(lpar_uuid):
                 raise OperationFailed(
                     "Conflicting root disk client. Nothing was written."
                 )

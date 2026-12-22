@@ -806,3 +806,26 @@ async def test_boot_uses_canonical_ledger_keys_and_original_wire_values(
     pending.assert_awaited_once_with(
         media, LPAR.upper(), system_name_or_uuid=SYS.upper()
     )
+
+
+@pytest.mark.parametrize("case", ["wrong_field", "duplicate", "multiple", "wrapped"])
+def test_root_boot_needs_one_unambiguous_disk_name(media, case):
+    _provisioned()
+    wrapped = {"DiskName": {"text": DISK, "@attrs": {"ksv": "V1"}}}
+    if case == "wrong_field":
+        media.disk_mappings = [_vscsi(2, {"VirtualDisk": {"VolumeName": DISK}})]
+    elif case == "duplicate":
+        media.disk_mappings.append(_vscsi(3, {"VirtualDisk": wrapped}, OTHER))
+    elif case == "multiple":
+        media.disk_mappings[0]["Resource"]["Storage"]["PhysicalVolume"] = {
+            "VolumeName": DISK
+        }
+    else:
+        media.disk_mappings = [_vscsi(2, {"VirtualDisk": wrapped})]
+    result = _run({"boot": "root_disk"})
+    if case == "wrapped":
+        assert result.outcome == "completed"
+        assert media.pending == DISK_PATH
+    else:
+        assert result.outcome == "failed"
+        assert _writes(media) == []
