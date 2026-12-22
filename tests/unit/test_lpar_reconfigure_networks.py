@@ -1035,3 +1035,21 @@ def test_invalid_slot_cannot_authorize_adapter_removal(body, slot):
     result = _submit({"networks": {"remove": [{"mac": MAC_B}]}})
     assert result.outcome == "failed"
     assert _writes(body) == []
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_multiple_add_candidates_hold_the_profile_save(body, pinned):
+    original = body.add_network_adapter
+
+    async def duplicated(lpar, spec):
+        entry = await original(lpar, spec)
+        body.adapters.append(_entry(ADAPTER_NEW, MAC_NEW, 30, 33))
+        return entry
+
+    body.add_network_adapter = duplicated
+    add = {"port_vlan_id": 30}
+    if pinned:
+        add["mac"] = MAC_NEW
+    result = _submit({"networks": {"add": [add]}})
+    assert result.outcome == "needs_attention"
+    assert _writes(body) == ["add 30"]

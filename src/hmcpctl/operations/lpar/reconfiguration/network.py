@@ -554,7 +554,12 @@ async def observed_networks(
         if not evidence or not evidence.get("adapter_uuid"):
             done = False
             break
-        listed = _listed(adapters, evidence["adapter_uuid"])
+        candidates = _matches(add, adapters)
+        listed = (
+            _listed(candidates, evidence["adapter_uuid"])
+            if len(candidates) == 1
+            else None
+        )
         if (
             listed is None
             or not _agrees(evidence, listed)
