@@ -279,9 +279,7 @@ LIVE_VIOS = "00000005-ABCD-4EF0-8ABC-000000000005"
 LIVE_LPAR = "00000004-ABCD-4EF0-8ABC-000000000004"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("wrapper", ["entry", "feed"])
-async def test_detach_refuses_conflicting_vios_self(mock_hmc, wrapper):
+def _conflicting_vios_self(wrapper):
     root = ET.fromstring(LIVE_MAPPING["body"])
     link = root.find("{*}link[@rel='SELF']")
     link.set("href", link.get("href").replace(LIVE_VIOS, LIVE_LPAR))
@@ -290,8 +288,14 @@ async def test_detach_refuses_conflicting_vios_self(mock_hmc, wrapper):
         feed = ET.Element("{http://www.w3.org/2005/Atom}feed")
         feed.extend([link, root])
         root = feed
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapper", ["entry", "feed"])
+async def test_detach_refuses_conflicting_vios_self(mock_hmc, wrapper):
     path = f"/rest/api/uom/VirtualIOServer/{LIVE_VIOS.lower()}?group=ViosSCSIMapping"
-    mock_hmc.get(path).mock(return_value=_ok(ET.tostring(root, encoding="unicode")))
+    mock_hmc.get(path).mock(return_value=_ok(_conflicting_vios_self(wrapper)))
     post = mock_hmc.post(path).respond(200)
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError, match="does not match"):
@@ -299,6 +303,37 @@ async def test_detach_refuses_conflicting_vios_self(mock_hmc, wrapper):
                 LIVE_VIOS.lower(), "dev-369/dev-256", LIVE_LPAR.lower()
             )
     assert not post.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "observation"),
+    [
+        (200, _conflicting_vios_self("entry"), "readback failed: .*does not match"),
+        (200, LIVE_MAPPING["body"], "readback completed"),
+        (200, "<entry>", "readback failed"),
+        (500, "", "readback failed: .*500"),
+    ],
+    ids=["conflicting-self", "matching-without-etag", "malformed", "http-error"],
+)
+async def test_detach_checks_readback_after_failed_post(
+    mock_hmc, status, body, observation
+):
+    path = f"/rest/api/uom/VirtualIOServer/{LIVE_VIOS.lower()}?group=ViosSCSIMapping"
+    get = mock_hmc.get(path).mock(
+        side_effect=[_ok(LIVE_MAPPING["body"]), httpx.Response(status, text=body)]
+    )
+    post = mock_hmc.post(path).respond(503)
+
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match=observation) as raised:
+            await hmc.delete_storage_mapping(
+                LIVE_VIOS.lower(), "dev-369/dev-256", LIVE_LPAR.lower()
+            )
+
+    assert raised.value.status_code == 503
+    assert get.call_count == 2
+    assert post.call_count == 1
 
 
 @pytest.mark.asyncio

@@ -99,9 +99,16 @@ def _vios_entry_key(
     return _entry_key(entry) if ids else None
 
 
-def _find_vios_element(response: httpx.Response, vios_uuid: str) -> ET.Element:
+def _find_vios_element(
+    response: httpx.Response, vios_uuid: str, path: str
+) -> ET.Element:
     """Return the one VIOS resource and reject ambiguous or mismatched documents."""
-    root = DET.fromstring(response.text)
+    try:
+        root = DET.fromstring(response.text)
+    except (DET.ParseError, DefusedXmlException) as exc:
+        raise HMCError(
+            f"GET {path} response is not valid XML", 200, response.text
+        ) from exc
     tag = f"{{{_UOM_NS}}}VirtualIOServer"
     resources = ([root] if root.tag == tag else []) + root.findall(f".//{tag}")
     if len(resources) != 1:
@@ -606,10 +613,7 @@ async def _rmw_vios_mapping(
         )
     ET.register_namespace("", _UOM_NS)
     ET.register_namespace("atom", _ATOM_NS)
-    try:
-        vios_elem = _find_vios_element(got, vios_uuid)
-    except (DET.ParseError, DefusedXmlException) as exc:
-        raise HMCError(f"GET {path} response is not valid XML", 200, got.text) from exc
+    vios_elem = _find_vios_element(got, vios_uuid, path)
     mappings = vios_elem.find(f"{{{_UOM_NS}}}VirtualSCSIMappings")
     if mappings is None:
         raise HMCError(
@@ -662,9 +666,18 @@ async def _post_mappings(
             raise HMCError(f"POST {path} failed", response.status_code, response.text)
         return response
 
-    return await client._reconcile_storage_mutation(
-        operation, lambda: client.list_storage_mappings(vios_uuid), dispatch, note
-    )
+    async def readback() -> None:
+        response = await client._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments=uuid_path_arguments,
+            headers=client._uom_headers("VirtualIOServer"),
+        )
+        if response.status_code != 200:
+            raise HMCError(f"GET {path} failed", response.status_code, response.text)
+        _find_vios_element(response, vios_uuid, path)
+
+    return await client._reconcile_storage_mutation(operation, readback, dispatch, note)
 
 
 def _detach_mapping(
