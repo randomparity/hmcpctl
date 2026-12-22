@@ -283,11 +283,6 @@ class FakeHMC:
         del listed[kwargs["adapter_uuid"]]
         return "PASS", "deleted"
 
-    def _hmc_list_storage_mappings(self, _kwargs):
-        return "PASS", [
-            {"id": "vhost0/vtd0", "backing_name": "lv0"}
-        ] if self.mapped else []
-
     def _hmc_list_vios_fc_port_labels(self, _kwargs):
         if self.labels_refused:
             return "FAIL", "HSCL label administration is not supported"
@@ -350,7 +345,13 @@ class FakeHMC:
         return [tool for tool, _ in self.calls if tool in MUTATIONS]
 
 
-def _state(monkeypatch, hmc: FakeHMC, group: str | None = "network"):
+def _state(monkeypatch, hmc: FakeHMC, group: str | None = "network", *, http=False):
+    async def mapping_read(*args):
+        return {"mappings": {"vhost0/vtd0": {"name": "lv0"}} if hmc.mapped else {}}
+
+    if not http:
+        monkeypatch.setattr(network.network_mappings, "read", mapping_read)
+
     async def scripted(_state, _client, tool, **kwargs):
         return hmc.answer(tool, kwargs)
 
@@ -814,11 +815,6 @@ async def test_slot_absence_requires_readable_client_pairing(
             1,
             ("PASS", [{"UUID": LPAR_ID, "Resource": {"VirtualSlotNumber": "-1"}}]),
         ),
-        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [None])),
-        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [{"bad": 1}])),
-        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [{"id": []}])),
-        ("VirtualFibreChannelClientAdapter", 2, ("PASS", [{"id": "malformed"}])),
-        ("VirtualFibreChannelClientAdapter", 2, ("FAIL", "unreadable")),
     ],
 )
 async def test_unusable_baseline_cannot_establish_a_missing_slot(
@@ -827,7 +823,7 @@ async def test_unusable_baseline_cannot_establish_a_missing_slot(
     from unittest.mock import AsyncMock
 
     state = _state(monkeypatch, FakeHMC())
-    reads = [("PASS", []), ("PASS", []), ("PASS", [])]
+    reads = [("PASS", []), ("PASS", [])]
     reads[index] = result
     state.call = AsyncMock(side_effect=reads)
     await network._Arm(None, state).client_round_trip(
@@ -1318,24 +1314,6 @@ async def test_a_refused_unknown_delete_that_still_applied_fails_its_assertion(
     }
     assert not new & targets
     assert "hmc_add_vscsi_adapter" not in hmc.mutations()
-
-
-@pytest.mark.asyncio
-async def test_mappings_are_compared_without_their_order(monkeypatch):
-    hmc = FakeHMC()
-    reads = iter(range(100))
-
-    def mappings(_kwargs):
-        rows = [{"id": "vhost0/vtd0"}, {"id": "vhost0/vtd1"}]
-        return "PASS", rows if next(reads) % 2 else list(reversed(rows))
-
-    hmc._hmc_list_storage_mappings = mappings  # type: ignore[method-assign]
-
-    state = await _run(monkeypatch, hmc)
-
-    assert (
-        "vios-side-unchanged" in _observation(state, "adapter.add_vscsi")["assertions"]
-    )
 
 
 @pytest.mark.asyncio
@@ -2540,3 +2518,219 @@ async def test_negative_group_message_cannot_prove_a_duplicate(
         row["status"] == "FAIL" and "(duplicate)" in row["tool"]
         for row in state.results
     )
+
+
+def _mapping_body(fault):
+    from defusedxml import ElementTree as DET
+    from storage.volume_group_fixtures import SYSTEM as SOURCE_SYSTEM
+    from storage.volume_group_fixtures import VIOS as SERVER
+    from storage.volume_group_fixtures import optical_inventory, serialized
+
+    body = optical_inventory(SERVER, FOREIGN, LPAR_ID)
+    entry = DET.fromstring(
+        body.replace(SOURCE_SYSTEM, SYSTEM_ID).replace("sys-R1-vios1", VIOS)
+    )
+    node = entry.find("{*}content/{*}VirtualIOServer")
+    node.find("{*}PartitionID").text = "1"
+    group = node.find("{*}VirtualSCSIMappings")
+    disk, other, selected = group.findall("{*}VirtualSCSIMapping")
+    for row in (disk, other, selected):
+        row.find("{*}ClientAdapter/{*}RemoteLogicalPartitionID").text = "1"
+        row.find("{*}ServerAdapter/{*}LocalPartitionID").text = "1"
+    link = selected.find("{*}AssociatedLogicalPartition")
+    disk.find("{*}AssociatedLogicalPartition").set("href", link.get("href"))
+    disk.find("{*}ClientAdapter/{*}LocalPartitionID").text = "3"
+    disk.find("{*}ServerAdapter/{*}RemoteLogicalPartitionID").text = "3"
+    disk.find("{*}ClientAdapter/{*}VirtualSlotNumber").text = "8"
+    disk.find("{*}ServerAdapter/{*}RemoteSlotNumber").text = "8"
+    if fault == "number":
+        group.clear()
+        node.remove(node.find("{*}PartitionID"))
+    elif fault == "missing":
+        node.remove(group)
+    elif fault == "duplicate":
+        node.append(group)
+    elif fault in DRIFT + UNCHANGED or not fault:
+        _vary_mappings(group, fault)
+    else:
+        _break_mapping_evidence(entry, group, fault)
+    return serialized(entry)
+
+
+def _vary_mappings(group, fault):
+    disk, _, selected = group.findall("{*}VirtualSCSIMapping")
+    if fault == "foreign":
+        group[:] = [group[1]]
+    elif fault == "address":
+        disk.find("{*}TargetDevice/*/{*}LogicalUnitAddress").text = "0x8200000000000000"
+    elif fault == "backing":
+        selected.find("{*}Storage/*/{*}MediaName").text = "new.iso"
+        selected.find("{*}ServerAdapter/{*}BackingDeviceName").text = "new.iso"
+    elif fault == "slot":
+        disk.find("{*}ClientAdapter/{*}VirtualSlotNumber").text = "9"
+        disk.find("{*}ServerAdapter/{*}RemoteSlotNumber").text = "9"
+    elif fault == "changed":
+        group.remove(selected)
+    elif fault == "empty":
+        group.clear()
+    elif fault == "reverse":
+        group[:] = list(reversed(group[:]))
+
+
+def _break_mapping_evidence(entry, group, fault):
+    disk, other, selected = group.findall("{*}VirtualSCSIMapping")
+    link = selected.find("{*}AssociatedLogicalPartition")
+    if fault == "misplaced":
+        entry.append(link)
+    elif fault == "conflict":
+        group[:] = [other]
+        other.find("{*}ClientAdapter/{*}LocalPartitionID").text = "1"
+        other.find("{*}ServerAdapter/{*}RemoteLogicalPartitionID").text = "1"
+    elif fault == "linked":
+        disk.find("{*}Storage/*").set("href", "/elsewhere")
+    elif fault == "no link":
+        other.remove(other.find("{*}AssociatedLogicalPartition"))
+    elif fault == "two links":
+        selected.append(link)
+    elif fault == "wrong system":
+        link.set("href", link.get("href").replace(SYSTEM_ID, FOREIGN))
+
+
+def _check_mapping_cutoff(state, hmc, observed, index, fault, unreadable):
+    stop = fault not in UNCHANGED and index < 4
+    assert bool(_manual(state)) == stop
+    assert ("hmc_set_vios_fc_port_label" in hmc.mutations()) != stop
+    if stop and index <= 2:
+        assert "hmc_add_vfc_adapter" not in hmc.mutations()
+    if stop and index != 2 and not (index == 0 and unreadable):
+        operation = "adapter.add_vfc" if index == 3 else "adapter.add_vscsi"
+        assert _observation(state, operation)["cleanup"] == "failed"
+    if unreadable and index == 0:
+        assert "hmc_add_vscsi_adapter" not in hmc.mutations()
+    before = observed.call_count
+    assert before == (max(2 if fault in DRIFT else 1, index + 1) if stop else 4)
+
+
+UNCHANGED = ("empty", "reverse", "foreign")
+DRIFT = ("changed", "address", "backing", "slot")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        *UNCHANGED,
+        *DRIFT,
+        "linked",
+        "missing",
+        "duplicate",
+        "misplaced",
+        "no link",
+        "two links",
+        "wrong system",
+        "number",
+        "conflict",
+    ],
+)
+@pytest.mark.parametrize(
+    "index",
+    range(5),
+    ids=["scsi-before", "scsi-after", "fc-before", "fc-after", "recovery"],
+)
+async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
+    import json
+
+    import httpx
+    from conftest import assert_no_mutating_requests
+    from live_connection import offline_hmc_config
+    from live_test.recovery import network as recovery
+    from storage.volume_group_fixtures import VIOS as SERVER
+    from storage.volume_group_fixtures import feed
+
+    hmc = FakeHMC()
+    state = _state(monkeypatch, hmc, http=True)
+    peers = f"/rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualIOServer"
+    detail = f"/rest/api/uom/VirtualIOServer/{SERVER}?group=ViosSCSIMapping"
+    base = _mapping_body(fault if fault in ("empty", "foreign") else "")
+    listing = base.replace("?group=ViosSCSIMapping", "")
+    mock_hmc.get(peers).respond(200, text=feed(peers, listing))
+    replies = [base] * 5
+    replies[index] = _mapping_body(fault)
+    if fault == "backing" and index == 1:
+        replies[index + 1] = _mapping_body("missing")
+    observed = mock_hmc.get(detail).mock(
+        side_effect=[httpx.Response(200, text=r) for r in replies]
+    )
+    monkeypatch.setattr(
+        "hmcpctl.client.client_factory.build_config",
+        lambda **kwargs: offline_hmc_config(verify_ssl=True),
+    )
+    await network.mutate_virtual_networking(object(), state)
+    unreadable = fault not in UNCHANGED + DRIFT
+    _check_mapping_cutoff(state, hmc, observed, index, fault, unreadable)
+    before = observed.call_count
+    document = {
+        "config": {"system_name": SYSTEM, "lp3_name": LPAR},
+        "artifacts": {},
+        "results": json.loads(json.dumps(state.results)),
+    }
+    inputs = recovery.network_inputs_from_document(document, [9])
+
+    async def call(tool, **kwargs):
+        return hmc.answer(tool, kwargs)
+
+    if fault == "address" and index == 1:
+
+        async def unavailable(tool, **kwargs):
+            return "FAIL", None
+
+        with pytest.raises(recovery.StateUnreadable) as exc:
+            await recovery.check_network(unavailable, inputs)
+        assert [item.what for item in exc.value.findings] == [
+            "vSCSI mappings off baseline"
+        ]
+    elif unreadable or (fault == "backing" and index == 1):
+        with pytest.raises(recovery.StateUnreadable, match="mapping") as exc:
+            await recovery.check_network(call, inputs)
+        assert [item.what for item in exc.value.findings] == (
+            [] if unreadable else ["vSCSI mappings off baseline"]
+        )
+    else:
+        findings = await recovery.check_network(call, inputs)
+        assert [item.what for item in findings] == (
+            ["vSCSI mappings off baseline"] if fault in DRIFT else []
+        )
+    assert observed.call_count == before + int(not (unreadable and index == 0))
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("field", ["config", "artifacts", "subtask"])
+def test_st9_mapping_failure_in_bad_result(monkeypatch, tmp_path, field, capsys):
+    import json
+
+    import live_test_recovery as recovery
+
+    async def call(tool, **kwargs):
+        return "PASS", []
+
+    async def checks(checks, *, users=False):
+        return await recovery.check_network(call, dict(checks)[recovery.check_network])
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    document = {
+        "run": {"group": "network", "subtasks": [2, 9], "partial": False},
+        "config": {},
+        "artifacts": {},
+        "results": [
+            {"subtask": 9, "tool": "ST9 vSCSI mappings (baseline)", "status": "FAIL"}
+        ],
+    }
+    if field == "subtask":
+        del document["results"][0]["subtask"]
+    else:
+        document[field] = None
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "mapping" in capsys.readouterr().out
