@@ -608,9 +608,9 @@ def test_a_mapping_changed_since_planning_is_not_detached(hmc, monkeypatch):
     hmc.state = "not activated"
     real = reconfigure._apply
 
-    async def moved(ctx, client, plan):
+    async def moved(ctx, client, plan, wire):
         hmc.maps = [("root1", LPAR, "vhost9", 2), *hmc.maps[1:]]
-        await real(ctx, client, plan)
+        await real(ctx, client, plan, wire)
 
     monkeypatch.setattr(reconfigure, "_apply", moved)
     record = _run({"disks": {"detach": [{"vios_uuid": VIOS, "name": "root1"}]}})
@@ -676,3 +676,95 @@ async def test_uncertain_add_requires_disk_inventory(hmc, monkeypatch):
     monkeypatch.setattr(hmc, "list_volume_groups", groups_without_disks)
     with pytest.raises(HMCError, match="VirtualDisks"):
         await _classify("vios.virtual_disk", "disk:0", _disk_plan())
+
+
+@pytest.mark.parametrize(
+    "conflict", ["duplicate", "parent", "atom", "alias", "resolution"]
+)
+def test_contradictory_disk_target_stops_create(hmc, monkeypatch, conflict):
+    read = hmc.list_volume_groups
+
+    async def groups(vios):
+        rows = await read(vios)
+        if conflict == "duplicate":
+            rows.append(
+                {
+                    "UUID": VG.upper(),
+                    "Resource": {"GroupName": "other", "VirtualDisks": {}},
+                }
+            )
+        if conflict == "parent":
+            rows[0]["Resource"]["AssociatedManagedSystem"] = {
+                "href": f"/rest/api/uom/ManagedSystem/{OTHER}"
+            }
+        if conflict == "alias":
+            rows.append(
+                {
+                    "UUID": OTHER,
+                    "Resource": {
+                        "Metadata": {"Atom": {"AtomID": VG}},
+                        "VirtualDisks": {},
+                    },
+                }
+            )
+        if conflict == "atom":
+            rows[0]["Resource"]["Metadata"] = {"Atom": {"AtomID": OTHER}}
+        return rows
+
+    async def wrong(*_args, **_kwargs):
+        return OTHER
+
+    if conflict == "resolution":
+        monkeypatch.setattr(reconfigure, "resolve_vios_uuid", wrong)
+    hmc.list_volume_groups = groups
+    hmc.state = "not activated"
+    assert _run({"disks": {"add": [ADD]}}).outcome == "failed"
+    assert _writes(hmc) == []
+
+
+def test_disk_wire_spelling_and_ledger_identity(hmc, monkeypatch):
+    read, create, attach = (
+        hmc.list_volume_groups,
+        hmc.create_virtual_disk,
+        hmc.map_storage_to_lpar,
+    )
+    sent = []
+
+    async def resolve(_hmc, vios, *, system_name_or_uuid):
+        sent.append(vios)
+        return VIOS
+
+    async def groups(vios):
+        sent.append(vios)
+        rows = await read(vios.lower())
+        rows[0]["Resource"]["AssociatedManagedSystem"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{SYS.upper()}"
+        }
+        return rows
+
+    async def disk(vios, vg, name, capacity):
+        sent.extend([vios, vg])
+        return await create(vios.lower(), vg.lower(), name, capacity)
+
+    async def mapping(vios, *args):
+        sent.append(vios)
+        return await attach(vios.lower(), *args)
+
+    monkeypatch.setattr(reconfigure, "resolve_vios_uuid", resolve)
+    hmc.list_volume_groups = groups
+    hmc.create_virtual_disk = disk
+    hmc.map_storage_to_lpar = mapping
+    hmc.state = "not activated"
+    item = {**ADD, "vios_uuid": VIOS.upper(), "vg_uuid": VG.upper(), "name": "Data1"}
+    assert _run({"disks": {"add": [item]}}).outcome == "completed"
+    assert sent == [VIOS.upper(), VIOS.upper(), VIOS.upper(), VG.upper(), VIOS.upper()]
+    assert _ledger()[0][2] == {"vios_uuid": VIOS, "vg_uuid": VG, "disk_name": "Data1"}
+
+
+def test_case_aliases_share_capacity_but_disk_names_are_exact(hmc):
+    hmc.free_gib = 3
+    hmc.state = "not activated"
+    second = {**ADD, "vg_uuid": VG.upper(), "name": "Data1"}
+    record = _run({"disks": {"add": [ADD, second]}})
+    assert record.outcome == "failed" and "free" in record.warnings[-1]
+    assert _writes(hmc) == []

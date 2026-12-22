@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ...._resource_uuid import is_uuid, resource_uuid_key
 from ....documents.lpar_serial import (
     VirtualSerialAdapter,
     serial_integer,
@@ -17,7 +18,6 @@ from ....documents.lpar_serial import (
 )
 from ....documents.lpar_vscsi import VirtualScsiClientAdapter, validate_vscsi_input
 from ....errors import HMCError, HMCTLSFingerprintError
-from ....resource_identity import is_uuid
 from ....ssh.lpar import resolve_system_cli_name
 from ....ssh.lpar_vscsi import read_vscsi_profile
 from ..workflow_contract import WorkflowStep
@@ -95,9 +95,11 @@ async def admit_vscsi_creation(
     servers = []
     for adapter in adapters:
         selected = _selected(adapter, inventory)
-        key = selected.uuid.casefold()
+        key = resource_uuid_key(selected.uuid)
         if key not in cache:
-            cache[key] = await read_owned_target(hmc, system_name, selected)
+            cache[key] = await read_owned_target(
+                hmc, system_name, selected, system_uuid
+            )
         server = cache[key]
         if server.maximum is None or adapter.remote_slot >= server.maximum:
             raise ValueError("vSCSI remote slot must be below the VIOS maximum")
@@ -108,7 +110,7 @@ async def admit_vscsi_creation(
         pending,
         adapters,
         tuple(servers),
-        frozenset(t.uuid.casefold() for t in inventory),
+        frozenset(resource_uuid_key(t.uuid) for t in inventory),
         roles,
     )
 
@@ -158,7 +160,7 @@ async def vscsi_creation_step(
         return WorkflowStep(VSCSI_FAMILY, "error", result)
     try:
         entry = await confirm_serial_created(hmc, admission, created)
-        local = _target(admission.pending.kind, entry)
+        local = _target(admission.pending.kind, entry, admission.system_uuid)
         if local.partition_id is None:
             raise ValueError("vSCSI created partition ID is unavailable")
         observed = await read_vscsi_profile(

@@ -696,3 +696,23 @@ async def test_serial_combined_submission_discards_provider_chain(target, option
     assert "stamp" not in target.events and "apply" not in target.events
     target.hmc.create_logical_partition.assert_not_awaited()
     target.hmc.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["PartitionUUID", "AssociatedManagedSystem"])
+async def test_peer_rejects_conflicting_evidence_before_create(target, field):
+    target.peer["Resource"][field] = (
+        LOCAL
+        if field == "PartitionUUID"
+        else {"href": f"/rest/api/uom/ManagedSystem/{LOCAL}"}
+    )
+    with pytest.raises(ValueError):
+        await invoke(target)
+    assert not target.created
+
+
+@pytest.mark.asyncio
+async def test_peer_accepts_equivalent_identity(target):
+    target.peer["Resource"]["PartitionUUID"] = PEER.upper()
+    await invoke(target)
+    assert target.created

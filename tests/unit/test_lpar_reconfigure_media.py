@@ -65,14 +65,17 @@ def _provisioned(media=True, disk=True):
 
 
 def _vscsi(slot, storage, lpar=LPAR):
+    target = (
+        "LogicalVolumeVirtualTargetDevice"
+        if "VirtualDisk" in storage
+        else "VirtualOpticalTargetDevice"
+    )
     return {
         "Resource": {
             "AssociatedLogicalPartition": {"href": f"/LogicalPartition/{lpar}"},
             "ClientAdapter": {"VirtualSlotNumber": str(slot)},
             "ServerAdapter": {"AdapterName": "vhost0"},
-            "TargetDevice": {
-                "VirtualTarget": {"LogicalUnitAddress": "0x8100000000000000"}
-            },
+            "TargetDevice": {target: {"LogicalUnitAddress": "0x8100000000000000"}},
             "Storage": storage,
         }
     }
@@ -774,3 +777,69 @@ async def test_classifier_requires_its_planned_leg_before_opening(classifier, le
     with pytest.raises(HMCValidationError, match=leg):
         await classify(Mock(), Mock())
     opener.assert_not_called()
+
+
+@pytest.mark.parametrize("client", [OTHER, "malformed"])
+def test_root_mapping_conflicting_client_blocks_boot(media, client):
+    _provisioned()
+    media.disk_mappings.append(_vscsi(3, {"VirtualDisk": {"DiskName": DISK}}, client))
+    assert _run({"boot": "root_disk"}).outcome == "failed"
+    assert _writes(media) == []
+
+
+def test_root_mapping_matches_only_exact_disk_and_valid_client(media):
+    _provisioned()
+    media.disk_mappings = [
+        _vscsi(3, {"VirtualDisk": {"DiskName": DISK.upper()}}),
+        _vscsi(2, {"VirtualDisk": {"DiskName": DISK}}, LPAR.upper()),
+    ]
+    assert _run({"boot": "root_disk"}).outcome == "completed"
+    assert media.pending == DISK_PATH
+
+
+@pytest.mark.asyncio
+async def test_boot_uses_canonical_ledger_keys_and_original_wire_values(
+    media, monkeypatch
+):
+    _provisioned()
+    pending = AsyncMock(return_value={"pending_boot_string": None})
+    monkeypatch.setattr(reconfigure_media, "read_lpar_boot_order", pending)
+    boot, _ = await reconfigure_media.plan_boot(media, SYS.upper(), LPAR.upper())
+    assert boot["after"] == DISK_PATH
+    pending.assert_awaited_once_with(
+        media, LPAR.upper(), system_name_or_uuid=SYS.upper()
+    )
+
+
+@pytest.mark.parametrize("case", ["wrong_field", "duplicate", "multiple", "wrapped"])
+def test_root_boot_needs_one_unambiguous_disk_name(media, case):
+    _provisioned()
+    wrapped = {"DiskName": {"text": DISK, "@attrs": {"ksv": "V1"}}}
+    if case == "wrong_field":
+        media.disk_mappings = [_vscsi(2, {"VirtualDisk": {"VolumeName": DISK}})]
+    elif case == "duplicate":
+        media.disk_mappings.append(_vscsi(3, {"VirtualDisk": wrapped}, OTHER))
+    elif case == "multiple":
+        media.disk_mappings[0]["Resource"]["Storage"]["PhysicalVolume"] = {
+            "VolumeName": DISK
+        }
+    else:
+        media.disk_mappings = [_vscsi(2, {"VirtualDisk": wrapped})]
+    result = _run({"boot": "root_disk"})
+    if case == "wrapped":
+        assert result.outcome == "completed"
+        assert media.pending == DISK_PATH
+    else:
+        assert result.outcome == "failed"
+        assert _writes(media) == []
+
+
+def test_optical_target_cannot_supply_the_root_disk_path(media):
+    _provisioned()
+    resource = media.disk_mappings[0]["Resource"]
+    resource["TargetDevice"] = {
+        "VirtualOpticalTargetDevice": {"LogicalUnitAddress": "0x8100000000000000"}
+    }
+    result = _run({"boot": "root_disk"})
+    assert result.outcome == "failed"
+    assert _writes(media) == []

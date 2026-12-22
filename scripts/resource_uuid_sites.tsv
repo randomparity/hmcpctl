@@ -138,56 +138,9 @@
 #2375	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	identity["uuid"].casefold()
 #2375	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	str((entry or {}).get("UUID", "")).casefold()
 #2375	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/configuration.py	_role_resource	fold	1	str((entry or {}).get("UUID", "")).casefold()
-#2374	src/hmcpctl/operations/lpar/configuration.py	_role_resource	fold	1	uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/configuration.py	configure_lpar_settings	fold	1	uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/core.py	_created_legacy_settings_step	fold	1	entry["UUID"].lower()
-#2374	src/hmcpctl/operations/lpar/creation/core.py	_created_legacy_settings_step	fold	1	uuid.lower()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	_inventory	fold	1	t.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	_same_identity	fold	1	left.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	_same_identity	fold	1	right.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	admit_serial_creation	fold	1	peer.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	admit_serial_creation	fold	1	t.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	confirm_serial_created	fold	1	t.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	confirm_serial_created	fold	1	target.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	confirm_serial_created	fold	2	target.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	serial_creation_step	fold	1	local.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/serial.py	serial_creation_step	fold	1	peer.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/vscsi.py	admit_vscsi_creation	fold	1	selected.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/creation/vscsi.py	admit_vscsi_creation	fold	1	t.uuid.casefold()
-#2374	src/hmcpctl/operations/lpar/plan.py	_Evaluator._qualifying	fold	1	group.uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	_Evaluator._qualifying	fold	1	storage.vg_uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	_Evaluator._vioses	fold	1	vios.uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	_resolve	fold	1	candidate.uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	_resolve	fold	1	uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	plan_digest	fold	1	targets.system.uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	plan_digest	fold	1	targets.vios.uuid.lower()
-#2374	src/hmcpctl/operations/lpar/plan.py	plan_digest	fold	1	targets.volume_group.uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	DiskPatch._distinct	fold	1	d.vios_uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_disk_plan	fold	1	d.vios_uuid.lower()
 #2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_mapping_ids	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
 #2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_mapping_ids	fold	1	(found.lpar_uuid or "").lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_other_names	compare	1	str(entry.get("UUID") or "").lower() != lpar_uuid
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_other_names	fold	1	str(entry.get("UUID") or "").lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	compare	1	str(g.get("UUID") or "").lower() == vg_uuid
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	fold	1	item.vg_uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	fold	1	item.vios_uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	fold	1	str(g.get("UUID") or "").lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	key	1	claimed.get(vg_uuid, 0)
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	key	1	claimed[vg_uuid]
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_add	key	2	claimed[vg_uuid]
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_planned_detach	fold	1	item.vios_uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_resolve	fold	1	lpar_uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	disk_vios_uuids	fold	1	item.vios_uuid.lower()
 #2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	InstallerMedia.check_plan	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != self.partition
-#2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	root_disk_path	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
-#2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	root_disk_path	fold	1	(found.lpar_uuid or "").lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	_adapter	fold	1	uuid.lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	_listed	compare	1	a["adapter_uuid"] == uuid
-#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	_matches	compare	1	a["adapter_uuid"] not in baseline
-#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	observed_networks	compare	1	item["adapter_uuid"] in uuids
-#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	observed_networks	compare	1	uuid in uuids
-#2374	src/hmcpctl/operations/lpar/reconfiguration/network.py	observed_networks	key	1	a["adapter_uuid"]
 #2375	src/hmcpctl/operations/inventory/logical.py	read_inventory	compare	1	candidate.uuid == start[0]
 #2375	src/hmcpctl/operations/inventory/logical.py	read_inventory	key	1	c.uuid
 #2375	src/hmcpctl/operations/inventory/utilization.py	_profile_claim	fold	1	str(profile.get("UUID") or "").casefold()

@@ -54,7 +54,7 @@ class _HMC:
         self.config = object()
         self.adapters: list[dict[str, Any]] | Exception = [
             {
-                "UUID": "AD-1",
+                "UUID": "0000000a-0000-4000-8000-0000000000ad",
                 "Resource": {
                     "MACAddress": "AABBCCDDEEFF",
                     "PortVLANID": "1",
