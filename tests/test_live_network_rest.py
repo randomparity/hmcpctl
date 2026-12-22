@@ -704,3 +704,31 @@ async def test_conflicting_probe_in_bad_document(fault):
     with pytest.raises(recovery.StateUnreadable):
         await recovery.check_network(call, inputs)
     call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("unreadable", ["saved", "current"])
+async def test_unreadable_owner_keeps_independent_drift(unreadable):
+    hmc = FakeHMC()
+    kind = "ClientNetworkAdapter"
+    original = hmc._hmc_list_adapters({"adapter_type": kind})[1]
+    hmc.adapters[kind][FOREIGN] = {"VirtualSlotNumber": "5"}
+    hmc.groups.add("hmcl-remaining")
+    rows = [
+        _row(f"hmc_list_adapters ({kind}, baseline)", original),
+        _row(f"hmc_list_adapters ({STORAGE[0]}, baseline)", []),
+    ]
+    if unreadable == "saved":
+        rows.append(
+            _row(
+                "hmc_list_lpars (paired owners)",
+                {"entries": [], "unreadable_systems": []},
+            )
+        )
+    else:
+        hmc.vios_status = "FAIL"
+    with pytest.raises(recovery.StateUnreadable, match="REST ownership") as caught:
+        await _recover(hmc, rows)
+    assert [f.what for f in caught.value.findings] == [
+        "ClientNetworkAdapter off its baseline",
+        "vFC group label left",
+    ]

@@ -177,7 +177,7 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         raise StateUnreadable("Invalid ST9 REST result envelope")
     unreadable = []
     try:
-        findings = await _network_inventory(call, inputs)
+        findings = await _network_inventory(call, inputs, unreadable)
     except StateUnreadable as error:
         # A failed network check must not hide independent storage drift.
         findings = error.findings
@@ -245,46 +245,69 @@ async def _rest_owners(call, inputs: NetworkInputs):
     return before, current
 
 
-async def _compare_adapters(
-    call, inputs: NetworkInputs, findings: list[Finding]
+async def _compare_adapter(
+    call,
+    inputs: NetworkInputs,
+    kind: str,
+    findings: list[Finding],
+    *,
+    owners: tuple[network_rest.Owners, network_rest.Owners] | None = None,
 ) -> None:
-    before_owners = now_owners = None
-    if inputs.rest_reads or network_rest.REMOTE_FIELDS.keys() & inputs.adapters.keys():
-        before_owners, now_owners = await _rest_owners(call, inputs)
-    for kind, baseline in inputs.adapters.items():
-        status, data = await call(
-            "hmc_list_adapters",
-            lpar_name_or_uuid=inputs.lpar_name,
-            adapter_type=kind,
-            system_name_or_uuid=inputs.system_name,
+    baseline = inputs.adapters[kind]
+    status, data = await call(
+        "hmc_list_adapters",
+        lpar_name_or_uuid=inputs.lpar_name,
+        adapter_type=kind,
+        system_name_or_uuid=inputs.system_name,
+    )
+    if owners is not None:
+        before_owners, now_owners = owners
+        if status != "PASS":
+            raise ValueError("REST adapter listing unavailable")
+        before = network.storage_placements(
+            network_rest.adapters(baseline, kind, before_owners)
         )
+        now = network.storage_placements(network_rest.adapters(data, kind, now_owners))
+    else:
+        before = network.adapter_placements(baseline)
+        now = network.adapter_placements(data) if status == "PASS" else None
+    if before is None or now is None:
+        raise StateUnreadable(
+            f"could not compare {inputs.lpar_name}'s {kind} adapters", findings
+        )
+    if now != before:
+        findings.append(
+            Finding(
+                f"{kind} off its baseline",
+                f"{inputs.lpar_name}'s {kind} adapters differ from the run's baseline",
+                network.placement_drift(before, now),
+            )
+        )
+
+
+async def _compare_adapters(
+    call, inputs: NetworkInputs, findings: list[Finding], unreadable: list[str]
+) -> None:
+    paired = []
+    for kind in inputs.adapters:
         if kind in network_rest.REMOTE_FIELDS:
-            if status != "PASS":
-                raise ValueError("REST adapter listing unavailable")
-            before = network.storage_placements(
-                network_rest.adapters(baseline, kind, before_owners)
-            )
-            now = network.storage_placements(
-                network_rest.adapters(data, kind, now_owners)
-            )
+            paired.append(kind)
         else:
-            before = network.adapter_placements(baseline)
-            now = network.adapter_placements(data) if status == "PASS" else None
-        if before is None or now is None:
-            raise StateUnreadable(
-                f"could not compare {inputs.lpar_name}'s {kind} adapters", findings
-            )
-        if now != before:
-            findings.append(
-                Finding(
-                    f"{kind} off its baseline",
-                    f"{inputs.lpar_name}'s {kind} adapters differ from the run's baseline",
-                    network.placement_drift(before, now),
-                )
-            )
+            await _compare_adapter(call, inputs, kind, findings)
+    if not paired and not inputs.rest_reads:
+        return
+    try:
+        owners = await _rest_owners(call, inputs)
+        for kind in paired:
+            await _compare_adapter(call, inputs, kind, findings, owners=owners)
+    except ValueError:
+        # Keep independent Ethernet, label and mapping findings visible.
+        unreadable.append("Could not verify paired REST ownership")
 
 
-async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
+async def _network_inventory(
+    call, inputs: NetworkInputs, unreadable: list[str]
+) -> list[Finding]:
     findings: list[Finding] = []
     system = inputs.system_name
     status, data = await call("hmc_list_virtual_networks", system_name_or_uuid=system)
@@ -304,12 +327,7 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
                         f"{network.NAME_PREFIX})",
                     )
                 )
-    try:
-        await _compare_adapters(call, inputs, findings)
-    except ValueError as error:
-        raise StateUnreadable(
-            "Could not verify paired REST ownership", findings
-        ) from error
+    await _compare_adapters(call, inputs, findings, unreadable)
     findings += await _network_labels(call, inputs, findings)
     return findings
 
