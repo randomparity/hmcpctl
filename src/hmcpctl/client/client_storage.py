@@ -46,6 +46,7 @@ from .volume_group_inventory import (
     _check_links,
     _entry_key,
     _one,
+    _parent_link,
     _path,
     _scalar,
     parsed_inventory,
@@ -901,6 +902,12 @@ class StorageMixin:
         groups = [row for row in entries if row["ResourceType"] == "VolumeGroup"]
         try:
             volume_group_lifecycle.group_system(groups, system)
+            owner = _path(path.removesuffix("/VolumeGroup"))
+            tag = "AssociatedVirtualIOServer"
+            for group in groups:
+                resource = group["Resource"]
+                if isinstance(resource, Mapping) and tag in resource:
+                    _parent_link(resource[tag], tag, self._rest_base_url + path, owner)
         except (HMCError, ValueError) as exc:
             raise HMCError(
                 f"create_volume_group may have been applied: {exc} "

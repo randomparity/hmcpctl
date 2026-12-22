@@ -12,6 +12,7 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import MIXED
 from storage.volume_group_fixtures import (
     DISK,
     GROUP,
@@ -157,8 +158,10 @@ async def test_create_fails_closed_without_writing(mock_hmc, case):
     assert not put.called
 
 
-def _groups_with_system(system):
+def _groups_with_parents(system, vios=None):
     link = f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{system}"/>'
+    if vios is not None:
+        link += f'<AssociatedVirtualIOServer rel="related" href="/rest/api/uom/VirtualIOServer/{vios}"/>'
     return feed(
         GROUPS,
         capture("rest-volume-group").replace("<FreeSpace ", link + "<FreeSpace "),
@@ -166,12 +169,22 @@ def _groups_with_system(system):
 
 
 @pytest.mark.asyncio
-async def test_create_rejects_conflicting_group_system_in_put_response(mock_hmc):
+@pytest.mark.parametrize(
+    ("system", "vios", "error"),
+    [
+        (OTHER_GROUP, None, "Conflicting VolumeGroup parent"),
+        (SYSTEM, MIXED, "Conflicting AssociatedVirtualIOServer parent"),
+        (SYSTEM, f"urn:uuid:{VIOS}", "Conflicting AssociatedVirtualIOServer parent"),
+    ],
+)
+async def test_create_rejects_conflicting_group_parent_in_put_response(
+    mock_hmc, system, vios, error
+):
     put = _serve(mock_hmc, eligible_vios())
-    put.respond(200, text=_groups_with_system(OTHER_GROUP))
+    put.respond(200, text=_groups_with_parents(system, vios))
 
     with pytest.raises(
-        HMCError, match="may have been applied.*Conflicting VolumeGroup parent"
+        HMCError, match=rf"may have been applied.*{error}.*Do not retry"
     ):
         await _create([DISK])
 
@@ -184,7 +197,8 @@ async def test_create_rejects_conflicting_group_system_in_put_response(mock_hmc)
     [
         (204, "", None),
         (202, "<JobResponse><JobID>job-1</JobID></JobResponse>", "JobResponse"),
-        (200, _groups_with_system(SYSTEM.upper()), "VolumeGroup"),
+        (200, _groups_with_parents(SYSTEM.upper()), "VolumeGroup"),
+        (200, _groups_with_parents(SYSTEM, VIOS.upper()), "VolumeGroup"),
     ],
 )
 async def test_create_accepts_put_acknowledgements(mock_hmc, status, body, resource):
@@ -202,7 +216,7 @@ async def test_create_accepts_put_acknowledgements(mock_hmc, status, body, resou
 async def test_create_checks_group_system_before_and_after_put(mock_hmc, readback):
     put = _serve(mock_hmc, eligible_vios())
     groups = feed(GROUPS, capture("rest-volume-group"))
-    conflict = _groups_with_system(OTHER_GROUP)
+    conflict = _groups_with_parents(OTHER_GROUP)
     responses = [httpx.Response(200, text=conflict)]
     if readback:
         put.respond(503)
