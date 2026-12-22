@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.audit import records as audit
 from hmcpctl.client.client_contracts import PartitionDocumentParser
 from hmcpctl.client.client_resolution import system_operating
@@ -62,7 +63,7 @@ def _observed_system_pair(row: object) -> tuple[str, str]:
         raise TypeError("Incomplete managed-system summary")
     if not is_uuid(uuid) or not name or not name.isprintable() or name != name.strip():
         raise ValueError("Invalid managed-system UUID or name")
-    return uuid.lower(), name
+    return resource_uuid_key(uuid), name
 
 
 async def _require_observed_system(
@@ -71,12 +72,15 @@ async def _require_observed_system(
     systems: dict[str, str] = {}
     names: set[str] = set()
     for row in await hmc._system_summaries(require_complete=True):
-        uuid, name = _observed_system_pair(row)
-        if uuid in systems or name.casefold() in names:
+        key, name = _observed_system_pair(row)
+        if key in systems or name.casefold() in names:
             raise ValueError("Duplicated managed-system identity")
-        systems[uuid] = name
+        systems[key] = name
         names.add(name.casefold())
-    if names.intersection(systems) or systems.get(system_uuid) != system_name:
+    if (
+        names.intersection(systems)
+        or systems.get(resource_uuid_key(system_uuid)) != system_name
+    ):
         raise ValueError("Observed guest requires one matching REST system identity")
 
 
@@ -656,8 +660,8 @@ async def resolve_lpar_ownership_names(
 ) -> tuple[str, str]:
     """Resolve the CLI names required to read an LPAR ownership token."""
     witness = _OWNER_WITNESS.get()
-    if witness and witness.lpar_uuid == lpar_uuid.lower():
-        if witness.system_uuid != system_uuid.lower():
+    if witness and resource_uuid_key(witness.lpar_uuid) == resource_uuid_key(lpar_uuid):
+        if resource_uuid_key(witness.system_uuid) != resource_uuid_key(system_uuid):
             raise ValueError("Observed guest moved to a different system")
         await _require_observed_system(hmc, witness.system_uuid, witness.system_name)
         if await lpar_name_from_uuid(hmc, lpar_uuid) != witness.lpar_name:
@@ -763,7 +767,9 @@ async def stamp_created_lpar_ownership(
         return None, ["ownership stamp skipped: create result has no partition name"]
 
     system_name = await _resolve_system_name(hmc, system_uuid, system_fallback)
-    if system_name == system_uuid:
+    if is_uuid(system_name) and resource_uuid_key(system_name) == resource_uuid_key(
+        system_uuid
+    ):
         return None, [
             (
                 f"ownership stamp skipped for LPAR {confirmed_name!r}: "

@@ -779,3 +779,27 @@ async def test_boot_post_tls_failure_keeps_identity_without_readback(
     assert caught.value is failure
     assert len(attempts) == 1 and post.call_count == 0
     assert stopped_reads is not None and get.call_count == stopped_reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["before", "after"])
+async def test_boot_conflicting_advanced_identity_cannot_verify_or_admit(stage):
+    hmc = AsyncMock()
+    xml = _entry(pending=DISK)
+    valid = _parsed(xml)
+    foreign = {**valid, "UUID": "bbbb0000-0000-0000-0000-000000000001"}
+    hmc.get_uom.side_effect = [foreign if stage == "before" else valid, foreign]
+    hmc.read_logical_partition_document.return_value = (_lpar(xml), None)
+    with (
+        patch(
+            "hmcpctl.operations.lpar.boot_order.resolve_and_authorize_lpar_mutation",
+            return_value=LPAR,
+        ),
+        patch(
+            "hmcpctl.operations.lpar.boot_order.resolve_lpar_uuid",
+            return_value=LPAR.upper(),
+        ),
+        pytest.raises(HMCError, match="identity"),
+    ):
+        await set_lpar_boot_order(hmc, LPAR, [DISK], system_name_or_uuid="sys-R1")
+    assert hmc.set_pending_boot_string.await_count == (0 if stage == "before" else 1)

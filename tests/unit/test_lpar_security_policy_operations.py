@@ -1265,3 +1265,40 @@ async def test_policy_readback_preserves_tls_identity(policy_target, vios):
     assert caught.value is failure
     command.assert_awaited_once()
     assert read.await_count == reads_at_write[0] + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["name-read", "capability-read", "readback", None])
+async def test_policy_binds_system_and_partition_across_reads(policy_target, fault):
+    from hmcpctl.operations.lpar.security_policy import configure_lpar_security_policy
+
+    hmc, entry, command = policy_target
+    system = hmc.get_managed_system.return_value
+    hmc.get_managed_system.side_effect = [
+        {**system, "UUID": PARTITION if fault == phase else SYSTEM.upper()}
+        for phase in ("name-read", "capability-read")
+    ]
+    if fault in ("name-read", "capability-read"):
+        with pytest.raises(ValueError):
+            await configure_lpar_security_policy(
+                hmc,
+                PARTITION,
+                LparSecurityPolicy(secure_boot=1),
+                system_name_or_uuid=SYSTEM,
+            )
+        command.assert_not_awaited()
+        return
+    hmc.find_partition_by_name.return_value = {**entry, "UUID": PARTITION.upper()}
+
+    async def write(*args):
+        hmc.get_logical_partition.return_value = {
+            "UUID": SYSTEM if fault else PARTITION.upper(),
+            "Resource": {**entry["Resource"], "PendingSecureBoot": "1"},
+        }
+
+    command.side_effect = write
+    result = await configure_lpar_security_policy(
+        hmc, PARTITION, LparSecurityPolicy(secure_boot=1), system_name_or_uuid=SYSTEM
+    )
+    assert result.status == ("readback-unavailable" if fault else "verified")
+    command.assert_awaited_once()

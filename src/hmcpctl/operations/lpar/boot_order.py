@@ -6,6 +6,7 @@ import logging
 from typing import Any, NoReturn, TypedDict
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 
@@ -91,6 +92,15 @@ async def read_lpar_boot_order(
             "Pending boot observation unavailable; inspect before retrying",
             error.status_code,
         ) from None
+    detail = lpar.get("UUID")
+    if detail is not None and (
+        not isinstance(detail, str)
+        or not is_uuid(detail)
+        or resource_uuid_key(detail) != resource_uuid_key(lpar_uuid)
+    ):
+        raise HMCError(
+            "Advanced boot observation identity differs; inspect before retrying"
+        )
     return _boot_result(lpar_uuid, lpar.get("Resource") or {}, document)
 
 
@@ -104,7 +114,8 @@ def _boot_result(
     if (
         document.tag != f"{{{UOM_NS}}}LogicalPartition"
         or identity is None
-        or (identity.text or "").casefold() != lpar_uuid.casefold()
+        or not is_uuid(identity.text or "")
+        or resource_uuid_key(identity.text) != resource_uuid_key(lpar_uuid)
         or name is None
         or name.text != resource.get("PartitionName")
         or pending is None
@@ -149,7 +160,11 @@ async def set_lpar_boot_order(
         document, _ = await hmc.read_logical_partition_document(lpar_uuid)
         environment = exact_partition_path(document, "PartitionType")
         identity = exact_partition_path(document, "Metadata/Atom/AtomID")
-        if identity is None or (identity.text or "").casefold() != lpar_uuid.casefold():
+        if (
+            identity is None
+            or not is_uuid(identity.text or "")
+            or resource_uuid_key(identity.text) != resource_uuid_key(lpar_uuid)
+        ):
             raise HMCError(
                 "Raw boot admission identity unavailable; nothing was submitted"
             )
@@ -173,7 +188,8 @@ async def set_lpar_boot_order(
     )
     if (
         observed["pending_boot_string"] != requested
-        or observed["lpar_uuid"] != before["lpar_uuid"]
+        or resource_uuid_key(observed["lpar_uuid"])
+        != resource_uuid_key(before["lpar_uuid"])
         or observed["lpar_name"] != before["lpar_name"]
     ):
         raise HMCError(

@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.operations.partition_state import PARTITION_STATES
 
 from ...client.client_factory import open_client
@@ -89,10 +90,16 @@ async def _state(hmc: HMCClient, lpar_uuid: str) -> str:
 
 
 def _match(entries: list[dict[str, Any]], selector: str) -> list[dict[str, Any]]:
+    wanted = resource_uuid_key(selector) if is_uuid(selector) else None
     return [
         entry
         for entry in entries
-        if str(entry.get("UUID") or "").lower() == selector.lower()
+        if (
+            wanted is not None
+            and isinstance(observed := entry.get("UUID"), str)
+            and is_uuid(observed)
+            and resource_uuid_key(observed) == wanted
+        )
         or (entry.get("Resource") or {}).get("PartitionName") == selector
     ]
 
@@ -102,8 +109,7 @@ async def _resolve_and_authorize_power_target(
 ) -> tuple[str, str, dict[str, Any]]:
     """Resolve the target, enforce configured ownership authorization, and return its entry."""
     try:
-        # Lower-cased: the guard key must not depend on the caller's spelling (ADR 0094).
-        system_uuid = (await resolve_system_uuid(hmc, system)).lower()
+        system_uuid = await resolve_system_uuid(hmc, system)
         matches = _match(
             await workflow_partitions(hmc, system_uuid, strict=strict), lpar
         )
@@ -117,14 +123,17 @@ async def _resolve_and_authorize_power_target(
             f"the partition selector matched {found} on managed system {system_uuid}"
         )
     entry = matches[0]
-    lpar_uuid = str(entry["UUID"]).lower()
+    try:
+        lpar_uuid = resource_uuid_key(entry.get("UUID"))
+    except ValueError as exc:
+        raise OperationFailed("The selected partition has no valid UUID") from exc
     guard_partition(lpar_uuid)
     if hmc.config.authorize_power_operations:
         try:
             target = (
                 await checked_workflow_target(hmc, system_uuid, system, entry)
                 if strict
-                else lpar_uuid
+                else entry["UUID"]
             )
             await resolve_and_authorize_lpar_mutation(
                 hmc,
@@ -139,7 +148,7 @@ async def _resolve_and_authorize_power_target(
                 f"the ADR 0011 ownership check refused or could not read LPAR "
                 f"{lpar_uuid} ({type(exc).__name__}); see hmc_list_lpar_ownership"
             ) from exc
-    return system_uuid, lpar_uuid, entry
+    return resource_uuid_key(system_uuid), lpar_uuid, entry
 
 
 def _precheck(
@@ -307,6 +316,7 @@ def power_body(
                 ctx.set_phase("transitioning")
                 lpar_uuid = _lpar_uuid(recorded)
                 system_uuid = (ctx.partition or ("", lpar_uuid))[0]
+                wire_lpar_uuid = lpar_uuid
                 identity = recorded.identity or {}
                 result = _result(action, mode, system_uuid, lpar_uuid, None)
             else:
@@ -318,6 +328,7 @@ def power_body(
                 ) = await _resolve_and_authorize_power_target(
                     hmc, system, lpar, strict=ctx.inline
                 )
+                wire_lpar_uuid = entry["UUID"]
                 ctx.guard(system_uuid, lpar_uuid)
                 state = _norm((entry.get("Resource") or {}).get("PartitionState"))
                 result = _result(action, mode, system_uuid, lpar_uuid, state)
@@ -329,19 +340,19 @@ def power_body(
                     EFFECT_KEY,
                     EFFECT_KINDS[action],
                     f"lpar:{lpar_uuid}",
-                    lambda: _submit(hmc, action, mode, lpar_uuid),
+                    lambda: _submit(hmc, action, mode, wire_lpar_uuid),
                 )
             result["job_id"] = identity.get("job_id")
             if ctx.inline:
                 if action == "restart" and not identity.get("job_success"):
                     return BodyResult("needs_attention", result)
-                state = await _state(hmc, lpar_uuid)
+                state = await _state(hmc, wire_lpar_uuid)
                 result["observed_state"] = state
                 return BodyResult(
                     "completed" if _reached(action, state) else "needs_attention",
                     result,
                 )
-            return await _finish(hmc, action, lpar_uuid, result, replay=replay)
+            return await _finish(hmc, action, wire_lpar_uuid, result, replay=replay)
 
     return body
 
