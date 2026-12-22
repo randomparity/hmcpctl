@@ -2307,7 +2307,7 @@ def _plan_digest_of_tool_inputs() -> str:
 _PLAN_TARGETS = PlanTargets(
     PlanSystem(f"<default>/{SYSTEM_UUID}", SYSTEM_UUID, "sys1"),
     PlanResource(VIOS_UUID, "vios1"),
-    PlanResource(VG_UUID, "rootvg"),
+    PlanResource(GROUP_UUID, "rootvg"),
 )
 
 

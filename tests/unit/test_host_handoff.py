@@ -54,7 +54,7 @@ class _HMC:
         self.config = object()
         self.adapters: list[dict[str, Any]] | Exception = [
             {
-                "UUID": "AD-1",
+                "UUID": "0000000a-0000-4000-8000-0000000000ad",
                 "Resource": {
                     "MACAddress": "AABBCCDDEEFF",
                     "PortVLANID": "1",
@@ -378,3 +378,13 @@ def test_pin_mismatch_prevents_handoff_hold(stage, monkeypatch):
         _prepare(hmc=hmc)
     assert caught.value is failure
     assert holds.find_hold(LPAR) is None
+
+
+def test_handoff_keeps_observed_spelling_for_hmc_requests():
+    hmc = _HMC()
+    hmc.list_logical_partitions = AsyncMock(return_value=[_partition()])
+    hmc.list_adapters = AsyncMock(return_value=[])
+    _prepare(hmc=hmc)
+    hmc.list_logical_partitions.assert_awaited_once_with(SYS.upper())
+    assert hmc.list_adapters.await_args.args[0] == LPAR.upper()
+    assert holds.find_hold(LPAR) is not None

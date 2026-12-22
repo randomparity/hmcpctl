@@ -473,6 +473,18 @@ class AdaptersClient(Protocol):
         uuid_path_arguments: Mapping[str, str] | None = None,
     ) -> str: ...
 
+    async def _write_uom_response(
+        self,
+        method: str,
+        path: str,
+        body: str | bytes,
+        *,
+        resource_type: str | None,
+        include_schema_version: bool,
+        uuid_path_arguments: Mapping[str, str] | None,
+        success_codes: tuple[int, ...],
+    ) -> httpx.Response: ...
+
     async def list_child(
         self, parent_type: str, parent_uuid: str, child_type: str
     ) -> list[dict[str, Any]]: ...
@@ -539,13 +551,17 @@ class NetworkClient(Protocol):
         include_schema_version: bool = True,
     ) -> str: ...
 
-    async def _put(
+    async def _write_uom_response(
         self,
+        method: str,
         path: str,
         body: str | bytes,
-        resource_type: str | None = None,
-        include_schema_version: bool = True,
-    ) -> str: ...
+        *,
+        resource_type: str | None,
+        include_schema_version: bool,
+        uuid_path_arguments: Mapping[str, str] | None,
+        success_codes: tuple[int, ...],
+    ) -> httpx.Response: ...
 
     async def _delete(self, path: str) -> None: ...
 

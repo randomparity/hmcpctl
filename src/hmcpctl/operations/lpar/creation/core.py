@@ -77,7 +77,11 @@ from ....ssh.lpar_memory_layout import admit_memory_layout
 from ....ssh.profiles import get_lpar_proc_compat
 from ....ssh.transport import HMCCLIError
 from ....xmlutil import leaf_text
-from ..configuration import configure_lpar_settings
+from ..configuration import (
+    _role_resource,
+    checked_partition_resource,
+    configure_lpar_settings,
+)
 from ..linux_roles import admit_role_creation, roles_requested, with_role_evidence
 from .physical_io import admit_creation_io, created_io_step
 from .start import StartAdmission, recheck_start_controllers
@@ -785,6 +789,18 @@ async def _complete_lpar_creation(
             or created_lpar["Resource"].get("PartitionName") != creation.name
         ):
             return await _unconfirmed_created_identity(creation, features, created_lpar)
+        if role_requested:
+            try:
+                checked_partition_resource(
+                    created_lpar,
+                    "LogicalPartition",
+                    created_lpar["UUID"],
+                    features.system_uuid,
+                )
+            except ValueError:
+                return await _unconfirmed_created_identity(
+                    creation, features, created_lpar
+                )
         ownership_stamped, warnings = await _stamp_lpar_creation(
             hmc,
             system_name or system_name_or_uuid,
@@ -1407,16 +1423,7 @@ async def _created_legacy_settings_step(
             uuid = created.get("UUID")
             if not isinstance(uuid, str) or not is_uuid(uuid):
                 raise ValueError("Created identity unavailable")
-            entry = await hmc.get_logical_partition(uuid)
-            resource = entry.get("Resource") if isinstance(entry, dict) else None
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(resource, dict)
-                or not isinstance(entry.get("UUID"), str)
-                or entry["UUID"].lower() != uuid.lower()
-                or leaf_text(resource.get("PartitionName")) != creation.name
-            ):
-                raise ValueError("Created identity changed or unavailable")
+            resource = await _role_resource(hmc, uuid, creation.name, system_uuid)
             observed = with_role_evidence(observed, resource, creation.settings)
             if creation.settings.kvm_capable is True:
                 mode = (

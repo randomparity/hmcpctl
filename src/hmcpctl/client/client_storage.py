@@ -21,6 +21,7 @@ from defusedxml.common import DefusedXmlException
 
 from hmcpctl.client.client_parse import parse_hmc_feed
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..documents.storage import (
     STORAGE_KINDS,
     StorageKind,
@@ -36,11 +37,21 @@ from ..documents.storage import (
     volume_group_state,
 )
 from ..errors import HMCError, HMCTLSFingerprintError
-from ..resource_identity import is_uuid
 from ..xmlutil import element_to_dict, localname
 from . import volume_group_lifecycle
 from .client_contracts import StorageClient, _reject_non_uuid_path_argument
-from .volume_group_inventory import parsed_inventory, read_inventory
+from .volume_group_inventory import (
+    _ATOM,
+    _UOM,
+    _check_links,
+    _entry_key,
+    _one,
+    _parent_link,
+    _path,
+    _scalar,
+    parsed_inventory,
+    read_inventory,
+)
 from .volume_group_lifecycle import VolumeGroupPreparationError
 
 if TYPE_CHECKING:
@@ -66,8 +77,39 @@ def _acknowledgement_encoding(response: httpx.Response) -> str | None:
     return response.charset_encoding
 
 
-def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
+def _vios_entry_key(
+    root: ET.Element, vios_elem: ET.Element, response: httpx.Response
+) -> str | None:
+    """Read the optional ID only from the Atom entry containing this VIOS."""
+    entries = list(root.iter(_ATOM + "entry"))
+    if root is vios_elem and not entries:
+        return None
+    entry = _one(root, _ATOM + "entry") if root.tag == _ATOM + "feed" else root
+    if entries != [entry] or list(_one(entry, _ATOM + "content")) != [vios_elem]:
+        raise ValueError("unverified VirtualIOServer envelope")
+    request = str(response.request.url)
+    path = _path(response.request.url.path)
+    if root is not entry:
+        _check_links(root, {path}, request)
+    # VIOS entries can repeat the UUID in the last segment of their SELF link.
+    identity = path.rsplit("/", 1)[-1]
+    _check_links(entry, {path, f"{path}/{identity}"}, request)
+    ids = _children_named(entry, "id")
+    if len(ids) > 1:
+        raise ValueError("ambiguous VirtualIOServer entry identity")
+    return _entry_key(entry) if ids else None
+
+
+def _find_vios_element(
+    response: httpx.Response, vios_uuid: str, path: str
+) -> ET.Element:
     """Return the one VIOS resource and reject ambiguous or mismatched documents."""
+    try:
+        root = DET.fromstring(response.text)
+    except (DET.ParseError, DefusedXmlException) as exc:
+        raise HMCError(
+            f"GET {path} response is not valid XML", 200, response.text
+        ) from exc
     tag = f"{{{_UOM_NS}}}VirtualIOServer"
     resources = ([root] if root.tag == tag else []) + root.findall(f".//{tag}")
     if len(resources) != 1:
@@ -81,27 +123,25 @@ def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
     # A live VIOS document carries no <UUID> child; its identity is
     # Metadata/Atom/AtomID, with PartitionUUID alongside carrying the same value (#979).
     # Fixtures that invent a <UUID> element describe no observed HMC response.
-    atom_ids = vios_elem.findall(
-        f"{{{_UOM_NS}}}Metadata/{{{_UOM_NS}}}Atom/{{{_UOM_NS}}}AtomID"
-    )
-    partition_uuids = vios_elem.findall(f"{{{_UOM_NS}}}PartitionUUID")
-    # V10R3 prints partition UUIDs upper case and answers either case in a path.
-    expected = vios_uuid.casefold()
-    mismatched = (
-        len(atom_ids) != 1
-        or (atom_ids[0].text or "").strip().casefold() != expected
-        or len(partition_uuids) > 1
-        or (
-            len(partition_uuids) == 1
-            and (partition_uuids[0].text or "").strip().casefold() != expected
-        )
-    )
-    if mismatched:
+    try:
+        atom = _one(_one(vios_elem, _UOM + "Metadata"), _UOM + "Atom")
+        keys = {resource_uuid_key(_scalar(atom, _UOM + "AtomID"))}
+        partitions = _children_named(vios_elem, "PartitionUUID")
+        if len(partitions) > 1:
+            raise ValueError("ambiguous VirtualIOServer identity")
+        if partitions:
+            keys.add(resource_uuid_key(_scalar(vios_elem, _UOM + "PartitionUUID")))
+        entry_key = _vios_entry_key(root, vios_elem, response)
+        if entry_key is not None:
+            keys.add(entry_key)
+        if keys != {resource_uuid_key(vios_uuid)}:
+            raise ValueError("conflicting VirtualIOServer identities")
+    except ValueError as exc:
         raise HMCError(
             f"VirtualIOServer response identity does not match {vios_uuid!r}",
             200,
             ET.tostring(vios_elem, encoding="unicode")[:500],
-        )
+        ) from exc
     return vios_elem
 
 
@@ -147,8 +187,10 @@ def _system_uuid_from_vios(vios_elem: ET.Element) -> str | None:
     segment a mapping create's ``AssociatedLogicalPartition`` href must also carry
     (ADR 0179): only the final path segment identifies the system.
     """
-    link = vios_elem.find(f"{{{_UOM_NS}}}AssociatedManagedSystem")
-    href = link.get("href") if link is not None else None
+    links = _children_named(vios_elem, "AssociatedManagedSystem")
+    if len(links) != 1 or links[0].tag != _UOM + "AssociatedManagedSystem":
+        return None
+    href = links[0].get("href")
     if not isinstance(href, str):
         return None
     _, marker, tail = urlparse(href).path.rpartition("/ManagedSystem/")
@@ -166,7 +208,12 @@ def mapping_lpar_uuid(mapping: Mapping[str, Any]) -> str | None:
 def _mapping_targets_lpar(mapping: Mapping[str, Any], lpar_uuid: str) -> bool:
     # The HMC links LPARs by upper-case UUID; a selector may use either case.
     linked = mapping_lpar_uuid(mapping)
-    return linked is not None and linked.casefold() == lpar_uuid.casefold()
+    return (
+        linked is not None
+        and is_uuid(linked)
+        and is_uuid(lpar_uuid)
+        and resource_uuid_key(linked) == resource_uuid_key(lpar_uuid)
+    )
 
 
 def _children_named(parent: ET.Element, name: str) -> list[ET.Element]:
@@ -211,10 +258,12 @@ def _before_volume_group_post() -> Generator[None, None, None]:
 def _checked_membership_document(
     element: ET.Element, vg_uuid: str, expected: VolumeGroupState | None
 ) -> VolumeGroupState:
-    state = volume_group_state(
-        {"Resource": element_to_dict(element)}, vg_uuid, "VolumeGroup membership update"
-    )
-    if expected is not None and state != expected:
+    entry = {"Resource": element_to_dict(element)}
+    state = volume_group_state(entry, vg_uuid, "VolumeGroup membership update")
+    if expected is None:
+        return state
+    volume_group_lifecycle.group_system([entry], expected.verified_system)
+    if state != expected:
         raise ValueError(
             "VolumeGroup changed since its safety checks; refusing the membership update."
         )
@@ -565,10 +614,7 @@ async def _rmw_vios_mapping(
         )
     ET.register_namespace("", _UOM_NS)
     ET.register_namespace("atom", _ATOM_NS)
-    try:
-        vios_elem = _find_vios_element(DET.fromstring(got.text), vios_uuid)
-    except (DET.ParseError, DefusedXmlException) as exc:
-        raise HMCError(f"GET {path} response is not valid XML", 200, got.text) from exc
+    vios_elem = _find_vios_element(got, vios_uuid, path)
     mappings = vios_elem.find(f"{{{_UOM_NS}}}VirtualSCSIMappings")
     if mappings is None:
         raise HMCError(
@@ -621,9 +667,18 @@ async def _post_mappings(
             raise HMCError(f"POST {path} failed", response.status_code, response.text)
         return response
 
-    return await client._reconcile_storage_mutation(
-        operation, lambda: client.list_storage_mappings(vios_uuid), dispatch, note
-    )
+    async def readback() -> None:
+        response = await client._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments=uuid_path_arguments,
+            headers=client._uom_headers("VirtualIOServer"),
+        )
+        if response.status_code != 200:
+            raise HMCError(f"GET {path} failed", response.status_code, response.text)
+        _find_vios_element(response, vios_uuid, path)
+
+    return await client._reconcile_storage_mutation(operation, readback, dispatch, note)
 
 
 def _detach_mapping(
@@ -822,14 +877,19 @@ class StorageMixin:
         (ADR 0405). Peer VIOSes are not read.
         """
 
-        await volume_group_lifecycle.check_create_disks(
+        system = await volume_group_lifecycle.check_create_disks(
             self, vios_uuid, physical_volumes
         )
+
+        async def readback() -> None:
+            groups = await self.list_volume_groups(vios_uuid)
+            volume_group_lifecycle.group_system(groups, system)
+
         xml = build_volume_group_document(name, physical_volumes)
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup"
         resp = await self._reconcile_storage_mutation(
             "create_volume_group",
-            lambda: self.list_volume_groups(vios_uuid),
+            readback,
             lambda: self._put(
                 path,
                 xml,
@@ -839,6 +899,27 @@ class StorageMixin:
             ),
         )
         entries = parse_hmc_feed(resp, path) if resp else []
+        groups = [row for row in entries if row["ResourceType"] == "VolumeGroup"]
+        try:
+            volume_group_lifecycle.group_system(groups, system)
+            owner = _path(path.removesuffix("/VolumeGroup"))
+            for group in groups:
+                resource = group["Resource"]
+                if not isinstance(resource, Mapping):
+                    continue
+                for tag in ("AssociatedManagedSystem", "AssociatedVirtualIOServer"):
+                    if tag not in resource:
+                        continue
+                    linked = _parent_link(
+                        resource[tag], tag, self._rest_base_url + path
+                    )
+                    if tag == "AssociatedVirtualIOServer" and linked != owner:
+                        raise ValueError(f"Conflicting {tag} parent")
+        except (HMCError, ValueError) as exc:
+            raise HMCError(
+                f"create_volume_group may have been applied: {exc} "
+                "Do not retry until the volume group is verified."
+            ) from exc
         return entries[0] if entries else None
 
     async def create_virtual_disk(
@@ -986,7 +1067,9 @@ class StorageMixin:
         rows = await read_inventory(
             self, path, "VirtualIOServer", {"vios_uuid": vios_uuid}
         )
-        if volume_group_lifecycle.vios_identity(rows[0])[0] != vios_uuid.casefold():
+        if volume_group_lifecycle.vios_identity(rows[0])[0] != resource_uuid_key(
+            vios_uuid
+        ):
             raise HMCError("VIOS inventory identity differs from the selected VIOS")
         return rows[0]
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from resource_uuid_cases import MIXED, NIL
 
 from hmcpctl.audit import records as audit
 from hmcpctl.audit import sink as audit_sink
@@ -1403,12 +1404,12 @@ def test_required_skips_raise_when_system_name_unresolved():
         patch.object(
             creation_core,
             "resolve_system_uuid",
-            new=AsyncMock(return_value="sys-uuid"),
+            new=AsyncMock(return_value=MIXED),
         ),
         patch.object(
             lpar_ownership,
             "_resolve_system_name",
-            new=AsyncMock(return_value="sys-uuid"),  # fallback equals the uuid
+            new=AsyncMock(return_value=MIXED.upper()),
         ),
         pytest.raises(HMCError) as excinfo,
     ):
@@ -1426,12 +1427,12 @@ def test_best_effort_skip_warning_unchanged_when_system_name_unresolved():
         patch.object(
             creation_core,
             "resolve_system_uuid",
-            new=AsyncMock(return_value="sys-uuid"),
+            new=AsyncMock(return_value=MIXED),
         ),
         patch.object(
             lpar_ownership,
             "_resolve_system_name",
-            new=AsyncMock(return_value="sys-uuid"),  # fallback equals the uuid
+            new=AsyncMock(return_value=MIXED.upper()),
         ),
     ):
         result = asyncio.run(create_and_stamp_lpar(hmc, "sys1", _creation()))
@@ -1568,3 +1569,29 @@ async def test_profile_restore_inventory_preserves_pin_mismatch(monkeypatch):
             AsyncMock(), "system"
         )
     assert caught.value is failure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [False, True])
+async def test_mixed_case_owner_witness_requires_matching_system(moved):
+    system = "abcdef01-2345-6789-abcd-ef0123456789"
+    hmc = AsyncMock()
+    hmc._system_summaries.return_value = [{"UUID": system, "SystemName": "sys-R1"}]
+    hmc.list_system_summaries.return_value = [
+        {"UUID": NIL if moved else system, "SystemName": "sys-R1"}
+    ]
+    hmc.get_logical_partition.return_value = {"Resource": {"PartitionName": "guest"}}
+    witness = lpar_ownership._OwnerWitness(
+        system.upper(), "sys-R1", MIXED.upper(), "guest", lambda _: None
+    )
+    with lpar_ownership._observe_mutation_owner(witness):
+        resolution = lpar_ownership.resolve_lpar_ownership_names(
+            hmc, NIL if moved else system, "sys-R1", MIXED
+        )
+        if moved:
+            with pytest.raises(ValueError, match="different system"):
+                await resolution
+            hmc.get_logical_partition.assert_not_awaited()
+        else:
+            assert await resolution == ("sys-R1", "guest")
+            hmc._system_summaries.assert_awaited_once_with(require_complete=True)

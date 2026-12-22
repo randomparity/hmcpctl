@@ -7,6 +7,8 @@ from dataclasses import dataclass, fields
 
 from pydantic import TypeAdapter
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
+
 from ...client.core import HMCClient
 from ...documents.lpar_security_policy import (
     LparSecurityPolicy,
@@ -118,18 +120,50 @@ def _advertised_bound(resource: dict[str, object], name: str) -> int | None:
         return None
 
 
+async def _policy_system(hmc: HMCClient, system_uuid: str) -> dict:
+    entry = await hmc.get_managed_system(system_uuid)
+    observed = (entry or {}).get("UUID")
+    if observed is not None and resource_uuid_key(observed) != resource_uuid_key(
+        system_uuid
+    ):
+        raise ValueError("Security policy managed-system identity changed")
+    resource = (entry or {}).get("Resource")
+    if not isinstance(resource, dict):
+        raise ValueError(  # noqa: TRY004 — malformed remote evidence, not a caller type error
+            "Security policy requires readable selected-system capability evidence"
+        )
+    return resource
+
+
 async def read_security_policy_capabilities(
-    hmc: HMCClient, system_name_or_uuid: str, *, need_power11: bool = False
+    hmc: HMCClient,
+    system_name_or_uuid: str,
+    *,
+    need_power11: bool = False,
 ) -> SecurityPolicyCapabilities:
     """Use the selected system's associated flags; query modes only when needed."""
     if type(need_power11) is not bool:
         raise TypeError("need_power11 must be a boolean")
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
-    entry = await hmc.get_managed_system(system_uuid)
-    resource = (entry or {}).get("Resource")
-    if not isinstance(resource, dict):
-        raise ValueError(  # noqa: TRY004 — malformed remote evidence, not a caller type error
-            "Security policy requires readable selected-system capability evidence"
+    return await _policy_capabilities(hmc, system_uuid, need_power11=need_power11)
+
+
+async def _policy_capabilities(
+    hmc: HMCClient,
+    system_uuid: str,
+    *,
+    need_power11: bool,
+    expected_name: str | None = None,
+) -> SecurityPolicyCapabilities:
+    resource = await _policy_system(hmc, system_uuid)
+    system = leaf_text(resource.get("SystemName"))
+    if (
+        expected_name is not None
+        and "SystemName" in resource
+        and system != expected_name
+    ):
+        raise ValueError(
+            "Security policy managed-system name changed during authorization"
         )
     caps = resource.get("AssociatedSystemCapabilities")
     if not isinstance(caps, dict):
@@ -152,7 +186,6 @@ async def read_security_policy_capabilities(
     )
     power11 = False
     if need_power11:
-        system = leaf_text(resource.get("SystemName"))
         if not isinstance(system, str) or not system.strip():
             raise ValueError(
                 "Security policy processor-mode query requires selected-system name"
@@ -318,9 +351,12 @@ async def _policy_snapshot(
         else await hmc.get_logical_partition(uuid)
     )
     resource = (entry or {}).get("Resource")
+    observed = (entry or {}).get("UUID")
     if (
         not isinstance(resource, dict)
-        or str((entry or {}).get("UUID", "")).casefold() != uuid.casefold()
+        or not isinstance(observed, str)
+        or not is_uuid(observed)
+        or resource_uuid_key(observed) != resource_uuid_key(uuid)
     ):
         raise ValueError(
             "Security policy requires matching immutable partition identity"
@@ -439,16 +475,14 @@ async def configure_lpar_security_policy(
             ownership_override=ownership_override,
         )
     # Refresh containment after the authorization helper's independent lookup.
-    if await resolver(hmc, partition, system_name_or_uuid=system_uuid) != uuid:
+    refreshed = await resolver(hmc, partition, system_name_or_uuid=system_uuid)
+    if resource_uuid_key(refreshed) != resource_uuid_key(uuid):
         raise ValueError(
             "Security policy partition identity changed during authorization"
         )
     _, before = await _policy_snapshot(hmc, uuid, vios=vios, expected_name=partition)
-    system_entry = await hmc.get_managed_system(system_uuid)
-    if (
-        leaf_text(((system_entry or {}).get("Resource") or {}).get("SystemName"))
-        != system
-    ):
+    system_resource = await _policy_system(hmc, system_uuid)
+    if leaf_text(system_resource.get("SystemName")) != system:
         raise ValueError(
             "Security policy managed-system name changed during authorization"
         )
@@ -459,8 +493,8 @@ async def configure_lpar_security_policy(
         and before.settings.keystore_kbytes is not None
         and 0 < settings.keystore_kbytes < before.settings.keystore_kbytes
     )
-    capabilities = await read_security_policy_capabilities(
-        hmc, system_uuid, need_power11=need_power11
+    capabilities = await _policy_capabilities(
+        hmc, system_uuid, need_power11=need_power11, expected_name=system
     )
     admit_security_policy(
         settings, capabilities, environment=before.environment, before=before

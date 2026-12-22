@@ -51,7 +51,7 @@ class FakeHMC:
         return [{"UUID": SYS, "SystemName": "sysA"}]
 
     async def list_logical_partitions(self, system_uuid):
-        assert system_uuid == SYS
+        assert system_uuid in (SYS, SYS.upper())
         self.listings += 1
         if self.list_error is not None:
             raise self.list_error
@@ -648,3 +648,32 @@ def test_failed_job_warning_omits_remote_diagnostic_and_unknown_state(hmc, monke
         f"OperationFailed: lpar.power_off job J1 ended FAILED_BEFORE_COMPLETION. LPAR {LPAR} is 'unknown'",
     )
     assert len(hmc.submits) == 1
+
+
+def test_power_uses_observed_spelling_for_requests_and_keys_for_guard(hmc):
+    from unittest.mock import AsyncMock
+
+    hmc.list_system_summaries = AsyncMock(
+        return_value=[{"UUID": SYS.upper(), "SystemName": "sysA"}]
+    )
+    hmc.list_logical_partitions = AsyncMock(
+        return_value=[
+            {
+                "UUID": LPAR.upper(),
+                "Resource": {
+                    "PartitionName": "web1",
+                    "PartitionState": "not activated",
+                },
+            }
+        ]
+    )
+    hmc.get_quick_property = AsyncMock(return_value="running")
+    record = _run("start")
+    assert _end(record) == ("terminal", "completed")
+    hmc.list_logical_partitions.assert_awaited_once_with(SYS.upper())
+    assert hmc.submits[0][0].endswith(f"/{LPAR.upper()}/do/PowerOn")
+    hmc.get_quick_property.assert_awaited_once_with(
+        "LogicalPartition", LPAR.upper(), "PartitionState"
+    )
+    assert (record.system_uuid, record.partition_uuid) == (SYS, LPAR)
+    assert record.effects[0].target == f"lpar:{LPAR}"

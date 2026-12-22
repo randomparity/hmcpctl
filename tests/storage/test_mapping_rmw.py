@@ -185,11 +185,22 @@ async def test_create_fails_closed_without_associated_managed_system(mock_hmc, c
 
 @pytest.mark.asyncio
 @_parametrize_create
-async def test_create_fails_closed_with_malformed_associated_managed_system(
-    mock_hmc, create
+@pytest.mark.parametrize(
+    "body",
+    [
+        vios_entry(system_uuid="not-a-uuid"),
+        vios_entry().replace(
+            "</PartitionUUID>",
+            '</PartitionUUID><AssociatedManagedSystem rel="related" '
+            f'href="/rest/api/uom/ManagedSystem/{LPAR_UUID}"/>',
+        ),
+    ],
+    ids=["malformed", "conflicting"],
+)
+async def test_create_fails_closed_with_invalid_associated_managed_system(
+    mock_hmc, create, body
 ):
-    """A present but non-UUID AssociatedManagedSystem segment fails closed too."""
-    _, post = _routes(mock_hmc, _ok(body=vios_entry(system_uuid="not-a-uuid")))
+    _, post = _routes(mock_hmc, _ok(body=body))
 
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError, match="AssociatedManagedSystem"):
@@ -266,6 +277,63 @@ async def test_create_reports_a_concurrent_change_on_412(mock_hmc):
 LIVE_MAPPING = live_fixture("rest-vios-scsi-mapping")
 LIVE_VIOS = "00000005-ABCD-4EF0-8ABC-000000000005"
 LIVE_LPAR = "00000004-ABCD-4EF0-8ABC-000000000004"
+
+
+def _conflicting_vios_self(wrapper):
+    root = ET.fromstring(LIVE_MAPPING["body"])
+    link = root.find("{*}link[@rel='SELF']")
+    link.set("href", link.get("href").replace(LIVE_VIOS, LIVE_LPAR))
+    if wrapper == "feed":
+        root.remove(link)
+        feed = ET.Element("{http://www.w3.org/2005/Atom}feed")
+        feed.extend([link, root])
+        root = feed
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapper", ["entry", "feed"])
+async def test_detach_refuses_conflicting_vios_self(mock_hmc, wrapper):
+    path = f"/rest/api/uom/VirtualIOServer/{LIVE_VIOS.lower()}?group=ViosSCSIMapping"
+    mock_hmc.get(path).mock(return_value=_ok(_conflicting_vios_self(wrapper)))
+    post = mock_hmc.post(path).respond(200)
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="does not match"):
+            await hmc.delete_storage_mapping(
+                LIVE_VIOS.lower(), "dev-369/dev-256", LIVE_LPAR.lower()
+            )
+    assert not post.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "observation"),
+    [
+        (200, _conflicting_vios_self("entry"), "readback failed: .*does not match"),
+        (200, LIVE_MAPPING["body"], "readback completed"),
+        (200, "<entry>", "readback failed"),
+        (500, "", "readback failed: .*500"),
+    ],
+    ids=["conflicting-self", "matching-without-etag", "malformed", "http-error"],
+)
+async def test_detach_checks_readback_after_failed_post(
+    mock_hmc, status, body, observation
+):
+    path = f"/rest/api/uom/VirtualIOServer/{LIVE_VIOS.lower()}?group=ViosSCSIMapping"
+    get = mock_hmc.get(path).mock(
+        side_effect=[_ok(LIVE_MAPPING["body"]), httpx.Response(status, text=body)]
+    )
+    post = mock_hmc.post(path).respond(503)
+
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match=observation) as raised:
+            await hmc.delete_storage_mapping(
+                LIVE_VIOS.lower(), "dev-369/dev-256", LIVE_LPAR.lower()
+            )
+
+    assert raised.value.status_code == 503
+    assert get.call_count == 2
+    assert post.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -440,3 +508,62 @@ async def test_mount_5xx_name_in_use_names_the_collision(mock_hmc):
     assert "readback completed" in message
     assert "'vtopt9' is already mapped" in message
     assert message.index("unmount-optical-media") < message.index(ADAPTER_LISTING)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "AtomID",
+        "PartitionUUID",
+        "outer",
+        "duplicate",
+        "nested",
+        "foreign id",
+        "foreign partition",
+        "unqualified entry",
+        "outside content",
+    ],
+)
+async def test_mapping_refuses_unverified_vios_identity_before_post(mock_hmc, fault):
+    body = vios_entry()
+    if fault in {"AtomID", "PartitionUUID"}:
+        body = body.replace(f"</{fault}>", f" </{fault}>")
+    elif fault == "nested":
+        body = body.replace("</AtomID>", "<extra/></AtomID>")
+    elif fault == "foreign id":
+        body = body.replace(
+            "<content>", f'<id xmlns="urn:foreign">{LPAR_UUID}</id><content>'
+        )
+    elif fault == "foreign partition":
+        body = body.replace("<PartitionUUID ", '<PartitionUUID xmlns="urn:foreign" ')
+    elif fault == "unqualified entry":
+        atom = 'xmlns="http://www.w3.org/2005/Atom"'
+        body = body.replace(
+            f"<entry {atom}><content>",
+            f"<entry><id {atom}>{LPAR_UUID}</id><content {atom}>",
+        )
+    elif fault == "outside content":
+        body = body.replace("<content>", "<content/>").replace("</content>", "")
+    else:
+        ids = (
+            f"<id>{LPAR_UUID}</id>" if fault == "outer" else f"<id>{VIOS_UUID}</id>" * 2
+        )
+        body = body.replace("<content>", ids + "<content>")
+    _, post = _routes(mock_hmc, _ok(body))
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="does not match"):
+            await _map(hmc)
+    assert not post.called
+
+
+@pytest.mark.asyncio
+async def test_mapping_accepts_atom_urn_without_optional_partition_uuid(mock_hmc):
+    body = vios_entry().replace(
+        f'<PartitionUUID kb="ROO">{VIOS_UUID}</PartitionUUID>', ""
+    )
+    body = body.replace("<content>", f"<id>urn:uuid:{VIOS_UUID}</id><content>")
+    _, post = _routes(mock_hmc, _ok(body))
+    async with HMCClient(make_config()) as hmc:
+        await _detach(hmc)
+    assert post.call_count == 1

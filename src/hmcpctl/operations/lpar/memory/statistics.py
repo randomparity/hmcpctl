@@ -7,6 +7,7 @@ import math
 import re
 from typing import Any, Literal, TypedDict
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_memory import LparMemoryStatisticsReset
 from hmcpctl.errors import HMCError
@@ -154,7 +155,7 @@ async def _context(hmc: HMCClient, system_uuid: str, selector: str) -> dict[str,
     if (
         not isinstance(observed, str)
         or not is_uuid(observed)
-        or observed.lower() != uuid.lower()
+        or resource_uuid_key(observed) != resource_uuid_key(uuid)
     ):
         raise ValueError("Statistics partition identity differs from contained UUID")
     resource = resource_container(entry, "Resource")
@@ -168,10 +169,9 @@ async def _context(hmc: HMCClient, system_uuid: str, selector: str) -> dict[str,
     if system is None:
         raise ValueError("Statistics managed system detail is unavailable")
     observed_system = system.get("UUID")
-    if (
-        not isinstance(observed_system, str)
-        or observed_system.lower() != system_uuid.lower()
-    ):
+    if not isinstance(observed_system, str) or resource_uuid_key(
+        observed_system
+    ) != resource_uuid_key(system_uuid):
         raise ValueError("Statistics managed system identity differs")
     system_resource = resource_container(system, "Resource")
     summaries = await hmc.list_system_summaries()
@@ -186,7 +186,8 @@ async def _context(hmc: HMCClient, system_uuid: str, selector: str) -> dict[str,
         not isinstance(system_name, str)
         or not system_name
         or any(not isinstance(uuid, str) or not is_uuid(uuid) for uuid in named)
-        or {str(uuid).lower() for uuid in named} != {system_uuid.lower()}
+        or {resource_uuid_key(uuid) for uuid in named}
+        != {resource_uuid_key(system_uuid)}
         or _text(system_resource.get("SystemName"), "SystemName") != system_name
     ):
         raise ValueError("Statistics managed system has no matching unique CLI name")
@@ -211,9 +212,9 @@ async def _context(hmc: HMCClient, system_uuid: str, selector: str) -> dict[str,
 
 def _identity(context: dict[str, Any]) -> tuple[object, ...]:
     return (
-        context["system_uuid"].lower(),
+        resource_uuid_key(context["system_uuid"]),
         context["system_name"],
-        context["uuid"].lower(),
+        resource_uuid_key(context["uuid"]),
         context["name"],
         context["native_id"],
         context["kind"],

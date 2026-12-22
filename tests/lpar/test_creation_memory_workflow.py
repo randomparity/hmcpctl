@@ -1664,3 +1664,22 @@ async def test_uncertain_memory_creation_preserves_tls_reconciliation_failure(
     assert "stamp" not in b.events and "apply" not in b.events
     b.hmc.delete_logical_partition.assert_not_called()
     b.hmc.delete_vios.assert_not_called()
+
+
+async def test_provider_case_preserved_on_detail_and_ignored_in_membership(
+    memory_target,
+):
+    b = memory_target
+    b.providers[0]["UUID"] = PRIMARY.upper()
+    b.pools[0]["Resource"]["PagingServicePartitionOne"] = link(PRIMARY.upper())
+    result = await admit(b)
+    assert result.primary[0].name == b.providers[0]["Resource"]["PartitionName"]
+    assert "read:/rest/api/uom/VirtualIOServer/" + PRIMARY.upper() in b.events
+
+
+async def test_padded_atom_id_cannot_prove_membership(memory_target):
+    b = memory_target
+    b.providers[0]["UUID"] = PRIMARY + " "
+    with pytest.raises(ValueError):
+        await create(b)
+    assert not b.created

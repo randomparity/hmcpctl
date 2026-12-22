@@ -73,22 +73,6 @@ async def test_list_and_delete_adapter_delegate_to_child_resources(
             "VirtualFibreChannelClientAdapter",
             "VirtualFibreChannelClientAdapter",
         ),
-        (
-            AdaptersMixin.add_network_adapter,
-            (
-                "lpar-1",
-                ClientNetworkAdapterSpec(
-                    port_vlan_id=200,
-                    slot_number=4,
-                    virtual_switch_id=0,
-                    tagged=True,
-                    mac_address="020000000001",
-                ),
-            ),
-            {},
-            "ClientNetworkAdapter",
-            "ClientNetworkAdapter",
-        ),
     ],
 )
 async def test_add_adapter_builds_document_and_creates_child(

@@ -7,6 +7,7 @@ from typing import Any, Literal, TypedDict, cast
 
 import asyncssh
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_processors import (
     PROCESSOR_NUMERIC_TOKEN_BYTES,
@@ -56,7 +57,9 @@ class ProcessorMoveResult(TypedDict):
 async def _read_endpoint(
     hmc: HMCClient, system_uuid: str, system_name: str, selector: str
 ) -> _Peer:
-    if (await resolve_system_uuid(hmc, system_name)).lower() != system_uuid.lower():
+    if resource_uuid_key(
+        await resolve_system_uuid(hmc, system_name)
+    ) != resource_uuid_key(system_uuid):
         raise ValueError("Processor move CLI system identity changed")
     kind, uuid = await contained_partition(hmc, system_uuid, selector)
     read = hmc.get_vios if kind == "VirtualIOServer" else hmc.get_logical_partition
@@ -77,7 +80,9 @@ async def _read_endpoint(
 
 
 def _same_identity(left: _Peer, right: _Peer) -> bool:
-    return left[0] == right[0] and left[1]["uuid"].lower() == right[1]["uuid"].lower()
+    return left[0] == right[0] and resource_uuid_key(
+        left[1]["uuid"]
+    ) == resource_uuid_key(right[1]["uuid"])
 
 
 def _same_evidence(left: _Peer, right: _Peer) -> bool:
@@ -238,7 +243,7 @@ def _postconditions(
     ):
         if before[key] != after[key]:
             raise ValueError("Processor move readback identity, state or mode changed")
-    if before["uuid"].lower() != after["uuid"].lower():
+    if resource_uuid_key(before["uuid"]) != resource_uuid_key(after["uuid"]):
         raise ValueError("Processor move readback UUID changed")
     actual: processors._ProcessorQuantities = {
         "processors": after.get("current_processors"),
@@ -396,10 +401,9 @@ async def move_lpar_processors(
         )
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     system_name = await system_name_from_uuid(hmc, system_uuid)
-    if (
-        not system_name
-        or (await resolve_system_uuid(hmc, system_name)).lower() != system_uuid.lower()
-    ):
+    if not system_name or resource_uuid_key(
+        await resolve_system_uuid(hmc, system_name)
+    ) != resource_uuid_key(system_uuid):
         raise ValueError("Processor move system has no unique CLI name")
     peers = [
         await _read_endpoint(hmc, system_uuid, system_name, selector)
@@ -407,7 +411,7 @@ async def move_lpar_processors(
     ]
     source, destination = (p[1] for p in peers)
     if (
-        source["uuid"].lower() == destination["uuid"].lower()
+        resource_uuid_key(source["uuid"]) == resource_uuid_key(destination["uuid"])
         or source["partition_id"] == destination["partition_id"]
     ):
         raise ValueError("Processor move requires distinct endpoints")
@@ -422,7 +426,7 @@ async def move_lpar_processors(
     system = await hmc.get_managed_system(system_uuid) or {}
     capacities = [processors._capacity(system, p[1]) for p in peers]
     if any(
-        str(c["uuid"]).lower() != system_uuid.lower() or c["name"] != system_name
+        c["system_key"] != resource_uuid_key(system_uuid) or c["name"] != system_name
         for c in capacities
     ):
         raise ValueError("Processor move system capacity identity differs")
@@ -432,12 +436,14 @@ async def move_lpar_processors(
     ]
     fresh_system = await hmc.get_managed_system(system_uuid) or {}
     fresh_capacities = [processors._capacity(fresh_system, p[1]) for p in fresh]
-    if any(not _same_evidence(a, b) for a, b in zip(peers, fresh, strict=True)) or any(
-        {**a, "uuid": str(a["uuid"]).lower()} != {**b, "uuid": str(b["uuid"]).lower()}
-        for a, b in zip(capacities, fresh_capacities, strict=True)
+    if (
+        any(not _same_evidence(a, b) for a, b in zip(peers, fresh, strict=True))
+        or capacities != fresh_capacities
     ):
         raise ValueError("Processor move decision changed; nothing was sent")
-    if (await resolve_system_uuid(hmc, system_name)).lower() != system_uuid.lower():
+    if resource_uuid_key(
+        await resolve_system_uuid(hmc, system_name)
+    ) != resource_uuid_key(system_uuid):
         raise ValueError("Processor move system changed; nothing was sent")
     for _, before in fresh:
         await authorize_lpar_mutation(

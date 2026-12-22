@@ -8,6 +8,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- type annotations only
 
 import httpx
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.client_storage import lpar_uuid_from_href
 from hmcpctl.client.inventory import (
     _INVALID,
@@ -27,7 +28,6 @@ from hmcpctl.client.volume_group_inventory import (
 )
 from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
 from hmcpctl.errors import HMCError
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import element_to_dict, localname, require_element_content
 
 
@@ -85,7 +85,7 @@ def _client(row: Element, request: str, system: str) -> str:
     if (
         not is_uuid(client)
         or path != _path(urlsplit(href).path)
-        or (lpar_uuid_from_href(href) or "").casefold() != client
+        or resource_uuid_key(lpar_uuid_from_href(href)) != client
     ):
         raise ValueError("Invalid or conflicting mapping client identity")
     return client
@@ -291,7 +291,7 @@ def optical_mappings(
     try:
         [(node, entry)] = _observations(response, "VirtualIOServer", collection=False)
         system = parent_system(entry["Resource"])
-        if scope and scope.casefold() != system:
+        if scope and resource_uuid_key(scope) != system:
             raise ValueError("Conflicting VIOS parent")
         if (
             server_name is not None
@@ -306,7 +306,7 @@ def optical_mappings(
             owners,
             vios,
             vios_id,
-            selected=client.casefold() if client else None,
+            selected=resource_uuid_key(client) if client else None,
             partition_id=partition_id,
         )
     except _INVALID as error:

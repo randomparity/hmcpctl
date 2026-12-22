@@ -1199,3 +1199,24 @@ async def test_power_on_profile_advisory_fingerprint_failure_prevents_submission
     assert caught.value is failure
     hmc.submit_job.assert_not_awaited()
     assert hmc.list_child.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_profile_containment_does_not_coerce_non_string_evidence():
+    from uuid import UUID
+
+    hmc = _power_client()
+    hmc.list_child.return_value = [{"UUID": UUID(PROFILE_UUID)}]
+    with (
+        patch(
+            "hmcpctl.operations.lpar.activation.resolve_lpar_uuid",
+            return_value=LPAR_UUID,
+        ),
+        pytest.raises(ValueError),
+    ):
+        await submit_power_on_lpar(
+            hmc,
+            LPAR_UUID,
+            activation=PowerOnActivation(partition_profile_uuid=PROFILE_UUID),
+        )
+    hmc.submit_job.assert_not_awaited()

@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -224,3 +225,43 @@ def test_guarded_atom_link_requires_namespace_and_relation(fault):
         del link.attrib["rel"]
     with pytest.raises(HMCError, match="link"):
         parsed_inventory(ET.tostring(root), REQUEST, "VolumeGroup")
+
+
+@pytest.mark.parametrize("field", ["AtomID", "PartitionUUID"])
+@pytest.mark.parametrize("invalid", [*INVALID_UUIDS, NIL])
+def test_guarded_vios_refuses_invalid_or_conflicting_identity(field, invalid):
+    from hmcpctl.client.volume_group_inventory import parsed_inventory
+
+    root = DET.fromstring(
+        capture("rest-vios-entry")
+        .replace(VIOS.upper().encode(), MIXED.encode())
+        .replace(VIOS.encode(), MIXED.encode())
+    )
+    root.find(".//{*}" + field).text = invalid
+    request = f"https://hmc.test/rest/api/uom/VirtualIOServer/{MIXED.lower()}"
+    with pytest.raises(HMCError):
+        parsed_inventory(ET.tostring(root), request, "VirtualIOServer")
+
+
+@pytest.mark.parametrize("prefix", ["urn:uuid: ", "urn:uuid:urn:uuid:"])
+def test_guarded_vios_refuses_invalid_identity_inside_atom_urn(prefix):
+    from hmcpctl.client.volume_group_inventory import parsed_inventory
+
+    root = DET.fromstring(capture("rest-vios-entry"))
+    root.find("{*}id").text = prefix + VIOS
+    request = f"https://hmc.test/rest/api/uom/VirtualIOServer/{VIOS}"
+    with pytest.raises(HMCError):
+        parsed_inventory(ET.tostring(root), request, "VirtualIOServer")
+
+
+def test_guarded_vios_preserves_atom_and_bare_identity_spelling():
+    from hmcpctl.client.volume_group_inventory import parsed_inventory
+
+    root = DET.fromstring(capture("rest-vios-entry"))
+    root.find("{*}id").text = f" urn:uuid:{VIOS} "
+    root.find(".//{*}PartitionUUID").text = VIOS
+    request = f"https://hmc.test/rest/api/uom/VirtualIOServer/{VIOS}"
+    ((node, entry),) = parsed_inventory(ET.tostring(root), request, "VirtualIOServer")
+    assert entry["UUID"] == VIOS
+    ((_, bare),) = parsed_inventory(ET.tostring(node), request, "VirtualIOServer")
+    assert bare["UUID"] == VIOS.upper()

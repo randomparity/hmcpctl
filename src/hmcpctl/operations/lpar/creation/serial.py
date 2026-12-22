@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from ...._resource_uuid import is_uuid, resource_uuid_key
 from ....documents.lpar_serial import (
     VirtualSerialAdapter,
     serial_integer,
@@ -12,10 +13,10 @@ from ....documents.lpar_serial import (
     validate_serial_input,
 )
 from ....errors import HMCError, HMCTLSFingerprintError
-from ....resource_identity import is_uuid
 from ....ssh.lpar import resolve_system_cli_name
 from ....ssh.lpar_serial import SerialProfile, read_serial_profile
 from ....xmlutil import leaf_text
+from ..configuration import checked_partition_resource
 from ..ownership import authorize_lpar_ownership_description
 from ..workflow_contract import WorkflowStep
 
@@ -66,7 +67,7 @@ def _number(value: object, label: str) -> int:
     return int(text)
 
 
-def _target(kind: PartitionKind, entry: object) -> SerialTarget:
+def _target(kind: PartitionKind, entry: object, system_uuid: str) -> SerialTarget:
     if not isinstance(entry, dict) or entry.get("ResourceType") != kind:
         raise ValueError(
             "serial partition resource kind is unavailable or inconsistent"
@@ -74,6 +75,7 @@ def _target(kind: PartitionKind, entry: object) -> SerialTarget:
     uuid, resource = entry.get("UUID"), entry.get("Resource")
     if not isinstance(uuid, str) or not is_uuid(uuid) or not isinstance(resource, dict):
         raise ValueError("serial partition identity is unavailable or malformed")
+    checked_partition_resource(entry, kind, uuid, system_uuid)
     name = serial_name(leaf_text(resource.get("PartitionName")))
     native = _number(resource.get("PartitionID"), "partition ID")
     io = resource.get("PartitionIOConfiguration", {})
@@ -100,9 +102,9 @@ async def _inventory(hmc: HMCClient, system: str) -> tuple[SerialTarget, ...]:
             raise ValueError(
                 "serial partition inventory is malformed or exceeds 10000 rows"
             )
-        targets.extend(_target(kind, entry) for entry in rows)
+        targets.extend(_target(kind, entry, system) for entry in rows)
     for values in (
-        [t.uuid.casefold() for t in targets],
+        [resource_uuid_key(t.uuid) for t in targets],
         [t.name for t in targets],
         [t.partition_id for t in targets],
     ):
@@ -114,17 +116,17 @@ async def _inventory(hmc: HMCClient, system: str) -> tuple[SerialTarget, ...]:
 def _same_identity(left: SerialTarget, right: SerialTarget) -> bool:
     return (
         left.kind == right.kind
-        and left.uuid.casefold() == right.uuid.casefold()
+        and resource_uuid_key(left.uuid) == resource_uuid_key(right.uuid)
         and left.name == right.name
         and left.partition_id == right.partition_id
     )
 
 
 async def _read_target(
-    hmc: HMCClient, target: SerialTarget
+    hmc: HMCClient, target: SerialTarget, system_uuid: str
 ) -> tuple[SerialTarget, dict[str, Any]]:
     entry = await hmc.get_uom(target.kind, target.uuid)
-    observed = _target(target.kind, entry)
+    observed = _target(target.kind, entry, system_uuid)
     if not _same_identity(target, observed):
         raise ValueError("serial contained partition and resource read disagree")
     if observed.maximum is None or observed.maximum < 2:
@@ -141,10 +143,10 @@ async def _read_target(
 
 
 async def read_owned_target(
-    hmc: HMCClient, system_name: str, target: SerialTarget
+    hmc: HMCClient, system_name: str, target: SerialTarget, system_uuid: str
 ) -> SerialTarget:
     """Read a contained peer fresh and authorize it under the ownership policy."""
-    observed, resource_entry = await _read_target(hmc, target)
+    observed, resource_entry = await _read_target(hmc, target, system_uuid)
     description = leaf_text(resource_entry["Resource"].get("Description", ""))
     if not isinstance(description, str):
         raise ValueError(  # noqa: TRY004 — malformed HMC data, refused as ValueError
@@ -215,9 +217,11 @@ async def admit_serial_creation(
                 if adapter.remote_slot == adapter.local_slot:
                     raise ValueError("serial same partition and same slot is invalid")
             else:
-                key = peer.uuid.casefold()
+                key = resource_uuid_key(peer.uuid)
                 if key not in cache:
-                    cache[key] = await read_owned_target(hmc, system_name, peer)
+                    cache[key] = await read_owned_target(
+                        hmc, system_name, peer, system_uuid
+                    )
                 peer = cache[key]
             if adapter.remote_slot is not None and (
                 peer.maximum is None or adapter.remote_slot >= peer.maximum
@@ -232,7 +236,7 @@ async def admit_serial_creation(
         pending,
         adapters,
         tuple(peers),
-        frozenset(t.uuid.casefold() for t in inventory),
+        frozenset(resource_uuid_key(t.uuid) for t in inventory),
         declared_families,
     )
 
@@ -241,9 +245,9 @@ async def confirm_serial_created(
     hmc: HMCClient, admission: CreatedScope, candidate: object
 ) -> dict[str, Any]:
     """Confirm fresh contained local identity independently of submission's reply."""
-    target = _target(admission.pending.kind, candidate)
+    target = _target(admission.pending.kind, candidate, admission.system_uuid)
     if (
-        target.uuid.casefold() in admission.preexisting
+        resource_uuid_key(target.uuid) in admission.preexisting
         or target.name != admission.pending.name
         or admission.pending.partition_id is not None
         and target.partition_id != admission.pending.partition_id
@@ -252,10 +256,14 @@ async def confirm_serial_created(
             "serial created identity is old or differs from requested identity"
         )
     inventory = await _inventory(hmc, admission.system_uuid)
-    matches = [t for t in inventory if t.uuid.casefold() == target.uuid.casefold()]
+    matches = [
+        t
+        for t in inventory
+        if resource_uuid_key(t.uuid) == resource_uuid_key(target.uuid)
+    ]
     if len(matches) != 1 or not _same_identity(target, matches[0]):
         raise ValueError("serial created identity is not contained in selected system")
-    _, entry = await _read_target(hmc, matches[0])
+    _, entry = await _read_target(hmc, matches[0], admission.system_uuid)
     return entry
 
 
@@ -362,7 +370,7 @@ async def serial_creation_step(
         return WorkflowStep("virtual_serial_adapters", "error", result)
     try:
         entry = await confirm_serial_created(hmc, admission, created)
-        local = _target(admission.pending.kind, entry)
+        local = _target(admission.pending.kind, entry, admission.system_uuid)
         if local.maximum != admission.pending.maximum:
             raise ValueError("serial created maximum differs from requested maximum")
         observed = await _profile(hmc, admission, local, "default_profile")
@@ -387,18 +395,18 @@ async def serial_creation_step(
             )
         result["configuration"] = "verified"
         inventory = await _inventory(hmc, admission.system_uuid)
-        cache = {local.uuid.casefold(): observed}
+        cache = {resource_uuid_key(local.uuid): observed}
         for pair, request, peer in zip(
             result["pairs"], admission.adapters, resolved, strict=True
         ):
             status = "unbound"
             if peer is not None:
-                key = peer.uuid.casefold()
+                key = resource_uuid_key(peer.uuid)
                 if key not in cache:
                     matches = [t for t in inventory if _same_identity(t, peer)]
                     if len(matches) != 1:
                         raise ValueError("serial selected peer is no longer contained")
-                    fresh, _ = await _read_target(hmc, peer)
+                    fresh, _ = await _read_target(hmc, peer, admission.system_uuid)
                     cache[key] = await _profile(
                         hmc, admission, fresh, fresh.profile_name
                     )

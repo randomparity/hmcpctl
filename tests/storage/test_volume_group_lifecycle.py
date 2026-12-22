@@ -15,6 +15,8 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import MIXED
+from storage.volume_group_fixtures import feed, serialized
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
@@ -75,16 +77,29 @@ def _routes(mock_hmc, feed: str, *, etag: str | None = ETAG):
     return mock_hmc.post(VG_PATH).mock(return_value=httpx.Response(200, text=feed))
 
 
-def _vios_routes(mock_hmc):
+def _with_system(document: str, system: str) -> str:
+    link = f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{system}"/>'
+    return document.replace("<FreeSpace ", link + "<FreeSpace ")
+
+
+def _vios_routes(mock_hmc, *, system=OTHER_VG, free_other=False):
     path = f"/rest/api/uom/VirtualIOServer/{VIOS}"
+    vios = _mapping_feed().replace(OTHER_VG, system)
+    if free_other:
+        free = _pv("other").replace(
+            "false</AvailableForUsage>",
+            "true</AvailableForUsage><IsFibreChannelBacked>false</IsFibreChannelBacked>"
+            "<IsISCSIBacked>false</IsISCSIBacked>",
+        )
+        vios = vios.replace(_pv("other"), free)
     mock_hmc.get(url__eq="https://hmc.test" + path).mock(
-        return_value=httpx.Response(200, text=_mapping_feed())
+        return_value=httpx.Response(200, text=vios)
     )
-    mock_hmc.get(f"/rest/api/uom/ManagedSystem/{OTHER_VG}/VirtualIOServer").mock(
-        return_value=httpx.Response(200, text=_mapping_feed())
+    mock_hmc.get(f"/rest/api/uom/ManagedSystem/{system}/VirtualIOServer").mock(
+        return_value=httpx.Response(200, text=vios)
     )
     mock_hmc.get(path + "?group=ViosSCSIMapping").mock(
-        return_value=httpx.Response(200, text=_mapping_feed())
+        return_value=httpx.Response(200, text=vios)
     )
 
 
@@ -803,6 +818,56 @@ async def test_client_rejects_ambiguous_post_document(mock_hmc):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["extend", "reduce"])
+@pytest.mark.parametrize("phase", ["final", "readback", "appears", "disappears"])
+async def test_membership_checks_system_at_each_read(mock_hmc, operation, phase):
+    extending = operation == "extend"
+    _vios_routes(mock_hmc, system=MIXED, free_other=extending)
+    before, after = _feed("member"), _feed("member", "other")
+    if not extending:
+        before, after = after, before
+    detail = _with_system(before, MIXED.upper()) if phase == "disappears" else before
+    final = before
+    if phase == "final":
+        final = _with_system(before, OTHER_VG)
+    elif phase == "appears":
+        final = _with_system(before, MIXED.lower())
+    if phase == "readback":
+        after = _with_system(after, OTHER_VG)
+    mock_hmc.get(VGS_PATH).respond(200, text=before)
+    reads = mock_hmc.get(VG_PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=detail),
+            httpx.Response(200, text=final, headers={"ETag": ETAG}),
+            httpx.Response(200, text=after),
+        ]
+    )
+    post = mock_hmc.post(VG_PATH).respond(200, text=after)
+    async with HMCClient(make_config()) as hmc:
+        change = (
+            hmc.extend_volume_group(VIOS, VG, ["other"])
+            if extending
+            else hmc.reduce_volume_group(VIOS, VG, "other")
+        )
+        if phase == "final":
+            with pytest.raises(HMCError, match="Conflicting VolumeGroup parent"):
+                await change
+            assert reads.call_count == 2
+            assert not post.called
+            return
+        if phase == "readback":
+            with pytest.raises(
+                HMCError,
+                match="unverified after the write.*Conflicting VolumeGroup parent",
+            ):
+                await change
+        else:
+            await change
+    assert post.call_count == 1
+    assert reads.call_count == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("malformation", ["physical target", "claimed adapter"])
 async def test_delete_refuses_incomplete_backing(malformation):
     row: dict[str, Any] = {"ServerAdapter": {"AdapterName": "vhost01"}}
@@ -919,6 +984,7 @@ async def test_client_refuses_invalid_names_before_io(mock_hmc, names):
         "missing inventory",
         "mapped",
         "hidden group",
+        "wrong group system",
         "hidden mapping",
         "unrelated name",
         "consistent projection",
@@ -960,6 +1026,10 @@ async def test_san_extend_verifies_same_device_across_vios(monkeypatch, peer_sta
     }
     if peer_status in ("hidden group", "hidden mapping", "unrelated name"):
         peer["Resource"]["PhysicalVolumes"] = {"PhysicalVolume": _free("other-pv")}
+    if peer_status == "wrong group system":
+        peer["Resource"]["PhysicalVolumes"] = {
+            "PhysicalVolume": _free("other-pv", "false")
+        }
     peer["Resource"]["PartitionUUID"] = OTHER_VG
     peer["Resource"]["PartitionType"] = "Virtual IO Server"
     peer["Resource"]["PartitionName"] = "peer-vios"
@@ -978,6 +1048,12 @@ async def test_san_extend_verifies_same_device_across_vios(monkeypatch, peer_sta
     async def groups(uuid):
         if uuid == VIOS:
             return [hmc.group]
+        if peer_status == "wrong group system":
+            group = _group(pvs=("other-pv",))
+            group["Resource"]["AssociatedManagedSystem"] = {
+                "href": f"/rest/api/uom/ManagedSystem/{MIXED}"
+            }
+            return [group]
         if peer_status == "hidden group":
             group = _group(pvs=("hidden-member",))
             group["Resource"]["PhysicalVolumes"]["PhysicalVolume"][0][
@@ -1499,11 +1575,96 @@ async def test_independent_group_cannot_claim_selected_backing(operation, field)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "duplicate",
+        "missing survivor",
+        "retained backing",
+        "wrong listing",
+        "wrong detail",
+        "wrong listing system",
+        "wrong detail system",
+        "wrong survivor system",
+    ],
+)
+async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case):
+    system = "b" + MIXED[1:]
+    group = "c" + MIXED[1:]
+    survivor = group.lower() if case == "duplicate" else "d" + MIXED[1:]
+    path = f"/rest/api/uom/VirtualIOServer/{MIXED}"
+    peers = f"/rest/api/uom/ManagedSystem/{system}/VirtualIOServer"
+    groups = path + "/VolumeGroup"
+    detail = f"{groups}/{group}"
+    vios = _mapping_feed().replace(VIOS, MIXED.upper()).replace(OTHER_VG, system)
+    mock_hmc.get(url__eq="https://hmc.test" + path).respond(200, text=vios)
+    mock_hmc.get(peers).respond(200, text=vios)
+    mock_hmc.get(path + "?group=ViosSCSIMapping").respond(200, text=vios)
+    target = _feed("hdisk-R1").replace(VG, group)
+    owner_path = path.replace(MIXED, MIXED.upper())
+    owner = f'<AssociatedVirtualIOServer rel="related" href="{owner_path}"/>'
+    target = target.replace("<FreeSpace ", owner + "<FreeSpace ")
+    other = _feed("other").replace(VG, survivor).replace("vg-R1", "neighbor")
+    if case == "wrong listing system":
+        target = _with_system(target, MIXED)
+    elif case == "success":
+        target = _with_system(target, system.upper())
+    before = feed(
+        groups,
+        serialized(DET.fromstring(target)[0]),
+        serialized(DET.fromstring(other)[0]),
+    )
+    if case == "wrong listing":
+        before = before.replace(MIXED.upper(), survivor)
+    elif case == "wrong detail":
+        target = target.replace(MIXED.upper(), survivor)
+    elif case == "wrong listing system":
+        target = target.replace(MIXED, system)
+    elif case == "wrong detail system":
+        target = _with_system(target, MIXED)
+    after = other.replace(survivor, survivor.upper())
+    if case == "missing survivor":
+        after = feed(groups)
+    elif case == "retained backing":
+        after = after.replace("neighbor", "vg-R1")
+    elif case == "wrong survivor system":
+        after = _with_system(after, MIXED)
+    mock_hmc.get(groups).mock(
+        side_effect=[httpx.Response(200, text=before), httpx.Response(200, text=after)]
+    )
+    mock_hmc.get(detail).respond(200, text=target.replace(group, group.lower()))
+    delete = mock_hmc.delete(detail).respond(204)
+    async with HMCClient(make_config()) as hmc:
+        if case == "success":
+            await hmc.delete_volume_group(
+                MIXED, group.upper(), acknowledge_data_loss=True
+            )
+        else:
+            message = {
+                "duplicate": "duplicate UUID",
+                "wrong listing": "Conflicting AssociatedVirtualIOServer",
+                "wrong detail": "Conflicting AssociatedVirtualIOServer",
+                "wrong listing system": "Conflicting VolumeGroup parent",
+                "wrong detail system": "Conflicting VolumeGroup parent",
+                "wrong survivor system": "unverified after the DELETE.*Conflicting VolumeGroup parent",
+                "missing survivor": "missing previously listed",
+                "retained backing": "selected group backing",
+            }[case]
+            with pytest.raises(HMCError, match=message):
+                await hmc.delete_volume_group(
+                    MIXED, group.upper(), acknowledge_data_loss=True
+                )
+    assert delete.call_count == (
+        case
+        in {"success", "missing survivor", "retained backing", "wrong survivor system"}
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("top_level", [True, False])
 async def test_requested_vios_preserves_inventory_spelling(top_level):
     from unittest.mock import AsyncMock
-
-    from resource_uuid_cases import MIXED
 
     from hmcpctl.operations.storage.volume_groups import _target
 

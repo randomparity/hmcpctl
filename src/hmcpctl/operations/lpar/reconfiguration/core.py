@@ -21,13 +21,16 @@ from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
-from hmcpctl._resource_uuid import ResourceUUID
+from hmcpctl._resource_uuid import ResourceUUID, is_uuid, resource_uuid_key
+from hmcpctl.client.volume_group_lifecycle import group_system
+from hmcpctl.documents.storage import entry_identity
 from hmcpctl.errors import (
     HMCError,
     HMCTLSFingerprintError,
     HMCValidationError,
     LparUpdateError,
 )
+from hmcpctl.operations.lpar.configuration import checked_partition_resource
 from hmcpctl.operations.lpar.memory.bounds import require_memory_within_selected_system
 from hmcpctl.operations.lpar.profiles import persist as profile_persist
 from hmcpctl.operations.lpar.profiles.core import (
@@ -262,7 +265,9 @@ class DiskPatch(BaseModel):
     def _distinct(self) -> DiskPatch:
         if not self.add and not self.detach:
             raise ValueError("disks needs at least one add or detach")
-        pairs = [(d.vios_uuid.lower(), d.name) for d in (*self.add, *self.detach)]
+        pairs = [
+            (resource_uuid_key(d.vios_uuid), d.name) for d in (*self.add, *self.detach)
+        ]
         if len(set(pairs)) != len(pairs):
             raise ValueError("disks names the same VIOS and disk name twice")
         return self
@@ -367,7 +372,7 @@ def disk_vios_uuids(patch: ReconfigurePatch, tool: str) -> tuple[str, ...]:
         if tool in DISK_DETACH_TOOLS
         else []
     )
-    return tuple(dict.fromkeys(item.vios_uuid.lower() for item in items))
+    return tuple(dict.fromkeys(resource_uuid_key(item.vios_uuid) for item in items))
 
 
 # ---------------------------------------------------------------------------
@@ -776,10 +781,16 @@ async def _disk_plan(
             f"a disk detach from activated LPAR {lpar_uuid} removes a disk the guest may "
             "be using; pass allow_disruption=true"
         )
-    vioses = dict.fromkeys(d.vios_uuid.lower() for d in (*disks.add, *disks.detach))
-    for vios_uuid in vioses:
+    vioses: dict[str, str] = {}
+    for disk in (*disks.add, *disks.detach):
+        vioses.setdefault(resource_uuid_key(disk.vios_uuid), disk.vios_uuid)
+    for key, vios_uuid in vioses.items():
         try:
-            await resolve_vios_uuid(hmc, vios_uuid, system_name_or_uuid=system_uuid)
+            observed = await resolve_vios_uuid(
+                hmc, vios_uuid, system_name_or_uuid=system_uuid
+            )
+            if resource_uuid_key(observed) != key:
+                raise ValueError("VIOS resolution changed")
         except (HMCError, ValueError, LookupError) as exc:
             raise OperationFailed(
                 f"VIOS {vios_uuid} is not on managed system {system_uuid}, or could not "
@@ -788,7 +799,7 @@ async def _disk_plan(
     claimed: dict[str, int] = {}
     try:
         adds = [
-            await _planned_add(hmc, item, index, claimed)
+            await _planned_add(hmc, item, index, claimed, system_uuid)
             for index, item in enumerate(disks.add)
         ]
         detaches = [
@@ -808,19 +819,26 @@ async def _disk_plan(
 
 
 async def _planned_add(
-    hmc: HMCClient, item: DiskAdd, index: int, claimed: dict[str, int]
+    hmc: HMCClient, item: DiskAdd, index: int, claimed: dict[str, int], system_uuid: str
 ) -> DiskAddPlan:
     """One add, checked; *claimed* sums the MiB earlier adds take from each group."""
-    vios_uuid, vg_uuid = item.vios_uuid.lower(), item.vg_uuid.lower()
+    vios_uuid, vg_uuid = item.vios_uuid, item.vg_uuid
+    key = resource_uuid_key(vg_uuid)
     groups = await hmc.list_volume_groups(vios_uuid)
-    group = [g for g in groups if str(g.get("UUID") or "").lower() == vg_uuid]
-    if not group:
+    group_system(groups, system_uuid)
+    group = [
+        g
+        for g in groups
+        if entry_identity(g, "VolumeGroup") == key
+        and resource_uuid_key(g.get("UUID")) == key
+    ]
+    if len(group) != 1:
         raise OperationFailed(
             f"disks.add[{index}]: volume group {vg_uuid} is not on VIOS {vios_uuid}"
         )
-    claimed[vg_uuid] = claimed.get(vg_uuid, 0) + item.capacity_mib
+    claimed[key] = claimed.get(key, 0) + item.capacity_mib
     free = volume_group(group[0]).free_space_gib
-    if free is not None and free * 1024 < claimed[vg_uuid]:
+    if free is not None and free * 1024 < claimed[key]:
         raise OperationFailed(
             f"disks.add[{index}]: volume group {vg_uuid} has {free} GiB free, less than "
             "the patch's adds to it need"
@@ -841,8 +859,12 @@ async def _planned_add(
 async def _planned_detach(
     hmc: HMCClient, item: DiskDetach, index: int, lpar_uuid: str
 ) -> DiskDetachPlan:
-    vios_uuid = item.vios_uuid.lower()
-    ids = _mapping_ids(await hmc.list_storage_mappings(vios_uuid), item.name, lpar_uuid)
+    vios_uuid = item.vios_uuid
+    ids = _mapping_ids(
+        await hmc.list_storage_mappings(vios_uuid),
+        item.name,
+        resource_uuid_key(lpar_uuid),
+    )
     if len(ids) != 1 or not ids[0]:
         raise OperationFailed(
             f"disks.detach[{index}]: VIOS {vios_uuid} has {len(ids)} identifiable "
@@ -871,7 +893,9 @@ def _disk_changes(disks: DiskPlan, active: bool) -> list[dict[str, Any]]:
             "field": "disks.add",
             "before": None,
             "after": {
-                k: add[k] for k in ("vios_uuid", "vg_uuid", "name", "capacity_mib")
+                **add,
+                "vios_uuid": resource_uuid_key(add["vios_uuid"]),
+                "vg_uuid": resource_uuid_key(add["vg_uuid"]),
             },
             "applied": applied,
             "reason": None,
@@ -881,7 +905,10 @@ def _disk_changes(disks: DiskPlan, active: bool) -> list[dict[str, Any]]:
     changes += [
         {
             "field": "disks.detach",
-            "before": {"vios_uuid": item["vios_uuid"], "name": item["name"]},
+            "before": {
+                "vios_uuid": resource_uuid_key(item["vios_uuid"]),
+                "name": item["name"],
+            },
             "after": None,
             "applied": applied,
             "reason": None,
@@ -899,22 +926,34 @@ def _disk_changes(disks: DiskPlan, active: bool) -> list[dict[str, Any]]:
 async def _resolve(hmc: HMCClient, system: str, lpar: str) -> tuple[str, str]:
     """Resolve and authorize the target (ADR 0011); refusals carry no selector."""
     try:
-        system_uuid = (await resolve_system_uuid(hmc, system)).lower()
+        system_uuid = await resolve_system_uuid(hmc, system)
+        system_key = resource_uuid_key(system_uuid)
+        if is_uuid(system) and resource_uuid_key(system) != system_key:
+            raise ValueError("Resolved another system")
         lpar_uuid = await resolve_and_authorize_lpar_mutation(
             hmc, lpar, ownership_override=False, system_name_or_uuid=system_uuid
         )
+        partition_key = resource_uuid_key(lpar_uuid)
+        if is_uuid(lpar) and resource_uuid_key(lpar) != partition_key:
+            raise ValueError("Resolved another partition")
     except (HMCError, ValueError, LookupError, PermissionError) as exc:
         raise OperationFailed(
             "the partition could not be resolved on its managed system, or the ADR 0011 "
             f"ownership check refused it ({type(exc).__name__}); see "
             "hmc_list_lpar_ownership"
         ) from exc
-    return system_uuid, lpar_uuid.lower()
+    return system_uuid, lpar_uuid
 
 
-async def _read_view(hmc: HMCClient, lpar_uuid: str) -> PartitionView:
+def _guard_keys(system_uuid: str, lpar_uuid: str) -> tuple[str, str]:
+    return resource_uuid_key(system_uuid), resource_uuid_key(lpar_uuid)
+
+
+async def _read_view(hmc: HMCClient, system_uuid: str, lpar_uuid: str) -> PartitionView:
     try:
-        return partition_view(await hmc.get_logical_partition(lpar_uuid))
+        entry = await hmc.get_logical_partition(lpar_uuid)
+        checked_partition_resource(entry, "LogicalPartition", lpar_uuid, system_uuid)
+        return partition_view(entry)
     except (HMCError, ValueError, TypeError) as exc:
         raise OperationFailed(
             f"LPAR {lpar_uuid} could not be read ({type(exc).__name__})"
@@ -1000,7 +1039,7 @@ async def _make_plan(
     *,
     authorized_media: InstallerMedia | None = None,
 ) -> ReconfigurationPlan:
-    view = await _read_view(hmc, lpar_uuid)
+    view = await _read_view(hmc, system_uuid, lpar_uuid)
     if patch.processors is not None:
         limits = await _processor_limits(hmc, system_uuid, view["dedicated"])
         if "count_limit" in limits:
@@ -1009,7 +1048,7 @@ async def _make_plan(
             view["floor"] = limits["floor"]
     if patch.name is not None:
         escape_xml(patch.name)
-        others = await _other_names(hmc, system_uuid, lpar_uuid)
+        others = await _other_names(hmc, system_uuid, lpar_uuid, view["name"])
         if patch.name != view["name"] and patch.name in others:
             raise OperationFailed(
                 f"another partition on managed system {system_uuid} already has the new name"
@@ -1113,18 +1152,26 @@ async def _network_plan(
     return planned
 
 
-async def _other_names(hmc: HMCClient, system_uuid: str, lpar_uuid: str) -> list[str]:
+async def _other_names(
+    hmc: HMCClient, system_uuid: str, lpar_uuid: str, name: str
+) -> list[str]:
+    selected = resource_uuid_key(lpar_uuid)
+    names = {selected: name}
     try:
-        entries = await hmc.list_logical_partitions(system_uuid)
-    except HMCError as exc:
+        for entry in await hmc.list_logical_partitions(system_uuid):
+            uuid = entry.get("UUID")
+            key = resource_uuid_key(uuid)
+            resource = checked_partition_resource(
+                entry, "LogicalPartition", uuid, system_uuid
+            )
+            current = _text(resource, "PartitionName")
+            if names.setdefault(key, current) != current:
+                raise ValueError("Conflicting partition names")
+    except (HMCError, ValueError) as exc:
         raise OperationFailed(
             f"the partition list could not be read ({type(exc).__name__})"
         ) from exc
-    return [
-        _text(entry.get("Resource") or {}, "PartitionName")
-        for entry in entries
-        if str(entry.get("UUID") or "").lower() != lpar_uuid
-    ]
+    return [value for key, value in names.items() if key != selected]
 
 
 def _profile_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
@@ -1207,7 +1254,9 @@ def _unmap_write(hmc: HMCClient, lpar_uuid: str, item: DiskDetachPlan) -> Write:
     async def write() -> Mapping[str, Any]:
         try:
             ids = _mapping_ids(
-                await hmc.list_storage_mappings(vios_uuid), item["name"], lpar_uuid
+                await hmc.list_storage_mappings(vios_uuid),
+                item["name"],
+                resource_uuid_key(lpar_uuid),
             )
         except (HMCError, ValueError, TypeError) as exc:
             raise EffectNotApplied(
@@ -1226,7 +1275,7 @@ def _unmap_write(hmc: HMCClient, lpar_uuid: str, item: DiskDetachPlan) -> Write:
             raise EffectNotApplied(
                 f"the detach of mapping {mapping_id} was refused before submission"
             ) from exc
-        return {"vios_uuid": vios_uuid, "mapping_id": mapping_id}
+        return {"vios_uuid": resource_uuid_key(vios_uuid), "mapping_id": mapping_id}
 
     return write
 
@@ -1243,8 +1292,8 @@ def _disk_write(hmc: HMCClient, add: DiskAddPlan) -> Write:
                 "submission"
             ) from exc
         return {
-            "vios_uuid": add["vios_uuid"],
-            "vg_uuid": add["vg_uuid"],
+            "vios_uuid": resource_uuid_key(add["vios_uuid"]),
+            "vg_uuid": resource_uuid_key(add["vg_uuid"]),
             "disk_name": add["name"],
             "capacity_mib": add["capacity_mib"],
         }
@@ -1262,7 +1311,10 @@ def _map_write(hmc: HMCClient, lpar_uuid: str, add: DiskAddPlan) -> Write:
             raise EffectNotApplied(
                 f"the mapping on VIOS {add['vios_uuid']} was refused before submission"
             ) from exc
-        return {"vios_uuid": add["vios_uuid"], "storage_name": add["name"]}
+        return {
+            "vios_uuid": resource_uuid_key(add["vios_uuid"]),
+            "storage_name": add["name"],
+        }
 
     return write
 
@@ -1369,9 +1421,13 @@ def _write_for(hmc: HMCClient, plan: ReconfigurationPlan, key: str, kind: str) -
 
 
 async def _apply(
-    ctx: OperationContext, hmc: HMCClient, plan: ReconfigurationPlan
+    ctx: OperationContext,
+    hmc: HMCClient,
+    plan: ReconfigurationPlan,
+    wire: ReconfigurationPlan | None = None,
 ) -> None:
-    lpar_uuid, system_uuid = plan["lpar_uuid"], plan["system_uuid"]
+    wire = wire or plan
+    lpar_uuid, system_uuid = wire["lpar_uuid"], wire["system_uuid"]
     for key, kind, target in _steps(plan):
         recorded = ctx.recorded(key)
         if recorded is not None and recorded.status == "applied":
@@ -1383,18 +1439,18 @@ async def _apply(
         # boot and media writes skip the basis (ADR 0321 Decision 4).
         await _resolve(hmc, system_uuid, lpar_uuid)
         if key == MEDIA_KEY:
-            require_detachable(await _read_view(hmc, lpar_uuid), lpar_uuid)
+            require_detachable(await _read_view(hmc, system_uuid, lpar_uuid), lpar_uuid)
         if key in (BOOT_KEY, MEDIA_KEY):
-            write = (boot_write if key == BOOT_KEY else media_write)(hmc, plan)
+            write = (boot_write if key == BOOT_KEY else media_write)(hmc, wire)
             await ctx.effect(key, kind, target, write)
             continue
-        if _stale(ctx, plan, await _read_view(hmc, lpar_uuid)):
+        if _stale(ctx, plan, await _read_view(hmc, system_uuid, lpar_uuid)):
             raise OperationFailed(
                 f"LPAR {lpar_uuid} changed since the plan was made (state, RMC, profile "
                 "sync, name or resources); this run wrote nothing, and the effects list "
                 "shows what earlier runs applied. Start a new request"
             )
-        write = _write_for(hmc, plan, key, kind)
+        write = _write_for(hmc, wire, key, kind)
         await ctx.effect(key, kind, target, write)
         if kind == DISK_KIND:
             _ledger(ctx, plan, _index(key))
@@ -1440,12 +1496,12 @@ async def _persist(
         await ctx.effect(
             SAVE_KEY,
             profile_persist.KIND,
-            profile_persist.target(lpar_uuid, name),
+            profile_persist.target(resource_uuid_key(lpar_uuid), name),
             reconcile_only,
         )
         return
     await _resolve(hmc, system_uuid, lpar_uuid)
-    view = await _read_view(hmc, lpar_uuid)
+    view = await _read_view(hmc, system_uuid, lpar_uuid)
     record, profile = await _default_profile(hmc, view, system_uuid, lpar_uuid)
     if record.name != name or _stale(ctx, plan, view):
         raise OperationFailed(
@@ -1456,7 +1512,7 @@ async def _persist(
     await ctx.effect(
         SAVE_KEY,
         profile_persist.KIND,
-        profile_persist.target(lpar_uuid, name),
+        profile_persist.target(resource_uuid_key(lpar_uuid), name),
         lambda: profile_persist.save_current_over(
             hmc,
             system_uuid,
@@ -1510,9 +1566,10 @@ async def _verify(
     """Poll until the profile and partition read what the plan wrote (Decision 7)."""
     want_profile, want_current = _expected(plan)
     lpar_uuid = plan["lpar_uuid"]
+    system_uuid = plan["system_uuid"]
     deadline = time.monotonic() + SETTLE_SECONDS
     while True:
-        view = await _read_view(hmc, lpar_uuid)
+        view = await _read_view(hmc, system_uuid, lpar_uuid)
         seen_profile: dict[str, int] = {}
         if want_profile:
             if plan["profile_name"] is None:
@@ -1588,8 +1645,8 @@ def _result(ctx: OperationContext, plan: ReconfigurationPlan) -> dict[str, Any]:
         save_attempted=saved is not None,
     )
     return {
-        "system_uuid": plan["system_uuid"],
-        "lpar_uuid": plan["lpar_uuid"],
+        "system_uuid": resource_uuid_key(plan["system_uuid"]),
+        "lpar_uuid": resource_uuid_key(plan["lpar_uuid"]),
         "profile_name": plan["profile_name"],
         "changes": plan["changes"],
         "activation": plan["activation"],
@@ -1642,7 +1699,7 @@ async def installer_media_admission(
             raise OperationFailed("the operation no longer exists")
         async with open_client(request.connection, request.host) as hmc:
             try:
-                partition = await _resolve(hmc, system, lpar)
+                partition = _guard_keys(*await _resolve(hmc, system, lpar))
             except OperationFailed:
                 # A peer may have admitted this request and renamed the original LPAR.
                 record = engine.admission_record(request, continuation)
@@ -1674,7 +1731,7 @@ async def installer_media_admission(
         if original is None:
             raise OperationFailed("the original installer-media binding is unavailable")
         async with open_client(request.connection, request.host) as hmc:
-            if await _resolve(hmc, *partition) != partition:
+            if _guard_keys(*await _resolve(hmc, *partition)) != partition:
                 raise OperationFailed(
                     "the recorded partition no longer resolves on this HMC"
                 )
@@ -1729,6 +1786,30 @@ def media_classifiers(
     }
 
 
+def _journal_plan(wire: ReconfigurationPlan) -> ReconfigurationPlan:
+    """Keep canonical stored bindings separate from fresh request spellings."""
+    saved = wire.copy()
+    saved["system_uuid"], saved["lpar_uuid"] = _guard_keys(
+        wire["system_uuid"], wire["lpar_uuid"]
+    )
+    if disks := wire.get("disks"):
+        saved["disks"] = {
+            "add": [
+                {
+                    **item,
+                    "vios_uuid": resource_uuid_key(item["vios_uuid"]),
+                    "vg_uuid": resource_uuid_key(item["vg_uuid"]),
+                }
+                for item in disks["add"]
+            ],
+            "detach": [
+                {**item, "vios_uuid": resource_uuid_key(item["vios_uuid"])}
+                for item in disks["detach"]
+            ],
+        }
+    return saved
+
+
 def reconfigure_body(
     patch: ReconfigurePatch,
     allow_disruption: bool,
@@ -1746,12 +1827,14 @@ def reconfigure_body(
                 await authorized_media.verify_vios(hmc)
             if recorded is not None and recorded.status == "applied":
                 plan = cast(ReconfigurationPlan, dict(recorded.identity or {}))
+                wire = plan
             else:
                 ctx.set_phase("validating")
                 selectors = (system, lpar)
                 if authorized_media is not None and ctx.continuation == "resume":
                     selectors = authorized_media.partition
-                system_uuid, lpar_uuid = await _resolve(hmc, *selectors)
+                resolved = await _resolve(hmc, *selectors)
+                system_uuid, lpar_uuid = _guard_keys(*resolved)
                 if (
                     authorized_media is not None
                     and (system_uuid, lpar_uuid) != authorized_media.partition
@@ -1762,15 +1845,17 @@ def reconfigure_body(
                 ctx.guard(system_uuid, lpar_uuid)
                 if authorized_media is not None:
                     _check_media_binding(ctx, authorized_media, None)
-                made = await _make_plan(
+                wire = await _make_plan(
                     hmc,
                     patch,
                     allow_disruption,
-                    system_uuid,
-                    lpar_uuid,
+                    *resolved,
                     authorized_media=authorized_media,
                 )
 
+                if not is_uuid(selectors[1]) and wire["basis"]["name"] != selectors[1]:
+                    raise OperationFailed("Partition name changed during resolution")
+                made = _journal_plan(wire)
                 if authorized_media is not None:
                     authorized_media.check_plan(made)
                 if len(json.dumps(made, sort_keys=True)) > store.MAX_IDENTITY_BYTES:
@@ -1794,11 +1879,11 @@ def reconfigure_body(
                 _check_media_binding(ctx, authorized_media, plan)
             ctx.set_phase("applying")
             try:
-                await _apply(ctx, hmc, plan)
-                verified = await _verify(ctx, hmc, plan)
+                await _apply(ctx, hmc, plan, wire)
+                verified = await _verify(ctx, hmc, wire)
                 if verified.outcome != "completed" or not plan.get("save"):
                     return verified
-                await _persist(ctx, hmc, plan)
+                await _persist(ctx, hmc, wire)
                 result = _result(ctx, plan) | {"observed": verified.result["observed"]}
                 return BodyResult("completed", result)
             except Exception as exc:

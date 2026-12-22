@@ -27,11 +27,14 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
+from live_test import network_mappings, network_rest
+from live_test.network_rest import REMOTE_FIELDS as _REMOTE_FIELDS
 
 from ..observation import Assertion, CallFailure
 from ..results import entries
@@ -344,15 +347,6 @@ class _Boundary:
     used_slot: str = ""
 
 
-#: The client adapter fields naming the VIOS partition and server slot it pairs with.
-_REMOTE_FIELDS = {
-    "VirtualSCSIClientAdapter": ("RemoteLogicalPartitionID", "RemoteSlotNumber"),
-    "VirtualFibreChannelClientAdapter": (
-        "ConnectingPartitionID",
-        "ConnectingVirtualSlotNumber",
-    ),
-}
-
 Listing = dict[str, Mapping[str, object]]
 Networks = dict[str, tuple[int, str]]
 Groups = dict[str, dict[str, str]]
@@ -431,12 +425,6 @@ def _server_rows(
     )
 
 
-def _mapping_snapshot(rows: list[object]) -> frozenset[str]:
-    return frozenset(
-        repr(sorted(m.items())) if isinstance(m, Mapping) else repr(m) for m in rows
-    )
-
-
 def _server_slot(servers: Iterable[tuple[str, ...]], lpar_id: str) -> str | None:
     """The lowest server slot assigned to the test partition, or None.
 
@@ -477,6 +465,11 @@ def _placements(listed: Listing) -> Adapters:
     }
 
 
+def storage_placements(listed: Listing) -> Adapters:
+    """Compare paired placements independently of UUID spelling."""
+    return {resource_uuid_key(key): value for key, value in _placements(listed).items()}
+
+
 def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
     """What differs from the baseline.
 
@@ -505,27 +498,6 @@ def adapter_placements(data: Any) -> Adapters | None:
     return _placements(listed)
 
 
-def _storage_number(value: object) -> str | None:
-    number = as_int(_network_text(value))
-    return None if number is None else str(number)
-
-
-def _mappings_readable(rows: list[object]) -> bool:
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, Mapping) or "id" not in row:
-            return False
-        identity = row["id"]
-        if identity is None:
-            continue
-        if not isinstance(identity, str) or not re.fullmatch(r"[^/]+/[^/]+", identity):
-            return False
-        if identity in seen:
-            return False
-        seen.add(identity)
-    return True
-
-
 def _client_number(value: object) -> str | None:
     text = _network_text(value)
     return str(int(text)) if text and re.fullmatch(r"[0-9]{1,5}", text) else None
@@ -534,36 +506,17 @@ def _client_number(value: object) -> str | None:
 def _local_partition_matches(
     resource: Mapping[str, object], lpar_id: str | None
 ) -> bool:
-    """Recovery has only the two snapshots, so validate each ID before comparison."""
+    """Check the reported partition ID even if only the snapshot is available."""
     if "LocalPartitionID" not in resource:
         return True
     reported = _client_number(resource["LocalPartitionID"])
     return reported not in {None, "0"} and (lpar_id is None or reported == lpar_id)
 
 
-def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) -> bool:
-    slots: set[str] = set()
-    for client in clients.values():
-        slot = _client_number(client.get("VirtualSlotNumber"))
-        if slot is None or slot in slots:
-            return False
-        slots.add(slot)
-        if not _local_partition_matches(client, lpar_id):
-            return False
-        if any(
-            field in client and _client_number(client[field]) is None
-            for field in _REMOTE_FIELDS[adapter_type]
-        ):
-            return False
-    return True
-
-
 def _can_report_missing_slot(
     rows: Sequence[Mapping[str, str]],
     clients: Listing,
-    mappings: list[object],
     boundary: _Boundary,
-    adapter_type: str,
     *,
     lpar: str,
 ) -> bool:
@@ -577,9 +530,7 @@ def _can_report_missing_slot(
                 (boundary.lpar_id, lpar),
             ),
         )
-        and _network_keys(clients) is not None
-        and _client_slots_readable(clients, adapter_type, boundary.lpar_id)
-        and _mappings_readable(mappings)
+        and _local_adapters(clients, boundary.lpar_id)
     )
 
 
@@ -693,46 +644,27 @@ def _network_fixture(
 def _storage_fixture(
     listed: Listing | None,
     baseline: Adapters,
-    response: object,
+    response: Mapping,
     adapter_type: str,
     pairing: tuple[str, str],
-    *,
-    lpar_id: str,
 ) -> str | None:
-    """The listed UUID of the run's own storage client, or None unless it is certain.
+    """Return the wire UUID only for one new paired client and an unchanged baseline.
 
-    The create response must name one new UUID of `adapter_type`; the listing must hold
-    exactly the baseline adapters, unmoved, plus that UUID; and the listed adapter must
-    agree with the response and with `pairing` on its slot and VIOS pairing.
+    The REST boundary has already checked the owners, slots, kinds and UUIDs
+    on both the creation response and the complete listing.
     """
-    keys, original = _network_keys(listed), _network_keys(baseline)
-    if (
-        keys is None
-        or original is None
-        or listed is None
-        or not isinstance(response, Mapping)
-        or response.get("ResourceType") != adapter_type
-    ):
+    if listed is None:
         return None
-    identity, created = response.get("UUID"), response.get("Resource")
-    if not isinstance(identity, str) or not is_uuid(identity):
+    wanted = resource_uuid_key(response["UUID"])
+    keys = {resource_uuid_key(raw): raw for raw in listed}
+    if wanted in baseline or set(keys) != set(baseline) | {wanted}:
         return None
-    if not isinstance(created, Mapping) or not _local_partition_matches(
-        created, lpar_id
-    ):
-        return None
-    wanted = identity.casefold()
-    if wanted in original or set(keys) != set(original) | {wanted}:
-        return None
-    if not _local_adapters(listed, lpar_id):
-        return None
-    placed = _placements(listed)
-    if any(placed[keys[key]] != baseline[original[key]] for key in original):
+    if not baseline.items() <= storage_placements(listed).items():
         return None
     fields = ("VirtualSlotNumber", *_REMOTE_FIELDS[adapter_type])
-    found = tuple(_storage_number(listed[keys[wanted]].get(field)) for field in fields)
-    claimed = tuple(_storage_number(created.get(field)) for field in fields)
-    if None in found or found != claimed or found[1:] != pairing:
+    found = tuple(_client_number(listed[keys[wanted]].get(field)) for field in fields)
+    claimed = tuple(_client_number(response["Resource"][field]) for field in fields)
+    if found != claimed or found[1:] != pairing:
         return None
     return keys[wanted]
 
@@ -933,8 +865,11 @@ class _Arm:
         self.system_uuid = ""
         self.lpar_uuid = ""
         self.lpar_id = ""
+        self.vioses: object = None
+        self.owners: network_rest.Owners | None = None
         self.switch_name: str | None = None
         self.tag = secrets.token_hex(4)
+        self.mapping_baseline: dict[str, Any] | None = None
         self.baselines: dict[str, tuple[Callable[[], Any], object]] = {}
 
     def skip(self, tool: str, reason: str) -> None:
@@ -1022,15 +957,21 @@ class _Arm:
             adapter_type=adapter_type,
             system_name_or_uuid=self.system,
         )
-        return _by_uuid(
-            self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
-        )
+        data = self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
+        if adapter_type not in _REMOTE_FIELDS:
+            return _by_uuid(data)
+        try:
+            return network_rest.adapters(data, adapter_type, self.owners)
+        except ValueError:
+            return None
 
     async def placements(self, adapter_type: str, label: str) -> Adapters | None:
         """The partition's adapters of a type, each with its slot and pairing."""
         listed = await self.adapters(adapter_type, label)
         if listed is None or not _local_adapters(listed, self.lpar_id):
             return None
+        if adapter_type in _REMOTE_FIELDS:
+            return storage_placements(listed)
         return _placements(listed)
 
     async def scsi_rows(self, label: str) -> list[dict[str, str]] | None:
@@ -1063,18 +1004,22 @@ class _Arm:
         rows = await self.slot_inventory(adapter_type, label)
         return None if rows is None else _server_rows(rows, vios_id)
 
-    async def mappings(self, boundary: _Boundary, label: str) -> list[object] | None:
-        result = await self.state.call(
-            self.client,
-            "hmc_list_storage_mappings",
-            vios_name_or_uuid=boundary.vios,
-            lpar_name_or_uuid=self.lpar,
-            system_name_or_uuid=self.system,
-        )
-        data = self.data(
-            f"{self.lpar} mappings, {label}", "hmc_list_storage_mappings", result
-        )
-        return data if isinstance(data, list) else None
+    async def mappings(self, boundary: _Boundary, tool: str) -> bool:
+        try:
+            current = await network_mappings.read(
+                self.system_uuid,
+                self.lpar_uuid,
+                boundary.lpar_id,
+                boundary.vios,
+                boundary.vios_id,
+            )
+        except (ValueError, HMCError, OSError):
+            self.state.record(SUBTASK, tool, "FAIL", "Unreadable ST9 mapping inventory")
+            return False
+        self.state.record(SUBTASK, tool, "PASS", current)
+        if self.mapping_baseline is None:
+            self.mapping_baseline = current
+        return self.mapping_baseline == current
 
     async def fc_labels(self, boundary: _Boundary, label: str) -> dict[str, str] | None:
         result = await self.state.call(
@@ -1137,39 +1082,46 @@ class _Arm:
         self.lpar_uuid = self.probe_target("hmc_get_lpar", partition)
         return bool(self.lpar_uuid)
 
-    def partition_matches(self, entry: Mapping[str, object]) -> bool:
-        resource = entry.get("Resource", entry)
-        return (
-            isinstance(resource, Mapping)
-            and (
-                "PartitionName" not in resource
-                or _network_leaf(resource["PartitionName"]) == self.lpar
-            )
-            and (
-                "PartitionID" not in resource
-                or _client_number(resource["PartitionID"]) == self.lpar_id
-            )
-            and (
-                "PartitionState" not in resource
-                or _network_leaf(resource["PartitionState"]) == "not activated"
-            )
-        )
-
     def probe_target(self, tool: str, result: tuple[str, Any]) -> str:
         status, data = result
-        identity = _uuid(data) if isinstance(data, Mapping) else None
-        if (
-            status != "PASS"
-            or not identity
-            or not is_uuid(identity)
-            or (tool == "hmc_get_lpar" and not self.partition_matches(data))
-        ):
+        try:
+            if status != "PASS":
+                raise ValueError("Unavailable REST probe")
+            if tool == "hmc_get_system":
+                identity = network_rest.system_identity(data, self.system)
+            else:
+                identity = network_rest.client_identity(
+                    data, self.system, self.system_uuid, self.lpar, self.lpar_id
+                )
+        except ValueError:
             self.state.record(
                 SUBTASK, tool, "FAIL", data, "cannot identify REST probe target"
             )
             return ""
         self.state.record(SUBTASK, tool, "PASS", data)
         return identity
+
+    async def storage_owners(self) -> None:
+        """Admit the paired exercises only with readable scoped REST owners."""
+        result = await self.state.call(
+            self.client, "hmc_list_lpars", system_name_or_uuid=self.system
+        )
+        lpars = self.data("paired owners", "hmc_list_lpars", result)
+        try:
+            owners = network_rest.owners(
+                self.system, self.system_uuid, self.lpar, lpars, self.vioses
+            )
+            if (
+                owners.client != resource_uuid_key(self.lpar_uuid)
+                or str(owners.number) != self.lpar_id
+            ):
+                raise ValueError("REST client differs from the selected partition")
+        except ValueError:
+            self.manual(
+                "inconsistent REST partition inventory",
+                "inspect the system, partition and VIOS owners before pairing",
+            )
+        self.owners = owners
 
     async def find_boundary(self) -> _Boundary | None:
         """Require one inactive, applied target before looking up its serving VIOS."""
@@ -1232,6 +1184,7 @@ class _Arm:
             self.client, "hmc_list_vios", system_name_or_uuid=self.system
         )
         vioses = self.data("trunk adapters", "hmc_list_vios", result)
+        self.vioses = vioses
         clients = await self.adapters("ClientNetworkAdapter", "baseline")
         if clients is not None and not _local_adapters(clients, self.lpar_id):
             self.manual(
@@ -1573,20 +1526,26 @@ class _Arm:
 
     async def client_baseline(
         self, adapter_type: str, boundary: _Boundary
-    ) -> tuple[frozenset[tuple[str, ...]], Adapters, frozenset[str], str] | None:
-        """The VIOS server side, the partition's clients, its mappings and the slot."""
+    ) -> tuple[frozenset[tuple[str, ...]], Adapters, str] | None:
+        """Require a stable mapping inventory before returning the adapters and slot."""
         rows = await self.slot_inventory(adapter_type, "baseline")
         listed = await self.adapters(adapter_type, "baseline")
-        mapping_rows = await self.mappings(boundary, "baseline")
-        if rows is None or listed is None or mapping_rows is None:
+        if not await self.mappings(boundary, network_mappings.BASELINE):
+            self.manual(
+                "unverified mapping baseline", "inspect the serving VIOS before retry"
+            )
+        if listed is None and self.owners is not None:
+            self.manual(
+                f"{adapter_type} baseline identity is unavailable",
+                "inspect the REST adapter inventory before pairing",
+            )
+        if rows is None or listed is None:
             self.skip(f"{adapter_type} round trip", "the baseline could not be read")
             return None
         servers = _server_rows(rows, boundary.vios_id)
         slot = _server_slot(servers, boundary.lpar_id)
         if slot is None:
-            if not _can_report_missing_slot(
-                rows, listed, mapping_rows, boundary, adapter_type, lpar=self.lpar
-            ):
+            if not _can_report_missing_slot(rows, listed, boundary, lpar=self.lpar):
                 self.skip(
                     f"{adapter_type} round trip", "the baseline could not be read"
                 )
@@ -1602,7 +1561,7 @@ class _Arm:
                 f"{self.lpar} (gap: slots open to any partition are not used)",
             )
             return None
-        if not _client_slots_readable(listed, adapter_type, boundary.lpar_id):
+        if not _local_adapters(listed, boundary.lpar_id):
             self.manual(
                 f"{self.lpar}'s {adapter_type} slots or partition IDs are inconsistent",
                 "inspect the baseline; no adapter was created",
@@ -1619,7 +1578,7 @@ class _Arm:
             self.manual(
                 "occupied vSCSI slot not found", "check the client's slot inventory"
             )
-        clients = _placements(listed)
+        clients = storage_placements(listed)
         self.baseline(
             f"{boundary.vios} {adapter_type} servers",
             lambda: self.server_rows(adapter_type, boundary.vios_id, "final"),
@@ -1630,7 +1589,7 @@ class _Arm:
             lambda: self.placements(adapter_type, "final"),
             clients,
         )
-        return servers, clients, _mapping_snapshot(mapping_rows), slot
+        return servers, clients, slot
 
     async def add_client(
         self,
@@ -1708,13 +1667,18 @@ class _Arm:
             "ownership not proven): creation identity or pairing is unverified"
         )
         after = await self.adapters(adapter_type, "after add")
+        try:
+            if self.owners is None:
+                raise ValueError("Missing REST owner inventory")
+            created = network_rest.created(response, adapter_type, self.owners)
+        except ValueError:
+            return added, None, False, unproven
         fixture = _storage_fixture(
             after,
             baseline,
-            response,
+            created,
             adapter_type,
             (boundary.vios_id, slot),
-            lpar_id=boundary.lpar_id,
         )
         if added != "PASS" or after is None or fixture is None:
             return added, None, False, unproven
@@ -1730,12 +1694,7 @@ class _Arm:
             self.note("verified fixture delete", "hmc_delete_adapter", result) == "PASS"
         )
         final = await self.placements(adapter_type, "after verified fixture delete")
-        restored = (
-            final is not None
-            and _network_keys(final) is not None
-            and {key.casefold(): value for key, value in final.items()}
-            == {key.casefold(): value for key, value in baseline.items()}
-        )
+        restored = final == baseline
         if accepted and restored:
             return added, [after[fixture]], True, None
         unconfirmed = (
@@ -1748,12 +1707,9 @@ class _Arm:
         found = await self.client_baseline(adapter_type, boundary)
         if found is None:
             return
-        servers, clients, mappings, slot = found
-        if _network_keys(clients) is None:
-            self.manual(
-                f"{self.lpar}'s {adapter_type} baseline identity is unavailable",
-                "inspect the baseline; no adapter was created",
-            )
+        servers, clients, slot = found
+        if self.owners is None:
+            self.manual("REST owners unavailable", "inspect both partition inventories")
         collision_refused = await self.slot_collision(
             adapter_type, boundary, slot, clients
         )
@@ -1768,8 +1724,7 @@ class _Arm:
         )
         vios_side = servers_after == servers
         if vios_side:
-            after = await self.mappings(boundary, "after delete")
-            vios_side = after is not None and _mapping_snapshot(after) == mappings
+            vios_side = await self.mappings(boundary, network_mappings.AFTER)
         cleanup = "passed" if restored and vios_side else "failed"
         fields = _REMOTE_FIELDS[adapter_type]
         pairing = (boundary.vios_id, slot)
@@ -2074,6 +2029,7 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
     try:
         await arm.vlan_round_trip()
         if boundary.vios:
+            await arm.storage_owners()
             await arm.client_round_trip("VirtualSCSIClientAdapter", boundary)
             await arm.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
             await arm.fc_port_label_round_trip(boundary)

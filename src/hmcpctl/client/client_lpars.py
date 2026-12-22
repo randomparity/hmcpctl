@@ -17,6 +17,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_parse import parse_hmc_feed
 
 from ..documents.lpar import exact_partition_path, sharing_observation
@@ -68,7 +69,7 @@ def _observe_partition(observer: _PartitionObservation) -> Generator[None]:
 
 def _observer(uuid: str) -> _Observer | None:
     bound = _OBSERVER.get()
-    if bound and bound.uuid == uuid.casefold():
+    if bound and resource_uuid_key(bound.uuid) == resource_uuid_key(uuid):
         return bound.document
     return None
 
@@ -146,7 +147,9 @@ class LparsMixin:
     ) -> list[dict[str, Any]]:
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         bound = _OBSERVER.get()
-        if bound and bound.system_uuid == system_uuid.casefold():
+        if bound and resource_uuid_key(bound.system_uuid) == resource_uuid_key(
+            system_uuid
+        ):
             observed = await bound.membership(self, system_uuid)
             if observed is not None:
                 return observed

@@ -1134,3 +1134,32 @@ def test_missing_recorded_profile_identity_refuses_before_profile_reads(
 def test_resource_planning_requires_a_profile():
     with pytest.raises(HMCValidationError, match="profile"):
         plan_changes(ReconfigurePatch(memory_mib=1024), _view(), None, False)
+
+
+@pytest.mark.parametrize("conflict", ["partition", "name", "parent", "aliases"])
+def test_rename_refuses_conflicting_target_before_writes(hmc, conflict):
+    get = hmc.get_logical_partition
+    listing = hmc.list_logical_partitions
+
+    async def inconsistent(uuid):
+        entry = await get(uuid)
+        if conflict == "partition":
+            entry["UUID"] = OTHER
+        elif conflict == "name":
+            entry["Resource"]["PartitionName"] = "WEB1"
+        elif conflict == "parent":
+            entry["Resource"]["AssociatedManagedSystem"] = {
+                "href": f"/rest/api/uom/ManagedSystem/{OTHER}"
+            }
+        return entry
+
+    async def aliases(system):
+        rows = await listing(system)
+        if conflict == "aliases":
+            rows.append({"UUID": LPAR.upper(), "Resource": {"PartitionName": "other"}})
+        return rows
+
+    hmc.get_logical_partition = inconsistent
+    hmc.list_logical_partitions = aliases
+    assert _run({"name": "web2"}).outcome == "failed"
+    assert "the partition name" not in hmc.calls
