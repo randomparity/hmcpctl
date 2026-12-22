@@ -2721,6 +2721,27 @@ def test_disk_cli_overlap(tmp_path, monkeypatch, capsys, arm, wide, last, rc):
     )
 
 
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize("disk_first", [True, False])
+@pytest.mark.parametrize("target,rc", [("vhost0/vtopt3", 1), (None, 2)])
+def test_disk_cli_moved_medium(
+    tmp_path, monkeypatch, capsys, arm, disk_first, target, rc
+):
+    medium = "hmcpctl_live_abcdef01"
+    disk = dict(_MATCH, id="vhost0/vtopt3")
+    moved = {
+        "id": target,
+        "backing_kind": "VirtualOpticalMedia",
+        "backing_name": medium,
+    }
+    reads = [[disk], [moved], [moved]] if disk_first else [[moved], [moved], [disk]]
+    assert _disk_cli(tmp_path, monkeypatch, arm, reads) == rc
+    out = capsys.readouterr().out
+    assert medium in out and f"--name {medium}" not in out
+    assert f"--name {_BLANK}" in out
+    assert _RUN_DISK in out and "Inspect" in out
+
+
 def test_a_vdisk_resize_document_reads_the_run_disk_witness():
     document = _lpar_document([0, 78])
     document["run"]["group"] = "vdisk-resize"
