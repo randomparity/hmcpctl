@@ -156,7 +156,7 @@ class SystemsMixin:
         conflicting names for the same system.
         """
         names: dict[str, str] = {}
-        for entry in await self.list_system_summaries():
+        for entry in await self._system_summaries(require_complete=True):
             if not isinstance(entry, dict):
                 continue
             uuid, name = entry.get("UUID"), entry.get("SystemName")

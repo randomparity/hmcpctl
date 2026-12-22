@@ -1193,17 +1193,22 @@ async def test_partition_observer_matches_mixed_case_identities(mock_hmc):
 
 
 @pytest.mark.asyncio
-async def test_fallback_refuses_conflicting_quick_names_before_search(mock_hmc):
+@pytest.mark.parametrize(
+    "body",
+    [
+        (
+            f'[{{"UUID":"{MIXED}","SystemName":"System"}},'
+            f'{{"UUID":"{MIXED.upper()}","SystemName":"system"}}]'
+        ),
+        f'[{{"UUID":"{MIXED}","SystemName":"System","SystemName":"system"}}]',
+    ],
+    ids=["two-rows", "duplicate-field"],
+)
+async def test_fallback_refuses_conflicting_quick_names_before_search(mock_hmc, body):
     mock_hmc.get(f"/rest/api/uom/ManagedSystem/{MIXED}").mock(
         return_value=httpx.Response(500, text="Nested path contains null property")
     )
-    rows = [
-        {"UUID": MIXED, "SystemName": "System"},
-        {"UUID": MIXED.upper(), "SystemName": "system"},
-    ]
-    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").mock(
-        return_value=httpx.Response(200, json=rows)
-    )
+    mock_hmc.get("/rest/api/uom/ManagedSystem/quick/All").respond(200, text=body)
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError, match="could not be resolved"):
             await hmc.get_managed_system(MIXED)
@@ -1300,10 +1305,7 @@ async def test_quick_all_system_names_recursion_error_raises_hmc_error(
         return_value=httpx.Response(200, text="[]")
     )
 
-    def raise_recursion_error(_response):
-        raise RecursionError
-
-    monkeypatch.setattr(httpx.Response, "json", raise_recursion_error)
+    monkeypatch.setattr(json, "loads", Mock(side_effect=RecursionError))
 
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError) as exc_info:
