@@ -29,6 +29,7 @@ from lifecycle_fixtures import (
     group,
     vios,
 )
+from resource_uuid_cases import MIXED
 
 from hmcpctl import api
 from hmcpctl.xmlutil import WEB_NS
@@ -346,6 +347,32 @@ async def test_upload(mock_hmc, monkeypatch, outcome):
         == cleanup.call_count
         == int(outcome in ("ok", "failure", "cleanup"))
     )
+
+
+@pytest.mark.parametrize("other", [None, MIXED.upper(), "invalid"])
+async def test_delete_uses_unique_original_group(mock_hmc, monkeypatch, other):
+    prepare(mock_hmc, monkeypatch)
+    image = repository(IMAGE).replace(GROUP, MIXED)
+    rows = [image]
+    if other:
+        rows.append(image.replace(MIXED, other))
+    mock_hmc.get(GROUPS).respond(200, text=feed(*rows))
+    path = VG.replace(GROUP, MIXED)
+    mock_hmc.get(path).respond(
+        200, text=image.replace(MIXED, MIXED.upper()), headers=TAG
+    )
+    post = mock_hmc.post(path).respond(202, text=JOB)
+    async with client() as hmc:
+        call = api.delete_optical_media(
+            hmc, VIOS, MIXED.lower(), IMAGE, system_name_or_uuid=SYSTEM
+        )
+        if other:
+            with pytest.raises(api.HMCError):
+                await call
+            assert_no_mutating_requests(mock_hmc)
+        else:
+            assert (await call).job.job_id == "J1"
+            assert post.call_count == 1
 
 
 @pytest.mark.parametrize("conflict", ["disk", "image", "alias", "physical"])

@@ -7,8 +7,10 @@ import json
 import re
 import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from defusedxml import ElementTree as DET
@@ -17,6 +19,7 @@ from hmcpctl._api_inventory import _scope
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_storage import VirtualDiskIdentity, _disks
 from hmcpctl._api_submission import acknowledgement, installation_receipt
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client import (
     client_storage as wire,
 )
@@ -118,7 +121,7 @@ async def _view(
             response, "VirtualIOServer", collection=False
         )
         system = parent_system(entry["Resource"])
-        if server.system and system != server.system.casefold():
+        if server.system and system != resource_uuid_key(server.system):
             raise ValueError("Different managed system")
         if (
             server.name is not None
@@ -141,7 +144,7 @@ async def _view(
             owners,
             server.uuid,
             vios_id,
-            selected=client.casefold() if client else None,
+            selected=resource_uuid_key(client) if client else None,
             partition_id=number,
             optical_only=False,
         )
@@ -204,7 +207,7 @@ async def _require_backing(
         names = [disk.name for group in groups for disk in _collection(group)]
     else:
         detail = await hmc._guarded_vios(server.uuid)
-        if parent_system(detail["Resource"]) != system.casefold():
+        if parent_system(detail["Resource"]) != resource_uuid_key(system):
             raise HMCError("Physical volume inventory belongs to another system.")
 
         names = list(_physical_paths(detail["Resource"], {}))
@@ -284,7 +287,7 @@ async def _submit_mapping(
 ) -> StorageMutationResult:
     """Edit exactly the scoped and versioned VIOS document checked for this client."""
     view = await _view(hmc, server, client=owner.uuid, number=owner.number)
-    if view.system != owner.system_uuid.casefold():
+    if view.system != resource_uuid_key(owner.system_uuid):
         raise HMCError("VIOS and client must belong to the same managed system.")
 
     def document(system: str) -> str:
@@ -307,6 +310,20 @@ async def _submit_mapping(
         lpar=owner.uuid,
         location=owner.location,
     )
+
+
+def _mapping_evidence(row: _Row) -> _Row:
+    """Compare checked links without changing the mapping used for the edit."""
+    evidence = deepcopy(row)
+    links = [evidence["AssociatedLogicalPartition"]]
+    for backing in (evidence.get("Storage") or {}).values():
+        if "VolumeGroup" in backing:
+            links.append(backing["VolumeGroup"])
+    for link in links:
+        href = link["href"]
+        path = urlsplit(href).path
+        link["href"] = href.replace(path, _path(path), 1)
+    return evidence
 
 
 async def detach_storage_mapping(
@@ -341,7 +358,7 @@ async def detach_storage_mapping(
     )
     server = _Server(server.uuid, original.system, server.number)
     view = await _view(hmc, server, client=client, number=owner.number)
-    if view.selected(mapping_id) != selected:
+    if _mapping_evidence(view.selected(mapping_id)) != _mapping_evidence(selected):
         raise HMCError("Mapping changed during authorization. Refresh VIOS inventory.")
     wire._detach_mapping(server.uuid, mapping_id, client)(
         _one(view.node, _UOM + "VirtualSCSIMappings"), view.system
@@ -406,6 +423,14 @@ class _Group:
             ) from exc
 
 
+def _listed_group(rows: list[_Row], uuid: str) -> _Row:
+    key = resource_uuid_key(uuid)
+    matches = [row for row in rows if resource_uuid_key(row["UUID"]) == key]
+    if len(matches) != 1:
+        raise ValueError("Missing or repeated group")
+    return matches[0]
+
+
 async def _group(
     hmc: HMCClient,
     vios: str,
@@ -423,7 +448,7 @@ async def _group(
             f"Virtual disk {fresh_name!r} already exists on VIOS {server.uuid}. Choose a fresh name.",
             status_code=409,
         )
-    listed = next(row for row in rows if row["UUID"] == uuid)
+    listed = _listed_group(rows, uuid)
     return _Group(_Server(server.uuid, scope, server.number), uuid, listed, rows)
 
 
@@ -436,7 +461,7 @@ async def _edit(
         detail = element_to_dict(node)
         if not isinstance(detail, dict) or set(disks) != set(listed):
             raise HMCError("Unverified edit inventory. Refresh the volume group.")
-        proof.update(_disk_snapshot(group.rows, group.uuid.lower(), detail=detail))
+        proof.update(_disk_snapshot(group.rows, group.uuid, detail=detail))
     elif disks != listed:
         raise HMCError(
             "Disk inventory changed during selection. Refresh the volume group."
@@ -579,23 +604,24 @@ def _disk_snapshot(
     known = dict(prior)
     if detail is not None:
         inventory._remember_identity(known, None, _backings(detail))
+    selected = resource_uuid_key(group)
     groups: dict[str, object] = {}
     devices: list[str] = []
     peers: list[dict[str, str]] = []
     for row in rows:
-        uuid = row["UUID"].lower()
+        key = resource_uuid_key(row["UUID"])
         resource = row["Resource"]
         backing = _backings(resource)
-        if uuid == group:
+        if key == selected:
             inventory._remember_identity(known, None, backing)
         else:
             peers.append(backing)
-        groups[uuid] = (
+        groups[key] = (
             leaf_text(resource.get("GroupName")),
-            None if uuid == group else backing,
-            _disk_set(row, created if uuid == group else None, devices),
+            None if key == selected else backing,
+            _disk_set(row, created if key == selected else None, devices),
         )
-    if len(groups) != len(rows) or group not in groups:
+    if len(groups) != len(rows) or selected not in groups:
         raise ValueError("Missing or repeated group")
     inventory._unique_group_backings([*peers, known])
     inventory._duplicates(devices)
@@ -621,13 +647,11 @@ async def _provision_disk(
         group, edited, etag = await _prepare_disk(
             hmc, vios, group_uuid, name, capacity_mib, system, proof
         )
-        uuid = group.uuid.lower()
+        key = resource_uuid_key(group.uuid)
         response = await _post_disk(hmc, group, edited, etag)
         returned, created = _returned_disk(response, system, name, capacity_mib)
-        peers = [row for row in group.rows if row["UUID"].lower() != uuid]
-        proof.update(
-            _disk_snapshot([*peers, returned], uuid, created=name, proof=proof)
-        )
+        peers = [row for row in group.rows if resource_uuid_key(row["UUID"]) != key]
+        proof.update(_disk_snapshot([*peers, returned], key, created=name, proof=proof))
         if not created.unique_device_id:
             raise ValueError("Missing returned device identity")
         return created.unique_device_id

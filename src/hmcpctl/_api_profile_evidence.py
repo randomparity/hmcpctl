@@ -10,7 +10,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_adapter_evidence import prove_empty
 from hmcpctl._api_network import check_adapter_owner, network_identities
-from hmcpctl._api_storage_mutations import scoped_mappings
+from hmcpctl._api_storage_mutations import _mapping_evidence, scoped_mappings
 from hmcpctl._api_xml import flatten, observed_feed, scalar
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_storage import mapping_lpar_uuid
@@ -242,8 +242,8 @@ async def _backings(
             ):
                 raise ValueError("No identified disk or optical media")
             fields[f"scsi[{slot}].backing[{storage_mapping_id(mapping)}]"] = (
-                uuid,
-                storage,
+                resource_uuid_key(uuid),
+                _mapping_evidence(mapping)["Storage"],
             )
             mapped.add(slot)
     if mapped != clients.keys():

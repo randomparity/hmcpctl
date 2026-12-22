@@ -13,6 +13,7 @@ from defusedxml import ElementTree as DET
 
 from hmcpctl._api_jobs import _check_handle, _check_results, _job_paths
 from hmcpctl._api_xml import created_document, flatten, scalar
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient, _requested_job_key
 from hmcpctl.client.discovery import _children, _href, _one
 from hmcpctl.client.volume_group_inventory import _reference
@@ -156,8 +157,22 @@ def _check_request_url(hmc: HMCClient, node: Element, request: httpx.URL) -> Non
         echoed = _reference(href, hmc._rest_base_url, "")
     else:
         echoed = "/rest/api/uom/" + echoed
-    if echoed.casefold() != request.path.casefold():
+    prefix = "/rest/api/uom/"
+    if echoed[: len(prefix)].casefold() != prefix or _job_path_key(
+        echoed[len(prefix) :]
+    ) != _job_path_key(request.path.removeprefix(prefix)):
         raise ValueError("Job request URL differs from the submitted URL")
+
+
+def _job_path_key(relative: str) -> list[str]:
+    """Compare UOM kind/ID pairs and the optional trailing do/action pair."""
+    parts: list[str] = []
+    for part in relative.split("/"):
+        if len(parts) % 2 and parts[-1] != "do":
+            parts.append(resource_uuid_key(part))
+        else:
+            parts.append(part.casefold())
+    return parts
 
 
 def _power_parameters(container: Element, ns: str) -> dict[str, str]:
@@ -168,7 +183,7 @@ def _power_parameters(container: Element, ns: str) -> dict[str, str]:
         if not key or key in parameters or not value:
             raise ValueError("Missing or repeated power job parameter")
         if key in {"LogicalPartitionProfile", "LogicalPartitionProfileUUID"}:
-            value = value.casefold()
+            value = resource_uuid_key(value)
         parameters[key] = value
     return parameters
 
@@ -199,12 +214,12 @@ def job_binding(
             "PartitionUUID" if action else group + "UUID",
         ):
             observed = _submission_field(resource, ns, field)
-            if observed and observed.casefold() != uuid.casefold():
+            if observed and resource_uuid_key(observed) != resource_uuid_key(uuid):
                 raise ValueError("Job target differs from the submitted resource")
         if system is not None:
             for key in ("ManagedSystemUUID", "SystemUUID"):
                 value = _submission_field(resource, ns, key)
-                if value and value.casefold() != system.casefold():
+                if value and resource_uuid_key(value) != resource_uuid_key(system):
                     raise ValueError("Job system differs from the submitted system")
         url = _job_element(resource, ns, "RequestURL")
         if url is not None:

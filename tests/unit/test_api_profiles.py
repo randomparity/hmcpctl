@@ -10,6 +10,7 @@ import pytest
 from conftest import assert_no_mutating_requests
 from lifecycle_fixtures import (
     FRAME,
+    GROUP,
     JOB,
     JOB_URL,
     LINK_ONLY_JOB,
@@ -19,17 +20,20 @@ from lifecycle_fixtures import (
     OTHER,
     PART,
     PARTITION,
+    PARTITIONS,
     PROFILE,
     PROFILES,
     SAVED,
     STAMP,
     SYSTEM,
+    VIOS,
     client,
     entry,
     feed,
     fleet,
     vios,
 )
+from resource_uuid_cases import MIXED
 
 from hmcpctl import _api_profile_evidence as evidence
 from hmcpctl import _api_profiles as profiles
@@ -137,6 +141,39 @@ async def save(hmc, phase="submit", job=None, window=True):
     )
 
 
+@pytest.mark.parametrize("change", ["case", "number", "identity"])
+async def test_profile_refresh_requires_same_target(mock_hmc, monkeypatch, change):
+    prepare(mock_hmc, monkeypatch)
+    fresh = MIXED.upper() if change != "identity" else OTHER
+    first = PARTITION.replace(LPAR, MIXED)
+    second = PARTITION.replace(LPAR, fresh)
+    if change == "number":
+        second = second.replace(">2</PartitionID>", ">3</PartitionID>")
+    mock_hmc.get(PARTITIONS).mock(
+        side_effect=[httpx.Response(200, text=feed(row)) for row in (first, second)]
+    )
+    mock_hmc.get(PART.replace(LPAR, MIXED)).respond(200, text=first)
+    mock_hmc.get(PART.replace(LPAR, fresh)).respond(200, text=second)
+    mock_hmc.get(PROFILES.replace(LPAR, MIXED)).respond(200, text=feed())
+    put = mock_hmc.put(SAVE.replace(LPAR, MIXED)).respond(202, text=JOB)
+    async with client() as hmc:
+        call = profiles.save_current_partition_profile(
+            hmc,
+            MIXED,
+            "saved",
+            system_name_or_uuid=SYSTEM,
+            exclusive_writer_window=True,
+        )
+        if change == "case":
+            result = await call
+            assert result.job == HANDLE and result.lpar_uuid == MIXED
+            assert put.call_count == 1
+        else:
+            with pytest.raises(ValueError, match="identity changed|does not belong"):
+                await call
+            assert_no_mutating_requests(mock_hmc)
+
+
 async def test_no_overwrite_or_wait(mock_hmc, monkeypatch):
     read = prepare(mock_hmc, monkeypatch)
     put = mock_hmc.put(SAVE).respond(202, text=JOB)
@@ -195,6 +232,9 @@ async def test_submit_revalidates_no_write(mock_hmc, monkeypatch, case):
         ),
         JOB.replace("JobID", "Missing").replace(JOB_URL, "nulljobs/J1"),
         DONE.replace("SaveCurrentConfig", "PowerOn"),
+        DONE.replace(
+            'href="LogicalPartition/', 'href="/REST/api/uom/LogicalPartition/'
+        ),
     ],
 )
 async def test_unknown_submit_never_waits_or_retries(mock_hmc, monkeypatch, body):
@@ -442,6 +482,23 @@ async def test_scoped_adapter_self_links(
         else:
             with pytest.raises(error, match="inventory|storage .*link"):
                 await read(hmc, target)
+    assert_no_mutating_requests(mock_hmc)
+
+
+async def test_stable_backing_ignores_only_uuid_case(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    observations = []
+    for spelling in (MIXED, MIXED.upper()):
+        observations.append(
+            httpx.Response(200, text=feed(vios().replace(VIOS, spelling)))
+        )
+        body = vios(MAPPING).replace(VIOS, spelling).replace(GROUP, spelling)
+        mock_hmc.get(MAPS.replace(VIOS, spelling)).respond(200, text=body)
+    mock_hmc.get(FRAME + "/VirtualIOServer").mock(side_effect=observations)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.verification == "verified"
     assert_no_mutating_requests(mock_hmc)
 
 
@@ -768,6 +825,9 @@ async def test_submit_preserves_bound_handle_despite_bad_status(
     [
         DONE.replace(JOB_URL, JOB_URL + "2"),
         DONE.replace("SaveCurrentConfig", "PowerOn"),
+        DONE.replace(
+            'href="LogicalPartition/', 'href="/REST/api/uom/LogicalPartition/'
+        ),
         DONE.replace("<JobID>", "<JobID>J2</JobID><JobID>"),
         DONE.replace(">saved<", ">other<"),
     ],

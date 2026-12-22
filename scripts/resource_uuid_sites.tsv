@@ -152,20 +152,6 @@
 #2370	src/hmcpctl/documents/storage.py	select_volume_group	fold	1	value.casefold()
 #2370	src/hmcpctl/documents/storage.py	unlisted_root_disk	fold	1	entry["UUID"].casefold()
 #2370	src/hmcpctl/documents/storage.py	volume_group_state	fold	1	expected_uuid.casefold()
-#2371	src/hmcpctl/_api_media.py	_matches	fold	1	(wire.mapping_lpar_uuid(row) or "").casefold()
-#2371	src/hmcpctl/_api_media.py	delete_optical_media	compare	1	row["UUID"] == uuid
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	1	uuid == group
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	2	uuid == group
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	3	uuid == group
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	fold	1	row["UUID"].lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	key	1	groups[uuid]
-#2371	src/hmcpctl/_api_storage_mutations.py	_edit	fold	1	group.uuid.lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_group	compare	1	row["UUID"] == uuid
-#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	compare	1	row["UUID"].lower() != uuid
-#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	fold	1	group.uuid.lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	fold	1	row["UUID"].lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_submit_mapping	fold	1	owner.system_uuid.casefold()
-#2371	src/hmcpctl/_api_submission.py	job_binding.check	fold	1	uuid.casefold()
 #2372	src/hmcpctl/operations/lpar/memory/creation.py	_detail	compare	1	entries[0]["UUID"] != uuid.lower()
 #2372	src/hmcpctl/operations/lpar/memory/creation.py	_detail	fold	1	uuid.lower()
 #2372	src/hmcpctl/operations/lpar/memory/creation.py	_entries	fold	1	entry["UUID"].lower()
