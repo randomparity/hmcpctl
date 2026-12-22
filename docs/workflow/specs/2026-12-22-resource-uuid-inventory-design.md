@@ -22,11 +22,15 @@ A global rewrite of response dictionaries would lose wire spelling and
 could alter disk names, unrelated identifiers or preserved payloads.
 
 - Logical inventory sorts, groups and resumes on the same UUID keys.
-  Preserve the first selected system and existing partition cardinality.
+  Preserve the first selected system. For partition rows tied on a key,
+  use spelling only to retain their prior order within that key. Resume
+  after the exact spelling when present, otherwise after the key. This
+  preserves distinct spellings on a stable feed across pages. Identical
+  duplicates at the boundary still share one cursor position.
   A selected placeholder produces unavailable sources and no partition
   request. Continue reading healthy systems. Ignore unusable identities
   where enumeration already omits missing rows. Fleet retry evidence
-  requires a valid matching system. A malformed profile reference cannot
+  requires a valid matching system. A malformed profile UUID cannot
   establish a utilization claim.
 - Deployment compares snapshot sets by key and still requires a single
   row for the new identity before stamping. Keep advisory failure reporting.
@@ -42,6 +46,8 @@ could alter disk names, unrelated identifiers or preserved payloads.
   forms. Validate explicit group IDs before comparing. An invalid group
   on evidence for the target disk cannot justify treating it as unmapped.
   Preserve refusal for incomplete or ambiguous volume group selection.
+  Authorize each disk growth mapping and list each authorized client once
+  by key, retaining its first spelling.
 - System profile inventory, selectors, refresh, metadata and activation
   use keys for membership, profile witnesses and comparisons of snapshots,
   records and facts. In recognized parent and profile links, compare UUID
