@@ -31,6 +31,23 @@ procedure and the #2279 pause through #2344. Keep 45 operations, 46 pairs and 58
   the same scope. Report drift as a finding and unreadable evidence as unknown.
   Preserve earlier findings. Runs without a mapping read retain their other checks.
 
+## Comparable evidence
+
+Check the entire selected projection before recording it and before comparing any
+saved observation. Require the same selector and target fields the reader emits.
+Each key has exactly one separator and two nonblank, trimmed device names.
+Target names are unique across adapters. Several targets can share one adapter.
+Where known, its device ID and each end's slot must agree with its other targets
+and identify just that adapter within this projection. A physical volume requires
+its backing `UniqueDeviceID`. Missing optional evidence makes no ownership claim.
+An internally valid change in evidence still counts.
+
+Only the live read can verify XML structure, links, peer numbers and other clients.
+Without a usable first baseline, recovery cannot establish mapping drift or
+safely select a reread. With one, compare each readable observation and the
+fresh inventory independently. A damaged observation requires exit 2 even
+when other comparisons confirm drift. Only those comparisons can report it.
+
 ## Failure model
 
 - Actors and deployments — local operators running the network arm and read-only
@@ -59,3 +76,7 @@ Exercise real grouped response parsing with mocked HTTP at baseline, after
 deletion and during independent recovery. Vary placement, cardinality, scope,
 order and backing. Assert mutation cutoffs and failed recovery on uncertainty.
 Retain public storage tests including the sanitized adapter-only capture.
+Test each saved position against matching and changed fresh inventory. Damage
+names, target uniqueness, adapter identities and slot ownership in both directions.
+Include an intact physical volume and a valid multi-target adapter in a clean
+round trip. Remove the physical volume ID from each saved position in turn.
