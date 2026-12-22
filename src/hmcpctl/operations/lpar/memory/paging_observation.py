@@ -518,11 +518,20 @@ async def observe_paging(
         if entry["ResourceType"] == "VirtualIOServer"
     }
     known_providers = tuple(provider_ids)
-    contained = inventory is not None and any(
-        resource_uuid_key(entry["UUID"]) == resource_uuid_key(target.uuid)
-        and entry["ResourceType"] == target.kind
-        for entry in inventory
+    target_key = resource_uuid_key(target.uuid)
+    expected = PagingProvider(target_key, target.name, target.partition_id)
+    consumer = next(
+        (
+            entry
+            for entry in inventory or ()
+            if entry["ResourceType"] == target.kind
+            and resource_uuid_key(entry["UUID"]) == target_key
+        ),
+        None,
     )
+    if consumer is not None and _identity(consumer, target.kind) != expected:
+        diagnostics.invalid.append("consumer-inventory-changed")
+    contained = consumer is not None
     detail = (
         await diagnostics.load(
             "consumer-detail", _detail(hmc, target.kind, target.uuid)
@@ -536,9 +545,7 @@ async def observe_paging(
     identity = diagnostics.fact(
         "consumer-identity", lambda: _identity(detail, target.kind)
     )
-    if identity is not None and identity != PagingProvider(
-        resource_uuid_key(target.uuid), target.name, target.partition_id
-    ):
+    if identity is not None and identity != expected:
         diagnostics.invalid.append("consumer-identity-changed")
     if inventory is not None and not contained:
         diagnostics.invalid.append("consumer-not-contained")
