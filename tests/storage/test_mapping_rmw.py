@@ -453,6 +453,8 @@ async def test_mount_5xx_name_in_use_names_the_collision(mock_hmc):
         "nested",
         "foreign id",
         "foreign partition",
+        "unqualified entry",
+        "outside content",
     ],
 )
 async def test_mapping_refuses_unverified_vios_identity_before_post(mock_hmc, fault):
@@ -467,6 +469,14 @@ async def test_mapping_refuses_unverified_vios_identity_before_post(mock_hmc, fa
         )
     elif fault == "foreign partition":
         body = body.replace("<PartitionUUID ", '<PartitionUUID xmlns="urn:foreign" ')
+    elif fault == "unqualified entry":
+        atom = 'xmlns="http://www.w3.org/2005/Atom"'
+        body = body.replace(
+            f"<entry {atom}><content>",
+            f"<entry><id {atom}>{LPAR_UUID}</id><content {atom}>",
+        )
+    elif fault == "outside content":
+        body = body.replace("<content>", "<content/>").replace("</content>", "")
     else:
         ids = (
             f"<id>{LPAR_UUID}</id>" if fault == "outer" else f"<id>{VIOS_UUID}</id>" * 2

@@ -74,6 +74,20 @@ def _acknowledgement_encoding(response: httpx.Response) -> str | None:
     return response.charset_encoding
 
 
+def _vios_entry_key(root: ET.Element, vios_elem: ET.Element) -> str | None:
+    """Read the optional ID only from the Atom entry containing this VIOS."""
+    entries = list(root.iter(_ATOM + "entry"))
+    if root is vios_elem and not entries:
+        return None
+    entry = _one(root, _ATOM + "entry") if root.tag == _ATOM + "feed" else root
+    if entries != [entry] or list(_one(entry, _ATOM + "content")) != [vios_elem]:
+        raise ValueError("unverified VirtualIOServer envelope")
+    ids = _children_named(entry, "id")
+    if len(ids) > 1:
+        raise ValueError("ambiguous VirtualIOServer entry identity")
+    return _entry_key(entry) if ids else None
+
+
 def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
     """Return the one VIOS resource and reject ambiguous or mismatched documents."""
     tag = f"{{{_UOM_NS}}}VirtualIOServer"
@@ -93,14 +107,13 @@ def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
         atom = _one(_one(vios_elem, _UOM + "Metadata"), _UOM + "Atom")
         keys = {resource_uuid_key(_scalar(atom, _UOM + "AtomID"))}
         partitions = _children_named(vios_elem, "PartitionUUID")
-        entries = list(root.iter(_ATOM + "entry"))
-        ids = _children_named(entries[0], "id") if entries else []
-        if len(entries) > 1 or len(ids) > 1 or len(partitions) > 1:
+        if len(partitions) > 1:
             raise ValueError("ambiguous VirtualIOServer identity")
         if partitions:
             keys.add(resource_uuid_key(_scalar(vios_elem, _UOM + "PartitionUUID")))
-        if ids:
-            keys.add(_entry_key(entries[0]))
+        entry_key = _vios_entry_key(root, vios_elem)
+        if entry_key is not None:
+            keys.add(entry_key)
         if keys != {resource_uuid_key(vios_uuid)}:
             raise ValueError("conflicting VirtualIOServer identities")
     except ValueError as exc:
