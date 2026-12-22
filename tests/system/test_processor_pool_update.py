@@ -4,6 +4,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
+from resource_uuid_cases import MIXED, NIL
 
 from hmcpctl.operations.systems.processor_pool_update import (
     PoolCapacity,
@@ -398,3 +399,42 @@ async def test_native_target_admits_the_shared_operating_state_spellings(
     resource["State"] = "Operating"
     await update.update_shared_processor_pool(hmc, "sys", 2, new_name="test pool")
     update.submit_native.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_update_verifies_case_only_readback_and_retains_spelling(update_boundary):
+    from dataclasses import replace
+
+    from hmcpctl.operations.systems.processor_pools import SharedProcessorPoolResult
+
+    update, hmc, pool = update_boundary
+    system = "a" + SYSTEM[1:]
+    hmc.get_managed_system.return_value["UUID"] = system
+    target = replace(pool, uuid=MIXED)
+    update.read_selected_pool.return_value = (system, target, (target,))
+    after = replace(target, name="renamed", uuid=MIXED.upper())
+    update.get_shared_processor_pool.return_value = SharedProcessorPoolResult(
+        system.upper(), "", after
+    )
+    result = await update.update_shared_processor_pool(
+        hmc, "sys", 2, new_name="renamed"
+    )
+    assert result.outcome == "verified"
+    assert result.after.uuid == MIXED.upper()
+    update.get_shared_processor_pool.assert_awaited_once_with(hmc, system, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_capacity_inventory_requires_unique_valid_ids_before_write(
+    update_boundary, duplicate
+):
+    update, hmc, _ = update_boundary
+    second = MIXED.upper() if duplicate else NIL + "\n"
+    hmc.list_pool_partition_entries.return_value = [
+        member(MIXED, 2, "0.5"),
+        member(second, 2, "0.5"),
+    ]
+    with pytest.raises(ValueError):
+        await update.update_shared_processor_pool(hmc, "sys", 2, maximum_units=3)
+    update.submit_native.assert_not_awaited()

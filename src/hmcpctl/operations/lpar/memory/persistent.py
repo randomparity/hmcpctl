@@ -10,7 +10,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
+from ...._resource_uuid import resource_uuid_key
 from ....client.core import HMCClient
 from ....documents.persistent_memory import (
     PersistentMemoryVolume,
@@ -59,6 +61,7 @@ class PersistentMemoryVolumeResult:
 
 @dataclass(frozen=True)
 class _Partition:
+    uuid: str
     partition_id: int
     partition_type: object
     state: object
@@ -90,20 +93,78 @@ def _count(container: object, field: str, subject: str) -> int:
     return int(value)
 
 
+def _checked_resource(entry: Mapping[str, Any], expected: object) -> Mapping[str, Any]:
+    """Keep optional identity fields consistent with the selected resource."""
+    key = resource_uuid_key(expected)
+    if "UUID" in entry and resource_uuid_key(entry["UUID"]) != key:
+        raise ValueError("Persistent memory entry identifies a different resource")
+    resource = entry.get("Resource")
+    resource = resource if isinstance(resource, Mapping) else {}
+    metadata = resource.get("Metadata", {})
+    atom = metadata.get("Atom", {}) if isinstance(metadata, Mapping) else None
+    if not isinstance(atom, Mapping) or (
+        "AtomID" in atom and resource_uuid_key(leaf_text(atom["AtomID"])) != key
+    ):
+        raise ValueError("Persistent memory metadata has inconsistent identity")
+    return resource
+
+
+def _check_association(hmc: HMCClient, value: object, system_uuid: str) -> None:
+    """Validate supplied evidence before parse_volume can project it as absent."""
+    href = value.get("href") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(href, str)
+        or not href.isprintable()
+        or any(c.isspace() for c in href)
+    ):
+        raise ValueError("Persistent memory partition association is malformed")
+    url = urlsplit(href)
+    if (url.scheme or url.netloc) and (
+        url.scheme != "https"
+        or url.hostname != hmc.config.host
+        or (url.port if url.port is not None else 443) != hmc.config.port
+        or url.username is not None
+    ):
+        raise ValueError("Persistent memory partition association is foreign")
+    prefix, marker, identifier = url.path.rstrip("/").rpartition("/LogicalPartition/")
+    if not marker or "?" in href or "#" in href:
+        raise ValueError("Persistent memory partition association has the wrong route")
+    resource_uuid_key(identifier)
+    if prefix in ("", "/rest/api/uom"):
+        return
+    route, _, system = prefix.rpartition("/")
+    if route != "/rest/api/uom/ManagedSystem" or resource_uuid_key(
+        system
+    ) != resource_uuid_key(system_uuid):
+        raise ValueError("Persistent memory partition association has the wrong system")
+
+
+def _volume(
+    hmc: HMCClient, entry: Mapping[str, Any], system_uuid: str
+) -> PersistentMemoryVolume:
+    resource = entry.get("Resource")
+    resource = _checked_resource(
+        entry,
+        leaf_text(resource.get("Uuid")) if isinstance(resource, Mapping) else None,
+    )
+    if "AssociatedPartition" in resource:
+        _check_association(hmc, resource["AssociatedPartition"], system_uuid)
+    return parse_volume(entry)
+
+
 async def _volumes(hmc: HMCClient, system_uuid: str) -> list[PersistentMemoryVolume]:
     entries = await hmc.list_persistent_memory_volumes(system_uuid)
-    return [parse_volume(entry) for entry in entries]
+    return [_volume(hmc, entry, system_uuid) for entry in entries]
 
 
 async def _partition(hmc: HMCClient, lpar_uuid: str) -> _Partition:
     entry = await hmc.get_logical_partition(lpar_uuid)
-    resource = (entry or {}).get("Resource")
-    if not isinstance(resource, Mapping):
-        resource = {}
+    resource = _checked_resource(entry or {}, lpar_uuid)
     raw_id = leaf_text(resource.get("PartitionID"))
     if not isinstance(raw_id, str) or not raw_id.strip().isdigit():
         raise ValueError(f"Partition {lpar_uuid} has no readable PartitionID")
     return _Partition(
+        lpar_uuid,
         int(raw_id),
         leaf_text(resource.get("PartitionType")),
         leaf_text(resource.get("PartitionState")),
@@ -116,7 +177,12 @@ def _select(
 ) -> PersistentMemoryVolume:
     """Exactly one volume by UUID or exact name."""
     if is_uuid(selector):
-        matches = [v for v in volumes if v.uuid.casefold() == selector.casefold()]
+        key = resource_uuid_key(selector)
+        matches = [v for v in volumes if resource_uuid_key(v.uuid) == key]
+        if len(matches) > 1:
+            raise ValueError(
+                f"Volume UUID {selector!r} matches {len(matches)} volumes; inspect the system inventory"
+            )
     else:
         matches = [v for v in volumes if v.name == selector]
     if not matches:
@@ -138,11 +204,20 @@ def _select(
 def _same_volume(
     volumes: list[PersistentMemoryVolume], target: PersistentMemoryVolume
 ) -> PersistentMemoryVolume | None:
-    wanted = target.uuid.casefold()
-    return next((v for v in volumes if v.uuid.casefold() == wanted), None)
+    wanted = resource_uuid_key(target.uuid)
+    return next((v for v in volumes if resource_uuid_key(v.uuid) == wanted), None)
+
+
+def _assigned_to(volume: PersistentMemoryVolume, partition: _Partition) -> bool:
+    return volume.partition_id == partition.partition_id and (
+        volume.partition_uuid is None
+        or resource_uuid_key(volume.partition_uuid) == resource_uuid_key(partition.uuid)
+    )
 
 
 def _require_assigned(volume: PersistentMemoryVolume, partition: _Partition) -> None:
+    if _assigned_to(volume, partition):
+        return
     if volume.partition_id is None:
         raise ValueError(
             f"Volume {volume.name!r} is not assigned to a partition, so no ownership "
@@ -154,6 +229,7 @@ def _require_assigned(volume: PersistentMemoryVolume, partition: _Partition) -> 
             f"{volume.partition_id}, not the selected partition "
             f"(ID {partition.partition_id}); {_UNCHANGED}"
         )
+    raise ValueError("Persistent memory volume identifies another partition")
 
 
 def _require_inactive(partition: _Partition, action: str) -> None:
@@ -173,8 +249,7 @@ def _require_unused(volumes: list[PersistentMemoryVolume], name: str) -> None:
 
 async def _system_block_size(hmc: HMCClient, system_uuid: str) -> int:
     entry = await hmc.get_managed_system(system_uuid)
-    resource = (entry or {}).get("Resource")
-    resource = resource if isinstance(resource, Mapping) else {}
+    resource = _checked_resource(entry or {}, system_uuid)
     capabilities = resource.get("AssociatedSystemCapabilities")
     capable = (
         leaf_text(capabilities.get("PersistentMemoryCapable"))
@@ -278,7 +353,7 @@ async def list_persistent_memory_volumes(
     return [
         volume
         for volume in await _volumes(hmc, system_uuid)
-        if volume.partition_id == partition.partition_id
+        if _assigned_to(volume, partition)
     ]
 
 
@@ -297,13 +372,16 @@ async def get_persistent_memory_volume(
             volume,
             f"No persistent-memory volume {volume!r} on the selected system.",
         )
-    return parse_volume(entry)
+    observed = _volume(hmc, entry, system_uuid)
+    if resource_uuid_key(observed.uuid) != resource_uuid_key(volume):
+        raise ValueError("Persistent memory detail identifies a different volume")
+    return observed
 
 
 def _create_status(
     requested: dict[str, object],
     matches: list[PersistentMemoryVolume],
-    partition_id: int,
+    partition: _Partition,
 ) -> PersistentMemoryVolumeResult:
     if len(matches) != 1:
         return PersistentMemoryVolumeResult(
@@ -319,12 +397,13 @@ def _create_status(
     differences = [
         label
         for label, wanted, actual in (
-            ("partition", partition_id, observed.partition_id),
             ("size_mib", requested["size_mib"], observed.size_mib),
             ("affinity", requested["affinity"], observed.affinity),
         )
         if wanted != actual
     ]
+    if not _assigned_to(observed, partition):
+        differences.insert(0, "partition")
     if differences:
         return PersistentMemoryVolumeResult(
             "mismatch",
@@ -396,7 +475,7 @@ async def create_persistent_memory_volume(
         matches = await _readback_by_name(hmc, system_uuid, name)
     except (HMCError, ValueError) as error:
         return _unreadable(requested, error)
-    return _create_status(requested, matches, partition.partition_id)
+    return _create_status(requested, matches, partition)
 
 
 async def _authorized_assigned_volume(
@@ -417,6 +496,9 @@ async def _authorized_assigned_volume(
     partition = await _partition(hmc, lpar_uuid)
     volumes = await _volumes(hmc, system_uuid)
     target = _select(volumes, volume)
+    if not is_uuid(volume):
+        # A unique name may still share its wire UUID with another assignment.
+        _select(volumes, target.uuid)
     _require_assigned(target, partition)
     return system_uuid, partition, target, volumes
 
@@ -462,6 +544,13 @@ async def rename_persistent_memory_volume(
         observed = await get_persistent_memory_volume(hmc, system_uuid, target.uuid)
     except (HMCError, ValueError) as error:
         return _unreadable(requested, error)
+    if not _assigned_to(observed, partition):
+        return PersistentMemoryVolumeResult(
+            "mismatch",
+            requested,
+            observed,
+            ("Readback differs in partition assignment.", _PENDING),
+        )
     if observed.name != new_name:
         return PersistentMemoryVolumeResult(
             "mismatch",

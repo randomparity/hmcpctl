@@ -33,6 +33,7 @@ from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
 
+from .. import network_mappings
 from ..observation import Assertion, CallFailure
 from ..results import entries
 from ..results import resource as get_resource
@@ -431,12 +432,6 @@ def _server_rows(
     )
 
 
-def _mapping_snapshot(rows: list[object]) -> frozenset[str]:
-    return frozenset(
-        repr(sorted(m.items())) if isinstance(m, Mapping) else repr(m) for m in rows
-    )
-
-
 def _server_slot(servers: Iterable[tuple[str, ...]], lpar_id: str) -> str | None:
     """The lowest server slot assigned to the test partition, or None.
 
@@ -510,22 +505,6 @@ def _storage_number(value: object) -> str | None:
     return None if number is None else str(number)
 
 
-def _mappings_readable(rows: list[object]) -> bool:
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, Mapping) or "id" not in row:
-            return False
-        identity = row["id"]
-        if identity is None:
-            continue
-        if not isinstance(identity, str) or not re.fullmatch(r"[^/]+/[^/]+", identity):
-            return False
-        if identity in seen:
-            return False
-        seen.add(identity)
-    return True
-
-
 def _client_number(value: object) -> str | None:
     text = _network_text(value)
     return str(int(text)) if text and re.fullmatch(r"[0-9]{1,5}", text) else None
@@ -561,7 +540,6 @@ def _client_slots_readable(clients: Listing, adapter_type: str, lpar_id: str) ->
 def _can_report_missing_slot(
     rows: Sequence[Mapping[str, str]],
     clients: Listing,
-    mappings: list[object],
     boundary: _Boundary,
     adapter_type: str,
     *,
@@ -579,7 +557,6 @@ def _can_report_missing_slot(
         )
         and _network_keys(clients) is not None
         and _client_slots_readable(clients, adapter_type, boundary.lpar_id)
-        and _mappings_readable(mappings)
     )
 
 
@@ -935,6 +912,7 @@ class _Arm:
         self.lpar_id = ""
         self.switch_name: str | None = None
         self.tag = secrets.token_hex(4)
+        self.mapping_baseline: dict[str, Any] | None = None
         self.baselines: dict[str, tuple[Callable[[], Any], object]] = {}
 
     def skip(self, tool: str, reason: str) -> None:
@@ -1063,18 +1041,22 @@ class _Arm:
         rows = await self.slot_inventory(adapter_type, label)
         return None if rows is None else _server_rows(rows, vios_id)
 
-    async def mappings(self, boundary: _Boundary, label: str) -> list[object] | None:
-        result = await self.state.call(
-            self.client,
-            "hmc_list_storage_mappings",
-            vios_name_or_uuid=boundary.vios,
-            lpar_name_or_uuid=self.lpar,
-            system_name_or_uuid=self.system,
-        )
-        data = self.data(
-            f"{self.lpar} mappings, {label}", "hmc_list_storage_mappings", result
-        )
-        return data if isinstance(data, list) else None
+    async def mappings(self, boundary: _Boundary, tool: str) -> bool:
+        try:
+            current = await network_mappings.read(
+                self.system_uuid,
+                self.lpar_uuid,
+                boundary.lpar_id,
+                boundary.vios,
+                boundary.vios_id,
+            )
+        except (ValueError, HMCError, OSError):
+            self.state.record(SUBTASK, tool, "FAIL", "Unreadable ST9 mapping inventory")
+            return False
+        self.state.record(SUBTASK, tool, "PASS", current)
+        if self.mapping_baseline is None:
+            self.mapping_baseline = current
+        return self.mapping_baseline == current
 
     async def fc_labels(self, boundary: _Boundary, label: str) -> dict[str, str] | None:
         result = await self.state.call(
@@ -1573,19 +1555,22 @@ class _Arm:
 
     async def client_baseline(
         self, adapter_type: str, boundary: _Boundary
-    ) -> tuple[frozenset[tuple[str, ...]], Adapters, frozenset[str], str] | None:
-        """The VIOS server side, the partition's clients, its mappings and the slot."""
+    ) -> tuple[frozenset[tuple[str, ...]], Adapters, str] | None:
+        """Require a stable mapping inventory before returning the adapters and slot."""
         rows = await self.slot_inventory(adapter_type, "baseline")
         listed = await self.adapters(adapter_type, "baseline")
-        mapping_rows = await self.mappings(boundary, "baseline")
-        if rows is None or listed is None or mapping_rows is None:
+        if not await self.mappings(boundary, network_mappings.BASELINE):
+            self.manual(
+                "unverified mapping baseline", "inspect the serving VIOS before retry"
+            )
+        if rows is None or listed is None:
             self.skip(f"{adapter_type} round trip", "the baseline could not be read")
             return None
         servers = _server_rows(rows, boundary.vios_id)
         slot = _server_slot(servers, boundary.lpar_id)
         if slot is None:
             if not _can_report_missing_slot(
-                rows, listed, mapping_rows, boundary, adapter_type, lpar=self.lpar
+                rows, listed, boundary, adapter_type, lpar=self.lpar
             ):
                 self.skip(
                     f"{adapter_type} round trip", "the baseline could not be read"
@@ -1630,7 +1615,7 @@ class _Arm:
             lambda: self.placements(adapter_type, "final"),
             clients,
         )
-        return servers, clients, _mapping_snapshot(mapping_rows), slot
+        return servers, clients, slot
 
     async def add_client(
         self,
@@ -1748,7 +1733,7 @@ class _Arm:
         found = await self.client_baseline(adapter_type, boundary)
         if found is None:
             return
-        servers, clients, mappings, slot = found
+        servers, clients, slot = found
         if _network_keys(clients) is None:
             self.manual(
                 f"{self.lpar}'s {adapter_type} baseline identity is unavailable",
@@ -1768,8 +1753,7 @@ class _Arm:
         )
         vios_side = servers_after == servers
         if vios_side:
-            after = await self.mappings(boundary, "after delete")
-            vios_side = after is not None and _mapping_snapshot(after) == mappings
+            vios_side = await self.mappings(boundary, network_mappings.AFTER)
         cleanup = "passed" if restored and vios_side else "failed"
         fields = _REMOTE_FIELDS[adapter_type]
         pairing = (boundary.vios_id, slot)
