@@ -399,6 +399,22 @@ async def test_drift(boundary, target):
     boundary.command.assert_not_awaited()
 
 
+@pytest.fixture
+def refusal():
+    error = HMCError("native refused")
+    error.__cause__ = asyncssh.ProcessError(
+        exit_status=1,
+        exit_signal=None,
+        returncode=1,
+        command="fixed",
+        subsystem=None,
+        env={},
+        stdout="",
+        stderr="refused",
+    )
+    return error
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "changed,failed,outcome",
@@ -410,23 +426,12 @@ async def test_drift(boundary, target):
         ([SOURCE, TARGET], True, "applied"),
     ],
 )
-async def test_outcomes(boundary, changed, failed, outcome):
+async def test_outcomes(boundary, refusal, changed, failed, outcome):
     for uuid in (SOURCE, TARGET):
         if uuid not in changed:
             boundary.after[uuid] = deepcopy(boundary.before[uuid])
     if failed:
-        error = HMCError("native refused")
-        error.__cause__ = asyncssh.ProcessError(
-            exit_status=1,
-            exit_signal=None,
-            returncode=1,
-            command="fixed",
-            subsystem=None,
-            env={},
-            stdout="",
-            stderr="refused",
-        )
-        boundary.submit_error = error
+        boundary.submit_error = refusal
     result = await move(boundary)
     assert result["outcome"] == outcome
     assert result["workflow_completed"] == (outcome == "applied")
@@ -599,8 +604,18 @@ async def test_contained_partition_accepts_attributed_xml_name():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["fresh", "readback", "unchanged"])
-async def test_move_identity_case_is_not_a_quantity_change(boundary, stage):
+@pytest.mark.parametrize(
+    "stage,expected",
+    [
+        ("fresh", "applied"),
+        ("readback", "applied"),
+        ("unchanged", "unverified"),
+        ("refused", "rejected"),
+    ],
+)
+async def test_move_identity_case_is_not_a_quantity_change(
+    boundary, refusal, stage, expected
+):
     b = boundary
     rows = list(b.before.values())
     upper = [{**row, "UUID": row["UUID"].upper()} for row in rows]
@@ -613,12 +628,13 @@ async def test_move_identity_case_is_not_a_quantity_change(boundary, stage):
         return await read(uuid.lower())
 
     b.hmc.get_logical_partition.side_effect = read_alias
-    if stage == "unchanged":
+    if stage in ("unchanged", "refused"):
         b.after = deepcopy(b.before)
+    if stage == "refused":
+        b.submit_error = refusal
     result = await move(b)
+    assert result["outcome"] == expected
     for peer in ("source", "destination"):
-        assert result[peer]["outcome"] == (
-            "unverified" if stage == "unchanged" else "applied"
-        )
+        assert result[peer]["outcome"] == expected
         assert result[peer]["read_error"] is None
     b.command.assert_awaited_once()

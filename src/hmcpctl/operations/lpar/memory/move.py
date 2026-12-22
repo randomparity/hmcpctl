@@ -194,7 +194,7 @@ def _aggregate(
         outcome = "applied"
     elif any(peer["after"] is None or peer.get("read_error") for peer in peers):
         outcome = "unverified"
-    elif any(peer["after"] != peer["before"] for peer in peers):
+    elif any(peer["outcome"] in ("applied", "partial") for peer in peers):
         outcome = "partial"
     else:
         outcome = "rejected" if native_rejection else "unverified"
