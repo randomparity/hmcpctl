@@ -73,6 +73,48 @@ arm and independent recovery.
   allowed system and scoped inventories for the current REST context.
   Report unreadable evidence and preserve independent mapping findings.
 
+## Field placement and independent residue
+
+At each position below check **all** recognized claims before reducing
+values. Reject a known claim outside its listed positions, even when
+another value agrees. This covers the immediate members and retained
+attributes of the listed objects. Leave unrelated resource subtrees
+alone. They can describe their own objects, such as a VIOS mapping.
+
+- The scoped list envelope carries no owner claims. A returned entry
+  carries UUID, optional uuid, ResourceType, link and Resource. A storage
+  entry can also carry paired_identity. UUID, uuid and ResourceType on
+  a resource must agree with the entry. SystemName, SystemUUID,
+  ManagedSystemUUID and AssociatedManagedSystem may occur on either.
+  A sparse read without a Resource object can combine both positions.
+  Creation requires its own Resource object.
+- Every resource can carry Metadata. Only Metadata can carry Atom, and
+  only that Atom can carry AtomID. Keep an empty Atom valid. Check each
+  supplied ID against its entry.
+- PartitionName, PartitionID, PartitionType and PartitionState belong
+  to LPAR and VIOS resources. Validate each supplied state as a single
+  value, requiring inactivity only for the selected client. PartitionUUID
+  identifies that partition on those resources. On either client adapter
+  it must identify the scoped client, including with an attribute wrapper.
+- AdapterUUID, AdapterType, LocalPartitionID, VirtualSlotNumber and
+  ConnectingPartition belong to storage client adapters. Only vSCSI
+  carries RemoteLogicalPartitionID and RemoteSlotNumber. Only vFC carries
+  ConnectingPartitionID, ConnectingVirtualSlotNumber and WWPNs.
+  PortVLANID belongs to Ethernet. Reject it on both storage kinds before
+  the shared placement reader can convert it to text.
+- Use the existing exact shapes for links, scalar wrappers and projections.
+  Keep href inside a reference and text inside a scalar wrapper. Forbid
+  competing values, including ownership names in attribute maps and
+  projected fields outside paired_identity. Accept ordinary metadata.
+
+Resolve saved and current owners separately from validation of saved
+adapter rows. Unreadable common owners prevent dependent comparisons.
+With readable owners, any bad saved add or later read keeps recovery
+unreadable. Still compare every independently readable baseline with its
+current listing. A bad baseline or current listing prevents comparison of
+that kind alone. Carry all confirmed differences in StateUnreadable alongside
+label and mapping findings. A difference alone never proves ownership.
+
 ## Failure model
 
 - Actors and deployments — local operator running ST9 and read-only
@@ -104,3 +146,9 @@ C3 uses registered tools over mocked HTTP and the offline arm and recovery.
 Check valid wrapped and sparse controls, malformed entries before and after
 the target, empty adapter feeds, UUID case, contradictory ports, owners and
 projections, skipped adds, withheld deletion and refusal to clear recovery.
+Check the placement table across roles and positions with sparse and
+wrapped controls. Reproduce adapter PartitionUUID and direct AtomID
+conflicts in both registered reads and adds. Reject scalar and repeated
+PortVLANID in each of those paths. Exercise saved add and later
+read failures alongside residue in each kind, including an unreadable
+sibling baseline or current read.
