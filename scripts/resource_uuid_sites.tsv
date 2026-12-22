@@ -105,82 +105,39 @@
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	fold	1	str(g.get("UUID") or "").lower()
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	reconfigure_body.body	compare	1	(system_uuid, lpar_uuid) != authorized_media.partition
 #2366	src/hmcpctl/operations/lpar/reconfiguration/media.py	recorded_media	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != partition
-#2373	src/hmcpctl/operations/lpar/activation.py	_require_contained_partition_profile	fold	1	partition_profile_uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/activation.py	_require_contained_partition_profile	fold	1	str(profile.get("UUID") or "").casefold()
-#2373	src/hmcpctl/operations/lpar/boot_order.py	_boot_result	fold	1	lpar_uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/boot_order.py	set_lpar_boot_order	compare	1	observed["lpar_uuid"] != before["lpar_uuid"]
-#2373	src/hmcpctl/operations/lpar/boot_order.py	set_lpar_boot_order	fold	1	lpar_uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/handoff.py	prepare_handoff	fold	1	str(entry["UUID"]).lower()
-#2373	src/hmcpctl/operations/lpar/handoff.py	release_handoff	fold	1	str(entry["UUID"]).lower()
-#2373	src/hmcpctl/operations/lpar/ownership.py	_observed_system_pair	fold	1	uuid.lower()
-#2373	src/hmcpctl/operations/lpar/ownership.py	_require_observed_system	compare	1	uuid in systems
-#2373	src/hmcpctl/operations/lpar/ownership.py	_require_observed_system	key	1	systems.get(system_uuid)
-#2373	src/hmcpctl/operations/lpar/ownership.py	_require_observed_system	key	1	systems[uuid]
-#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	compare	1	witness.lpar_uuid == lpar_uuid.lower()
-#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	compare	1	witness.system_uuid != system_uuid.lower()
-#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	fold	1	lpar_uuid.lower()
-#2373	src/hmcpctl/operations/lpar/ownership.py	resolve_lpar_ownership_names	fold	1	system_uuid.lower()
-#2373	src/hmcpctl/operations/lpar/ownership.py	stamp_created_lpar_ownership	compare	1	system_name == system_uuid
-#2373	src/hmcpctl/operations/lpar/power.py	_match	fold	1	str(entry.get("UUID") or "").lower()
-#2373	src/hmcpctl/operations/lpar/power.py	_resolve_and_authorize_power_target	fold	1	str(entry["UUID"]).lower()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_check_fresh_profile_entry	fold	1	uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_check_profile_identity_fields	fold	1	uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_choose	fold	1	r.uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_choose	fold	1	selector.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_delete_eligible	fold	1	profile.uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_fresh_profile_feed	key	1	names[uuid]
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_matches_save_xml	key	1	job["TargetUuid"]
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_profile_ids	fold	1	v.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_recovery	compare	1	recovery.uuid == before.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_same_identity	compare	1	before.uuid == after.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_saved_profile	fold	1	after.uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_saved_profile	fold	2	after.uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_target	compare	1	entry.get("UUID") != uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_target	fold	1	e["UUID"].casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	_target	fold	1	partition.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	compare	1	r.uuid != before.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	1	r.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	2	r.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	3	r.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	delete_partition_profile	key	4	r.uuid
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	save_current_partition_profile	fold	1	r.uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/profiles/core.py	update_partition_profile	compare	1	r.uuid != before.uuid
-#2373	src/hmcpctl/operations/lpar/security_policy.py	_policy_snapshot	fold	1	str((entry or {}).get("UUID", "")).casefold()
-#2373	src/hmcpctl/operations/lpar/security_policy.py	_policy_snapshot	fold	1	uuid.casefold()
-#2373	src/hmcpctl/operations/lpar/security_policy.py	configure_lpar_security_policy	compare	1	await resolver(hmc, partition, system_name_or_uuid=system_uuid) != uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	compare	1	m.partition_uuid not in after
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	compare	1	m.partition_uuid not in before
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	1	after[m.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	1	before[m.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	2	after[m.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	2	before[m.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	3	after[m.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	4	after[m.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_activation_invariants	key	1	phase.entries[member.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_admit	key	1	m.partition_uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_admit	key	1	phase.entries[uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_contrary	compare	1	actual == fact["profile_uuid"] != member.profile_uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_facts	compare	1	p["UUID"] == actual
-#2373	src/hmcpctl/operations/systems/profiles.py	_facts	compare	1	p["UUID"] == member.profile_uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_facts	key	1	phase.entries[member.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_facts	key	1	result[member.partition_uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_member_observations	key	1	after.get(member.partition_uuid)
-#2373	src/hmcpctl/operations/systems/profiles.py	_member_observations	key	1	before.get(member.partition_uuid)
-#2373	src/hmcpctl/operations/systems/profiles.py	_metadata	compare	1	before_snapshot.system_uuid == after_snapshot.system_uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, new, member) == member.profile_uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, old, member) != member.profile_uuid
-#2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	entry.get("UUID") != system
-#2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	pid in profile_ids
-#2373	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	uuid in entries
-#2373	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	entries[uuid]
-#2373	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	profile_ids.add(pid)
-#2373	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	compare	1	pair.profile in (p["UUID"], _text(p["Resource"]["ProfileName"]))
-#2373	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	key	1	seen.add(uuid)
-#2373	src/hmcpctl/operations/systems/profiles.py	_stable	key	1	members[uuid]
-#2373	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	cells["uuid"].casefold()
-#2373	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	identity["uuid"].casefold()
-#2373	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	str((entry or {}).get("UUID", "")).casefold()
-#2373	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	uuid.casefold()
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	compare	1	m.partition_uuid not in after
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	compare	1	m.partition_uuid not in before
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	1	after[m.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	1	before[m.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	2	after[m.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	2	before[m.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	3	after[m.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_execution	key	4	after[m.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_activation_invariants	key	1	phase.entries[member.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_admit	key	1	m.partition_uuid
+#2375	src/hmcpctl/operations/systems/profiles.py	_admit	key	1	phase.entries[uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_contrary	compare	1	actual == fact["profile_uuid"] != member.profile_uuid
+#2375	src/hmcpctl/operations/systems/profiles.py	_facts	compare	1	p["UUID"] == actual
+#2375	src/hmcpctl/operations/systems/profiles.py	_facts	compare	1	p["UUID"] == member.profile_uuid
+#2375	src/hmcpctl/operations/systems/profiles.py	_facts	key	1	phase.entries[member.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_facts	key	1	result[member.partition_uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_member_observations	key	1	after.get(member.partition_uuid)
+#2375	src/hmcpctl/operations/systems/profiles.py	_member_observations	key	1	before.get(member.partition_uuid)
+#2375	src/hmcpctl/operations/systems/profiles.py	_metadata	compare	1	before_snapshot.system_uuid == after_snapshot.system_uuid
+#2375	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, new, member) == member.profile_uuid
+#2375	src/hmcpctl/operations/systems/profiles.py	_new_witness	compare	1	_associated(hmc, old, member) != member.profile_uuid
+#2375	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	entry.get("UUID") != system
+#2375	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	pid in profile_ids
+#2375	src/hmcpctl/operations/systems/profiles.py	_observe	compare	1	uuid in entries
+#2375	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	entries[uuid]
+#2375	src/hmcpctl/operations/systems/profiles.py	_observe	key	1	profile_ids.add(pid)
+#2375	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	compare	1	pair.profile in (p["UUID"], _text(p["Resource"]["ProfileName"]))
+#2375	src/hmcpctl/operations/systems/profiles.py	_resolve_pairs	key	1	seen.add(uuid)
+#2375	src/hmcpctl/operations/systems/profiles.py	_stable	key	1	members[uuid]
+#2375	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	cells["uuid"].casefold()
+#2375	src/hmcpctl/operations/vios/boot_order.py	_parse_header	fold	1	identity["uuid"].casefold()
+#2375	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	str((entry or {}).get("UUID", "")).casefold()
+#2375	src/hmcpctl/operations/vios/boot_order.py	_target	fold	1	uuid.casefold()
 #2374	src/hmcpctl/operations/lpar/configuration.py	_role_resource	fold	1	str((entry or {}).get("UUID", "")).casefold()
 #2374	src/hmcpctl/operations/lpar/configuration.py	_role_resource	fold	1	uuid.casefold()
 #2374	src/hmcpctl/operations/lpar/configuration.py	configure_lpar_settings	fold	1	uuid.casefold()

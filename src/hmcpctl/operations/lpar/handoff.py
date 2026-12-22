@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.call_context import HOLD_EXEMPT_TOOLS
 from hmcpctl.operations.lpar.decommission.core import resolve_target_lpar
 from hmcpctl.operations.lpar.workflow_contract import PARTITION_LEDGER
@@ -225,7 +226,7 @@ def _view(hold: Hold | None, agent_id: str, *, reveal: bool) -> HoldView | None:
 async def _resolve(
     hmc: HMCClient, system: str, lpar: str, *, strict: bool
 ) -> tuple[str, dict[str, Any]]:
-    system_uuid = (await resolve_system_uuid(hmc, system)).lower()
+    system_uuid = await resolve_system_uuid(hmc, system)
     return system_uuid, await resolve_target_lpar(hmc, system_uuid, lpar, strict=strict)
 
 
@@ -342,7 +343,7 @@ async def prepare_handoff(
 ) -> HandoffResult:
     """Read the handoff document, then place (given *consumer_label*) or find the hold."""
     system_uuid, entry = await _resolve(hmc, system, lpar, strict=strict)
-    uuid = str(entry["UUID"]).lower()
+    uuid = resource_uuid_key(entry.get("UUID"))
     resource = entry.get("Resource") or {}
     stamp = lpar_ownership_entry(entry)
     observed = Observed(
@@ -352,8 +353,9 @@ async def prepare_handoff(
             hmc, admit, system, system_uuid, entry, strict=strict
         ),
         ownership=Ownership(stamp["owned"], stamp["owner"], stamp["unparsed"]),
-        adapters=await _adapters(hmc, admit, system, lpar, uuid),
+        adapters=await _adapters(hmc, admit, system, lpar, entry["UUID"]),
     )
+    system_uuid = resource_uuid_key(system_uuid)
     declared = read_declared(system_uuid, uuid, strict=strict)
     held = (
         holds.find_hold(uuid)
@@ -397,6 +399,9 @@ async def release_handoff(
     """Drop the partition's hold; writes nothing to the HMC (ADR 0193 Decision 1)."""
     system_uuid, entry = await _resolve(hmc, system, lpar, strict=strict)
     released = holds.release_hold(
-        system_uuid, str(entry["UUID"]).lower(), agent_id=agent_id, hold_id=hold_id
+        resource_uuid_key(system_uuid),
+        resource_uuid_key(entry.get("UUID")),
+        agent_id=agent_id,
+        hold_id=hold_id,
     )
     return HandoffResult("release", _view(released, agent_id, reveal=False), None)
