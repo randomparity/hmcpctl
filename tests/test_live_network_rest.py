@@ -1,0 +1,571 @@
+"""REST ownership in ST9, including registered reads and independent recovery."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from unittest.mock import AsyncMock
+
+import pytest
+from conftest import mock_system_summaries
+from live_connection import offline_hmc_config
+from resource_uuid_cases import INVALID_UUIDS, MIXED
+from storage.volume_group_fixtures import feed
+from test_live_network_arm import (
+    ADD_TOOL,
+    FOREIGN,
+    LPAR,
+    LPAR_ID,
+    REMOTE_FIELDS,
+    STORAGE,
+    SYSTEM,
+    SYSTEM_ID,
+    VIOS,
+    VIOS_ID,
+    FakeHMC,
+    _manual,
+    _paired_added,
+    _results,
+    _run,
+    _storage_deletes,
+    runner,
+)
+
+# test_live_network_arm installs the scripts path before live_test is importable.
+# isort: split
+from live_test.recovery import network as recovery
+
+pytestmark = pytest.mark.asyncio
+UOM = "/rest/api/uom"
+FRAME = f"{UOM}/ManagedSystem/{SYSTEM_ID}"
+OWNER = f"{UOM}/LogicalPartition/{LPAR_ID}"
+PEER = f"{FRAME}/VirtualIOServer/{VIOS_ID}"
+PORTS = "C050760000AA0000 c050760000aa0001"
+
+
+def _entry(kind, identity, fields, parent=UOM):
+    return (
+        '<entry xmlns="http://www.w3.org/2005/Atom">'
+        f'<id>{identity}</id><link rel="SELF" href="{parent}/{kind}/{identity}"/>'
+        f'<content><{kind} xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">'
+        f"<Metadata><Atom><AtomID>{identity.lower()}</AtomID></Atom></Metadata>"
+        f"{fields}</{kind}></content></entry>"
+    )
+
+
+def _partition(kind, identity, name, number):
+    return _entry(
+        kind,
+        identity,
+        f"<PartitionName>{name}</PartitionName>"
+        f'<PartitionID ksv="V1_2_0">{number}</PartitionID>'
+        f"<PartitionUUID>{identity.upper()}</PartitionUUID>"
+        f'<AssociatedManagedSystem href="{FRAME}" rel="related"/>'
+        f'<SystemName ksv="V1_14_0">{SYSTEM}</SystemName>',
+        FRAME,
+    )
+
+
+def _adapter(kind, identity, slot):
+    number, remote = REMOTE_FIELDS[kind]
+    port = f'<WWPNs ksv="V1_2_0">{PORTS}</WWPNs>' if kind == STORAGE[1] else ""
+    return _entry(
+        kind,
+        identity,
+        '<AdapterType ksv="V1_2_0">Client</AdapterType>'
+        f"<LocalPartitionID>3</LocalPartitionID><VirtualSlotNumber>{slot}</VirtualSlotNumber>"
+        f'<{number} ksv="V1_2_0">1</{number}><{remote}>{11 if kind == STORAGE[0] else 31}</{remote}>'
+        f'<ConnectingPartition href="{PEER}" rel="related" ksv="V1_3_0"/>{port}',
+        OWNER,
+    )
+
+
+@pytest.fixture
+def routes(mock_hmc, monkeypatch):
+    monkeypatch.setattr(
+        "hmcpctl.client.client_factory.build_config",
+        lambda **kwargs: offline_hmc_config(verify_ssl=True),
+    )
+    monkeypatch.setattr(
+        "hmcpctl.ssh.profiles.run_hmc_command", AsyncMock(return_value="")
+    )
+    mock_system_summaries(mock_hmc, (SYSTEM_ID, SYSTEM, "operating"))
+    system = _entry("ManagedSystem", SYSTEM_ID, f"<SystemName>{SYSTEM}</SystemName>")
+    client = _partition("LogicalPartition", LPAR_ID, LPAR, 3)
+    server = _partition("VirtualIOServer", VIOS_ID, VIOS, 1)
+    mock_hmc.get(FRAME).respond(200, text=system)
+    mock_hmc.get(OWNER).respond(200, text=client)
+    for kind, row in (("LogicalPartition", client), ("VirtualIOServer", server)):
+        path = f"{FRAME}/{kind}"
+        mock_hmc.get(path).respond(200, text=feed(path, row))
+    return mock_hmc
+
+
+async def _read(client, tool, **options):
+    status, data = await runner.RunState().call(
+        client, tool, system_name_or_uuid=SYSTEM, **options
+    )
+    assert status == "PASS", data
+    return data
+
+
+async def _recover(hmc, rows):
+    document = {
+        "config": {"system_name": SYSTEM, "lp3_name": LPAR},
+        "artifacts": {},
+        "results": json.loads(json.dumps(rows)),
+    }
+    inputs = recovery.network_inputs_from_document(document, [9])
+    assert inputs is not None
+
+    async def call(tool, **kwargs):
+        return hmc.answer(tool, kwargs)
+
+    return await recovery.check_network(call, inputs)
+
+
+def _row(tool, data):
+    return {"subtask": 9, "status": "PASS", "tool": tool, "data": data}
+
+
+async def test_registered_complete_owners(monkeypatch, routes):
+    async with runner.served_client() as client:
+        lpars = await _read(client, "hmc_list_lpars")
+        vioses = await _read(client, "hmc_list_vios")
+    hmc = FakeHMC()
+    monkeypatch.setattr(hmc, "_hmc_list_lpars", lambda _: ("PASS", lpars))
+    monkeypatch.setattr(hmc, "_hmc_list_vios", lambda _: ("PASS", vioses))
+    await _run(monkeypatch, hmc)
+    assert all(_paired_added(hmc, kind) for kind in STORAGE)
+    assert (
+        await _recover(
+            hmc,
+            [
+                _row("hmc_list_lpars (paired owners)", lpars),
+                _row("hmc_list_vios (trunk adapters)", vioses),
+            ],
+        )
+        == []
+    )
+
+
+async def test_registered_complete_inventory(monkeypatch, routes):
+    bad = "<text>other</text><value>competitor</value>"
+    async with runner.served_client() as client:
+        for kind, tool in (
+            ("LogicalPartition", "hmc_list_lpars"),
+            ("VirtualIOServer", "hmc_list_vios"),
+        ):
+            path = f"{FRAME}/{kind}"
+            target = (
+                (LPAR_ID, LPAR, 3) if kind == "LogicalPartition" else (VIOS_ID, VIOS, 1)
+            )
+            peer = _partition(kind, FOREIGN, bad, 9)
+            for order in (True, False):
+                entries = [_partition(kind, *target), peer]
+                routes.get(path).respond(
+                    200, text=feed(path, *(entries if order else entries[::-1]))
+                )
+                data = await _read(client, tool)
+                assert len(data["entries"]) == 2
+                hmc = FakeHMC()
+                with monkeypatch.context() as patch:
+                    patch.setattr(hmc, "_" + tool, lambda _, data=data: ("PASS", data))
+                    await _run(patch, hmc)
+                assert not set(ADD_TOOL.values()).intersection(hmc.mutations())
+
+
+async def test_registered_probes(monkeypatch, routes):
+    async with runner.served_client() as client:
+        routes.get(FRAME).respond(
+            200,
+            text=_entry("ManagedSystem", SYSTEM_ID, "<SystemName>other</SystemName>"),
+        )
+        system = await _read(client, "hmc_get_system")
+        path = f"{FRAME}/LogicalPartition"
+        bad = _partition("LogicalPartition", LPAR_ID, LPAR, 3).replace(
+            f">{SYSTEM}</SystemName>", ">other</SystemName>"
+        )
+        routes.get(path).respond(200, text=feed(path, bad))
+        partition = await _read(client, "hmc_get_lpar", lpar_name_or_uuid=LPAR)
+    assert partition["Resource"]["SystemName"]["text"] == "other"
+    for tool, data in (("hmc_get_system", system), ("hmc_get_lpar", partition)):
+        hmc = FakeHMC()
+        monkeypatch.setattr(hmc, "_" + tool, lambda _, data=data: ("PASS", data))
+        await _run(monkeypatch, hmc)
+        assert not hmc.mutations()
+        with pytest.raises(recovery.StateUnreadable):
+            await _recover(hmc, [_row(tool, data)])
+
+
+def _supply_listing(hmc, kind, data):
+    original = hmc._hmc_list_adapters
+
+    def read(kwargs):
+        if kwargs["adapter_type"] != kind:
+            return original(kwargs)
+        added = _storage_deletes(hmc, kind)
+        if _paired_added(hmc, kind) and not added:
+            return original(kwargs)
+        return "PASS", deepcopy(data)
+
+    hmc._hmc_list_adapters = read
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+async def test_registered_lists(monkeypatch, routes, kind):
+    path = f"{OWNER}/{kind}"
+    options = {"lpar_name_or_uuid": LPAR, "adapter_type": kind}
+    existing = _adapter(kind, FOREIGN, 2)
+    defect = (
+        _adapter(kind, MIXED, 6).replace("Client</AdapterType>", "Server</AdapterType>")
+        if kind == STORAGE[0]
+        else _adapter(kind, MIXED, 6).replace(
+            PORTS, f"<text>{PORTS}</text><other>conflict</other>"
+        )
+    )
+    async with runner.served_client() as client:
+        routes.get(path).respond(200, text=feed(path))
+        assert await _read(client, "hmc_list_adapters", **options) == []
+        routes.get(path).respond(200, text=feed(path, existing))
+        valid = await _read(client, "hmc_list_adapters", **options)
+        hmc = FakeHMC()
+        _supply_listing(hmc, kind, valid)
+        assert (
+            await _recover(hmc, [_row(f"hmc_list_adapters ({kind}, baseline)", valid)])
+            == []
+        )
+        for entries in ((existing, defect), (defect, existing)):
+            routes.get(path).respond(200, text=feed(path, *entries))
+            data = await _read(client, "hmc_list_adapters", **options)
+            assert (
+                len(data) == 2
+                and data[0]["paired_identity"]["remote_partition_id"] == 1
+            )
+            hmc = FakeHMC()
+            _supply_listing(hmc, kind, data)
+            with monkeypatch.context() as patch:
+                await _run(patch, hmc)
+            assert ADD_TOOL[kind] not in hmc.mutations()
+            with pytest.raises(recovery.StateUnreadable):
+                await _recover(
+                    hmc, [_row(f"hmc_list_adapters ({kind}, baseline)", data)]
+                )
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize("role", ["Client", "Server"])
+async def test_registered_creation_reply(monkeypatch, routes, kind, role):
+    path = f"{OWNER}/{kind}"
+    entry = _adapter(kind, MIXED, 6).replace(
+        "Client</AdapterType>", f"{role}</AdapterType>"
+    )
+    async with runner.served_client() as client:
+        routes.put(path).respond(200, text=entry)
+        response = await _read(
+            client,
+            ADD_TOOL[kind],
+            lpar_name_or_uuid=LPAR,
+            vios_partition_id=1,
+            vios_slot=11 if kind == STORAGE[0] else 31,
+        )
+    await _exercise_add(monkeypatch, kind, response, valid=role == "Client")
+
+
+async def _exercise_add(monkeypatch, kind, response, *, valid):
+    hmc = FakeHMC()
+    original = getattr(hmc, "_" + ADD_TOOL[kind])
+
+    def add(kwargs):
+        if kwargs["slot_number"] is not None:
+            return original(kwargs)
+        number, slot = REMOTE_FIELDS[kind]
+        hmc.adapters[kind][MIXED.upper()] = {
+            "VirtualSlotNumber": "6",
+            number: "1",
+            slot: "11" if kind == STORAGE[0] else "31",
+        }
+        return "PASS", response
+
+    monkeypatch.setattr(hmc, "_" + ADD_TOOL[kind], add)
+    state = await _run(monkeypatch, hmc)
+    assert _paired_added(hmc, kind)
+    assert _storage_deletes(hmc, kind) == ([MIXED.upper()] if valid else [])
+    assert bool(_manual(state)) is not valid
+
+
+def _client(kind):
+    number, slot = REMOTE_FIELDS[kind]
+    paired = {
+        "remote_partition_id": 1,
+        "remote_slot": 11 if kind == STORAGE[0] else 31,
+        "remote_vios_uuid": VIOS_ID.upper(),
+    }
+    fields = {
+        "VirtualSlotNumber": "6",
+        number: "1",
+        slot: str(paired["remote_slot"]),
+        "ConnectingPartition": {"href": PEER},
+        "LocalPartitionID": "3",
+        "AdapterType": {"@attrs": {"ksv": "V1_3_0"}, "text": "Client"},
+    }
+    if kind == STORAGE[1]:
+        paired["wwpns"] = PORTS.lower().split()
+        fields["WWPNs"] = PORTS
+    return {
+        "UUID": MIXED,
+        "ResourceType": kind,
+        "Resource": fields,
+        "paired_identity": paired,
+    }
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "role",
+        "ambiguous",
+        "wrong parent",
+        "wrong system",
+        "link",
+        "id",
+        "number",
+        "slot",
+        "projection",
+        "peer",
+        "port",
+    ],
+)
+async def test_add_needs_one_owner(monkeypatch, kind, fault):
+    row = _client(kind)
+    fields = row["Resource"]
+    if fault == "role":
+        fields["AdapterType"] = "Server"
+    elif fault == "ambiguous":
+        fields["AdapterType"]["other"] = "Server"
+    elif fault == "wrong parent":
+        row["link"] = f"{UOM}/LogicalPartition/{FOREIGN}/{kind}/{MIXED}"
+    elif fault == "wrong system":
+        fields["ConnectingPartition"]["href"] = PEER.replace(SYSTEM_ID, FOREIGN)
+    elif fault == "link":
+        fields["ConnectingPartition"]["href"] = f"{FRAME}/LogicalPartition/{LPAR_ID}"
+    elif fault == "id":
+        fields["Metadata"] = {"Atom": {"AtomID": FOREIGN}}
+    elif fault == "number":
+        row["paired_identity"]["remote_partition_id"] = True
+    elif fault == "slot":
+        row["paired_identity"]["remote_slot"] = 77
+    elif fault == "projection":
+        row["paired_identity"] = None
+    elif fault == "peer":
+        row["paired_identity"]["remote_vios_uuid"] = FOREIGN
+    elif fault == "port":
+        row["paired_identity"]["wwpns"] = list(reversed(PORTS.split()))
+    await _exercise_add(monkeypatch, kind, row, valid=not fault)
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    "phase", ["baseline", "after add", "creation", "collision", "current"]
+)
+async def test_recovery_withholds_clean_for_each_supplied_conflict(kind, phase):
+    row = _client(kind)
+    bad = deepcopy(row)
+    bad["Resource"]["AdapterType"] = "Server"
+    hmc = FakeHMC()
+    _supply_listing(hmc, kind, [bad if phase == "current" else row])
+    baseline = [bad if phase == "baseline" else row]
+    rows = [_row(f"hmc_list_adapters ({kind}, baseline)", baseline)]
+    if phase == "creation":
+        rows.append(_row(f"{ADD_TOOL[kind]} (paired)", bad))
+    if phase == "collision":
+        rows.append(_row(f"{ADD_TOOL[kind]} (slot collision)", bad))
+    if phase == "after add":
+        rows.append(_row(f"hmc_list_adapters ({kind}, after add)", [bad]))
+    with pytest.raises(recovery.StateUnreadable):
+        await _recover(hmc, rows)
+
+
+@pytest.mark.parametrize("tool", ["hmc_list_lpars", "hmc_list_vios"])
+@pytest.mark.parametrize(
+    "fault",
+    ["duplicate", "foreign", "ambiguous", "role", "id", "name", "type", "bad envelope"],
+)
+async def test_complete_owner_feeds(monkeypatch, tool, fault):
+    hmc = FakeHMC()
+    data = getattr(hmc, "_" + tool)({})[1]
+    row = data["entries"][0]
+    resource = row["Resource"]
+    if fault == "duplicate":
+        data["entries"].append(deepcopy(row))
+    elif fault == "foreign":
+        resource["AssociatedManagedSystem"] = {"href": f"{UOM}/ManagedSystem/{FOREIGN}"}
+    elif fault == "ambiguous":
+        resource["PartitionName"] = {
+            "text": resource["PartitionName"],
+            "other": "another",
+        }
+    elif fault == "role":
+        row["ResourceType"] = "ManagedSystem"
+    elif fault == "id":
+        resource["PartitionUUID"] = FOREIGN
+    elif fault == "name":
+        resource["SystemName"] = SYSTEM.upper()
+    elif fault == "type":
+        resource["PartitionType"] = (
+            "AIX/Linux" if tool == "hmc_list_vios" else "Virtual IO Server"
+        )
+    elif fault == "bad envelope":
+        data["unreadable_systems"] = ["other"]
+    monkeypatch.setattr(hmc, "_" + tool, lambda _, data=data: ("PASS", data))
+    await _run(monkeypatch, hmc)
+    assert not set(ADD_TOOL.values()).intersection(hmc.mutations())
+    with pytest.raises(recovery.StateUnreadable):
+        await _recover(hmc, [_row(f"hmc_list_adapters ({STORAGE[1]}, baseline)", [])])
+
+
+@pytest.mark.parametrize("identity", INVALID_UUIDS)
+async def test_invalid_supplied_parent(monkeypatch, identity):
+    hmc = FakeHMC()
+    data = {"UUID": LPAR_ID, "Resource": {"PartitionUUID": identity}}
+    monkeypatch.setattr(hmc, "_hmc_get_lpar", lambda _, data=data: ("PASS", data))
+    await _run(monkeypatch, hmc)
+    assert not hmc.mutations()
+
+
+async def test_equivalent_uuid_case_across_reads(monkeypatch):
+    hmc = FakeHMC()
+    read = hmc._hmc_list_adapters
+    kind = STORAGE[0]
+    calls = 0
+
+    def vary(kwargs):
+        nonlocal calls
+        status, data = read(kwargs)
+        if kwargs["adapter_type"] == kind:
+            calls += 1
+            if calls > 1:
+                data[0]["UUID"] = data[0]["UUID"].lower()
+        return status, data
+
+    hmc._hmc_list_adapters = vary
+    state = await _run(monkeypatch, hmc)
+    assert _results(state)["adapter.add_vscsi"] == "passed"
+    assert not [row for row in state.results if row["status"] == "FAIL"]
+    baseline = read({"adapter_type": kind})[1]
+    assert (
+        await _recover(hmc, [_row(f"hmc_list_adapters ({kind}, baseline)", baseline)])
+        == []
+    )
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "peer",
+        "ambiguous owner",
+        "crossed number",
+        "alias",
+        "alternate",
+        "client",
+        "attrs",
+        "malformed",
+        "prefix",
+        "padded",
+        "reuse",
+        "competing link",
+        "competing attribute",
+    ],
+)
+async def test_unselected_adapter_fields_block_add_and_recovery(
+    monkeypatch, kind, fault
+):
+    row = _client(kind)
+    fields = row["Resource"]
+    link = fields["ConnectingPartition"]
+    if fault == "peer":
+        link["href"] = f"{FRAME}/VirtualIOServer/{FOREIGN}"
+        row["paired_identity"]["remote_vios_uuid"] = FOREIGN
+    elif fault == "ambiguous owner":
+        link["other"] = FOREIGN
+    elif fault == "crossed number":
+        fields[REMOTE_FIELDS[kind][0]] = "9"
+        row["paired_identity"]["remote_partition_id"] = 9
+    elif fault == "alias":
+        row["uuid"] = FOREIGN
+    elif fault == "alternate":
+        other = STORAGE[1] if kind == STORAGE[0] else STORAGE[0]
+        fields[REMOTE_FIELDS[other][0]] = "9"
+    elif fault == "client":
+        row["link"] = f"{FRAME}/LogicalPartition/{FOREIGN}/{kind}/{MIXED}"
+    elif fault == "attrs":
+        fields["AdapterType"]["@attrs"]["ksv"] = ["Client"]
+    elif fault == "malformed":
+        link["href"] = "https://[" + PEER
+    elif fault == "prefix":
+        link["href"] = f"{FRAME}/LogicalPartition/{LPAR_ID}{PEER}"
+    elif fault == "reuse":
+        row["UUID"] = VIOS_ID
+    elif fault == "competing link":
+        link["ksv"] = ["V1_3_0", "V1_4_0"]
+    elif fault == "competing attribute":
+        fields["AdapterType"]["@attrs"]["text"] = "Server"
+    elif fault == "padded":
+        fields["SystemName"] = SYSTEM + " "
+    data = [row, {"UUID": FOREIGN, "Resource": {"VirtualSlotNumber": "2"}}]
+    hmc = FakeHMC()
+    _supply_listing(hmc, kind, data)
+    await _run(monkeypatch, hmc)
+    assert ADD_TOOL[kind] not in hmc.mutations()
+    with pytest.raises(recovery.StateUnreadable):
+        await _recover(hmc, [_row(f"hmc_list_adapters ({kind}, baseline)", data)])
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        None,
+        "bad",
+        PORTS.split()[0],
+        "0" * 16 + " " + "0" * 16,
+        [PORTS],
+        {"text": PORTS, "alternate": "bad"},
+    ],
+)
+async def test_raw_port_conflict_not_optional(monkeypatch, ports):
+    kind = STORAGE[1]
+    row = _client(kind)
+    row["Resource"]["WWPNs"] = ports
+    row["paired_identity"]["wwpns"] = None
+    await _exercise_add(monkeypatch, kind, row, valid=False)
+
+
+@pytest.mark.parametrize(
+    "label", ["hmc_list_lpars (paired owners)", "hmc_list_vios (trunk adapters)"]
+)
+async def test_saved_unreadable_inventory_cannot_give_clean_recovery(label):
+    hmc = FakeHMC()
+    failure = {**_row(label, "HTTP 500"), "status": "FAIL"}
+    with pytest.raises(recovery.StateUnreadable):
+        await _recover(
+            hmc, [failure, _row(f"hmc_list_adapters ({STORAGE[1]}, baseline)", [])]
+        )
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+async def test_recorded_refusal_is_not_a_creation_reply(kind):
+    hmc = FakeHMC()
+    refused = {
+        **_row(f"{ADD_TOOL[kind]} (slot collision)", "device refused"),
+        "note": "device refused probe",
+    }
+    fresh = hmc._hmc_list_adapters({"adapter_type": kind})[1]
+    assert (
+        await _recover(
+            hmc, [refused, _row(f"hmc_list_adapters ({kind}, baseline)", fresh)]
+        )
+        == []
+    )

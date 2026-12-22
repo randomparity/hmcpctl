@@ -570,7 +570,6 @@
 #2383	scripts/live_test/arms/network.py	_network_fixture	fold	1	identity.casefold()
 #2383	scripts/live_test/arms/network.py	_network_keys	fold	1	value.casefold()
 #2383	scripts/live_test/arms/network.py	_network_keys	fold	2	value.casefold()
-#2383	scripts/live_test/arms/network.py	_storage_fixture	fold	1	identity.casefold()
 #2383	scripts/live_test/arms/running_guest.py	_distinct	key	1	f["uuid"]
 #2383	scripts/live_test/arms/running_guest.py	_guest_peer	compare	1	uuid.lower() != f["uuid"]
 #2383	scripts/live_test/arms/running_guest.py	_guest_peer	fold	1	uuid.lower()

@@ -6,8 +6,9 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.errors import HMCError
-from live_test import network_mappings
+from live_test import network_mappings, network_rest
 from live_test.arms import network
 
 from .common import Finding, StateUnreadable
@@ -28,6 +29,46 @@ class NetworkInputs:
     #: Whether the vFC group-label round trip read its baseline.
     groups_read: bool = False
     mapping_reads: tuple[dict, ...] = ()
+    rest_reads: tuple[dict, ...] = ()
+
+
+_SYSTEM = "hmc_get_system"
+_CLIENT = "hmc_get_lpar"
+_VIOS = "hmc_list_vios (trunk adapters)"
+_LPARS = "hmc_list_lpars (paired owners)"
+_OWNERS = (_SYSTEM, _CLIENT, _VIOS, _LPARS)
+_ADDS = {
+    "hmc_add_vscsi_adapter (paired)": network_rest.SCSI,
+    "hmc_add_vfc_adapter (paired)": network_rest.FC,
+    "hmc_add_vscsi_adapter (slot collision)": network_rest.SCSI,
+    "hmc_add_vfc_adapter (slot collision)": network_rest.FC,
+}
+
+
+def _storage_kind(tool: str) -> str | None:
+    for kind in network_rest.REMOTE_FIELDS:
+        if tool.startswith(f"hmc_list_adapters ({kind}, "):
+            return kind
+    return None
+
+
+def _rest_observation(row: Any) -> bool:
+    if not isinstance(row, dict) or row.get("subtask") != network.SUBTASK:
+        return False
+    tool = row.get("tool")
+    if not isinstance(tool, str):
+        return False
+    if tool in _OWNERS:
+        return True
+    if (
+        tool.endswith("(slot collision)")
+        and row.get("note") == "device refused probe"
+        and isinstance(row.get("data"), str)
+    ):
+        return False
+    return row.get("status") == "PASS" and (
+        tool in _ADDS or _storage_kind(tool) is not None
+    )
 
 
 def _baseline_row(rows: list[Any], tool: str) -> Any:
@@ -46,7 +87,7 @@ def _baseline_row(rows: list[Any], tool: str) -> Any:
 def network_inputs_from_document(
     document: Any, subtasks: list[int]
 ) -> NetworkInputs | None:
-    """ST9's baselines, or `None` when it changed nothing (it SKIPped or never ran)."""
+    """Collect ST9 baselines and supplied ownership rows for independent checks."""
     if not isinstance(document, dict):
         return None
     config, artifacts = document.get("config"), document.get("artifacts")
@@ -67,6 +108,7 @@ def network_inputs_from_document(
         if mapping_reads:
             return NetworkInputs("", "", None, {}, None, mapping_reads=mapping_reads)
         return None
+    rest_reads = tuple(row for row in rows if _rest_observation(row))
     adapters = {
         kind: data
         for kind in network.ROUND_TRIP_ADAPTER_TYPES
@@ -92,6 +134,7 @@ def network_inputs_from_document(
     )
     if (
         not mapping_reads
+        and not rest_reads
         and not adapters
         and vlan is None
         and fc_labels is None
@@ -106,6 +149,7 @@ def network_inputs_from_document(
         fc_labels if isinstance(fc_labels, list) else None,
         groups_read,
         mapping_reads,
+        rest_reads,
     )
 
 
@@ -129,6 +173,93 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     return findings
 
 
+async def _rest_owners(call, inputs: NetworkInputs):
+    async def read(tool):
+        status, data = await call(tool, system_name_or_uuid=inputs.system_name)
+        if status != "PASS":
+            raise ValueError("REST owner inventory unavailable")
+        return data
+
+    system = network_rest.system_identity(await read(_SYSTEM), inputs.system_name)
+    lpars = await read("hmc_list_lpars")
+    vioses = await read("hmc_list_vios")
+    current = network_rest.owners(
+        inputs.system_name, system, inputs.lpar_name, lpars, vioses
+    )
+    saved = {}
+    for row in inputs.rest_reads:
+        tool = row["tool"]
+        if tool in _OWNERS:
+            if tool in saved or row.get("status") != "PASS":
+                raise ValueError("Ambiguous saved REST owner inventory")
+            saved[tool] = row.get("data")
+    if _SYSTEM in saved:
+        system = network_rest.system_identity(saved[_SYSTEM], inputs.system_name)
+    before = network_rest.owners(
+        inputs.system_name,
+        system,
+        inputs.lpar_name,
+        saved.get(_LPARS, lpars),
+        saved.get(_VIOS, vioses),
+    )
+    if _CLIENT in saved:
+        identity = network_rest.client_identity(
+            saved[_CLIENT],
+            inputs.system_name,
+            system,
+            inputs.lpar_name,
+            str(before.number),
+        )
+        if resource_uuid_key(identity) != before.client:
+            raise ValueError("Wrong saved REST client")
+    for row in inputs.rest_reads:
+        tool = row["tool"]
+        if kind := _storage_kind(tool):
+            network_rest.adapters(row.get("data"), kind, before)
+        elif tool in _ADDS:
+            network_rest.created(row.get("data"), _ADDS[tool], before)
+    return before, current
+
+
+async def _compare_adapters(
+    call, inputs: NetworkInputs, findings: list[Finding]
+) -> None:
+    before_owners = now_owners = None
+    if inputs.rest_reads or network_rest.REMOTE_FIELDS.keys() & inputs.adapters.keys():
+        before_owners, now_owners = await _rest_owners(call, inputs)
+    for kind, baseline in inputs.adapters.items():
+        status, data = await call(
+            "hmc_list_adapters",
+            lpar_name_or_uuid=inputs.lpar_name,
+            adapter_type=kind,
+            system_name_or_uuid=inputs.system_name,
+        )
+        if kind in network_rest.REMOTE_FIELDS:
+            if status != "PASS":
+                raise ValueError("REST adapter listing unavailable")
+            before = network.storage_placements(
+                network_rest.adapters(baseline, kind, before_owners)
+            )
+            now = network.storage_placements(
+                network_rest.adapters(data, kind, now_owners)
+            )
+        else:
+            before = network.adapter_placements(baseline)
+            now = network.adapter_placements(data) if status == "PASS" else None
+        if before is None or now is None:
+            raise StateUnreadable(
+                f"could not compare {inputs.lpar_name}'s {kind} adapters", findings
+            )
+        if now != before:
+            findings.append(
+                Finding(
+                    f"{kind} off its baseline",
+                    f"{inputs.lpar_name}'s {kind} adapters differ from the run's baseline",
+                    network.placement_drift(before, now),
+                )
+            )
+
+
 async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     findings: list[Finding] = []
     system = inputs.system_name
@@ -149,27 +280,12 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
                         f"{network.NAME_PREFIX})",
                     )
                 )
-    for kind, baseline in inputs.adapters.items():
-        before = network.adapter_placements(baseline)
-        status, data = await call(
-            "hmc_list_adapters",
-            lpar_name_or_uuid=inputs.lpar_name,
-            adapter_type=kind,
-            system_name_or_uuid=system,
-        )
-        now = network.adapter_placements(data) if status == "PASS" else None
-        if before is None or now is None:
-            raise StateUnreadable(
-                f"could not compare {inputs.lpar_name}'s {kind} adapters", findings
-            )
-        if now != before:
-            findings.append(
-                Finding(
-                    f"{kind} off its baseline",
-                    f"{inputs.lpar_name}'s {kind} adapters differ from the run's baseline",
-                    network.placement_drift(before, now),
-                )
-            )
+    try:
+        await _compare_adapters(call, inputs, findings)
+    except ValueError as error:
+        raise StateUnreadable(
+            "Could not verify paired REST ownership", findings
+        ) from error
     findings += await _network_labels(call, inputs, findings)
     return findings
 
