@@ -429,3 +429,36 @@ async def test_malformed_link_cannot_become_a_client_name(authorizer):
         await _extend_disk(hmc)
     assert authorizer == []
     hmc.extend_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["path", "inline", "both"])
+@pytest.mark.parametrize("group", [VG_UUID.upper(), OTHER_VG, "bad"])
+async def test_parsed_disk_mapping_considers_wrapped_links(shape, group):
+    from hmcpctl.errors import HMCError
+    from hmcpctl.operations.storage.resources import delete_virtual_disk
+    from hmcpctl.xmlutil import parse_feed
+
+    href = _LINK.format(vg=group, name="vd-A")
+    attrs = f' href="{href}"' if shape != "inline" else ""
+    body = "<Metadata><Atom/></Metadata>"
+    if shape != "path":
+        inline_group = VG_UUID if shape == "both" else group
+        body += (
+            '<DiskName ksv="V1_0">vd-A</DiskName>'
+            f'<VolumeGroup href="/VolumeGroup/{inline_group}"><Metadata/></VolumeGroup>'
+        )
+    mapping = parse_feed(
+        f"<VirtualSCSIMapping><Storage><VirtualDisk{attrs}>{body}</VirtualDisk>"
+        "</Storage></VirtualSCSIMapping>"
+    )[0]["Resource"]
+    hmc = _growth_client()
+    hmc.list_storage_mappings.return_value = [mapping]
+    if group == OTHER_VG and shape != "both":
+        await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+        hmc.delete_virtual_disk.assert_awaited_once()
+    else:
+        expected = HMCError if group == VG_UUID.upper() else ValueError
+        with pytest.raises(expected, match="UUID|mapped|conflicting"):
+            await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+        hmc.delete_virtual_disk.assert_not_awaited()

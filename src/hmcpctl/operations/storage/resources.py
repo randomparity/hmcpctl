@@ -418,24 +418,41 @@ async def create_virtual_disk(
     )
 
 
-def _names_disk_inline(backing: dict[str, Any], vg_uuid: str, disk_name: str) -> bool:
-    """V10R3 carries a mapped disk inline by DiskName with no href (#936).
+def _mapping_href(resource: dict[str, Any]) -> str:
+    attrs = resource.get("@attrs", {})
+    if not isinstance(attrs, dict):
+        raise HMCError("Invalid mapped disk link attributes")
+    if "href" in resource and "href" in attrs:
+        raise ValueError("Mapped disk has conflicting link fields")
+    href = attrs.get("href", resource.get("href", ""))
+    if not isinstance(href, str) or (href and not href.isprintable()):
+        raise ValueError("Invalid UUID link on mapped disk")
+    return href
 
-    The mappings are already scoped to one VIOS, where a logical-volume name is
-    unique; a VolumeGroup link, when the mapping carries one, must name *vg_uuid*.
-    """
-    if backing.get("DiskName") != disk_name:
+
+def _maps_disk(backing: dict[str, Any], vg_uuid: str, disk_name: str) -> bool:
+    """V10R3 may supply only an inline DiskName (#936). Reconcile both forms."""
+    link = _mapping_href(backing)
+    head, separator, name = urlparse(link).path.rstrip("/").rpartition("/VirtualDisk/")
+    inline = leaf_text(backing.get("DiskName"))
+    if inline != disk_name and (not separator or name != disk_name):
         return False
-    group = backing.get("VolumeGroup")
-    group_link = group.get("href", "") if isinstance(group, dict) else ""
-    if not group_link:
-        return True
-    if not isinstance(group_link, str):
-        raise HMCError("Invalid VolumeGroup UUID link on mapped disk")
-    prefix, _, ident = group_link.rstrip("/").rpartition("/")
-    if not prefix.lower().endswith("/volumegroup"):
-        raise ValueError("Invalid VolumeGroup UUID link on mapped disk")
-    return resource_uuid_key(ident) == resource_uuid_key(vg_uuid)
+    if (separator and name != disk_name) or (inline and inline != disk_name):
+        raise ValueError("Mapped disk has conflicting names")
+
+    groups = set()
+    _, scoped, group = head.rpartition("/VolumeGroup/")
+    if scoped:
+        groups.add(resource_uuid_key(group))
+    volume_group = backing.get("VolumeGroup")
+    if isinstance(volume_group, dict) and (href := _mapping_href(volume_group)):
+        prefix, _, ident = href.rstrip("/").rpartition("/")
+        if not prefix.lower().endswith("/volumegroup"):
+            raise ValueError("Invalid VolumeGroup UUID link on mapped disk")
+        groups.add(resource_uuid_key(ident))
+    if len(groups) > 1:
+        raise ValueError("Mapped disk has conflicting VolumeGroup UUIDs")
+    return not groups or resource_uuid_key(vg_uuid) in groups
 
 
 def disk_mappings(
@@ -453,23 +470,11 @@ def disk_mappings(
         backing_storage = (
             storage.get("VirtualDisk") if isinstance(storage, dict) else None
         )
-        if not isinstance(backing_storage, dict):
-            continue
-        linked = _links_disk(backing_storage.get("href", ""), vg_uuid, disk_name)
-        inline = _names_disk_inline(backing_storage, vg_uuid, disk_name)
-        if linked or inline:
+        if isinstance(backing_storage, dict) and _maps_disk(
+            backing_storage, vg_uuid, disk_name
+        ):
             found.append(mapping)
     return found
-
-
-def _links_disk(storage_link: str, vg_uuid: str, disk_name: str) -> bool:
-    head, separator, name = (
-        urlparse(storage_link).path.rstrip("/").rpartition("/VirtualDisk/")
-    )
-    if not separator or name != disk_name:
-        return False
-    _, group_separator, group = head.rpartition("/VolumeGroup/")
-    return not group_separator or resource_uuid_key(group) == resource_uuid_key(vg_uuid)
 
 
 async def delete_virtual_disk(
