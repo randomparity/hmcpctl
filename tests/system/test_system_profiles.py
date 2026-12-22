@@ -1888,3 +1888,53 @@ def test_parsed_dual_profile_references_must_agree(system_profiles, field, confl
         other = parsed(MIXED.upper(), MIXED.lower())
         assert ops._evidence(entry["Resource"]) == ops._evidence(other["Resource"])
         assert entry["Resource"][field]["@attrs"]["href"] == prefix + MIXED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["case", "attributed", "invalid", "conflict"])
+async def test_validation_reconciles_partition_resource_uuid(system_profiles, change):
+    from resource_uuid_cases import MIXED
+
+    h, member, profile, ssh = system_profiles
+    member["UUID"] = MIXED
+    profile["Resource"]["AssociatedPartition"]["href"] = (
+        f"https://hmc.test/rest/api/uom/LogicalPartition/{MIXED}"
+    )
+    resource = member["Resource"]
+    system = "aa" + S[2:]
+    h.get_managed_system.return_value["UUID"] = system
+    resource["AssociatedManagedSystem"] = {
+        "href": f"https://hmc.test/rest/api/uom/ManagedSystem/{system}"
+    }
+
+    def field(value):
+        return (
+            {"@attrs": {"ksv": "V1_0"}, "text": value}
+            if change == "attributed"
+            else value
+        )
+
+    resource["PartitionUUID"] = field(MIXED)
+    original = ssh.side_effect
+
+    async def command(config, cmd, **kwargs):
+        if cmd.startswith("chsysstate"):
+            member["UUID"] = MIXED.upper()
+            resource["PartitionUUID"] = field(
+                {"invalid": "bad", "conflict": L}.get(change, MIXED.upper())
+            )
+            if change == "attributed":
+                resource["AssociatedManagedSystem"]["href"] = (
+                    f"https://hmc.test/rest/api/uom/ManagedSystem/{system.upper()}"
+                )
+            return "native result"
+        if "-F name:lpar_id:curr_profile" in cmd:
+            return "name:lpar_id:curr_profile\nmember-a:1:\n"
+        return await original(config, cmd, **kwargs)
+
+    ssh.side_effect = command
+    result = await ops.activate_system_profile(h, system, "scratch", action="validate")
+    if change in {"invalid", "conflict"}:
+        assert (result.state, result.postcondition) == ("uncertain", "unverified")
+    else:
+        assert (result.state, result.postcondition) == ("completed", "not-applicable")

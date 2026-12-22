@@ -183,6 +183,7 @@ def _link_key(href):
         not in {
             ("LogicalPartition",),
             ("VirtualIOServer",),
+            ("ManagedSystem",),
             ("ManagedSystem", "LogicalPartition"),
             ("ManagedSystem", "VirtualIOServer"),
             ("LogicalPartitionProfile",),
@@ -233,7 +234,11 @@ def _association_href(association: dict) -> str | None:
 
 def _evidence(resource):
     result = deepcopy(resource)
-    for field in ("AssociatedPartition", "AssociatedPartitionProfile"):
+    for field in (
+        "AssociatedPartition",
+        "AssociatedPartitionProfile",
+        "AssociatedManagedSystem",
+    ):
         association = result.get(field)
         if isinstance(association, dict):
             for ref in _href_fields(association):
@@ -336,6 +341,11 @@ async def _observe(hmc: HMCClient, system: str) -> _Phase:
                 raise TypeError("native partition resource is malformed")
             value = _text(r.get("PartitionID"))
             key = resource_uuid_key(uuid)
+            if (
+                "PartitionUUID" in r
+                and resource_uuid_key(_text(r["PartitionUUID"])) != key
+            ):
+                raise ValueError("partition identity conflicts with its envelope")
             if key in entries or not re.fullmatch("[1-9][0-9]*", value):
                 raise ValueError("unique current partition UUID/positive ID required")
             ident = int(value)
@@ -1235,7 +1245,15 @@ def _contrary(hmc, member, fact):
 
 
 def _fact_key(fact):
-    return {**fact, "resource": _evidence(fact["resource"])}
+    resource = _evidence(fact["resource"])
+    if "PartitionUUID" in resource:
+        value = resource["PartitionUUID"]
+        key = resource_uuid_key(_text(value))
+        if isinstance(value, dict):
+            value["text"] = key
+        else:
+            resource["PartitionUUID"] = key
+    return {**fact, "resource": resource}
 
 
 def _activation_execution(hmc, members, before, after, state):
