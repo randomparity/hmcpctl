@@ -154,6 +154,9 @@ async def test_discovery_submit_rejects_synthetic_envelope(mock_hmc, case):
     [
         ("{*}id", TARGET),
         (".//{*}PartitionUUID", TARGET),
+        (".//{*}PartitionUUID", f" {LPAR}"),
+        ("{*}id", f"urn:uuid:{LPAR} "),
+        (".//{*}Metadata/{*}Atom/{*}AtomID", f"urn:uuid:{LPAR}"),
         (".//{*}Metadata/{*}Atom/{*}AtomID", TARGET),
         ("{*}link", PARTITION_PATH.replace(LPAR, TARGET)),
     ],
@@ -419,7 +422,9 @@ async def test_conflicting_request_url_href_attributes_are_refused(mock_hmc):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["none", "partition", "system", "second-system"])
+@pytest.mark.parametrize(
+    "change", ["none", "partition", "system", "second-system", "mixed"]
+)
 async def test_dual_partition_self_links_from_creation_firmware(mock_hmc, change):
     entry = firmware("rest-lpar-create-ok")
     partition_uuid = entry.find(ATOM + "id").text
@@ -433,14 +438,20 @@ async def test_dual_partition_self_links_from_creation_firmware(mock_hmc, change
         scoped.set("href", href.replace(partition_uuid, TARGET))
     elif change == "system":
         scoped.set("href", href.replace(href.split("/")[-3], "invalid-system"))
-    elif change == "second-system":
+    elif change in {"second-system", "mixed"}:
         other = deepcopy(scoped)
-        other.set("href", href.replace(href.split("/")[-3], TARGET))
+        system = href.split("/")[-3]
+        other.set(
+            "href",
+            href.replace(
+                system, TARGET if change == "second-system" else system.swapcase()
+            ),
+        )
         entry.append(other)
     path = f"/rest/api/uom/LogicalPartition/{partition_uuid}"
     mock_hmc.get(path).mock(return_value=response(entry))
     async with HMCClient(make_config()) as client:
-        if change == "none":
+        if change in {"none", "mixed"}:
             result = await client.get_verified_logical_partition(partition_uuid)
             assert result["Resource"]["PartitionUUID"] == partition_uuid
         else:
