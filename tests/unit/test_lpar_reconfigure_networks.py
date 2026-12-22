@@ -1001,3 +1001,29 @@ def test_create_reply_atom_id_must_agree_with_fresh_listing(body):
     result = _submit({"networks": {"add": [{"port_vlan_id": 10}]}})
     assert result.outcome == "needs_attention"
     assert _writes(body) == ["add 10"]
+
+
+@pytest.mark.parametrize("field", ["MACAddress", "PortVLANID"])
+@pytest.mark.parametrize("stage", ["plan", "resume"])
+def test_incomplete_add_selector_never_proves_absence(body, field, stage):
+    add = {"port_vlan_id": 30}
+    if field == "MACAddress":
+        add["mac"] = MAC_NEW
+    patch = {"networks": {"add": [add]}}
+    if stage == "plan":
+        del body.adapters[0]["Resource"][field]
+        assert _submit(patch).outcome == "failed"
+        assert _writes(body) == []
+        return
+    original = body.add_network_adapter
+
+    async def interrupted(lpar, spec):
+        await original(lpar, spec)
+        raise HMCError("connection reset")
+
+    body.add_network_adapter = interrupted
+    assert _submit(patch).outcome == "needs_attention"
+    del body.adapters[-1]["Resource"][field]
+    resumed = _submit(patch, continuation="resume")
+    assert resumed.outcome == "needs_attention"
+    assert _writes(body) == ["add 30"]

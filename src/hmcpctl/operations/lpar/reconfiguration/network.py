@@ -182,10 +182,15 @@ def _adapter(entry: Mapping[str, Any], lpar_uuid: str) -> dict[str, Any]:
     mac = mac_colon_form(resource.get("MACAddress"))
     if "MACAddress" in resource and not mac:
         raise HMCError("Invalid network adapter MAC")
+    vlan = _text(entry, "PortVLANID")
+    if "PortVLANID" in resource and not (
+        vlan and re.fullmatch(r"[1-9][0-9]{0,3}", vlan) and int(vlan) <= 4094
+    ):
+        raise HMCError("Invalid network adapter port VLAN")
     return {
         "adapter_uuid": uuid,
         "mac": mac,
-        "port_vlan_id": _text(entry, "PortVLANID"),
+        "port_vlan_id": vlan,
         "slot": _text(entry, "VirtualSlotNumber"),
     }
 
@@ -209,7 +214,15 @@ async def current_adapters(hmc: HMCClient, lpar_uuid: str) -> list[dict[str, Any
 
 
 def _on_vlan(adapters: list[dict[str, Any]], vlan: int) -> list[dict[str, Any]]:
+    if any(not a["port_vlan_id"] for a in adapters):
+        raise OperationFailed("Network adapter inventory lacks a port VLAN")
     return [a for a in adapters if a["port_vlan_id"] == str(vlan)]
+
+
+def _by_mac(adapters: list[dict[str, Any]], mac: str) -> list[dict[str, Any]]:
+    if any(not a["mac"] for a in adapters):
+        raise OperationFailed("Network adapter inventory lacks a MAC")
+    return [a for a in adapters if a["mac"] == mac]
 
 
 async def plan_networks(
@@ -249,28 +262,29 @@ async def plan_networks(
             f"the client network adapters of LPAR {lpar_uuid} or the virtual networks "
             f"could not be read ({type(exc).__name__})"
         ) from exc
-    known = {a["mac"] for a in adapters}
     adds: list[NetworkAddPlan] = []
     for index, item in enumerate(networks.add):
-        if item.mac is not None and item.mac in known:
+        if item.mac is not None and _by_mac(adapters, item.mac):
             raise OperationFailed(
                 f"networks.add[{index}]: LPAR {lpar_uuid} already has an adapter with "
                 "that MAC"
             )
-        baseline = sorted(
-            resource_uuid_key(a["adapter_uuid"])
-            for a in _on_vlan(adapters, item.port_vlan_id)
-        )
+        baseline = None
+        if item.mac is None:
+            baseline = sorted(
+                resource_uuid_key(a["adapter_uuid"])
+                for a in _on_vlan(adapters, item.port_vlan_id)
+            )
         adds.append(
             {
                 "port_vlan_id": item.port_vlan_id,
                 "mac": item.mac,
-                "baseline": None if item.mac is not None else baseline,
+                "baseline": baseline,
             }
         )
     removes: list[NetworkRemovePlan] = []
     for index, item in enumerate(networks.remove):
-        hits = [a for a in adapters if a["mac"] == item.mac]
+        hits = _by_mac(adapters, item.mac)
         if len(hits) != 1:
             raise OperationFailed(
                 f"networks.remove[{index}]: LPAR {lpar_uuid} has {len(hits)} client "
@@ -354,7 +368,7 @@ def _index(key: str) -> int:
 def _matches(add: NetworkAddPlan, adapters: list[dict[str, Any]]) -> list[dict]:
     """The listed adapters that can be *add*'s: by its MAC, else new on its VLAN."""
     if add["mac"] is not None:
-        return [a for a in adapters if a["mac"] == add["mac"]]
+        return _by_mac(adapters, add["mac"])
     baseline = {resource_uuid_key(value) for value in add["baseline"] or ()}
     return [
         a
@@ -367,6 +381,8 @@ def _identity(add: NetworkAddPlan, adapter: Mapping[str, Any]) -> dict[str, Any]
     if adapter["adapter_uuid"] is None or adapter["mac"] is None:
         return None
     if adapter["port_vlan_id"] not in (None, str(add["port_vlan_id"])):
+        return None
+    if not add["mac"] and not adapter["port_vlan_id"]:
         return None
     if not _matches(add, [dict(adapter)]):
         return None
