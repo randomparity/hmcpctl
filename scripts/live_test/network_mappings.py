@@ -25,53 +25,116 @@ def _number(value: str) -> int:
     return int(value)
 
 
-def _saved_target(key: str, target: object) -> bool:
-    if not isinstance(target, dict) or not re.fullmatch(r"[^/]+/[^/]+", key):
-        return False
+_SCOPE_FIELDS = {
+    "system",
+    "client",
+    "client_id",
+    "server",
+    "server_id",
+    "vios",
+    "mappings",
+}
+_TARGET_FIELDS = {"kind", "name", "address", "client_slot", "server_slot"}
+_BACKING_FIELDS = {
+    "UniqueDeviceID",
+    "VolumeUniqueID",
+    "MediaUDID",
+    "UnitUDID",
+    "LogicalUnitUDID",
+    "UDID",
+    "group",
+}
+
+
+def _exact(value: object) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError("Invalid mapping identity")
+    return value
+
+
+def _check_backing(target: dict) -> None:
     kind, name = target["kind"], target["name"]
+    if kind == "empty optical":
+        if name != "" or _BACKING_FIELDS.intersection(target):
+            raise ValueError("Unexpected optical backing")
+        return
     if kind not in (
         "VirtualDisk",
         "VirtualOpticalMedia",
         "PhysicalVolume",
         "LogicalUnit",
-        "empty optical",
     ):
-        return False
-    if not isinstance(name, str) or (name == "") != (kind == "empty optical"):
-        return False
-    for slot in (target["client_slot"], target["server_slot"]):
+        raise ValueError("Unknown mapping kind")
+    _exact(name)
+    if kind == "PhysicalVolume" and "UniqueDeviceID" not in target:
+        raise ValueError("Missing physical volume identity")
+    if "group" in target and resource_uuid_key(target["group"]) != target["group"]:
+        raise ValueError("Invalid group key")
+
+
+def _check_target(target: object) -> dict:
+    if not isinstance(target, dict) or not _TARGET_FIELDS <= target.keys():
+        raise ValueError("Incomplete mapping target")
+    _check_backing(target)
+    extra = target.keys() - _TARGET_FIELDS
+    if extra - _BACKING_FIELDS - {"adapter", "target"}:
+        raise ValueError("Unknown mapping field")
+    for field in extra:
+        _exact(target[field])
+    address = target["address"]
+    if address is not None and (not isinstance(address, str) or not address.strip()):
+        raise ValueError("Invalid mapping address")
+    for field in ("client_slot", "server_slot"):
+        slot = target[field]
         if slot is not None and (
-            not isinstance(slot, str) or not re.fullmatch(r"[0-9]+", slot)
+            not _exact(slot).isascii() or not slot.isdecimal() or str(int(slot)) != slot
         ):
-            return False
-    if "group" in target:
-        resource_uuid_key(target["group"])
-    return "address" in target and all(
-        (field in ("address", "client_slot", "server_slot") and value is None)
-        or (field == "name" and value == "")
-        or (isinstance(value, str) and bool(value.strip()))
-        for field, value in target.items()
-    )
+            raise ValueError("Invalid mapping slot")
+    return target
+
+
+def _check_mappings(mappings: dict) -> None:
+    targets = []
+    owners, identities = {}, {}
+    for key, value in mappings.items():
+        adapter, device = _exact(key).split("/")
+        _exact(adapter)
+        targets.append(_exact(device))
+        target = _check_target(value)
+        # This projection has one client and one VIOS. Each known slot or UDID
+        # names one adapter, which can expose several different targets.
+        for field in ("adapter", "server_slot", "client_slot"):
+            identity = target.get(field)
+            if identity is not None:
+                mapping_inventory._claim(owners, (field, identity), adapter)
+                mapping_inventory._claim(identities, (field, adapter), identity)
+    inventory._duplicates(targets)
+
+
+def _validated(data: object) -> dict:
+    if (
+        not isinstance(data, dict)
+        or data.keys() != _SCOPE_FIELDS
+        or not isinstance(data["mappings"], dict)
+    ):
+        raise ValueError("Incomplete ST9 mapping scope")
+    resource_uuid_key(data["system"])
+    server = resource_uuid_key(data["server"])
+    if server != data["server"] or server == resource_uuid_key(data["client"]):
+        raise ValueError("Invalid mapping participants")
+    if _number(data["client_id"]) == _number(data["server_id"]):
+        raise ValueError("Invalid mapping partition numbers")
+    checked_storage_selector(_exact(data["vios"]), "VIOS")
+    _check_mappings(data["mappings"])
+    return data
 
 
 def recorded(data: object) -> dict | None:
     """Only compare complete saved observations. A damaged row cannot prove drift."""
-    if not isinstance(data, dict) or not isinstance(data.get("mappings"), dict):
-        return None
     try:
-        resource_uuid_key(data["system"])
-        if resource_uuid_key(data["client"]) == resource_uuid_key(data["server"]):
-            return None
-        if _number(data["client_id"]) == _number(data["server_id"]):
-            return None
-        checked_storage_selector(data["vios"], "VIOS")
-        if not all(
-            _saved_target(key, target) for key, target in data["mappings"].items()
-        ):
-            return None
-    except (KeyError, ValueError):
+        return _validated(data)
+    except ValueError:
         return None
-    return data
 
 
 def _detail(response: httpx.Response, vios: str, scope: str, local: int) -> Element:
@@ -194,14 +257,16 @@ async def read(
             selected=selected,
             remote=remote,
         )
+        return _validated(
+            {
+                "system": system,
+                "client": client,
+                "client_id": client_id,
+                "vios": vios,
+                "server_id": server_id,
+                "server": server,
+                "mappings": mappings,
+            }
+        )
     except _INVALID as exc:
         raise HMCError("Incomplete ST9 mapping inventory") from exc
-    return {
-        "system": system,
-        "client": client,
-        "client_id": client_id,
-        "vios": vios,
-        "server_id": server_id,
-        "server": server,
-        "mappings": mappings,
-    }

@@ -2520,7 +2520,7 @@ async def test_negative_group_message_cannot_prove_a_duplicate(
     )
 
 
-def _mapping_body(fault):
+def _mapping_body(fault, *, physical=False):
     from defusedxml import ElementTree as DET
     from storage.volume_group_fixtures import SYSTEM as SOURCE_SYSTEM
     from storage.volume_group_fixtures import VIOS as SERVER
@@ -2543,7 +2543,31 @@ def _mapping_body(fault):
     disk.find("{*}ServerAdapter/{*}RemoteLogicalPartitionID").text = "3"
     disk.find("{*}ClientAdapter/{*}VirtualSlotNumber").text = "8"
     disk.find("{*}ServerAdapter/{*}RemoteSlotNumber").text = "8"
-    if fault == "padded name":
+    if physical or fault == "multi":
+        volume = disk.find("{*}Storage/{*}VirtualDisk")
+        namespace = volume.tag.rpartition("}")[0] + "}"
+        name = volume.find("{*}DiskName")
+        volume.tag = namespace + "PhysicalVolume"
+        name.tag = namespace + "VolumeName"
+        volume[:] = [name, volume.find("{*}UniqueDeviceID")]
+        disk.find("{*}TargetDevice/*").tag = (
+            namespace + "PhysicalVolumeVirtualTargetDevice"
+        )
+    _configure_mapping_reply(fault, entry, node, group)
+    return serialized(entry)
+
+
+def _configure_mapping_reply(fault, entry, node, group):
+    if fault == "multi":
+        from copy import deepcopy
+
+        spare = deepcopy(group.findall("{*}VirtualSCSIMapping")[-1])
+        spare.find("{*}TargetDevice/*/{*}TargetName").text = "spare"
+        spare.remove(spare.find("{*}Storage"))
+        server = spare.find("{*}ServerAdapter")
+        server.remove(server.find("{*}BackingDeviceName"))
+        group.append(spare)
+    elif fault == "padded name":
         node.find("{*}PartitionName").text = f" {VIOS} "
     elif fault == "number":
         group.clear()
@@ -2556,7 +2580,6 @@ def _mapping_body(fault):
         _vary_mappings(group, fault)
     else:
         _break_mapping_evidence(entry, group, fault)
-    return serialized(entry)
 
 
 def _vary_mappings(group, fault):
@@ -2617,7 +2640,7 @@ def _check_mapping_cutoff(state, hmc, observed, index, fault):
     assert observed.call_count == expected
 
 
-def _mapping_routes(monkeypatch, mock_hmc, index, fault):
+def _mapping_routes(monkeypatch, mock_hmc, index, fault, *, physical=False):
     import httpx
     from live_connection import offline_hmc_config
     from storage.volume_group_fixtures import VIOS as SERVER
@@ -2625,11 +2648,13 @@ def _mapping_routes(monkeypatch, mock_hmc, index, fault):
 
     peers = f"/rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualIOServer"
     detail = f"/rest/api/uom/VirtualIOServer/{SERVER}?group=ViosSCSIMapping"
-    base = _mapping_body(fault if fault in ("empty", "foreign") else "")
+    base = _mapping_body(
+        fault if fault in ("empty", "foreign", "multi") else "", physical=physical
+    )
     listing = base.replace("?group=ViosSCSIMapping", "")
     mock_hmc.get(peers).respond(200, text=feed(peers, listing))
     replies = [base] * 5
-    replies[index] = _mapping_body(fault)
+    replies[index] = _mapping_body(fault, physical=physical)
     if fault == "backing" and index == 1:
         replies[index + 1] = _mapping_body("missing")
     observed = mock_hmc.get(detail).mock(
@@ -2642,7 +2667,7 @@ def _mapping_routes(monkeypatch, mock_hmc, index, fault):
     return observed
 
 
-UNCHANGED = ("empty", "reverse", "foreign")
+UNCHANGED = ("empty", "reverse", "foreign", "multi")
 DRIFT = ("changed", "address", "backing", "slot")
 
 
@@ -2695,7 +2720,7 @@ async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
         return hmc.answer(tool, kwargs)
 
     if fault in UNCHANGED:
-        expected = 2 if fault == "reverse" else 0
+        expected = {"multi": 3, "reverse": 2}.get(fault, 0)
         assert len(inputs.mapping_reads[0]["data"]["mappings"]) == expected
     if fault == "address" and index == 1:
 
@@ -2756,6 +2781,37 @@ def test_st9_mapping_failure_in_bad_result(monkeypatch, tmp_path, field, capsys)
     assert "mapping" in capsys.readouterr().out
 
 
+def _damage_mapping(mappings, fault):
+    (first, source), (second, target) = mappings.items()
+    adapter, device = first.split("/")
+    keys = {
+        "blank adapter": f" /{device}",
+        "blank target": f"{adapter}/ ",
+        "padded adapter": f"{adapter} /{device}",
+        "padded target": f"{adapter}/ {device}",
+        "duplicate target": f"{second.split('/')[0]}/{device}",
+        "bad separator": f"{adapter}/other/{device}",
+    }
+    action, field = fault.split()
+    if fault in keys:
+        if fault == "duplicate target":
+            mappings[keys[fault]] = target.copy()
+        else:
+            mappings[keys[fault]] = mappings.pop(first)
+    elif action == "reuse":
+        target[field] = source[field]
+    elif action == "split":
+        spare = mappings[f"{adapter}/spare"] = source.copy()
+        spare[field] = "99" if field != "adapter" else "other"
+    elif action == "missing":
+        del source[field]
+    elif action == "bad":
+        target[field] = False
+    else:
+        target[field] = action
+
+
+@pytest.mark.parametrize("fresh", ["reverse", "changed"])
 @pytest.mark.parametrize("index", [0, 1], ids=["baseline", "after"])
 @pytest.mark.parametrize(
     "fault",
@@ -2766,12 +2822,26 @@ def test_st9_mapping_failure_in_bad_result(monkeypatch, tmp_path, field, capsys)
         "client_id",
         "null target",
         "missing kind",
-        "bad slot",
-        "fresh drift",
+        "missing UniqueDeviceID",
+        "bad server_slot",
+        "blank adapter",
+        "blank target",
+        "padded adapter",
+        "padded target",
+        "duplicate target",
+        "bad separator",
+        "invalid group",
+        "01 client_slot",
+        "extra field",
+        *(
+            f"{fault} {field}"
+            for field in ("adapter", "server_slot", "client_slot")
+            for fault in ("split", "reuse")
+        ),
     ],
 )
 def test_st9_mapping_unreadable_saved_row(
-    monkeypatch, mock_hmc, tmp_path, capsys, index, fault
+    monkeypatch, mock_hmc, tmp_path, capsys, index, fault, fresh
 ):
     import asyncio
     import json
@@ -2782,7 +2852,7 @@ def test_st9_mapping_unreadable_saved_row(
     hmc = FakeHMC()
     state = _state(monkeypatch, hmc, http=True)
     observed = _mapping_routes(
-        monkeypatch, mock_hmc, 4, "changed" if fault == "fresh drift" else "reverse"
+        monkeypatch, mock_hmc, 4, fresh, physical=fault == "missing UniqueDeviceID"
     )
     asyncio.run(network.mutate_virtual_networking(object(), state))
     reads = [r for r in state.results if r["tool"].startswith("ST9 vSCSI mappings")]
@@ -2793,12 +2863,10 @@ def test_st9_mapping_unreadable_saved_row(
         reads[index]["data"] = {"mappings": {}}
     elif fault in ("server", "client_id"):
         data[fault] = None
-    elif fault == "missing kind":
-        del next(iter(data["mappings"].values()))["kind"]
-    elif fault == "bad slot":
-        next(iter(data["mappings"].values()))["server_slot"] = False
-    else:
+    elif fault == "null target":
         data["mappings"]["vhost0/vtd0"] = None
+    else:
+        _damage_mapping(data["mappings"], fault)
     document = {
         "run": {"group": "network", "subtasks": [2, 9], "partial": False},
         "config": {"system_name": SYSTEM, "lp3_name": LPAR},
@@ -2818,7 +2886,7 @@ def test_st9_mapping_unreadable_saved_row(
     path.write_text(json.dumps(document), encoding="utf-8")
     assert recovery.main(["--results", str(path)]) == 2
     assert ("vSCSI mappings off baseline" in capsys.readouterr().out) == (
-        index == 1 and fault == "fresh drift"
+        index == 1 and fresh == "changed"
     )
     assert observed.call_count == 4 + index
     assert_no_mutating_requests(mock_hmc)
