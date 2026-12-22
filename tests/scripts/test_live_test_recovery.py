@@ -2764,6 +2764,41 @@ def test_disk_cli_unidentified_medium(
     assert f"--name {_BLANK}" in out and "unmapped server adapter" in out
 
 
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize("disk_first", [True, False])
+@pytest.mark.parametrize("target", ["vhost0/vtopt3", None])
+@pytest.mark.parametrize(
+    "name,status,unmount",
+    [
+        ("hmcpctl_live_abcdef01", 1, False),
+        ("operator.iso", 1, True),
+        (None, 2, False),
+        ({}, 2, False),
+        ("", 2, False),
+        (" padded ", 2, False),
+        ("x\0y", 2, False),
+    ],
+)
+def test_disk_cli_optical_name_and_device(
+    tmp_path, monkeypatch, capsys, arm, *, disk_first, target, name, status, unmount
+):
+    disk = dict(_MATCH, id="vhost0/vtopt3")
+    medium = "hmcpctl_live_abcdef01"
+    control = dict(_MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK)
+    separate = dict(control, id="vhost0/target-R2", backing_name=medium)
+    optical = dict(control, id=target, backing_name=name)
+    reads = [[disk, control], [separate, control], [optical, control]]
+    if not disk_first:
+        reads.reverse()
+    assert _disk_cli(tmp_path, monkeypatch, arm, reads, extra=True) == (
+        2 if target is None else status
+    )
+    out = capsys.readouterr().out
+    assert _RUN_DISK in out and "Inspect" in out and medium in out
+    assert (f"--name {medium}" in out) == unmount
+    assert f"--name {_BLANK}" in out and "unmapped server adapter" in out
+
+
 def test_a_vdisk_resize_document_reads_the_run_disk_witness():
     document = _lpar_document([0, 78])
     document["run"]["group"] = "vdisk-resize"

@@ -547,7 +547,9 @@ def _observe_mappings(rows, pairs, disputed, mounted, unread):
             mounted[name].add(row["id"].split("/", 1)[1] if complete else None)
             unaccounted.discard(name)
         else:
-            unidentified |= optical and not complete
+            unidentified |= optical and not storage_lifecycle._readable_backing_name(
+                name
+            )
     if unidentified:
         for name in unaccounted:
             mounted[name].add(None)

@@ -936,6 +936,15 @@ def _mapping_id(value: object) -> str | None:
     return None
 
 
+def _readable_backing_name(name: object) -> bool:
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name.isprintable()
+        and name == name.strip()
+    )
+
+
 def _mapping_complete(row: object) -> bool:
     """A projected mapping must name a device and explicitly report its backing."""
     if not isinstance(row, dict) or not {"backing_kind", "backing_name"} <= row.keys():
@@ -945,10 +954,8 @@ def _mapping_complete(row: object) -> bool:
     kind, name = row["backing_kind"], row["backing_name"]
     if kind is None:
         return name is None
-    return (
-        kind in ("VirtualDisk", "VirtualOpticalMedia", "PhysicalVolume")
-        and isinstance(name, str)
-        and bool(name)
-        and name.isprintable()
-        and name == name.strip()
-    )
+    return kind in (
+        "VirtualDisk",
+        "VirtualOpticalMedia",
+        "PhysicalVolume",
+    ) and _readable_backing_name(name)
