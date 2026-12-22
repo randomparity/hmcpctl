@@ -782,3 +782,48 @@ async def test_omitted_assignment_link_keeps_numeric_authorization(guard):
     )
     assert result.status == "verified"
     assert hmc.writes == [("delete", VOLUME)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["rename", "create"])
+@pytest.mark.parametrize(
+    "observed,expected",
+    [
+        (None, "verified"),
+        (LPAR.lower(), "verified"),
+        (NIL, "mismatch"),
+        ("bad", "readback-unavailable"),
+    ],
+)
+async def test_assignment_readback_compares_supplied_partition(
+    guard, action, observed, expected
+):
+    entry = _volume_entry(Name="new-vol", AssociatedPartition=None)
+    if observed is not None:
+        entry["Resource"]["AssociatedPartition"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{SYSTEM.upper()}/LogicalPartition/{observed}"
+        }
+    if action == "rename":
+        hmc = FakeHMC([_volume_entry(AssociatedPartition=None)])
+        hmc.get_persistent_memory_volume = AsyncMock(return_value=entry)
+        result = await rename_persistent_memory_volume(
+            hmc, "lp", VOLUME, "new-vol", system_name_or_uuid=SYSTEM
+        )
+    else:
+        hmc = FakeHMC()
+        hmc.created = entry
+        result = await create_persistent_memory_volume(
+            hmc, "lp", "new-vol", 256, system_name_or_uuid=SYSTEM
+        )
+    assert result.status == expected
+    assert len(hmc.writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_partition_filter_excludes_conflicting_association():
+    entry = _volume_entry()
+    entry["Resource"]["AssociatedPartition"]["href"] = f"/LogicalPartition/{NIL}"
+    with patch.object(persistent, "resolve_lpar_uuid", AsyncMock(return_value=LPAR)):
+        assert (
+            await list_persistent_memory_volumes(FakeHMC([entry]), SYSTEM, "lp") == []
+        )
