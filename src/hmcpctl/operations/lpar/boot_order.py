@@ -114,6 +114,7 @@ def _boot_result(
     if (
         document.tag != f"{{{UOM_NS}}}LogicalPartition"
         or identity is None
+        or len(identity)
         or not is_uuid(identity.text or "")
         or resource_uuid_key(identity.text) != resource_uuid_key(lpar_uuid)
         or name is None
@@ -162,6 +163,7 @@ async def set_lpar_boot_order(
         identity = exact_partition_path(document, "Metadata/Atom/AtomID")
         if (
             identity is None
+            or len(identity)
             or not is_uuid(identity.text or "")
             or resource_uuid_key(identity.text) != resource_uuid_key(lpar_uuid)
         ):

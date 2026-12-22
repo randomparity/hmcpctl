@@ -803,3 +803,30 @@ async def test_boot_conflicting_advanced_identity_cannot_verify_or_admit(stage):
     ):
         await set_lpar_boot_order(hmc, LPAR, [DISK], system_name_or_uuid="sys-R1")
     assert hmc.set_pending_boot_string.await_count == (0 if stage == "before" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["before", "admission", "after"])
+async def test_boot_requires_scalar_atom_id_at_each_observation(stage):
+    hmc = AsyncMock()
+    xml = _raw_entry(DISK)
+    malformed = xml.replace("</AtomID>", "<conflict/>wrong-id</AtomID>")
+    hmc.get_uom.return_value = _parsed(xml)
+    hmc.read_logical_partition_document.side_effect = [
+        (_lpar(malformed if stage == phase else xml), ETAG)
+        for phase in ("before", "admission", "after")
+    ]
+    with (
+        patch(
+            "hmcpctl.operations.lpar.boot_order.resolve_and_authorize_lpar_mutation",
+            return_value=LPAR,
+        ),
+        patch(
+            "hmcpctl.operations.lpar.boot_order.resolve_lpar_uuid", return_value=LPAR
+        ),
+        pytest.raises(HMCError, match="identity"),
+    ):
+        await set_lpar_boot_order(
+            hmc, LPAR, boot_string=DISK, system_name_or_uuid="sys-R1"
+        )
+    assert hmc.set_pending_boot_string.await_count == (1 if stage == "after" else 0)
