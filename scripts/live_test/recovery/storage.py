@@ -6,7 +6,10 @@ import shlex
 from dataclasses import dataclass
 from typing import Any, cast
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
+from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.ssh.commands import HMC_NO_RESULTS
+from hmcpctl.xmlutil import leaf_text
 from live_test.arms import (
     provision_boot,
     storage_lifecycle,
@@ -259,10 +262,50 @@ def _q(value: object) -> str:
     return shlex.quote(str(value))
 
 
-async def _optical_mapping_left(call, inputs: LparResidueInputs) -> Finding | None:
-    """Whether the run's ISO is still mounted to the test partition."""
-    if not inputs.vmedia_ran:
+def _optical_client(row) -> str | None:
+    partition = row.get("AssociatedLogicalPartition") if isinstance(row, dict) else None
+    href = partition.get("href") if isinstance(partition, dict) else None
+    if not isinstance(href, str) or not href.isprintable() or " " in href:
         return None
+    try:
+        client = mapping_lpar_uuid(row)
+    except ValueError:  # malformed URL
+        return None
+    return client if client is not None and is_uuid(client) else None
+
+
+def _optical_selector(rows: list) -> str:
+    """Bind later advice to the one original client even if its name is reused."""
+    first = _optical_client(rows[0])
+    if first is not None:
+        for row in rows[1:]:
+            client = _optical_client(row)
+            if client is None or resource_uuid_key(client) != resource_uuid_key(first):
+                break
+        else:
+            return first
+    raise StateUnreadable(
+        "cannot identify one optical client. Inspect the optical mappings before taking action."
+    )
+
+
+def _optical_target(entry) -> str | None:
+    target = entry.get("TargetDevice")
+    device = (
+        target.get("VirtualOpticalTargetDevice") if isinstance(target, dict) else None
+    )
+    name = leaf_text(device.get("TargetName")) if isinstance(device, dict) else None
+    return (
+        name
+        if isinstance(name, str) and storage_lifecycle.LISTING_NAME.fullmatch(name)
+        else None
+    )
+
+
+async def _read_optical_mappings(call, inputs: LparResidueInputs, mounted) -> None:
+    """Record mounted media for comparison with later disk observations."""
+    if not inputs.vmedia_ran:
+        return
     vios = _required(inputs.vios_uuid, "artifacts.vios_uuid", "optical mappings")
     status, data = await call(
         "hmc_list_optical_mappings",
@@ -274,27 +317,34 @@ async def _optical_mapping_left(call, inputs: LparResidueInputs) -> Finding | No
         raise StateUnreadable(
             f"could not list optical mappings for {inputs.lpar_name} ({status})"
         )
+    selector = (
+        _optical_selector(data) if inputs.storage_ran and data else inputs.lpar_name
+    )
     identities = [_mapping_identity(entry) for entry in data]
     if None in identities:
         raise StateUnreadable(
             f"an optical mapping for {inputs.lpar_name} names no partition or media"
         )
-    left = sorted(
-        {
-            media
-            for _, media in cast(list[tuple[str, str]], identities)
-            if media in inputs.iso_names
-        }
-    )
-    if not left:
-        return None
+    for entry, (_, media) in zip(
+        data, cast(list[tuple[str, str]], identities), strict=True
+    ):
+        if media in inputs.iso_names:
+            _, targets = mounted.setdefault(media, (selector, set()))
+            targets.add(_optical_target(entry))
+
+
+def _mounted_finding(inputs, mounted, disputed) -> Finding:
+    vios = inputs.vios_uuid
     return Finding(
         "optical mapping left",
-        f"{', '.join(left)} is still mounted to {inputs.lpar_name} from VIOS {vios}",
+        f"{', '.join(sorted(mounted))} is still mounted to {inputs.lpar_name} from VIOS {vios}",
         "; ".join(
-            f"hmcpctl storage unmount-optical-media {_q(vios)} --lpar {_q(inputs.lpar_name)} "
+            _INSPECT
+            if inputs.storage_ran
+            and (None in targets or disputed.intersection(targets))
+            else f"hmcpctl storage unmount-optical-media {_q(vios)} --lpar {_q(selector)} "
             f"--name {_q(media)} --system {_q(inputs.system_name)}"
-            for media in left
+            for media, (selector, targets) in sorted(mounted.items())
         ),
     )
 
@@ -379,7 +429,9 @@ async def _unmapped_server_adapters(call, inputs: LparResidueInputs) -> Finding 
     )
 
 
-async def _empty_optical_target_left(call, inputs: LparResidueInputs) -> Finding | None:
+async def _empty_optical_target_left(
+    call, inputs: LparResidueInputs, disputed
+) -> Finding | None:
     """Whether ST71 left a virtual optical device with no medium loaded (#1284).
 
     The optical listing keeps only media-backed mappings and the adapter count treats
@@ -412,6 +464,7 @@ async def _empty_optical_target_left(call, inputs: LparResidueInputs) -> Finding
         and "/" in entry["id"]
         and "backing_kind" in entry
         and entry["backing_kind"] is None
+        and (not inputs.storage_ran or "backing_name" in entry)
         and entry.get("backing_name") is None
         and entry["id"].split("/", 1)[1] in inputs.media_change_vtds
     )
@@ -421,7 +474,9 @@ async def _empty_optical_target_left(call, inputs: LparResidueInputs) -> Finding
         "empty optical target left",
         f"{', '.join(empty)} on VIOS {vios} maps {inputs.lpar_name} with no medium",
         "; ".join(
-            f"viosvrcmd -m {_q(inputs.system_name)} --id {vios_id} "
+            _INSPECT
+            if target in disputed
+            else f"viosvrcmd -m {_q(inputs.system_name)} --id {vios_id} "
             f"-c {_q(f'rmvdev -vtd {target}')}"
             for target in empty
         ),
@@ -490,10 +545,65 @@ async def _run_media_left(call, inputs: LparResidueInputs) -> Finding | None:
     )
 
 
-async def _run_disk_mapping_left(call, inputs: LparResidueInputs) -> Finding | None:
-    """Whether a mapping backed by a run-named volume is still on the VIOS."""
+_INSPECT = "Inspect the device and verify ownership independently before taking action."
+
+
+def _observe_disk(row, complete, pairs, disputed):
+    name, key = row.get("backing_name"), row.get("id")
+    match = storage_lifecycle.is_run_disk_name(name)
+    if match:
+        identity = storage_lifecycle._mapping_id(key) or "unknown target"
+        pairs.add((identity, name))
+    if (match or not complete) and isinstance(key, str):
+        disputed.add(key.rsplit("/", 1)[-1].strip())
+
+
+def _observe_medium(row, complete, mounted, unaccounted, unidentified):
+    """Unmount resolves the exact image again within the selected client."""
+    value = row.get("lpar_uuid")
+    client = (
+        resource_uuid_key(value) if isinstance(value, str) and is_uuid(value) else None
+    )
+    name = row.get("backing_name")
+    if not storage_lifecycle._readable_backing_name(name):
+        if row.get("backing_kind") == "VirtualOpticalMedia":
+            unidentified.add(client)
+        return
+    if name not in mounted:
+        return
+    selector, targets = mounted[name]
+    if client is not None:
+        if client != resource_uuid_key(selector):
+            return
+        unaccounted.discard(name)
+    targets.add(row["id"].split("/", 1)[1] if complete else None)
+
+
+def _observe_mappings(rows, pairs, disputed, mounted, unread):
+    """A later read can add evidence but cannot invalidate an earlier sighting."""
+    incomplete = False
+    unidentified: set[str | None] = set()
+    unaccounted = set(mounted)
+    for row in rows:
+        complete = storage_lifecycle._mapping_complete(row)
+        incomplete |= not complete
+        if not isinstance(row, dict):
+            continue
+        _observe_disk(row, complete, pairs, disputed)
+        if not complete or row.get("backing_kind") == "VirtualOpticalMedia":
+            _observe_medium(row, complete, mounted, unaccounted, unidentified)
+    for name in unaccounted:
+        selector, targets = mounted[name]
+        if None in unidentified or resource_uuid_key(selector) in unidentified:
+            targets.add(None)
+    if incomplete:
+        unread.append("incomplete storage mapping identity or backing")
+
+
+async def _read_disk_mappings(call, inputs: LparResidueInputs) -> None:
+    """Read VIOS-wide mappings even when the partition no longer lists the target."""
     if not inputs.storage_ran:
-        return None
+        return
     vios = _required(inputs.vios_uuid, "artifacts.vios_uuid", "storage mappings")
     status, data = await call(
         "hmc_list_storage_mappings",
@@ -502,22 +612,6 @@ async def _run_disk_mapping_left(call, inputs: LparResidueInputs) -> Finding | N
     )
     if status != "PASS" or not isinstance(data, list):
         raise StateUnreadable(f"could not list storage mappings on {vios} ({status})")
-    left = sorted(
-        (str(entry.get("id")), str(entry.get("backing_name")))
-        for entry in storage_lifecycle.disk_mapping_rows(data)
-    )
-    if not left:
-        return None
-    system = f"--system {_q(inputs.system_name)}"
-    return Finding(
-        "run disk mapping left",
-        "; ".join(f"{name} is still mapped as {id_}" for id_, name in left)
-        + f" on VIOS {vios}",
-        "; ".join(
-            f"hmcpctl storage detach-mapping {_q(vios)} {_q(id_)} {system}"
-            for id_, _ in left
-        ),
-    )
 
 
 async def _run_disk_left(call, inputs: LparResidueInputs) -> Finding | None:
@@ -539,24 +633,25 @@ async def _run_disk_left(call, inputs: LparResidueInputs) -> Finding | None:
         "hmc_run_command",
         cmd=storage_lifecycle.volume_listing(inputs.system_name, vios_id, group),
     )
-    names = storage_lifecycle.volume_names(listing) if status == "PASS" else None
-    if names is None:
-        raise StateUnreadable(f"could not list the volumes in {group} ({status})")
-    left = sorted(name for name in names if storage_lifecycle.is_run_disk_name(name))
-    if not left:
-        return None
-    system = f"--system {_q(inputs.system_name)}"
-    return Finding(
-        "run disk left",
-        f"{', '.join(left)} created by the run is still in volume group {group} on "
-        f"VIOS {vios}",
-        f"hmcpctl storage list-vgs {_q(vios)} {system} (for the group's UUID); "
-        + "; ".join(
-            f"hmcpctl storage delete-disk {_q(vios)} --vg <{group} UUID> --name "
-            f"{name} {system}"
-            for name in left
-        ),
+    names, complete = storage_lifecycle._selected_volumes(
+        listing if status == "PASS" else None, group
     )
+    left = sorted(name for name in names if storage_lifecycle.is_run_disk_name(name))
+    finding = (
+        Finding(
+            "run disk left",
+            f"{', '.join(left)} in volume group {group} on VIOS {vios}",
+            _INSPECT,
+        )
+        if left
+        else None
+    )
+    if not complete:
+        raise StateUnreadable(
+            f"could not list the volumes in {group} ({status})",
+            [finding] if finding else [],
+        )
+    return finding
 
 
 async def _partition_running(call, inputs: LparResidueInputs) -> Finding | None:
@@ -651,37 +746,60 @@ async def _run_volume_group_left(call, inputs: LparResidueInputs) -> Finding | N
     )
 
 
-#: In the order an operator should clear them.
-_PARTITION_CHECKS = (
-    _partition_running,
-    _optical_mapping_left,
-    _run_media_left,
-    _run_disk_mapping_left,
-    _run_disk_left,
-    _run_volume_group_left,
-    _unmapped_server_adapters,
-    _repository_left,
-    _boot_string_drift,
-    _empty_optical_target_left,
-)
-
-
 async def check_test_partition(call, inputs: LparResidueInputs) -> list[Finding]:
-    """Every applicable test-partition class, each read even if another fails.
-
-    The reads are independent, unlike the PCIe chain, so one unreadable class
-    does not hide another's residue.
-    """
+    """Read independent classes in order and resolve advice after the final read."""
     findings: list[Finding] = []
     unread: list[str] = []
-    for check_one in _PARTITION_CHECKS:
+    pairs: set[tuple[str, str]] = set()
+    disputed: set[str] = set()
+    mounted: dict[str, tuple[str, set[str | None]]] = {}
+
+    async def observed(tool, **args):
+        status, data = await call(tool, **args)
+        if (
+            inputs.storage_ran
+            and tool == "hmc_list_storage_mappings"
+            and status == "PASS"
+            and isinstance(data, list)
+        ):
+            _observe_mappings(data, pairs, disputed, mounted, unread)
+        return status, data
+
+    async def check(check_one, **args):
         try:
-            finding = await check_one(call, inputs)
+            finding = await check_one(observed, inputs, **args)
         except StateUnreadable as unreadable:
             unread.append(str(unreadable))
-            continue
-        if finding:
-            findings.append(finding)
+            findings.extend(unreadable.findings)
+        else:
+            if finding:
+                findings.append(finding)
+
+    await check(_partition_running)
+    optical_index = len(findings)
+    await check(_read_optical_mappings, mounted=mounted)
+    await check(_run_media_left)
+    disk_index = len(findings)
+    await check(_read_disk_mappings)
+    await check(_run_disk_left)
+    await check(_run_volume_group_left)
+    await check(_unmapped_server_adapters)
+    await check(_repository_left)
+    await check(_boot_string_drift)
+    await check(_empty_optical_target_left, disputed=disputed)
+
+    if pairs:
+        detail = "; ".join(f"{name} observed as {key}" for key, name in sorted(pairs))
+        findings.insert(
+            disk_index,
+            Finding(
+                "run disk mapping left",
+                f"{detail} on VIOS {inputs.vios_uuid}",
+                _INSPECT,
+            ),
+        )
+    if mounted:
+        findings.insert(optical_index, _mounted_finding(inputs, mounted, disputed))
     if unread:
         raise StateUnreadable("; ".join(unread), findings)
     return findings
