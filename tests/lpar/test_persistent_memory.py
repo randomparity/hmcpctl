@@ -827,3 +827,28 @@ async def test_partition_filter_excludes_conflicting_association():
         assert (
             await list_persistent_memory_volumes(FakeHMC([entry]), SYSTEM, "lp") == []
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", ["example-vol", VOLUME.lower()])
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+async def test_conflicting_assignment_under_another_name_blocks_write(
+    guard, selector, operation
+):
+    other = _volume_entry(Uuid=VOLUME.lower(), Name="other", AssociatedPartitionId="2")
+    other["Resource"]["AssociatedPartition"]["href"] = f"/LogicalPartition/{NIL}"
+    hmc = FakeHMC([_volume_entry(), other])
+    with pytest.raises(ValueError, match="matches 2 volumes"):
+        if operation == "rename":
+            await rename_persistent_memory_volume(
+                hmc, "lp", selector, "new-vol", system_name_or_uuid=SYSTEM
+            )
+        else:
+            await delete_persistent_memory_volume(
+                hmc,
+                "lp",
+                selector,
+                acknowledge_data_loss=True,
+                system_name_or_uuid=SYSTEM,
+            )
+    assert hmc.writes == []

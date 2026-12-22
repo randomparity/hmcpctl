@@ -177,11 +177,12 @@ def _select(
 ) -> PersistentMemoryVolume:
     """Exactly one volume by UUID or exact name."""
     if is_uuid(selector):
-        matches = [
-            v
-            for v in volumes
-            if resource_uuid_key(v.uuid) == resource_uuid_key(selector)
-        ]
+        key = resource_uuid_key(selector)
+        matches = [v for v in volumes if resource_uuid_key(v.uuid) == key]
+        if len(matches) > 1:
+            raise ValueError(
+                f"Volume UUID {selector!r} matches {len(matches)} volumes; inspect the system inventory"
+            )
     else:
         matches = [v for v in volumes if v.name == selector]
     if not matches:
@@ -495,6 +496,9 @@ async def _authorized_assigned_volume(
     partition = await _partition(hmc, lpar_uuid)
     volumes = await _volumes(hmc, system_uuid)
     target = _select(volumes, volume)
+    if not is_uuid(volume):
+        # A unique name may still share its wire UUID with another assignment.
+        _select(volumes, target.uuid)
     _require_assigned(target, partition)
     return system_uuid, partition, target, volumes
 
