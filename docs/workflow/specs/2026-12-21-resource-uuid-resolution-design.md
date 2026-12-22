@@ -13,8 +13,11 @@ comparison sites. Folding the response on input loses original spelling.
 Reimplementing UUID grammar in each resolver would defeat the shared guard.
 Keep validation and comparison in the shared helpers and policy in callers.
 
-- C1. Resource identity resolves exact names from quick summaries. Missing
-  or malformed UUIDs on matching rows fail. Distinct identities are ambiguous.
+- C1. Resource identity resolves exact names from quick summaries. A lone
+  nonempty UUID placeholder can describe a sparse system (ADR 0197).
+  Missing or malformed UUIDs cannot establish identity. Check the system
+  hold before rejecting the placeholder so the guard can report
+  `system_hold_unverified`. Distinct identities are ambiguous.
   Reuse client summary lookup to check the selected identity across the feed,
   including aliases under other names. Collapse summaries equivalent except
   for UUID case. Refuse conflicting fields. Keep the original row for callers.
@@ -31,8 +34,9 @@ Keep validation and comparison in the shared helpers and policy in callers.
   UUID membership in its feed, even under ownership override (ADR 0226).
   Leave omitted and blank scope discovery with its existing callers (ADR 0094).
   SSH matches validated UUID fields in CLI rows, skipping unusable rows.
-  Fail on conflicting names for the selected identity. Preserve the existing
-  CLI name field parsing, error type and skipped-system context.
+  Conflicting names for the selected identity raise `HMCValidationError`
+  to stop fallback before a write. Keep `HMCCLIError` for command failure
+  or no match. Preserve CLI name field parsing and skipped-system context.
 
 ## Success
 
