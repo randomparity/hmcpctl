@@ -1426,3 +1426,13 @@ async def test_cli_creation_error_keeps_refusal_code(monkeypatch, hardware):
     if hardware:
         assert raised.value.__cause__ is None
         assert PRIVATE not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_padded_atom_id_cannot_authorize_hardware_memory(target):
+    raw = xml_entry("ManagedSystem", {**target.system, "UUID": SYSTEM + " "})
+    target.hmc._get.side_effect = None
+    target.hmc._get.return_value = raw
+    with pytest.raises(ValueError):
+        await invoke(target, hardware_mem_encryption=True)
+    assert "create" not in target.events

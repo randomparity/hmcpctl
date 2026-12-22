@@ -1815,3 +1815,23 @@ async def test_processor_quantity_tls_readback_keeps_uncertainty_and_stops(
     assert "private-certificate-detail" not in str(result)
     b.write.assert_awaited_once()
     assert stopped is not None and stopped == [method.await_count for method in methods]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["capacity", "fresh", "readback"])
+async def test_case_only_change_does_not_change_cpu_decision(processor_boundary, stage):
+    b = processor_boundary
+    upper = {**b.before, "UUID": LPAR_UUID.upper()}
+    b.hmc.list_logical_partitions.side_effect = [
+        [b.before],
+        [upper if stage == "fresh" else b.before],
+        [upper if stage == "readback" else b.before],
+    ]
+    if stage == "capacity":
+        b.hmc.get_managed_system.side_effect = [
+            b.system,
+            {**b.system, "UUID": SYSTEM_UUID.upper()},
+        ]
+    result = await cpu_change(b, operation="add", processing_units="0.10")
+    assert result["workflow_completed"]
+    b.write.assert_awaited_once()

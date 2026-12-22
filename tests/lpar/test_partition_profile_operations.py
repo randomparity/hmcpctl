@@ -12,6 +12,7 @@ import pytest
 from conftest import live_response
 from lifecycle_fixtures import LPAR
 from lpar.test_partition_profiles import A, field, profile
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS
 
 from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.core import HMCClient
@@ -1339,8 +1340,10 @@ async def test_no_contained_readback(service):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["case", "inner", "second"])
-async def test_readback_identity(service, fault):
-    service.terminal_xml = fresh_xml("new")
+@pytest.mark.parametrize("full_result", [True, False])
+async def test_readback_identity(service, fault, full_result):
+    if not full_result:
+        service.terminal_xml = fresh_xml("new")
     original = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     service.docs[original] = service.docs.pop(G)
     field(service.docs[original], "Metadata/Atom/AtomID").text = original
@@ -1381,7 +1384,8 @@ async def test_readback_identity(service, fault):
 
     service.submit = submit
     outcome = await fresh_save(service)
-    assert outcome.execution == "unknown" and "identity" in outcome.error
+    assert outcome.execution == ("completed" if full_result else "unknown")
+    assert outcome.requested_change == "unverified" and "identity" in outcome.error
 
 
 @pytest.mark.asyncio
@@ -1646,3 +1650,126 @@ async def test_every_job_echo_must_agree(service, monkeypatch, interim, old, new
     if interim or old != ">job-1<":
         assert outcome.job.status == "COMPLETED_OK" and outcome.job.job is None
         assert service.hmc._request.await_count == (3 if interim else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["etag", "xml", "duplicate", None])
+async def test_delete_pairs_feed_aliases_without_relaxing_freshness(service, fault):
+    key = MIXED.lower()
+    service.docs[key] = service.docs.pop(G)
+    field(service.docs[key], "Metadata/Atom/AtomID").text = key
+    service.etags[key] = service.etags.pop(G)
+    feed = service.hmc.list_child.side_effect
+
+    def inventory(*args):
+        rows = feed(*args)
+        if service.hmc.list_child.await_count == 2:
+            if fault == "etag":
+                service.etags[key] = "new"
+            if fault == "xml":
+                field(service.docs[key], "SettingID").text = "changed"
+            if fault == "duplicate":
+                rows.append({"UUID": key.upper()})
+            return rows
+        return [{**row, "UUID": row["UUID"].upper()} for row in rows]
+
+    def read(method, path, **kwargs):
+        return service.request(method, path.replace(key.upper(), key), **kwargs)
+
+    service.hmc.list_child.side_effect = inventory
+    service.hmc._request_with_uuid_path_arguments.side_effect = read
+    deletion = delete_partition_profile(
+        service.hmc,
+        P,
+        "source",
+        "e1",
+        system_name_or_uuid=S,
+        exclusive_writer_window=True,
+    )
+    if fault:
+        with pytest.raises(ValueError, match="changed|duplicate"):
+            await deletion
+        assert F in service.docs
+    else:
+        outcome = await deletion
+        assert outcome.requested_change == outcome.preservation == "verified"
+        assert set(service.docs) == {key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [*INVALID_UUIDS, *NON_STRING_UUIDS])
+async def test_delete_refuses_malformed_profile_before_mutation(service, invalid):
+    service.hmc.list_child = AsyncMock(return_value=[{"UUID": invalid}])
+    with pytest.raises((ValueError, TypeError)):
+        await delete_partition_profile(
+            service.hmc,
+            P,
+            "source",
+            "e1",
+            system_name_or_uuid=S,
+            exclusive_writer_window=True,
+        )
+    assert not service.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["target", "job", "link", "refresh"])
+async def test_profile_identity_on_case_variant_partition(service, monkeypatch, phase):
+    monkeypatch.setitem(globals(), "P", MIXED)
+    state = NativeService()
+    if phase == "target":
+        state.hmc.get_uom.side_effect = lambda *a: {
+            "UUID": P.lower(),
+            "Resource": state.parent,
+        }
+    if phase in ("link", "refresh"):
+        state.parent["AssociatedPartitionProfile"] = {
+            "href": f"https://hmc.test/rest/api/uom/LogicalPartition/{P.upper()}/LogicalPartitionProfile/{G}"
+        }
+        if phase == "refresh":
+            changed = deepcopy(state.parent)
+            active = changed["AssociatedPartitionProfile"]
+            active["href"] = active["href"].replace(P.upper(), P.lower())
+            state.hmc.get_uom.side_effect = [
+                {"UUID": P, "Resource": parent} for parent in (state.parent, changed)
+            ]
+        result = await delete_partition_profile(
+            state.hmc,
+            P,
+            "source",
+            "e1",
+            system_name_or_uuid=S,
+            exclusive_writer_window=True,
+        )
+    else:
+        state.terminal_xml = fresh_xml("new").replace(
+            P, P.lower() if phase == "job" else P
+        )
+        result = await fresh_save(state)
+    assert result.requested_change == "verified"
+    assert any(f"/{P}/" in path for method, path, _ in state.calls if method != "GET")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atom_id", [G, "invalid", MIXED.upper()])
+async def test_delete_binds_root_atom_id_before_submission(service, atom_id):
+    key = MIXED.lower()
+    service.docs[key] = service.docs.pop(F)
+    service.etags[key] = service.etags.pop(F)
+    field(service.docs[key], "Metadata/Atom/AtomID").text = atom_id
+    deletion = delete_partition_profile(
+        service.hmc,
+        P,
+        "source",
+        "e1",
+        system_name_or_uuid=S,
+        exclusive_writer_window=True,
+    )
+    if atom_id == MIXED.upper():
+        outcome = await deletion
+        assert outcome.requested_change == outcome.preservation == "verified"
+        assert set(service.docs) == {G}
+    else:
+        with pytest.raises(ValueError, match="identity"):
+            await deletion
+        assert all(method == "GET" for method, *_ in service.calls)

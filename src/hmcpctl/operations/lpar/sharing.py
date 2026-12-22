@@ -7,8 +7,8 @@ import xml.etree.ElementTree as ET  # nosec B405 - client supplies defused XML
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import Any, Literal, TypedDict, cast
-from uuid import UUID
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_contracts import PartitionDocumentParser
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import (
@@ -82,7 +82,7 @@ async def prevalidate_sharing_change(
 
 def _observation(lpar: ET.Element, uuid: str, paths: tuple[str, ...]) -> dict[str, Any]:
     observed = sharing_observation(lpar, paths)
-    if UUID(observed["uuid"]) != UUID(uuid):
+    if resource_uuid_key(observed["uuid"]) != resource_uuid_key(uuid):
         raise ValueError(
             "Independent LogicalPartition UUID does not match selected UUID"
         )
