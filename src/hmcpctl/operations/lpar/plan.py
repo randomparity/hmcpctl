@@ -19,7 +19,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.inventory import group_system
-from hmcpctl.documents.storage import entry_identity, storage_items
+from hmcpctl.documents.storage import (
+    _TARGET_DEVICE_ELEMENTS,
+    entry_identity,
+    storage_items,
+)
 from hmcpctl.operations.lpar.configuration import checked_partition_resource
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionRequest,
@@ -563,26 +567,36 @@ def mapped_storage_name(row: object, kind: StorageKind) -> str | None:
     storage = row.get("Storage")
     server = row.get("ServerAdapter")
     backing = server.get("BackingDeviceName") if isinstance(server, Mapping) else None
-    if storage in (None, "") and not backing and isinstance(server, Mapping):
-        target = row.get("TargetDevice")
-        if (
-            not target
-            or isinstance(target, Mapping)
-            and set(target) == {"VirtualOpticalTargetDevice"}
-        ):
-            return None
+    target = row.get("TargetDevice")
+    empty = (
+        not target
+        or isinstance(target, Mapping)
+        and set(target) == {"VirtualOpticalTargetDevice"}
+    )
+    if storage in (None, "") and not backing and isinstance(server, Mapping) and empty:
+        return None
     if not isinstance(storage, Mapping) or len(storage) != 1:
         raise HMCError("Missing or ambiguous mapping storage")
-    if kind not in storage:
-        if set(storage) <= STORAGE_KINDS | {"VirtualOpticalMedia", "LogicalUnit"}:
-            return None
+    actual, device = next(iter(storage.items()))
+    field = {
+        "VirtualDisk": "DiskName",
+        "PhysicalVolume": "VolumeName",
+        "VirtualOpticalMedia": "MediaName",
+        "LogicalUnit": "UnitName",
+    }.get(actual)
+    if field is None or not isinstance(device, Mapping):
         raise HMCError("Unidentified mapping storage")
-    device = storage[kind]
-    field = "DiskName" if kind == "VirtualDisk" else "VolumeName"
-    name = _text(device.get(field)) if isinstance(device, Mapping) else None
+    expected = _TARGET_DEVICE_ELEMENTS.get(
+        actual, "SharedStoragePoolLogicalUnitVirtualTargetDevice"
+    )
+    if "TargetDevice" in row and (
+        not isinstance(target, Mapping) or set(target) != {expected}
+    ):
+        raise HMCError("Mapping target differs from backing kind")
+    name = _text(device.get(field))
     if not name or backing is not None and _text(backing) != name:
         raise HMCError("Missing or contradictory storage name")
-    return name
+    return name if actual == kind else None
 
 
 @dataclass(frozen=True)

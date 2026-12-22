@@ -65,14 +65,17 @@ def _provisioned(media=True, disk=True):
 
 
 def _vscsi(slot, storage, lpar=LPAR):
+    target = (
+        "LogicalVolumeVirtualTargetDevice"
+        if "VirtualDisk" in storage
+        else "VirtualOpticalTargetDevice"
+    )
     return {
         "Resource": {
             "AssociatedLogicalPartition": {"href": f"/LogicalPartition/{lpar}"},
             "ClientAdapter": {"VirtualSlotNumber": str(slot)},
             "ServerAdapter": {"AdapterName": "vhost0"},
-            "TargetDevice": {
-                "VirtualTarget": {"LogicalUnitAddress": "0x8100000000000000"}
-            },
+            "TargetDevice": {target: {"LogicalUnitAddress": "0x8100000000000000"}},
             "Storage": storage,
         }
     }
@@ -829,3 +832,14 @@ def test_root_boot_needs_one_unambiguous_disk_name(media, case):
     else:
         assert result.outcome == "failed"
         assert _writes(media) == []
+
+
+def test_optical_target_cannot_supply_the_root_disk_path(media):
+    _provisioned()
+    resource = media.disk_mappings[0]["Resource"]
+    resource["TargetDevice"] = {
+        "VirtualOpticalTargetDevice": {"LogicalUnitAddress": "0x8100000000000000"}
+    }
+    result = _run({"boot": "root_disk"})
+    assert result.outcome == "failed"
+    assert _writes(media) == []

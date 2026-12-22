@@ -770,7 +770,7 @@ def _vg(
 def _mapping(disk: str, lpar: int = 3) -> dict:
     return {
         "ServerAdapter": {"AdapterName": "vhost0", "RemoteLogicalPartitionID": "3"},
-        "TargetDevice": {"VirtualTargetDevice": {"TargetName": "vtscsi0"}},
+        "TargetDevice": {"LogicalVolumeVirtualTargetDevice": {"TargetName": "vtscsi0"}},
         "AssociatedLogicalPartition": {"href": f"/LogicalPartition/{_uuid(lpar)}"},
         "Storage": {"VirtualDisk": {"DiskName": disk}},
     }
@@ -1796,3 +1796,22 @@ def test_existing_disk_requires_readable_mapping_evidence(case):
     assert plan.selected is None and plan.plan_digest is None
     expected = "storage_mapped" if case == "wrapped" else "unavailable"
     assert expected in _codes(plan.candidates[0].blockers)
+
+
+@pytest.mark.parametrize("field", ["target", "backing"])
+def test_other_storage_kinds_must_not_contradict_the_planned_disk(field):
+    world = World()
+    world.groups[_vios_uuid(1)] = [_vg(1, 0, disks=("web1_root",))]
+    row = _mapping("web1_root")
+    row["Storage"] = {"PhysicalVolume": {"VolumeName": "other"}}
+    row["TargetDevice"] = {
+        "LogicalVolumeVirtualTargetDevice"
+        if field == "target"
+        else "PhysicalVolumeVirtualTargetDevice": {}
+    }
+    if field == "backing":
+        row["ServerAdapter"]["BackingDeviceName"] = "web1_root"
+    world.mappings[_vios_uuid(1)] = [row]
+    plan = _plan(FakeHMC(world), _request())
+    assert plan.selected is None
+    assert "unavailable" in _codes(plan.candidates[0].blockers)
