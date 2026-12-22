@@ -13,6 +13,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.errors import (
     HMCError,
     HMCTLSFingerprintError,
@@ -253,8 +254,11 @@ async def root_disk_path(
         if (
             found.backing_kind == "VirtualDisk"
             and found.backing_name == disk["disk_name"]
-            and (found.lpar_uuid or "").lower() == lpar_uuid
         ):
+            if resource_uuid_key(found.lpar_uuid) != resource_uuid_key(lpar_uuid):
+                raise OperationFailed(
+                    "Conflicting root disk client. Nothing was written."
+                )
             paths.append(device_path(entry))
     if len(paths) != 1 or paths[0] is None:
         raise OperationFailed(
@@ -280,7 +284,9 @@ async def plan_media(
 ) -> tuple[MediaPlan | None, dict[str, Any] | None]:
     """The media to unmap and its change, or ``(None, None)`` when already unmapped."""
     media = (
-        provision_owned(system_uuid, lpar_uuid, MEDIA_LEDGER)
+        provision_owned(
+            resource_uuid_key(system_uuid), resource_uuid_key(lpar_uuid), MEDIA_LEDGER
+        )
         if authorized_media is None
         else {
             "vios_uuid": authorized_media.vios_uuid,
@@ -319,7 +325,9 @@ async def plan_boot(
     hmc: HMCClient, system_uuid: str, lpar_uuid: str
 ) -> tuple[BootPlan | None, dict[str, Any] | None]:
     """The boot-string change to the root disk, or ``(None, None)`` when already set."""
-    disk = provision_owned(system_uuid, lpar_uuid, DISK_LEDGER)
+    disk = provision_owned(
+        resource_uuid_key(system_uuid), resource_uuid_key(lpar_uuid), DISK_LEDGER
+    )
     try:
         path = await root_disk_path(hmc, lpar_uuid, disk)
         before = await _pending(hmc, lpar_uuid, system_uuid)

@@ -17,6 +17,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
+from hmcpctl._resource_uuid import resource_uuid_key
+from hmcpctl.client.inventory import group_system
+from hmcpctl.documents.storage import entry_identity
+from hmcpctl.operations.lpar.configuration import checked_partition_resource
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionRequest,
     ProvisionStorage,
@@ -369,9 +373,11 @@ def _canonical(value: object) -> str:
 
 def plan_digest(request: PlanRequest, targets: PlanTargets, connection: str) -> str:
     """SHA-256 over the canonical request and resolved targets (#1225 recomputes it)."""
-    system = targets.system.uuid.lower()
-    vios = targets.vios.uuid.lower() if targets.vios else None
-    group = targets.volume_group.uuid.lower() if targets.volume_group else None
+    system = resource_uuid_key(targets.system.uuid)
+    vios = resource_uuid_key(targets.vios.uuid) if targets.vios else None
+    group = (
+        resource_uuid_key(targets.volume_group.uuid) if targets.volume_group else None
+    )
     body = asdict(_normalized(request))
     del body["placement"]
     if request.resources.shared_processor_pool is None:
@@ -754,16 +760,36 @@ class _Evaluator:
         )
         if entries is _FAILED:
             return None
-        running = [
-            PlanResource(str(entry["UUID"]), _text(resource.get("PartitionName")))
-            for entry in entries
-            if entry.get("UUID")
-            and _text((resource := entry.get("Resource") or {}).get("PartitionState"))
-            == "running"
-        ]
         named = self.request.storage.vios_uuid
-        if named is not None:
-            running = [vios for vios in running if vios.uuid.lower() == named.lower()]
+        running = []
+        seen: set[str] = set()
+        try:
+            for entry in entries:
+                uuid = entry.get("UUID")
+                key = resource_uuid_key(uuid)
+                resource = checked_partition_resource(
+                    entry, "VirtualIOServer", uuid, candidate.uuid
+                )
+                if key in seen:
+                    raise ValueError("Duplicate VIOS identity")
+                seen.add(key)
+                if named is not None and key != resource_uuid_key(named):
+                    continue
+                if _text(resource.get("PartitionState")) == "running":
+                    running.append(
+                        PlanResource(uuid, _text(resource.get("PartitionName")))
+                    )
+        except ValueError:
+            blockers.append(
+                _blocker(
+                    "unavailable",
+                    "storage",
+                    "Cannot verify VIOS identities",
+                    target=candidate.uuid,
+                    tool=VIOS_TOOL,
+                )
+            )
+            return None
         if not running:
             text = (
                 f"VIOS {named} is not running on this system"
@@ -777,7 +803,11 @@ class _Evaluator:
         return running
 
     async def _groups(
-        self, vios: PlanResource, spelling: str, blockers: list[PlanBlocker]
+        self,
+        vios: PlanResource,
+        spelling: str,
+        blockers: list[PlanBlocker],
+        system_uuid: str,
     ) -> list[tuple[VolumeGroup, set[str]]] | None:
         if not self._admitted(
             VOLUME_GROUPS_TOOL, spelling, vios.uuid, blockers, "storage"
@@ -793,6 +823,10 @@ class _Evaluator:
         if entries is _FAILED:
             return None
         try:
+            group_system(entries, system_uuid)
+            identities = {entry_identity(row, "VolumeGroup") for row in entries}
+            if len(identities) != len(entries):
+                raise HMCError("Duplicate volume group identity")
             return [
                 (volume_group(entry), virtual_disk_names(entry)) for entry in entries
             ]
@@ -820,7 +854,8 @@ class _Evaluator:
         considered = [
             (group, names)
             for group, names in groups
-            if storage.vg_uuid is None or group.uuid.lower() == storage.vg_uuid.lower()
+            if storage.vg_uuid is None
+            or resource_uuid_key(group.uuid) == resource_uuid_key(storage.vg_uuid)
         ]
         if storage.capacity_mib is None:
             pairs = [
@@ -850,7 +885,11 @@ class _Evaluator:
         return pairs
 
     async def _pairs(
-        self, vioses: list[PlanResource], spelling: str, blockers: list[PlanBlocker]
+        self,
+        vioses: list[PlanResource],
+        spelling: str,
+        blockers: list[PlanBlocker],
+        system_uuid: str,
     ) -> tuple[list[_Pair], list[str]] | None:
         """Every qualifying pair and the reasons others did not; ``None`` if one VIOS
         went unread, since an unread VIOS could make the choice ambiguous."""
@@ -858,7 +897,7 @@ class _Evaluator:
         reasons: list[str] = []
         complete = True
         for vios in vioses:
-            groups = await self._groups(vios, spelling, blockers)
+            groups = await self._groups(vios, spelling, blockers, system_uuid)
             if groups is None:
                 complete = False
                 continue
@@ -879,7 +918,7 @@ class _Evaluator:
                 blockers.append(_blocker("storage_unplaceable", "storage", text))
                 return None
             return _Pair(vioses[0], None)
-        found = await self._pairs(vioses, spelling, blockers)
+        found = await self._pairs(vioses, spelling, blockers, candidate.uuid)
         if found is None:
             return None
         pairs, reasons = found
@@ -893,7 +932,7 @@ class _Evaluator:
         return pairs[0]
 
     async def _check_storage_unmapped(
-        self, pair: _Pair, spelling: str, blockers: list[PlanBlocker]
+        self, pair: _Pair, spelling: str, blockers: list[PlanBlocker], system_uuid: str
     ) -> None:
         vios = pair.vios.uuid
         if not self._admitted(STORAGE_DETAIL_TOOL, spelling, vios, blockers, "mapping"):
@@ -907,7 +946,21 @@ class _Evaluator:
         )
         if detail is _FAILED:
             return
-        resource = (detail or {}).get("Resource") or {}
+        try:
+            resource = checked_partition_resource(
+                detail, "VirtualIOServer", vios, system_uuid
+            )
+        except ValueError:
+            blockers.append(
+                _blocker(
+                    "unavailable",
+                    "mapping",
+                    "Cannot verify VIOS storage identity",
+                    target=vios,
+                    tool=STORAGE_DETAIL_TOOL,
+                )
+            )
+            return
         storage = self.request.storage
         for entry in _items(resource.get("VirtualSCSIMappings"), "VirtualSCSIMapping"):
             mapping = storage_mapping(entry)
@@ -965,7 +1018,9 @@ class _Evaluator:
             await self._check_vlan_exists(candidate, spelling, blockers)
             pair = await self._resolve_storage_placement(candidate, spelling, blockers)
             if pair is not None and self.request.storage.capacity_mib is None:
-                await self._check_storage_unmapped(pair, spelling, blockers)
+                await self._check_storage_unmapped(
+                    pair, spelling, blockers, candidate.uuid
+                )
         except _Stalled:
             return None
         return pair
@@ -975,35 +1030,34 @@ def _unresolved(selector: str, blocker: PlanBlocker) -> PlanCandidate:
     return PlanCandidate(None, selector, None, None, [blocker], False)
 
 
-async def _lookup(
-    hmc: HMCClient, selector: str, stalled: str | None
-) -> tuple[dict[str, Any] | None, str, str | None]:
-    """Read one selector's system entry; the third value is a transport stall.
-
-    The selector is matched against ``ManagedSystem/quick/All``; a system that
-    is not operating gets its sparse entry (#1501).
-    """
-    try:
-        if stalled is not None:
-            raise HMCError(stalled)
-        summary = summary_matching(await hmc.list_system_summaries(), selector)
-        entry = await system_entry(hmc, summary) if summary is not None else None
-    except HMCTLSFingerprintError:
-        raise
-    except (HMCError, ValueError) as exc:
-        # summary_matching raises ValueError when several systems share a name.
-        if isinstance(exc, HMCTransportError):
-            stalled = f"the HMC stopped answering: {exc}"
-        return None, f"managed system {selector!r} is unavailable: {exc}", stalled
-    return entry, f"no managed system matches {selector!r}", stalled
+async def _candidate(
+    hmc: HMCClient, selector: str | None, summary: dict[str, Any]
+) -> _Candidate:
+    uuid = summary["UUID"]
+    key = resource_uuid_key(uuid)
+    entry = await system_entry(hmc, summary)
+    resource = entry.get("Resource")
+    if (
+        not isinstance(resource, dict)
+        or resource_uuid_key(entry.get("UUID")) != key
+        or entry_identity(entry, "ManagedSystem") != key
+        or "SystemUUID" in resource
+        and resource_uuid_key(leaf_text(resource["SystemUUID"])) != key
+        or summary.get("SystemName") is not None
+        and _text(resource.get("SystemName")) != summary["SystemName"]
+    ):
+        raise HMCError("Managed system detail conflicts with its summary")
+    return _Candidate(selector, uuid, entry)
 
 
 async def _resolve(
     hmc: HMCClient, admit: PlanAdmit, selectors: Sequence[str]
 ) -> tuple[list[_Candidate], list[PlanCandidate], str | None]:
-    """Admit each distinct selector as ``hmc_list_lpars``, then resolve it (ADR 0196)."""
+    """Admit each distinct selector and resolve aliases from the same summary feed."""
     candidates: list[_Candidate] = []
+    seen: set[str] = set()
     unresolved: list[PlanCandidate] = []
+    summaries = None
     stalled: str | None = None
     for selector in dict.fromkeys(selectors):
         denial = admit(PARTITIONS_TOOL, selector, None)
@@ -1013,16 +1067,28 @@ async def _resolve(
             )
             unresolved.append(_unresolved(selector, blocker))
             continue
-        entry, text, stalled = await _lookup(hmc, selector, stalled)
-        if not entry or not entry.get("UUID"):
+        try:
+            if stalled is not None:
+                raise HMCError(stalled)
+            if summaries is None:
+                summaries = await hmc.list_system_summaries()
+            summary = summary_matching(summaries, selector)
+            if summary is None:
+                raise ValueError(f"no managed system matches {selector!r}")
+            key = resource_uuid_key(summary.get("UUID"))
+            if key not in seen:
+                seen.add(key)
+                candidates.append(await _candidate(hmc, selector, summary))
+        except HMCTLSFingerprintError:
+            raise
+        except (HMCError, ValueError) as exc:
+            if isinstance(exc, HMCTransportError):
+                stalled = f"the HMC stopped answering: {exc}"
+            text = f"managed system {selector!r} is unavailable: {exc}"
             blocker = _blocker(
                 "unavailable", "system", text, target=selector, tool=PARTITIONS_TOOL
             )
             unresolved.append(_unresolved(selector, blocker))
-            continue
-        uuid = str(entry["UUID"])
-        if all(candidate.uuid.lower() != uuid.lower() for candidate in candidates):
-            candidates.append(_Candidate(selector, uuid, entry))
     return candidates, unresolved, stalled
 
 
@@ -1035,23 +1101,21 @@ async def _enumerate(
     # quick/All, then each kept candidate's entry: the ManagedSystem feed times
     # out while a system has no connection (#1501).
     try:
-        summaries = sorted(
-            (
-                summary
-                for summary in await hmc.list_system_summaries()
-                if isinstance(summary, dict)
-                and isinstance(summary.get("UUID"), str)
-                and summary["UUID"]
-            ),
-            key=lambda summary: summary["UUID"],
-        )
-        candidates = [
-            _Candidate(None, summary["UUID"], await system_entry(hmc, summary))
-            for summary in summaries[:CANDIDATES_LIMIT]
-        ]
+        rows = await hmc.list_system_summaries()
+        summaries = {
+            resource_uuid_key(row["UUID"])
+            for row in rows
+            if isinstance(row, dict) and row.get("UUID")
+        }
+        candidates = []
+        for key in sorted(summaries)[:CANDIDATES_LIMIT]:
+            summary = summary_matching(rows, key)
+            if summary is None:
+                raise HMCError("Managed system summary is unavailable")
+            candidates.append(await _candidate(hmc, None, summary))
     except HMCTLSFingerprintError:
         raise
-    except HMCError as exc:
+    except (HMCError, ValueError) as exc:
         text = f"managed systems are unavailable: {exc}"
         return [], _blocker("unavailable", "system", text, tool=SYSTEMS_TOOL), False
     return candidates, None, len(summaries) > CANDIDATES_LIMIT

@@ -21,7 +21,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_v
 from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.operations.lpar.provisioning.core import check_vlan_exists, mac_colon_form
 
+from ...._resource_uuid import resource_uuid_key
+from ....client.client_storage import lpar_uuid_from_href
 from ....client.core import HMCClient
+from ....documents.storage import entry_identity
 from ....errors import HMCError, HMCTLSFingerprintError
 from ....xmlutil import leaf_text
 from ...logical import engine
@@ -152,12 +155,34 @@ def _text(entry: Mapping[str, Any], name: str) -> str | None:
     return value.strip() if isinstance(value, str) else None
 
 
-def _adapter(entry: Mapping[str, Any]) -> dict[str, Any]:
+def _adapter(entry: Mapping[str, Any], lpar_uuid: str) -> dict[str, Any]:
     """The UUID, MAC, VLAN and slot of one adapter entry; a missing field is None."""
+    if not isinstance(entry, Mapping):
+        raise HMCError("Unreadable network adapter entry")
     uuid = entry.get("UUID")
+    resource = entry.get("Resource", {})
+    if not isinstance(resource, Mapping):
+        raise HMCError("Unreadable network adapter resource")
+    if uuid is not None or "Metadata" in resource:
+        entry_identity(entry, "ClientNetworkAdapter")
+    elif entry.get("ResourceType", "ClientNetworkAdapter") != "ClientNetworkAdapter":
+        raise HMCError("Unexpected network adapter resource type")
+    if "AssociatedLogicalPartition" in resource:
+        parent = resource["AssociatedLogicalPartition"]
+        href = parent.get("href") if isinstance(parent, Mapping) else None
+        try:
+            if resource_uuid_key(lpar_uuid_from_href(href)) != resource_uuid_key(
+                lpar_uuid
+            ):
+                raise HMCError("Network adapter belongs to another partition")
+        except ValueError as exc:
+            raise HMCError("Unreadable network adapter parent") from exc
+    mac = mac_colon_form(resource.get("MACAddress"))
+    if "MACAddress" in resource and not mac:
+        raise HMCError("Invalid network adapter MAC")
     return {
-        "adapter_uuid": uuid.lower() if isinstance(uuid, str) and uuid else None,
-        "mac": mac_colon_form((entry.get("Resource") or {}).get("MACAddress")),
+        "adapter_uuid": uuid,
+        "mac": mac,
         "port_vlan_id": _text(entry, "PortVLANID"),
         "slot": _text(entry, "VirtualSlotNumber"),
     }
@@ -171,7 +196,14 @@ async def current_adapters(hmc: HMCClient, lpar_uuid: str) -> list[dict[str, Any
     feed = await hmc.list_adapters(
         lpar_uuid, "ClientNetworkAdapter", allow_empty_network=True
     )
-    return [_adapter(entry) for entry in feed if isinstance(entry, dict)]
+    adapters = [_adapter(entry, lpar_uuid) for entry in feed]
+    try:
+        keys = {resource_uuid_key(a["adapter_uuid"]) for a in adapters}
+    except ValueError as exc:
+        raise HMCError("Missing network adapter UUID") from exc
+    if len(keys) != len(adapters):
+        raise HMCError("Duplicate network adapter UUID")
+    return adapters
 
 
 def _on_vlan(adapters: list[dict[str, Any]], vlan: int) -> list[dict[str, Any]]:
@@ -224,7 +256,8 @@ async def plan_networks(
                 "that MAC"
             )
         baseline = sorted(
-            str(a["adapter_uuid"]) for a in _on_vlan(adapters, item.port_vlan_id)
+            resource_uuid_key(a["adapter_uuid"])
+            for a in _on_vlan(adapters, item.port_vlan_id)
         )
         adds.append(
             {
@@ -236,7 +269,7 @@ async def plan_networks(
     removes: list[NetworkRemovePlan] = []
     for index, item in enumerate(networks.remove):
         hits = [a for a in adapters if a["mac"] == item.mac]
-        if len(hits) != 1 or hits[0]["adapter_uuid"] is None:
+        if len(hits) != 1:
             raise OperationFailed(
                 f"networks.remove[{index}]: LPAR {lpar_uuid} has {len(hits)} client "
                 "network adapters with that MAC; exactly one is needed"
@@ -249,7 +282,7 @@ async def plan_networks(
         removes.append(
             {
                 "mac": item.mac,
-                "adapter_uuid": hits[0]["adapter_uuid"],
+                "adapter_uuid": resource_uuid_key(hits[0]["adapter_uuid"]),
                 "port_vlan_id": hits[0]["port_vlan_id"],
                 "slot": hits[0]["slot"],
             }
@@ -320,18 +353,29 @@ def _matches(add: NetworkAddPlan, adapters: list[dict[str, Any]]) -> list[dict]:
     """The listed adapters that can be *add*'s: by its MAC, else new on its VLAN."""
     if add["mac"] is not None:
         return [a for a in adapters if a["mac"] == add["mac"]]
-    baseline = set(add["baseline"] or ())
+    baseline = {resource_uuid_key(value) for value in add["baseline"] or ()}
     return [
         a
         for a in _on_vlan(adapters, add["port_vlan_id"])
-        if a["adapter_uuid"] not in baseline
+        if resource_uuid_key(a["adapter_uuid"]) not in baseline
     ]
 
 
-def _identity(adapter: Mapping[str, Any]) -> dict[str, Any] | None:
+def _identity(add: NetworkAddPlan, adapter: Mapping[str, Any]) -> dict[str, Any] | None:
     if adapter["adapter_uuid"] is None or adapter["mac"] is None:
         return None
-    return dict(adapter)
+    if adapter["port_vlan_id"] not in (None, str(add["port_vlan_id"])):
+        return None
+    if not _matches(add, [dict(adapter)]):
+        return None
+    return {**adapter, "adapter_uuid": resource_uuid_key(adapter["adapter_uuid"])}
+
+
+def _agrees(evidence: Mapping[str, Any], listed: Mapping[str, Any]) -> bool:
+    return all(
+        evidence.get(k) is None or evidence[k] == listed[k]
+        for k in ("mac", "port_vlan_id", "slot")
+    )
 
 
 def _add_write(hmc: HMCClient, lpar_uuid: str, add: NetworkAddPlan) -> Write:
@@ -352,10 +396,17 @@ def _add_write(hmc: HMCClient, lpar_uuid: str, add: NetworkAddPlan) -> Write:
             if refusal is None:
                 raise
             raise EffectNotApplied(refusal) from exc
-        identity = _identity(_adapter(created or {}))
+        reply = _adapter(created if created is not None else {}, lpar_uuid)
+        identity = _identity(add, reply)
         if identity is None:
             found = _matches(add, await current_adapters(hmc, lpar_uuid))
-            identity = _identity(found[0]) if len(found) == 1 else None
+            supplied = reply["adapter_uuid"]
+            if (
+                len(found) == 1
+                and _agrees(reply, found[0])
+                and (supplied is None or _listed(found, supplied) is not None)
+            ):
+                identity = _identity(add, found[0])
         if identity is None:
             raise HMCError(
                 f"the adapter added to LPAR {lpar_uuid} could not be identified; "
@@ -374,13 +425,15 @@ def _remove_write(hmc: HMCClient, lpar_uuid: str, item: NetworkRemovePlan) -> Wr
         listed = _listed(await current_adapters(hmc, lpar_uuid), uuid)
         if listed is None:
             return identity
-        if listed["mac"] != item["mac"]:
+        if not _agrees(item, listed):
             raise EffectNotApplied(
-                f"adapter {uuid} of LPAR {lpar_uuid} no longer carries the planned MAC; "
+                f"adapter {uuid} of LPAR {lpar_uuid} no longer carries the planned MAC, VLAN or slot; "
                 "nothing was removed"
             )
         try:
-            await hmc.delete_adapter(lpar_uuid, "ClientNetworkAdapter", uuid)
+            await hmc.delete_adapter(
+                lpar_uuid, "ClientNetworkAdapter", listed["adapter_uuid"]
+            )
         except HMCTLSFingerprintError:
             raise
         except HMCError as exc:
@@ -399,7 +452,10 @@ def _remove_write(hmc: HMCClient, lpar_uuid: str, item: NetworkRemovePlan) -> Wr
 
 
 def _listed(adapters: list[dict[str, Any]], uuid: str) -> dict[str, Any] | None:
-    return next((a for a in adapters if a["adapter_uuid"] == uuid), None)
+    key = resource_uuid_key(uuid)
+    return next(
+        (a for a in adapters if resource_uuid_key(a["adapter_uuid"]) == key), None
+    )
 
 
 def write_for(
@@ -422,7 +478,7 @@ def add_classifier(plan_of: PlanOf, opener: Opener) -> engine.Classifier:
             found = _matches(add, await current_adapters(hmc, lpar_uuid))
         if not found:
             return Classification("not_applied")
-        identity = _identity(found[0]) if len(found) == 1 else None
+        identity = _identity(add, found[0]) if len(found) == 1 else None
         if identity is None:
             return Classification(
                 "needs_attention",
@@ -471,16 +527,23 @@ async def observed_networks(
     if not planned["add"] and not planned["remove"]:
         return True, {}
     adapters = await current_adapters(hmc, lpar_uuid)
-    uuids = {a["adapter_uuid"] for a in adapters}
-    added = []
-    for index in range(len(planned["add"])):
-        recorded = ctx.recorded(f"network_add:{index}")
-        added.append(
-            ((recorded.identity or {}) if recorded else {}).get("adapter_uuid")
-        )
-    done = all(uuid in uuids for uuid in added) and not any(
-        item["adapter_uuid"] in uuids for item in planned["remove"]
+    done = all(
+        _listed(adapters, item["adapter_uuid"]) is None for item in planned["remove"]
     )
+    for index, add in enumerate(planned["add"]):
+        recorded = ctx.recorded(f"network_add:{index}")
+        evidence = recorded.identity if recorded else None
+        if not evidence or not evidence.get("adapter_uuid"):
+            done = False
+            break
+        listed = _listed(adapters, evidence["adapter_uuid"])
+        if (
+            listed is None
+            or not _agrees(evidence, listed)
+            or _identity(add, listed) is None
+        ):
+            done = False
+            break
     return done, {"networks": sorted(str(a["mac"]) for a in adapters)}
 
 

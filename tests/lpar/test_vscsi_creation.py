@@ -657,3 +657,23 @@ async def test_failed_create_propagates_without_retry(target, monkeypatch, optio
         await invoke(target, **options)
     assert target.events.count("create") == 1
     assert "stamp" not in target.events and "apply" not in target.events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["PartitionUUID", "AssociatedManagedSystem"])
+async def test_peer_rejects_conflicting_evidence_before_create(target, field):
+    target.vios["Resource"][field] = (
+        LOCAL
+        if field == "PartitionUUID"
+        else {"href": f"/rest/api/uom/ManagedSystem/{LOCAL}"}
+    )
+    with pytest.raises(ValueError):
+        await invoke(target)
+    assert not target.created
+
+
+@pytest.mark.asyncio
+async def test_peer_accepts_equivalent_identity(target):
+    target.vios["Resource"]["PartitionUUID"] = VIOS.upper()
+    await invoke(target)
+    assert target.created

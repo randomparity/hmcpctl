@@ -34,6 +34,9 @@ from hmcpctl.operations.lpar.reconfiguration import network as net
 from hmcpctl.operations.lpar.reconfiguration.core import ReconfigurePatch
 from hmcpctl.operations.lpar.reconfiguration.network import NetworkPatch
 
+ADAPTER_A = "aaaaaaaa-0000-4000-a000-000000000000"
+ADAPTER_B = "bbbbbbbb-0000-4000-b000-000000000000"
+ADAPTER_NEW = "cccccccc-0000-4000-c000-000000000000"
 MAC_A = "02:00:00:00:00:0a"
 MAC_B = "02:00:00:00:00:0b"
 MAC_NEW = "02:00:00:00:00:0c"
@@ -56,7 +59,10 @@ class NetHMC:
     """One partition's client network adapters and the system's VLANs."""
 
     def __init__(self):
-        self.adapters = [_entry("UA", MAC_A, 10, 2), _entry("UB", MAC_B, 20, 3)]
+        self.adapters = [
+            _entry(ADAPTER_A.upper(), MAC_A, 10, 2),
+            _entry(ADAPTER_B.upper(), MAC_B, 20, 3),
+        ]
         self.vlans = {10, 20, 30}
         self.calls = []
         self.add_error = None
@@ -85,7 +91,7 @@ class NetHMC:
         slot = 2 + len(self.adapters) + 10
         mac = mac_address or f"0200000000{slot:02x}"
         mac = ":".join(mac.lower()[i : i + 2] for i in range(0, 12, 2))
-        entry = _entry(f"U{slot}", mac, vlan, slot)
+        entry = _entry(f"DDDDDDDD-0000-4000-8000-{slot:012d}", mac, vlan, slot)
         self.adapters.append(entry)
         return entry if self.response else None
 
@@ -93,7 +99,9 @@ class NetHMC:
         assert (lpar, kind) == (LPAR, "ClientNetworkAdapter")
         self.calls.append(("delete", uuid))
         if self.delete_lands:
-            self.adapters = [a for a in self.adapters if a["UUID"].lower() != uuid]
+            self.adapters = [
+                a for a in self.adapters if a["UUID"].lower() != uuid.lower()
+            ]
         if self.delete_error is not None:
             raise self.delete_error
 
@@ -175,11 +183,11 @@ def test_plan_records_removal_identity_and_unpinned_baseline():
     )
     assert plan["networks"] == {
         "add": [
-            {"port_vlan_id": 10, "mac": None, "baseline": ["ua"]},
+            {"port_vlan_id": 10, "mac": None, "baseline": [ADAPTER_A]},
             {"port_vlan_id": 30, "mac": MAC_NEW, "baseline": None},
         ],
         "remove": [
-            {"mac": MAC_B, "adapter_uuid": "ub", "port_vlan_id": "20", "slot": "3"}
+            {"mac": MAC_B, "adapter_uuid": ADAPTER_B, "port_vlan_id": "20", "slot": "3"}
         ],
     }
     assert net.removed_slots(plan.get("networks")) == ("3",)
@@ -244,14 +252,14 @@ def test_plan_refusals(patch, view, allow, message):
 
 def test_plan_refuses_a_mac_listed_twice():
     fake = NetHMC()
-    fake.adapters.append(_entry("UC", MAC_A, 30, 4))
+    fake.adapters.append(_entry(ADAPTER_NEW, MAC_A, 30, 4))
     with pytest.raises(OperationFailed, match="2 client network adapters"):
         _plan(fake, {"remove": [{"mac": MAC_A}]})
 
 
 def test_plan_allows_live_changes_on_running_partition_with_disruption():
     plan = _plan(NetHMC(), {"remove": [{"mac": MAC_A}]}, RUNNING, True)
-    assert plan["networks"]["remove"][0]["adapter_uuid"] == "ua"
+    assert plan["networks"]["remove"][0]["adapter_uuid"] == ADAPTER_A
 
 
 def test_plan_names_an_unreadable_inventory():
@@ -283,7 +291,10 @@ def test_unpinned_add_records_the_created_identity():
     fake = NetHMC()
     plan = _plan(fake, {"add": [{"port_vlan_id": 30}]})
     identity = _write(fake, plan, "network_add:0")
-    assert identity["port_vlan_id"] == "30" and identity["adapter_uuid"] == "u14"
+    assert (
+        identity["port_vlan_id"] == "30"
+        and identity["adapter_uuid"] == "dddddddd-0000-4000-8000-000000000014"
+    )
     assert fake.calls == [("add", 30, None)]
 
 
@@ -298,7 +309,10 @@ def test_add_without_response_identity_finds_the_new_adapter():
     fake = NetHMC()
     fake.response = False
     plan = _plan(fake, {"add": [{"port_vlan_id": 10}]})
-    assert _write(fake, plan, "network_add:0")["adapter_uuid"] == "u14"
+    assert (
+        _write(fake, plan, "network_add:0")["adapter_uuid"]
+        == "dddddddd-0000-4000-8000-000000000014"
+    )
 
 
 @pytest.mark.parametrize("code", ["REST0269", "HSCLB021"])
@@ -339,26 +353,26 @@ def test_removal_deletes_only_the_planned_adapter():
     fake = NetHMC()
     plan = _plan(fake, {"remove": [{"mac": MAC_B}]})
     assert _write(fake, plan, "network_remove:0") == {
-        "adapter_uuid": "ub",
+        "adapter_uuid": ADAPTER_B,
         "mac": MAC_B,
         "slot": "3",
     }
-    assert fake.calls == [("delete", "ub")]
-    assert [a["UUID"] for a in fake.adapters] == ["UA"]
+    assert fake.calls == [("delete", ADAPTER_B.upper())]
+    assert [a["UUID"] for a in fake.adapters] == [ADAPTER_A.upper()]
 
 
 def test_removal_already_gone_is_applied_without_a_delete():
     fake = NetHMC()
     plan = _plan(fake, {"remove": [{"mac": MAC_B}]})
     fake.adapters = fake.adapters[:1]
-    assert _write(fake, plan, "network_remove:0")["adapter_uuid"] == "ub"
+    assert _write(fake, plan, "network_remove:0")["adapter_uuid"] == ADAPTER_B
     assert fake.calls == []
 
 
 def test_removal_refuses_an_adapter_whose_mac_changed():
     fake = NetHMC()
     plan = _plan(fake, {"remove": [{"mac": MAC_B}]})
-    fake.adapters[1] = _entry("UB", MAC_NEW, 20, 3)
+    fake.adapters[1] = _entry(ADAPTER_B.upper(), MAC_NEW, 20, 3)
     with pytest.raises(EffectNotApplied, match="no longer carries the planned MAC"):
         _write(fake, plan, "network_remove:0")
     assert fake.calls == []
@@ -405,7 +419,7 @@ def test_removal_propagates_tls_identity_failure_without_further_reads(failure_a
         _write(fake, plan, "network_remove:0")
     assert raised.value is mismatch
     assert len(reads) == (1 if failure_at == "delete" else 2)
-    assert fake.calls == [("delete", "ub")]
+    assert fake.calls == [("delete", ADAPTER_B.upper())]
 
 
 # --- classifiers -------------------------------------------------------------
@@ -435,10 +449,12 @@ def test_unpinned_add_classifies_by_new_adapters_on_its_vlan():
     plan = _plan(fake, {"add": [{"port_vlan_id": 10}]})
     add, _ = _classifiers(fake, plan)
     assert _classify(add, plan, "network_add:0").status == "not_applied"
-    fake.adapters.append(_entry("UN", MAC_NEW, 10, 9))
+    fake.adapters.append(_entry(ADAPTER_NEW, MAC_NEW, 10, 9))
     applied = _classify(add, plan, "network_add:0")
-    assert applied.status == "applied" and applied.identity["adapter_uuid"] == "un"
-    fake.adapters.append(_entry("UM", "02:00:00:00:00:0d", 10, 8))
+    assert (
+        applied.status == "applied" and applied.identity["adapter_uuid"] == ADAPTER_NEW
+    )
+    fake.adapters.append(_entry(LPAR, "02:00:00:00:00:0d", 10, 8))
     assert _classify(add, plan, "network_add:0").status == "needs_attention"
 
 
@@ -447,7 +463,7 @@ def test_pinned_add_classifies_by_its_mac():
     plan = _plan(fake, {"add": [{"port_vlan_id": 30, "mac": MAC_NEW}]})
     add, _ = _classifiers(fake, plan)
     assert _classify(add, plan, "network_add:0").status == "not_applied"
-    fake.adapters.append(_entry("UN", MAC_NEW, 30, 9))
+    fake.adapters.append(_entry(ADAPTER_NEW, MAC_NEW, 30, 9))
     assert _classify(add, plan, "network_add:0").status == "applied"
 
 
@@ -456,7 +472,7 @@ def test_removal_classifies_by_the_planned_uuid():
     plan = _plan(fake, {"remove": [{"mac": MAC_B}]})
     _, remove = _classifiers(fake, plan)
     assert _classify(remove, plan, "network_remove:0").status == "not_applied"
-    fake.adapters[1] = _entry("UB", MAC_NEW, 20, 3)
+    fake.adapters[1] = _entry(ADAPTER_B.upper(), MAC_NEW, 20, 3)
     assert _classify(remove, plan, "network_remove:0").status == "needs_attention"
     fake.adapters = fake.adapters[:1]
     assert _classify(remove, plan, "network_remove:0").status == "applied"
@@ -494,7 +510,7 @@ def test_warnings_name_unsaved_changes_and_delete_errors():
     ctx = _ctx(
         {
             "network_remove:0": _record(
-                "applied", {"adapter_uuid": "ub", "error_status": 500}
+                "applied", {"adapter_uuid": ADAPTER_B, "error_status": 500}
             )
         }
     )
@@ -544,7 +560,7 @@ def test_add_that_cannot_be_identified_stays_open():
     fake = NetHMC()
     fake.response = False
     plan = _plan(fake, {"add": [{"port_vlan_id": 10}]})
-    fake.adapters.append(_entry("UX", "02:00:00:00:00:0e", 10, 7))
+    fake.adapters.append(_entry(ADAPTER_NEW, "02:00:00:00:00:0e", 10, 7))
     with pytest.raises(HMCError, match="could not be identified"):
         _write(fake, plan, "network_add:0")
 
@@ -733,9 +749,9 @@ def test_an_add_creates_the_adapter_and_saves_the_default_profile(body):
 def test_a_removal_deletes_one_adapter_and_its_slot_leaves_the_profile(body):
     record = _submit({"networks": {"remove": [{"mac": MAC_B}]}})
     assert record.outcome == "completed", record.warnings
-    assert _writes(body) == ["delete ub", "save"]
+    assert _writes(body) == [f"delete {ADAPTER_B.upper()}", "save"]
     assert body.saved_slots == {"2"}
-    assert [a["UUID"] for a in body.adapters] == ["UA"]
+    assert [a["UUID"] for a in body.adapters] == [ADAPTER_A.upper()]
 
 
 def test_removing_the_last_adapter_confirms_an_empty_profile(body):
@@ -751,7 +767,7 @@ def test_adds_run_before_removals(body):
         {"networks": {"add": [{"port_vlan_id": 30}], "remove": [{"mac": MAC_A}]}}
     )
     assert record.outcome == "completed", record.warnings
-    assert _writes(body) == ["add 30", "delete ua", "save"]
+    assert _writes(body) == ["add 30", f"delete {ADAPTER_A.upper()}", "save"]
 
 
 def test_an_unconfirmed_save_pauses_warns_and_resumes_without_adding_again(body):
@@ -890,3 +906,85 @@ def test_an_unclassified_add_error_warns_without_the_hmc_body(body):
 def test_networks_cannot_share_a_patch_with_the_installer_legs(other):
     with pytest.raises(ValidationError, match="cannot share a patch"):
         ReconfigurePatch(networks={"remove": [{"mac": MAC_A}]}, **other)
+
+
+@pytest.mark.parametrize("bad", [ADAPTER_A, "bad", None])
+def test_inconsistent_adapter_feed_never_authorizes_a_write(body, bad):
+    body.adapters[1]["UUID"] = bad
+    result = _submit({"networks": {"remove": [{"mac": MAC_A}]}})
+    assert result.outcome == "failed"
+    assert _writes(body) == []
+
+
+@pytest.mark.parametrize("field", ["VirtualSlotNumber", "PortVLANID"])
+def test_removal_refuses_changed_assignment_before_delete(field):
+    fake = NetHMC()
+    plan = _plan(fake, {"remove": [{"mac": MAC_B}]})
+    fake.adapters[1]["Resource"][field] = "99"
+    with pytest.raises(EffectNotApplied):
+        _write(fake, plan, "network_remove:0")
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("stage", ["reply", "feed"])
+@pytest.mark.parametrize("field", ["MACAddress", "PortVLANID"])
+def test_added_adapter_needs_consistent_identity_before_save(body, field, stage):
+    original = body.add_network_adapter
+
+    async def conflicting(lpar, spec):
+        entry = await original(lpar, spec)
+        changed = {
+            **entry,
+            "Resource": {
+                **entry["Resource"],
+                field: "0200000000ff" if field == "MACAddress" else "29",
+            },
+        }
+        if stage == "reply":
+            return changed
+        body.adapters[-1] = changed
+        return entry
+
+    body.add_network_adapter = conflicting
+    result = _submit({"networks": {"add": [{"port_vlan_id": 30, "mac": MAC_NEW}]}})
+    assert result.outcome == "needs_attention"
+    assert _writes(body) == ["add 30"]
+
+
+def test_added_adapter_observed_by_valid_identity_in_either_case():
+    fake = NetHMC()
+    plan = _plan(fake, {"add": [{"port_vlan_id": 30}]})
+    added = _write(fake, plan, "network_add:0")
+    added["adapter_uuid"] = added["adapter_uuid"].upper()
+    ctx = _ctx({"network_add:0": _record("applied", added)})
+    assert _run(net.observed_networks(ctx, fake, plan["networks"], LPAR))[0]
+
+
+@pytest.mark.parametrize("field", ["parent", "atom", "kind"])
+def test_adapter_feed_must_agree_with_target(body, field):
+    entry = body.adapters[0]
+    if field == "parent":
+        entry["Resource"]["AssociatedLogicalPartition"] = {
+            "href": f"/rest/api/uom/LogicalPartition/{ADAPTER_B}"
+        }
+    elif field == "atom":
+        entry["Resource"]["Metadata"] = {"Atom": {"AtomID": ADAPTER_B}}
+    else:
+        entry["ResourceType"] = "LogicalPartition"
+    result = _submit({"networks": {"remove": [{"mac": MAC_A}]}})
+    assert result.outcome == "failed"
+    assert _writes(body) == []
+
+
+@pytest.mark.parametrize("value", [ADAPTER_A, "invalid"])
+def test_add_rejects_bad_uuid_even_if_fresh_listing_has_a_match(value):
+    fake = NetHMC()
+    plan = _plan(fake, {"add": [{"port_vlan_id": 10}]})
+    original = fake.add_network_adapter
+
+    async def conflicting(lpar, spec):
+        return {**await original(lpar, spec), "UUID": value}
+
+    fake.add_network_adapter = conflicting
+    with pytest.raises(HMCError):
+        _write(fake, plan, "network_add:0")

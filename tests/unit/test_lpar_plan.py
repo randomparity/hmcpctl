@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, VALID_UUIDS
 
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import SriovLogicalPortAssignment
@@ -813,7 +814,7 @@ class FakeHMC:
         self.detail_error: Exception | None = None
 
     def _world(self, uuid: str) -> World:
-        return self.worlds[uuid]
+        return self.worlds[uuid.lower()]
 
     async def list_system_summaries(self) -> list[dict]:
         self.calls.append(("list_system_summaries", None))
@@ -1617,3 +1618,141 @@ def test_missing_disk_inventory_prevents_planning_creation():
     world.groups[_vios_uuid(1)] = [group]
     plan = _plan(FakeHMC(world), _new_disk())
     assert plan.selected is None and plan.blockers
+
+
+@pytest.mark.parametrize("uuid", (*INVALID_UUIDS, *NON_STRING_UUIDS))
+def test_digest_rejects_invalid_target(uuid):
+    targets = dataclasses.replace(_targets(), vios=PlanResource(uuid, "vios"))
+    with pytest.raises(ValueError):
+        plan_digest(_new_disk(), targets, "lab")
+
+
+@pytest.mark.parametrize("uuid", VALID_UUIDS)
+def test_digest_keys_targets_by_identity(uuid):
+    def digest(value):
+        targets = dataclasses.replace(_targets(), vios=PlanResource(value, "vios"))
+        return plan_digest(_new_disk(), targets, "lab")
+
+    assert digest(uuid) == digest(uuid.lower())
+
+
+@pytest.mark.parametrize("request_kind", ["named", "enumerated"])
+@pytest.mark.parametrize("wrong", ["uuid", "kind", "name", "atom"])
+def test_system_detail_must_agree_with_summary(request_kind, wrong):
+    class Conflicting(FakeHMC):
+        async def get_managed_system(self, uuid):
+            row = _system_entry(1)
+            if wrong == "uuid":
+                row["UUID"] = _uuid(2)
+            elif wrong == "kind":
+                row["ResourceType"] = "LogicalPartition"
+            elif wrong == "atom":
+                row["Resource"]["Metadata"] = {"Atom": {"AtomID": _uuid(2)}}
+            else:
+                row["Resource"]["SystemName"] = "SYS1"
+            return row
+
+    plan = _plan(
+        Conflicting(World(), World(2)),
+        _new_disk() if request_kind == "named" else _placement(),
+    )
+    assert plan.selected is None and plan.plan_digest is None
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_enumerated_aliases_are_checked_before_ranking(conflict):
+    hmc = FakeHMC(World(10))
+    hmc.extra_summaries = [
+        {
+            "UUID": _uuid(10).upper(),
+            "SystemName": "sys10",
+            "State": "error" if conflict else "operating",
+        }
+    ]
+    plan = _plan(hmc, _placement())
+    if conflict:
+        assert plan.selected is None
+    else:
+        assert len(plan.candidates) == 1
+        assert plan.selected and plan.selected.system.uuid == _uuid(10)
+
+
+@pytest.mark.parametrize("target", ["vios", "group"])
+@pytest.mark.parametrize("wrong", ["uuid", "duplicate", "parent", "kind"])
+def test_bad_storage_membership_blocks_before_selection(target, wrong):
+    world = World()
+    vios, vg = _vios(1), _vg(1, 0)
+    entry = vios if target == "vios" else vg
+    world.vioses = [vios]
+    world.groups[_vios_uuid(1)] = [vg]
+    if wrong == "uuid":
+        entry["UUID"] = INVALID_UUIDS[1]
+    elif wrong == "duplicate":
+        if target == "vios":
+            world.vioses = [vios, _vios(1, state="not activated")]
+        else:
+            world.groups[_vios_uuid(1)] = [vg, _vg(1, 0, free_gib="0")]
+    elif wrong == "kind":
+        entry["ResourceType"] = "LogicalPartition"
+    else:
+        entry["Resource"]["AssociatedManagedSystem"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{_uuid(2)}"
+        }
+    plan = _plan(FakeHMC(world), _new_disk())
+    assert plan.selected is None
+    assert "unavailable" in _codes(plan.candidates[0].blockers)
+
+
+def test_existing_disk_needs_matching_storage_detail():
+    class WrongDetail(FakeHMC):
+        async def get_vios_storage_detail(self, vios_uuid):
+            return {"UUID": _vios_uuid(2), "Resource": {"VirtualSCSIMappings": {}}}
+
+    world = World()
+    world.groups[_vios_uuid(1)] = [_vg(1, 0, disks=("web1_root",))]
+    plan = _plan(WrongDetail(world), _request())
+    assert plan.selected is None
+    assert "unavailable" in _codes(plan.candidates[0].blockers)
+
+
+def test_case_only_vios_and_parent_spelling_is_preserved():
+    world = World(10)
+    server = _vios(10)
+    server["UUID"] = _vios_uuid(10).upper()
+    group = _vg(10, 0)
+    for entry in (server, group):
+        entry["Resource"]["AssociatedManagedSystem"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{_uuid(10).upper()}"
+        }
+    world.vioses = [server]
+    world.groups = {server["UUID"]: [group]}
+    hmc = FakeHMC(world)
+    plan = _plan(
+        hmc,
+        _new_disk(
+            system_name_or_uuid="sys10",
+            storage=_storage(
+                capacity_mib=1024,
+                vios_uuid=_vios_uuid(10),
+                vg_uuid=_vg_uuid(10, 0).upper(),
+            ),
+        ),
+    )
+    assert (
+        plan.selected
+        and plan.selected.vios
+        and plan.selected.vios.uuid == server["UUID"]
+    )
+    assert ("list_volume_groups", server["UUID"]) in hmc.calls
+
+
+def test_conflicting_system_detail_cannot_be_retried_through_an_alias():
+    class Conflicting(FakeHMC):
+        async def get_managed_system(self, uuid):
+            row = await super().get_managed_system(uuid)
+            if self.calls.count(("get_managed_system", uuid)) == 1:
+                return {**row, "UUID": _uuid(2)}
+            return row
+
+    plan = _plan(Conflicting(World()), _placement(systems=("sys1", _uuid(1))))
+    assert plan.selected is None

@@ -1599,3 +1599,55 @@ async def test_shared_creation_preflight_keeps_private_tls_guidance(
     assert caught.value.body is None and caught.value.status_code == 503
     _assert_role_error_guidance(caught.value, HMCTLSFingerprintError)
     b.status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["PartitionUUID", "AssociatedManagedSystem"])
+async def test_role_refuses_conflicting_partition_evidence(role_boundary, field):
+    b = role_boundary
+    b.resource[field] = (
+        SYSTEM
+        if field == "PartitionUUID"
+        else {"href": f"/rest/api/uom/ManagedSystem/{PARTITION}"}
+    )
+    with pytest.raises(ValueError):
+        await operation.configure_lpar_settings(
+            b.hmc,
+            PARTITION,
+            LparSettings(kvm_capable=False),
+            system_name_or_uuid=SYSTEM,
+        )
+    b.write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("created", [True, False])
+async def test_creation_role_rejects_inconsistent_identity(creation_boundary, created):
+    from hmcpctl.operations.lpar.assignments import LparPcieAssignments
+    from hmcpctl.operations.lpar.creation.workflow import create_lpar
+
+    b = creation_boundary
+    resource = b.entry["Resource"] if created else b.resource
+    resource["PartitionUUID"] = SYSTEM
+    result = await create_lpar(
+        b.hmc, SYSTEM, replace(b.creation, apply_profile=True), LparPcieAssignments()
+    )
+    if created:
+        b.stamp.assert_not_awaited()
+    assert result.resource_created and not result.workflow_completed
+    b.apply.assert_not_awaited()
+    b.assign.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", ["Owned", SYSTEM])
+async def test_role_cannot_follow_a_contradictory_selector(role_boundary, selector):
+    b = role_boundary
+    with pytest.raises(ValueError):
+        await operation.configure_lpar_settings(
+            b.hmc,
+            selector,
+            LparSettings(kvm_capable=False),
+            system_name_or_uuid=SYSTEM,
+        )
+    b.write.assert_not_awaited()

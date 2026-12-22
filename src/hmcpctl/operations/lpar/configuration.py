@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, replace
 from typing import Literal
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_lifecycle import parent_system
+from hmcpctl.documents.storage import entry_identity
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.linux_roles import (
     admit_role_update,
@@ -149,14 +152,39 @@ async def read_lpar_settings(
     return await get_lpar_settings(hmc.config, system, name)
 
 
-async def _role_resource(hmc: HMCClient, uuid: str, name: str) -> dict[str, object]:
-    entry = await hmc.get_logical_partition(uuid)
-    resource = (entry or {}).get("Resource")
+def checked_partition_resource(
+    entry: object, kind: str, uuid: object, system_uuid: str
+) -> dict[str, object]:
+    """Require the envelope and every supplied partition witness to agree."""
+    key = resource_uuid_key(uuid)
+    if not isinstance(entry, dict) or resource_uuid_key(entry.get("UUID")) != key:
+        raise ValueError("Partition UUID differs from the selected target")
+    resource = entry.get("Resource")
+    if not isinstance(resource, dict) or not resource:
+        raise ValueError("Partition resource is unavailable")
+    try:
+        if entry_identity(entry, kind) != key:
+            raise ValueError("Partition identity differs from the selected target")
+        if "AssociatedManagedSystem" in resource and parent_system(
+            resource
+        ) != resource_uuid_key(system_uuid):
+            raise ValueError("Partition belongs to another system")
+    except HMCError as exc:
+        raise ValueError("Inconsistent partition identity") from exc
     if (
-        not isinstance(resource, dict)
-        or str((entry or {}).get("UUID", "")).casefold() != uuid.casefold()
-        or leaf_text(resource.get("PartitionName")) != name
+        "PartitionUUID" in resource
+        and resource_uuid_key(leaf_text(resource["PartitionUUID"])) != key
     ):
+        raise ValueError("Contradictory partition UUID")
+    return resource
+
+
+async def _role_resource(
+    hmc: HMCClient, uuid: str, name: str, system_uuid: str
+) -> dict[str, object]:
+    entry = await hmc.get_logical_partition(uuid)
+    resource = checked_partition_resource(entry, "LogicalPartition", uuid, system_uuid)
+    if leaf_text(resource.get("PartitionName")) != name:
         raise ValueError(
             "Linux roles require matching immutable partition identity and name"
         )
@@ -197,14 +225,25 @@ async def configure_lpar_settings(
         )
         resource = None
         if uuid is not None and system_uuid is not None:
+            for selector, resolved, actual in (
+                (system_name_or_uuid, system_uuid, system),
+                (lpar_name_or_uuid, uuid, name),
+            ):
+                if is_uuid(selector):
+                    if resource_uuid_key(selector) != resource_uuid_key(resolved):
+                        raise ValueError(
+                            "Linux role resolution changed the target UUID"
+                        )
+                elif selector != actual:
+                    raise ValueError("Linux role resolution changed the target name")
             contained = await resolve_lpar_uuid(
                 hmc, name, system_name_or_uuid=system_uuid
             )
-            if contained.casefold() != uuid.casefold():
+            if resource_uuid_key(contained) != resource_uuid_key(uuid):
                 raise ValueError(
                     "Linux role partition identity changed during authorization"
                 )
-            resource = await _role_resource(hmc, uuid, name)
+            resource = await _role_resource(hmc, uuid, name, system_uuid)
             caps = await read_role_capabilities(
                 hmc,
                 system_uuid,
@@ -240,9 +279,9 @@ async def configure_lpar_settings(
         )
     try:
         after = await get_lpar_settings(hmc.config, system, name)
-        if uuid is not None:
+        if uuid is not None and system_uuid is not None:
             after = with_role_evidence(
-                after, await _role_resource(hmc, uuid, name), expected
+                after, await _role_resource(hmc, uuid, name, system_uuid), expected
             )
     except HMCTLSFingerprintError:
         raise

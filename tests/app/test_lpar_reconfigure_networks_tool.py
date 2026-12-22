@@ -13,7 +13,7 @@ from app.test_lpar_reconfigure_tool import (  # noqa: F401 - autouse fixture
 )
 from fastmcp.exceptions import ToolError
 from unit.test_lpar_reconfigure import hmc as base_hmc  # noqa: F401 - a fixture
-from unit.test_lpar_reconfigure_networks import MAC_A
+from unit.test_lpar_reconfigure_networks import ADAPTER_B, MAC_A
 from unit.test_lpar_reconfigure_networks import body as hmc  # noqa: F401 - a fixture
 
 ADD, DELETE = "hmc_add_network_adapter", "hmc_delete_adapter"
@@ -39,7 +39,7 @@ def test_an_add_runs_with_its_delegated_authority(hmc):  # noqa: F811
 def test_a_removal_runs_with_its_delegated_authority(hmc):  # noqa: F811
     record = _call(_app(_grant(TOOL, DELETE, SAVE)), REMOVES)
     assert record["outcome"] == "completed"
-    assert [a["UUID"] for a in hmc.adapters] == ["UB"]
+    assert [a["UUID"] for a in hmc.adapters] == [ADAPTER_B.upper()]
 
 
 def test_networks_without_the_writer_window_are_refused_before_recording(hmc):  # noqa: F811
