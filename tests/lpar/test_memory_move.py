@@ -596,3 +596,29 @@ async def test_contained_partition_accepts_attributed_xml_name():
         "LogicalPartition",
         SOURCE,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["fresh", "readback", "unchanged"])
+async def test_move_identity_case_is_not_a_quantity_change(boundary, stage):
+    b = boundary
+    rows = list(b.before.values())
+    upper = [{**row, "UUID": row["UUID"].upper()} for row in rows]
+    b.hmc.list_logical_partitions.side_effect = (
+        [rows] * 2 + [upper if stage == "fresh" else rows] * 2 + [upper] * 2
+    )
+    read = b.hmc.get_logical_partition.side_effect
+
+    async def read_alias(uuid):
+        return await read(uuid.lower())
+
+    b.hmc.get_logical_partition.side_effect = read_alias
+    if stage == "unchanged":
+        b.after = deepcopy(b.before)
+    result = await move(b)
+    for peer in ("source", "destination"):
+        assert result[peer]["outcome"] == (
+            "unverified" if stage == "unchanged" else "applied"
+        )
+        assert result[peer]["read_error"] is None
+    b.command.assert_awaited_once()

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from conftest import make_config
+from resource_uuid_cases import INVALID_UUIDS, NIL, NON_STRING_UUIDS
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.persistent_memory import PersistentMemoryVolume
@@ -37,6 +38,9 @@ COLLECTION = f"/rest/api/uom/ManagedSystem/{SYSTEM}/VirtualPersistentMemoryVolum
 
 def _volume_entry(**fields: str | None) -> dict[str, Any]:
     entry = parse_feed((FIXTURES / "volume-feed.xml").read_text())[0]
+    if "Uuid" in fields:
+        entry["UUID"] = fields["Uuid"]
+        entry["Resource"]["Metadata"]["Atom"]["AtomID"] = fields["Uuid"]
     for field, value in fields.items():
         if value is None:
             entry["Resource"].pop(field, None)
@@ -654,3 +658,93 @@ async def test_ownership_refusal_prevents_every_write(action):
     ):
         await calls[action]()
     assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", INVALID_UUIDS + NON_STRING_UUIDS)
+async def test_malformed_projected_volume_cannot_be_deleted_by_name(guard, bad):
+    hmc = FakeHMC([_volume_entry(Uuid=bad)])
+    with pytest.raises(ValueError):
+        await delete_persistent_memory_volume(
+            hmc,
+            "lp",
+            "example-vol",
+            acknowledge_data_loss=True,
+            system_name_or_uuid=SYSTEM,
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail", ["system", "lpar"])
+@pytest.mark.parametrize("bad", [NIL, None, "malformed"])
+async def test_create_refuses_conflicting_admission_identity(guard, detail, bad):
+    hmc = FakeHMC()
+    getattr(hmc, detail)["UUID"] = bad
+    with pytest.raises(ValueError):
+        await create_persistent_memory_volume(
+            hmc, "lp", "new-vol", 256, system_name_or_uuid=SYSTEM
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+async def test_delete_preserves_volume_spelling_after_case_only_partition_match(guard):
+    hmc = FakeHMC([_volume_entry()])
+    hmc.lpar["UUID"] = LPAR.lower()
+    result = await delete_persistent_memory_volume(
+        hmc,
+        "lp",
+        VOLUME.lower(),
+        acknowledge_data_loss=True,
+        system_name_or_uuid=SYSTEM,
+    )
+    assert result.status == "verified"
+    assert hmc.writes == [("delete", VOLUME)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [NIL, VOLUME.lower(), VOLUME + " "])
+async def test_rename_readback_requires_selected_volume(guard, observed):
+    hmc = FakeHMC([_volume_entry()])
+    hmc.get_persistent_memory_volume = AsyncMock(
+        return_value=_volume_entry(Uuid=observed, Name="renamed")
+    )
+    result = await rename_persistent_memory_volume(
+        hmc, "lp", VOLUME, "renamed", system_name_or_uuid=SYSTEM
+    )
+    assert result.status == (
+        "verified" if observed == VOLUME.lower() else "readback-unavailable"
+    )
+    assert len(hmc.writes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["entry", "metadata", "association"])
+@pytest.mark.parametrize("bad", [NIL, "invalid"])
+async def test_conflicting_volume_identity_refuses_delete(guard, field, bad):
+    entry = _volume_entry()
+    if field == "entry":
+        entry["UUID"] = bad
+    elif field == "metadata":
+        entry["Resource"]["Metadata"]["Atom"]["AtomID"] = bad
+    else:
+        entry["Resource"]["AssociatedPartition"]["href"] = f"/LogicalPartition/{bad}"
+    hmc = FakeHMC([entry])
+    with pytest.raises(ValueError):
+        await delete_persistent_memory_volume(
+            hmc, "lp", VOLUME, acknowledge_data_loss=True, system_name_or_uuid=SYSTEM
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+async def test_create_admits_matching_system_and_partition_aliases(guard):
+    hmc = FakeHMC()
+    hmc.system["UUID"] = SYSTEM.upper()
+    hmc.lpar["UUID"] = LPAR.lower()
+    result = await create_persistent_memory_volume(
+        hmc, "lp", "new-vol", 256, system_name_or_uuid=SYSTEM
+    )
+    assert result.status == "verified"
+    assert len(hmc.writes) == 1

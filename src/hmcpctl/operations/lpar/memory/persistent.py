@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ...._resource_uuid import resource_uuid_key
 from ....client.core import HMCClient
 from ....documents.persistent_memory import (
     PersistentMemoryVolume,
@@ -90,16 +91,39 @@ def _count(container: object, field: str, subject: str) -> int:
     return int(value)
 
 
+def _checked_resource(entry: Mapping[str, Any], expected: object) -> Mapping[str, Any]:
+    """Keep optional identity fields consistent with the selected resource."""
+    key = resource_uuid_key(expected)
+    if "UUID" in entry and resource_uuid_key(entry["UUID"]) != key:
+        raise ValueError("Persistent memory entry identifies a different resource")
+    resource = entry.get("Resource")
+    resource = resource if isinstance(resource, Mapping) else {}
+    metadata = resource.get("Metadata", {})
+    atom = metadata.get("Atom", {}) if isinstance(metadata, Mapping) else None
+    if not isinstance(atom, Mapping) or (
+        "AtomID" in atom and resource_uuid_key(leaf_text(atom["AtomID"])) != key
+    ):
+        raise ValueError("Persistent memory metadata has inconsistent identity")
+    return resource
+
+
+def _volume(entry: Mapping[str, Any]) -> PersistentMemoryVolume:
+    resource = entry.get("Resource")
+    _checked_resource(
+        entry,
+        leaf_text(resource.get("Uuid")) if isinstance(resource, Mapping) else None,
+    )
+    return parse_volume(entry)
+
+
 async def _volumes(hmc: HMCClient, system_uuid: str) -> list[PersistentMemoryVolume]:
     entries = await hmc.list_persistent_memory_volumes(system_uuid)
-    return [parse_volume(entry) for entry in entries]
+    return [_volume(entry) for entry in entries]
 
 
 async def _partition(hmc: HMCClient, lpar_uuid: str) -> _Partition:
     entry = await hmc.get_logical_partition(lpar_uuid)
-    resource = (entry or {}).get("Resource")
-    if not isinstance(resource, Mapping):
-        resource = {}
+    resource = _checked_resource(entry or {}, lpar_uuid)
     raw_id = leaf_text(resource.get("PartitionID"))
     if not isinstance(raw_id, str) or not raw_id.strip().isdigit():
         raise ValueError(f"Partition {lpar_uuid} has no readable PartitionID")
@@ -116,7 +140,11 @@ def _select(
 ) -> PersistentMemoryVolume:
     """Exactly one volume by UUID or exact name."""
     if is_uuid(selector):
-        matches = [v for v in volumes if v.uuid.casefold() == selector.casefold()]
+        matches = [
+            v
+            for v in volumes
+            if resource_uuid_key(v.uuid) == resource_uuid_key(selector)
+        ]
     else:
         matches = [v for v in volumes if v.name == selector]
     if not matches:
@@ -138,8 +166,8 @@ def _select(
 def _same_volume(
     volumes: list[PersistentMemoryVolume], target: PersistentMemoryVolume
 ) -> PersistentMemoryVolume | None:
-    wanted = target.uuid.casefold()
-    return next((v for v in volumes if v.uuid.casefold() == wanted), None)
+    wanted = resource_uuid_key(target.uuid)
+    return next((v for v in volumes if resource_uuid_key(v.uuid) == wanted), None)
 
 
 def _require_assigned(volume: PersistentMemoryVolume, partition: _Partition) -> None:
@@ -173,8 +201,7 @@ def _require_unused(volumes: list[PersistentMemoryVolume], name: str) -> None:
 
 async def _system_block_size(hmc: HMCClient, system_uuid: str) -> int:
     entry = await hmc.get_managed_system(system_uuid)
-    resource = (entry or {}).get("Resource")
-    resource = resource if isinstance(resource, Mapping) else {}
+    resource = _checked_resource(entry or {}, system_uuid)
     capabilities = resource.get("AssociatedSystemCapabilities")
     capable = (
         leaf_text(capabilities.get("PersistentMemoryCapable"))
@@ -297,7 +324,10 @@ async def get_persistent_memory_volume(
             volume,
             f"No persistent-memory volume {volume!r} on the selected system.",
         )
-    return parse_volume(entry)
+    observed = _volume(entry)
+    if resource_uuid_key(observed.uuid) != resource_uuid_key(volume):
+        raise ValueError("Persistent memory detail identifies a different volume")
+    return observed
 
 
 def _create_status(
@@ -418,6 +448,10 @@ async def _authorized_assigned_volume(
     volumes = await _volumes(hmc, system_uuid)
     target = _select(volumes, volume)
     _require_assigned(target, partition)
+    if target.partition_uuid is not None and resource_uuid_key(
+        target.partition_uuid
+    ) != resource_uuid_key(lpar_uuid):
+        raise ValueError("Persistent memory volume identifies another partition")
     return system_uuid, partition, target, volumes
 
 

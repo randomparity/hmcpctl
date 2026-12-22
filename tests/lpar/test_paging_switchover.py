@@ -655,3 +655,19 @@ async def test_postwrite_fatal_tls_retains_attempt_and_stops_observation(
     assert result.outcome == "unverified" and not result.workflow_completed
     assert "tls-identity-verification-failed" in result.diagnostics
     assert "private-pin" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_paging_detail_uses_inventory_spelling_through_case_change(attempt):
+    b = attempt
+    b.rows["LogicalPartition"] = b.rows["LogicalPartition"].replace(
+        TARGET, TARGET.upper()
+    )
+    b.rows["VirtualIOServer-a"] = b.rows["VirtualIOServer-a"].replace(
+        PRIMARY, PRIMARY.upper()
+    )
+    result = await run(b)
+    assert result.workflow_completed
+    paths = [call.args[0] for call in b.hmc._get.await_args_list]
+    assert f"/rest/api/uom/LogicalPartition/{TARGET.upper()}" in paths
+    assert f"/rest/api/uom/VirtualIOServer/{PRIMARY.upper()}" in paths

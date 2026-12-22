@@ -8,6 +8,7 @@ from typing import Literal, TypedDict
 
 import asyncssh
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_memory import LparMemoryChange
 from hmcpctl.errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
@@ -173,7 +174,9 @@ async def _admit_capacity(
     change: LparMemoryChange,
 ) -> _MemoryTargets:
     system = await hmc.get_managed_system(system_uuid)
-    if not system or str(system.get("UUID", "")).lower() != system_uuid.lower():
+    if not system or resource_uuid_key(system.get("UUID", "")) != resource_uuid_key(
+        system_uuid
+    ):
         raise ValueError(
             "Memory capacity read returned a different or missing system identity"
         )
@@ -235,9 +238,9 @@ async def _admit_pool(
 def _postconditions(
     before: PartitionSnapshot, after: PartitionSnapshot, targets: _MemoryTargets
 ) -> bool:
-    if any(
+    if resource_uuid_key(before["uuid"]) != resource_uuid_key(after["uuid"]) or any(
         before.get(key) != after.get(key)
-        for key in ("uuid", "name", "partition_id", "state", "partition_type", "shared")
+        for key in ("name", "partition_id", "state", "partition_type", "shared")
     ):
         raise ValueError("Memory readback target identity, state or mode changed")
     checks = [not after["operation_in_progress"]]
@@ -384,7 +387,10 @@ async def change_lpar_memory(
             exc.__cause__.exit_status is not None and exc.__cause__.exit_status != 0
         )
     try:
-        if await contained_partition(hmc, system_uuid, uuid) != (kind, uuid):
+        observed_kind, observed_id = await contained_partition(hmc, system_uuid, uuid)
+        if observed_kind != kind or resource_uuid_key(observed_id) != resource_uuid_key(
+            uuid
+        ):
             raise ValueError("Memory readback partition kind or identity changed")
         after = partition_snapshot(await read(uuid), uuid)
         matched = _postconditions(before, after, targets)

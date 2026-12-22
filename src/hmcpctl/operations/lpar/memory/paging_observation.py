@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 from urllib.parse import urlsplit
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_profiles import (
     PartitionIdentity,
     read_native_profile,
@@ -127,21 +128,22 @@ def _contained_link(
         or url.fragment
     ):
         raise ValueError("Paging association is foreign")
-    parts = tuple(
-        part.casefold() if is_uuid(part) else part for part in url.path.split("/")
-    )
+    *route, identifier = url.path.split("/")
+    parts = tuple(resource_uuid_key(part) if is_uuid(part) else part for part in route)
     for prefix in paths:
         expected = tuple(
-            part.casefold() if is_uuid(part) else part
+            resource_uuid_key(part) if is_uuid(part) else part
             for part in prefix.split("/")[:-1]
         )
-        if parts[:-1] == expected and is_uuid(parts[-1]):
-            return parts[-1].lower()
+        if parts == expected and is_uuid(identifier):
+            return identifier
     raise ValueError("Paging association has the wrong contained route")
 
 
 def _provider(providers: tuple[PagingProvider, ...], uuid: str) -> PagingProvider:
-    matches = [p for p in providers if p.uuid == uuid.lower()]
+    matches = [
+        p for p in providers if resource_uuid_key(p.uuid) == resource_uuid_key(uuid)
+    ]
     if len(matches) != 1:
         raise ValueError("Paging provider is outside the contained inventory")
     return matches[0]
@@ -215,7 +217,7 @@ async def _configured(
         memory = _mapping(profile.resource.get("ProfileMemory"))
         metadata = (
             "associated-profile",
-            profile.uuid,
+            resource_uuid_key(profile.uuid),
             profile.name,
             profile.setting_id,
             profile.etag,
@@ -241,8 +243,10 @@ async def _pool(hmc: HMCClient, system: str) -> dict[str, Any]:
     return rows[0]
 
 
-async def _provider_dedicated(hmc: HMCClient, provider: PagingProvider) -> bool:
-    detail = await _detail(hmc, "VirtualIOServer", provider.uuid)
+async def _provider_dedicated(
+    hmc: HMCClient, provider: PagingProvider, wire_id: str
+) -> bool:
+    detail = await _detail(hmc, "VirtualIOServer", wire_id)
     if _identity(detail, "VirtualIOServer") != provider:
         raise ValueError("Paging provider detail identity differs")
     fields = _mapping(detail["Resource"])
@@ -271,7 +275,7 @@ def _device(
         uuid = _contained_link(
             hmc, system, device.get("AssociatedLogicalPartition"), prefixes
         )
-        if uuid == target.uuid.lower():
+        if resource_uuid_key(uuid) == resource_uuid_key(target.uuid):
             matches.append(device)
     if len(matches) != 1:
         raise ValueError("Paging requires one actual consumer-associated device")
@@ -330,8 +334,8 @@ def _reconcile(
     if (
         len(set(observation.providers)) == 2
         and observation.paths
-        and {uuid for uuid, _ in observation.paths}
-        != {p.uuid for p in observation.providers}
+        and {resource_uuid_key(uuid) for uuid, _ in observation.paths}
+        != {resource_uuid_key(p.uuid) for p in observation.providers}
     ):
         invalid.append("runtime-pool-pair-disagree")
 
@@ -390,7 +394,7 @@ class _PoolFacts(NamedTuple):
 async def _observe_pool(
     hmc: HMCClient,
     system_uuid: str,
-    known_providers: tuple[PagingProvider, ...],
+    provider_ids: dict[PagingProvider, str],
     diagnostics: _PagingDiagnostics,
 ) -> _PoolFacts:
     pool = await diagnostics.load("pool", _pool(hmc, system_uuid)) or {}
@@ -399,7 +403,7 @@ async def _observe_pool(
         provider = diagnostics.fact(
             "pool-providers",
             lambda key=key: _provider(
-                known_providers,
+                tuple(provider_ids),
                 _provider_uuid(
                     hmc, system_uuid, _mapping(pool.get("Resource")).get(key)
                 ),
@@ -407,7 +411,8 @@ async def _observe_pool(
         )
         if provider is not None:
             dedicated = await diagnostics.load(
-                "provider-detail", _provider_dedicated(hmc, provider)
+                "provider-detail",
+                _provider_dedicated(hmc, provider, provider_ids[provider]),
             )
             observed_providers.append((provider, dedicated))
     ordered = sorted(observed_providers, key=lambda item: item[0].uuid)
@@ -483,7 +488,6 @@ async def observe_paging(
     """Retain independent readable planes; absence cannot repair another plane."""
     if not math.isfinite(hmc.config.ssh_timeout) or hmc.config.ssh_timeout <= 0:
         raise ValueError("Paging requires a finite positive ssh_timeout")
-    system_uuid = system_uuid.lower()
     diagnostics = _PagingDiagnostics()
 
     system = await diagnostics.load(
@@ -508,13 +512,15 @@ async def observe_paging(
     inventory = await diagnostics.load(
         "contained-inventory", _inventory(hmc, system_uuid)
     )
-    known_providers = tuple(
-        _identity(entry, "VirtualIOServer")
+    provider_ids = {
+        _identity(entry, "VirtualIOServer"): entry["UUID"]
         for entry in inventory or ()
         if entry["ResourceType"] == "VirtualIOServer"
-    )
+    }
+    known_providers = tuple(provider_ids)
     contained = inventory is not None and any(
-        entry["UUID"] == target.uuid.lower() and entry["ResourceType"] == target.kind
+        resource_uuid_key(entry["UUID"]) == resource_uuid_key(target.uuid)
+        and entry["ResourceType"] == target.kind
         for entry in inventory
     )
     detail = (
@@ -531,7 +537,7 @@ async def observe_paging(
         "consumer-identity", lambda: _identity(detail, target.kind)
     )
     if identity is not None and identity != PagingProvider(
-        target.uuid.lower(), target.name, target.partition_id
+        resource_uuid_key(target.uuid), target.name, target.partition_id
     ):
         diagnostics.invalid.append("consumer-identity-changed")
     if inventory is not None and not contained:
@@ -567,7 +573,7 @@ async def observe_paging(
         )
         if progress is True:
             diagnostics.invalid.append("operation-in-progress")
-    pool = await _observe_pool(hmc, system_uuid, known_providers, diagnostics)
+    pool = await _observe_pool(hmc, system_uuid, provider_ids, diagnostics)
     configured = await diagnostics.load(
         "configured-pair",
         _configured(hmc, system_uuid, target, resource, known_providers),
@@ -632,14 +638,14 @@ async def observe_paging(
                 )
             )
     observation = PagingObservation(
-        system_uuid=system_uuid,
+        system_uuid=resource_uuid_key(system_uuid),
         system_name=system_name,
         target=PartitionIdentity(
             identity.uuid, identity.name, identity.partition_id, target.kind
         )
         if identity
-        else target,
-        pool_uuid=pool.entry.get("UUID"),
+        else replace(target, uuid=resource_uuid_key(target.uuid)),
+        pool_uuid=resource_uuid_key(pool.entry["UUID"]) if pool.entry else None,
         pool_id=pool.id,
         providers=pool.providers,
         configured=configured,

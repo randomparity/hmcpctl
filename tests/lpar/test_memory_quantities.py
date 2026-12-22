@@ -1027,3 +1027,18 @@ async def test_memory_quantity_tls_readback_keeps_uncertainty_and_stops(
     assert "private-certificate-detail" not in str(result)
     b.command.assert_awaited_once()
     assert stopped is not None and stopped == [method.await_count for method in methods]
+
+
+@pytest.mark.asyncio
+async def test_memory_readback_retains_selected_identity_on_case_change(
+    quantity_boundary,
+):
+    b = quantity_boundary
+    b.hmc.list_logical_partitions.side_effect = [
+        [b.before],
+        [{**b.before, "UUID": LPAR_UUID.upper()}],
+    ]
+    result = await change(b, operation="add", quantity_mib=512)
+    assert result["workflow_completed"]
+    assert result["UUID"] == LPAR_UUID
+    b.command.assert_awaited_once()

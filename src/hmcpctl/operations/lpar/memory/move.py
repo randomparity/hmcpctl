@@ -6,6 +6,7 @@ from typing import TypedDict
 
 import asyncssh
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_memory import LparMemoryChange, LparMemoryMove
 from hmcpctl.errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
@@ -69,7 +70,7 @@ async def _read_endpoint(
 
 async def _system_bounds(hmc: HMCClient, uuid: str, name: str) -> tuple[int, int]:
     entry = await hmc.get_managed_system(uuid)
-    if not entry or str(entry.get("UUID", "")).lower() != uuid.lower():
+    if not entry or resource_uuid_key(entry.get("UUID", "")) != resource_uuid_key(uuid):
         raise ValueError("Memory move system read has missing or different identity")
     resource = resource_container(entry, "Resource")
     if resource.get("SystemName") != name or resource.get("State") != "operating":
@@ -157,18 +158,6 @@ async def _observe_endpoint(
         observed_kind, after = await _read_endpoint(hmc, system_uuid, before["uuid"])
         if observed_kind != kind:
             raise ValueError("Memory move readback partition kind changed")
-        if any(
-            before.get(key) != after.get(key)
-            for key in (
-                "uuid",
-                "name",
-                "partition_id",
-                "partition_type",
-                "state",
-                "shared",
-            )
-        ):
-            raise ValueError("Memory move readback identity, state or mode changed")
         matched = _endpoint_matched(before, after, targets)
     except HMCTLSFingerprintError:
         raise
@@ -181,7 +170,7 @@ async def _observe_endpoint(
         }
     if matched:
         outcome = "applied"
-    elif after != before:
+    elif {**after, "uuid": before["uuid"]} != before:
         outcome = "partial"
     else:
         outcome = "rejected" if native_rejection else "unverified"
@@ -263,7 +252,7 @@ async def move_lpar_memory(
         hmc, system_uuid, target_lpar_name_or_uuid
     )
     if (
-        source["uuid"].lower() == destination["uuid"].lower()
+        resource_uuid_key(source["uuid"]) == resource_uuid_key(destination["uuid"])
         or source["partition_id"] == destination["partition_id"]
     ):
         raise ValueError(
@@ -280,7 +269,12 @@ async def move_lpar_memory(
     bounds = await _system_bounds(hmc, system_uuid, system_name)
     targets = _move_targets(source, destination, move, *bounds)
     for kind, before in peers:
-        if await _read_endpoint(hmc, system_uuid, before["uuid"]) != (kind, before):
+        fresh_kind, fresh = await _read_endpoint(hmc, system_uuid, before["uuid"])
+        if (
+            fresh_kind != kind
+            or resource_uuid_key(fresh["uuid"]) != resource_uuid_key(before["uuid"])
+            or {**fresh, "uuid": before["uuid"]} != before
+        ):
             raise ValueError("Partition changed before memory move; nothing was sent")
     if await _system_bounds(hmc, system_uuid, system_name) != bounds:
         raise ValueError("System changed before memory move; nothing was sent")
