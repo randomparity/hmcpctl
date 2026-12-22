@@ -94,7 +94,11 @@ class NetworkHarness(NetworkMixin):
         self.config = HMCConfig(host="hmc.test", user="user", password="password")
         self._rest_base_url = "https://hmc.test:12443"
         self._get = AsyncMock(return_value="")
-        self._put = AsyncMock(return_value="")
+        self._write_uom_response = AsyncMock(
+            return_value=httpx.Response(
+                204, request=httpx.Request("PUT", "https://hmc.test")
+            )
+        )
         self._delete = AsyncMock(return_value=None)
 
 
@@ -392,18 +396,18 @@ async def test_network_mixin_routes_empty_feeds_and_delete():
     )
     await client.delete_virtual_network(UUID_A, UUID_B)
 
-    assert [call.args[1] for call in client._get.await_args_list] == [
-        "VirtualNetwork",
-        "NetworkBridge",
-    ]
-    client._put.assert_awaited_once()
+    assert [call.args[1] for call in client._get.await_args_list] == ["NetworkBridge"]
+    client._write_uom_response.assert_awaited_once()
+    args = client._write_uom_response.await_args.args
     assert (
         f"https://hmc.test:12443/rest/api/uom/ManagedSystem/{UUID_A}/"
-        "VirtualSwitch/switch-1" in client._put.await_args.args[1]
+        "VirtualSwitch/switch-1" in args[2]
     )
-    assert client._put.await_args.kwargs == {
+    assert client._write_uom_response.await_args.kwargs == {
         "resource_type": "VirtualNetwork",
         "include_schema_version": False,
+        "uuid_path_arguments": {"system_uuid": UUID_A},
+        "success_codes": (200, 201, 202, 204),
     }
     client._delete.assert_awaited_once_with(
         f"/rest/api/uom/ManagedSystem/{UUID_A}/VirtualNetwork/{UUID_B}"
