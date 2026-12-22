@@ -2551,6 +2551,7 @@ _EMPTY = dict(_EMPTY_TARGET, id=_VTD)
 _OTHER = dict(_MATCH, backing_name="hpctl01234567")
 _HEADER = _VOLUMES.split("op-disk")[0]
 _RUN_LV = _VOLUMES.replace("op-disk", _RUN_DISK)
+_DAMAGED_LV = _RUN_LV.replace(_RUN_DISK, "malformed row:\n" + _RUN_DISK)
 
 
 def _disk_cli(tmp_path, monkeypatch, arm, reads, *, listing=_HEADER, extra=False):
@@ -2676,6 +2677,7 @@ def test_disk_cli_mapping(tmp_path, monkeypatch, capsys, arm, wide, part, rc):
         (_HEADER.replace("LPs", ""), 2),
         (_VOLUMES + "short", 2),
         (_RUN_LV + "bad", 2),
+        (_DAMAGED_LV, 2),
         (_VOLUMES * 2, 2),
         (_VOLUMES + "other:\n" + _RUN_LV, 2),
         (_VOLUMES.replace("4  4", "x  4"), 2),
@@ -2688,7 +2690,7 @@ def test_disk_cli_lv(tmp_path, monkeypatch, capsys, arm, listing, rc):
     assert _disk_cli(tmp_path, monkeypatch, arm, [[], [_EMPTY]], listing=listing) == rc
     out = capsys.readouterr().out
     assert (_RUN_DISK in out) == listing.startswith(
-        (_RUN_LV, _RUN_LV.replace("open/syncd", "closed/syncd"))
+        (_RUN_LV, _DAMAGED_LV, _RUN_LV.replace("open/syncd", "closed/syncd"))
     )
     assert "delete-disk" not in out
     if _RUN_DISK in out:

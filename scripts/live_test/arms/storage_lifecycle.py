@@ -921,7 +921,7 @@ def _selected_volumes(listing: object, group: str) -> tuple[set[str], bool]:
         return set(), False
     names = set()
     for line in lines[2:]:
-        if line.endswith(":"):
+        if line.endswith(":") and LISTING_NAME.fullmatch(line[:-1]):
             break
         if match := _LV_ROW.fullmatch(line):
             names.add(match[1])
