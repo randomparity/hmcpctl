@@ -462,3 +462,34 @@ async def test_parsed_disk_mapping_considers_wrapped_links(shape, group):
         with pytest.raises(expected, match="UUID|mapped|conflicting"):
             await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
         hmc.delete_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "groups",
+    [
+        f'<VolumeGroup href="/VolumeGroup/{VG_UUID}"/><VolumeGroup href="/VolumeGroup/{OTHER_VG}"/>',
+        "<VolumeGroup/>",
+        '<VolumeGroup rel="related"/>',
+        "<VolumeGroup>invalid</VolumeGroup>",
+    ],
+)
+@pytest.mark.parametrize("operation", ["delete", "grow"])
+async def test_conflicting_disk_group_blocks_delete_and_growth(groups, operation):
+    from hmcpctl.operations.storage.resources import delete_virtual_disk
+    from hmcpctl.xmlutil import parse_feed
+
+    href = _LINK.format(vg=OTHER_VG, name="vd-A")
+    row = parse_feed(
+        f'<VirtualSCSIMapping><Storage><VirtualDisk href="{href}">'
+        f"<DiskName>vd-A</DiskName>{groups}</VirtualDisk></Storage></VirtualSCSIMapping>"
+    )[0]["Resource"]
+    hmc = _growth_client(row)
+    hmc.list_storage_mappings.return_value = [row]
+    with pytest.raises(ValueError, match="VolumeGroup"):
+        if operation == "delete":
+            await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+        else:
+            await _extend_disk(hmc)
+    hmc.delete_virtual_disk.assert_not_awaited()
+    hmc.extend_virtual_disk.assert_not_awaited()

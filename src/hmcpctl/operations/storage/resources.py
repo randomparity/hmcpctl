@@ -444,9 +444,11 @@ def _maps_disk(backing: dict[str, Any], vg_uuid: str, disk_name: str) -> bool:
     _, scoped, group = head.rpartition("/VolumeGroup/")
     if scoped:
         groups.add(resource_uuid_key(group))
-    volume_group = backing.get("VolumeGroup")
-    if isinstance(volume_group, dict) and (href := _mapping_href(volume_group)):
-        prefix, _, ident = href.rstrip("/").rpartition("/")
+    if "VolumeGroup" in backing:
+        volume_group = backing["VolumeGroup"]
+        if not isinstance(volume_group, dict):
+            raise ValueError("Missing or repeated VolumeGroup link on mapped disk")
+        prefix, _, ident = _mapping_href(volume_group).rstrip("/").rpartition("/")
         if not prefix.lower().endswith("/volumegroup"):
             raise ValueError("Invalid VolumeGroup UUID link on mapped disk")
         groups.add(resource_uuid_key(ident))
