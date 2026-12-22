@@ -144,24 +144,26 @@ async def test_media_scope_and_size_fail_closed(mock_hmc, case):
 
 
 async def test_switches(mock_hmc):
-    xml = live_fixture("rest-virtual-switch-feed")["body"]
-    mock_hmc.get(SWITCHES).respond(200, text=xml)
+    root = DET.fromstring(live_fixture("rest-virtual-switch-feed")["body"])
+    identifier = root.findtext(".//{*}entry/{*}id")
+    root.find(".//{*}AtomID").text = identifier.upper()
+    mock_hmc.get(SWITCHES).respond(200, content=ET.tostring(root))
     async with client() as hmc:
         result = await api.list_virtual_switches(hmc, SYSTEM)
         assert isinstance(result, tuple)
-        assert result[0] == api.VirtualSwitch(
-            DET.fromstring(xml).findtext(".//{*}entry/{*}id"), 0, "vswitch-1", "Veb"
-        )
+        assert result[0] == api.VirtualSwitch(identifier, 0, "vswitch-1", "Veb")
 
 
 @pytest.mark.parametrize(
-    "case", ["invalid", "duplicate", "same_number", "partial", "missing"]
+    "case", ["invalid", "duplicate", "same_number", "partial", "missing", "padded"]
 )
 async def test_switch_identity(mock_hmc, case):
     root = DET.fromstring(live_fixture("rest-virtual-switch-feed")["body"])
     if case == "duplicate":
         entry = root.find("{*}entry")
         root.append(DET.fromstring(ET.tostring(entry)))
+    elif case == "padded":
+        root.find(".//{*}AtomID").text += " "
     elif case == "same_number":
         root.findall(".//{*}SwitchID")[1].text = "00"
     elif case in {"missing", "invalid"}:

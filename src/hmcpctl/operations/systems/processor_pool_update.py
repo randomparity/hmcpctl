@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_resolution import system_operating
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -58,7 +59,9 @@ def _member_units(entry: dict[str, Any], pool_id: int) -> Decimal | None:
 
 async def _system_resource(hmc: HMCClient, system_uuid: str) -> dict[str, Any]:
     system = await hmc.get_managed_system(system_uuid)
-    if not system or str(system.get("UUID")).casefold() != system_uuid.casefold():
+    if not system or resource_uuid_key(system.get("UUID")) != resource_uuid_key(
+        system_uuid
+    ):
         raise ValueError("Pool update could not confirm the managed system identity")
     resource = resource_container(system, "Resource")
     if not system_operating(leaf_text(resource.get("State"))):
@@ -87,21 +90,30 @@ async def capacity_evidence(
     members: dict[str, Decimal] = {}
     for entry in entries:
         uuid = entry.get("UUID")
-        if not isinstance(uuid, str) or not is_uuid(uuid) or uuid.casefold() in seen:
+        if not isinstance(uuid, str) or not is_uuid(uuid):
+            raise ValueError(
+                "Pool update received a missing or malformed partition identity"
+            )
+        key = resource_uuid_key(uuid)
+        if key in seen:
             raise ValueError(
                 "Pool update received a missing or repeated partition identity"
             )
-        seen.add(uuid.casefold())
+        seen.add(key)
         units = _member_units(entry, pool_id)
         if units is not None:
-            members[uuid.casefold()] = units
+            members[key] = units
     if reported_members is not None and set(members) != {
-        uuid.casefold() for uuid in reported_members
+        resource_uuid_key(uuid) for uuid in reported_members
     }:
         raise ValueError(
             "Pool membership disagrees with current partition assignments; reread the pool"
         )
-    selected = selected_partition.casefold() if selected_partition is not None else None
+    selected = (
+        resource_uuid_key(selected_partition)
+        if selected_partition is not None
+        else None
+    )
     if selected is not None and selected not in seen:
         raise ValueError("Capacity inventory does not contain the selected partition")
     return PoolCapacity(
@@ -293,7 +305,9 @@ async def update_shared_processor_pool(
         submit_error = str(error)
     try:
         result = await get_shared_processor_pool(hmc, system, target.pool_id)
-        if result.system_uuid != system or result.pool.uuid != target.uuid:
+        if resource_uuid_key(result.system_uuid) != resource_uuid_key(
+            system
+        ) or resource_uuid_key(result.pool.uuid) != resource_uuid_key(target.uuid):
             raise ValueError("Shared processor pool identity changed during readback")
     except (HMCError, ValueError) as error:
         return PoolUpdateResult(

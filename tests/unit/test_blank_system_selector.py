@@ -283,3 +283,28 @@ async def test_a_boot_order_read_refuses_a_blank_required_system(blank):
         await read_lpar_boot_order(hmc, "lp1", system_name_or_uuid=blank)
 
     hmc.find_partition_by_name.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_affinity_system_capture_compares_only_uuid_spelling():
+    from resource_uuid_cases import MIXED, NIL
+
+    hmc = _hmc()
+    hmc.config.authorize_power_operations = False
+    hmc.get_quick_property.return_value = "running"
+    for target, captured in [(MIXED, NIL), ("Frame", "frame"), (MIXED, MIXED + " ")]:
+        with pytest.raises(ValueError, match="identity must match target"):
+            await power_on_lpar(
+                hmc,
+                "lp1",
+                system_name_or_uuid=target,
+                affinity_assessment=_affinity(captured),
+            )
+    hmc.find_partition_by_name.assert_not_awaited()
+    await power_on_lpar(
+        hmc,
+        "lp1",
+        system_name_or_uuid=MIXED,
+        affinity_assessment=_affinity(MIXED.upper()),
+    )
+    hmc.find_partition_by_name.assert_awaited_once_with("lp1", system_uuid=MIXED)

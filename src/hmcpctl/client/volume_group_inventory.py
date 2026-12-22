@@ -10,9 +10,9 @@ from xml.etree.ElementTree import Element  # nosec B405
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import (
     ATOM_NS,
     _complete_feed_elements,
@@ -42,7 +42,7 @@ _STORAGE_COLLECTIONS = {
 
 def _path(value: str) -> str:
     return "/".join(
-        part.casefold() if is_uuid(part) else part for part in value.split("/")
+        resource_uuid_key(part) if is_uuid(part) else part for part in value.split("/")
     )
 
 
@@ -110,7 +110,39 @@ def _scalar(element: Element, tag: str) -> str:
         or node.attrib.keys() - _METADATA_ATTRIBUTES
     ):
         raise ValueError(f"unverified {localname(tag)} scalar identity")
+    if tag in {_UOM + "AtomID", _UOM + "PartitionUUID"}:
+        return node.text or ""
     return (node.text or "").strip()
+
+
+def _entry_key(element: Element) -> str:
+    # Atom envelope whitespace is accepted on ST42 receipts. Only the envelope
+    # can carry a URN prefix. Validate the UUID inside it without further trimming.
+    value = _scalar(element, _ATOM + "id")
+    return resource_uuid_key(value.removeprefix("urn:uuid:"))
+
+
+def _parent(node: Element, tag: str, request: str, path: str) -> None:
+    if node.find(_UOM + tag) is None:
+        return
+    parent = _one(node, _UOM + tag)
+    if (
+        len(parent)
+        or (parent.text or "").strip()
+        or _parent_link(parent.attrib, tag, request) != path
+    ):
+        raise ValueError(f"Conflicting {tag} parent")
+
+
+def _parent_link(link: object, tag: str, request: str) -> str:
+    if (
+        not isinstance(link, Mapping)
+        or link.get("rel") != "related"
+        or link.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
+        or not isinstance(link.get("href"), str | None)
+    ):
+        raise ValueError(f"Conflicting {tag} parent")
+    return _reference(link.get("href"), request, "")
 
 
 def _check_associations(node: Element, kind: str, request: str, identity: str) -> None:
@@ -133,11 +165,9 @@ def _check_associations(node: Element, kind: str, request: str, identity: str) -
                 )
             _reference(association.get("href"), request, "")
     if kind == "VolumeGroup":
-        group_path = (
-            _path(urlsplit(request).path).partition("/VolumeGroup")[0]
-            + "/VolumeGroup/"
-            + identity
-        )
+        owner = _path(urlsplit(request).path).partition("/VolumeGroup")[0]
+        _parent(node, "AssociatedVirtualIOServer", request, owner)
+        group_path = f"{owner}/VolumeGroup/{identity}"
         for disk in node.findall(_UOM + "VirtualDisks/" + _UOM + "VirtualDisk"):
             if disk.find(_UOM + "VolumeGroup") is not None:
                 link = _one(disk, _UOM + "VolumeGroup")
@@ -188,11 +218,12 @@ def _resource(node: Element, kind: str, request: str) -> str:
     ):
         raise ValueError(f"{kind} contains an unexpected namespace")
     atom = _one(_one(node, _UOM + "Metadata"), _UOM + "Atom")
-    identity = _scalar(atom, _UOM + "AtomID").casefold()
+    identity = _scalar(atom, _UOM + "AtomID")
     if not is_uuid(identity):
         raise ValueError(f"{kind} has an invalid resource identity")
+    key = resource_uuid_key(identity)
     if kind == "VirtualIOServer":
-        if _scalar(node, _UOM + "PartitionUUID").casefold() != identity:
+        if resource_uuid_key(_scalar(node, _UOM + "PartitionUUID")) != key:
             raise ValueError("VIOS has conflicting identity")
         if _scalar(node, _UOM + "PartitionType") != "Virtual IO Server":
             raise ValueError("VIOS partition type differs from the selected resource")
@@ -220,12 +251,13 @@ def _resource(node: Element, kind: str, request: str) -> str:
         ):
             if member.find(_UOM + field) is not None:
                 _scalar(member, _UOM + field)
-    _check_associations(node, kind, request, identity)
+    _check_associations(node, kind, request, key)
     return identity
 
 
 def _check_requested_identity(identity: str, request: str) -> None:
-    if urlsplit(request).path.rsplit("/", 1)[-1].casefold() != identity:
+    requested = urlsplit(request).path.rsplit("/", 1)[-1]
+    if resource_uuid_key(requested) != resource_uuid_key(identity):
         raise ValueError("resource identity differs from the requested detail")
 
 
@@ -306,13 +338,10 @@ def parsed_inventory(
             media = bodies[0].get("type")
             if media and not _content_type(media, kind):
                 raise ValueError(f"{kind} has a conflicting Atom content type")
-            identity = _resource(node, kind, request)
+            identity = resource_uuid_key(_resource(node, kind, request))
             if not collection:
                 _check_requested_identity(identity, request)
-            if (
-                _scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
-                != identity
-            ):
+            if _entry_key(element) != identity:
                 raise ValueError(f"{kind} has conflicting identity")
             paths = {f"{requested}/{identity}"} if collection else {requested}
             if kind == "VirtualIOServer":

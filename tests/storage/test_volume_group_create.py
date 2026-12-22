@@ -12,10 +12,12 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import MIXED
 from storage.volume_group_fixtures import (
     DISK,
     GROUP,
     GROUPS,
+    SYSTEM,
     VIOS,
     VIOS_PATH,
     capture,
@@ -154,6 +156,100 @@ async def test_create_fails_closed_without_writing(mock_hmc, case):
         await _create([DISK])
 
     assert not put.called
+
+
+def _groups_with_parents(system, vios=None):
+    link = f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{system}"/>'
+    if vios is not None:
+        link += f'<AssociatedVirtualIOServer rel="related" href="/rest/api/uom/VirtualIOServer/{vios}"/>'
+    return feed(
+        GROUPS,
+        capture("rest-volume-group").replace("<FreeSpace ", link + "<FreeSpace "),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("system", "vios", "error"),
+    [
+        (OTHER_GROUP, None, "Conflicting VolumeGroup parent"),
+        (SYSTEM, MIXED, "Conflicting AssociatedVirtualIOServer parent"),
+        (SYSTEM, f"urn:uuid:{VIOS}", "Conflicting AssociatedVirtualIOServer parent"),
+    ],
+)
+async def test_create_rejects_conflicting_group_parent_in_put_response(
+    mock_hmc, system, vios, error
+):
+    put = _serve(mock_hmc, eligible_vios())
+    put.respond(200, text=_groups_with_parents(system, vios))
+
+    with pytest.raises(
+        HMCError, match=rf"may have been applied.*{error}.*Do not retry"
+    ):
+        await _create([DISK])
+
+    assert put.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("rel", "SELF"),
+        ("href", f"/rest/api/uom/ManagedSystem/{SYSTEM}?group=detail"),
+    ],
+)
+async def test_create_checks_returned_system_link(mock_hmc, field, value):
+    put = _serve(mock_hmc, eligible_vios())
+    groups = DET.fromstring(_groups_with_parents(SYSTEM, VIOS))
+    groups.find(".//{*}AssociatedManagedSystem").set(field, value)
+    put.respond(200, text=serialized(groups))
+
+    with pytest.raises(HMCError, match="may have been applied.*Do not retry"):
+        await _create([DISK])
+
+    assert put.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "resource"),
+    [
+        (204, "", None),
+        (202, "<JobResponse><JobID>job-1</JobID></JobResponse>", "JobResponse"),
+        (200, _groups_with_parents(SYSTEM.upper()), "VolumeGroup"),
+        (200, _groups_with_parents(SYSTEM, VIOS.upper()), "VolumeGroup"),
+    ],
+)
+async def test_create_accepts_put_acknowledgements(mock_hmc, status, body, resource):
+    put = _serve(mock_hmc, eligible_vios())
+    put.respond(status, text=body)
+
+    result = await _create([DISK])
+
+    assert put.call_count == 1
+    assert (result["ResourceType"] if result else None) == resource
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readback", [False, True])
+async def test_create_checks_group_system_before_and_after_put(mock_hmc, readback):
+    put = _serve(mock_hmc, eligible_vios())
+    groups = feed(GROUPS, capture("rest-volume-group"))
+    conflict = _groups_with_parents(OTHER_GROUP)
+    responses = [httpx.Response(200, text=conflict)]
+    if readback:
+        put.respond(503)
+        responses.insert(0, httpx.Response(200, text=groups))
+    mock_hmc.get(GROUPS).mock(side_effect=responses)
+
+    with pytest.raises(HMCError, match="Conflicting VolumeGroup parent") as caught:
+        await _create([DISK])
+
+    assert put.call_count == int(readback)
+    if readback:
+        assert caught.value.status_code == 503
+        assert "readback failed" in str(caught.value)
 
 
 @pytest.mark.asyncio

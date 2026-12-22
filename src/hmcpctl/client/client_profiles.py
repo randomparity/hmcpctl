@@ -13,6 +13,7 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client._response_text import (
     _transport_codec,
     checked_text,
@@ -29,7 +30,6 @@ from hmcpctl.documents.partition_profile import (
     one,
 )
 from hmcpctl.errors import HMCError
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import localname, parse_atom_entry
 
 PartitionKind = Literal["LogicalPartition", "VirtualIOServer"]
@@ -96,14 +96,14 @@ def _validate_parent(
     port = (endpoint.port or 443) if endpoint else hmc.config.port
     parsed = urlsplit(href)
     parts = tuple(
-        part.casefold() if is_uuid(part) else part for part in parsed.path.split("/")
+        resource_uuid_key(part) if is_uuid(part) else part
+        for part in parsed.path.split("/")
     )
+    parent_key = resource_uuid_key(parent)
+    system_key = resource_uuid_key(system)
     paths = {
-        tuple(part.casefold() if is_uuid(part) else part for part in path.split("/"))
-        for path in (
-            f"/rest/api/uom/{kind}/{parent}",
-            f"/rest/api/uom/ManagedSystem/{system}/{kind}/{parent}",
-        )
+        ("", "rest", "api", "uom", kind, parent_key),
+        ("", "rest", "api", "uom", "ManagedSystem", system_key, kind, parent_key),
     }
     if (
         parsed.scheme != "https"
@@ -149,6 +149,14 @@ def _profile_entry(root: ET.Element, profile: ET.Element) -> dict[str, Any]:
         or list(contents[0]) != [profile]
     ):
         raise ValueError("missing or ambiguous profile entry identity or content")
+    entry_id = (ids[0].text or "").removeprefix("urn:uuid:")
+    atom_id = one(profile, "Metadata/Atom/AtomID").text or ""
+    if (
+        not is_uuid(entry_id)
+        or not is_uuid(atom_id)
+        or resource_uuid_key(entry_id) != resource_uuid_key(atom_id)
+    ):
+        raise ValueError("profile readback identity differs between entry and AtomID")
     return parse_atom_entry(root)
 
 
@@ -184,12 +192,7 @@ async def read_native_profile(
             raise ValueError("Incomplete profile readback")
         validate_entry(root)
     entry = _profile_entry(root, element)
-    observed_uuid = entry["UUID"]
-    if (
-        not isinstance(observed_uuid, str)
-        or not is_uuid(observed_uuid)
-        or observed_uuid.casefold() != uuid.casefold()
-    ):
+    if resource_uuid_key(entry["UUID"]) != resource_uuid_key(uuid):
         raise ValueError(
             "profile readback identity differs from the contained selector"
         )
@@ -220,7 +223,11 @@ def _profile_fields(element: ET.Element) -> tuple[str, str]:
 
 
 def require_fresh_profile(before: NativeProfile, after: NativeProfile) -> None:
-    if not before.etag or before.etag != after.etag or before.uuid != after.uuid:
+    if (
+        not before.etag
+        or before.etag != after.etag
+        or resource_uuid_key(before.uuid) != resource_uuid_key(after.uuid)
+    ):
         raise ValueError("profile changed or has no ETag; refresh before retrying")
     left, right = DET.fromstring(before.raw), DET.fromstring(after.raw)
     # Only the direct outer entry publication time was observed to change on GET.

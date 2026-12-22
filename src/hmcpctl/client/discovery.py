@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # nosec B405: annotation only
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.client_contracts import (
     _reject_non_uuid_path_argument,
     reject_over_long_path_value,
@@ -16,7 +17,6 @@ from hmcpctl.client.client_contracts import (
 from hmcpctl.client.client_parse import _tag_parse_errors
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.jobs import canonical_job_path
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import (
     ATOM_NS,
     WEB_NS,
@@ -65,10 +65,18 @@ def _scalar(parent: Element, namespace: str, path: str) -> str | None:
     node = _one(parent, namespace, path)
     if node is None:
         return None
-    value = (node.text or "").strip()
-    if len(node) or not value:
+    value = node.text or ""
+    if len(node) or not value.strip():
         raise ValueError(f"Expected a nonempty scalar {path}")
-    return value
+    if path in {
+        "id",
+        "PartitionUUID",
+        "Metadata/Atom/AtomID",
+        "TargetUuid",
+        "ParameterValue",
+    }:
+        return value
+    return value.strip()
 
 
 def _href(node: Element) -> str:
@@ -111,7 +119,9 @@ def _self_paths(entry: Element) -> list[str]:
 
 
 def _require_uuid(value: str | None, expected: str, label: str) -> None:
-    if value is not None and (not is_uuid(value) or value.lower() != expected.lower()):
+    if value is not None and (
+        not is_uuid(value) or resource_uuid_key(value) != resource_uuid_key(expected)
+    ):
         raise ValueError(f"Unexpected {label} in response")
 
 
@@ -198,7 +208,7 @@ def _verify_partition_links(entry: Element, uuid: str) -> None:
         if system is not None:
             if not is_uuid(system):
                 raise ValueError("Invalid managed system on partition SELF link")
-            systems.add(system.lower())
+            systems.add(resource_uuid_key(system))
     if len(systems) > 1:
         raise ValueError("Partition SELF links name different managed systems")
 

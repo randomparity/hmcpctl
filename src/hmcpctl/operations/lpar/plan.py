@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from hmcpctl._resource_uuid import resource_uuid_key
-from hmcpctl.client.inventory import group_system
+from hmcpctl.client.volume_group_lifecycle import group_system
 from hmcpctl.documents.storage import (
     _TARGET_DEVICE_ELEMENTS,
     entry_identity,

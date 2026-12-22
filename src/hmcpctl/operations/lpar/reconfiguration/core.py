@@ -22,7 +22,7 @@ from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
 from hmcpctl._resource_uuid import ResourceUUID, is_uuid, resource_uuid_key
-from hmcpctl.client.inventory import group_system
+from hmcpctl.client.volume_group_lifecycle import group_system
 from hmcpctl.documents.storage import entry_identity
 from hmcpctl.errors import (
     HMCError,

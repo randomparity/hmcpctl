@@ -6,6 +6,8 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
+from hmcpctl.errors import HMCError
+from live_test import network_mappings
 from live_test.arms import network
 
 from .common import Finding, StateUnreadable
@@ -25,6 +27,7 @@ class NetworkInputs:
     fc_labels: list[Any] | None
     #: Whether the vFC group-label round trip read its baseline.
     groups_read: bool = False
+    mapping_reads: tuple[dict, ...] = ()
 
 
 def _baseline_row(rows: list[Any], tool: str) -> Any:
@@ -44,15 +47,25 @@ def network_inputs_from_document(
     document: Any, subtasks: list[int]
 ) -> NetworkInputs | None:
     """ST9's baselines, or `None` when it changed nothing (it SKIPped or never ran)."""
-    if network.SUBTASK not in subtasks or not isinstance(document, dict):
+    if not isinstance(document, dict):
         return None
     config, artifacts = document.get("config"), document.get("artifacts")
     rows = document.get("results")
-    if not (
-        isinstance(config, dict)
-        and isinstance(artifacts, dict)
-        and isinstance(rows, list)
+    if not isinstance(rows, list):
+        return None
+    mapping_reads = tuple(
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("tool") in (network_mappings.BASELINE, network_mappings.AFTER)
+    )
+    if (
+        network.SUBTASK not in subtasks
+        or not isinstance(config, dict)
+        or not isinstance(artifacts, dict)
     ):
+        if mapping_reads:
+            return NetworkInputs("", "", None, {}, None, mapping_reads=mapping_reads)
         return None
     adapters = {
         kind: data
@@ -77,7 +90,13 @@ def network_inputs_from_document(
         )
         is not None
     )
-    if not adapters and vlan is None and fc_labels is None and not groups_read:
+    if (
+        not mapping_reads
+        and not adapters
+        and vlan is None
+        and fc_labels is None
+        and not groups_read
+    ):
         return None
     return NetworkInputs(
         str(config.get("system_name")),
@@ -86,11 +105,31 @@ def network_inputs_from_document(
         adapters,
         fc_labels if isinstance(fc_labels, list) else None,
         groups_read,
+        mapping_reads,
     )
 
 
 async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     """A network on the test VLAN, adapters and labels off ST9's baselines."""
+    if inputs.mapping_reads and not inputs.system_name:
+        raise StateUnreadable("Invalid ST9 mapping result envelope")
+    unreadable = []
+    try:
+        findings = await _network_inventory(call, inputs)
+    except StateUnreadable as error:
+        # A failed network check must not hide independent storage drift.
+        findings = error.findings
+        unreadable.append(str(error))
+    try:
+        await _check_mappings(inputs.mapping_reads, findings)
+    except StateUnreadable as error:
+        unreadable.append(str(error))
+    if unreadable:
+        raise StateUnreadable("; ".join(unreadable), findings)
+    return findings
+
+
+async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     findings: list[Finding] = []
     system = inputs.system_name
     status, data = await call("hmc_list_virtual_networks", system_name_or_uuid=system)
@@ -133,6 +172,47 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
             )
     findings += await _network_labels(call, inputs, findings)
     return findings
+
+
+def _recorded_mapping(row: dict) -> dict | None:
+    if (
+        type(row.get("subtask")) is not int
+        or row["subtask"] != network.SUBTASK
+        or row.get("status") != "PASS"
+        or row.get("result") != "observed"
+    ):
+        return None
+    return network_mappings.recorded(row.get("data"))
+
+
+async def _check_mappings(rows: tuple[dict, ...], found: list[Finding]) -> None:
+    if not rows:
+        return
+    saved = [_recorded_mapping(row) for row in rows]
+    before = saved[0]
+    if rows[0]["tool"] != network_mappings.BASELINE or before is None:
+        raise StateUnreadable("ST9 mapping baseline unavailable", found)
+    drift = Finding(
+        "vSCSI mappings off baseline",
+        "The current or recorded ST9 mapping inventory differs from its baseline.",
+        "Inspect the serving VIOS and client mappings before retrying.",
+    )
+    if any(item is not None and item != before for item in saved):
+        found.append(drift)
+    try:
+        current = await network_mappings.read(
+            before["system"],
+            before["client"],
+            before["client_id"],
+            before["vios"],
+            before["server_id"],
+        )
+    except (ValueError, KeyError, HMCError, OSError) as error:
+        raise StateUnreadable("Cannot verify ST9 mapping inventory", found) from error
+    if current != before and drift not in found:
+        found.append(drift)
+    if None in saved:
+        raise StateUnreadable("ST9 mapping observation failed", found)
 
 
 async def _network_labels(
