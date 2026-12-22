@@ -1207,6 +1207,7 @@ _UOM_SEGMENT_POLICIES = {
 _UUID_UOM_REQUEST_SITES = {
     "core.HMCClient.get_verified_logical_partition": "lpar_uuid",
     "client_adapters._complete_network_adapter_feed": "lpar_uuid",
+    "client_adapters.AdaptersMixin.add_network_adapter": "lpar_uuid",
     "client_cluster.ClusterMixin.create_logical_unit": "cluster_uuid",
     "client_cluster.ClusterMixin.delete_logical_unit": "cluster_uuid",
     "client_lpars.LparsMixin.create_logical_partition": "system_uuid",

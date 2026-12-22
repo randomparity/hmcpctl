@@ -1,0 +1,342 @@
+"""Offline observations through the four HMC client paths."""
+
+from unittest.mock import patch
+
+import httpx
+import pytest
+from conftest import live_response, make_config
+
+from hmcpctl.client.core import MEDIA_UOM, HMCClient
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.errors import HMCError
+from hmcpctl.xmlutil import ATOM_NS, parse_feed
+
+PARENT = "00000003-aBcD-4ef0-8abc-000000000003"
+MEMBER = "00000008-AbCd-4ef0-8abc-000000000008"
+NETWORK = "VirtualNetwork"
+ADAPTER = "ClientNetworkAdapter"
+SEARCH = "http://a9.com/-/spec/opensearch/1.1/"
+FEED = f'<feed xmlns="{ATOM_NS}" xmlns:s="{SEARCH}">'
+EMPTY = FEED + "</feed>"
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(params=[NETWORK, ADAPTER])
+def family(request):
+    return request.param
+
+
+@pytest.fixture(params=["GET", "PUT"])
+def method(request):
+    return request.param
+
+
+def _resource(family, extra=""):
+    field = "NetworkVLANID" if family == NETWORK else "PortVLANID"
+    return (
+        f'<{family} xmlns="{UOM_NS}" schemaVersion="V1_0">'
+        f"<Metadata><Atom><AtomID>{MEMBER}</AtomID><AtomCreated>1</AtomCreated></Atom></Metadata>"
+        f'<{field} kb="CUR" kxe="false">1</{field}>'
+        f'<DeviceName ksv="V1_0">eth0</DeviceName>{extra}</{family}>'
+    )
+
+
+def _entry(family, extra=""):
+    return (
+        f'<entry xmlns="{ATOM_NS}"><id>urn:uuid:{MEMBER}</id><title>{family}:1</title>'
+        f'<link rel="related" type="text/html" href="/help"/>'
+        f'<link rel="related" href="/console"/>'
+        f'<link rel="SELF" href="/{family}/{MEMBER}"/>'
+        f'<link rel="alternate" type="{MEDIA_UOM}; type={family}" href="/{family}/{MEMBER}"/>'
+        f'<content type="application/xml; type={family}">{_resource(family, extra)}</content>'
+        "</entry>"
+    )
+
+
+async def _call(router, method, family, response, *, absence=False):
+    parent = "ManagedSystem" if family == NETWORK else "LogicalPartition"
+    path = f"/rest/api/uom/{parent}/{PARENT}/{family}"
+    route = (router.get(path) if method == "GET" else router.put(path)).mock(
+        return_value=response
+    )
+    async with HMCClient(make_config()) as client:
+        if method == "GET":
+            if family == NETWORK:
+                return await client.list_virtual_networks(PARENT)
+            return await client.list_adapters(
+                PARENT, ADAPTER, allow_empty_network=absence
+            )
+        if family == NETWORK:
+            result = await client.create_virtual_network(PARENT, "net", 1, 0)
+        else:
+            result = await client.add_network_adapter(
+                PARENT, ClientNetworkAdapterSpec(1)
+            )
+        request = route.calls.last.request
+        assert request.headers["Accept"] == "*/*"
+        assert request.headers["Content-Type"] == f"{MEDIA_UOM}; type={family}"
+        assert "X-HMC-Schema-Version" not in request.headers
+        return result
+
+
+@pytest.mark.parametrize("peer", ["VolumeGroup", "VirtualIOServer", "FutureField"])
+@pytest.mark.parametrize(
+    "where", ["resource", "scalar", "metadata", "atom", "feed", "author"]
+)
+@pytest.mark.parametrize("first", [True, False])
+async def test_misplaced(mock_hmc, family, method, peer, *, where, first):
+    extra = f'<{peer} xmlns="{UOM_NS}" kb="ROR" kxe="false">value</{peer}>'
+    entry = _entry(family).replace("<title>", "<author><name>x</name></author><title>")
+    xml = FEED + entry + "</feed>"
+    parent = {
+        "resource": family,
+        "scalar": "DeviceName",
+        "metadata": "Metadata",
+        "atom": "Atom",
+        "feed": "feed",
+        "author": "author",
+    }[where]
+    offset = (
+        xml.index(">", xml.index(f"<{parent}")) + 1
+        if first
+        else xml.index(f"</{parent}>")
+    )
+    invalid = xml[:offset] + extra + xml[offset:]
+    with pytest.raises(HMCError, match="Unsupported"):
+        await _call(mock_hmc, method, family, httpx.Response(200, text=invalid))
+
+
+def _invalid_cases(family):
+    other = ADAPTER if family == NETWORK else NETWORK
+    body = _resource(family)
+    wrong = "NetworkName" if family == ADAPTER else "PortVLANID"
+    return {
+        "total": ("<entry", "<s:totalResults>2</s:totalResults><entry"),
+        "offset": ("<entry", "<s:startIndex>2</s:startIndex><entry"),
+        "page": ("<entry", "<s:itemsPerPage>0</s:itemsPerPage><entry"),
+        "next": ("<entry", '<link rel="Next" href="/more"/><entry'),
+        "content": (body, ""),
+        "duplicate": ("</entry>", "<content/></entry>"),
+        "id": ("<id>", "<id>x</id><id>"),
+        "blank": (f"<id>urn:uuid:{MEMBER}</id>", "<id>urn:uuid:</id>"),
+        "direct": ("<Metadata>", "<AdapterUUID/><Metadata>"),
+        "repeat": (
+            "<Metadata>",
+            "<AdapterUUID>a</AdapterUUID><AdapterUUID>b</AdapterUUID><Metadata>",
+        ),
+        "empty-meta": (f"<AtomID>{MEMBER}</AtomID>", "<AtomID/>"),
+        "inline": ("application/xml; type=" + family, "application/xml; type=" + other),
+        "title": (f"{family}:1", other),
+        "qualified": ("<content ", '<content s:type="bad" '),
+        "namespace": (UOM_NS, ATOM_NS),
+        "mixed": ("</entry>", "x</entry>"),
+        "atom": ("<Atom>", "<Atom><AtomID>x</AtomID>"),
+        "peer": ("</feed>", _resource(other) + "</feed>"),
+        "body": (body, _resource(other)),
+        "second": (body, body + body),
+        "metadata": ("<Metadata>", "<Metadata/><Metadata>"),
+        "wrong-field": ("</Metadata>", f"</Metadata><{wrong}/>"),
+        "nested": ("</feed>", "<feed/></feed>"),
+        "attribute": ("<Metadata>", '<Metadata type="VolumeGroup">'),
+        "feed-category": ("<entry", f'<category term="{other}"/><entry'),
+        "category": ("<id>", f'<category term="{other}"/><id>'),
+    }
+
+
+@pytest.mark.parametrize("case", _invalid_cases(NETWORK))
+async def test_invalid_structure(mock_hmc, family, method, case):
+    xml = (FEED + _entry(family) + "</feed>").replace(*_invalid_cases(family)[case], 1)
+    with pytest.raises(HMCError):
+        await _call(mock_hmc, method, family, httpx.Response(200, text=xml))
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Range": "items 0-0/2"},
+        {"Link": '</more>; rel="next"'},
+        {"Content-Type": "application/vnd.ibm.powervm.web+xml; type=LogonResponse"},
+        {"Content-Type": "text/xml; TYPE=VolumeGroup"},
+        {"Content-Type": MEDIA_UOM + "; type=VirtualIOServer"},
+        {"Content-Type": "application/atom+xml; type=entry"},
+        [("Content-Type", "application/xml"), ("Content-Type", "text/xml")],
+    ],
+)
+async def test_headers(mock_hmc, method, family, headers):
+    with pytest.raises(HMCError):
+        await _call(
+            mock_hmc,
+            method,
+            family,
+            httpx.Response(200, content=EMPTY, headers=headers),
+        )
+
+
+@pytest.mark.parametrize(
+    "media", [MEDIA_UOM, "text/xml", "application/xml", "application/atom+xml"]
+)
+async def test_complete(mock_hmc, method, family, media):
+    extra = (
+        f"<AdapterUUID>{MEMBER}</AdapterUUID>"
+        '<AssociatedVirtualSwitch><link rel="related" href="/switch"/></AssociatedVirtualSwitch>'
+        if family == ADAPTER
+        else "<NetworkName>net</NetworkName>"
+    )
+    xml = (
+        FEED
+        + '<category term="synthetic"/><s:totalResults>1</s:totalResults>'
+        + _entry(family, extra)
+        + "</feed>"
+    )
+    declared = "feed" if media == "application/atom+xml" else family
+    headers = {"Content-Type": f'{media}; type="{declared}"'}
+    response = httpx.Response(200, headers=headers, content=xml)
+    result = await _call(mock_hmc, method, family, response)
+    rows = parse_feed(xml)
+    assert result == (rows if method == "GET" else rows[0])
+
+
+@pytest.mark.parametrize("method,body", [("GET", True), ("PUT", True), ("PUT", False)])
+async def test_original_evidence(mock_hmc, method, family, body):
+    from hmcpctl.client import _network_response as boundary
+
+    xml = FEED + _entry(family) + "</feed>" if body else ""
+    headers = [
+        ("Location", "/first"),
+        ("Location", "/second"),
+        ("Content-Location", "/third"),
+    ]
+    response = httpx.Response(200, headers=headers, content=xml)
+    with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
+        await _call(mock_hmc, method, family, response)
+    raw, root, *_ = validate.call_args.args
+    assert raw.request.method == method and PARENT in raw.request.url.path
+    assert raw.headers.get_list("location") == ["/first", "/second"]
+    assert raw.headers["content-location"] == "/third"
+    assert raw.content == xml.encode()
+    if not body:
+        assert root is None
+        return
+    assert root.findtext(f".//{{{ATOM_NS}}}id") == f"urn:uuid:{MEMBER}"
+    assert (
+        root.find(f".//{{{ATOM_NS}}}content").get("type")
+        == f"application/xml; type={family}"
+    )
+    assert [node.get("rel") for node in root.iter(f"{{{ATOM_NS}}}link")] == [
+        "related",
+        "related",
+        "SELF",
+        "alternate",
+    ]
+    assert root.findtext(f".//{{{UOM_NS}}}AtomID") == MEMBER
+
+
+async def test_ordinary_error(mock_hmc, method, family):
+    with pytest.raises(HMCError, match=f"{method} .* failed") as error:
+        await _call(
+            mock_hmc,
+            method,
+            family,
+            httpx.Response(400, text="<Message>rejected</Message>"),
+        )
+    assert error.value.status_code == 400
+    assert "rejected" in error.value.body
+
+
+async def test_empty_feed(mock_hmc, method, family):
+    result = await _call(mock_hmc, method, family, httpx.Response(200, text=EMPTY))
+    assert result == ([] if method == "GET" else None)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+async def test_requires_inventory(mock_hmc, family, empty):
+    body = (
+        ""
+        if empty
+        else FEED
+        + _entry(family).replace(f"<id>urn:uuid:{MEMBER}</id>", "")
+        + "</feed>"
+    )
+    with pytest.raises(HMCError):
+        await _call(mock_hmc, "GET", family, httpx.Response(200, text=body))
+
+
+@pytest.mark.parametrize(
+    "headers, body",
+    [
+        ({"Content-Length": "1"}, b""),
+        ({"Transfer-Encoding": "chunked"}, b""),
+        ([("Content-Length", "0"), ("Content-Length", "0")], b""),
+        ({}, EMPTY.encode()),
+    ],
+)
+async def test_framing(mock_hmc, family, method, headers, body):
+    with pytest.raises(HMCError):
+        await _call(
+            mock_hmc,
+            method,
+            family,
+            httpx.Response(204, headers=headers, content=body),
+            absence=True,
+        )
+
+
+async def test_clean_204(mock_hmc, family, method):
+    response = httpx.Response(204, headers={"Content-Type": "text/plain"})
+    result = await _call(mock_hmc, method, family, response, absence=True)
+    assert result == ([] if method == "GET" else None)
+
+
+async def test_decoding(mock_hmc, family):
+    response = httpx.Response(
+        201,
+        content=bytes([255]),
+        headers={"Content-Type": "application/xml; charset=utf-8"},
+    )
+    with pytest.raises(HMCError, match="PUT") as error:
+        await _call(mock_hmc, "PUT", family, response)
+    assert error.value.status_code == 201
+
+
+@pytest.mark.parametrize("shape", ["entry", "bare", "empty", "no-id", "feed"])
+async def test_ack(mock_hmc, family, shape):
+    field = (
+        "<MACAddress>001122334455</MACAddress><PortVLANID>42</PortVLANID>"
+        "<VirtualSlotNumber>4</VirtualSlotNumber><VirtualSwitchID>0</VirtualSwitchID>"
+        "<TaggedVLANIDs>2 3</TaggedVLANIDs>"
+        if family == ADAPTER
+        else "<NetworkName>net</NetworkName>"
+    )
+    raw = f'<{family} xmlns="{UOM_NS}" schemaVersion="V1_0">{field}</{family}>'
+    entry = f'<entry xmlns="{ATOM_NS}"><content>{raw}</content></entry>'
+    body = {
+        "entry": _entry(family),
+        "bare": raw,
+        "empty": "",
+        "no-id": entry,
+        "feed": FEED + entry + "</feed>",
+    }[shape]
+    response = httpx.Response(
+        201, content=body, headers={} if body else {"Location": "/" + MEMBER}
+    )
+    result = await _call(mock_hmc, "PUT", family, response)
+    assert result == (parse_feed(body)[0] if body else None)
+
+
+async def test_multiple_writes(mock_hmc, family):
+    with pytest.raises(HMCError):
+        await _call(
+            mock_hmc,
+            "PUT",
+            family,
+            httpx.Response(200, text=FEED + _entry(family) * 2 + "</feed>"),
+        )
+
+
+async def test_captured_feed(mock_hmc):
+    path, response = live_response("rest-virtual-network-feed")
+    mock_hmc.get(path).mock(return_value=response)
+    async with HMCClient(make_config()) as client:
+        result = await client.list_virtual_networks(path.split("/")[-2])
+    assert len(result) == 2 and result == parse_feed(response.content)

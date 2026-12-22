@@ -45,8 +45,15 @@ class NetworkMixin:
         """
         _reject_non_uuid_path_argument("system_uuid", system_uuid)
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork"
-        xml = await self._get(path, "VirtualNetwork")
-        return parse_hmc_feed(xml, path) if xml else []
+        from hmcpctl.client._network_response import rows
+
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
+            path,
+            uuid_path_arguments={"system_uuid": system_uuid},
+            headers=self._uom_headers("VirtualNetwork"),
+        )
+        return rows(response, "VirtualNetwork", allow_empty=True)
 
     async def list_network_bridges(
         self: NetworkClient, system_uuid: str
@@ -92,10 +99,18 @@ class NetworkMixin:
             name, vlan_id, virtual_switch_id, switch_link, tagged
         )
         path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork"
-        resp = await self._put(
-            path, xml, resource_type="VirtualNetwork", include_schema_version=False
+        from hmcpctl.client._network_response import rows
+
+        response = await self._write_uom_response(
+            "PUT",
+            path,
+            xml,
+            resource_type="VirtualNetwork",
+            include_schema_version=False,
+            uuid_path_arguments={"system_uuid": system_uuid},
+            success_codes=(200, 201, 202, 204),
         )
-        entries = parse_hmc_feed(resp, path) if resp else []
+        entries = rows(response, "VirtualNetwork")
         return entries[0] if entries else None
 
     async def delete_virtual_network(
