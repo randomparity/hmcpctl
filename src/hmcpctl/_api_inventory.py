@@ -20,6 +20,7 @@ from hmcpctl._api_xml import (
     observed_feed,
     scalar,
 )
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client._response_text import diagnostic
 from hmcpctl.client.client_contracts import reject_over_long_path_value
 from hmcpctl.client.client_profiles import (
@@ -59,14 +60,13 @@ from hmcpctl.operations.systems.fleet import UnreadableSystem
 from hmcpctl.resource_identity import (
     ResourceNotFoundError,
     guard_partition,
-    is_uuid,
     optional_system_selector,
     resolve_system_uuid,
     summary_matching,
 )
 from hmcpctl.ssh import profiles, refcodes
 from hmcpctl.ssh.install import validate_hmc_name
-from hmcpctl.xmlutil import leaf_text, require_element_content
+from hmcpctl.xmlutil import ATOM_NS, leaf_text, require_element_content
 
 _SSH_OUTPUT_BYTES = 1 << 20
 
@@ -161,6 +161,24 @@ def _resource(entry: dict[str, Any]) -> dict[str, Any]:
     return resource
 
 
+def _inventory_entry(
+    entry: Element | None, node: Element, field: str
+) -> dict[str, Any]:
+    """Validate supplied identity text before flattening strips padding."""
+    try:
+        if (
+            entry is not None
+            and (identifier := scalar(entry, "id", ATOM_NS)) is not None
+        ):
+            resource_uuid_key(identifier.removeprefix("urn:uuid:"))
+        for path in ("Metadata/Atom/AtomID", field):
+            if optional_element(node, UOM_NS, path) is not None:
+                resource_uuid_key(scalar(node, path))
+    except ValueError as error:
+        raise HMCError("Conflicting inventory identity. Refresh inventory.") from error
+    return flatten(entry, node)
+
+
 def _check_identity(resource: dict[str, Any], uuid: str | None, field: str) -> None:
     metadata = resource.get("Metadata", {})
     atom = metadata.get("Atom") if isinstance(metadata, dict) else None
@@ -171,9 +189,13 @@ def _check_identity(resource: dict[str, Any], uuid: str | None, field: str) -> N
         observed.append(_text(atom["AtomID"]))
     if field in resource:
         observed.append(_text(resource[field]))
-    if any(
-        not value or value.casefold() != (uuid or "").casefold() for value in observed
-    ):
+    try:
+        conflict = any(
+            resource_uuid_key(value) != resource_uuid_key(uuid) for value in observed
+        )
+    except ValueError as error:
+        raise HMCError("Conflicting inventory identity. Refresh inventory.") from error
+    if conflict:
         raise HMCError("Conflicting inventory identity. Refresh inventory.")
 
 
@@ -209,11 +231,6 @@ async def _system_document(
     return observed_document(response, path, {_UOM + "ManagedSystem"})
 
 
-def _observed_system_uuid(value: object) -> str | None:
-    """Preserve valid IDs exactly. A malformed one can be another system's name."""
-    return value if isinstance(value, str) and is_uuid(value) else None
-
-
 async def _system_snapshot(hmc: HMCClient, summary: object) -> ResourceSnapshot:
     entry = fleet.sparse_system_entry(summary)
     try:
@@ -225,7 +242,7 @@ async def _system_snapshot(hmc: HMCClient, summary: object) -> ResourceSnapshot:
                 if element is not None:
                     _check_links(
                         element,
-                        {f"/rest/api/uom/ManagedSystem/{uuid.casefold()}"},
+                        {f"/rest/api/uom/ManagedSystem/{resource_uuid_key(uuid)}"},
                         hmc._rest_base_url,
                     )
                 entry = _managed_entry(element, node, uuid)
@@ -234,8 +251,9 @@ async def _system_snapshot(hmc: HMCClient, summary: object) -> ResourceSnapshot:
             "Ambiguous managed-system response. Refresh inventory."
         ) from error
     resource = _resource(entry)
+    observed = entry.get("UUID")
     return ResourceSnapshot(
-        _observed_system_uuid(entry.get("UUID")),
+        observed if isinstance(observed, str) and is_uuid(observed) else None,
         _text(resource.get("SystemName")),
         _text(resource.get("State")),
         entry,
@@ -254,13 +272,17 @@ def _managed_entry(element: Element | None, node: Element, uuid: str) -> dict[st
         "AssociatedSystemProcessorConfiguration/CurrentAvailableSystemProcessorUnits",
     ):
         scalar(node, path)
-    entry = flatten(element, node)
+    entry = _inventory_entry(element, node, "SystemUUID")
     observed = (
         entry["UUID"]
         or scalar(node, "Metadata/Atom/AtomID")
         or scalar(node, "SystemUUID")
     )
-    if not observed or observed.casefold() != uuid.casefold():
+    if (
+        not observed
+        or not is_uuid(observed)
+        or resource_uuid_key(observed) != resource_uuid_key(uuid)
+    ):
         raise HMCError(
             "Managed system differs from the selected summary. Refresh inventory."
         )
@@ -351,9 +373,11 @@ async def _summaries(hmc: HMCClient, *, expand: bool = False) -> list[Any]:
         ):
             raise HMCError("Invalid managed system summary fields. Refresh inventory.")
     ids = [
-        uuid.casefold()
+        resource_uuid_key(uuid)
         for row in rows
-        if isinstance(row, dict) and (uuid := _observed_system_uuid(row.get("UUID")))
+        if isinstance(row, dict)
+        and isinstance(uuid := row.get("UUID"), str)
+        and is_uuid(uuid)
     ]
     if len(ids) != len(set(ids)):
         raise HMCError(
@@ -363,8 +387,7 @@ async def _summaries(hmc: HMCClient, *, expand: bool = False) -> list[Any]:
 
 
 def _select_system_summary(rows: list[Any], selector: str) -> dict[str, Any] | None:
-    # Domain selection deduplicates names by raw UUID. Identical placeholders
-    # cannot prove that two rows describe the same managed system.
+    # Identical placeholders cannot prove two rows describe the same system.
     if (
         not is_uuid(selector)
         and sum(
@@ -438,8 +461,9 @@ async def _systems(
         if omission is None:
             readable.append(summary["UUID"])
         else:
-            uuid = _observed_system_uuid(omission.system_uuid)
-            skipped.append(replace(omission, system_uuid=uuid))
+            if omission.system_uuid and not is_uuid(omission.system_uuid):
+                omission = replace(omission, system_uuid=None)
+            skipped.append(omission)
     return readable, skipped
 
 
@@ -457,7 +481,7 @@ def _parent(resource: dict[str, Any], system: str | None, base_url: str) -> str 
     if (
         path != f"/rest/api/uom/ManagedSystem/{parent}"
         or link.get("rel") != "related"
-        or (system is not None and parent != system.casefold())
+        or (system is not None and parent != resource_uuid_key(system))
     ):
         raise HMCError(
             "Partition parent differs from its requested system. Refresh inventory."
@@ -477,7 +501,7 @@ def _partition(
     if (
         selector is not None
         and is_uuid(selector)
-        and (uuid or "").casefold() != selector.casefold()
+        and (uuid is None or resource_uuid_key(uuid) != resource_uuid_key(selector))
     ):
         raise HMCError(
             "Partition does not match the requested UUID. Refresh inventory."
@@ -527,11 +551,11 @@ def _checked_links(
 ) -> None:
     paths = set()
     if row.uuid:
-        suffix = f"{kind}/{row.uuid.casefold()}"
+        suffix = f"{kind}/{resource_uuid_key(row.uuid)}"
         paths.add(f"/rest/api/uom/{suffix}")
         if row.system_uuid:
             paths.add(
-                f"/rest/api/uom/ManagedSystem/{row.system_uuid.casefold()}/{suffix}"
+                f"/rest/api/uom/ManagedSystem/{resource_uuid_key(row.system_uuid)}/{suffix}"
             )
     try:
         _check_links(element, paths, request)
@@ -621,10 +645,11 @@ def _partition_rows(
             raise HMCError(
                 "Ambiguous partition resource. Refresh inventory."
             ) from error
-        row = _partition(hmc, flatten(element, resource), uuid, name)
+        entry = _inventory_entry(element, resource, "PartitionUUID")
+        row = _partition(hmc, entry, uuid, name)
         _checked_links(element, row, kind, hmc._rest_base_url)
         rows.append((row, resource))
-    ids = [row.uuid.casefold() for row, _ in rows if row.uuid]
+    ids = [resource_uuid_key(row.uuid) for row, _ in rows if row.uuid]
     if len(set(ids)) != len(ids):
         raise HMCError(f"Duplicate identity in {kind} inventory.")
     return tuple(rows)
@@ -676,14 +701,17 @@ def _profile_identity(
     *,
     require_parent: bool,
 ) -> str:
-    uuid = _scalar(entry, _ATOM + "id").removeprefix("urn:uuid:")
+    identifier = _scalar(entry, _ATOM + "id")
+    if scalar(entry, "id", ATOM_NS) != identifier:
+        raise ValueError("Expected an exact profile identifier")
+    uuid = identifier.removeprefix("urn:uuid:")
     identity = scalar(node, "Metadata/Atom/AtomID")
     if not is_uuid(uuid) or (
-        identity is not None and identity.casefold() != uuid.casefold()
+        identity is not None and resource_uuid_key(identity) != resource_uuid_key(uuid)
     ):
         raise ValueError("Conflicting profile identity")
     path = _path(profile_path("LogicalPartition", parent, uuid))
-    scoped = path.replace("/uom/", f"/uom/ManagedSystem/{system.casefold()}/")
+    scoped = path.replace("/uom/", f"/uom/ManagedSystem/{resource_uuid_key(system)}/")
     _check_links(entry, {path, scoped}, hmc._rest_base_url)
     association = optional_element(node, UOM_NS, "AssociatedPartition")
     if association is None and require_parent:
@@ -725,7 +753,7 @@ async def _contained_profiles(
         ids.append(
             _profile_identity(hmc, entry, node, parent, system, require_parent=False)
         )
-    if len({uuid.casefold() for uuid in ids}) != len(ids):
+    if len({resource_uuid_key(uuid) for uuid in ids}) != len(ids):
         raise ValueError("Duplicate profile UUID")
     # The shared inventory limit measures serialized rows, including vendor fields.
     profile_inventory._check_profile_envelope(
@@ -755,7 +783,7 @@ async def _contained_profiles(
         observed = _profile_identity(
             hmc, atom, profile, parent, system, require_parent=True
         )
-        if observed.casefold() != uuid.casefold():
+        if resource_uuid_key(observed) != resource_uuid_key(uuid):
             raise ValueError("Conflicting contained profile")
         name, _ = _profile_fields(profile)
         if name in names:
@@ -777,7 +805,10 @@ async def _profile_parent(hmc: HMCClient, uuid: str, system: str) -> bool:
     except HMCError:
         # Only local evidence is optional. Request and session errors must propagate.
         return False
-    return any((row.uuid or "").casefold() == uuid.casefold() for row, _ in rows)
+    key = resource_uuid_key(uuid)
+    return any(
+        row.uuid is not None and resource_uuid_key(row.uuid) == key for row, _ in rows
+    )
 
 
 async def _profile(
@@ -820,10 +851,11 @@ async def _select_partition(
             "Incomplete partition names. Refresh inventory before selecting a name."
         )
     if is_uuid(selector):
+        key = resource_uuid_key(selector)
         matches = [
             item
             for item in rows
-            if (item[0].uuid or "").casefold() == selector.casefold()
+            if item[0].uuid is not None and resource_uuid_key(item[0].uuid) == key
         ]
         if not matches:
             raise ValueError(
@@ -913,7 +945,7 @@ def _partition_detail(
     element, resource = observed
     try:
         _check_partition_resource(resource)
-        entry = flatten(element, resource)
+        entry = _inventory_entry(element, resource, "PartitionUUID")
         observed_uuid = _partition_uuid(entry, resource)
     except ValueError as error:
         raise HMCError(

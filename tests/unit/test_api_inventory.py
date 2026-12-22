@@ -17,6 +17,7 @@ from conftest import (
     mock_system_summaries,
 )
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 from ssh_streams import bounded_connection
 
 from hmcpctl import api, xmlutil
@@ -537,6 +538,21 @@ async def test_partial_partition_inventory(mock_hmc, operation, case):
     async with client() as hmc:
         with pytest.raises(api.HMCError):
             await operation(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize("value", VALID_UUIDS + INVALID_UUIDS)
+async def test_identity_requires_valid_corroboration(mock_hmc, value):
+    fleet(mock_hmc)
+    expected = value.lower() if value in VALID_UUIDS else MIXED
+    row = partition(f"<PartitionUUID>{value}</PartitionUUID>").replace(LPAR, expected)
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, text=feed(row))
+    async with client() as hmc:
+        if value in VALID_UUIDS:
+            listing = await api.list_lpars(hmc, SYSTEM)
+            assert listing.entries[0].uuid == expected
+        else:
+            with pytest.raises(api.HMCError):
+                await api.list_lpars(hmc, SYSTEM)
 
 
 @pytest.mark.parametrize("case", ["partition", "atom", "scalar"])
@@ -2420,7 +2436,7 @@ async def test_stale_link_failure_ends_confirmation(mock_hmc, operation, status)
 
 
 @pytest.mark.parametrize(
-    "case", ["depth", "self", "parent", "duplicate", "metadata", "count"]
+    "case", ["depth", "self", "parent", "duplicate", "metadata", "padding", "count"]
 )
 async def test_rejected_profile_feed_precedes_conversion(mock_hmc, monkeypatch, case):
     fleet(mock_hmc, "<DefaultProfileName>saved</DefaultProfileName>")
@@ -2439,6 +2455,8 @@ async def test_rejected_profile_feed_precedes_conversion(mock_hmc, monkeypatch, 
         xml = xml.replace(LPAR, OFFLINE)
     elif case == "duplicate":
         xml += xml
+    elif case == "padding":
+        xml = xml.replace("</id>", " </id>")
     elif case == "metadata":
         xml = xml.replace(f"<AtomID>{PROFILE}", f"<AtomID>{OFFLINE}")
     else:

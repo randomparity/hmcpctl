@@ -9,9 +9,10 @@ from typing import Any, Literal
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 from hmcpctl._api_adapter_evidence import prove_empty
-from hmcpctl._api_inventory import _check_identity
+from hmcpctl._api_inventory import _check_identity, _inventory_entry
 from hmcpctl._api_lifecycle import mutation_target
-from hmcpctl._api_xml import created_document, flatten, observed_feed, scalar
+from hmcpctl._api_xml import created_document, observed_feed, scalar
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import _one
 from hmcpctl.client.inventory import number
@@ -87,7 +88,7 @@ def _entry(
     acknowledgement: bool = False,
 ) -> _Row:
     check_adapter_owner(resource, target)
-    row = flatten(element, resource)
+    row = _inventory_entry(element, resource, "AdapterUUID")
     if not isinstance(row.get("Resource"), dict):
         raise HMCError("Missing client adapter resource. Refresh inventory.")
     if acknowledgement and row["UUID"] is None:
@@ -236,10 +237,13 @@ async def _correlate(
     except (HMCError, ValueError):
         return None
     expected = adapters._network_identity(response)
+    if expected is not None:
+        expected = resource_uuid_key(expected)
     candidates = []
     for row in rows:
         identity = _identity(row)
-        if identity.uuid in baseline or expected and identity.uuid != expected:
+        key = resource_uuid_key(identity.uuid)
+        if key in baseline or expected and key != expected:
             continue
         if _matches(identity, spec) and _consistent(response, identity):
             candidates.append(row)

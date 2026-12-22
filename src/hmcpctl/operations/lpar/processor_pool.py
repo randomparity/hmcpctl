@@ -6,8 +6,8 @@ import xml.etree.ElementTree as ET  # nosec B405 - the client supplies defused X
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import (
     LparResources,
@@ -51,7 +51,7 @@ def pool_source(document: ET.Element, uuid: str) -> PoolSource:
     observed = sharing_observation(
         document, (_CONFIG_ID, _CURRENT_ID, _UNITS, _DESIRED)
     )
-    if UUID(observed["uuid"]) != UUID(uuid):
+    if resource_uuid_key(observed["uuid"]) != resource_uuid_key(uuid):
         raise ValueError("Pool assignment read a different partition identity")
     fields = observed["requested"]
     configured = int(bounded_processor_number(fields[_CONFIG_ID], whole=True))
@@ -148,11 +148,18 @@ async def assignment_readback(
         system, actual, _ = await read_selected_pool(
             hmc, assignment.system, target.pool_id
         )
-        if system != assignment.system or UUID(actual.uuid) != UUID(target.uuid):
+        if (resource_uuid_key(system), resource_uuid_key(actual.uuid)) != (
+            resource_uuid_key(assignment.system),
+            resource_uuid_key(target.uuid),
+        ):
             membership = "mismatched"
         elif actual.assigned_partition_uuids is not None:
-            members = {UUID(member) for member in actual.assigned_partition_uuids}
-            membership = "matched" if UUID(uuid) in members else "mismatched"
+            members = {
+                resource_uuid_key(member) for member in actual.assigned_partition_uuids
+            }
+            membership = (
+                "matched" if resource_uuid_key(uuid) in members else "mismatched"
+            )
     except HMCTLSFingerprintError:
         raise
     except (HMCError, ValueError, LookupError):

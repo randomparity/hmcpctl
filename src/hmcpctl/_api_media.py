@@ -8,6 +8,7 @@ from typing import Any
 from hmcpctl import _api_storage_mutations as storage
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_storage_mutations import StorageMutationResult
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client import client_storage as wire
 from hmcpctl.client import inventory
 from hmcpctl.client.client_optical_media import _optical_failure_note
@@ -28,7 +29,6 @@ from hmcpctl.operations.lpar.ownership import (
 from hmcpctl.operations.storage import iso_upload, optical
 from hmcpctl.operations.storage.iso_upload import StorageUploadResult
 from hmcpctl.operations.storage.resources import selected_group
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.vios_optical import MEDIA_NAME
 from hmcpctl.xmlutil import ATOM_NS, leaf_text
 
@@ -167,7 +167,8 @@ def _matches(view: storage._View, client: str, media: str) -> list[dict[str, Any
         row
         for row in view.rows
         if leaf_text(_optical(row).get("MediaName")) == media
-        and (wire.mapping_lpar_uuid(row) or "").casefold() == client.casefold()
+        and (linked := wire.mapping_lpar_uuid(row)) is not None
+        and resource_uuid_key(linked) == resource_uuid_key(client)
     ]
 
 
@@ -313,7 +314,7 @@ async def delete_optical_media(
     if known is None:
         raise ValueError("Missing repository. Check the selected volume group.")
     node, resource, rows = inventory.media_document(read, listing, scope, known)
-    listed = next(row for row in listing if row["UUID"] == uuid)
+    listed = storage._listed_group(listing, uuid)
     _check_siblings(node, resource, listed)
     repository, identifier = _remove_image(node, rows, media_name)
     etag = wire._required_etag(read.headers.get("ETag"))

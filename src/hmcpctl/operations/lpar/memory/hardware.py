@@ -6,6 +6,7 @@ from xml.etree.ElementTree import Element  # nosec B405 — type annotations onl
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar_hardware_memory import hardware_memory_pairs
@@ -65,11 +66,16 @@ async def _resource(
         entry = _one(entry, "entry", ATOM_NS)
     if entry is None or entry.tag != f"{{{ATOM_NS}}}entry":
         raise ValueError("Hardware memory detail requires one Atom entry")
-    identity = (_text(_one(entry, "id", ATOM_NS)) or "").removeprefix("urn:uuid:")
+    identifier = _one(entry, "id", ATOM_NS)
+    identity = (
+        (identifier.text or "").removeprefix("urn:uuid:")
+        if identifier is not None and not len(identifier)
+        else ""
+    )
     content = _one(entry, "content", ATOM_NS)
     if (
         not is_uuid(identity)
-        or identity.casefold() != uuid.casefold()
+        or resource_uuid_key(identity) != resource_uuid_key(uuid)
         or content is None
         or len(content) != 1
         or content[0].tag != f"{{{UOM_NS}}}{kind}"

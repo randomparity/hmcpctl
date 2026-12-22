@@ -11,6 +11,7 @@ import httpx
 
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_xml import scalar
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_resolution import system_operating
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_inventory import _check_links
@@ -33,7 +34,7 @@ async def _system_mtms(hmc: HMCClient, target: MutationTarget) -> str:
     if entry is not None:
         _check_links(
             entry,
-            {f"/rest/api/uom/ManagedSystem/{uuid.casefold()}"},
+            {f"/rest/api/uom/ManagedSystem/{resource_uuid_key(uuid)}"},
             hmc._rest_base_url,
         )
     inventory._managed_entry(entry, node, uuid)
@@ -52,7 +53,7 @@ async def _cli_system(hmc: HMCClient, target: MutationTarget) -> str:
     summary = inventory._select_system_summary(summaries, target.system)
     if (
         not summary
-        or summary["UUID"].casefold() != uuid.casefold()
+        or resource_uuid_key(summary["UUID"]) != resource_uuid_key(uuid)
         or not system_operating(summary.get("State"))
     ):
         raise ValueError("Changed managed system summary")
@@ -87,7 +88,7 @@ async def _check_partition(
     if (
         name != target.name
         or number != str(target.number)
-        or uuid.casefold() != target.uuid.casefold()
+        or resource_uuid_key(uuid) != resource_uuid_key(target.uuid)
         or state != "Not Activated"
         or applied != "1"
     ):
