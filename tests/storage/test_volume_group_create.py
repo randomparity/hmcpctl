@@ -16,6 +16,7 @@ from storage.volume_group_fixtures import (
     DISK,
     GROUP,
     GROUPS,
+    SYSTEM,
     VIOS,
     VIOS_PATH,
     capture,
@@ -156,16 +157,52 @@ async def test_create_fails_closed_without_writing(mock_hmc, case):
     assert not put.called
 
 
+def _groups_with_system(system):
+    link = f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{system}"/>'
+    return feed(
+        GROUPS,
+        capture("rest-volume-group").replace("<FreeSpace ", link + "<FreeSpace "),
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_rejects_conflicting_group_system_in_put_response(mock_hmc):
+    put = _serve(mock_hmc, eligible_vios())
+    put.respond(200, text=_groups_with_system(OTHER_GROUP))
+
+    with pytest.raises(
+        HMCError, match="may have been applied.*Conflicting VolumeGroup parent"
+    ):
+        await _create([DISK])
+
+    assert put.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "resource"),
+    [
+        (204, "", None),
+        (202, "<JobResponse><JobID>job-1</JobID></JobResponse>", "JobResponse"),
+        (200, _groups_with_system(SYSTEM.upper()), "VolumeGroup"),
+    ],
+)
+async def test_create_accepts_put_acknowledgements(mock_hmc, status, body, resource):
+    put = _serve(mock_hmc, eligible_vios())
+    put.respond(status, text=body)
+
+    result = await _create([DISK])
+
+    assert put.call_count == 1
+    assert (result["ResourceType"] if result else None) == resource
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("readback", [False, True])
 async def test_create_checks_group_system_before_and_after_put(mock_hmc, readback):
     put = _serve(mock_hmc, eligible_vios())
     groups = feed(GROUPS, capture("rest-volume-group"))
-    link = f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{OTHER_GROUP}"/>'
-    conflict = feed(
-        GROUPS,
-        capture("rest-volume-group").replace("<FreeSpace ", link + "<FreeSpace "),
-    )
+    conflict = _groups_with_system(OTHER_GROUP)
     responses = [httpx.Response(200, text=conflict)]
     if readback:
         put.respond(503)

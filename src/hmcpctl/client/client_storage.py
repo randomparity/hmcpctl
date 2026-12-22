@@ -885,6 +885,14 @@ class StorageMixin:
             ),
         )
         entries = parse_hmc_feed(resp, path) if resp else []
+        groups = [row for row in entries if row["ResourceType"] == "VolumeGroup"]
+        try:
+            volume_group_lifecycle.group_system(groups, system)
+        except (HMCError, ValueError) as exc:
+            raise HMCError(
+                f"create_volume_group may have been applied: {exc} "
+                "Do not retry until the volume group is verified."
+            ) from exc
         return entries[0] if entries else None
 
     async def create_virtual_disk(
