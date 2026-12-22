@@ -235,14 +235,24 @@ async def _rest_owners(call, inputs: NetworkInputs):
     current = network_rest.owners(
         inputs.system_name, system, inputs.lpar_name, lpars, vioses
     )
-    before = _saved_owners(inputs, system, lpars, vioses)
+    return _saved_owners(inputs, system, lpars, vioses), current
+
+
+def _check_saved_adapters(
+    inputs: NetworkInputs, before: network_rest.Owners, unreadable: list[str]
+) -> None:
+    invalid = False
     for row in inputs.rest_reads:
         tool = row["tool"]
-        if kind := _storage_kind(tool):
-            network_rest.adapters(row.get("data"), kind, before)
-        elif tool in _ADDS:
-            network_rest.created(row.get("data"), _ADDS[tool], before)
-    return before, current
+        try:
+            if kind := _storage_kind(tool):
+                network_rest.adapters(row.get("data"), kind, before)
+            elif tool in _ADDS:
+                network_rest.created(row.get("data"), _ADDS[tool], before)
+        except ValueError:
+            invalid = True
+    if invalid:
+        unreadable.append("Could not verify saved paired REST ownership")
 
 
 async def _compare_adapter(
@@ -293,16 +303,23 @@ async def _compare_adapters(
         if kind in network_rest.REMOTE_FIELDS:
             paired.append(kind)
         else:
-            await _compare_adapter(call, inputs, kind, findings)
+            try:
+                await _compare_adapter(call, inputs, kind, findings)
+            except StateUnreadable as error:
+                unreadable.append(str(error))
     if not paired and not inputs.rest_reads:
         return
     try:
         owners = await _rest_owners(call, inputs)
-        for kind in paired:
-            await _compare_adapter(call, inputs, kind, findings, owners=owners)
     except ValueError:
-        # Keep independent Ethernet, label and mapping findings visible.
         unreadable.append("Could not verify paired REST ownership")
+        return
+    _check_saved_adapters(inputs, owners[0], unreadable)
+    for kind in paired:
+        try:
+            await _compare_adapter(call, inputs, kind, findings, owners=owners)
+        except ValueError:
+            unreadable.append(f"Could not verify {kind} REST ownership")
 
 
 async def _network_inventory(

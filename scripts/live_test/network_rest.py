@@ -22,32 +22,48 @@ REMOTE_FIELDS = {
 SYSTEM = "ManagedSystem"
 CLIENT = "LogicalPartition"
 VIOS = "VirtualIOServer"
-_RESOURCE_FIELDS = {
-    "Metadata",
-    "Atom",
-    "AtomID",
-    "AdapterUUID",
+_COMMON = {
+    "UUID",
+    "uuid",
+    "ResourceType",
+    "SystemName",
+    "SystemUUID",
+    "ManagedSystemUUID",
+    "AssociatedManagedSystem",
+}
+_ENTRY = _COMMON | {"link", "Resource"}
+_STORAGE_ENTRY = _ENTRY | {"paired_identity"}
+_RESOURCE = _COMMON | {"Metadata"}
+_PARTITION = _RESOURCE | {
     "PartitionUUID",
     "PartitionType",
     "PartitionName",
     "PartitionID",
     "PartitionState",
+}
+_ADAPTER = _RESOURCE | {
+    "AdapterUUID",
     "AdapterType",
+    "PartitionUUID",
     "LocalPartitionID",
     "VirtualSlotNumber",
     "ConnectingPartition",
-    "WWPNs",
-    *REMOTE_FIELDS[SCSI],
-    *REMOTE_FIELDS[FC],
 }
-_OWNER_FIELDS = _RESOURCE_FIELDS | {
-    "UUID",
-    "uuid",
-    "SystemName",
-    "SystemUUID",
-    "ManagedSystemUUID",
-    "AssociatedManagedSystem",
-    "ResourceType",
+_RESOURCE_FIELDS = {
+    SYSTEM: _RESOURCE,
+    CLIENT: _PARTITION,
+    VIOS: _PARTITION,
+    SCSI: _ADAPTER | set(REMOTE_FIELDS[SCSI]),
+    FC: _ADAPTER | {"WWPNs", *REMOTE_FIELDS[FC]},
+}
+_OWNER_FIELDS = _STORAGE_ENTRY.union(*_RESOURCE_FIELDS.values()) | {
+    "PortVLANID",
+    "Atom",
+    "AtomID",
+    "remote_partition_id",
+    "remote_slot",
+    "remote_vios_uuid",
+    "wwpns",
     "text",
     "href",
     "value",
@@ -123,12 +139,13 @@ def _related(value: object, kind: str, parents: tuple[tuple[str, str], ...]) -> 
     return _path(link.get("href"), kind, parents)
 
 
-def _container(value: object, child: str) -> Mapping:
-    container = _mapping(value)
-    _attributes(container)
-    if container.keys() & _OWNER_FIELDS - {child}:
-        raise ValueError("Misplaced REST metadata value")
-    return container
+def _at_position(value: object, allowed: set[str]) -> Mapping[str, Any]:
+    """Check known claims here, leaving unrelated resource subtrees alone."""
+    fields = _mapping(value)
+    _attributes(fields)
+    if fields.keys() & (_OWNER_FIELDS - allowed):
+        raise ValueError("Misplaced REST ownership field")
+    return fields
 
 
 def _identity(entry: Mapping, resource: Mapping, kind: str) -> str:
@@ -140,9 +157,9 @@ def _identity(entry: Mapping, resource: Mapping, kind: str) -> str:
         raise ValueError("Wrong REST resource kind")
     if "uuid" in entry:
         _same(entry["uuid"], identity)
-    metadata = _container(resource.get("Metadata", {}), "Atom")
+    metadata = _at_position(resource.get("Metadata", {}), {"Atom"})
     raw_atom = metadata.get("Atom", {})
-    atom = _container({} if raw_atom == "" else raw_atom, "AtomID")
+    atom = _at_position({} if raw_atom == "" else raw_atom, {"AtomID"})
     if "AtomID" in atom:
         _same(_text(atom["AtomID"]), identity)
     _resource_identity(resource, identity, kind)
@@ -177,10 +194,12 @@ def _entry(
     data: object, kind: str, system_name: str, parents: tuple[tuple[str, str], ...]
 ):
     entry = _mapping(data)
-    resource = _mapping(entry.get("Resource", entry))
-    if entry is not resource and entry.keys() & _RESOURCE_FIELDS:
-        raise ValueError("REST ownership outside resource")
-    _attributes(resource)
+    allowed = _STORAGE_ENTRY if kind in REMOTE_FIELDS else _ENTRY
+    if "Resource" in entry:
+        _at_position(entry, allowed)
+        resource = _at_position(entry["Resource"], _RESOURCE_FIELDS[kind])
+    else:
+        resource = _at_position(entry, allowed | _RESOURCE_FIELDS[kind])
     identity = _identity(entry, resource, kind)
     if entry.get("link") is not None:
         _same(_path(entry["link"], kind, parents), identity)
@@ -208,6 +227,8 @@ def system_identity(data: object, name: str) -> str:
 
 def _partition(data: object, kind: str, name: str, system: str):
     identity, fields = _entry(data, kind, name, ((SYSTEM, system),))
+    if "PartitionState" in fields:
+        _text(fields["PartitionState"])
     roles = ("Virtual IO Server",) if kind == VIOS else PARTITION_TYPES
     if "PartitionType" in fields and _text(fields["PartitionType"]) not in roles:
         raise ValueError("Wrong REST partition role")
@@ -238,7 +259,7 @@ def _inactive(fields: Mapping) -> None:
 
 
 def _members(data: object) -> list:
-    envelope = _mapping(data)
+    envelope = _at_position(data, set())
     rows = envelope.get("entries")
     if not isinstance(rows, list) or envelope.get("unreadable_systems") != []:
         raise ValueError("Incomplete REST partition inventory")
@@ -277,11 +298,19 @@ def owners(
     )
 
 
+def _local(fields: Mapping, scope: Owners | None) -> None:
+    if "PartitionUUID" in fields:
+        if scope is None:
+            raise ValueError("Cannot verify a client without scoped owners")
+        _same(_text(fields["PartitionUUID"]), scope.client)
+    if "LocalPartitionID" in fields:
+        local = _number(fields["LocalPartitionID"])
+        if scope and local != scope.number:
+            raise ValueError("Wrong REST adapter client")
+
+
 def _remote(fields: Mapping, kind: str, scope: Owners | None) -> None:
     partition, slot = REMOTE_FIELDS[kind]
-    other = FC if kind == SCSI else SCSI
-    if fields.keys() & set(REMOTE_FIELDS[other]) or kind == SCSI and "WWPNs" in fields:
-        raise ValueError("Conflicting REST adapter fields")
     number = _number(fields[partition]) if partition in fields else None
     if scope is not None and number is not None and number not in scope.servers:
         raise ValueError("Unknown REST VIOS number")
@@ -323,12 +352,7 @@ def _adapter(entry: Mapping, kind: str, scope: Owners | None) -> tuple[str, dict
         raise ValueError("Adapter reuses an owner UUID")
     if _text(fields.get("AdapterType", "Client")) != "Client":
         raise ValueError("Wrong REST adapter role")
-    if (
-        scope
-        and "LocalPartitionID" in fields
-        and _number(fields["LocalPartitionID"]) != scope.number
-    ):
-        raise ValueError("Wrong REST adapter client")
+    _local(fields, scope)
     _remote(fields, kind, scope)
     _projection(entry, fields, kind)
     normalized = dict(fields)

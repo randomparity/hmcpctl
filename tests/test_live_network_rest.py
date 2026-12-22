@@ -621,6 +621,20 @@ _METADATA = f"<Atom><AtomID>{MIXED.lower()}</AtomID></Atom>"
         ),
         ("</Metadata>", f'</Metadata><uuid ksv="V1_2_0">{FOREIGN}</uuid>', False),
         ("</Metadata>", f'</Metadata><uuid ksv="V1_2_0">{MIXED.upper()}</uuid>', True),
+        ("</Metadata>", f"</Metadata><PartitionUUID>{FOREIGN}</PartitionUUID>", False),
+        (
+            "</Metadata>",
+            f'</Metadata><PartitionUUID ksv="V1_2_0">{LPAR_ID}</PartitionUUID>',
+            True,
+        ),
+        ("</Metadata>", f"</Metadata><AtomID>{FOREIGN}</AtomID>", False),
+        ("</Metadata>", "</Metadata><PortVLANID>1</PortVLANID>", False),
+        (
+            "</Metadata>",
+            "</Metadata><PortVLANID>1</PortVLANID><PortVLANID>3</PortVLANID>",
+            False,
+        ),
+        ("</Metadata>", f"</Metadata><Atom><AtomID>{FOREIGN}</AtomID></Atom>", False),
         ("<AdapterType ", '<AdapterType AdapterType="Server" ', False),
         ("<Atom>", f'<Atom AtomID="{FOREIGN}">', False),
         (_METADATA, f'<Atom ksv="V1_2_0">{FOREIGN}</Atom>', False),
@@ -658,6 +672,9 @@ async def test_registered_adapter_identity_and_metadata(
     if valid:
         assert await _recover(hmc, [baseline, add]) == []
     else:
+        with monkeypatch.context() as patch:
+            await _run(patch, hmc)
+        assert ADD_TOOL[kind] not in hmc.mutations()
         with pytest.raises(recovery.StateUnreadable):
             await _recover(FakeHMC(), [baseline])
         with pytest.raises(recovery.StateUnreadable):
@@ -732,3 +749,167 @@ async def test_unreadable_owner_keeps_independent_drift(unreadable):
         "ClientNetworkAdapter off its baseline",
         "vFC group label left",
     ]
+
+
+def _complete_observation(kind):
+    hmc = FakeHMC()
+    if kind in STORAGE:
+        entry = _client(kind)
+        entry["Resource"].update(PartitionUUID=LPAR_ID, AdapterUUID=MIXED)
+        row = _row(f"hmc_list_adapters ({kind}, after add)", [entry])
+    elif kind == "ManagedSystem":
+        entry = {"UUID": SYSTEM_ID, "Resource": {}}
+        row = _row("hmc_get_system", entry)
+    elif kind == "LogicalPartition":
+        listing = hmc._hmc_list_lpars({})[1]
+        entry = listing["entries"][0]
+        entry["Resource"].update(
+            PartitionUUID=LPAR_ID,
+            PartitionState="not activated",
+            PartitionType="AIX/Linux",
+        )
+        row = _row("hmc_list_lpars (paired owners)", listing)
+    else:
+        listing = hmc._hmc_list_vios({})[1]
+        entry = listing["entries"][0]
+        entry["Resource"].pop("TrunkAdapters", None)
+        entry["Resource"].update(
+            PartitionUUID=VIOS_ID,
+            PartitionState="running",
+            PartitionType="Virtual IO Server",
+        )
+        row = _row("hmc_list_vios (trunk adapters)", listing)
+    identity = entry["UUID"]
+    entry["link"] = f"{UOM}/{kind}/{identity}"
+    resource = entry["Resource"]
+    resource["Metadata"] = {"Atom": {"AtomID": identity}}
+    for target in (entry, resource):
+        target.update(
+            UUID=identity,
+            uuid=identity.lower(),
+            ResourceType=kind,
+            SystemName=SYSTEM,
+            SystemUUID=SYSTEM_ID,
+            ManagedSystemUUID=SYSTEM_ID,
+            AssociatedManagedSystem={"href": FRAME},
+        )
+    return row, entry
+
+
+_ROLES = ("ManagedSystem", "LogicalPartition", "VirtualIOServer", *STORAGE)
+
+
+def _positions(entry):
+    fields = entry["Resource"]
+    metadata = fields["Metadata"]
+    return [entry, fields, metadata, metadata["Atom"]]
+
+
+def _known_claims():
+    claims = {"text", "href", "value", "PortVLANID"}
+    for kind in _ROLES:
+        _, entry = _complete_observation(kind)
+        for position in _positions(entry):
+            claims.update(position)
+        claims.update(entry.get("paired_identity", {}))
+    return claims
+
+
+@pytest.mark.parametrize("kind", _ROLES)
+async def test_ownership_positions(kind):
+    row, entry = _complete_observation(kind)
+    positions = _positions(entry)
+    if kind in STORAGE:
+        positions.append(entry["paired_identity"])
+    if kind in ("LogicalPartition", "VirtualIOServer"):
+        positions.append(row["data"])
+    assert await _recover(FakeHMC(), [row]) == []
+    claims = _known_claims()
+    for position in positions:
+        for key in sorted(claims - position.keys()):
+            position[key] = FOREIGN
+            with pytest.raises(recovery.StateUnreadable):
+                await _recover(FakeHMC(), [row])
+            del position[key]
+
+
+@pytest.mark.parametrize("kind", _ROLES)
+async def test_ownership_attributes(kind):
+    row, entry = _complete_observation(kind)
+    positions = _positions(entry)
+    if kind in ("LogicalPartition", "VirtualIOServer"):
+        positions.append(row["data"])
+    for position in positions:
+        position["@attrs"] = {"ksv": "V1_2_0"}
+        assert await _recover(FakeHMC(), [row]) == []
+        for key in sorted(_known_claims()):
+            position["@attrs"] = {key: FOREIGN}
+            with pytest.raises(recovery.StateUnreadable):
+                await _recover(FakeHMC(), [row])
+        del position["@attrs"]
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+async def test_sparse_owner_controls(kind):
+    baseline = [{"UUID": MIXED, "Resource": {"VirtualSlotNumber": "7"}}]
+    hmc = FakeHMC()
+    _supply_listing(hmc, kind, baseline)
+    rows = [
+        _row("hmc_get_system", {"UUID": SYSTEM_ID}),
+        _row("hmc_get_lpar", {"UUID": LPAR_ID}),
+        _row(f"hmc_list_adapters ({kind}, baseline)", baseline),
+    ]
+    assert await _recover(hmc, rows) == []
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize("fault", ["add", "later", "baseline", "current"])
+async def test_each_adapter_retains_independent_residue(kind, fault):
+    hmc = FakeHMC()
+    rows = []
+    bad = _client(kind)
+    bad["Resource"]["AdapterType"] = "Server"
+    for adapter in STORAGE:
+        original = hmc._hmc_list_adapters({"adapter_type": adapter})[1]
+        if fault == "baseline" and kind == adapter:
+            original = [bad]
+        rows.append(_row(f"hmc_list_adapters ({adapter}, baseline)", original))
+        hmc.adapters[adapter][MIXED] = {"VirtualSlotNumber": "9"}
+    if fault == "add":
+        rows.append(_row(f"{ADD_TOOL[kind]} (paired)", bad))
+    elif fault == "later":
+        rows.append(_row(f"hmc_list_adapters ({kind}, after add)", [bad]))
+    elif fault == "current":
+        _supply_listing(hmc, kind, [bad])
+    with pytest.raises(recovery.StateUnreadable, match="REST ownership") as caught:
+        await _recover(hmc, rows)
+    assert {f.what for f in caught.value.findings} == {
+        f"{adapter} off its baseline"
+        for adapter in STORAGE
+        if adapter != kind or fault in ("add", "later")
+    }
+    assert not hmc.mutations()
+
+
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+async def test_unselected_partition_state(kind):
+    row, _ = _complete_observation(kind)
+    fields = {"PartitionName": "other", "PartitionID": "5", "PartitionState": "running"}
+    row["data"]["entries"].append({"UUID": FOREIGN, "Resource": fields})
+    assert await _recover(FakeHMC(), [row]) == []
+    fields["PartitionState"] = ["running", "not activated"]
+    with pytest.raises(recovery.StateUnreadable):
+        await _recover(FakeHMC(), [row])
+
+
+async def test_unreadable_sibling_does_not_hide_paired_residue():
+    hmc = FakeHMC()
+    rows = [_row("hmc_list_adapters (ClientNetworkAdapter, baseline)", "bad")]
+    for kind in STORAGE:
+        rows.append(_row(f"hmc_list_adapters ({kind}, baseline)", []))
+        hmc.adapters[kind][MIXED] = {"VirtualSlotNumber": "9"}
+    with pytest.raises(recovery.StateUnreadable) as caught:
+        await _recover(hmc, rows)
+    assert {f.what for f in caught.value.findings} == {
+        f"{kind} off its baseline" for kind in STORAGE
+    }
