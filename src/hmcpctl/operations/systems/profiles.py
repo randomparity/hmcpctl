@@ -199,14 +199,45 @@ def _link_key(href):
     return origin + prefix + "/".join(parts)
 
 
+def _href_fields(association: dict) -> list[dict]:
+    """XML attributes move under @attrs when an element also has children."""
+    fields = []
+    nodes = [association]
+    if "link" in association:
+        nodes.append(association["link"])
+    for node in nodes:
+        if not isinstance(node, dict) or not isinstance(node.get("@attrs", {}), dict):
+            raise TypeError("native profile association link is malformed")
+        refs = [ref for ref in (node, node.get("@attrs", {})) if "href" in ref]
+        if node is not association and not refs:
+            raise ValueError("native profile link lacks href")
+        fields.extend(refs)
+    return fields
+
+
+def _association_href(association: dict) -> str | None:
+    href = None
+    for ref in _href_fields(association):
+        value = ref["href"]
+        if (
+            not isinstance(value, str)
+            or not value.isprintable()
+            or any(c.isspace() for c in value)
+        ):
+            raise ValueError("native profile link contains invalid characters")
+        if href is not None and _link_key(href) != _link_key(value):
+            raise ValueError("native profile association references are conflicting")
+        href = value
+    return href
+
+
 def _evidence(resource):
     result = deepcopy(resource)
     for field in ("AssociatedPartition", "AssociatedPartitionProfile"):
         association = result.get(field)
         if isinstance(association, dict):
-            for ref in (association, association.get("link")):
-                if isinstance(ref, dict) and "href" in ref:
-                    ref["href"] = _link_key(ref["href"])
+            for ref in _href_fields(association):
+                ref["href"] = _link_key(ref["href"])
     return result
 
 
@@ -230,19 +261,8 @@ def _profile_parent(
     association = profile["Resource"]["AssociatedPartition"]
     if not isinstance(association, dict):
         raise TypeError("native profile parent is malformed")
-    href = association.get("href")
-    if "link" in association:
-        link = association["link"]
-        if not isinstance(link, dict):
-            raise TypeError("native profile parent reference is malformed")
-        if "href" in association and _link_key(href) != _link_key(link.get("href")):
-            raise ValueError("native profile parent references are conflicting")
-        href = link.get("href")
-    if (
-        not isinstance(href, str)
-        or not href.isprintable()
-        or any(c.isspace() for c in href)
-    ):
+    href = _association_href(association)
+    if href is None:
         raise ValueError("native profile link contains invalid characters")
     u = urlsplit(href)
     paths = {
@@ -700,22 +720,9 @@ def _associated(hmc, resource, member):
     raw = resource.get("AssociatedPartitionProfile", {})
     if not isinstance(raw, dict):
         raise TypeError("native profile association is malformed")
-    href = raw.get("href")
-    if "link" in raw:
-        link = raw["link"]
-        if not isinstance(link, dict):
-            raise TypeError("native profile association link is malformed")
-        if "href" in raw and _link_key(href) != _link_key(link.get("href")):
-            raise ValueError("native profile association references are conflicting")
-        href = link.get("href")
-    elif "href" not in raw:
+    href = _association_href(raw)
+    if href is None:
         return None
-    if (
-        not isinstance(href, str)
-        or not href.isprintable()
-        or any(c.isspace() for c in href)
-    ):
-        raise ValueError("native profile link contains invalid characters")
     u = urlsplit(href)
     ident = u.path.rsplit("/", 1)[-1]
     paths = {

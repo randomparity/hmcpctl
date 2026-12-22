@@ -1846,3 +1846,45 @@ def test_activation_uses_validated_identity_for_old_and_new_witnesses(system_pro
     assert not ops._new_witness(h, m, before, after)
     before["resource"].pop("AssociatedPartitionProfile")
     assert ops._new_witness(h, m, before, after)
+
+
+@pytest.mark.parametrize("field", ["AssociatedPartition", "AssociatedPartitionProfile"])
+@pytest.mark.parametrize("conflict", [True, False])
+def test_parsed_dual_profile_references_must_agree(system_profiles, field, conflict):
+    from resource_uuid_cases import MIXED
+
+    from hmcpctl.xmlutil import parse_feed
+
+    h, _, _, _ = system_profiles
+    kind = (
+        "LogicalPartition"
+        if field == "AssociatedPartition"
+        else "LogicalPartitionProfile"
+    )
+    prefix = f"https://hmc.test/rest/api/uom/{kind}/"
+
+    def parsed(outer, nested):
+        return parse_feed(
+            f'<Resource><{field} href="{prefix}{outer}">'
+            f'<link href="{prefix}{nested}"/></{field}></Resource>'
+        )[0]
+
+    entry = parsed(L if conflict else MIXED, MIXED.upper())
+
+    def validate():
+        if field == "AssociatedPartition":
+            ops._profile_parent(entry, MIXED, S, h, "LogicalPartition")
+        else:
+            member = SimpleNamespace(resource_type="LogicalPartition", partition_uuid=L)
+            return ops._associated(h, entry["Resource"], member)
+
+    if conflict:
+        with pytest.raises(ValueError, match="conflicting"):
+            validate()
+    else:
+        observed = validate()
+        if field == "AssociatedPartitionProfile":
+            assert observed == MIXED.upper()
+        other = parsed(MIXED.upper(), MIXED.lower())
+        assert ops._evidence(entry["Resource"]) == ops._evidence(other["Resource"])
+        assert entry["Resource"][field]["@attrs"]["href"] == prefix + MIXED
