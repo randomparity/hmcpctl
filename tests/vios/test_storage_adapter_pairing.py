@@ -6,6 +6,7 @@ adapters; every identifier here is synthetic.
 
 from __future__ import annotations
 
+from collections import UserString
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -202,7 +203,10 @@ def _foreign() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [None, _other_uuid(), _foreign()])
+@pytest.mark.parametrize(
+    "answer",
+    [None, _other_uuid(), _foreign(), dict(_vscsi(), UUID=UserString(ADAPTER))],
+)
 async def test_get_adapter_refuses_a_different_foreign_or_empty_answer(
     answer: Any,
 ) -> None:

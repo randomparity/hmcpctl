@@ -384,7 +384,9 @@ async def test_uuid_case_is_not_identity_drift(context):
 async def test_invalid_baseline_binding_refuses_before_write(context, change):
     before = deepcopy(context[2])
     if change == "duplicate-uuid":
-        before.append(deepcopy(before[0]))
+        before.append(
+            dict(before[0], UUID=TARGET.upper(), Resource={"VirtualSlotNumber": "6"})
+        )
     elif change == "duplicate-slot":
         before[1]["Resource"]["VirtualSlotNumber"] = "4"
     elif change == "wrong-type":
@@ -553,3 +555,32 @@ async def test_patch_edited_after_construction_is_revalidated_before_transport(c
         )
     context[0].list_system_summaries.assert_not_awaited()
     context[4].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_keeps_parent_request_spelling(context):
+    from resource_uuid_cases import MIXED
+
+    hmc, parent, _before, after, writer, _ = context
+    system = "ae" + SYSTEM[2:]
+    hmc.list_system_summaries.return_value[0]["UUID"] = system
+    parent["UUID"] = MIXED
+    after[0]["UUID"] = TARGET.upper()
+    result = await adapters.update_network_adapter(
+        hmc,
+        MIXED,
+        TARGET.upper(),
+        ClientNetworkAdapterPatch(qos_priority=0),
+        system_name_or_uuid=system.upper(),
+        exclusive_writer_window=True,
+    )
+    writer.assert_awaited_once()
+    assert result.verification.status == "verified"
+    hmc.list_logical_partitions.assert_awaited_with(system.upper())
+    hmc.get_logical_partition.assert_awaited_with(MIXED)
+    hmc.list_adapters.assert_awaited_with(MIXED, "ClientNetworkAdapter")
+    assert (result.system_uuid, result.lpar_uuid, result.adapter_uuid) == (
+        system,
+        MIXED.lower(),
+        TARGET,
+    )

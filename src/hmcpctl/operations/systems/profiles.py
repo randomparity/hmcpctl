@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 import asyncssh
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
+from hmcpctl._resource_uuid import resource_uuid_key
+
 from ...client.core import HMCClient
 from ...errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
 from ...jobs import (
@@ -171,6 +173,57 @@ class _RestInterrupted(Exception):
         self.return_code = code
 
 
+def _link_key(href):
+    if not isinstance(href, str) or "?" in href or "#" in href:
+        return href
+    origin, prefix, path = href.partition("/rest/api/uom/")
+    parts = path.split("/")
+    if (
+        tuple(parts[::2])
+        not in {
+            ("LogicalPartition",),
+            ("VirtualIOServer",),
+            ("ManagedSystem", "LogicalPartition"),
+            ("ManagedSystem", "VirtualIOServer"),
+            ("LogicalPartitionProfile",),
+            ("LogicalPartition", "LogicalPartitionProfile"),
+            ("VirtualIOServer", "LogicalPartitionProfile"),
+        }
+        or len(parts) % 2
+    ):
+        return href
+    ids = parts[1::2]
+    if not all(map(is_uuid, ids)):
+        return href
+    parts[1::2] = map(resource_uuid_key, ids)
+    return origin + prefix + "/".join(parts)
+
+
+def _evidence(resource):
+    result = deepcopy(resource)
+    for field in ("AssociatedPartition", "AssociatedPartitionProfile"):
+        association = result.get(field)
+        if isinstance(association, dict):
+            for ref in (association, association.get("link")):
+                if isinstance(ref, dict) and "href" in ref:
+                    ref["href"] = _link_key(ref["href"])
+    return result
+
+
+def _record_key(record: SystemProfileRecord) -> SystemProfileRecord:
+    return replace(
+        record,
+        members=tuple(
+            replace(
+                member,
+                partition_uuid=resource_uuid_key(member.partition_uuid),
+                profile_uuid=resource_uuid_key(member.profile_uuid),
+            )
+            for member in record.members
+        ),
+    )
+
+
 def _profile_parent(
     profile: dict, parent: str, system: str, hmc: HMCClient, kind: str
 ) -> None:
@@ -182,7 +235,7 @@ def _profile_parent(
         link = association["link"]
         if not isinstance(link, dict):
             raise TypeError("native profile parent reference is malformed")
-        if "href" in association and href != link.get("href"):
+        if "href" in association and _link_key(href) != _link_key(link.get("href")):
             raise ValueError("native profile parent references are conflicting")
         href = link.get("href")
     if (
@@ -204,7 +257,7 @@ def _profile_parent(
         or u.password
         or u.query
         or u.fragment
-        or u.path not in paths
+        or _link_key(u.path) not in map(_link_key, paths)
     ):
         raise ValueError("contained profile parent/destination differs")
 
@@ -223,7 +276,7 @@ def _bounded(raw: str) -> str:
 
 async def _observe(hmc: HMCClient, system: str) -> _Phase:
     entry = await hmc.get_managed_system(system)
-    if not entry or entry.get("UUID") != system:
+    if not entry or resource_uuid_key(entry.get("UUID")) != resource_uuid_key(system):
         raise ValueError("managed-system identity unavailable")
     resource = entry.get("Resource")
     if not isinstance(resource, dict):
@@ -262,11 +315,8 @@ async def _observe(hmc: HMCClient, system: str) -> _Phase:
             if not isinstance(r, dict):
                 raise TypeError("native partition resource is malformed")
             value = _text(r.get("PartitionID"))
-            if (
-                not is_uuid(uuid)
-                or uuid in entries
-                or not re.fullmatch("[1-9][0-9]*", value)
-            ):
+            key = resource_uuid_key(uuid)
+            if key in entries or not re.fullmatch("[1-9][0-9]*", value):
                 raise ValueError("unique current partition UUID/positive ID required")
             ident = int(value)
             if ident in ids:
@@ -286,48 +336,54 @@ async def _observe(hmc: HMCClient, system: str) -> _Phase:
                 if not isinstance(profile["Resource"], dict):
                     raise TypeError("native contained profile resource is malformed")
                 pname = _name(_text(profile["Resource"].get("ProfileName")))
-                pid = profile["UUID"]
-                if not is_uuid(pid) or pname in profile_names or pid in profile_ids:
+                pid = resource_uuid_key(profile["UUID"])
+                if pname in profile_names or pid in profile_ids:
                     raise ValueError("unique contained profile identity required")
                 _profile_parent(profile, uuid, system, hmc, kind)
                 profile_names.add(pname)
                 profile_ids.add(pid)
-            entries[uuid] = {"kind": kind, "entry": e, "profiles": profiles}
+            entries[key] = {"kind": kind, "entry": e, "profiles": profiles}
     return _Phase(system, cli, entries, tuple(sorted(names)))
 
 
 def _stable(phase: _Phase) -> _StableSnapshot:
     members = {}
-    for uuid, e in phase.entries.items():
+    for key, e in phase.entries.items():
         r = e["entry"]["Resource"]
-        members[uuid] = (
+        members[key] = (
             e["kind"],
-            {
-                k: deepcopy(r.get(k))
-                for k in (
-                    "PartitionID",
-                    "PartitionName",
-                    "PartitionState",
-                    "Description",
-                    "DefaultProfileName",
-                    "LastActivatedProfile",
-                    "AssociatedPartitionProfile",
-                    "PartitionMemoryConfiguration",
-                    "PartitionProcessorConfiguration",
-                )
-            },
+            _evidence(
+                {
+                    k: r.get(k)
+                    for k in (
+                        "PartitionID",
+                        "PartitionName",
+                        "PartitionState",
+                        "Description",
+                        "DefaultProfileName",
+                        "LastActivatedProfile",
+                        "AssociatedPartitionProfile",
+                        "PartitionMemoryConfiguration",
+                        "PartitionProcessorConfiguration",
+                    )
+                }
+            ),
             sorted(
                 [
                     (
-                        p["UUID"],
-                        {k: v for k, v in p["Resource"].items() if k != "Metadata"},
+                        resource_uuid_key(p["UUID"]),
+                        _evidence(
+                            {k: v for k, v in p["Resource"].items() if k != "Metadata"}
+                        ),
                     )
                     for p in e["profiles"]
                 ],
                 key=lambda p: p[0],
             ),
         )
-    return _StableSnapshot(phase.system_uuid, phase.cli_name, phase.namespace, members)
+    return _StableSnapshot(
+        resource_uuid_key(phase.system_uuid), phase.cli_name, phase.namespace, members
+    )
 
 
 def _records(raw: str, phase: _Phase) -> tuple[SystemProfileRecord, ...]:
@@ -350,13 +406,13 @@ def _records(raw: str, phase: _Phase) -> tuple[SystemProfileRecord, ...]:
             if not re.fullmatch("[1-9][0-9]*", ident):
                 raise ValueError("positive current partition ID required")
             candidates = [
-                (u, e)
-                for u, e in phase.entries.items()
+                e
+                for e in phase.entries.values()
                 if _text(e["entry"]["Resource"]["PartitionID"]) == ident
             ]
             if len(candidates) != 1:
                 raise ValueError("system-profile member is missing or ambiguous")
-            uuid, e = candidates[0]
+            e = candidates[0]
             matches = [
                 p
                 for p in e["profiles"]
@@ -367,7 +423,7 @@ def _records(raw: str, phase: _Phase) -> tuple[SystemProfileRecord, ...]:
             members.append(
                 SystemProfileMember(
                     e["kind"],
-                    uuid,
+                    e["entry"]["UUID"],
                     int(ident),
                     _text(e["entry"]["Resource"]["PartitionName"]),
                     matches[0]["UUID"],
@@ -445,15 +501,20 @@ def _resolve_pairs(phase: _Phase, pairs) -> tuple[SystemProfileMember, ...]:
         matches = [
             (u, e)
             for u, e in phase.entries.items()
-            if pair.partition in (u, _text(e["entry"]["Resource"]["PartitionName"]))
+            if pair.partition == _text(e["entry"]["Resource"]["PartitionName"])
+            or (is_uuid(pair.partition) and resource_uuid_key(pair.partition) == u)
         ]
         if len(matches) != 1 or matches[0][0] in seen:
             raise ValueError("unique contained partition selector required")
-        uuid, entry = matches[0]
+        key, entry = matches[0]
         profiles = [
             p
             for p in entry["profiles"]
-            if pair.profile in (p["UUID"], _text(p["Resource"]["ProfileName"]))
+            if pair.profile == _text(p["Resource"]["ProfileName"])
+            or (
+                is_uuid(pair.profile)
+                and resource_uuid_key(pair.profile) == resource_uuid_key(p["UUID"])
+            )
         ]
         if len(profiles) != 1:
             raise ValueError("unique contained profile selector required")
@@ -462,14 +523,14 @@ def _resolve_pairs(phase: _Phase, pairs) -> tuple[SystemProfileMember, ...]:
         result.append(
             SystemProfileMember(
                 entry["kind"],
-                uuid,
+                entry["entry"]["UUID"],
                 int(_text(r["PartitionID"])),
                 _text(r["PartitionName"]),
                 profile["UUID"],
                 _text(profile["Resource"]["ProfileName"]),
             )
         )
-        seen.add(uuid)
+        seen.add(key)
     return tuple(result)
 
 
@@ -524,10 +585,11 @@ async def _admit(
     if not selected:
         raise ValueError("nonempty member pairs required")
     union = {
-        m.partition_uuid: m for m in (*(() if old is None else old.members), *selected)
+        resource_uuid_key(m.partition_uuid): m
+        for m in (*(() if old is None else old.members), *selected)
     }
-    for uuid, member in union.items():
-        resource = phase.entries[uuid]["entry"]["Resource"]
+    for key, member in union.items():
+        resource = phase.entries[key]["entry"]["Resource"]
         if "Description" not in resource:
             raise ValueError("authoritative member ownership metadata is missing")
         authorize_lpar_ownership_description(
@@ -543,7 +605,9 @@ async def _admit(
 
 async def _refresh(hmc, before: _Phase):
     after, records = await _inventory(hmc, before.system_uuid)
-    if _stable(before) != _stable(after) or before.records != after.records:
+    if _stable(before) != _stable(after) or list(
+        map(_record_key, before.records)
+    ) != list(map(_record_key, after.records)):
         raise ValueError("system-profile admission changed before effect")
     return after, records
 
@@ -641,7 +705,7 @@ def _associated(hmc, resource, member):
         link = raw["link"]
         if not isinstance(link, dict):
             raise TypeError("native profile association link is malformed")
-        if "href" in raw and href != link.get("href"):
+        if "href" in raw and _link_key(href) != _link_key(link.get("href")):
             raise ValueError("native profile association references are conflicting")
         href = link.get("href")
     elif "href" not in raw:
@@ -666,7 +730,7 @@ def _associated(hmc, resource, member):
         or u.password
         or u.query
         or u.fragment
-        or u.path not in paths
+        or _link_key(u.path) not in map(_link_key, paths)
         or not is_uuid(ident)
     ):
         raise ValueError("current associated-profile destination is ambiguous")
@@ -707,6 +771,13 @@ def _coherent_resources(fact):
     )
 
 
+def _uses_profile(hmc, resource, member):
+    actual = _associated(hmc, resource, member)
+    return actual is not None and resource_uuid_key(actual) == resource_uuid_key(
+        member.profile_uuid
+    )
+
+
 def _new_witness(hmc, member, before, after):
     try:
         old, new = before["resource"], after["resource"]
@@ -716,12 +787,12 @@ def _new_witness(hmc, member, before, after):
             and _optional_profile(old.get("LastActivatedProfile"))
             != member.profile_name
             and before["cli_profile"] != member.profile_name
-            and _associated(hmc, old, member) != member.profile_uuid
+            and not _uses_profile(hmc, old, member)
             and _text(new["PartitionState"]).lower() in {"running", "open firmware"}
             and _optional_profile(new.get("LastActivatedProfile"))
             == after["cli_profile"]
             == member.profile_name
-            and _associated(hmc, new, member) == member.profile_uuid
+            and _uses_profile(hmc, new, member)
             and _coherent_resources(after)
         )
     except (KeyError, TypeError, ValueError, ArithmeticError):
@@ -910,18 +981,17 @@ async def _metadata(
                     rest.error,
                 )
             after, records = await _inventory(hmc, system)
-            expected = {r.name: r for r in initial if r.name != name}
+            expected = {r.name: _record_key(r) for r in initial if r.name != name}
             if action != "delete":
-                expected[desired.name] = desired
-            exact = {r.name: r for r in records} == expected
+                expected[desired.name] = _record_key(desired)
+            exact = {r.name: _record_key(r) for r in records} == expected
             if exact:
                 before_snapshot = _stable(phase)
                 after_snapshot = _stable(after)
                 # Metadata writes may change the namespace, not the system or members.
                 exact = (
-                    before_snapshot.system_uuid == after_snapshot.system_uuid
-                    and before_snapshot.cli_name == after_snapshot.cli_name
-                    and before_snapshot.members == after_snapshot.members
+                    before_snapshot._replace(namespace=after_snapshot.namespace)
+                    == after_snapshot
                 )
             if state == "completed":
                 return _metadata_result(
@@ -1095,7 +1165,8 @@ async def _facts(hmc, phase, members):
 
     result = {}
     for member in members:
-        entry = phase.entries[member.partition_uuid]
+        key = resource_uuid_key(member.partition_uuid)
+        entry = phase.entries[key]
         resource = entry["entry"]["Resource"]
         command = (
             f"lssyscfg -r lpar -m {shlex.quote(phase.cli_name)} --filter "
@@ -1114,22 +1185,23 @@ async def _facts(hmc, phase, members):
         ):
             raise ValueError("independent activation fact has wrong member binding")
         actual = _associated(hmc, resource, member)
-        profiles = [p for p in entry["profiles"] if p["UUID"] == actual]
-        requested = next(
-            (p for p in entry["profiles"] if p["UUID"] == member.profile_uuid), None
+        profiles = {resource_uuid_key(p["UUID"]): p for p in entry["profiles"]}
+        current = (
+            profiles.get(resource_uuid_key(actual)) if actual is not None else None
         )
+        requested = profiles.get(resource_uuid_key(member.profile_uuid))
         if requested is None:
             raise ValueError(
                 "requested contained profile is unavailable during readback"
             )
-        result[member.partition_uuid] = {
+        result[key] = {
             "resource": deepcopy(
                 {k: v for k, v in resource.items() if k not in {"Metadata", "Uptime"}}
             ),
             "cli_profile": rows[0]["curr_profile"],
-            "profile": deepcopy(profiles[0]["Resource"]) if len(profiles) == 1 else {},
-            "profile_uuid": actual,
-            "requested_profile": deepcopy(requested["Resource"]),
+            "profile": _evidence(current["Resource"]) if current else {},
+            "profile_uuid": resource_uuid_key(actual) if actual is not None else None,
+            "requested_profile": _evidence(requested["Resource"]),
         }
     return result
 
@@ -1143,7 +1215,10 @@ def _contrary(hmc, member, fact):
             _text(r["PartitionState"]).lower() in {"running", "open firmware"}
             and name == fact["cli_profile"] == _text(fact["profile"]["ProfileName"])
             and name != member.profile_name
-            and actual == fact["profile_uuid"] != member.profile_uuid
+            and actual is not None
+            and resource_uuid_key(actual)
+            == resource_uuid_key(fact["profile_uuid"])
+            != resource_uuid_key(member.profile_uuid)
             and _coherent_resources(fact)
             and int(_text(r["PartitionMemoryConfiguration"]["CurrentMemory"]))
             != int(_text(fact["requested_profile"]["ProfileMemory"]["DesiredMemory"]))
@@ -1152,31 +1227,31 @@ def _contrary(hmc, member, fact):
         return False
 
 
+def _fact_key(fact):
+    return {**fact, "resource": _evidence(fact["resource"])}
+
+
 def _activation_execution(hmc, members, before, after, state):
-    if any(
-        m.partition_uuid not in before or m.partition_uuid not in after for m in members
-    ):
+    keyed = [(resource_uuid_key(m.partition_uuid), m) for m in members]
+    if any(key not in before or key not in after for key, _ in keyed):
         return "unknown"
-    witnessed = [
-        _new_witness(hmc, m, before[m.partition_uuid], after[m.partition_uuid])
-        for m in members
-    ]
+    witnessed = [_new_witness(hmc, m, before[key], after[key]) for key, m in keyed]
     if state == "completed" and all(witnessed):
         return "complete"
     if (
         state == "failed"
         and any(witnessed)
-        and any(_contrary(hmc, m, after[m.partition_uuid]) for m in members)
+        and any(_contrary(hmc, m, after[key]) for key, m in keyed)
     ):
         return "partial"
     if (
         state == "failed"
         and not any(witnessed)
         and all(
-            before[m.partition_uuid] == after[m.partition_uuid]
-            and _text(after[m.partition_uuid]["resource"].get("PartitionState")).lower()
+            _fact_key(before[key]) == _fact_key(after[key])
+            and _text(after[key]["resource"].get("PartitionState")).lower()
             in {"not activated", "running", "open firmware"}
-            for m in members
+            for key, _ in keyed
         )
     ):
         return "failed"
@@ -1187,7 +1262,9 @@ def _activation_invariants(before, after, members):
     a, z = deepcopy(before), deepcopy(after)
     for phase in (a, z):
         for member in members:
-            resource = phase.entries[member.partition_uuid]["entry"]["Resource"]
+            resource = phase.entries[resource_uuid_key(member.partition_uuid)]["entry"][
+                "Resource"
+            ]
             for key in (
                 "LastActivatedProfile",
                 "AssociatedPartitionProfile",
@@ -1202,7 +1279,8 @@ def _activation_invariants(before, after, members):
 def _member_observations(hmc, members, before, after):
     observations = []
     for member in members:
-        old, new = before.get(member.partition_uuid), after.get(member.partition_uuid)
+        key = resource_uuid_key(member.partition_uuid)
+        old, new = before.get(key), after.get(key)
         try:
             a = _text(old["resource"]["PartitionState"]) if old else None
             z = _text(new["resource"]["PartitionState"]) if new else None
@@ -1340,15 +1418,18 @@ async def activate_system_profile(
             after = await _facts(hmc, current, members)
             await _refresh(hmc, current)
             if next(
-                (r for r in records if r.name == name), None
-            ) != record or not _activation_invariants(phase, current, members):
+                (_record_key(r) for r in records if r.name == name), None
+            ) != _record_key(record) or not _activation_invariants(
+                phase, current, members
+            ):
                 raise ValueError(
                     "protected membership/profile/ownership state changed during activation"
                 )
             if action == "validate":
                 if (
                     state == "completed"
-                    and before == after
+                    and {k: _fact_key(v) for k, v in before.items()}
+                    == {k: _fact_key(v) for k, v in after.items()}
                     and _stable(phase) == _stable(current)
                 ):
                     post = "not-applicable"

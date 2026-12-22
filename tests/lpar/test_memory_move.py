@@ -596,3 +596,15 @@ async def test_contained_partition_accepts_attributed_xml_name():
         "LogicalPartition",
         SOURCE,
     )
+
+
+def test_memory_snapshot_requires_raw_partition_uuid():
+    from collections import UserString
+
+    from hmcpctl.operations.lpar.observation import partition_snapshot
+
+    row = entry(SOURCE.upper(), "source", 7)
+    assert partition_snapshot(row, SOURCE)["uuid"] == SOURCE
+    row["UUID"] = UserString(SOURCE)
+    with pytest.raises(ValueError, match="identity"):
+        partition_snapshot(row, SOURCE)

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_storage import (
     PartitionSize,
     SizeGrowth,
@@ -331,7 +332,7 @@ async def selected_group(
         candidates.append(f"{name!r} ({uuid!r})")
         if uuid_selector:
             incomplete |= not valid_uuid
-            matched = valid_uuid and uuid.casefold() == value.casefold()
+            matched = valid_uuid and resource_uuid_key(uuid) == resource_uuid_key(value)
         else:
             incomplete |= not isinstance(name, str) or not name
             matched = name == value
@@ -427,10 +428,14 @@ def _names_disk_inline(backing: dict[str, Any], vg_uuid: str, disk_name: str) ->
         return False
     group = backing.get("VolumeGroup")
     group_link = group.get("href", "") if isinstance(group, dict) else ""
-    # UUIDs compare case-insensitively: V10R3 links a VolumeGroup by a lower-case
-    # UUID under an upper-case VIOS UUID.
-    suffix = f"/volumegroup/{vg_uuid.lower()}"
-    return not group_link or group_link.rstrip("/").lower().endswith(suffix)
+    if not group_link:
+        return True
+    if not isinstance(group_link, str):
+        raise HMCError("Invalid VolumeGroup UUID link on mapped disk")
+    prefix, _, ident = group_link.rstrip("/").rpartition("/")
+    if not prefix.lower().endswith("/volumegroup"):
+        raise ValueError("Invalid VolumeGroup UUID link on mapped disk")
+    return resource_uuid_key(ident) == resource_uuid_key(vg_uuid)
 
 
 def disk_mappings(
@@ -448,10 +453,11 @@ def disk_mappings(
         backing_storage = (
             storage.get("VirtualDisk") if isinstance(storage, dict) else None
         )
-        if isinstance(backing_storage, dict) and (
-            _links_disk(backing_storage.get("href", ""), vg_uuid, disk_name)
-            or _names_disk_inline(backing_storage, vg_uuid, disk_name)
-        ):
+        if not isinstance(backing_storage, dict):
+            continue
+        linked = _links_disk(backing_storage.get("href", ""), vg_uuid, disk_name)
+        inline = _names_disk_inline(backing_storage, vg_uuid, disk_name)
+        if linked or inline:
             found.append(mapping)
     return found
 
@@ -463,7 +469,7 @@ def _links_disk(storage_link: str, vg_uuid: str, disk_name: str) -> bool:
     if not separator or name != disk_name:
         return False
     _, group_separator, group = head.rpartition("/VolumeGroup/")
-    return not group_separator or group.lower() == vg_uuid.lower()
+    return not group_separator or resource_uuid_key(group) == resource_uuid_key(vg_uuid)
 
 
 async def delete_virtual_disk(
@@ -748,7 +754,7 @@ async def _authorize_disk_clients(
     rows = storage_items(
         entry["Resource"].get("VirtualSCSIMappings"), "VirtualSCSIMapping"
     )
-    authorized: list[str] = []
+    authorized: dict[str, str] = {}
     for mapping in disk_mappings(rows, vg_uuid, disk_name):
         lpar_uuid = mapping_lpar_uuid(mapping)
         if lpar_uuid is None:
@@ -757,12 +763,13 @@ async def _authorize_disk_clients(
                 "no client partition, so its owner cannot be authorized. Nothing was "
                 "written."
             )
-        authorized.append(
-            await resolve_and_authorize_lpar_mutation(
-                hmc, lpar_uuid, ownership_override=ownership_override
-            )
+        if not is_uuid(lpar_uuid):
+            raise ValueError("Disk mapping has an invalid client partition UUID")
+        client = await resolve_and_authorize_lpar_mutation(
+            hmc, lpar_uuid, ownership_override=ownership_override
         )
-    return tuple(dict.fromkeys(authorized))
+        authorized.setdefault(resource_uuid_key(client), client)
+    return tuple(authorized.values())
 
 
 async def extend_virtual_disk(

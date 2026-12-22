@@ -15,6 +15,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from hmcpctl._resource_uuid import resource_uuid_key
+
 from ...errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from ...resource_identity import is_uuid, summary_matching
 from ..lpar.ownership import lpar_ownership_entry
@@ -225,7 +227,7 @@ async def _enumerate(
         for summary in summaries
         if isinstance(summary, dict)
         and isinstance(summary.get("UUID"), str)
-        and summary["UUID"]
+        and is_uuid(summary["UUID"])
     ]
     return _status(SYSTEMS_TOOL, None), candidates
 
@@ -268,6 +270,8 @@ async def _resolve(
             continue
         try:
             summary = summary_matching(await hmc.list_system_summaries(), selector)
+            if summary is not None and not is_uuid(summary["UUID"]):
+                raise ValueError("invalid UUID metadata")
         except HMCTransportError as exc:
             stopped = f"managed system {selector!r} is unavailable: {exc}"
             unresolved.append(
@@ -288,7 +292,7 @@ async def _resolve(
                 _unresolved(selector, _unavailable(PARTITIONS_TOOL, text))
             )
             continue
-        candidates.append(_Candidate(selector, str(summary["UUID"]), summary))
+        candidates.append(_Candidate(selector, summary["UUID"], summary))
     return unresolved, candidates, stopped
 
 
@@ -421,20 +425,29 @@ class _Reader:
         ownership_ok = ownership.status == "ok"
         if self.owner is not None and not ownership_ok:
             return []
-        found = [
-            _partition(entry, system_id, ownership_ok)
-            for entry in entries
-            if entry.get("UUID") and (after is None or str(entry["UUID"]) > after)
+        found = []
+        for entry in entries:
+            identity = entry.get("UUID")
+            if not isinstance(identity, str) or not is_uuid(identity):
+                continue
+            partition = _partition(entry, system_id, ownership_ok)
+            if (self.lpar_state is None or partition.state == self.lpar_state) and (
+                self.owner is None or partition.owner == self.owner
+            ):
+                found.append(partition)
+        # Spelling orders tied rows only. A singleton changing case must
+        # remain behind the cursor on the next page.
+        found.sort(key=lambda row: (resource_uuid_key(row.uuid), row.uuid))
+        if after is None:
+            return found
+        key = resource_uuid_key(after)
+        old_spelling_present = after in [row.uuid for row in found]
+        return [
+            row
+            for row in found
+            if (current := resource_uuid_key(row.uuid)) > key
+            or (current == key and old_spelling_present and row.uuid > after)
         ]
-        return sorted(
-            (
-                partition
-                for partition in found
-                if (self.lpar_state is None or partition.state == self.lpar_state)
-                and (self.owner is None or partition.owner == self.owner)
-            ),
-            key=lambda partition: partition.uuid,
-        )
 
 
 async def read_inventory(
@@ -457,11 +470,11 @@ async def read_inventory(
     else:
         systems_source = None
         unresolved, candidates, stalled = await _resolve(hmc, admit, systems)
-    ordered = sorted(
-        {c.uuid: c for c in reversed(candidates)}.values(), key=lambda c: c.uuid
-    )
-    if start is not None:
-        ordered = [c for c in ordered if c.uuid >= start[0]]
+    by_key = {resource_uuid_key(c.uuid): c for c in reversed(candidates)}
+    start_key = resource_uuid_key(start[0]) if start is not None else None
+    ordered = [
+        by_key[key] for key in sorted(by_key) if start_key is None or key >= start_key
+    ]
     reader = _Reader(
         hmc,
         admit,
@@ -488,7 +501,11 @@ async def read_inventory(
         if len(partitions) == limit:
             next_cursor = encode_cursor(candidate.uuid, None)
             break
-        after = start[1] if start is not None and candidate.uuid == start[0] else None
+        after = (
+            start[1]
+            if start is not None and resource_uuid_key(candidate.uuid) == start_key
+            else None
+        )
         system, found, stop = await reader.system(candidate, after)
         page_systems.append(system)
         room = limit - len(partitions)

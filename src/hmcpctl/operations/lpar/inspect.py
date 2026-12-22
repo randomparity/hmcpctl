@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.operations.lpar.decommission.core import (
     _mapping_evidence,
     checked_storage_detail,
@@ -174,9 +175,7 @@ async def _partition(
     hmc: HMCClient, system: str, lpar: str, *, strict: bool
 ) -> tuple[str, dict[str, Any]]:
     system_uuid = await resolve_system_uuid(hmc, system)
-    return system_uuid.lower(), await resolve_target_lpar(
-        hmc, system_uuid, lpar, strict=strict
-    )
+    return system_uuid, await resolve_target_lpar(hmc, system_uuid, lpar, strict=strict)
 
 
 def _rmc(resource: dict[str, Any]) -> Rmc:
@@ -353,14 +352,15 @@ async def inspect_lpar(
     """Inspect one partition: the base read, then each section in *include*."""
     system_uuid, entry = await _partition(hmc, system, lpar, strict=strict)
     resource = entry.get("Resource") or {}
-    uuid = str(entry["UUID"]).lower()
+    system_key = resource_uuid_key(system_uuid)
+    uuid = resource_uuid_key(entry.get("UUID"))
     name = optional_text(resource.get("PartitionName"))
     state = optional_text(resource.get("PartitionState"))
     rmc = _rmc(resource) if "rmc" in include else None
     return LparInspection(
         connection=connection,
-        id=f"{connection}/{system_uuid}/{uuid}",
-        system_uuid=system_uuid,
+        id=f"{connection}/{system_key}/{uuid}",
+        system_uuid=system_key,
         uuid=uuid,
         name=name,
         partition_id=optional_int(resource.get("PartitionID")),

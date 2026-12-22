@@ -689,10 +689,12 @@ async def test_all_members_old_new_union(system_profiles, foreign):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["complete", "stale", "missing-memory", "failed-unchanged"]
+    "case", ["complete", "stale", "missing-memory", "failed-unchanged", "mixed"]
 )
 async def test_job_and_member_outcomes_public_activation(system_profiles, case):
     h, member, profile, ssh = system_profiles
+    if case == "mixed":
+        profile["UUID"] = "abc" + P[3:]
     profile["Resource"].update(activation_fact("running", "base", 1024)["profile"])
     original = deepcopy(member["Resource"])
     member["Resource"]["LastActivatedProfile"] = {"ksv": "V1_0"}
@@ -724,6 +726,11 @@ async def test_job_and_member_outcomes_public_activation(system_profiles, case):
                 **original,
                 **activation_fact("open firmware", "base", 1024)["resource"],
             }
+            if case == "mixed":
+                profile["UUID"] = profile["UUID"].upper()
+                member["Resource"]["AssociatedPartitionProfile"]["href"] = (
+                    f"https://hmc.test/rest/api/uom/LogicalPartitionProfile/{profile['UUID'].lower()}"
+                )
             if case == "missing-memory":
                 del member["Resource"]["PartitionMemoryConfiguration"]["RuntimeMemory"]
         return terminal(
@@ -741,14 +748,14 @@ async def test_job_and_member_outcomes_public_activation(system_profiles, case):
     )
     assert result.activation_execution == (
         "complete"
-        if case == "complete"
+        if case in {"complete", "mixed"}
         else "failed"
         if case == "failed-unchanged"
         else "unknown"
     )
     assert result.state == (
         "completed"
-        if case == "complete"
+        if case in {"complete", "mixed"}
         else "failed"
         if case == "failed-unchanged"
         else "uncertain"
@@ -858,7 +865,7 @@ def test_malformed_association_is_not_absence(system_profiles, raw):
 async def test_public_update_variants(system_profiles, rename, replace):
     h, _, profile, ssh = system_profiles
     other = deepcopy(profile)
-    other["UUID"] = "44444444-4444-4444-8444-444444444444"
+    other["UUID"] = "abcdef44-4444-4444-8444-444444444444"
     other["Resource"]["ProfileName"] = "alternate"
     h.list_child.side_effect = lambda *_: deepcopy([profile, other])
     changed = False
@@ -875,6 +882,7 @@ async def test_public_update_variants(system_profiles, rename, replace):
     async def wait(*args, **kwargs):
         nonlocal changed
         changed = True
+        other["UUID"] = other["UUID"].upper()
         return terminal()
 
     ssh.side_effect = command
@@ -1756,3 +1764,85 @@ async def test_native_job_diagnostics_preserve_terminal_public_cli(
         ],
     )
     assert cli.exit_code == 1, cli.output
+
+
+@pytest.mark.asyncio
+async def test_member_keys_preserve_phase_spelling_and_compare_only_ids(
+    system_profiles,
+):
+    from resource_uuid_cases import MIXED
+
+    h, member, profile, _ = system_profiles
+    system = "a" + S[1:]
+    partition = "b" + L[1:]
+    h.get_managed_system.return_value["UUID"] = system.upper()
+    profile["UUID"] = MIXED
+    member["UUID"] = partition.upper()
+    parent = f"https://hmc.test/rest/api/uom/ManagedSystem/{system}/LogicalPartition/{partition}"
+    other = parent.replace(partition, partition.upper())
+    profile["Resource"]["AssociatedPartition"] = {
+        "href": parent,
+        "link": {"href": other},
+    }
+    member["Resource"]["AssociatedPartitionProfile"] = {
+        "href": f"https://hmc.test/rest/api/uom/LogicalPartitionProfile/{MIXED}"
+    }
+    pair = ops.SystemProfilePair(partition=partition, profile=MIXED.lower())
+    phase, _, desired = await ops._admit(
+        h,
+        system,
+        "scratch",
+        action="update",
+        members=[pair],
+        exclusive_writer_window=True,
+    )
+    assert desired.members[0].partition_uuid == partition.upper()
+    assert desired.members[0].profile_uuid == MIXED
+    h.list_child.assert_awaited_with(
+        "LogicalPartition", partition.upper(), "LogicalPartitionProfile"
+    )
+    member["UUID"] = partition
+    profile["UUID"] = MIXED.upper()
+    profile["Resource"]["AssociatedPartition"]["href"] = other
+    member["Resource"]["AssociatedPartitionProfile"]["href"] = (
+        f"https://hmc.test/rest/api/uom/LogicalPartitionProfile/{MIXED.lower()}"
+    )
+    await ops._refresh(h, phase)
+    member["Resource"]["PartitionName"] = "Member-a"
+    with pytest.raises(ValueError, match="admission changed"):
+        await ops._refresh(h, phase)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["partition", "profile"])
+async def test_duplicate_case_aliases_are_not_unique(system_profiles, kind):
+    from resource_uuid_cases import MIXED
+
+    h, member, profile, _ = system_profiles
+    if kind == "partition":
+        member["UUID"] = MIXED
+        other = deepcopy(member)
+        other["UUID"] = MIXED.upper()
+        other["Resource"].update(PartitionName="member-b", PartitionID="2")
+        h.list_logical_partitions.side_effect = lambda _: [member, other]
+        h.list_child.side_effect = lambda *_: []
+    else:
+        profile["UUID"] = MIXED
+        other = deepcopy(profile)
+        other["UUID"] = MIXED.upper()
+        other["Resource"]["ProfileName"] = "other"
+        h.list_child.side_effect = lambda *_: [profile, other]
+    with pytest.raises(ValueError, match="unique"):
+        await ops._observe(h, S)
+
+
+def test_activation_uses_validated_identity_for_old_and_new_witnesses(system_profiles):
+    from resource_uuid_cases import MIXED
+
+    h, _, _, _ = system_profiles
+    m = ops.SystemProfileMember("LogicalPartition", L, 1, "member-a", MIXED, "base")
+    before = activation_fact("not activated", "", 0, MIXED.lower())
+    after = activation_fact("running", "base", 1024, MIXED.upper())
+    assert not ops._new_witness(h, m, before, after)
+    before["resource"].pop("AssociatedPartitionProfile")
+    assert ops._new_witness(h, m, before, after)

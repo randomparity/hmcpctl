@@ -7,6 +7,8 @@ from typing import Any, Literal, TypedDict
 
 import asyncssh
 
+from hmcpctl._resource_uuid import resource_uuid_key
+
 from ...client.core import HMCClient
 from ...documents.lpar_accelerator import LparAcceleratorQos
 from ...errors import HMCError
@@ -55,7 +57,12 @@ def _integer(value: object, name: str) -> int:
 async def _partition(hmc: HMCClient, kind: str, uuid: str) -> dict[str, Any]:
     read = hmc.get_vios if kind == "VirtualIOServer" else hmc.get_logical_partition
     entry = await read(uuid)
-    if not entry or str(entry.get("UUID", "")).casefold() != uuid.casefold():
+    if (
+        not entry
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        or resource_uuid_key(entry["UUID"]) != resource_uuid_key(uuid)
+    ):
         raise ValueError("Accelerator partition identity is missing or changed")
     resource = resource_container(entry, "Resource")
     name = leaf_text(resource.get("PartitionName"))
@@ -127,7 +134,9 @@ async def _system(
     resource = resource_container(entry or {}, "Resource")
     if (
         not entry
-        or str(entry.get("UUID", "")).casefold() != uuid.casefold()
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        or resource_uuid_key(entry["UUID"]) != resource_uuid_key(uuid)
         or leaf_text(resource.get("SystemName")) != name
         or leaf_text(resource.get("State")) != "operating"
     ):
@@ -194,12 +203,15 @@ async def _observe(
     uuid = before["uuid"]
     try:
         current_kind, current_uuid = await contained_partition(hmc, system_uuid, uuid)
-        if (current_kind, current_uuid.casefold()) != (kind, uuid.casefold()):
+        if (current_kind, resource_uuid_key(current_uuid)) != (
+            kind,
+            resource_uuid_key(uuid),
+        ):
             raise ValueError("Accelerator readback containment or kind changed")
         after = await _partition(hmc, kind, uuid)
         if any(
             after[key] != before[key]
-            for key in ("uuid", "name", "partition_id", "partition_type")
+            for key in ("name", "partition_id", "partition_type")
         ):
             raise ValueError("Accelerator readback partition identity changed")
         fresh_system = await _system(
@@ -325,7 +337,7 @@ async def set_lpar_accelerator_qos(
     )
     fresh_native = await _baseline(hmc, system_name, before["partition_id"])
     if (
-        (fresh_kind, fresh_uuid.casefold()) != (kind, uuid.casefold())
+        (fresh_kind, resource_uuid_key(fresh_uuid)) != (kind, resource_uuid_key(uuid))
         or fresh != before
         or fresh_system != system
         or fresh_native != (capacity, native)

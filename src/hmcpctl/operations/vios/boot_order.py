@@ -7,6 +7,8 @@ import shlex
 
 from typing_extensions import TypedDict
 
+from hmcpctl._resource_uuid import resource_uuid_key
+
 from ...client.core import HMCClient
 from ...documents.boot import select_boot_string
 from ...documents.native_records import build_filter
@@ -32,16 +34,23 @@ class ViosBootOrderResult(TypedDict):
     pending_boot_string: str | None
 
 
+def _boot_identity(system, identity):
+    return system, {**identity, "uuid": resource_uuid_key(identity["uuid"])}
+
+
 async def _target(hmc, selector, system, *, authorize=False, ownership_override=False):
     system_uuid = await resolve_system_uuid(hmc, system)
     uuid = await resolve_vios_uuid(hmc, selector, system_name_or_uuid=system_uuid)
     entry = await hmc.get_vios(uuid)
     resource = (entry or {}).get("Resource")
+    observed = (entry or {}).get("UUID")
     if (
         not isinstance(resource, dict)
         or (entry or {}).get("ResourceType") != "VirtualIOServer"
         or not is_uuid(uuid)
-        or str((entry or {}).get("UUID", "")).casefold() != uuid.casefold()
+        or not isinstance(observed, str)
+        or not is_uuid(observed)
+        or resource_uuid_key(observed) != resource_uuid_key(uuid)
     ):
         raise HMCError("Contained VIOS boot identity unavailable")
     name = leaf_text(resource.get("PartitionName"))
@@ -56,7 +65,6 @@ async def _target(hmc, selector, system, *, authorize=False, ownership_override=
         or leaf_text(resource.get("PartitionType")) != "Virtual IO Server"
     ):
         raise HMCError("Contained VIOS boot identity unavailable")
-    uuid = entry["UUID"]
     system_name = await resolve_system_name(hmc, system_uuid)
     if authorize:
         authorize_lpar_ownership_description(
@@ -68,7 +76,7 @@ async def _target(hmc, selector, system, *, authorize=False, ownership_override=
             ownership_override=ownership_override,
         )
     return system_name, {
-        "uuid": uuid,
+        "uuid": observed,
         "name": name,
         "lpar_id": native,
         "description": description,
@@ -107,7 +115,7 @@ def _parse_header(raw, identity):
     cells = dict(zip(*rows, strict=True))
     if (
         not is_uuid(cells["uuid"])
-        or cells["uuid"].casefold() != identity["uuid"].casefold()
+        or resource_uuid_key(cells["uuid"]) != resource_uuid_key(identity["uuid"])
         or any(cells[k] != identity[k] for k in ("name", "lpar_id", "description"))
         or cells["lpar_env"] != "vioserver"
     ):
@@ -192,7 +200,7 @@ async def set_vios_boot_order(
         authorize=True,
         ownership_override=ownership_override,
     )
-    if current != (system, identity):
+    if _boot_identity(*current) != _boot_identity(system, identity):
         raise HMCError("VIOS boot identity changed; nothing was submitted")
     try:
         raw = await run_hmc_command(
@@ -209,7 +217,7 @@ async def set_vios_boot_order(
             "VIOS pending boot write unverified; inspect before retrying. No retry or rollback performed"
         ) from None
     current = await _target(hmc, identity["uuid"], system_name_or_uuid)
-    if current != (system, identity):
+    if _boot_identity(*current) != _boot_identity(system, identity):
         raise HMCError(
             "VIOS pending boot verification identity changed; inspect before retrying"
         )

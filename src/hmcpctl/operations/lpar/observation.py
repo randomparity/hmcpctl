@@ -6,6 +6,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, change_location_of
 from hmcpctl.operations.resource_reading import resource_container
@@ -107,7 +108,12 @@ def processor_assignments(resource: dict[str, Any]) -> dict[str, str | None]:
 
 
 def partition_snapshot(entry: dict[str, Any] | None, uuid: str) -> PartitionSnapshot:
-    if not entry or str(entry.get("UUID", "")).lower() != uuid.lower():
+    if (
+        not entry
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        or resource_uuid_key(entry["UUID"]) != resource_uuid_key(uuid)
+    ):
         raise ValueError("Memory readback has missing or different partition identity")
     resource = resource_container(entry, "Resource")
     memory = resource_container(resource, "PartitionMemoryConfiguration")
@@ -199,7 +205,10 @@ async def contained_partition(
             uuid = entry.get("UUID")
             name = leaf_text(resource_container(entry, "Resource").get("PartitionName"))
             if (
-                by_uuid and isinstance(uuid, str) and uuid.lower() == selector.lower()
+                by_uuid
+                and isinstance(uuid, str)
+                and is_uuid(uuid)
+                and resource_uuid_key(uuid) == resource_uuid_key(selector)
             ) or (not by_uuid and name == selector):
                 if not isinstance(uuid, str) or not is_uuid(uuid):
                     raise ValueError("Partition target has missing or malformed UUID")

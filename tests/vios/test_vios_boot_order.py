@@ -297,3 +297,19 @@ async def test_real_transport_redacts_boot_payload_without_changing_command(
     assert "Command:" in diagnostics and "<redacted>" in diagnostics
     assert all(form not in diagnostics for form in forms)
     assert logging.getLogger("asyncssh").filters == filters
+
+
+@pytest.mark.asyncio
+async def test_boot_refresh_case(target):
+    hmc, state = target
+    row = hmc.get_vios.return_value
+    hmc.get_vios.side_effect = [
+        row,
+        dict(row, UUID=VIOS.upper()),
+        dict(row, UUID=VIOS.upper()),
+    ]
+    result = await boot.set_vios_boot_order(
+        hmc, VIOS, system_name_or_uuid=SYSTEM, boot_string="c09"
+    )
+    assert result["pending_boot_string"] == "c09"
+    assert sum(cmd.startswith("chsyscfg") for cmd in state["commands"]) == 1

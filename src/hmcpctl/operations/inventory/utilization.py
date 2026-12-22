@@ -17,6 +17,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, fields
 from typing import Any, Protocol
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.client_resolution import system_operating
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.systems.fleet import UnreadableSystem, unreadable_system
@@ -486,17 +487,28 @@ async def _profile_claim(
     uuid = partition.get("UUID")
     link = (partition.get("Resource") or {}).get("AssociatedPartitionProfile")
     href = link.get("href") if isinstance(link, dict) else None
-    if not isinstance(uuid, str) or not isinstance(href, str):
+    if not isinstance(uuid, str) or not is_uuid(uuid) or not isinstance(href, str):
         gaps.append(
             f"LogicalPartitionProfile: partition {uuid} has no "
             "AssociatedPartitionProfile link"
         )
         return None, None
-    wanted = href.rstrip("/").rsplit("/", 1)[-1].casefold()
+    linked = href.rstrip("/").rsplit("/", 1)[-1]
+    if not is_uuid(linked):
+        gaps.append(
+            f"LogicalPartitionProfile: partition {uuid} has an invalid profile UUID"
+        )
+        return None, None
+    wanted = resource_uuid_key(linked)
     for profile in await hmc.list_child(
         "LogicalPartition", uuid, "LogicalPartitionProfile"
     ):
-        if str(profile.get("UUID") or "").casefold() != wanted:
+        identity = profile.get("UUID")
+        if (
+            not isinstance(identity, str)
+            or not is_uuid(identity)
+            or resource_uuid_key(identity) != wanted
+        ):
             continue
         resource = profile.get("Resource") or {}
         memory = _int(_leaf(resource, "ProfileMemory", "DesiredMemory"))

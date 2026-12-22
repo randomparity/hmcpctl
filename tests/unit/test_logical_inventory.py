@@ -567,3 +567,49 @@ def test_pin_mismatch_aborts_inventory_before_following_system(stage):
         _read(hmc, systems=["sys1", "sys2"] if stage == "selector" else None)
     assert caught.value is failure
     assert all(uuid != _uuid(2) for _, uuid in hmc.calls)
+
+
+@pytest.mark.parametrize("bad", ["sparse", None, " " + _uuid(1)])
+def test_selected_placeholder_is_unavailable_before_read(bad):
+    hmc = FakeHMC(
+        [_system(1)],
+        {_uuid(1): [_lpar(1, 1)]},
+        extra=({"UUID": bad, "SystemName": "sparse"},),
+    )
+    page = _read(hmc, systems=["sparse", "sys1"])
+    sparse, healthy = page.systems
+    assert sparse.uuid is None and sparse.selector == "sparse"
+    assert sparse.sources.partitions.status == "unavailable"
+    assert healthy.uuid == _uuid(1) and len(page.partitions) == 1
+    assert [u for op, u in hmc.calls if op == "list_logical_partitions"] == [_uuid(1)]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_cursor_orders_aliases_within_key_and_skips_malformed_rows(limit):
+    system = _system(10)
+    raw = system["UUID"].upper()
+    entries = [
+        _lpar(10, 10),
+        dict(_lpar(10, 10), UUID=_uuid(10, 10).upper()),
+        dict(_lpar(10, 11), UUID="invalid"),
+        _lpar(10, 12),
+    ]
+    hmc = FakeHMC(
+        [dict(system, UUID=raw), system, dict(_system(11), UUID="bad")], {raw: entries}
+    )
+    page = _read(hmc, limit=limit)
+    seen = []
+    for _ in range(3):
+        assert [s.uuid for s in page.systems] == [raw]
+        seen.extend(row.uuid for row in page.partitions)
+        if not page.next_cursor:
+            break
+        page = _read(hmc, limit=limit, cursor=page.next_cursor)
+    assert seen == [_uuid(10, 10).upper(), _uuid(10, 10), _uuid(10, 12)]
+    assert page.next_cursor is None
+
+
+def test_cursor_resumes_when_both_uuid_spellings_change():
+    hmc = FakeHMC([_system(10)], {_uuid(10): [_lpar(10, 10), _lpar(10, 11)]})
+    page = _read(hmc, cursor=encode_cursor(_uuid(10).upper(), _uuid(10, 10).upper()))
+    assert [p.uuid for p in page.partitions] == [_uuid(10, 11)]

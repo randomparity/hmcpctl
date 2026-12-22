@@ -426,3 +426,18 @@ async def test_pin_mismatch_stops_fleet_without_fallback_requests(stage):
         2 if stage == "state-reread" else 1
     )
     assert read.await_count == (0 if stage == "bulk" else 1)
+
+
+@pytest.mark.asyncio
+async def test_state_reread_keeps_reported_uuid_case():
+    from resource_uuid_cases import MIXED
+
+    hmc = _hmc(
+        [_system(MIXED, "system", "operating")],
+        [
+            _system("bad", "other", "operating"),
+            _system(MIXED.upper(), "system", "standby"),
+        ],
+    )
+    listing = await read_fleet(hmc, _reader({MIXED: HMCError("refused")}), "LPARs")
+    assert listing.unreadable_systems[0].system_uuid == MIXED.upper()
