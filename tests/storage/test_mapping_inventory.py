@@ -702,6 +702,7 @@ async def test_grouped_disk_before_filter(mock_hmc, damage):
     "xml",
     [
         EMPTY_MAPPINGS_FEED,
+        vios_feed('<VirtualSCSIMappings kb-cur="CUR" kbo="ROO" lsb="1"/>'),
         (
             f'<VirtualIOServer xmlns="{UOM_NS}"><VirtualSCSIMappings>'
             "<Metadata><Atom/></Metadata></VirtualSCSIMappings></VirtualIOServer>"
@@ -713,10 +714,12 @@ async def test_grouped_empty(mock_hmc, xml):
 
 
 @pytest.mark.asyncio
-async def test_grouped_supported(mock_hmc):
-    xml = MAPPINGS_FEED.replace("<DiskName>", '<DiskName ksv="V1_0">')
+@pytest.mark.parametrize("attr", ["ksv", "kb-cur", "kbo", "lsb"])
+@pytest.mark.parametrize("lpar", [None, LPAR_B])
+async def test_grouped_supported(mock_hmc, attr, lpar):
+    xml = MAPPINGS_FEED.replace("<DiskName>", f'<DiskName {attr}="V1_0">')
     xml = xml.replace("<VirtualDisk>", '<VirtualDisk href="/VirtualDisk/lv_boot">')
-    assert await _listed(mock_hmc, xml) == [
+    expected = [
         {
             "id": DISK_ID,
             "lpar_uuid": LPAR_A,
@@ -730,6 +733,9 @@ async def test_grouped_supported(mock_hmc):
             "backing_name": "hdisk5",
         },
     ]
+    assert await _listed(mock_hmc, xml, lpar) == (
+        expected if lpar is None else expected[1:]
+    )
 
 
 @pytest.mark.asyncio

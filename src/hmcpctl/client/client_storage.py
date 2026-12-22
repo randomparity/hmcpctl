@@ -913,6 +913,7 @@ def _mapping_rows(response: httpx.Response, vios: str) -> list[dict[str, Any]]:
     """Check raw evidence before filtering while allowing ADR 0168 null identities."""
     from hmcpctl.client.inventory import _INVALID, _placed
     from hmcpctl.client.mapping_inventory import _collection_rows
+    from hmcpctl.xmlutil import _IGNORED_ATTRS
 
     try:
         node = _mapping_document(response, vios)
@@ -923,6 +924,9 @@ def _mapping_rows(response: httpx.Response, vios: str) -> list[dict[str, Any]]:
                 raise ValueError("Unexpected mapping namespace")
             if len(child):
                 require_element_content(child)
+            # General inventory accepts HMC bookkeeping beyond optical ownership proof.
+            for key in child.attrib.keys() & _IGNORED_ATTRS:
+                del child.attrib[key]
         _placed(collection, "Resource", [])
         return [_mapping_row(row) for row in _collection_rows(node)]
     except _INVALID as error:
