@@ -16,6 +16,7 @@ from lifecycle_fixtures import (
     OTHER,
     PART,
     PARTITION,
+    PARTITIONS,
     STAMP,
     SYSTEM,
     VG,
@@ -27,6 +28,7 @@ from lifecycle_fixtures import (
     group,
     vios,
 )
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS
 
 from hmcpctl import _api_storage_mutations as storage
 from hmcpctl.errors import HMCError, HMCOperationError
@@ -42,6 +44,29 @@ SECOND = (
     .replace("vtscsi0", "vtscsi1")
 )
 ETAG = {"ETag": "before"}
+
+
+async def test_disk_snapshot_keeps_existing_proof():
+    row = {"UUID": MIXED.upper(), "Resource": {"GroupName": "vg", "VirtualDisks": ""}}
+    assert (
+        storage._disk_snapshot([row], MIXED)
+        == {
+            "selected": {},
+            "inventory": "743915262083dc22ef3b6c13389da6a7686ee11089d9b587eae49fe80eb59bfc",  # pragma: allowlist secret -- offline disk proof
+        }
+    )
+    with pytest.raises(ValueError, match="repeated group"):
+        storage._disk_snapshot([row, {**row, "UUID": MIXED}], MIXED.lower())
+
+
+@pytest.mark.parametrize("invalid", INVALID_UUIDS + NON_STRING_UUIDS)
+async def test_disk_snapshot_rejects_malformed_peers(invalid):
+    resource = {"GroupName": "vg", "VirtualDisks": ""}
+    rows = [
+        {"UUID": identifier, "Resource": resource} for identifier in (GROUP, invalid)
+    ]
+    with pytest.raises(ValueError):
+        storage._disk_snapshot(rows, GROUP)
 
 
 def setup_storage(router, monkeypatch, description=STAMP):
@@ -339,6 +364,28 @@ async def test_physical_backing_selection(mock_hmc, monkeypatch):
                 )
     assert post.call_count == 1 and b"hdisk2" in post.calls.last.request.content
     assert result.resource["PartitionUUID"] == VIOS
+
+
+async def test_detach_compares_checked_link_identities(mock_hmc, monkeypatch):
+    setup_storage(mock_hmc, monkeypatch)
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(PARTITION.replace(LPAR, MIXED)))
+    mock_hmc.get(PART.replace(LPAR, MIXED)).respond(
+        200, text=PARTITION.replace(LPAR, MIXED)
+    )
+    original = MAPPING.replace(LPAR, MIXED).replace(GROUP, MIXED.lower())
+    updated = original.replace(MIXED, MIXED.upper()).replace(
+        MIXED.lower(), MIXED.upper()
+    )
+    mock_hmc.get(MAPS).mock(
+        side_effect=[
+            httpx.Response(200, text=vios(row), headers=ETAG)
+            for row in (original, updated, "")
+        ]
+    )
+    post = mock_hmc.post(MAPS).respond(200, text=vios())
+    async with client() as hmc:
+        await mutate(hmc, "detach")
+    assert post.call_count == 1
 
 
 @pytest.mark.parametrize(

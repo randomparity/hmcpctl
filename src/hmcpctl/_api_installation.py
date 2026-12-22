@@ -11,6 +11,7 @@ from hmcpctl._api_lifecycle import ResourceChange, mutation_target
 from hmcpctl._api_profiles import JobHandle
 from hmcpctl._api_submission import installation_receipt
 from hmcpctl._api_xml import scalar
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.boot import select_boot_string
 from hmcpctl.errors import HMCError, HMCOperationError
@@ -96,8 +97,9 @@ async def _profile(
             raise HMCError("Cannot verify profile scope. Provide a managed system.")
         system = detail[0].system_uuid
     profiles = await inventory._contained_profiles(hmc, uuid, system)
+    key = resource_uuid_key(wanted)
     for identifier, node in profiles.values():
-        if identifier.casefold() == wanted.casefold():
+        if resource_uuid_key(identifier) == key:
             warnings = await profile_adapter_warnings(
                 hmc,
                 uuid,

@@ -7,6 +7,7 @@ from xml.sax.saxutils import escape
 import httpx
 import pytest
 from conftest import assert_no_mutating_requests, live_fixture, mock_system_summaries
+from defusedxml import ElementTree as DET
 from lifecycle_fixtures import (
     JOB,
     JOB_URL,
@@ -24,8 +25,9 @@ from lifecycle_fixtures import (
     fleet,
     frame_summaries,
 )
+from resource_uuid_cases import MIXED, NIL
 
-from hmcpctl import api
+from hmcpctl import _api_submission, api
 from hmcpctl.xmlutil import ATOM_NS, WEB_NS
 
 pytestmark = pytest.mark.asyncio
@@ -52,6 +54,39 @@ DEVICE = (
     "<NetworkBootDevice><MACAddressValue>020000000010</MACAddressValue>"
     "<LocationCode>TEST-C4</LocationCode></NetworkBootDevice>"
 )
+
+
+@pytest.mark.parametrize("field", ["TargetUuid", "PartitionUUID", "SystemUUID"])
+@pytest.mark.parametrize("value", [MIXED, NIL, "invalid"])
+async def test_job_binding_requires_valid_identities(mock_hmc, field, value):
+    resource = DET.fromstring(
+        f'<JobResponse xmlns="{WEB_NS}"><{field}>{value.upper()}</{field}></JobResponse>'
+    )
+    check = _api_submission.job_binding(
+        client(), httpx.URL(PART.replace(LPAR, value) + "/do/PowerOn"), system=value
+    )
+    if value == "invalid":
+        with pytest.raises(ValueError):
+            check(None, resource)
+    else:
+        check(None, resource)
+    assert not mock_hmc.calls
+
+
+@pytest.mark.parametrize(
+    "field", ["LogicalPartitionProfile", "LogicalPartitionProfileUUID"]
+)
+async def test_profile_job_parameters_require_valid_uuid(field):
+    def submitted(value):
+        return _api_submission.submitted_parameters(
+            f'<JobRequest xmlns="{WEB_NS}"><JobParameters><JobParameter>'
+            f"<ParameterName>{field}</ParameterName><ParameterValue>{value}</ParameterValue>"
+            "</JobParameter></JobParameters></JobRequest>"
+        )
+
+    assert submitted(MIXED) == {field: MIXED.lower()}
+    with pytest.raises(ValueError):
+        submitted("malformed")
 
 
 def discovery_entry(location="TEST-C4"):

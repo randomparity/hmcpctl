@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from conftest import assert_no_mutating_requests
 from lifecycle_fixtures import (
     LPAR,
     OTHER,
@@ -18,6 +19,7 @@ from lifecycle_fixtures import (
     feed,
     fleet,
 )
+from resource_uuid_cases import MIXED
 
 from hmcpctl import _api_network as network
 from hmcpctl import api
@@ -46,6 +48,47 @@ async def add(hmc, **kw):
         ClientNetworkAdapterSpec(42, tagged=True, **kw),
         system_name_or_uuid=SYSTEM,
     )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        OLD.replace(
+            "</ClientNetworkAdapter>",
+            f"<AdapterUUID> {PROFILE}</AdapterUUID></ClientNetworkAdapter>",
+        ),
+        OLD.replace("</AtomID>", " </AtomID>"),
+    ],
+)
+async def test_padded_identity_prevents_adapter_add(mock_hmc, monkeypatch, row):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PATH).respond(200, text=feed(row))
+    mock_hmc.put(PATH).respond(201, text=ADAPTER)
+    async with client() as hmc:
+        with pytest.raises(HMCError):
+            await add(hmc)
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+async def test_adapter_identity_across_reads(mock_hmc, monkeypatch, existing):
+    fleet(mock_hmc, monkeypatch)
+    before = ADAPTER.replace(OTHER, MIXED) if existing else OLD
+    after = ADAPTER.replace(OTHER, MIXED.upper())
+    mock_hmc.get(PATH).mock(
+        side_effect=[
+            httpx.Response(200, text=feed(before)),
+            httpx.Response(200, text=feed(after) if existing else feed(OLD, after)),
+        ]
+    )
+    put = mock_hmc.put(PATH).respond(201, text=ADAPTER.replace(OTHER, MIXED.lower()))
+    async with client() as hmc:
+        result = await add(hmc)
+    assert put.call_count == 1
+    if existing:
+        assert result.adapter is None
+    else:
+        assert result.adapter.uuid == MIXED.lower()
 
 
 @pytest.mark.parametrize(

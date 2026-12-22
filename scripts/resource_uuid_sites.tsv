@@ -105,50 +105,6 @@
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	fold	1	str(g.get("UUID") or "").lower()
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	reconfigure_body.body	compare	1	(system_uuid, lpar_uuid) != authorized_media.partition
 #2366	src/hmcpctl/operations/lpar/reconfiguration/media.py	recorded_media	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != partition
-#2371	src/hmcpctl/_api_adapter_evidence.py	_check_partition	fold	1	target.uuid.casefold()
-#2371	src/hmcpctl/_api_adapter_evidence.py	_check_partition	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_adapter_evidence.py	_cli_system	fold	1	summary["UUID"].casefold()
-#2371	src/hmcpctl/_api_adapter_evidence.py	_cli_system	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_adapter_evidence.py	_system_mtms	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_check_identity	fold	1	(uuid or "").casefold()
-#2371	src/hmcpctl/_api_inventory.py	_checked_links	fold	1	row.system_uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_checked_links	fold	1	row.uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_contained_profiles	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_contained_profiles	fold	2	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_managed_entry	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_observed_system_uuid	wrapper	1	value if isinstance(value, str) and is_uuid(value) else None
-#2371	src/hmcpctl/_api_inventory.py	_partition	fold	1	(uuid or "").casefold()
-#2371	src/hmcpctl/_api_inventory.py	_partition	fold	1	selector.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_partition_rows	fold	1	row.uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_profile_identity	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_profile_parent	fold	1	(row.uuid or "").casefold()
-#2371	src/hmcpctl/_api_inventory.py	_profile_parent	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_select_partition	fold	1	(item[0].uuid or "").casefold()
-#2371	src/hmcpctl/_api_inventory.py	_select_partition	fold	1	selector.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_summaries	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_inventory.py	_system_snapshot	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_media.py	_matches	fold	1	(wire.mapping_lpar_uuid(row) or "").casefold()
-#2371	src/hmcpctl/_api_media.py	delete_optical_media	compare	1	row["UUID"] == uuid
-#2371	src/hmcpctl/_api_network.py	_correlate	compare	1	identity.uuid != expected
-#2371	src/hmcpctl/_api_network.py	_correlate	compare	1	identity.uuid in baseline
-#2371	src/hmcpctl/_api_profile_evidence.py	_backings	fold	1	(mapping_lpar_uuid(mapping) or "").casefold()
-#2371	src/hmcpctl/_api_profile_evidence.py	_backings	fold	1	target.uuid.casefold()
-#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	1	uuid.casefold()
-#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	2	uuid.casefold()
-#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	3	uuid.casefold()
-#2371	src/hmcpctl/_api_profile_evidence.py	_scsi	fold	4	uuid.casefold()
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	1	uuid == group
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	2	uuid == group
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	compare	3	uuid == group
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	fold	1	row["UUID"].lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_disk_snapshot	key	1	groups[uuid]
-#2371	src/hmcpctl/_api_storage_mutations.py	_edit	fold	1	group.uuid.lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_group	compare	1	row["UUID"] == uuid
-#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	compare	1	row["UUID"].lower() != uuid
-#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	fold	1	group.uuid.lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_provision_disk	fold	1	row["UUID"].lower()
-#2371	src/hmcpctl/_api_storage_mutations.py	_submit_mapping	fold	1	owner.system_uuid.casefold()
-#2371	src/hmcpctl/_api_submission.py	job_binding.check	fold	1	uuid.casefold()
 #2372	src/hmcpctl/operations/lpar/memory/creation.py	_detail	compare	1	entries[0]["UUID"] != uuid.lower()
 #2372	src/hmcpctl/operations/lpar/memory/creation.py	_detail	fold	1	uuid.lower()
 #2372	src/hmcpctl/operations/lpar/memory/creation.py	_entries	fold	1	entry["UUID"].lower()
