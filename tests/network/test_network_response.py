@@ -1,5 +1,6 @@
 """Offline observations through the four HMC client paths."""
 
+import traceback
 from unittest.mock import patch
 
 import httpx
@@ -173,6 +174,24 @@ async def test_headers(mock_hmc, method, family, headers):
         )
 
 
+@pytest.mark.parametrize("term", ["VolumeGroup", "VirtualIOServer"])
+@pytest.mark.parametrize("populated", [False, True])
+async def test_conflicting_category(mock_hmc, family, method, term, *, populated):
+    category = f'<category scheme="{UOM_NS}" term="{term}"/>'
+    xml = FEED + category + (_entry(family) if populated else "") + "</feed>"
+    with pytest.raises(HMCError):
+        await _call(mock_hmc, method, family, httpx.Response(200, content=xml))
+
+
+async def test_numeric_length(mock_hmc, family, method):
+    xml = FEED + f'<category scheme="{UOM_NS}" term="{family}"/></feed>'
+    headers = {"Content-Length": "00" + str(len(xml.encode()))}
+    result = await _call(
+        mock_hmc, method, family, httpx.Response(200, content=xml, headers=headers)
+    )
+    assert result == ([] if method == "GET" else None)
+
+
 @pytest.mark.parametrize(
     "media", [MEDIA_UOM, "text/xml", "application/xml", "application/atom+xml"]
 )
@@ -297,6 +316,9 @@ async def test_decoding(mock_hmc, family):
     with pytest.raises(HMCError, match="PUT") as error:
         await _call(mock_hmc, "PUT", family, response)
     assert error.value.status_code == 201
+    assert "Invalid encoding for GET" not in "".join(
+        traceback.format_exception(error.value)
+    )
 
 
 @pytest.mark.parametrize("shape", ["entry", "bare", "empty", "no-id", "feed"])

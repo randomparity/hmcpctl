@@ -11,6 +11,7 @@ from hmcpctl._api_xml import _INVALID, _entry, _root, flatten
 from hmcpctl.client._response_text import _parameters, observed_payload
 from hmcpctl.client.core import MEDIA_UOM, _typed_get_body
 from hmcpctl.client.volume_group_inventory import _ATOM, _UOM, _guarded_feed, _one
+from hmcpctl.documents.common import UOM_NS
 from hmcpctl.errors import HMCError
 from hmcpctl.xmlutil import localname, require_element_content
 
@@ -86,8 +87,12 @@ def _framing(response: httpx.Response) -> None:
     if "link" in response.headers or "content-range" in response.headers:
         raise ValueError("Partial response")
     length = response.headers.get("content-length")
-    if length is not None and length.strip() != str(len(response.content)):
-        raise ValueError("Inconsistent length")
+    if length is not None:
+        length = length.strip(" \t")
+        if not length.isascii() or not length.isdecimal():
+            raise ValueError("Invalid length")
+        if (length.lstrip("0") or "0") != str(len(response.content)):
+            raise ValueError("Inconsistent length")
     if response.status_code == 204 and {
         "transfer-encoding",
         "warning",
@@ -202,7 +207,8 @@ def _atom_field(node: Element, kind: str, feed: bool) -> None:
     elif name == "category":
         _leaf(node, {"term", "scheme", "label"})
         term = node.get("term")
-        if not term or ((not feed or term in _FIELDS) and term != kind):
+        declares_resource = not feed or term in _FIELDS or node.get("scheme") == UOM_NS
+        if not term or (declares_resource and term != kind):
             raise ValueError("Conflicting category")
     elif name == "title":
         _leaf(node, {"type"})
@@ -302,9 +308,11 @@ def rows(
         root = _root(observed_payload(response, path)) if response.content else None
         pairs = _validate(response, root, kind)
     except (*_INVALID, HMCError) as exc:
+        # The shared observation decoder labels errors as GET even on creation.
+        cause = exc.__cause__ if isinstance(exc, HMCError) else exc
         raise HMCError(
             f"Unsupported or incomplete {method} {path} response. "
             "Check for an unambiguous network document before proceeding.",
             response.status_code,
-        ) from exc
+        ) from cause
     return [flatten(entry, resource) for entry, resource in pairs]
