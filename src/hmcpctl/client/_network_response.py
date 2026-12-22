@@ -158,7 +158,18 @@ def _link(node: Element, allowed: set[str]) -> None:
     rel = node.get("rel", "SELF")
     if len(rel.split()) != 1 or rel != rel.strip() or not node.get("href", "").strip():
         raise ValueError("Invalid link")
-    if rel.casefold() in {"next", "previous", "prev", "first", "last"}:
+    # Atom can spell a registered relation as an absolute URI (RFC 8288, A.2).
+    relation = rel.removeprefix("http://www.iana.org/assignments/relation/")
+    if relation.casefold() in {
+        "next",
+        "previous",
+        "prev",
+        "first",
+        "last",
+        "prev-archive",
+        "next-archive",
+        "current",
+    }:
         raise ValueError("Paginated response")
 
 

@@ -18,6 +18,7 @@ MEMBER = "00000008-AbCd-4ef0-8abc-000000000008"
 NETWORK = "VirtualNetwork"
 ADAPTER = "ClientNetworkAdapter"
 SEARCH = "http://a9.com/-/spec/opensearch/1.1/"
+REGISTRY = "http://www.iana.org/assignments/relation/"
 FEED = f'<feed xmlns="{ATOM_NS}" xmlns:s="{SEARCH}">'
 EMPTY = FEED + "</feed>"
 pytestmark = pytest.mark.asyncio
@@ -150,6 +151,54 @@ async def test_invalid_structure(mock_hmc, family, method, case):
     xml = (FEED + _entry(family) + "</feed>").replace(*_invalid_cases(family)[case], 1)
     with pytest.raises(HMCError):
         await _call(mock_hmc, method, family, httpx.Response(200, text=xml))
+
+
+@pytest.mark.parametrize("populated", [False, True])
+@pytest.mark.parametrize("prefix", ["", REGISTRY])
+@pytest.mark.parametrize(
+    "relation",
+    [
+        "first",
+        "last",
+        "previous",
+        "prev",
+        "next",
+        "prev-archive",
+        "next-archive",
+        "current",
+    ],
+)
+async def test_pagination(mock_hmc, method, family, *, populated, prefix, relation):
+    entry = _entry(family) if populated else ""
+    link = f'<link rel="{prefix}{relation}" href="/more"/>'
+    with pytest.raises(HMCError, match="incomplete"):
+        await _call(
+            mock_hmc,
+            method,
+            family,
+            httpx.Response(200, content=FEED + entry + link + "</feed>"),
+        )
+
+
+@pytest.mark.parametrize("populated", [False, True])
+async def test_unrelated_relations(mock_hmc, method, family, populated):
+    from hmcpctl.client import _network_response as boundary
+
+    links = [
+        {"rel": REGISTRY + "related", "href": "/help/next"},
+        {"rel": "https://example.test/next", "href": "/console"},
+    ]
+    xml = FEED + "".join(
+        f'<link rel="{link["rel"]}" href="{link["href"]}"/>' for link in links
+    )
+    xml += (_entry(family) if populated else "") + "</feed>"
+    with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
+        result = await _call(mock_hmc, method, family, httpx.Response(200, content=xml))
+    root = validate.call_args.args[1]
+    assert [node.attrib for node in root.findall(f"{{{ATOM_NS}}}link")] == links
+    rows = parse_feed(xml)
+    expected = rows[0] if populated else None
+    assert result == (rows if method == "GET" else expected)
 
 
 @pytest.mark.parametrize(
