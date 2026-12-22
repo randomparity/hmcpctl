@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_profiles import PartitionKind
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import LparResources
@@ -127,6 +128,7 @@ def _entries(body: object, kind: str, *, detail: bool = False) -> list[dict[str,
         if (
             len(ids) != 1
             or len(ids[0])
+            or not is_uuid((ids[0].text or "").removeprefix("urn:uuid:"))
             or len(content) != 1
             or len(content[0]) != 1
             or content[0][0].tag != f"{{{UOM_NS}}}{kind}"
@@ -149,14 +151,10 @@ def _entries(body: object, kind: str, *, detail: bool = False) -> list[dict[str,
         ):
             raise ValueError("Creation memory entry contains foreign identity fields")
     entries = parse_feed(body)
-    ids = [e.get("UUID") for e in entries]
-    if any(not isinstance(uuid, str) or not is_uuid(uuid) for uuid in ids):
-        raise ValueError("Creation memory resource UUID is unavailable")
     for entry in entries:
-        entry["UUID"] = entry["UUID"].lower()
         if not isinstance(entry.get("Resource"), dict):
             raise TypeError("Creation memory resource is malformed")
-    if len({e["UUID"] for e in entries}) != len(entries):
+    if len({resource_uuid_key(e.get("UUID")) for e in entries}) != len(entries):
         raise ValueError("Creation memory inventory contains duplicate identities")
     return entries
 
@@ -172,7 +170,7 @@ async def _read(
 
 async def _detail(hmc: HMCClient, kind: str, uuid: str) -> dict[str, Any]:
     entries = await _read(hmc, f"{kind}/{uuid}", kind, {"uuid": uuid}, detail=True)
-    if entries[0]["UUID"] != uuid.lower():
+    if resource_uuid_key(entries[0]["UUID"]) != resource_uuid_key(uuid):
         raise ValueError("Creation memory detail identity differs")
     return entries[0]
 
@@ -186,7 +184,9 @@ def _identity(entry: object, kind: PartitionKind) -> PagingProvider:
     name = _text(resource.get("PartitionName"))
     if not name or len(name.encode()) > 65536:
         raise ValueError("Creation memory partition name is unavailable")
-    return PagingProvider(uuid.lower(), name, _integer(resource.get("PartitionID")))
+    return PagingProvider(
+        resource_uuid_key(uuid), name, _integer(resource.get("PartitionID"))
+    )
 
 
 async def _inventory(hmc: HMCClient, system: str) -> tuple[dict[str, Any], ...]:
@@ -200,7 +200,7 @@ async def _inventory(hmc: HMCClient, system: str) -> tuple[dict[str, Any], ...]:
         entries.extend(rows)
     identities = [_identity(e, e["ResourceType"]) for e in entries]
     for values in (
-        [p.uuid for p in identities],
+        [resource_uuid_key(p.uuid) for p in identities],
         [p.name for p in identities],
         [p.partition_id for p in identities],
     ):
@@ -235,18 +235,19 @@ def _provider_uuid(hmc: HMCClient, system: str, value: object) -> str:
     ):
         raise ValueError("Paging provider link is foreign")
     parts = tuple(
-        part.casefold() if is_uuid(part) else part for part in url.path.split("/")
+        resource_uuid_key(part) if is_uuid(part) else part
+        for part in url.path.split("/")
     )
     for prefix in (
         "/rest/api/uom/VirtualIOServer/",
         f"/rest/api/uom/ManagedSystem/{system}/VirtualIOServer/",
     ):
         expected = tuple(
-            part.casefold() if is_uuid(part) else part
+            resource_uuid_key(part) if is_uuid(part) else part
             for part in prefix.split("/")[:-1]
         )
         if parts[:-1] == expected and is_uuid(parts[-1]):
-            return parts[-1].lower()
+            return resource_uuid_key(parts[-1])
     raise ValueError("Paging provider link is outside the selected system VIOS route")
 
 
@@ -331,7 +332,7 @@ async def admit_creation_memory(
             for key in ("PagingServicePartitionOne", "PagingServicePartitionTwo")
             if key in pool and pool[key] != ""
         ]
-        if not uuids or len(set(uuids)) != len(uuids):
+        if not uuids or len({resource_uuid_key(uuid) for uuid in uuids}) != len(uuids):
             raise ValueError("Paging provider topology is unavailable or duplicate")
         providers = []
         details = {}
@@ -339,14 +340,15 @@ async def admit_creation_memory(
             rows = [
                 e
                 for e in inventory
-                if e["UUID"] == uuid and e["ResourceType"] == "VirtualIOServer"
+                if resource_uuid_key(e["UUID"]) == resource_uuid_key(uuid)
+                and e["ResourceType"] == "VirtualIOServer"
             ]
             if len(rows) != 1:
                 raise ValueError(
                     "Paging provider is outside the selected system VIOS inventory"
                 )
             expected = _identity(rows[0], "VirtualIOServer")
-            detail = await _detail(hmc, "VirtualIOServer", uuid)
+            detail = await _detail(hmc, "VirtualIOServer", rows[0]["UUID"])
             provider = _identity(detail, "VirtualIOServer")
             mem = detail["Resource"].get("PartitionMemoryConfiguration")
             if (
@@ -359,7 +361,7 @@ async def admit_creation_memory(
                     "Paging provider identity or dedicated memory is unestablished"
                 )
             providers.append(provider)
-            details[uuid] = detail
+            details[resource_uuid_key(uuid)] = detail
         primary = _selected(memory, "primary", tuple(providers))
         secondary = _selected(memory, "secondary", tuple(providers))
         if not primary or (
@@ -378,18 +380,22 @@ async def admit_creation_memory(
                 hmc,
                 system_name,
                 provider.name,
-                _text(details[provider.uuid]["Resource"].get("Description")),
+                _text(
+                    details[resource_uuid_key(provider.uuid)]["Resource"].get(
+                        "Description"
+                    )
+                ),
                 operation="lpar-mutation",
             )
     return CreationMemoryAdmission(
         memory,
-        system_uuid.lower(),
+        system_uuid,
         system_name,
         kind,
         environment,
         name,
         partition_id,
-        frozenset(e["UUID"] for e in inventory),
+        frozenset(resource_uuid_key(e["UUID"]) for e in inventory),
         primary,
         secondary,
     )
@@ -401,7 +407,7 @@ async def confirm_creation_memory_identity(
     """Require a fresh contained inactive identity before stamping or observing."""
     target = _identity(candidate, admission.kind)
     if (
-        target.uuid in admission.preexisting
+        resource_uuid_key(target.uuid) in admission.preexisting
         or target.name != admission.name
         or admission.partition_id is not None
         and target.partition_id != admission.partition_id
@@ -415,10 +421,14 @@ async def confirm_creation_memory_identity(
     ):
         raise ValueError("Creation memory environment or inactive state differs")
     rows = await _inventory(hmc, admission.system_uuid)
-    matches = [e for e in rows if e["UUID"] == target.uuid]
+    matches = [
+        e
+        for e in rows
+        if resource_uuid_key(e["UUID"]) == resource_uuid_key(target.uuid)
+    ]
     if len(matches) != 1 or _identity(matches[0], admission.kind) != target:
         raise ValueError("Creation memory identity is not contained")
-    detail = await _detail(hmc, admission.kind, target.uuid)
+    detail = await _detail(hmc, admission.kind, candidate["UUID"])
     if (
         _identity(detail, admission.kind) != target
         or _text(detail["Resource"].get("PartitionType")) != admission.environment
@@ -551,7 +561,7 @@ def _observe(
                 matches = [
                     p
                     for p in set(admission.primary + admission.secondary)
-                    if p.uuid == uuid
+                    if resource_uuid_key(p.uuid) == resource_uuid_key(uuid)
                 ]
                 if len(matches) != 1:
                     mismatch = True
@@ -560,7 +570,7 @@ def _observe(
                     )
                 observed[key] = asdict(matches[0])
                 mismatch |= matches[0] not in candidates
-                pair.append(uuid)
+                pair.append(resource_uuid_key(uuid))
             except (ValueError, TypeError):
                 unavailable.append(key)
         mismatch |= len(pair) == 2 and pair[0] == pair[1]
@@ -636,14 +646,14 @@ async def _raise_creation_memory_failure(
             candidate = matches[0]
             identity = _identity(candidate, admission.kind)
             if (
-                identity.uuid not in admission.preexisting
+                resource_uuid_key(identity.uuid) not in admission.preexisting
                 and identity.name == admission.name
                 and (
                     admission.partition_id is None
                     or identity.partition_id == admission.partition_id
                 )
             ):
-                detail = await _detail(hmc, admission.kind, identity.uuid)
+                detail = await _detail(hmc, admission.kind, candidate["UUID"])
                 if (
                     _identity(detail, admission.kind) == identity
                     and _text(detail["Resource"].get("PartitionType"))

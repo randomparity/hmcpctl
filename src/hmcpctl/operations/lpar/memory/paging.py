@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_profiles import PartitionIdentity
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.memory.creation import (
@@ -210,10 +211,14 @@ async def _authorize(hmc: HMCClient, observation: PagingObservation) -> None:
 async def _resolve_target(
     hmc: HMCClient, system_name_or_uuid: str, lpar_name_or_uuid: str
 ) -> tuple[str, str, PartitionIdentity]:
-    system = (await resolve_system_uuid(hmc, system_name_or_uuid)).lower()
+    system = await resolve_system_uuid(hmc, system_name_or_uuid)
     inventory = await _inventory(hmc, system)
     if is_uuid(lpar_name_or_uuid):
-        matches = [e for e in inventory if e["UUID"] == lpar_name_or_uuid.lower()]
+        matches = [
+            e
+            for e in inventory
+            if resource_uuid_key(e["UUID"]) == resource_uuid_key(lpar_name_or_uuid)
+        ]
     else:
         matches = [
             e
@@ -227,7 +232,7 @@ async def _resolve_target(
     if entry["ResourceType"] == "LogicalPartition":
         guard_partition(identity.uuid)
     target = PartitionIdentity(
-        identity.uuid, identity.name, identity.partition_id, entry["ResourceType"]
+        entry["UUID"], identity.name, identity.partition_id, entry["ResourceType"]
     )
     system_entry = await _detail(hmc, "ManagedSystem", system)
     system_name = leaf_text(system_entry["Resource"].get("SystemName"))
@@ -270,7 +275,8 @@ async def switch_lpar_paging_vios(
         p
         for p in before.providers
         if (
-            p.uuid == expected_current_paging_vios_name_or_uuid.lower()
+            resource_uuid_key(p.uuid)
+            == resource_uuid_key(expected_current_paging_vios_name_or_uuid)
             if is_uuid(expected_current_paging_vios_name_or_uuid)
             else p.name == expected_current_paging_vios_name_or_uuid
         )
