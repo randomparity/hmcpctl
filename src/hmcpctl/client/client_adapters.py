@@ -8,8 +8,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from defusedxml import ElementTree as DET
-
 from hmcpctl.client.client_parse import parse_hmc_feed
 
 from ..documents.adapters import (
@@ -18,12 +16,11 @@ from ..documents.adapters import (
     build_vfc_adapter_document,
     build_vscsi_adapter_document,
 )
-from ..errors import HMCError
-from ..xmlutil import ATOM_NS, localname
 from .client_contracts import (
     AdaptersClient,
     AdapterType,
     StorageAdapterType,
+    _reject_non_uuid_path_argument,
     validate_adapter_type,
     validate_storage_adapter_type,
 )
@@ -138,10 +135,22 @@ class AdaptersMixin:
     ) -> dict[str, Any] | None:
         """Add a Virtual Ethernet client network adapter to an LPAR."""
 
+        from hmcpctl.client._network_response import rows
+
+        _reject_non_uuid_path_argument("lpar_uuid", lpar_uuid)
+        path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}/ClientNetworkAdapter"
         xml = build_client_network_adapter_document(spec)
-        return await self.create_child(
-            "LogicalPartition", lpar_uuid, "ClientNetworkAdapter", xml
+        response = await self._write_uom_response(
+            "PUT",
+            path,
+            xml,
+            resource_type="ClientNetworkAdapter",
+            include_schema_version=False,
+            uuid_path_arguments={"lpar_uuid": lpar_uuid},
+            success_codes=(200, 201, 202, 204),
         )
+        entries = rows(response, "ClientNetworkAdapter")
+        return entries[0] if entries else None
 
 
 async def _complete_network_adapter_feed(
@@ -159,40 +168,6 @@ async def _complete_network_adapter_feed(
         uuid_path_arguments={"lpar_uuid": lpar_uuid},
         headers=self._uom_headers("ClientNetworkAdapter"),
     )
-    if response.status_code == 204:
-        if allow_empty:
-            return []
-        raise HMCError("Client network adapter inventory is unavailable")
-    if response.status_code != 200:
-        raise HMCError(f"GET {path} failed", response.status_code, response.text)
-    if "link" in response.headers or "content-range" in response.headers:
-        raise HMCError("Client network adapter inventory must be a complete Atom feed")
-    xml = response.text
-    if not xml.strip():
-        raise HMCError("Client network adapter inventory is unavailable")
-    entries = parse_hmc_feed(xml, path)
-    root = DET.fromstring(xml.encode("utf-8"))
-    if root.tag != f"{{{ATOM_NS}}}feed" or any(
-        node.get("rel", "").casefold() == "next"
-        for node in root.findall(f"{{{ATOM_NS}}}link")
-    ):
-        raise HMCError("Client network adapter inventory must be a complete Atom feed")
-    for entry in root:
-        if localname(entry.tag) != "entry":
-            continue
-        ids = [node for node in entry if localname(node.tag) == "id"]
-        bodies = [node for node in entry if localname(node.tag) == "content"]
-        if (
-            entry.tag != f"{{{ATOM_NS}}}entry"
-            or len(ids) != 1
-            or ids[0].tag != f"{{{ATOM_NS}}}id"
-            or len(ids[0]) != 0
-            or len(bodies) != 1
-            or bodies[0].tag != f"{{{ATOM_NS}}}content"
-            or len(bodies[0]) != 1
-            or localname(bodies[0][0].tag) != "ClientNetworkAdapter"
-        ):
-            raise HMCError(
-                "Client network adapter inventory requires unambiguous Atom entries"
-            )
-    return entries
+    from hmcpctl.client._network_response import rows
+
+    return rows(response, "ClientNetworkAdapter", allow_empty=allow_empty)
