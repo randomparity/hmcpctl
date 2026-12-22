@@ -9,6 +9,7 @@ import httpx
 import pytest
 from conftest import live_fixture
 from defusedxml.common import EntitiesForbidden
+from resource_uuid_cases import INVALID_UUIDS, MIXED
 
 from hmcpctl.client.client_profiles import (
     profile_path,
@@ -136,6 +137,10 @@ async def test_native_profile_rejects_invalid_encoding(body):
     "xml",
     [
         native_xml(uuid=S),
+        native_xml().replace(f"<AtomID>{F}", f"<AtomID>{S}"),
+        native_xml().replace(f"<AtomID>{F}", f"<AtomID>urn:uuid:{F}"),
+        native_xml().replace(f"<AtomID>{F}", f"<AtomID>{F} "),
+        native_xml().replace("<id>", "<id> "),
         native_xml().replace("<id>", f"<id>urn:uuid:{S}</id><id>"),
         native_xml().replace("</content>", "</content><content><other/></content>"),
         native_xml(href=f"https://hmc.test/rest/api/uom/LogicalPartition/{S}"),
@@ -339,6 +344,26 @@ async def test_native_write_failure_never_carries_echoed_headers(cut):
         await write_native_profile(hmc, "LogicalPartition", P, r.element)
     assert "REDACTED-SESSION" not in str(raised.value)
     assert "REDACTED-SESSION" not in (raised.value.body or "")
+
+
+@pytest.mark.asyncio
+async def test_freshness_matches_selectors_but_preserves_xml_case():
+    raw = native_xml(uuid=MIXED)
+    hmc = client(response(raw), response(raw))
+    a = await read_native_profile(hmc, "LogicalPartition", P, MIXED.lower(), S)
+    b = await read_native_profile(hmc, "LogicalPartition", P, MIXED.upper(), S)
+    assert hmc._request_with_uuid_path_arguments.call_args.args == (
+        "GET",
+        f"/rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{MIXED.upper()}",
+    )
+    require_fresh_profile(a, b)
+    with pytest.raises(ValueError, match="content/identity changed"):
+        require_fresh_profile(a, replace(b, raw=native_xml(uuid=MIXED.upper())))
+    with pytest.raises(ValueError, match="ETag"):
+        require_fresh_profile(a, replace(b, etag="Opaque"))
+    for invalid in INVALID_UUIDS:
+        with pytest.raises(ValueError):
+            require_fresh_profile(replace(a, uuid=invalid), replace(b, uuid=invalid))
 
 
 @pytest.mark.asyncio
