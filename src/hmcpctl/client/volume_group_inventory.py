@@ -122,6 +122,20 @@ def _entry_key(element: Element) -> str:
     return resource_uuid_key(value.removeprefix("urn:uuid:"))
 
 
+def _parent(node: Element, tag: str, request: str, path: str) -> None:
+    if node.find(_UOM + tag) is None:
+        return
+    parent = _one(node, _UOM + tag)
+    if (
+        len(parent)
+        or (parent.text or "").strip()
+        or parent.get("rel") != "related"
+        or parent.attrib.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
+        or _reference(parent.get("href"), request, "") != path
+    ):
+        raise ValueError(f"Conflicting {tag} parent")
+
+
 def _check_associations(node: Element, kind: str, request: str, identity: str) -> None:
     for association in node.iter():
         if association.tag in {
@@ -142,11 +156,9 @@ def _check_associations(node: Element, kind: str, request: str, identity: str) -
                 )
             _reference(association.get("href"), request, "")
     if kind == "VolumeGroup":
-        group_path = (
-            _path(urlsplit(request).path).partition("/VolumeGroup")[0]
-            + "/VolumeGroup/"
-            + identity
-        )
+        owner = _path(urlsplit(request).path).partition("/VolumeGroup")[0]
+        _parent(node, "AssociatedVirtualIOServer", request, owner)
+        group_path = f"{owner}/VolumeGroup/{identity}"
         for disk in node.findall(_UOM + "VirtualDisks/" + _UOM + "VirtualDisk"):
             if disk.find(_UOM + "VolumeGroup") is not None:
                 link = _one(disk, _UOM + "VolumeGroup")

@@ -1502,7 +1502,15 @@ async def test_independent_group_cannot_claim_selected_backing(operation, field)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["success", "duplicate", "missing survivor", "retained backing"]
+    "case",
+    [
+        "success",
+        "duplicate",
+        "missing survivor",
+        "retained backing",
+        "wrong listing",
+        "wrong detail",
+    ],
 )
 async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case):
     system = "b" + MIXED[1:]
@@ -1517,12 +1525,19 @@ async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case
     mock_hmc.get(peers).respond(200, text=vios)
     mock_hmc.get(path + "?group=ViosSCSIMapping").respond(200, text=vios)
     target = _feed("hdisk-R1").replace(VG, group)
+    owner_path = path.replace(MIXED, MIXED.upper())
+    owner = f'<AssociatedVirtualIOServer rel="related" href="{owner_path}"/>'
+    target = target.replace("<FreeSpace ", owner + "<FreeSpace ")
     other = _feed("other").replace(VG, survivor).replace("vg-R1", "neighbor")
     before = feed(
         groups,
         serialized(DET.fromstring(target)[0]),
         serialized(DET.fromstring(other)[0]),
     )
+    if case == "wrong listing":
+        before = before.replace(MIXED.upper(), survivor)
+    elif case == "wrong detail":
+        target = target.replace(MIXED.upper(), survivor)
     after = other.replace(survivor, survivor.upper())
     if case == "missing survivor":
         after = feed(groups)
@@ -1541,6 +1556,8 @@ async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case
         else:
             message = {
                 "duplicate": "duplicate UUID",
+                "wrong listing": "Conflicting AssociatedVirtualIOServer",
+                "wrong detail": "Conflicting AssociatedVirtualIOServer",
                 "missing survivor": "missing previously listed",
                 "retained backing": "selected group backing",
             }[case]
@@ -1548,4 +1565,6 @@ async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case
                 await hmc.delete_volume_group(
                     MIXED, group.upper(), acknowledge_data_loss=True
                 )
-    assert delete.call_count == (case != "duplicate")
+    assert delete.call_count == (
+        case in {"success", "missing survivor", "retained backing"}
+    )

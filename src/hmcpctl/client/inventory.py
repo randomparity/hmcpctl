@@ -12,14 +12,13 @@ from hmcpctl._api_xml import _INVALID, _entry, _payload, _root, flatten
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.volume_group_inventory import (
     _ATOM,
-    _METADATA_ATTRIBUTES,
     _UOM,
     _check_links,
     _entry_key,
     _guarded_feed,
     _one,
+    _parent,
     _path,
-    _reference,
     _resource,
     _scalar,
 )
@@ -130,20 +129,6 @@ def _switch(node: Element, requested: str, request: str) -> str:
     return identity
 
 
-def _parent(node: Element, tag: str, request: str, path: str) -> None:
-    if node.find(_UOM + tag) is None:
-        return
-    parent = _one(node, _UOM + tag)
-    if (
-        len(parent)
-        or (parent.text or "").strip()
-        or parent.get("rel") != "related"
-        or parent.attrib.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
-        or _reference(parent.get("href"), request, "") != path
-    ):
-        raise ValueError(f"Conflicting {tag} parent")
-
-
 def _entries(
     root: Element, kind: str, request: str, path: str, collection: bool
 ) -> list[tuple[Element | None, Element]]:
@@ -187,13 +172,6 @@ def _document_rows(
             else _resource(node, kind, request)
         )
         identity = resource_uuid_key(raw)
-        if kind == "VolumeGroup":
-            _parent(
-                node,
-                "AssociatedVirtualIOServer",
-                request,
-                path.partition("/VolumeGroup")[0],
-            )
         if element is not None:
             if _entry_key(element) != identity:
                 raise ValueError("Conflicting identity")
