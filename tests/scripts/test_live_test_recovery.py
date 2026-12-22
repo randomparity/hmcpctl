@@ -22,6 +22,7 @@ import httpx
 import pytest
 from conftest import assert_no_mutating_requests, live_fixture, mock_system_summaries
 from live_connection import offline_hmc_config
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 from typer.main import get_command
 
 from hmcpctl import cli
@@ -2554,7 +2555,9 @@ _RUN_LV = _VOLUMES.replace("op-disk", _RUN_DISK)
 _DAMAGED_LV = _RUN_LV.replace(_RUN_DISK, "malformed row:\n" + _RUN_DISK)
 
 
-def _disk_cli(tmp_path, monkeypatch, arm, reads, *, listing=_HEADER, extra=False):
+def _disk_cli(
+    tmp_path, monkeypatch, arm, reads, *, listing=_HEADER, extra=False, clients=None
+):
     document = _storage_document() if arm == 40 else _lpar_document([0, 78])
     if arm == 78:
         document["run"]["group"] = "vdisk-resize"
@@ -2572,21 +2575,28 @@ def _disk_cli(tmp_path, monkeypatch, arm, reads, *, listing=_HEADER, extra=False
         document["results"].append(_row(71, "hmc_power_on_lpar"))
         media = [_BLANK, "hmcpctl_live_abcdef01"]
         document["artifacts"]["vmedia_change_names"] = media
+        mounted = clients != []
         rows = [
             dict(
                 _optical(m),
+                AssociatedLogicalPartition={"href": href},
                 TargetDevice={
                     "VirtualOpticalTargetDevice": {
                         "TargetName": {"text": target, "@attrs": {"ksv": "V1_0"}}
                     }
                 },
             )
-            for target, m in zip(("vtopt1", "target-R2"), media, strict=True)
+            for target, m, href in zip(
+                ("vtopt1", "target-R2"),
+                media,
+                clients or [f"https://hmc/LogicalPartition/{MIXED}"] * 2,
+                strict=True,
+            )
         ]
         script.extend(
             [
-                ("hmc_get_lpar_state", lpar, "running"),
-                ("hmc_list_optical_mappings", lpar | vios, rows),
+                ("hmc_get_lpar_state", lpar, "running" if mounted else "not activated"),
+                ("hmc_list_optical_mappings", lpar | vios, rows if mounted else []),
                 ("hmc_list_optical_media", dict(vios, vg_uuid=_VG), []),
             ]
         )
@@ -2752,7 +2762,9 @@ def test_disk_cli_unidentified_medium(
 ):
     disk = dict(_MATCH, id="vhost0/vtopt3")
     moved = {"id": disk["id"], "backing_kind": "VirtualOpticalMedia", **backing}
-    control = dict(_MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK)
+    control = dict(
+        _MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK, lpar_uuid=MIXED
+    )
     ambiguous = [moved, control]
     reads = (
         [[disk], ambiguous, [_EMPTY]] if disk_first else [ambiguous, [disk], [_EMPTY]]
@@ -2784,7 +2796,9 @@ def test_disk_cli_optical_name_and_device(
 ):
     disk = dict(_MATCH, id="vhost0/vtopt3")
     medium = "hmcpctl_live_abcdef01"
-    control = dict(_MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK)
+    control = dict(
+        _MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK, lpar_uuid=MIXED
+    )
     separate = dict(control, id="vhost0/target-R2", backing_name=medium)
     optical = dict(control, id=target, backing_name=name)
     reads = [[disk, control], [separate, control], [optical, control]]
@@ -2797,6 +2811,119 @@ def test_disk_cli_optical_name_and_device(
     assert _RUN_DISK in out and "Inspect" in out and medium in out
     assert (f"--name {medium}" in out) == unmount
     assert f"--name {_BLANK}" in out and "unmapped server adapter" in out
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize("disk_first", [True, False])
+@pytest.mark.parametrize("observation", ["alongside", "moved", "unnamed"])
+@pytest.mark.parametrize(
+    "client,relation",
+    [
+        ({"lpar_uuid": MIXED}, "same"),
+        ({"lpar_uuid": MIXED.upper()}, "same"),
+        ({"lpar_uuid": VALID_UUIDS[-1]}, "foreign"),
+        ({"lpar_uuid": None}, "unknown"),
+        ({"lpar_uuid": INVALID_UUIDS[2]}, "unknown"),
+        ({"lpar_uuid": {}}, "unknown"),
+        ({}, "unknown"),
+    ],
+)
+def test_disk_cli_optical_client(
+    tmp_path, monkeypatch, capsys, arm, *, disk_first, observation, client, relation
+):
+    medium = "hmcpctl_live_abcdef01"
+    disk = dict(
+        _MATCH, id="vhost0/vtopt3", lpar_uuid=VALID_UUIDS[-1] if disk_first else MIXED
+    )
+    control = dict(
+        _MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK, lpar_uuid=MIXED
+    )
+    unknown = dict(control, id=disk["id"], backing_name=None)
+    candidate = {
+        "id": disk["id"],
+        "backing_kind": "VirtualOpticalMedia",
+        "backing_name": medium,
+        **client,
+    }
+    if observation == "alongside":
+        rows = [unknown, dict(candidate, id="vhost0/vtopt4"), control]
+        unmount = relation == "same"
+    else:
+        if observation == "unnamed":
+            candidate["backing_name"] = None
+        rows = [candidate, control]
+        unmount = relation == "foreign"
+    reads = [[disk], [control], rows] if disk_first else [rows, [disk], [_EMPTY]]
+    rc = _disk_cli(tmp_path, monkeypatch, arm, reads, extra=True)
+    assert rc == (1 if observation == "moved" else 2)
+    out = capsys.readouterr().out
+    assert (f"--name {medium}" in out) == unmount
+    assert f"--name {_BLANK}" in out and "unmapped server adapter" in out
+    assert f"{_RUN_DISK} observed as {disk['id']}" in out and "Inspect" in out
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize("disk_first", [True, False])
+def test_disk_cli_changed_client_selector(
+    tmp_path, monkeypatch, capsys, arm, disk_first
+):
+    medium = "hmcpctl_live_abcdef01"
+    disk = dict(_MATCH, id="vhost0/vtopt3", lpar_uuid=MIXED)
+    other = dict(
+        disk,
+        backing_kind="VirtualOpticalMedia",
+        backing_name=medium,
+        lpar_uuid=VALID_UUIDS[-1],
+    )
+    reads = [[disk], [disk], [other]] if disk_first else [[other], [disk], [other]]
+    clients = [f"https://hmc/LogicalPartition/{uid}" for uid in (MIXED, MIXED.upper())]
+    assert _disk_cli(tmp_path, monkeypatch, arm, reads, clients=clients) == 1
+    out = capsys.readouterr().out
+    for name in (medium, _BLANK):
+        assert (
+            f"hmcpctl storage unmount-optical-media {_VIOS} --lpar {MIXED} "
+            f"--name {name} --system {_TEST_SYSTEM}"
+        ) in out
+    assert f"--lpar {_TEST_LPAR} --name" not in out
+    assert f"--lpar {VALID_UUIDS[-1]} --name" not in out
+    assert out.count(f"{_RUN_DISK} observed as {disk['id']}") == 1
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize(
+    "href",
+    [
+        None,
+        "https://hmc/LogicalPartition/",
+        f"https://hmc/LogicalPartition/{INVALID_UUIDS[2]}",
+        f"https://hmc/LogicalPartition/{VALID_UUIDS[-1]}",
+        f"https://hmc/VirtualIOServer/{MIXED}",
+        f"https://hmc/LogicalPartition/{MIXED}\n",
+        "https://[bad/LogicalPartition/",
+    ],
+)
+def test_disk_cli_uncertain_selector(tmp_path, monkeypatch, capsys, arm, href):
+    clients = [f"https://hmc/LogicalPartition/{MIXED}", href]
+    if href is None:
+        clients.reverse()
+    assert (
+        _disk_cli(
+            tmp_path, monkeypatch, arm, [[_MATCH], [_EMPTY], [_EMPTY]], clients=clients
+        )
+        == 2
+    )
+    out = capsys.readouterr().out
+    assert "unmount-optical-media" not in out and "rmvdev -vtd vtopt1" not in out
+    assert (
+        "NOT READ" in out and _RUN_DISK in out and "Inspect the optical mappings" in out
+    )
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+def test_disk_cli_no_optical_rows(tmp_path, monkeypatch, capsys, arm):
+    reads = [_STORAGE_MAPPINGS] * 3
+    assert _disk_cli(tmp_path, monkeypatch, arm, reads, clients=[]) == 0
+    assert "CLEAN" in capsys.readouterr().out
 
 
 def test_a_vdisk_resize_document_reads_the_run_disk_witness():
