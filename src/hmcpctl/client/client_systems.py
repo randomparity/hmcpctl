@@ -10,6 +10,7 @@ import json
 import logging
 from typing import Any
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client._response_text import checked_text, diagnostic, observed_payload
 from hmcpctl.client.client_parse import _parse_complete_feed, parse_hmc_feed
 
@@ -151,17 +152,23 @@ class SystemsMixin:
         """UUID -> SystemName map from quick/All, keyed by the lower-cased UUID.
 
         Used only as a fallback when a direct entry read trips the
-        null-property serialization bug, so entries missing UUID or a usable,
-        nonblank SystemName string are skipped rather than raised.
+        null-property serialization bug. Skip unusable rows, but refuse
+        conflicting names for the same system.
         """
-        return {
-            entry["UUID"].lower(): entry["SystemName"]
-            for entry in await self.list_system_summaries()
-            if isinstance(entry, dict)
-            and isinstance(entry.get("UUID"), str)
-            and isinstance(entry.get("SystemName"), str)
-            and entry["SystemName"].strip()
-        }
+        names: dict[str, str] = {}
+        for entry in await self._system_summaries(require_complete=True):
+            if not isinstance(entry, dict):
+                continue
+            uuid, name = entry.get("UUID"), entry.get("SystemName")
+            if not isinstance(uuid, str) or not is_uuid(uuid):
+                continue
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if names.setdefault(resource_uuid_key(uuid), name) != name:
+                raise ValueError(
+                    f"Conflicting quick/All names for managed system {uuid}"
+                )
+        return names
 
     async def get_managed_system(
         self: SystemsClient, uuid: str
@@ -185,34 +192,32 @@ class SystemsMixin:
                 and "Nested path contains null property" in str(exc)
             ):
                 raise
-            entry = None
             fallback_exc: Exception | None = None
             try:
                 names = await self._quick_all_system_names()
-                name = names.get(uuid.lower())
-                if name:
+                key = resource_uuid_key(uuid)
+                if name := names.get(key):
                     entry = await self.find_system_by_name(name)
+                    if (
+                        entry is not None
+                        and resource_uuid_key(entry.get("UUID")) == key
+                    ):
+                        return entry
             except HMCTLSFingerprintError:
                 raise
             except (HMCError, ValueError) as fb_exc:
                 fallback_exc = fb_exc
-            if (
-                entry is None
-                or not isinstance(entry.get("UUID"), str)
-                or entry["UUID"].lower() != uuid.lower()
-            ):
-                raise HMCError(
-                    f"Managed system {uuid} is unavailable because the HMC "
-                    "could not serialize a null hardware property, and it "
-                    "could not be resolved from the managed-system summary; "
-                    "the likely cause is an X-HMC-Schema-Version pin "
-                    "(HMC_SCHEMA_VERSION): unset HMC_SCHEMA_VERSION and any "
-                    "profile schema_version, and retry, or query the system by "
-                    "name with systems show",
-                    status_code=500,
-                    body=exc.body,
-                ) from (fallback_exc or exc)
-            return entry
+            raise HMCError(
+                f"Managed system {uuid} is unavailable because the HMC "
+                "could not serialize a null hardware property, and it "
+                "could not be resolved from the managed-system summary; "
+                "the likely cause is an X-HMC-Schema-Version pin "
+                "(HMC_SCHEMA_VERSION): unset HMC_SCHEMA_VERSION and any "
+                "profile schema_version, and retry, or query the system by "
+                "name with systems show",
+                status_code=500,
+                body=exc.body,
+            ) from (fallback_exc or exc)
 
     async def find_system_by_name(
         self: SystemsClient, name: str

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from conftest import live_fixture
 from defusedxml import ElementTree as ET
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS, VALID_UUIDS
 
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.documents.lpar import (
@@ -412,4 +413,69 @@ async def test_requested_entitlement_exceeds_pool_capacity_before_rename(hardwar
             system_name_or_uuid=SYS,
             new_name="later",
         )
+    hardware.hmc.update_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("member", VALID_UUIDS)
+async def test_pool_readback_accepts_shared_uuid_corpus(hardware, member, monkeypatch):
+    from hmcpctl.operations.systems.processor_pools import project_shared_processor_pool
+
+    pool = project_shared_processor_pool(slot(1, MIXED, "pool", membership=[member]))
+    selected = processor_pool.PoolAssignment(
+        SYS, pool, processor_pool.pool_source(hardware.doc, hardware.uuid)
+    )
+    monkeypatch.setattr(
+        processor_pool,
+        "read_selected_pool",
+        AsyncMock(return_value=(SYS.upper(), pool, (pool,))),
+    )
+    result = await processor_pool.assignment_readback(
+        hardware.hmc, selected, member.swapcase(), None
+    )
+    assert result["membership"] == "matched"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "members,expected",
+    [
+        (None, "unavailable"),
+        ((), "mismatched"),
+        ((NIL,), "mismatched"),
+        *(
+            ((MIXED, value), "unavailable")
+            for value in INVALID_UUIDS + NON_STRING_UUIDS
+        ),
+    ],
+)
+async def test_pool_membership_requires_complete_valid_evidence(
+    hardware, members, expected, monkeypatch
+):
+    from dataclasses import replace
+
+    from hmcpctl.operations.systems.processor_pools import project_shared_processor_pool
+
+    target = project_shared_processor_pool(hardware.slots[1])
+    selected = processor_pool.PoolAssignment(
+        SYS, target, processor_pool.pool_source(hardware.doc, hardware.uuid)
+    )
+    actual = replace(target, assigned_partition_uuids=members)
+    monkeypatch.setattr(
+        processor_pool,
+        "read_selected_pool",
+        AsyncMock(return_value=(SYS, actual, (actual,))),
+    )
+    result = await processor_pool.assignment_readback(
+        hardware.hmc, selected, MIXED, None
+    )
+    assert result["membership"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", INVALID_UUIDS)
+async def test_malformed_sharing_identity_precedes_submission(hardware, bad):
+    node(hardware.doc, "Metadata/Atom/AtomID").text = bad
+    with pytest.raises(ValueError):
+        await assign(hardware, 1)
     hardware.hmc.update_logical_partition.assert_not_awaited()

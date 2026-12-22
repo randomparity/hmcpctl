@@ -8,6 +8,7 @@ from typing import Any, Literal, NotRequired, TypedDict, cast, overload
 
 import asyncssh
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_processors import (
     PROCESSOR_NUMERIC_TOKEN_BYTES,
@@ -119,7 +120,7 @@ class _ProcessorCapacity(TypedDict):
     count_limit: int
     os_limit: int
     floor: NotRequired[Decimal]
-    uuid: object
+    system_key: str
     name: object
     state: object
 
@@ -370,7 +371,7 @@ def _capacity(system: dict[str, Any], before: _ProcessorSnapshot) -> _ProcessorC
         _ProcessorCapacity,
         {
             **values,
-            "uuid": system.get("UUID"),
+            "system_key": resource_uuid_key(system.get("UUID")),
             "name": resource.get("SystemName"),
             "state": resource.get("State"),
         },
@@ -511,10 +512,9 @@ def _targets(
 def _postconditions(
     before: _ProcessorSnapshot, after: _ProcessorSnapshot, expected: _ProcessorTargets
 ) -> bool:
-    if any(
+    if resource_uuid_key(before["uuid"]) != resource_uuid_key(after["uuid"]) or any(
         before[key] != after[key]
         for key in (
-            "uuid",
             "name",
             "partition_id",
             "state",
@@ -656,10 +656,9 @@ async def change_lpar_processors(
     if not isinstance(identity["name"], str) or not identity["name"].strip():
         raise ValueError("Processor target requires a nonempty partition name")
     system_name = await system_name_from_uuid(hmc, system_uuid)
-    if (
-        not system_name
-        or (await resolve_system_uuid(hmc, system_name)).lower() != system_uuid.lower()
-    ):
+    if not system_name or resource_uuid_key(
+        await resolve_system_uuid(hmc, system_name)
+    ) != resource_uuid_key(system_uuid):
         raise ValueError("Processor target system has no unique CLI name")
     await authorize_lpar_mutation(
         hmc,
@@ -679,14 +678,21 @@ async def change_lpar_processors(
     system = await hmc.get_managed_system(system_uuid)
     capacity = _capacity(system or {}, before)
     if (
-        str(capacity["uuid"]).lower() != system_uuid.lower()
+        capacity["system_key"] != resource_uuid_key(system_uuid)
         or capacity["name"] != system_name
     ):
         raise ValueError("Processor capacity identity differs from selected system")
     expected = _targets(before, change, system or {})
-    if await observation.contained_partition(hmc, system_uuid, uuid) != (kind, uuid):
+    observed_kind, observed_id = await observation.contained_partition(
+        hmc, system_uuid, uuid
+    )
+    if observed_kind != kind or resource_uuid_key(observed_id) != resource_uuid_key(
+        uuid
+    ):
         raise ValueError("Processor containment changed before submission")
-    if (await resolve_system_uuid(hmc, system_name)).lower() != system_uuid.lower():
+    if resource_uuid_key(
+        await resolve_system_uuid(hmc, system_name)
+    ) != resource_uuid_key(system_uuid):
         raise ValueError("Processor system identity changed before submission")
     fresh = await evidence(await read(uuid))
     fresh_capacity = _capacity(await hmc.get_managed_system(system_uuid) or {}, fresh)
@@ -712,9 +718,11 @@ async def change_lpar_processors(
             and not cause.exit_signal
         )
     try:
-        if await observation.contained_partition(hmc, system_uuid, uuid) != (
-            kind,
-            uuid,
+        observed_kind, observed_id = await observation.contained_partition(
+            hmc, system_uuid, uuid
+        )
+        if observed_kind != kind or resource_uuid_key(observed_id) != resource_uuid_key(
+            uuid
         ):
             raise ValueError("Processor readback containment changed")
         after = await evidence(await read(uuid))

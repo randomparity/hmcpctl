@@ -657,7 +657,7 @@ async def test_search_requires_unique_name_in_independent_system_feed(
     release_virtual_disk_mapping(vios)
     original = serialized(vios)
     peer_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-    peer_path = f"/rest/api/uom/VirtualIOServer/{peer_uuid}"
+    peer_path = f"/rest/api/uom/VirtualIOServer/{peer_uuid.upper()}"
     peer = DET.fromstring(
         original.replace(VIOS, peer_uuid).replace(VIOS.upper(), peer_uuid.upper())
     )

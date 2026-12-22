@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from conftest import make_config
+from resource_uuid_cases import INVALID_UUIDS, NIL, NON_STRING_UUIDS
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.persistent_memory import PersistentMemoryVolume
@@ -37,6 +38,9 @@ COLLECTION = f"/rest/api/uom/ManagedSystem/{SYSTEM}/VirtualPersistentMemoryVolum
 
 def _volume_entry(**fields: str | None) -> dict[str, Any]:
     entry = parse_feed((FIXTURES / "volume-feed.xml").read_text())[0]
+    if "Uuid" in fields:
+        entry["UUID"] = fields["Uuid"]
+        entry["Resource"]["Metadata"]["Atom"]["AtomID"] = fields["Uuid"]
     for field, value in fields.items():
         if value is None:
             entry["Resource"].pop(field, None)
@@ -87,6 +91,7 @@ class FakeHMC:
     """The client boundary: reads answer from state, writes are recorded."""
 
     def __init__(self, volumes: list[dict[str, Any]] | None = None) -> None:
+        self.config = make_config()
         self.volumes = list(volumes or [])
         self.system = _system()
         self.lpar = _lpar()
@@ -653,4 +658,197 @@ async def test_ownership_refusal_prevents_every_write(action):
         pytest.raises(PermissionError),
     ):
         await calls[action]()
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", INVALID_UUIDS + NON_STRING_UUIDS)
+async def test_malformed_projected_volume_cannot_be_deleted_by_name(guard, bad):
+    hmc = FakeHMC([_volume_entry(Uuid=bad)])
+    with pytest.raises(ValueError):
+        await delete_persistent_memory_volume(
+            hmc,
+            "lp",
+            "example-vol",
+            acknowledge_data_loss=True,
+            system_name_or_uuid=SYSTEM,
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail", ["system", "lpar"])
+@pytest.mark.parametrize("bad", [NIL, None, "malformed"])
+async def test_create_refuses_conflicting_admission_identity(guard, detail, bad):
+    hmc = FakeHMC()
+    getattr(hmc, detail)["UUID"] = bad
+    with pytest.raises(ValueError):
+        await create_persistent_memory_volume(
+            hmc, "lp", "new-vol", 256, system_name_or_uuid=SYSTEM
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+async def test_delete_preserves_volume_spelling_after_case_only_partition_match(guard):
+    hmc = FakeHMC([_volume_entry()])
+    hmc.lpar["UUID"] = LPAR.lower()
+    result = await delete_persistent_memory_volume(
+        hmc,
+        "lp",
+        VOLUME.lower(),
+        acknowledge_data_loss=True,
+        system_name_or_uuid=SYSTEM,
+    )
+    assert result.status == "verified"
+    assert hmc.writes == [("delete", VOLUME)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [NIL, VOLUME.lower(), VOLUME + " "])
+async def test_rename_readback_requires_selected_volume(guard, observed):
+    hmc = FakeHMC([_volume_entry()])
+    hmc.get_persistent_memory_volume = AsyncMock(
+        return_value=_volume_entry(Uuid=observed, Name="renamed")
+    )
+    result = await rename_persistent_memory_volume(
+        hmc, "lp", VOLUME, "renamed", system_name_or_uuid=SYSTEM
+    )
+    assert result.status == (
+        "verified" if observed == VOLUME.lower() else "readback-unavailable"
+    )
+    assert len(hmc.writes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["entry", "metadata", "association"])
+@pytest.mark.parametrize("bad", [NIL, "invalid"])
+async def test_conflicting_volume_identity_refuses_delete(guard, field, bad):
+    entry = _volume_entry()
+    if field == "entry":
+        entry["UUID"] = bad
+    elif field == "metadata":
+        entry["Resource"]["Metadata"]["Atom"]["AtomID"] = bad
+    else:
+        entry["Resource"]["AssociatedPartition"]["href"] = f"/LogicalPartition/{bad}"
+    hmc = FakeHMC([entry])
+    with pytest.raises(ValueError):
+        await delete_persistent_memory_volume(
+            hmc, "lp", VOLUME, acknowledge_data_loss=True, system_name_or_uuid=SYSTEM
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+async def test_create_admits_matching_system_and_partition_aliases(guard):
+    hmc = FakeHMC()
+    hmc.system["UUID"] = SYSTEM.upper()
+    hmc.lpar["UUID"] = LPAR.lower()
+    result = await create_persistent_memory_volume(
+        hmc, "lp", "new-vol", 256, system_name_or_uuid=SYSTEM
+    )
+    assert result.status == "verified"
+    assert len(hmc.writes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "association",
+    [
+        [{"href": f"/LogicalPartition/{LPAR}"}, {"href": f"/LogicalPartition/{NIL}"}],
+        {"href": f"/VirtualIOServer/{LPAR}"},
+        {"href": f"https://other.test/rest/api/uom/LogicalPartition/{LPAR}"},
+        {"href": f"/LogicalPartition/{NIL}/LogicalPartition/{LPAR}"},
+        {"href": f"/rest/api/uom/ManagedSystem/{NIL}/LogicalPartition/{LPAR}"},
+        None,
+    ],
+)
+async def test_malformed_assignment_cannot_authorize_delete(guard, association):
+    entry = _volume_entry()
+    entry["Resource"]["AssociatedPartition"] = association
+    hmc = FakeHMC([entry])
+    with pytest.raises(ValueError):
+        await delete_persistent_memory_volume(
+            hmc, "lp", VOLUME, acknowledge_data_loss=True, system_name_or_uuid=SYSTEM
+        )
+    assert hmc.writes == []
+
+
+@pytest.mark.asyncio
+async def test_omitted_assignment_link_keeps_numeric_authorization(guard):
+    hmc = FakeHMC([_volume_entry(AssociatedPartition=None)])
+    result = await delete_persistent_memory_volume(
+        hmc, "lp", VOLUME, acknowledge_data_loss=True, system_name_or_uuid=SYSTEM
+    )
+    assert result.status == "verified"
+    assert hmc.writes == [("delete", VOLUME)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["rename", "create"])
+@pytest.mark.parametrize(
+    "observed,expected",
+    [
+        (None, "verified"),
+        (LPAR.lower(), "verified"),
+        (NIL, "mismatch"),
+        ("bad", "readback-unavailable"),
+    ],
+)
+async def test_assignment_readback_compares_supplied_partition(
+    guard, action, observed, expected
+):
+    entry = _volume_entry(Name="new-vol", AssociatedPartition=None)
+    if observed is not None:
+        entry["Resource"]["AssociatedPartition"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{SYSTEM.upper()}/LogicalPartition/{observed}"
+        }
+    if action == "rename":
+        hmc = FakeHMC([_volume_entry(AssociatedPartition=None)])
+        hmc.get_persistent_memory_volume = AsyncMock(return_value=entry)
+        result = await rename_persistent_memory_volume(
+            hmc, "lp", VOLUME, "new-vol", system_name_or_uuid=SYSTEM
+        )
+    else:
+        hmc = FakeHMC()
+        hmc.created = entry
+        result = await create_persistent_memory_volume(
+            hmc, "lp", "new-vol", 256, system_name_or_uuid=SYSTEM
+        )
+    assert result.status == expected
+    assert len(hmc.writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_partition_filter_excludes_conflicting_association():
+    entry = _volume_entry()
+    entry["Resource"]["AssociatedPartition"]["href"] = f"/LogicalPartition/{NIL}"
+    with patch.object(persistent, "resolve_lpar_uuid", AsyncMock(return_value=LPAR)):
+        assert (
+            await list_persistent_memory_volumes(FakeHMC([entry]), SYSTEM, "lp") == []
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", ["example-vol", VOLUME.lower()])
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+async def test_conflicting_assignment_under_another_name_blocks_write(
+    guard, selector, operation
+):
+    other = _volume_entry(Uuid=VOLUME.lower(), Name="other", AssociatedPartitionId="2")
+    other["Resource"]["AssociatedPartition"]["href"] = f"/LogicalPartition/{NIL}"
+    hmc = FakeHMC([_volume_entry(), other])
+    with pytest.raises(ValueError, match="matches 2 volumes"):
+        if operation == "rename":
+            await rename_persistent_memory_volume(
+                hmc, "lp", selector, "new-vol", system_name_or_uuid=SYSTEM
+            )
+        else:
+            await delete_persistent_memory_volume(
+                hmc,
+                "lp",
+                selector,
+                acknowledge_data_loss=True,
+                system_name_or_uuid=SYSTEM,
+            )
     assert hmc.writes == []
