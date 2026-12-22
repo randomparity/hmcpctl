@@ -7,7 +7,6 @@ import json
 import re
 import xml.etree.ElementTree as ET  # nosec B405 -- serialization only
 from collections.abc import Callable, Mapping
-from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -314,15 +313,18 @@ async def _submit_mapping(
 
 def _mapping_evidence(row: _Row) -> _Row:
     """Compare checked links without changing the mapping used for the edit."""
-    evidence = deepcopy(row)
-    links = [evidence["AssociatedLogicalPartition"]]
-    for backing in (evidence.get("Storage") or {}).values():
-        if "VolumeGroup" in backing:
-            links.append(backing["VolumeGroup"])
-    for link in links:
+
+    def checked_link(link: _Row) -> _Row:
         href = link["href"]
         path = urlsplit(href).path
-        link["href"] = href.replace(path, _path(path), 1)
+        return {**link, "href": href.replace(path, _path(path), 1)}
+
+    client = "AssociatedLogicalPartition"
+    evidence = {**row, client: checked_link(row[client])}
+    for kind, backing in (row.get("Storage") or {}).items():
+        if "VolumeGroup" in backing:
+            device = {**backing, "VolumeGroup": checked_link(backing["VolumeGroup"])}
+            evidence["Storage"] = {**row["Storage"], kind: device}
     return evidence
 
 

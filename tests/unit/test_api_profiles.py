@@ -489,11 +489,13 @@ async def test_stable_backing_ignores_only_uuid_case(mock_hmc, monkeypatch):
     prepare(mock_hmc, monkeypatch)
     saved(mock_hmc)
     observations = []
+    metadata = "<Metadata>" + "<Vendor>" * 510 + "</Vendor>" * 510 + "</Metadata>"
+    mapping = MAPPING.replace("<ServerAdapter>", metadata + "<ServerAdapter>")
     for spelling in (MIXED, MIXED.upper()):
         observations.append(
             httpx.Response(200, text=feed(vios().replace(VIOS, spelling)))
         )
-        body = vios(MAPPING).replace(VIOS, spelling).replace(GROUP, spelling)
+        body = vios(mapping).replace(VIOS, spelling).replace(GROUP, spelling)
         mock_hmc.get(MAPS.replace(VIOS, spelling)).respond(200, text=body)
     mock_hmc.get(FRAME + "/VirtualIOServer").mock(side_effect=observations)
     async with client() as hmc:
