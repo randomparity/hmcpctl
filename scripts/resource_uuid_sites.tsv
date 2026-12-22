@@ -105,18 +105,6 @@
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	fold	1	str(g.get("UUID") or "").lower()
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	reconfigure_body.body	compare	1	(system_uuid, lpar_uuid) != authorized_media.partition
 #2366	src/hmcpctl/operations/lpar/reconfiguration/media.py	recorded_media	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != partition
-#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	compare	1	entry_uuid in parents
-#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	1	parents[entry_uuid]
-#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	1	parents[uuid]
-#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	1	uuid
-#2369	src/hmcpctl/client/client_resolution.py	ambiguous_parent_details	key	2	parents[uuid]
-#2369	src/hmcpctl/client/client_resolution.py	summary_for	fold	1	item["UUID"].lower()
-#2369	src/hmcpctl/client/client_resolution.py	summary_for	fold	1	system_uuid.lower()
-#2369	src/hmcpctl/resource_identity.py	hosts_partition	fold	1	partition_uuid.casefold()
-#2369	src/hmcpctl/resource_identity.py	hosts_partition	fold	1	str(entry.get("UUID") or "").casefold()
-#2369	src/hmcpctl/resource_identity.py	summary_matching	key	1	summary["UUID"]
-#2369	src/hmcpctl/ssh/lpar.py	_match_uuid_name	fold	1	row_uuid.strip().lower()
-#2369	src/hmcpctl/ssh/lpar.py	_match_uuid_name	fold	1	uuid.lower()
 #2370	src/hmcpctl/client/client_lpars.py	LparsMixin.list_logical_partitions	compare	1	bound.system_uuid == system_uuid.casefold()
 #2370	src/hmcpctl/client/client_lpars.py	LparsMixin.list_logical_partitions	fold	1	system_uuid.casefold()
 #2370	src/hmcpctl/client/client_lpars.py	_observer	compare	1	bound.uuid == uuid.casefold()

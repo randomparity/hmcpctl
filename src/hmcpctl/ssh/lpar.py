@@ -9,6 +9,7 @@ from dataclasses import fields, replace
 
 from pydantic import TypeAdapter
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..config import HMCConfig
 from ..documents.lpar import (
     DEFAULT_PROFILE_NAME,
@@ -35,6 +36,7 @@ from ..documents.lpar_vscsi import (
 )
 from ..documents.lpar_vtpm import LparVtpmSettings
 from ..documents.native_records import build_attribute_record, build_filter
+from ..errors import HMCValidationError
 from .description_validation import validate_lpar_description
 from .lpar_io import creation_io_record
 from .profiles import set_lpar_description
@@ -559,6 +561,7 @@ async def resolve_system_cli_name(config: HMCConfig, system_uuid: str) -> str:
 
     Raises:
         HMCCLIError: If no row matches *system_uuid* in the command output.
+        HMCValidationError: If matching rows disagree on the system name.
     """
     raw = await run_hmc_command(config, "lssyscfg -r sys -F uuid,name")
     return _match_uuid_name(raw, system_uuid, "system")
@@ -582,6 +585,7 @@ async def resolve_lpar_cli_name(
         HMCCLIError: If no row matches *lpar_uuid*; the message names each
             skipped system and its failure. A failure listing *system_name*,
             when given, is raised as it is.
+        HMCValidationError: If matching rows disagree on the partition name.
     """
     if system_name:
         return _match_uuid_name(
@@ -620,12 +624,25 @@ def _match_uuid_name(raw: str, uuid: str, what: str) -> str:
     (malformed row) is not returned. UUIDs compare case-insensitively: V10R3
     prints LPAR UUIDs in upper case and system UUIDs in lower case.
     """
+    try:
+        wanted = resource_uuid_key(uuid)
+    except ValueError as exc:
+        raise HMCCLIError(
+            f"Could not resolve {what} UUID {uuid!r}: invalid UUID"
+        ) from exc
+    found = None
     for line in raw.splitlines():
         row_uuid, _, name = line.partition(",")
-        if row_uuid.strip().lower() == uuid.lower():
-            name = name.strip()
-            if name:
-                return name
+        if not is_uuid(row_uuid) or resource_uuid_key(row_uuid) != wanted:
+            continue
+        name = name.strip()
+        if not name:
+            continue
+        if found is not None and found != name:
+            raise HMCValidationError(f"Conflicting CLI names for {what} UUID {uuid!r}")
+        found = name
+    if found is not None:
+        return found
     raise HMCCLIError(
         f"Could not resolve {what} UUID {uuid!r} to a CLI name over SSH. "
         "No matching row in the lssyscfg uuid,name output."
