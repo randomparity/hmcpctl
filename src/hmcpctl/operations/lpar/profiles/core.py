@@ -370,16 +370,20 @@ def _check_fresh_profile_entry(
     _check_links(entry, {detail, scoped}, hmc._rest_base_url)
 
 
+def _check_profile_atom_id(profile: Element, uuid: str) -> None:
+    inner = scalar(profile, "Metadata/Atom/AtomID")
+    if (
+        not inner
+        or not is_uuid(inner)
+        or resource_uuid_key(inner) != resource_uuid_key(uuid)
+    ):
+        raise ValueError("Profile entry has conflicting identity")
+
+
 def _check_profile_identity_fields(profile: Element, uuid: str) -> None:
     scalar(profile, "ProfileName")
     if _one(profile, UOM_NS, "Metadata/Atom/AtomID") is not None:
-        inner = scalar(profile, "Metadata/Atom/AtomID")
-        if (
-            not inner
-            or not is_uuid(inner)
-            or resource_uuid_key(inner) != resource_uuid_key(uuid)
-        ):
-            raise ValueError("Profile entry has conflicting identity")
+        _check_profile_atom_id(profile, uuid)
     association = _one(profile, UOM_NS, "AssociatedPartition")
     if association is not None:
         require_element_content(association)
@@ -433,6 +437,8 @@ async def _inventory(
         record = await read_native_profile(
             hmc, target.kind, target.uuid, uuid, target.system, validate_entry=validate
         )
+        if not fresh_readback:
+            _check_profile_atom_id(record.element, uuid)
         if name is not None and name != record.name:
             raise ValueError("Profile name differs between feed and detail")
         size += len(record.raw.encode())
@@ -1303,10 +1309,7 @@ def _saved_profile(
     previous: set[str],
 ) -> PartitionProfileOutcome:
     if outcome.execution != "completed" and (
-        after.name != outcome.profile_name
-        or resource_uuid_key(after.uuid) in previous
-        or resource_uuid_key(one(after.element, "Metadata/Atom/AtomID").text)
-        != resource_uuid_key(after.uuid)
+        after.name != outcome.profile_name or resource_uuid_key(after.uuid) in previous
     ):
         raise ValueError(
             "Save readback did not establish the requested profile identity"

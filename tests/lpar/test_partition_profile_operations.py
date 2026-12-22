@@ -1745,3 +1745,28 @@ async def test_profile_identity_on_case_variant_partition(service, monkeypatch, 
         result = await fresh_save(state)
     assert result.requested_change == "verified"
     assert any(f"/{P}/" in path for method, path, _ in state.calls if method != "GET")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atom_id", [G, "invalid", MIXED.upper()])
+async def test_delete_binds_root_atom_id_before_submission(service, atom_id):
+    key = MIXED.lower()
+    service.docs[key] = service.docs.pop(F)
+    service.etags[key] = service.etags.pop(F)
+    field(service.docs[key], "Metadata/Atom/AtomID").text = atom_id
+    deletion = delete_partition_profile(
+        service.hmc,
+        P,
+        "source",
+        "e1",
+        system_name_or_uuid=S,
+        exclusive_writer_window=True,
+    )
+    if atom_id == MIXED.upper():
+        outcome = await deletion
+        assert outcome.requested_change == outcome.preservation == "verified"
+        assert set(service.docs) == {G}
+    else:
+        with pytest.raises(ValueError, match="identity"):
+            await deletion
+        assert all(method == "GET" for method, *_ in service.calls)
