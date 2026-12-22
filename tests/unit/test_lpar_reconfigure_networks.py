@@ -988,3 +988,16 @@ def test_add_rejects_bad_uuid_even_if_fresh_listing_has_a_match(value):
     fake.add_network_adapter = conflicting
     with pytest.raises(HMCError):
         _write(fake, plan, "network_add:0")
+
+
+def test_create_reply_atom_id_must_agree_with_fresh_listing(body):
+    original = body.add_network_adapter
+
+    async def partial(lpar, spec):
+        await original(lpar, spec)
+        return {"UUID": None, "Resource": {"Metadata": {"Atom": {"AtomID": ADAPTER_A}}}}
+
+    body.add_network_adapter = partial
+    result = _submit({"networks": {"add": [{"port_vlan_id": 10}]}})
+    assert result.outcome == "needs_attention"
+    assert _writes(body) == ["add 10"]

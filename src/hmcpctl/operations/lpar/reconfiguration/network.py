@@ -163,7 +163,9 @@ def _adapter(entry: Mapping[str, Any], lpar_uuid: str) -> dict[str, Any]:
     resource = entry.get("Resource", {})
     if not isinstance(resource, Mapping):
         raise HMCError("Unreadable network adapter resource")
-    if uuid is not None or "Metadata" in resource:
+    if uuid is None and "Metadata" in resource:
+        raise HMCError("Network adapter metadata has no envelope UUID")
+    if uuid is not None:
         entry_identity(entry, "ClientNetworkAdapter")
     elif entry.get("ResourceType", "ClientNetworkAdapter") != "ClientNetworkAdapter":
         raise HMCError("Unexpected network adapter resource type")
