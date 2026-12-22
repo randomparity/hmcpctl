@@ -66,7 +66,7 @@ from hmcpctl.resource_identity import (
 )
 from hmcpctl.ssh import profiles, refcodes
 from hmcpctl.ssh.install import validate_hmc_name
-from hmcpctl.xmlutil import leaf_text, require_element_content
+from hmcpctl.xmlutil import ATOM_NS, leaf_text, require_element_content
 
 _SSH_OUTPUT_BYTES = 1 << 20
 
@@ -159,6 +159,24 @@ def _resource(entry: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(resource, dict):
         raise HMCError("Malformed inventory resource. Refresh the selected resource.")
     return resource
+
+
+def _inventory_entry(
+    entry: Element | None, node: Element, field: str
+) -> dict[str, Any]:
+    """Validate supplied identity text before flattening strips padding."""
+    try:
+        if (
+            entry is not None
+            and (identifier := scalar(entry, "id", ATOM_NS)) is not None
+        ):
+            resource_uuid_key(identifier.removeprefix("urn:uuid:"))
+        for path in ("Metadata/Atom/AtomID", field):
+            if optional_element(node, UOM_NS, path) is not None:
+                resource_uuid_key(scalar(node, path))
+    except ValueError as error:
+        raise HMCError("Conflicting inventory identity. Refresh inventory.") from error
+    return flatten(entry, node)
 
 
 def _check_identity(resource: dict[str, Any], uuid: str | None, field: str) -> None:
@@ -254,7 +272,7 @@ def _managed_entry(element: Element | None, node: Element, uuid: str) -> dict[st
         "AssociatedSystemProcessorConfiguration/CurrentAvailableSystemProcessorUnits",
     ):
         scalar(node, path)
-    entry = flatten(element, node)
+    entry = _inventory_entry(element, node, "SystemUUID")
     observed = (
         entry["UUID"]
         or scalar(node, "Metadata/Atom/AtomID")
@@ -627,7 +645,8 @@ def _partition_rows(
             raise HMCError(
                 "Ambiguous partition resource. Refresh inventory."
             ) from error
-        row = _partition(hmc, flatten(element, resource), uuid, name)
+        entry = _inventory_entry(element, resource, "PartitionUUID")
+        row = _partition(hmc, entry, uuid, name)
         _checked_links(element, row, kind, hmc._rest_base_url)
         rows.append((row, resource))
     ids = [resource_uuid_key(row.uuid) for row, _ in rows if row.uuid]
@@ -682,7 +701,10 @@ def _profile_identity(
     *,
     require_parent: bool,
 ) -> str:
-    uuid = _scalar(entry, _ATOM + "id").removeprefix("urn:uuid:")
+    identifier = _scalar(entry, _ATOM + "id")
+    if scalar(entry, "id", ATOM_NS) != identifier:
+        raise ValueError("Expected an exact profile identifier")
+    uuid = identifier.removeprefix("urn:uuid:")
     identity = scalar(node, "Metadata/Atom/AtomID")
     if not is_uuid(uuid) or (
         identity is not None and resource_uuid_key(identity) != resource_uuid_key(uuid)
@@ -923,7 +945,7 @@ def _partition_detail(
     element, resource = observed
     try:
         _check_partition_resource(resource)
-        entry = flatten(element, resource)
+        entry = _inventory_entry(element, resource, "PartitionUUID")
         observed_uuid = _partition_uuid(entry, resource)
     except ValueError as error:
         raise HMCError(

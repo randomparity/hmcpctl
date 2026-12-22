@@ -9,9 +9,9 @@ from typing import Any, Literal
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
 from hmcpctl._api_adapter_evidence import prove_empty
-from hmcpctl._api_inventory import _check_identity
+from hmcpctl._api_inventory import _check_identity, _inventory_entry
 from hmcpctl._api_lifecycle import mutation_target
-from hmcpctl._api_xml import created_document, flatten, observed_feed, scalar
+from hmcpctl._api_xml import created_document, observed_feed, scalar
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import _one
@@ -88,7 +88,7 @@ def _entry(
     acknowledgement: bool = False,
 ) -> _Row:
     check_adapter_owner(resource, target)
-    row = flatten(element, resource)
+    row = _inventory_entry(element, resource, "AdapterUUID")
     if not isinstance(row.get("Resource"), dict):
         raise HMCError("Missing client adapter resource. Refresh inventory.")
     if acknowledgement and row["UUID"] is None:

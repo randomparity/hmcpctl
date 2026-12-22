@@ -141,6 +141,27 @@ async def save(hmc, phase="submit", job=None, window=True):
     )
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        PARTITION.replace(
+            "</LogicalPartition>",
+            f"<PartitionUUID> {LPAR} </PartitionUUID></LogicalPartition>",
+        ),
+        PARTITION.replace("</AtomID>", " </AtomID>"),
+        PARTITION.replace("</id>", " </id>"),
+    ],
+)
+async def test_padded_identity_prevents_profile_save(mock_hmc, monkeypatch, row):
+    prepare(mock_hmc, monkeypatch)
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(row))
+    mock_hmc.put(SAVE).respond(202, text=JOB)
+    async with client() as hmc:
+        with pytest.raises(profiles.HMCError):
+            await save(hmc)
+    assert_no_mutating_requests(mock_hmc)
+
+
 @pytest.mark.parametrize("change", ["case", "number", "identity"])
 async def test_profile_refresh_requires_same_target(mock_hmc, monkeypatch, change):
     prepare(mock_hmc, monkeypatch)

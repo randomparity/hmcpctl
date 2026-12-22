@@ -11,7 +11,7 @@ from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_adapter_evidence import prove_empty
 from hmcpctl._api_network import check_adapter_owner, network_identities
 from hmcpctl._api_storage_mutations import _mapping_evidence, scoped_mappings
-from hmcpctl._api_xml import flatten, observed_feed, scalar
+from hmcpctl._api_xml import observed_feed, scalar
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.client.core import HMCClient
@@ -166,7 +166,7 @@ async def _scsi(
     clients = {}
     identities = set()
     for entry, node in rows:
-        row = flatten(entry, node)
+        row = inventory._inventory_entry(entry, node, "AdapterUUID")
         uuid = row["UUID"]
         key = resource_uuid_key(uuid)
         if key in identities:

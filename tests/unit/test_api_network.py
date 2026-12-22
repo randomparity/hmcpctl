@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from conftest import assert_no_mutating_requests
 from lifecycle_fixtures import (
     LPAR,
     OTHER,
@@ -47,6 +48,26 @@ async def add(hmc, **kw):
         ClientNetworkAdapterSpec(42, tagged=True, **kw),
         system_name_or_uuid=SYSTEM,
     )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        OLD.replace(
+            "</ClientNetworkAdapter>",
+            f"<AdapterUUID> {PROFILE}</AdapterUUID></ClientNetworkAdapter>",
+        ),
+        OLD.replace("</AtomID>", " </AtomID>"),
+    ],
+)
+async def test_padded_identity_prevents_adapter_add(mock_hmc, monkeypatch, row):
+    fleet(mock_hmc, monkeypatch)
+    mock_hmc.get(PATH).respond(200, text=feed(row))
+    mock_hmc.put(PATH).respond(201, text=ADAPTER)
+    async with client() as hmc:
+        with pytest.raises(HMCError):
+            await add(hmc)
+    assert_no_mutating_requests(mock_hmc)
 
 
 @pytest.mark.parametrize("existing", [True, False])

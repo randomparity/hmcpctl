@@ -17,10 +17,10 @@ from conftest import (
     mock_system_summaries,
 )
 from defusedxml import ElementTree as DET
-from resource_uuid_cases import INVALID_UUIDS, VALID_UUIDS
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 from ssh_streams import bounded_connection
 
-from hmcpctl import _api_inventory, api, xmlutil
+from hmcpctl import api, xmlutil
 from hmcpctl.resource_identity import PartitionGuard, guarding_partitions
 
 pytestmark = pytest.mark.asyncio
@@ -541,13 +541,18 @@ async def test_partial_partition_inventory(mock_hmc, operation, case):
 
 
 @pytest.mark.parametrize("value", VALID_UUIDS + INVALID_UUIDS)
-async def test_identity_requires_valid_corroboration(value):
-    resource = {"PartitionUUID": value, "Metadata": {"Atom": {"AtomID": value.upper()}}}
-    if value in VALID_UUIDS:
-        _api_inventory._check_identity(resource, value.lower(), "PartitionUUID")
-    else:
-        with pytest.raises(api.HMCError, match="Conflicting inventory identity"):
-            _api_inventory._check_identity(resource, value, "PartitionUUID")
+async def test_identity_requires_valid_corroboration(mock_hmc, value):
+    fleet(mock_hmc)
+    expected = value.lower() if value in VALID_UUIDS else MIXED
+    row = partition(f"<PartitionUUID>{value}</PartitionUUID>").replace(LPAR, expected)
+    mock_hmc.get(FRAME + "/LogicalPartition").respond(200, text=feed(row))
+    async with client() as hmc:
+        if value in VALID_UUIDS:
+            listing = await api.list_lpars(hmc, SYSTEM)
+            assert listing.entries[0].uuid == expected
+        else:
+            with pytest.raises(api.HMCError):
+                await api.list_lpars(hmc, SYSTEM)
 
 
 @pytest.mark.parametrize("case", ["partition", "atom", "scalar"])
@@ -2431,7 +2436,7 @@ async def test_stale_link_failure_ends_confirmation(mock_hmc, operation, status)
 
 
 @pytest.mark.parametrize(
-    "case", ["depth", "self", "parent", "duplicate", "metadata", "count"]
+    "case", ["depth", "self", "parent", "duplicate", "metadata", "padding", "count"]
 )
 async def test_rejected_profile_feed_precedes_conversion(mock_hmc, monkeypatch, case):
     fleet(mock_hmc, "<DefaultProfileName>saved</DefaultProfileName>")
@@ -2450,6 +2455,8 @@ async def test_rejected_profile_feed_precedes_conversion(mock_hmc, monkeypatch, 
         xml = xml.replace(LPAR, OFFLINE)
     elif case == "duplicate":
         xml += xml
+    elif case == "padding":
+        xml = xml.replace("</id>", " </id>")
     elif case == "metadata":
         xml = xml.replace(f"<AtomID>{PROFILE}", f"<AtomID>{OFFLINE}")
     else:
