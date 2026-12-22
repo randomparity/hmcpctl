@@ -15,6 +15,7 @@ from storage.volume_group_fixtures import (
     GROUP,
     GROUP_PATH,
     GROUPS,
+    INVENTORY_VIOS_PATH,
     PEERS,
     SYSTEM,
     VIOS,
@@ -297,12 +298,12 @@ async def test_storage_operation_checks_authorized_selector(mock_hmc, conflict):
     respond(mock_hmc, PEERS, feed(PEERS, entry))
     respond(
         mock_hmc,
-        VIOS_PATH,
-        feed(VIOS_PATH, entry, entry)
+        INVENTORY_VIOS_PATH,
+        feed(INVENTORY_VIOS_PATH, entry, entry)
         if conflict == "ambiguous detail"
         else serialized(detail),
     )
-    delete = mock_hmc.delete(GROUP_PATH)
+    delete = mock_hmc.delete(f"{INVENTORY_VIOS_PATH}/VolumeGroup/{GROUP}")
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(
             HMCError, match="authorized target|conflicting identity|exactly one"
@@ -672,10 +673,12 @@ async def test_search_requires_unique_name_in_independent_system_feed(
     search = "/rest/api/uom/VirtualIOServer/search/(PartitionName==sys-R1-vios1)"
     respond(mock_hmc, search, feed(search, original))
     respond(mock_hmc, PEERS, feed(PEERS, original, serialized(peer)))
-    respond(mock_hmc, VIOS_PATH, original)
+    vios_path = INVENTORY_VIOS_PATH if by_name else VIOS_PATH
+    groups = vios_path + "/VolumeGroup"
+    respond(mock_hmc, vios_path, original)
     mapping = DET.fromstring(capture("rest-vios-scsi-mapping"))
     release_virtual_disk_mapping(mapping)
-    respond(mock_hmc, VIOS_PATH + "?group=ViosSCSIMapping", serialized(mapping))
+    respond(mock_hmc, vios_path + "?group=ViosSCSIMapping", serialized(mapping))
     respond(
         mock_hmc,
         peer_path + "?group=ViosSCSIMapping",
@@ -684,14 +687,16 @@ async def test_search_requires_unique_name_in_independent_system_feed(
         .replace(VIOS.upper(), peer_uuid.upper()),
     )
     respond(mock_hmc, peer_path + "/VolumeGroup", feed(peer_path + "/VolumeGroup"))
-    respond(mock_hmc, GROUP_PATH, group)
-    mock_hmc.get(GROUPS).mock(
+    respond(mock_hmc, groups + "/" + GROUP, group)
+    mock_hmc.get(groups).mock(
         side_effect=[
-            httpx.Response(200, text=feed(GROUPS, group)),
-            httpx.Response(200, text=feed(GROUPS)),
+            httpx.Response(200, text=feed(groups, group)),
+            httpx.Response(200, text=feed(groups)),
         ]
     )
-    delete = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(204))
+    delete = mock_hmc.delete(groups + "/" + GROUP).mock(
+        return_value=httpx.Response(204)
+    )
     async with HMCClient(make_config()) as hmc:
         if by_name:
             with pytest.raises(HMCError, match="ambiguous in the managed-system"):
@@ -867,18 +872,23 @@ async def test_system_quick_http_evidence_precedes_delete(mock_hmc, case):
         change(vios.find(".//{*}VirtualIOServer"), "SystemName", "another-system")
     mapping = DET.fromstring(capture("rest-vios-scsi-mapping"))
     release_virtual_disk_mapping(mapping)
-    respond(mock_hmc, VIOS_PATH, serialized(vios))
+    respond(mock_hmc, INVENTORY_VIOS_PATH, serialized(vios))
     respond(mock_hmc, PEERS, feed(PEERS, serialized(vios)))
-    respond(mock_hmc, VIOS_PATH + "?group=ViosSCSIMapping", serialized(mapping))
+    respond(
+        mock_hmc, INVENTORY_VIOS_PATH + "?group=ViosSCSIMapping", serialized(mapping)
+    )
     group = capture("rest-volume-group")
-    mock_hmc.get(GROUPS).mock(
+    groups = INVENTORY_VIOS_PATH + "/VolumeGroup"
+    mock_hmc.get(groups).mock(
         side_effect=[
-            httpx.Response(200, text=feed(GROUPS, group)),
-            httpx.Response(200, text=feed(GROUPS)),
+            httpx.Response(200, text=feed(groups, group)),
+            httpx.Response(200, text=feed(groups)),
         ]
     )
-    respond(mock_hmc, GROUP_PATH, group)
-    delete = mock_hmc.delete(GROUP_PATH).mock(return_value=httpx.Response(204))
+    respond(mock_hmc, groups + "/" + GROUP, group)
+    delete = mock_hmc.delete(groups + "/" + GROUP).mock(
+        return_value=httpx.Response(204)
+    )
     selected = case in ("named system", "repeated UUID", "equivalent UUID")
     async with HMCClient(make_config()) as hmc:
         if selected:

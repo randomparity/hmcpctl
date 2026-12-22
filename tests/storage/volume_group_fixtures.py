@@ -17,6 +17,7 @@ VIOS = "00000005-abcd-4ef0-8abc-000000000005"
 SYSTEM = "00000003-abcd-4ef0-8abc-000000000003"
 GROUP = "00000050-abcd-4ef0-8abc-000000000050"
 VIOS_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS}"
+INVENTORY_VIOS_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}"
 GROUPS = VIOS_PATH + "/VolumeGroup"
 GROUP_PATH = GROUPS + "/" + GROUP
 PEERS = f"/rest/api/uom/ManagedSystem/{SYSTEM}/VirtualIOServer"
@@ -84,7 +85,7 @@ def extended_group(entry, *, identity=None, original=None):
 
 
 def respond(mock_hmc, path, document):
-    if path == VIOS_PATH:
+    if path in (VIOS_PATH, INVENTORY_VIOS_PATH):
         return mock_hmc.get(url__eq=f"https://hmc.test{path}").mock(
             return_value=httpx.Response(200, text=document)
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client import volume_group_lifecycle
 from hmcpctl.client.volume_group_lifecycle import vios_identity
 from hmcpctl.documents.storage import (
@@ -177,9 +178,10 @@ def _cli_vios(text):
 
 
 async def _resolve(call, release, native):
-    uid, verified = await _target(native, release.vios, release.system)
+    selected, verified = await _target(native, release.vios, release.system)
     if verified is None or verified.peers is None or verified.selection is None:
         raise ValueError("ST42 could not resolve a scoped VIOS and its peers")
+    uid = resource_uuid_key(selected)
     owner, name, system = vios_identity(verified.detail)
     if (
         owner != uid

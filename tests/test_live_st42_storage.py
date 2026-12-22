@@ -664,6 +664,11 @@ async def test_storage_trace(monkeypatch, fault, puts, deletes, accepted):
         )
         assert outcomes["ST42 independent inventory observation"] == "FAIL"
     if accepted:
+        assert (
+            "GET",
+            f"/rest/api/uom/VirtualIOServer/{model.vios['UUID']}",
+        ) in model.requests
+        assert native.target.vios_uuid == model.uuid
         assert [e.event for e in events] == [
             "create-intent",
             "created",
