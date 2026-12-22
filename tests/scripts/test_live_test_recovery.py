@@ -2540,7 +2540,185 @@ def _storage_caller(
     return call
 
 
-_STORAGE_MAPPINGS = [{"id": "vhost0/vtscsi0", "backing_name": "op-disk"}]
+_STORAGE_MAPPINGS = [
+    {"id": "vhost0/vtscsi0", "backing_name": "op-disk", "backing_kind": "VirtualDisk"}
+]
+
+
+_VTD = "vhost0/vtopt1"
+_MATCH = {"id": _VTD, "backing_kind": "VirtualDisk", "backing_name": _RUN_DISK}
+_EMPTY = dict(_EMPTY_TARGET, id=_VTD)
+_OTHER = dict(_MATCH, backing_name="hpctl01234567")
+_HEADER = _VOLUMES.split("op-disk")[0]
+_RUN_LV = _VOLUMES.replace("op-disk", _RUN_DISK)
+
+
+def _disk_cli(tmp_path, monkeypatch, arm, reads, *, listing=_HEADER, extra=False):
+    document = _storage_document() if arm == 40 else _lpar_document([0, 78])
+    if arm == 78:
+        document["run"]["group"] = "vdisk-resize"
+        document["config"]["vdisk_volume_group_name"] = _GROUP
+    vios = {"vios_name_or_uuid": _VIOS, "system_name_or_uuid": _TEST_SYSTEM}
+    lpar = {"lpar_name_or_uuid": _TEST_LPAR, "system_name_or_uuid": _TEST_SYSTEM}
+    tool = "hmc_list_storage_mappings"
+    script = []
+    if len(reads) == 3:
+        document["run"].pop("group")
+        document["run"]["subtasks"].append(71)
+        document["results"] = [
+            _row(71, "vtd", data={"vtd": x}) for x in ("vtopt1", "vtopt2")
+        ]
+        document["results"].append(_row(71, "hmc_power_on_lpar"))
+        media = [_BLANK, "hmcpctl_live_abcdef01"]
+        document["artifacts"]["vmedia_change_names"] = media
+        rows = [
+            dict(
+                _optical(m),
+                TargetDevice={
+                    "VirtualOpticalTargetDevice": {
+                        "TargetName": {"text": f"vtopt{i}", "@attrs": {"ksv": "V1_0"}}
+                    }
+                },
+            )
+            for i, m in enumerate(media, 1)
+        ]
+        script.extend(
+            [
+                ("hmc_get_lpar_state", lpar, "running"),
+                ("hmc_list_optical_mappings", lpar | vios, rows),
+                ("hmc_list_optical_media", dict(vios, vg_uuid=_VG), []),
+            ]
+        )
+    adapters = f"5,{_TEST_LPAR},3\n" + (f"6,{_TEST_LPAR},4\n" if extra else "")
+    command = storage_lifecycle.volume_listing(_TEST_SYSTEM, _VIOS_ID, _GROUP)
+    script.extend(
+        [
+            (tool, vios, reads[0]),
+            ("hmc_run_command", {"cmd": command}, listing),
+            ("hmc_run_command", {"cmd": _LISTING}, adapters),
+            *((tool, lpar | vios, r) for r in reads[1:]),
+        ]
+    )
+    seen = []
+
+    @asynccontextmanager
+    async def served():
+        yield object()
+
+    async def state_call(self, client, tool, **args):
+        seen.append((tool, args))
+        reply = script[len(seen) - 1][2]
+        return ("FAIL", None) if reply is None else ("PASS", reply)
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery.runner, "served_client", served)
+    monkeypatch.setattr(recovery.runner.RunState, "call", state_call)
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document))
+    rc = recovery.main(["--results", str(path)])
+    assert seen == [(tool, args) for tool, args, _ in script]
+    return rc
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize(
+    "wide,part,rc",
+    [
+        ([], [_EMPTY], 0),
+        ([_MATCH], [_EMPTY], 1),
+        ([], [_MATCH], 1),
+        ([_MATCH], [_MATCH], 1),
+        ([_MATCH], [dict(_MATCH, id="vhost0/vtopt2")], 1),
+        ([], [dict(_MATCH, backing_name="x\0y")], 2),
+        ([_MATCH], [_OTHER], 1),
+        ([_MATCH], [{"id": _VTD, "backing_name": _RUN_DISK}], 2),
+        ([dict(_MATCH, id=None)], [_EMPTY], 2),
+        ([dict(_MATCH, id="vhost0/unsafe command")], [_EMPTY], 2),
+        (None, [_MATCH], 2),
+        ([_MATCH], None, 2),
+        ([_MATCH], [_MATCH, {}], 2),
+        ([{}], [_EMPTY], 2),
+        ([None], [_EMPTY], 2),
+        ([dict(_EMPTY, id="/vtopt1")], [_EMPTY], 2),
+        ([], [dict(_EMPTY, backing_kind="VirtualDisk")], 2),
+        ([], [dict(_MATCH, backing_name="  ")], 2),
+        ([], [dict(_EMPTY, backing_name="foreign")], 2),
+        ([], [dict(_MATCH, backing_kind="Unknown")], 2),
+        ([], [dict(_MATCH, backing_name={})], 2),
+        ([], [{"id": _VTD, "backing_kind": None}], 2),
+    ],
+)
+def test_disk_cli_mapping(tmp_path, monkeypatch, capsys, arm, wide, part, rc):
+    assert _disk_cli(tmp_path, monkeypatch, arm, [wide, part]) == rc
+    out = capsys.readouterr().out
+    for row in (wide or []) + (part or []):
+        if row and row.get("backing_name") in (_RUN_DISK, _OTHER["backing_name"]):
+            key = (
+                row["id"] if row["id"] in (_VTD, "vhost0/vtopt2") else "unknown target"
+            )
+            assert out.count(f"{row['backing_name']} observed as {key}") == 1
+            assert "Inspect" in out and "unsafe command" not in out
+    assert "ST42" not in out
+    assert ("CLEAN" in out) == (rc == 0)
+    assert ("NOT READ" in out) == (rc == 2)
+    assert "detach-mapping" not in out
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize(
+    "listing,rc",
+    [
+        (_HEADER, 0),
+        (_VOLUMES.replace("N/A", "/var"), 0),
+        (_RUN_LV.replace("open/syncd", "closed/syncd"), 1),
+        (_RUN_LV, 1),
+        (_HEADER.replace(_GROUP, "other"), 2),
+        (_HEADER.replace("LPs", ""), 2),
+        (_VOLUMES + "short", 2),
+        (_RUN_LV + "bad", 2),
+        (_VOLUMES * 2, 2),
+        (_VOLUMES + "other:\n" + _RUN_LV, 2),
+        (_VOLUMES.replace("4  4", "x  4"), 2),
+        (_VOLUMES.replace("open/syncd", "unknown"), 2),
+        (_VOLUMES + _VOLUMES.splitlines()[-1], 2),
+        (_VOLUMES.rstrip() + " " + _RUN_DISK, 2),
+    ],
+)
+def test_disk_cli_lv(tmp_path, monkeypatch, capsys, arm, listing, rc):
+    assert _disk_cli(tmp_path, monkeypatch, arm, [[], [_EMPTY]], listing=listing) == rc
+    out = capsys.readouterr().out
+    assert (_RUN_DISK in out) == listing.startswith(
+        (_RUN_LV, _RUN_LV.replace("open/syncd", "closed/syncd"))
+    )
+    assert "delete-disk" not in out
+    if _RUN_DISK in out:
+        assert "Inspect" in out
+
+
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize(
+    "wide,last,rc",
+    [
+        ([dict(_MATCH, id="vhost1/vtopt1")], [_EMPTY], 1),
+        ([], [_MATCH], 1),
+        ([_MATCH], [{}, _EMPTY], 2),
+        ([_MATCH], [_MATCH, _EMPTY], 1),
+        ([], [_EMPTY], 1),
+    ],
+)
+def test_disk_cli_overlap(tmp_path, monkeypatch, capsys, arm, wide, last, rc):
+    control = dict(_EMPTY, id="vhost0/vtopt2")
+    reads = [wide, [_EMPTY], [*last, control]]
+    assert _disk_cli(tmp_path, monkeypatch, arm, reads, extra=True) == rc
+    out = capsys.readouterr().out
+    assert "rmvdev -vtd vtopt2" in out and "unmapped server adapter" in out
+    disputed = bool(wide) or _MATCH in last
+    assert (_RUN_DISK in out) == disputed
+    assert ("rmvdev -vtd vtopt1" in out) != disputed
+    assert (f"--name {_BLANK}" in out) != disputed
+    assert "--name hmcpctl_live_abcdef01" in out and out.index("power-off") < out.index(
+        "unmount"
+    )
 
 
 def test_a_vdisk_resize_document_reads_the_run_disk_witness():
@@ -2592,7 +2770,7 @@ async def test_a_run_disk_and_its_mapping_left_are_reported_by_prefix():
     """Found by name shape, so a run killed before its document was written is too."""
     call = _storage_caller(
         _VOLUMES + f"{_RUN_DISK}  jfs2  2  2  1  open/syncd  N/A\n",
-        [*_STORAGE_MAPPINGS, {"id": "vhost1/vtscsi1", "backing_name": _RUN_DISK}],
+        [*_STORAGE_MAPPINGS, dict(_MATCH, id="vhost1/vtscsi1")],
         adapters=f"5,{_TEST_LPAR},3\n6,{_TEST_LPAR},4\n",
     )
 
@@ -2604,8 +2782,9 @@ async def test_a_run_disk_and_its_mapping_left_are_reported_by_prefix():
         "run disk mapping left",
         "run disk left",
     ]
-    assert f"detach-mapping {_VIOS} vhost1/vtscsi1" in findings[0].remedy
-    assert f"--name {_RUN_DISK}" in findings[1].remedy
+    assert all(
+        "Inspect" in item.remedy and _RUN_DISK in item.detail for item in findings
+    )
 
 
 @pytest.mark.asyncio

@@ -18,7 +18,6 @@ from __future__ import annotations
 import re
 import secrets
 import shlex
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -902,12 +901,54 @@ def disk_lifecycle_complete(results: list[dict[str, Any]], pending: str | None) 
     )
 
 
-def disk_mapping_rows(data: object) -> list[Mapping[str, Any]]:
-    """Storage mappings backed by a run-named volume."""
-    if not isinstance(data, list):
-        return []
-    return [
-        entry
-        for entry in data
-        if isinstance(entry, Mapping) and is_run_disk_name(entry.get("backing_name"))
-    ]
+_LV_HEADER = "LV NAME TYPE LPs PPs PVs LV STATE MOUNT POINT"
+_LV_ROW = re.compile(
+    r"([A-Za-z0-9_.-]+)\s+[!-~]+\s+(?:[0-9]+\s+){3}"
+    r"(?:open|closed)/(?:syncd|stale)\s+(?:N/A|/[!-~]*)"
+)
+
+
+def _selected_volumes(listing: object, group: str) -> tuple[set[str], bool]:
+    """Return observed names and whether the entire selected group was readable."""
+    if not isinstance(listing, str):
+        return set(), False
+    lines = [line.strip() for line in listing.splitlines() if line.strip()]
+    if (
+        len(lines) < 2
+        or lines[0] != f"{group}:"
+        or " ".join(lines[1].split()) != _LV_HEADER
+    ):
+        return set(), False
+    names = set()
+    for line in lines[2:]:
+        if line.endswith(":"):
+            break
+        if match := _LV_ROW.fullmatch(line):
+            names.add(match[1])
+    return names, len(names) == len(lines) - 2
+
+
+def _mapping_id(value: object) -> str | None:
+    if isinstance(value, str) and re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value
+    ):
+        return value
+    return None
+
+
+def _mapping_complete(row: object) -> bool:
+    """A projected mapping must name a device and explicitly report its backing."""
+    if not isinstance(row, dict) or not {"backing_kind", "backing_name"} <= row.keys():
+        return False
+    if _mapping_id(row.get("id")) is None:
+        return False
+    kind, name = row["backing_kind"], row["backing_name"]
+    if kind is None:
+        return name is None
+    return (
+        kind in ("VirtualDisk", "VirtualOpticalMedia", "PhysicalVolume")
+        and isinstance(name, str)
+        and bool(name)
+        and name.isprintable()
+        and name == name.strip()
+    )
