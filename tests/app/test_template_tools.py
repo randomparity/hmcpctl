@@ -18,6 +18,7 @@ from conftest import (
     live_response,
     mock_system_summaries,
 )
+from resource_uuid_cases import MIXED, NIL
 
 from hmcpctl.errors import HMCError
 from hmcpctl.server_tools.templates.core import (
@@ -337,8 +338,8 @@ def _lpar_feed(*entries: tuple[str, str]) -> str:
 def test_deploy_partition_template_completed_stamps_the_new_lpar(monkeypatch, mock_hmc):
     """wait=True stamps the sole UUID added during a completed deployment."""
     _hmc_env(monkeypatch)
-    old = ("old-uuid", "old-lpar")
-    created = ("new-uuid", "new-lpar")
+    old = (NIL, "old-lpar")
+    created = (MIXED, "new-lpar")
     mock_hmc.get(
         f"/rest/api/uom/ManagedSystem/{TARGET_SYSTEM_UUID}/LogicalPartition"
     ).mock(
@@ -368,4 +369,5 @@ def test_deploy_partition_template_completed_stamps_the_new_lpar(monkeypatch, mo
     assert set(result) == {"job", "ownership_stamped", "warnings"}
     assert result["ownership_stamped"] is True
     assert result["warnings"] == []
+    assert stamp.await_args.args[3]["UUID"] == MIXED
     assert stamp.await_args.args[3]["Resource"]["PartitionName"] == "new-lpar"
