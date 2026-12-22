@@ -195,6 +195,7 @@ def _mapping(target: str, lpar_link: str = _LPAR_LINK) -> str:
     return f"""<VirtualSCSIMapping>
       <AssociatedLogicalPartition href="{lpar_link}" rel="related"/>
       <ServerAdapter><AdapterName>vhost0</AdapterName></ServerAdapter>
+      <Storage><VirtualDisk><DiskName>lv_boot</DiskName></VirtualDisk></Storage>
       <TargetDevice><LogicalVolumeVirtualTargetDevice>
         <TargetName>{target}</TargetName>
       </LogicalVolumeVirtualTargetDevice></TargetDevice>

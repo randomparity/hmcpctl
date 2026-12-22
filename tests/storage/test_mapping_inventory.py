@@ -18,6 +18,7 @@ import pytest
 from conftest import live_fixture, make_config
 from storage.volume_group_fixtures import optical_inventory
 
+from hmcpctl._app import serialize_tool_result
 from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import (
     lpar_uuid_from_href,
@@ -26,6 +27,7 @@ from hmcpctl.client.client_storage import (
 )
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
+from hmcpctl.operations.storage.resources import list_storage_mappings
 
 VIOS_UUID = "00000000-0000-0000-0000-000000000003"
 
@@ -604,3 +606,184 @@ async def test_delete_storage_mapping_rejects_ambiguous_vios_document(
         with pytest.raises(HMCError, match="VIOS resources|identity does not match"):
             await hmc.delete_storage_mapping(VIOS_UUID, DISK_ID, LPAR_A)
     assert not posted.called
+
+
+async def _listed(mock_hmc, xml, lpar=None, vios=VIOS_UUID):
+    path = f"/rest/api/uom/VirtualIOServer/{vios}?group=ViosSCSIMapping"
+    route = mock_hmc.get(path).respond(200, text=xml)
+    try:
+        async with HMCClient(make_config()) as hmc:
+            rows = await list_storage_mappings(hmc, vios, lpar)
+            return [serialize_tool_result(row) for row in rows]
+    finally:
+        assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "",
+        "<",
+        vios_feed(""),
+        EMPTY_MAPPINGS_FEED.replace(
+            "<entry>", '<entry><link rel="next" href="?page=2"/>'
+        ),
+        vios_feed(
+            '<PartitionUUID xmlns="urn:wrong">bad</PartitionUUID><VirtualSCSIMappings/>'
+        ),
+        MAPPINGS_FEED.replace("<ServerAdapter>", "<ServerAdapter>text"),
+        MAPPINGS_FEED.replace("<ServerAdapter>", '<ServerAdapter AdapterName="bad">'),
+        MAPPINGS_FEED.replace("<TargetDevice>", "<TargetDevice>text"),
+        MAPPINGS_FEED.replace("<AdapterName>", "<AdapterName><Metadata/>"),
+        MAPPINGS_FEED.replace("<Storage>", "<Storage><Unknown/>"),
+        MAPPINGS_FEED.replace("<VirtualDisk>", '<VirtualDisk DiskName="other">'),
+        MAPPINGS_FEED.replace(
+            "<VirtualDisk>", "<VirtualDisk><href>/VirtualDisk/other</href>"
+        ),
+        MAPPINGS_FEED.replace("<VirtualDisk>", '<VirtualDisk xmlns="urn:other">'),
+        MAPPINGS_FEED.replace(
+            "<ServerAdapter>", "<ClientAdapter>text</ClientAdapter><ServerAdapter>"
+        ),
+        MAPPINGS_FEED.replace(
+            'rel="related"/>', 'rel="related"><Metadata/></AssociatedLogicalPartition>'
+        ),
+        MAPPINGS_FEED.replace(
+            "PhysicalVolumeVirtualTargetDevice", "VirtualOpticalTargetDevice"
+        ),
+        vios_feed('<VirtualSCSIMappings group="other"/>'),
+        EMPTY_MAPPINGS_FEED.replace("<entry>", "<entry/><entry>"),
+        MAPPINGS_FEED.replace("VirtualDisk", "Unknown"),
+        MAPPINGS_FEED.replace(
+            "<ServerAdapter>", "<AssociatedLogicalPartition/><ServerAdapter>"
+        ),
+        vios_feed("<PartitionName>vios</PartitionName>"),
+        vios_feed("<VirtualSCSIMappings/>" * 2),
+        vios_feed("<VirtualSCSIMappings>?</VirtualSCSIMappings>"),
+        vios_feed("<VirtualSCSIMappings><VirtualSCSIMapping/></VirtualSCSIMappings>"),
+        vios_feed("<VirtualSCSIMappings><Unknown/></VirtualSCSIMappings>"),
+        vios_feed("<VirtualSCSIMappings/>" + UNIDENTIFIABLE_MAPPING),
+        vios_feed(f"<PartitionUUID>{LPAR_A}</PartitionUUID><VirtualSCSIMappings/>"),
+        MAPPINGS_FEED.replace("VirtualDisk", "PhysicalVolume"),
+        MAPPINGS_FEED.replace("lv_boot", " lv_boot"),
+        MAPPINGS_FEED.replace("lv_boot", ""),
+        MAPPINGS_FEED.replace("<Storage>", "<Storage/><Storage>"),
+        MAPPINGS_FEED.replace("<DiskName>", "<DiskName>other</DiskName><DiskName>"),
+    ],
+)
+async def test_grouped_invalid(mock_hmc, xml):
+    with pytest.raises(HMCError):
+        await _listed(mock_hmc, xml)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["missing", "conflict", "both_missing", "link"])
+async def test_grouped_disk_before_filter(mock_hmc, damage):
+    root = ET.fromstring(OBSERVED_MAPPINGS)
+    row = root.find("VirtualSCSIMapping")
+    adapter = row.find("ServerAdapter")
+    name = adapter.find("BackingDeviceName")
+    if damage == "link":
+        row.find("Storage/VirtualDisk").set("href", "/VirtualDisk/other")
+    elif damage == "conflict":
+        name.text = "vd-r1"
+    else:
+        row.remove(row.find("Storage"))
+        if damage == "both_missing":
+            adapter.remove(name)
+    with pytest.raises(HMCError):
+        await _listed(
+            mock_hmc, vios_feed(ET.tostring(root, encoding="unicode")), LPAR_B
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "xml",
+    [
+        EMPTY_MAPPINGS_FEED,
+        (
+            f'<VirtualIOServer xmlns="{UOM_NS}"><VirtualSCSIMappings>'
+            "<Metadata><Atom/></Metadata></VirtualSCSIMappings></VirtualIOServer>"
+        ),
+    ],
+)
+async def test_grouped_empty(mock_hmc, xml):
+    assert await _listed(mock_hmc, xml) == []
+
+
+@pytest.mark.asyncio
+async def test_grouped_supported(mock_hmc):
+    xml = MAPPINGS_FEED.replace("<DiskName>", '<DiskName ksv="V1_0">')
+    xml = xml.replace("<VirtualDisk>", '<VirtualDisk href="/VirtualDisk/lv_boot">')
+    assert await _listed(mock_hmc, xml) == [
+        {
+            "id": DISK_ID,
+            "lpar_uuid": LPAR_A,
+            "backing_kind": "VirtualDisk",
+            "backing_name": "lv_boot",
+        },
+        {
+            "id": "vhost1/vtscsi1",
+            "lpar_uuid": LPAR_B,
+            "backing_kind": "PhysicalVolume",
+            "backing_name": "hdisk5",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_grouped_unmapped(mock_hmc):
+    capture = live_fixture("rest-vios-scsi-mapping-unmapped-adapter")
+    vios = "00000001-ABCD-4EF0-8ABC-000000000001"
+    rows = await _listed(mock_hmc, capture["body"], vios=vios)
+    assert [(r["id"], r["backing_kind"], r["backing_name"]) for r in rows] == [
+        ("dev-17/dev-11", None, None),
+        (None, None, None),
+        ("dev-17/dev-12", "VirtualDisk", "dev-13"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("<AdapterName>vhost0</AdapterName>", ""),
+        ("<AdapterName>vhost0</AdapterName>", "<AdapterName/>"),
+        ("<TargetName>vtscsi0</TargetName>", "<TargetName/>"),
+        ("</TargetDevice>", "<VirtualOpticalTargetDevice/></TargetDevice>"),
+    ],
+)
+async def test_grouped_unidentified(mock_hmc, old, new):
+    xml = MAPPINGS_FEED.replace(old, new)
+    rows = await _listed(mock_hmc, xml, LPAR_A)
+    assert [(r["id"], r["backing_name"]) for r in rows] == [(None, "lv_boot")]
+
+
+@pytest.mark.asyncio
+async def test_grouped_optical(mock_hmc):
+    capture = live_fixture("rest-vios-scsi-mapping-replace-storage")
+    vios = "0000001C-ABCD-4EF0-8ABC-00000000001C"
+    rows = await _listed(mock_hmc, capture["body"], vios=vios)
+    assert [(r["backing_kind"], r["backing_name"]) for r in rows[1:]] == [
+        ("VirtualOpticalMedia", "media-3"),
+        ("VirtualOpticalMedia", "media-1"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_grouped_pool(mock_hmc):
+    xml = MAPPINGS_FEED.replace("VirtualDisk", "LogicalUnit").replace(
+        "DiskName", "UnitName"
+    )
+    xml = xml.replace(
+        "LogicalVolumeVirtualTargetDevice",
+        "SharedStoragePoolLogicalUnitVirtualTargetDevice",
+    )
+    first, second = await _listed(mock_hmc, xml)
+    assert (first["id"], first["backing_kind"], first["backing_name"]) == (
+        DISK_ID,
+        None,
+        None,
+    )
+    assert second["backing_name"] == "hdisk5"

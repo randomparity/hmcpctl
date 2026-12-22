@@ -146,7 +146,7 @@ def _mapping_evidence(collection: Element, rows: list[Element]) -> None:
         _placed(collection, field, _children(_children(storage, kind), field))
 
 
-def _rows(node: Element) -> list[Element]:
+def _collection_rows(node: Element) -> list[Element]:
     collection = _one(node, _UOM + "VirtualSCSIMappings")
     if collection.get(
         "group", "ViosSCSIMapping"
@@ -161,6 +161,11 @@ def _rows(node: Element) -> list[Element]:
         raise ValueError("Unexpected mapping member")
     rows = collection.findall(_UOM + "VirtualSCSIMapping")
     _mapping_evidence(collection, rows)
+    return rows
+
+
+def _rows(node: Element) -> list[Element]:
+    rows = _collection_rows(node)
     for row in rows:
         require_element_content(row)
         for field in ("Storage", "TargetDevice"):

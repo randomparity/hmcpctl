@@ -17,10 +17,15 @@ from hmcpctl.client.client_storage import (
     storage_mapping_id,
 )
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.storage import (
+    MAPPING_NAME_FIELDS,
+    StorageKind,
+    named_storage_children,
+    storage_items,
+)
 from hmcpctl.operations.lpar.ownership import resolve_and_authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles.sync import ChangeLocation, read_change_location
 
-from ...documents.storage import StorageKind, named_storage_children, storage_items
 from ...errors import HMCError
 from ...jobs import JobOutcome, job_identifier, job_outcome
 from ...resource_identity import (
@@ -195,16 +200,11 @@ def storage_mapping(entry: Mapping[str, Any]) -> StorageMapping:
     lpar_uuid = mapping_lpar_uuid(resource)
     storage = resource.get("Storage")
     backing = storage if isinstance(storage, Mapping) else {}
-    for kind in ("VirtualDisk", "PhysicalVolume", "VirtualOpticalMedia"):
+    for kind, field in MAPPING_NAME_FIELDS.items():
         candidate = backing.get(kind)
         if isinstance(candidate, Mapping):
-            name = (
-                candidate.get("DiskName")
-                or candidate.get("VolumeName")
-                or candidate.get("MediaName")
-            )
             return StorageMapping(
-                mapping_id, lpar_uuid, kind, name if isinstance(name, str) else None
+                mapping_id, lpar_uuid, kind, _required_text(candidate, field, operation)
             )
     return StorageMapping(mapping_id, lpar_uuid, None, None)
 
