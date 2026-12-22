@@ -17,9 +17,10 @@ from conftest import (
     mock_system_summaries,
 )
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import INVALID_UUIDS, VALID_UUIDS
 from ssh_streams import bounded_connection
 
-from hmcpctl import api, xmlutil
+from hmcpctl import _api_inventory, api, xmlutil
 from hmcpctl.resource_identity import PartitionGuard, guarding_partitions
 
 pytestmark = pytest.mark.asyncio
@@ -537,6 +538,16 @@ async def test_partial_partition_inventory(mock_hmc, operation, case):
     async with client() as hmc:
         with pytest.raises(api.HMCError):
             await operation(hmc, SYSTEM)
+
+
+@pytest.mark.parametrize("value", VALID_UUIDS + INVALID_UUIDS)
+async def test_identity_requires_valid_corroboration(value):
+    resource = {"PartitionUUID": value, "Metadata": {"Atom": {"AtomID": value.upper()}}}
+    if value in VALID_UUIDS:
+        _api_inventory._check_identity(resource, value.lower(), "PartitionUUID")
+    else:
+        with pytest.raises(api.HMCError, match="Conflicting inventory identity"):
+            _api_inventory._check_identity(resource, value, "PartitionUUID")
 
 
 @pytest.mark.parametrize("case", ["partition", "atom", "scalar"])
