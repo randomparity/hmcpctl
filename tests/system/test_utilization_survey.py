@@ -816,3 +816,18 @@ async def test_pin_mismatch_aborts_system_survey(feed):
     with pytest.raises(HMCTLSFingerprintError) as caught:
         await _read(FakeClient(**{feed: failure}))
     assert caught.value is failure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "identity, expected", [("bad", None), (PROFILE_UUID.upper(), 1024)]
+)
+async def test_linked_profile_requires_valid_identity(identity, expected):
+    link = identity.lower()
+    lpar = _partition(NEVER_UUID, "not activated", 0, 0, profile_uuid=link)
+    profile = _profile(identity, 1024, 1, dedicated=True)
+    reading = await _read(
+        FakeClient(lpars=parse_feed(_feed(lpar)), profiles=parse_feed(_feed(profile)))
+    )
+    assert reading.partitions.profile_claim_memory == expected
+    assert bool(reading.gaps) == (expected is None)

@@ -257,7 +257,7 @@ async def test_delete_virtual_disk_refuses_disk_mapped_inline_by_name(mock_hmc):
         (None, True),
         (f"{GROUP_LINK}/{VG_UUID}", True),
         (f"{GROUP_LINK}/{VG_UUID.upper()}", True),
-        (f"{GROUP_LINK}/other-vg", False),
+        (f"{GROUP_LINK}/{FIRST}", False),
     ],
     ids=["no-group-link", "same-group", "same-group-other-case", "other-group"],
 )

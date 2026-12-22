@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, TypedDict
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import stamp_created_lpar_ownership
 
@@ -48,9 +49,9 @@ def _snapshot_uuids(entries: list[dict[str, Any]]) -> set[str] | None:
     uuids: set[str] = set()
     for entry in entries:
         uuid = entry.get("UUID")
-        if not isinstance(uuid, str) or not uuid.strip():
+        if not isinstance(uuid, str) or not is_uuid(uuid):
             return None
-        uuids.add(uuid)
+        uuids.add(resource_uuid_key(uuid))
     return uuids
 
 
@@ -73,8 +74,8 @@ def _new_lpar_from_snapshots(
             f"{len(new_uuids)} new LPARs"
         )
 
-    new_uuid = next(iter(new_uuids))
-    matches = [entry for entry in after if entry["UUID"] == new_uuid]
+    new_key = next(iter(new_uuids))
+    matches = [entry for entry in after if resource_uuid_key(entry["UUID"]) == new_key]
     if len(matches) != 1:
         return None, (
             "ownership stamp not attempted: post-deployment LPAR snapshot contains "

@@ -1659,3 +1659,32 @@ async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case
         case
         in {"success", "missing survivor", "retained backing", "wrong survivor system"}
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_level", [True, False])
+async def test_requested_vios_preserves_inventory_spelling(top_level):
+    from unittest.mock import AsyncMock
+
+    from hmcpctl.operations.storage.volume_groups import _target
+
+    hmc = AsyncMock()
+    system = "abc" + OTHER_VG[3:]
+    hmc._system_summaries.return_value = [
+        {"UUID": system.upper(), "SystemName": "system"}
+    ]
+    row = await FakeHMC(_group())._guarded_vios(VIOS)
+    row["Resource"]["PartitionUUID"] = MIXED
+    row["Resource"]["AssociatedManagedSystem"]["href"] = (
+        f"/rest/api/uom/ManagedSystem/{system}"
+    )
+    row["UUID"] = MIXED
+    detail = dict(row, UUID=MIXED.lower())
+    if not top_level:
+        del row["UUID"]
+    hmc._guarded_peers.return_value = [row]
+    hmc._guarded_vios.return_value = detail
+    selected, _ = await _target(hmc, MIXED.upper(), "system")
+    hmc._guarded_peers.assert_awaited_once_with(system.upper())
+    hmc._guarded_vios.assert_awaited_once_with(MIXED)
+    assert selected == MIXED

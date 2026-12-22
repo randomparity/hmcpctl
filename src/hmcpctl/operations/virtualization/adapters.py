@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.adapters import (
     ClientNetworkAdapterPatch,
@@ -288,7 +289,9 @@ async def get_adapter(
     resource = entry.get("Resource") if isinstance(entry, dict) else None
     if (
         not isinstance(entry, dict)
-        or str(entry.get("UUID") or "").casefold() != adapter_uuid.casefold()
+        or not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        or resource_uuid_key(entry["UUID"]) != resource_uuid_key(adapter_uuid)
         or not isinstance(resource, Mapping)
         or _small_integer(resource.get("LocalPartitionID")) != partition_id
     ):
@@ -510,29 +513,25 @@ async def update_network_adapter(
         selected["vlan_action"] = patch.vlan_action
     if patch.remove_vsi_profile:
         selected["remove_vsi_profile"] = True
-    adapter_uuid = adapter_uuid.casefold()
-    system_uuid = (await resolve_system_uuid(hmc, system_name_or_uuid)).casefold()
+    target_key = resource_uuid_key(adapter_uuid)
+    system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     system_name = await _network_update_system(hmc, system_uuid)
-    lpar_uuid = (
-        await resolve_lpar_uuid(
-            hmc,
-            lpar_name_or_uuid,
-            system_name_or_uuid=system_uuid,
-        )
-    ).casefold()
+    lpar_uuid = await resolve_lpar_uuid(
+        hmc,
+        lpar_name_or_uuid,
+        system_name_or_uuid=system_uuid,
+    )
     parent = await _network_update_parent(hmc, system_uuid, lpar_uuid)
     await authorize_lpar_mutation(
         hmc, system_name, parent[0], ownership_override=ownership_override
     )
     before = deepcopy(await hmc.list_adapters(lpar_uuid, "ClientNetworkAdapter"))
     inventory = _network_update_inventory(before)
-    if adapter_uuid not in inventory:
+    if target_key not in inventory:
         raise ValueError(
             "selected adapter UUID is absent from the contained client inventory"
         )
-    expected, attributes = _network_update_expectation(
-        inventory[adapter_uuid], selected
-    )
+    expected, attributes = _network_update_expectation(inventory[target_key], selected)
     fresh_parent = await _network_update_parent(hmc, system_uuid, lpar_uuid)
     fresh = deepcopy(await hmc.list_adapters(lpar_uuid, "ClientNetworkAdapter"))
     if (
@@ -544,16 +543,16 @@ async def update_network_adapter(
         raise ValueError(
             "network update baseline changed; inspect and establish a fresh writer window"
         )
-    slot = _network_integer(inventory[adapter_uuid].get("VirtualSlotNumber"), 0, 65535)
+    slot = _network_integer(inventory[target_key].get("VirtualSlotNumber"), 0, 65535)
     assert slot is not None  # The complete baseline inventory proved every slot.
     if not attributes:
         verification, preservation = _network_update_observation(
             before, fresh, adapter_uuid, expected
         )
         return NetworkUpdateResult(
-            system_uuid,
-            lpar_uuid,
-            adapter_uuid,
+            resource_uuid_key(system_uuid),
+            resource_uuid_key(lpar_uuid),
+            target_key,
             slot,
             False,
             "not_dispatched",
@@ -583,9 +582,9 @@ async def update_network_adapter(
         )
         after_errors = (TLS_OBSERVATION_ABORTED,)
     return NetworkUpdateResult(
-        system_uuid,
-        lpar_uuid,
-        adapter_uuid,
+        resource_uuid_key(system_uuid),
+        resource_uuid_key(lpar_uuid),
+        target_key,
         slot,
         True,
         submission,
@@ -622,11 +621,11 @@ async def _network_update_system(hmc: HMCClient, system_uuid: str) -> str:
             raise ValueError(
                 "native system-name index contains unavailable identities or names"
             )
-        if identity.casefold() in identities:
+        if resource_uuid_key(identity) in identities:
             raise ValueError("native system-name index repeats a system UUID")
-        identities.add(identity.casefold())
+        identities.add(resource_uuid_key(identity))
         names.append(name)
-        if identity.casefold() == system_uuid:
+        if resource_uuid_key(identity) == resource_uuid_key(system_uuid):
             selected = name
     if selected is None or names.count(selected) != 1:
         raise ValueError(
@@ -643,7 +642,9 @@ async def _network_update_parent(
     await resolve_lpar_uuid(hmc, lpar_uuid, system_name_or_uuid=system_uuid)
     entry = await hmc.get_logical_partition(lpar_uuid)
     if not isinstance(entry, dict) or (
-        str(entry.get("UUID", "")).casefold() != lpar_uuid
+        not isinstance(entry.get("UUID"), str)
+        or not is_uuid(entry["UUID"])
+        or resource_uuid_key(entry["UUID"]) != resource_uuid_key(lpar_uuid)
         or entry.get("ResourceType") != "LogicalPartition"
         or not isinstance(entry.get("Resource"), dict)
     ):
@@ -687,7 +688,7 @@ def _network_update_inventory(
                 "network adapter inventory requires unique observed virtual slots"
             )
         slots.add(slot)
-        inventory[entry["UUID"].casefold()] = resource
+        inventory[resource_uuid_key(entry["UUID"])] = resource
     return inventory
 
 
@@ -800,8 +801,9 @@ def _network_update_observation(
         _network_inventory_identities(after)
     except HMCError:
         return unavailable, NetworkUpdatePreservation("unavailable", scope, ())
-    old = {entry["UUID"].casefold(): entry["Resource"] for entry in before}
-    new = {entry["UUID"].casefold(): entry.get("Resource") for entry in after}
+    target_key = resource_uuid_key(adapter_uuid)
+    old = {resource_uuid_key(entry["UUID"]): entry["Resource"] for entry in before}
+    new = {resource_uuid_key(entry["UUID"]): entry.get("Resource") for entry in after}
     changed = set(old) ^ set(new)
     incomplete = False
     closure = {
@@ -823,7 +825,7 @@ def _network_update_observation(
         if not isinstance(observed_resource, dict):
             incomplete = True
             continue
-        excluded = {"Metadata"} | (closure if identity == adapter_uuid else set())
+        excluded = {"Metadata"} | (closure if identity == target_key else set())
         left = {
             key: value for key, value in old[identity].items() if key not in excluded
         }
@@ -839,10 +841,10 @@ def _network_update_observation(
         scope,
         tuple(sorted(changed)),
     )
-    target = new.get(adapter_uuid)
+    target = new.get(target_key)
     if not isinstance(target, dict) or _network_integer(
         target.get("VirtualSlotNumber"), 0, 65535
-    ) != _network_integer(old[adapter_uuid].get("VirtualSlotNumber"), 0, 65535):
+    ) != _network_integer(old[target_key].get("VirtualSlotNumber"), 0, 65535):
         return unavailable, preservation
     observed = {name: _network_update_value(name, target) for name in expected}
     missing = tuple(
@@ -946,7 +948,9 @@ def _network_identity(entry: object) -> str | None:
         return None
     identity = entry.get("UUID")
     return (
-        identity.casefold() if isinstance(identity, str) and is_uuid(identity) else None
+        resource_uuid_key(identity)
+        if isinstance(identity, str) and is_uuid(identity)
+        else None
     )
 
 

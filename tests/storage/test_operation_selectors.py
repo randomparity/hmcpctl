@@ -223,7 +223,7 @@ def authorizer(monkeypatch):
 
     async def authorize(hmc, lpar, *, ownership_override, system_name_or_uuid=None):
         calls.append((lpar, ownership_override))
-        if lpar == "denied":
+        if lpar == OTHER_VG:
             raise PermissionError("not owned")
         return lpar.lower()
 
@@ -267,7 +267,7 @@ async def test_mapped_disk_growth_authorizes_its_partition(authorizer):
 async def test_unauthorized_partition_blocks_the_growth(monkeypatch, authorizer):
     from hmcpctl.operations.storage import resources
 
-    monkeypatch.setattr(resources, "mapping_lpar_uuid", lambda mapping: "denied")
+    monkeypatch.setattr(resources, "mapping_lpar_uuid", lambda mapping: OTHER_VG)
     client = _growth_client(_mapping())
 
     with pytest.raises(PermissionError):
@@ -376,3 +376,120 @@ def test_disk_mappings_match_the_whole_disk_name_in_its_group(
     from hmcpctl.operations.storage.resources import disk_mappings
 
     assert disk_mappings([mapping], _VG, "lv1") == ([mapping] if matches else [])
+
+
+@pytest.mark.asyncio
+async def test_growth_authorizes_every_mapping_before_reporting_distinct_clients(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from hmcpctl.operations.storage import resources
+
+    second = _mapping()
+    second["AssociatedLogicalPartition"]["href"] = LPAR_HREF.replace(
+        LPAR_UUID.upper(), LPAR_UUID
+    )
+    authorize = AsyncMock(side_effect=lambda hmc, lpar, **kwargs: lpar)
+    monkeypatch.setattr(resources, "resolve_and_authorize_lpar_mutation", authorize)
+    result = await _extend_disk(_growth_client(_mapping(), second))
+    assert [c.args[1] for c in authorize.await_args_list] == [
+        LPAR_UUID.upper(),
+        LPAR_UUID,
+    ]
+    assert result.mapped_lpar_uuids == (LPAR_UUID.upper(),)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["inline", "path", "both"])
+async def test_invalid_disk_group_evidence_refuses_delete(shape):
+    from hmcpctl.operations.storage.resources import delete_virtual_disk
+
+    mapping = _linked("vd-A", "bad") if shape == "path" else _mapping()
+    if shape != "path":
+        backing = mapping["Storage"]["VirtualDisk"]
+        backing["VolumeGroup"] = {"href": "/VolumeGroup/bad"}
+        if shape == "both":
+            backing["href"] = _LINK.format(vg=VG_UUID, name="vd-A")
+    hmc = _growth_client()
+    hmc.list_storage_mappings.return_value = [mapping]
+    with pytest.raises(ValueError, match="UUID"):
+        await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+    hmc.delete_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_malformed_link_cannot_become_a_client_name(authorizer):
+    mapping = _mapping()
+    mapping["AssociatedLogicalPartition"]["href"] = LPAR_HREF.replace(
+        LPAR_UUID.upper(), "invalid"
+    )
+    hmc = _growth_client(mapping)
+    with pytest.raises(ValueError, match="UUID"):
+        await _extend_disk(hmc)
+    assert authorizer == []
+    hmc.extend_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["path", "inline", "both"])
+@pytest.mark.parametrize("group", [VG_UUID.upper(), OTHER_VG, "bad"])
+async def test_parsed_disk_mapping_considers_wrapped_links(shape, group):
+    from hmcpctl.errors import HMCError
+    from hmcpctl.operations.storage.resources import delete_virtual_disk
+    from hmcpctl.xmlutil import parse_feed
+
+    href = _LINK.format(vg=group, name="vd-A")
+    attrs = f' href="{href}"' if shape != "inline" else ""
+    body = "<Metadata><Atom/></Metadata>"
+    if shape != "path":
+        inline_group = VG_UUID if shape == "both" else group
+        body += (
+            '<DiskName ksv="V1_0">vd-A</DiskName>'
+            f'<VolumeGroup href="/VolumeGroup/{inline_group}"><Metadata/></VolumeGroup>'
+        )
+    mapping = parse_feed(
+        f"<VirtualSCSIMapping><Storage><VirtualDisk{attrs}>{body}</VirtualDisk>"
+        "</Storage></VirtualSCSIMapping>"
+    )[0]["Resource"]
+    hmc = _growth_client()
+    hmc.list_storage_mappings.return_value = [mapping]
+    if group == OTHER_VG and shape != "both":
+        await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+        hmc.delete_virtual_disk.assert_awaited_once()
+    else:
+        expected = HMCError if group == VG_UUID.upper() else ValueError
+        with pytest.raises(expected, match="UUID|mapped|conflicting"):
+            await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+        hmc.delete_virtual_disk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "groups",
+    [
+        f'<VolumeGroup href="/VolumeGroup/{VG_UUID}"/><VolumeGroup href="/VolumeGroup/{OTHER_VG}"/>',
+        "<VolumeGroup/>",
+        '<VolumeGroup rel="related"/>',
+        "<VolumeGroup>invalid</VolumeGroup>",
+    ],
+)
+@pytest.mark.parametrize("operation", ["delete", "grow"])
+async def test_conflicting_disk_group_blocks_delete_and_growth(groups, operation):
+    from hmcpctl.operations.storage.resources import delete_virtual_disk
+    from hmcpctl.xmlutil import parse_feed
+
+    href = _LINK.format(vg=OTHER_VG, name="vd-A")
+    row = parse_feed(
+        f'<VirtualSCSIMapping><Storage><VirtualDisk href="{href}">'
+        f"<DiskName>vd-A</DiskName>{groups}</VirtualDisk></Storage></VirtualSCSIMapping>"
+    )[0]["Resource"]
+    hmc = _growth_client(row)
+    hmc.list_storage_mappings.return_value = [row]
+    with pytest.raises(ValueError, match="VolumeGroup"):
+        if operation == "delete":
+            await delete_virtual_disk(hmc, VIOS_UUID, VG_UUID, "vd-A")
+        else:
+            await _extend_disk(hmc)
+    hmc.delete_virtual_disk.assert_not_awaited()
+    hmc.extend_virtual_disk.assert_not_awaited()

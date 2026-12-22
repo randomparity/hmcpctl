@@ -314,6 +314,7 @@ async def test_controller_explicit_apply_refused(target):
     [
         "missing",
         "wrong-uuid",
+        "non-string-uuid",
         "wrong-name",
         "wrong-env",
         "bad-id",
@@ -329,6 +330,10 @@ async def test_contained_fresh_identity_before_observation(target, monkeypatch, 
     fresh = deepcopy(target.entry)
     if case == "missing":
         fresh = None
+    elif case == "non-string-uuid":
+        from collections import UserString
+
+        fresh["UUID"] = UserString(fresh["UUID"])
     elif case == "wrong-uuid":
         fresh["UUID"] = SYSTEM
     elif case == "wrong-name":

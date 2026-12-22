@@ -122,15 +122,12 @@ async def operating_system_entry(
 async def _stopped_operating(hmc: HMCClient, uuid: str) -> UnreadableSystem | None:
     """The record for a system that left `operating` after the inventory read."""
     try:
-        summaries = await hmc.list_system_summaries()
+        summary = summary_for(await hmc.list_system_summaries(), uuid)
     except HMCTLSFingerprintError:
         raise
-    except HMCError:
+    except (HMCError, ValueError):
         return None
-    for summary in summaries:
-        if isinstance(summary, dict) and summary.get("UUID") == uuid:
-            return unreadable_system(summary)
-    return None
+    return unreadable_system(summary) if summary else None
 
 
 async def read_fleet(

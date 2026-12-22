@@ -863,3 +863,40 @@ async def test_truthful_observations(accelerator_boundary, case):
         assert result["workflow_completed"] is True
         assert "system_native" not in result["after"]
     assert len(b.sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["partition", "system"])
+async def test_no_submission_for_non_string_detail_identity(
+    accelerator_boundary, target
+):
+    from collections import UserString
+
+    b = accelerator_boundary
+    row = getattr(b, target)
+    row["UUID"] = UserString(row["UUID"])
+    with pytest.raises(ValueError):
+        await b.invoke()
+    assert not b.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [True, False])
+async def test_accelerator_detail_after_effect_requires_valid_uuid(
+    accelerator_boundary, valid
+):
+    from collections import UserString
+
+    b = accelerator_boundary
+
+    def change(event, count):
+        if b.submitted:
+            b.partition["UUID"] = (
+                PARTITION_UUID.upper() if valid else UserString(PARTITION_UUID)
+            )
+            b.lpars[0]["UUID"] = PARTITION_UUID.upper()
+
+    b.hook = change
+    result = await b.invoke()
+    assert result["outcome"] == ("observed" if valid else "unverified")
+    assert len(b.sent) == 1

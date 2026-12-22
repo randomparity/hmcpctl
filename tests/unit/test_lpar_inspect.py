@@ -385,3 +385,10 @@ def test_pin_mismatch_aborts_inspection_before_other_reads(stage, _seams):
     assert caught.value is failure
     assert f"get_vios_storage_detail {VIOS_2}" not in hmc.calls
     assert _seams == []
+
+
+def test_resource_inventory_uses_original_system_spelling():
+    hmc = _HMC()
+    result = _inspect(hmc, ("resources",))
+    assert f"list_vios {SYS.upper()}" in hmc.calls
+    assert result.system_uuid == SYS

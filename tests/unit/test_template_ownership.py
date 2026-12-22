@@ -6,6 +6,7 @@ from xml.etree.ElementTree import ParseError
 
 import httpx
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS
 
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.jobs import PollSchedule
@@ -25,8 +26,8 @@ def _lpar(uuid: object, name: str) -> dict:
 
 
 def test_snapshot_diff_returns_the_only_new_lpar():
-    before = [_lpar("old-uuid", "old")]
-    created = _lpar("new-uuid", "new")
+    before = [_lpar(MIXED, "old")]
+    created = _lpar(NIL, "new")
 
     candidate, warning = _new_lpar_from_snapshots(before, [*before, created])
 
@@ -37,25 +38,29 @@ def test_snapshot_diff_returns_the_only_new_lpar():
 @pytest.mark.parametrize(
     ("after", "warning_fragment"),
     [
-        ([_lpar("old-uuid", "old")], "no new LPAR"),
+        ([_lpar(MIXED.upper(), "old")], "no new LPAR"),
         (
-            [_lpar("old-uuid", "old"), _lpar("new-1", "one"), _lpar("new-2", "two")],
+            [
+                _lpar(MIXED, "old"),
+                _lpar(NIL, "one"),
+                _lpar("ffffffff-ffff-ffff-ffff-ffffffffffff", "two"),
+            ],
             "2 new LPARs",
         ),
     ],
 )
 def test_snapshot_diff_rejects_non_unique_candidates(after, warning_fragment):
-    candidate, warning = _new_lpar_from_snapshots([_lpar("old-uuid", "old")], after)
+    candidate, warning = _new_lpar_from_snapshots([_lpar(MIXED, "old")], after)
 
     assert candidate is None
     assert warning is not None
     assert warning_fragment in warning
 
 
-@pytest.mark.parametrize("bad_uuid", [None, "", "  ", 7])
+@pytest.mark.parametrize("bad_uuid", [*INVALID_UUIDS, *NON_STRING_UUIDS, "  ", 7])
 def test_snapshot_diff_rejects_malformed_uuid_in_either_snapshot(bad_uuid):
-    valid_old = _lpar("old-uuid", "old")
-    valid_new = _lpar("new-uuid", "new")
+    valid_old = _lpar(MIXED, "old")
+    valid_new = _lpar(NIL, "new")
 
     for before, after in (
         ([_lpar(bad_uuid, "bad")], [valid_new]),
@@ -78,8 +83,8 @@ def _client(*, snapshots=()):
 
 @pytest.mark.asyncio
 async def test_waited_deploy_stamps_after_ordered_snapshots(monkeypatch):
-    old = _lpar("old-uuid", "old")
-    created = _lpar("new-uuid", "new")
+    old = _lpar(MIXED, "old")
+    created = _lpar(NIL, "new")
     events: list[str] = []
     hmc = _client()
 
@@ -125,8 +130,8 @@ async def test_waited_deploy_stamps_after_ordered_snapshots(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_waited_deploy_reports_stamp_failure(monkeypatch):
-    old = _lpar("old-uuid", "old")
-    created = _lpar("new-uuid", "new")
+    old = _lpar(MIXED, "old")
+    created = _lpar(NIL, "new")
     hmc = _client(snapshots=([old], [old, created]))
     stamp = AsyncMock(return_value=(False, ["ownership stamp failed for LPAR 'new'"]))
     monkeypatch.setattr(
@@ -164,7 +169,7 @@ async def test_waited_deploy_reports_stamp_failure(monkeypatch):
 async def test_waited_deploy_keeps_success_when_snapshot_fails(
     monkeypatch, caplog, failed_snapshot, error_type, cause_type, status
 ):
-    old = _lpar("old-uuid", "old")
+    old = _lpar(MIXED, "old")
     sensitive_body = "SENSITIVE-HMC-RESPONSE-BODY"
     sensitive_message = "SENSITIVE-ERROR-MESSAGE"
     sensitive_cause = "SENSITIVE-CAUSE-MESSAGE"
@@ -227,7 +232,7 @@ async def test_waited_deploy_keeps_success_when_snapshot_fails(
 
 @pytest.mark.asyncio
 async def test_non_completed_waited_deploy_does_not_post_list_or_stamp(monkeypatch):
-    hmc = _client(snapshots=([_lpar("old-uuid", "old")],))
+    hmc = _client(snapshots=([_lpar(MIXED, "old")],))
     stamp = AsyncMock()
     monkeypatch.setattr(
         operations_templates, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID)
@@ -300,3 +305,10 @@ async def test_template_pin_mismatch_stops_deployment_workflow(monkeypatch, stag
         0 if stage == "baseline" else 1
     )
     stamp.assert_not_awaited()
+
+
+def test_deployment_aliases_are_not_unique_stamp_evidence():
+    candidate, warning = _new_lpar_from_snapshots(
+        [], [_lpar(MIXED, "one"), _lpar(MIXED.upper(), "two")]
+    )
+    assert candidate is None and "duplicate UUIDs" in warning

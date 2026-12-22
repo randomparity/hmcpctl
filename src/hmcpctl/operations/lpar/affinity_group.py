@@ -4,6 +4,8 @@ import re
 import shlex
 from typing import Any
 
+from hmcpctl._resource_uuid import resource_uuid_key
+
 from ...client.core import HMCClient
 from ...documents.lpar_affinity_group import AffinityGroupID, validate_affinity_group_id
 from ...documents.native_records import build_filter
@@ -65,7 +67,7 @@ async def created_affinity_group_step(
         resource = (fresh or {}).get("Resource")
         if (
             not isinstance(resource, dict)
-            or str((fresh or {}).get("UUID", "")).casefold() != uuid.casefold()
+            or resource_uuid_key((fresh or {}).get("UUID")) != resource_uuid_key(uuid)
             or leaf_text(resource.get("PartitionName")) != name
             or leaf_text(resource.get("PartitionType")) != environment
         ):

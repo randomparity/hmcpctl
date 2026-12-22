@@ -638,3 +638,15 @@ async def test_move_identity_case_is_not_a_quantity_change(
         assert result[peer]["outcome"] == expected
         assert result[peer]["read_error"] is None
     b.command.assert_awaited_once()
+
+
+def test_memory_snapshot_requires_raw_partition_uuid():
+    from collections import UserString
+
+    from hmcpctl.operations.lpar.observation import partition_snapshot
+
+    row = entry(SOURCE.upper(), "source", 7)
+    assert partition_snapshot(row, SOURCE)["uuid"] == SOURCE
+    row["UUID"] = UserString(SOURCE)
+    with pytest.raises(ValueError, match="identity"):
+        partition_snapshot(row, SOURCE)
