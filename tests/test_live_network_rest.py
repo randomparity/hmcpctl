@@ -614,6 +614,13 @@ _METADATA = f"<Atom><AtomID>{MIXED.lower()}</AtomID></Atom>"
             f"</Metadata><ManagedSystemUUID>{FOREIGN}</ManagedSystemUUID>",
             False,
         ),
+        (
+            "</Metadata>",
+            "</Metadata><ResourceType>VirtualIOServer</ResourceType>",
+            False,
+        ),
+        ("</Metadata>", f'</Metadata><uuid ksv="V1_2_0">{FOREIGN}</uuid>', False),
+        ("</Metadata>", f'</Metadata><uuid ksv="V1_2_0">{MIXED.upper()}</uuid>', True),
         ("<AdapterType ", '<AdapterType AdapterType="Server" ', False),
         ("<Atom>", f'<Atom AtomID="{FOREIGN}">', False),
         (_METADATA, f'<Atom ksv="V1_2_0">{FOREIGN}</Atom>', False),
@@ -652,7 +659,9 @@ async def test_registered_adapter_identity_and_metadata(
         assert await _recover(hmc, [baseline, add]) == []
     else:
         with pytest.raises(recovery.StateUnreadable):
-            await _recover(hmc, [baseline])
+            await _recover(FakeHMC(), [baseline])
+        with pytest.raises(recovery.StateUnreadable):
+            await _recover(hmc, [_row(f"hmc_list_adapters ({kind}, baseline)", [])])
         with pytest.raises(recovery.StateUnreadable):
             await _recover(FakeHMC(), [add])
 

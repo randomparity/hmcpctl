@@ -145,11 +145,20 @@ def _identity(entry: Mapping, resource: Mapping, kind: str) -> str:
     atom = _container({} if raw_atom == "" else raw_atom, "AtomID")
     if "AtomID" in atom:
         _same(_text(atom["AtomID"]), identity)
-    if "UUID" in resource:
-        _same(_text(resource["UUID"]), identity)
+    _resource_identity(resource, identity, kind)
+    return identity
+
+
+def _resource_identity(resource: Mapping, identity: str, kind: str) -> None:
+    if "ResourceType" in resource and _text(resource["ResourceType"]) != kind:
+        raise ValueError("Resource contradicts the REST entry kind")
+    for field in ("UUID", "uuid"):
+        if field in resource:
+            _same(_text(resource[field]), identity)
     if kind in REMOTE_FIELDS and "AdapterUUID" in resource:
         _same(_text(resource["AdapterUUID"]), identity)
-    return identity
+    if kind in (CLIENT, VIOS) and "PartitionUUID" in resource:
+        _same(_text(resource["PartitionUUID"]), identity)
 
 
 @dataclass(frozen=True)
@@ -199,8 +208,6 @@ def system_identity(data: object, name: str) -> str:
 
 def _partition(data: object, kind: str, name: str, system: str):
     identity, fields = _entry(data, kind, name, ((SYSTEM, system),))
-    if "PartitionUUID" in fields:
-        _same(_text(fields["PartitionUUID"]), identity)
     roles = ("Virtual IO Server",) if kind == VIOS else PARTITION_TYPES
     if "PartitionType" in fields and _text(fields["PartitionType"]) not in roles:
         raise ValueError("Wrong REST partition role")
