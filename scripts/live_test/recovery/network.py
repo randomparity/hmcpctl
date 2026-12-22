@@ -175,7 +175,6 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
 
 
 def _recorded_mapping(row: dict) -> dict | None:
-    data = row.get("data")
     if (
         type(row.get("subtask")) is not int
         or row["subtask"] != network.SUBTASK
@@ -183,17 +182,14 @@ def _recorded_mapping(row: dict) -> dict | None:
         or row.get("result") != "observed"
     ):
         return None
-    if not isinstance(data, dict):
-        return None
-    if not isinstance(data.get("mappings"), dict):
-        return None
-    return data
+    return network_mappings.recorded(row.get("data"))
 
 
 async def _check_mappings(rows: tuple[dict, ...], found: list[Finding]) -> None:
     if not rows:
         return
-    before = _recorded_mapping(rows[0])
+    saved = [_recorded_mapping(row) for row in rows]
+    before = saved[0]
     if rows[0]["tool"] != network_mappings.BASELINE or before is None:
         raise StateUnreadable("ST9 mapping baseline unavailable", found)
     drift = Finding(
@@ -201,7 +197,6 @@ async def _check_mappings(rows: tuple[dict, ...], found: list[Finding]) -> None:
         "The current or recorded ST9 mapping inventory differs from its baseline.",
         "Inspect the serving VIOS and client mappings before retrying.",
     )
-    saved = [_recorded_mapping(row) for row in rows]
     if any(item is not None and item != before for item in saved):
         found.append(drift)
     try:

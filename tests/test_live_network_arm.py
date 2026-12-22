@@ -347,14 +347,7 @@ class FakeHMC:
 
 def _state(monkeypatch, hmc: FakeHMC, group: str | None = "network", *, http=False):
     async def mapping_read(*args):
-        return {
-            "system": SYSTEM_ID,
-            "client": LPAR_ID,
-            "client_id": "3",
-            "vios": VIOS,
-            "server_id": "1",
-            "mappings": {"vhost0/vtd0": {"name": "lv0"}} if hmc.mapped else {},
-        }
+        return {"mappings": {"vhost0/vtd0": {"name": "lv0"}} if hmc.mapped else {}}
 
     if not http:
         monkeypatch.setattr(network.network_mappings, "read", mapping_read)
@@ -2624,6 +2617,31 @@ def _check_mapping_cutoff(state, hmc, observed, index, fault):
     assert observed.call_count == expected
 
 
+def _mapping_routes(monkeypatch, mock_hmc, index, fault):
+    import httpx
+    from live_connection import offline_hmc_config
+    from storage.volume_group_fixtures import VIOS as SERVER
+    from storage.volume_group_fixtures import feed
+
+    peers = f"/rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualIOServer"
+    detail = f"/rest/api/uom/VirtualIOServer/{SERVER}?group=ViosSCSIMapping"
+    base = _mapping_body(fault if fault in ("empty", "foreign") else "")
+    listing = base.replace("?group=ViosSCSIMapping", "")
+    mock_hmc.get(peers).respond(200, text=feed(peers, listing))
+    replies = [base] * 5
+    replies[index] = _mapping_body(fault)
+    if fault == "backing" and index == 1:
+        replies[index + 1] = _mapping_body("missing")
+    observed = mock_hmc.get(detail).mock(
+        side_effect=[httpx.Response(200, text=r) for r in replies]
+    )
+    monkeypatch.setattr(
+        "hmcpctl.client.client_factory.build_config",
+        lambda **kwargs: offline_hmc_config(verify_ssl=True),
+    )
+    return observed
+
+
 UNCHANGED = ("empty", "reverse", "foreign")
 DRIFT = ("changed", "address", "backing", "slot")
 
@@ -2656,31 +2674,12 @@ DRIFT = ("changed", "address", "backing", "slot")
 async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
     import json
 
-    import httpx
     from conftest import assert_no_mutating_requests
-    from live_connection import offline_hmc_config
     from live_test.recovery import network as recovery
-    from storage.volume_group_fixtures import VIOS as SERVER
-    from storage.volume_group_fixtures import feed
 
     hmc = FakeHMC()
     state = _state(monkeypatch, hmc, http=True)
-    peers = f"/rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualIOServer"
-    detail = f"/rest/api/uom/VirtualIOServer/{SERVER}?group=ViosSCSIMapping"
-    base = _mapping_body(fault if fault in ("empty", "foreign") else "")
-    listing = base.replace("?group=ViosSCSIMapping", "")
-    mock_hmc.get(peers).respond(200, text=feed(peers, listing))
-    replies = [base] * 5
-    replies[index] = _mapping_body(fault)
-    if fault == "backing" and index == 1:
-        replies[index + 1] = _mapping_body("missing")
-    observed = mock_hmc.get(detail).mock(
-        side_effect=[httpx.Response(200, text=r) for r in replies]
-    )
-    monkeypatch.setattr(
-        "hmcpctl.client.client_factory.build_config",
-        lambda **kwargs: offline_hmc_config(verify_ssl=True),
-    )
+    observed = _mapping_routes(monkeypatch, mock_hmc, index, fault)
     await network.mutate_virtual_networking(object(), state)
     unreadable = fault not in UNCHANGED + DRIFT
     _check_mapping_cutoff(state, hmc, observed, index, fault)
@@ -2757,25 +2756,69 @@ def test_st9_mapping_failure_in_bad_result(monkeypatch, tmp_path, field, capsys)
     assert "mapping" in capsys.readouterr().out
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("index", [0, 1])
-async def test_st9_mapping_contradictory_result(monkeypatch, index):
-    from live_test.recovery import network as recovery
+@pytest.mark.parametrize("index", [0, 1], ids=["baseline", "after"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "result",
+        "missing scope",
+        "server",
+        "client_id",
+        "null target",
+        "missing kind",
+        "bad slot",
+        "fresh drift",
+    ],
+)
+def test_st9_mapping_unreadable_saved_row(
+    monkeypatch, mock_hmc, tmp_path, capsys, index, fault
+):
+    import asyncio
+    import json
+
+    import live_test_recovery as recovery
+    from conftest import assert_no_mutating_requests
 
     hmc = FakeHMC()
-    state = await _run(monkeypatch, hmc)
-    inputs = recovery.network_inputs_from_document(
-        {
-            "config": {"system_name": SYSTEM, "lp3_name": LPAR},
-            "artifacts": {},
-            "results": state.results,
-        },
-        [9],
+    state = _state(monkeypatch, hmc, http=True)
+    observed = _mapping_routes(
+        monkeypatch, mock_hmc, 4, "changed" if fault == "fresh drift" else "reverse"
     )
-    inputs.mapping_reads[index]["result"] = "failed"
+    asyncio.run(network.mutate_virtual_networking(object(), state))
+    reads = [r for r in state.results if r["tool"].startswith("ST9 vSCSI mappings")]
+    data = reads[index]["data"]
+    if fault == "result":
+        reads[index]["result"] = "failed"
+    elif fault == "missing scope":
+        reads[index]["data"] = {"mappings": {}}
+    elif fault in ("server", "client_id"):
+        data[fault] = None
+    elif fault == "missing kind":
+        del next(iter(data["mappings"].values()))["kind"]
+    elif fault == "bad slot":
+        next(iter(data["mappings"].values()))["server_slot"] = False
+    else:
+        data["mappings"]["vhost0/vtd0"] = None
+    document = {
+        "run": {"group": "network", "subtasks": [2, 9], "partial": False},
+        "config": {"system_name": SYSTEM, "lp3_name": LPAR},
+        "artifacts": {},
+        "results": state.results,
+    }
 
     async def call(tool, **kwargs):
         return hmc.answer(tool, kwargs)
 
-    with pytest.raises(recovery.StateUnreadable, match="mapping"):
-        await recovery.check_network(call, inputs)
+    async def checks(checks, *, users=False):
+        return await recovery.check_network(call, dict(checks)[recovery.check_network])
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert recovery.main(["--results", str(path)]) == 2
+    assert ("vSCSI mappings off baseline" in capsys.readouterr().out) == (
+        index == 1 and fault == "fresh drift"
+    )
+    assert observed.call_count == 4 + index
+    assert_no_mutating_requests(mock_hmc)

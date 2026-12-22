@@ -11,7 +11,7 @@ from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client import inventory, mapping_inventory
 from hmcpctl.client.client_factory import client_from_env
 from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
-from hmcpctl.documents.storage import storage_mapping_id
+from hmcpctl.documents.storage import checked_storage_selector, storage_mapping_id
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage.resources import storage_partition
 
@@ -23,6 +23,55 @@ def _number(value: str) -> int:
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,4}", value):
         raise ValueError("Unreadable partition number")
     return int(value)
+
+
+def _saved_target(key: str, target: object) -> bool:
+    if not isinstance(target, dict) or not re.fullmatch(r"[^/]+/[^/]+", key):
+        return False
+    kind, name = target["kind"], target["name"]
+    if kind not in (
+        "VirtualDisk",
+        "VirtualOpticalMedia",
+        "PhysicalVolume",
+        "LogicalUnit",
+        "empty optical",
+    ):
+        return False
+    if not isinstance(name, str) or (name == "") != (kind == "empty optical"):
+        return False
+    for slot in (target["client_slot"], target["server_slot"]):
+        if slot is not None and (
+            not isinstance(slot, str) or not re.fullmatch(r"[0-9]+", slot)
+        ):
+            return False
+    if "group" in target:
+        resource_uuid_key(target["group"])
+    return "address" in target and all(
+        (field in ("address", "client_slot", "server_slot") and value is None)
+        or (field == "name" and value == "")
+        or (isinstance(value, str) and bool(value.strip()))
+        for field, value in target.items()
+    )
+
+
+def recorded(data: object) -> dict | None:
+    """Only compare complete saved observations. A damaged row cannot prove drift."""
+    if not isinstance(data, dict) or not isinstance(data.get("mappings"), dict):
+        return None
+    try:
+        resource_uuid_key(data["system"])
+        if resource_uuid_key(data["client"]) == resource_uuid_key(data["server"]):
+            return None
+        if _number(data["client_id"]) == _number(data["server_id"]):
+            return None
+        checked_storage_selector(data["vios"], "VIOS")
+        if not all(
+            _saved_target(key, target) for key, target in data["mappings"].items()
+        ):
+            return None
+    except (KeyError, ValueError):
+        return None
+    return data
 
 
 def _detail(response: httpx.Response, vios: str, scope: str, local: int) -> Element:
@@ -120,7 +169,8 @@ async def read(
     """Require one identified owner per mapping, even outside the client filter."""
     scope, selected = resource_uuid_key(system), resource_uuid_key(client)
     remote, local = _number(client_id), _number(server_id)
-    if not isinstance(vios, str) or remote == local:
+    checked_storage_selector(vios, "VIOS")
+    if remote == local:
         raise ValueError("Invalid serving VIOS selection")
     async with client_from_env() as hmc:
         uuid, parent, number = await storage_partition(hmc, vios, system, vios=True)
