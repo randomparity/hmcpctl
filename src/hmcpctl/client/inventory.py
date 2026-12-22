@@ -9,11 +9,13 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 import httpx
 
 from hmcpctl._api_xml import _INVALID, _entry, _payload, _root, flatten
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.volume_group_inventory import (
     _ATOM,
     _METADATA_ATTRIBUTES,
     _UOM,
     _check_links,
+    _entry_key,
     _guarded_feed,
     _one,
     _path,
@@ -27,7 +29,6 @@ from hmcpctl.documents.storage import (
     named_storage_children,
 )
 from hmcpctl.errors import HMCError
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text, localname, require_element_content
 
 
@@ -114,7 +115,7 @@ def _switch(node: Element, requested: str, request: str) -> str:
     if any(not child.tag.startswith(_UOM) for child in node.iter()):
         raise ValueError("Unexpected VirtualSwitch namespace")
     atom = _one(_one(node, _UOM + "Metadata"), _UOM + "Atom")
-    identity = _scalar(atom, _UOM + "AtomID").casefold()
+    identity = _scalar(atom, _UOM + "AtomID")
     if not is_uuid(identity):
         raise ValueError("Invalid VirtualSwitch identity")
     for field in ("SwitchMode", "SwitchName"):
@@ -180,11 +181,12 @@ def _document_rows(
     seen = set()
     result = []
     for element, node in entries:
-        identity = (
+        raw = (
             _switch(node, path, request)
             if kind == "VirtualSwitch"
             else _resource(node, kind, request)
         )
+        identity = resource_uuid_key(raw)
         if kind == "VolumeGroup":
             _parent(
                 node,
@@ -193,10 +195,7 @@ def _document_rows(
                 path.partition("/VolumeGroup")[0],
             )
         if element is not None:
-            atom_id = (
-                _scalar(element, _ATOM + "id").removeprefix("urn:uuid:").casefold()
-            )
-            if atom_id != identity:
+            if _entry_key(element) != identity:
                 raise ValueError("Conflicting identity")
             _check_links(
                 element, {f"{path}/{identity}" if collection else path}, request
@@ -207,7 +206,7 @@ def _document_rows(
         if not collection and path.rsplit("/", 1)[-1] != identity:
             raise ValueError("Unexpected detail identity")
         row = flatten(element, node)
-        row["UUID"] = row["UUID"] or identity
+        row["UUID"] = row["UUID"] or raw
         result.append((node, row))
     return result
 
@@ -257,7 +256,9 @@ def group_system(rows: list[dict[str, Any]], scope: str | None) -> str | None:
         resource = row.get("Resource")
         if isinstance(resource, Mapping) and "AssociatedManagedSystem" in resource:
             system = parent_system(resource)
-            if scope is not None and system != scope.casefold():
+            if scope is not None and (
+                not is_uuid(scope) or system != resource_uuid_key(scope)
+            ):
                 raise HMCError("Conflicting VolumeGroup parent. Refresh the VIOS.")
             scope = system
     return scope
@@ -315,8 +316,9 @@ def _check_media_detail(
     # Detail can reveal a backing ID that was missing from the selected listing.
     resources = []
     selected = None
+    selected_key = resource_uuid_key(row["UUID"])
     for entry in listing:
-        if entry["UUID"].casefold() == row["UUID"].casefold():
+        if resource_uuid_key(entry["UUID"]) == selected_key:
             selected = entry["Resource"]
         else:
             resources.append(entry["Resource"])
@@ -334,7 +336,7 @@ def _remember_identity(
     """Remember the first value of each identifier across sparse upload reads."""
     serial, device = group_backing_identifiers(resource)
     for field, value in (
-        ("system", system.casefold() if system is not None else None),
+        ("system", resource_uuid_key(system) if system is not None else None),
         ("GroupSerialID", serial),
         ("UniqueDeviceID", device),
     ):

@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, get_args
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..errors import HMCError
-from ..resource_identity import is_uuid, optional_system_selector
+from ..resource_identity import optional_system_selector
 from ..xmlutil import ATOM_NS, WEB_NS, escapes_string_arguments, leaf_text
 from .common import UOM_NS, document_envelope
 
@@ -232,7 +233,7 @@ def unlisted_root_disk(
         group = entry["Resource"]
         root = leaf_text(group.get("GroupName")) == "rootvg"
         if root:
-            roots.append(entry["UUID"].casefold())
+            roots.append(entry_identity(entry, "VolumeGroup"))
         elif "VirtualDisks" not in group:
             raise HMCError("volume group is missing its virtual disk collection")
         disks = named_storage_children(
@@ -243,14 +244,14 @@ def unlisted_root_disk(
             for disk in disks.values()
         ):
             return False
-    return roots == [owner.casefold()]
+    return roots == [resource_uuid_key(owner)]
 
 
 def select_volume_group(
     entries: list[dict[str, Any]], vios_uuid: str, value: str
 ) -> dict[str, Any]:
     """Select one identified inventory entry for the VIOS."""
-    uuid_selector = is_uuid(value)
+    selector_key = resource_uuid_key(value) if is_uuid(value) else None
     candidates = []
     matches = []
     incomplete = False
@@ -266,9 +267,9 @@ def select_volume_group(
             uuid = ""
         valid_uuid = is_uuid(uuid)
         candidates.append(f"{name!r} ({uuid!r})")
-        if uuid_selector:
+        if selector_key is not None:
             incomplete |= not valid_uuid
-            matched = valid_uuid and uuid.casefold() == value.casefold()
+            matched = valid_uuid and resource_uuid_key(uuid) == selector_key
         else:
             incomplete |= not isinstance(name, str) or not name
             matched = name == value
@@ -306,12 +307,10 @@ def entry_identity(entry: Mapping[str, Any], kind: str) -> str:
     fields = [entry.get("UUID"), atom_id]
     if kind == "VirtualIOServer":
         fields.append(leaf_text(resource.get("PartitionUUID")))
-    normalized: set[str] = set()
-    for value in fields:
-        if value is not None:
-            if not isinstance(value, str) or not is_uuid(value):
-                raise HMCError(f"{kind} inventory contains an invalid identity")
-            normalized.add(value.casefold())
+    try:
+        normalized = {resource_uuid_key(value) for value in fields if value is not None}
+    except ValueError as exc:
+        raise HMCError(f"{kind} inventory contains an invalid identity") from exc
     if len(normalized) != 1:
         raise HMCError(f"{kind} inventory contains an absent or conflicting identity")
     return normalized.pop()
@@ -334,7 +333,10 @@ def _virtual_disks(container: object, owner: str) -> dict[str, Mapping[str, Any]
         link = disk.get("VolumeGroup")
         if isinstance(link, Mapping):
             # The guarded XML reader has already bound this link to the containing group.
-            normalized["VolumeGroup"] = {"rel": link["rel"], "href": owner.casefold()}
+            normalized["VolumeGroup"] = {
+                "rel": link["rel"],
+                "href": resource_uuid_key(owner),
+            }
         disks[name] = normalized
     return disks
 
@@ -371,7 +373,9 @@ def volume_group_state(
         raise HMCError(f"{operation}: the volume group has an invalid shape")
     if entry.get("ResourceType", "VolumeGroup") != "VolumeGroup":
         raise HMCError(f"{operation}: unexpected volume-group resource type")
-    if entry_identity(entry, "VolumeGroup") != expected_uuid.casefold():
+    if not is_uuid(expected_uuid) or entry_identity(
+        entry, "VolumeGroup"
+    ) != resource_uuid_key(expected_uuid):
         raise HMCError(
             f"{operation}: volume group detail identity does not match the selected UUID"
         )

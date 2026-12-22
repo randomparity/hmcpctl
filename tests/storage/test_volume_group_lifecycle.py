@@ -15,6 +15,8 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
+from resource_uuid_cases import MIXED
+from storage.volume_group_fixtures import feed, serialized
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
@@ -1496,3 +1498,54 @@ async def test_independent_group_cannot_claim_selected_backing(operation, field)
         else:
             await delete_volume_group(hmc, VIOS, VG, acknowledge_data_loss=True)
     assert not hmc.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["success", "duplicate", "missing survivor", "retained backing"]
+)
+async def test_delete_uses_original_paths_and_compares_group_keys(mock_hmc, case):
+    system = "b" + MIXED[1:]
+    group = "c" + MIXED[1:]
+    survivor = group.lower() if case == "duplicate" else "d" + MIXED[1:]
+    path = f"/rest/api/uom/VirtualIOServer/{MIXED}"
+    peers = f"/rest/api/uom/ManagedSystem/{system}/VirtualIOServer"
+    groups = path + "/VolumeGroup"
+    detail = f"{groups}/{group}"
+    vios = _mapping_feed().replace(VIOS, MIXED.upper()).replace(OTHER_VG, system)
+    mock_hmc.get(url__eq="https://hmc.test" + path).respond(200, text=vios)
+    mock_hmc.get(peers).respond(200, text=vios)
+    mock_hmc.get(path + "?group=ViosSCSIMapping").respond(200, text=vios)
+    target = _feed("hdisk-R1").replace(VG, group)
+    other = _feed("other").replace(VG, survivor).replace("vg-R1", "neighbor")
+    before = feed(
+        groups,
+        serialized(DET.fromstring(target)[0]),
+        serialized(DET.fromstring(other)[0]),
+    )
+    after = other.replace(survivor, survivor.upper())
+    if case == "missing survivor":
+        after = feed(groups)
+    elif case == "retained backing":
+        after = after.replace("neighbor", "vg-R1")
+    mock_hmc.get(groups).mock(
+        side_effect=[httpx.Response(200, text=before), httpx.Response(200, text=after)]
+    )
+    mock_hmc.get(detail).respond(200, text=target.replace(group, group.lower()))
+    delete = mock_hmc.delete(detail).respond(204)
+    async with HMCClient(make_config()) as hmc:
+        if case == "success":
+            await hmc.delete_volume_group(
+                MIXED, group.upper(), acknowledge_data_loss=True
+            )
+        else:
+            message = {
+                "duplicate": "duplicate UUID",
+                "missing survivor": "missing previously listed",
+                "retained backing": "selected group backing",
+            }[case]
+            with pytest.raises(HMCError, match=message):
+                await hmc.delete_volume_group(
+                    MIXED, group.upper(), acknowledge_data_loss=True
+                )
+    assert delete.call_count == (case != "duplicate")

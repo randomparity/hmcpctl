@@ -21,6 +21,7 @@ from defusedxml.common import DefusedXmlException
 
 from hmcpctl.client.client_parse import parse_hmc_feed
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..documents.storage import (
     STORAGE_KINDS,
     StorageKind,
@@ -36,11 +37,18 @@ from ..documents.storage import (
     volume_group_state,
 )
 from ..errors import HMCError, HMCTLSFingerprintError
-from ..resource_identity import is_uuid
 from ..xmlutil import element_to_dict, localname
 from . import volume_group_lifecycle
 from .client_contracts import StorageClient, _reject_non_uuid_path_argument
-from .volume_group_inventory import parsed_inventory, read_inventory
+from .volume_group_inventory import (
+    _ATOM,
+    _UOM,
+    _entry_key,
+    _one,
+    _scalar,
+    parsed_inventory,
+    read_inventory,
+)
 from .volume_group_lifecycle import VolumeGroupPreparationError
 
 if TYPE_CHECKING:
@@ -81,27 +89,26 @@ def _find_vios_element(root: ET.Element, vios_uuid: str) -> ET.Element:
     # A live VIOS document carries no <UUID> child; its identity is
     # Metadata/Atom/AtomID, with PartitionUUID alongside carrying the same value (#979).
     # Fixtures that invent a <UUID> element describe no observed HMC response.
-    atom_ids = vios_elem.findall(
-        f"{{{_UOM_NS}}}Metadata/{{{_UOM_NS}}}Atom/{{{_UOM_NS}}}AtomID"
-    )
-    partition_uuids = vios_elem.findall(f"{{{_UOM_NS}}}PartitionUUID")
-    # V10R3 prints partition UUIDs upper case and answers either case in a path.
-    expected = vios_uuid.casefold()
-    mismatched = (
-        len(atom_ids) != 1
-        or (atom_ids[0].text or "").strip().casefold() != expected
-        or len(partition_uuids) > 1
-        or (
-            len(partition_uuids) == 1
-            and (partition_uuids[0].text or "").strip().casefold() != expected
-        )
-    )
-    if mismatched:
+    try:
+        atom = _one(_one(vios_elem, _UOM + "Metadata"), _UOM + "Atom")
+        keys = {resource_uuid_key(_scalar(atom, _UOM + "AtomID"))}
+        partitions = _children_named(vios_elem, "PartitionUUID")
+        entries = list(root.iter(_ATOM + "entry"))
+        ids = _children_named(entries[0], "id") if entries else []
+        if len(entries) > 1 or len(ids) > 1 or len(partitions) > 1:
+            raise ValueError("ambiguous VirtualIOServer identity")
+        if partitions:
+            keys.add(resource_uuid_key(_scalar(vios_elem, _UOM + "PartitionUUID")))
+        if ids:
+            keys.add(_entry_key(entries[0]))
+        if keys != {resource_uuid_key(vios_uuid)}:
+            raise ValueError("conflicting VirtualIOServer identities")
+    except ValueError as exc:
         raise HMCError(
             f"VirtualIOServer response identity does not match {vios_uuid!r}",
             200,
             ET.tostring(vios_elem, encoding="unicode")[:500],
-        )
+        ) from exc
     return vios_elem
 
 
@@ -166,7 +173,12 @@ def mapping_lpar_uuid(mapping: Mapping[str, Any]) -> str | None:
 def _mapping_targets_lpar(mapping: Mapping[str, Any], lpar_uuid: str) -> bool:
     # The HMC links LPARs by upper-case UUID; a selector may use either case.
     linked = mapping_lpar_uuid(mapping)
-    return linked is not None and linked.casefold() == lpar_uuid.casefold()
+    return (
+        linked is not None
+        and is_uuid(linked)
+        and is_uuid(lpar_uuid)
+        and resource_uuid_key(linked) == resource_uuid_key(lpar_uuid)
+    )
 
 
 def _children_named(parent: ET.Element, name: str) -> list[ET.Element]:
@@ -986,7 +998,9 @@ class StorageMixin:
         rows = await read_inventory(
             self, path, "VirtualIOServer", {"vios_uuid": vios_uuid}
         )
-        if volume_group_lifecycle.vios_identity(rows[0])[0] != vios_uuid.casefold():
+        if volume_group_lifecycle.vios_identity(rows[0])[0] != resource_uuid_key(
+            vios_uuid
+        ):
             raise HMCError("VIOS inventory identity differs from the selected VIOS")
         return rows[0]
 

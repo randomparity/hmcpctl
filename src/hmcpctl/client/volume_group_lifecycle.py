@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..documents.storage import (
     VolumeGroupState,
     check_volume_names,
@@ -34,7 +35,6 @@ from ..documents.storage import (
     volume_group_state,
 )
 from ..errors import HMCError, HMCTLSFingerprintError
-from ..resource_identity import is_uuid
 from ..xmlutil import leaf_text
 from .client_contracts import VolumeGroupLifecycleClient
 
@@ -221,14 +221,19 @@ def _group_members(listing: list[dict[str, Any]]) -> dict[str, Mapping[str, Any]
     return members
 
 
-def parent_system(resource: Mapping[str, Any]) -> str:
+def _parent_reference(resource: Mapping[str, Any]) -> str:
     parent = resource.get("AssociatedManagedSystem")
     link = parent.get("href") if isinstance(parent, Mapping) else None
     path = urlsplit(link).path if isinstance(link, str) else ""
     prefix, separator, system_uuid = path.rpartition("/ManagedSystem/")
     if not separator or prefix != "/rest/api/uom" or not is_uuid(system_uuid):
         raise HMCError("the managed system for the VIOS inventory is unverified")
-    return system_uuid.casefold()
+    return system_uuid
+
+
+def parent_system(resource: Mapping[str, Any]) -> str:
+    system_uuid = _parent_reference(resource)
+    return resource_uuid_key(system_uuid)
 
 
 def vios_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -252,14 +257,16 @@ def _scoped_group_link(href: str, vios: str) -> str:
     if (
         len(parts) != 8
         or parts[:5] != ["", "rest", "api", "uom", "VirtualIOServer"]
-        or parts[5].casefold() != vios.casefold()
+        or not is_uuid(parts[5])
+        or not is_uuid(vios)
+        or resource_uuid_key(parts[5]) != resource_uuid_key(vios)
         or parts[6] != "VolumeGroup"
         or not is_uuid(parts[7])
     ):
         raise HMCError(
             "VIOS StoragePools or virtual disk contains a conflicting VolumeGroup link"
         )
-    return parts[7].casefold()
+    return resource_uuid_key(parts[7])
 
 
 def _reconcile_groups(
@@ -276,10 +283,10 @@ def _reconcile_groups(
             or not isinstance(link.get("href"), str)
         ):
             raise HMCError("VIOS StoragePools contains an unreadable link")
-        uuid = _scoped_group_link(link["href"], vios_uuid)
-        if uuid in advertised:
+        group_key = _scoped_group_link(link["href"], vios_uuid)
+        if group_key in advertised:
             raise HMCError("VIOS StoragePools contains a duplicate VolumeGroup link")
-        advertised.add(uuid)
+        advertised.add(group_key)
     if observed != advertised:
         raise HMCError("VIOS StoragePools and VolumeGroup inventory disagree")
 
@@ -382,8 +389,8 @@ def _backing_owner(
     else:
         link = backing.get("VolumeGroup")
         owners = [
-            uuid
-            for uuid, group in groups.items()
+            group_key
+            for group_key, group in groups.items()
             if name in group.disks
             and _same_advertised_id(backing, group.disks[name], "UniqueDeviceID")
         ]
@@ -400,7 +407,7 @@ def _backing_owner(
             linked = _scoped_group_link(href, vios)
             if unlisted_root_disk(linked, entries, backing):
                 return linked
-            owners = [uuid for uuid in owners if uuid == linked]
+            owners = [key for key in owners if key == linked]
         if len(owners) == 1:
             owner = owners[0]
             disk = groups[owner].disks[name]
@@ -408,8 +415,8 @@ def _backing_owner(
                 identity = device_identity(disk)
                 if any(
                     "UniqueDeviceID" in other and device_identity(other) == identity
-                    for uuid, group in groups.items()
-                    if uuid != owner
+                    for key, group in groups.items()
+                    if key != owner
                     for other in group.disks.values()
                 ):
                     raise HMCError(
@@ -581,12 +588,17 @@ async def _verify_devices(
     affected: dict[str, str],
     *,
     extending: bool,
+    vios_uuid: str | None = None,
 ) -> dict[str, object]:
     identity = vios_identity(target.detail)
+    if vios_uuid is None:
+        vios_uuid = target.detail["UUID"]
+    if identity[0] != resource_uuid_key(vios_uuid):
+        raise HMCError("VIOS detail conflicts with the selected VIOS")
     entries = (
         target.peers
         if target.peers is not None
-        else await hmc._guarded_peers(identity[2])
+        else await hmc._guarded_peers(_parent_reference(target.detail["Resource"]))
     )
     if len(entries) > MAX_INSPECTED_VIOS:
         raise HMCError(
@@ -608,9 +620,12 @@ async def _verify_devices(
         raise HMCError(
             "selected VIOS name is ambiguous in the managed-system inventory"
         )
+    # ST42 checks ungrouped candidates before it has a group to select.
+    selected_key = resource_uuid_key(vg_uuid) if vg_uuid else ""
     local_ids: dict[str, object] = {}
-    for uuid, (key, peer) in peers.items():
-        local = uuid == identity[0]
+    for peer_key, (key, peer) in peers.items():
+        local = peer_key == identity[0]
+        uuid = vios_uuid if local else peer["UUID"]
         views = [peer["Resource"]]
         if "PhysicalVolumes" not in views[0]:
             raise HMCError("incomplete VIOS physical-volume inventory")
@@ -633,7 +648,7 @@ async def _verify_devices(
             views,
             listing,
             affected,
-            vg_uuid.casefold(),
+            selected_key,
             local=local,
             extending=extending,
         )
@@ -865,10 +880,10 @@ async def _membership_change(
 def _inventory_ids(entries: list[dict[str, Any]]) -> frozenset[str]:
     ids: set[str] = set()
     for entry in entries:
-        uuid = entry_identity(entry, "VolumeGroup")
-        if uuid in ids:
+        group_key = entry_identity(entry, "VolumeGroup")
+        if group_key in ids:
             raise HMCError("VolumeGroup inventory contains a duplicate UUID")
-        ids.add(uuid)
+        ids.add(group_key)
     return frozenset(ids)
 
 
@@ -878,8 +893,9 @@ def _check_other_backings(
     state: VolumeGroupState,
     operation: str,
 ) -> None:
+    selected_key = resource_uuid_key(selected_uuid)
     for entry in entries:
-        if entry_identity(entry, "VolumeGroup") == selected_uuid.casefold():
+        if entry_identity(entry, "VolumeGroup") == selected_key:
             continue
         resource = entry.get("Resource", entry)
         if leaf_text(resource.get("GroupName")) == state.name or any(
@@ -950,7 +966,7 @@ async def extend_volume_group(
     added = _free_devices(requested, listing, vios, verb="extend", state=before)
     expected = {name: ids[0] for name, ids in before.pv_identities.items()} | added
     volume_ids = await _verify_devices(
-        hmc, target, vg_uuid, listing, expected, extending=True
+        hmc, target, vg_uuid, listing, expected, vios_uuid=vios_uuid, extending=True
     )
     return await _membership_change(
         hmc,
@@ -997,7 +1013,7 @@ async def reduce_volume_group(
         )
     selected = {name: ids[0] for name, ids in before.pv_identities.items()}
     volume_ids = await _verify_devices(
-        hmc, target, vg_uuid, listing, selected, extending=False
+        hmc, target, vg_uuid, listing, selected, vios_uuid=vios_uuid, extending=False
     )
     return await _membership_change(
         hmc,
@@ -1050,23 +1066,22 @@ async def delete_volume_group(
         vg_uuid,
         listing,
         {n: ids[0] for n, ids in state.pv_identities.items()},
+        vios_uuid=vios_uuid,
         extending=False,
     )
 
     async def listed() -> str:
         entries = await hmc._guarded_groups(vios_uuid)
-        uuids = _inventory_ids(entries)
-        if known - {vg_uuid.casefold()} - uuids:
-            present = "still listed" if vg_uuid.casefold() in uuids else "absent"
+        observed = _inventory_ids(entries)
+        selected_key = resource_uuid_key(vg_uuid)
+        missing = known - {selected_key} - observed
+        present = "still listed" if selected_key in observed else "absent"
+        if missing:
             raise HMCError(
-                f"delete readback shows target {present} and missing previously listed groups {sorted(known - {vg_uuid.casefold()} - uuids)[:8]}"
+                f"delete readback shows target {present} and missing previously listed groups {sorted(missing)[:8]}"
             )
         _check_other_backings(entries, vg_uuid, state, "delete readback")
-        return (
-            "the group still listed"
-            if vg_uuid.casefold() in uuids
-            else "the group absent"
-        )
+        return f"the group {present}"
 
     await _write_then_read(
         operation, lambda: hmc._delete_volume_group(vios_uuid, vg_uuid), listed

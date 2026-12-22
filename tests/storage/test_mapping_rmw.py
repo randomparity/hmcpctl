@@ -440,3 +440,52 @@ async def test_mount_5xx_name_in_use_names_the_collision(mock_hmc):
     assert "readback completed" in message
     assert "'vtopt9' is already mapped" in message
     assert message.index("unmount-optical-media") < message.index(ADAPTER_LISTING)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "AtomID",
+        "PartitionUUID",
+        "outer",
+        "duplicate",
+        "nested",
+        "foreign id",
+        "foreign partition",
+    ],
+)
+async def test_mapping_refuses_unverified_vios_identity_before_post(mock_hmc, fault):
+    body = vios_entry()
+    if fault in {"AtomID", "PartitionUUID"}:
+        body = body.replace(f"</{fault}>", f" </{fault}>")
+    elif fault == "nested":
+        body = body.replace("</AtomID>", "<extra/></AtomID>")
+    elif fault == "foreign id":
+        body = body.replace(
+            "<content>", f'<id xmlns="urn:foreign">{LPAR_UUID}</id><content>'
+        )
+    elif fault == "foreign partition":
+        body = body.replace("<PartitionUUID ", '<PartitionUUID xmlns="urn:foreign" ')
+    else:
+        ids = (
+            f"<id>{LPAR_UUID}</id>" if fault == "outer" else f"<id>{VIOS_UUID}</id>" * 2
+        )
+        body = body.replace("<content>", ids + "<content>")
+    _, post = _routes(mock_hmc, _ok(body))
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="does not match"):
+            await _map(hmc)
+    assert not post.called
+
+
+@pytest.mark.asyncio
+async def test_mapping_accepts_atom_urn_without_optional_partition_uuid(mock_hmc):
+    body = vios_entry().replace(
+        f'<PartitionUUID kb="ROO">{VIOS_UUID}</PartitionUUID>', ""
+    )
+    body = body.replace("<content>", f"<id>urn:uuid:{VIOS_UUID}</id><content>")
+    _, post = _routes(mock_hmc, _ok(body))
+    async with HMCClient(make_config()) as hmc:
+        await _detach(hmc)
+    assert post.call_count == 1
