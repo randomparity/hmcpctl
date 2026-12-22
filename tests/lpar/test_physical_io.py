@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from resource_uuid_cases import MIXED, NIL
 
 from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_io import (
@@ -557,7 +558,7 @@ async def test_provision_io_mismatch_stops_network_storage_and_power(
     create = creation_mock(
         LparCreationResult(
             True,
-            {"UUID": "new"},
+            {"UUID": MIXED},
             True,
             (),
             physical_io_step=WorkflowStep("physical_io", "error"),
@@ -566,7 +567,7 @@ async def test_provision_io_mismatch_stops_network_storage_and_power(
     network = AsyncMock()
     monkeypatch.setattr(provision_operation, "_create_and_stamp_lpar", create)
     monkeypatch.setattr(
-        provision_operation, "resolve_system_uuid", AsyncMock(return_value="sys")
+        provision_operation, "resolve_system_uuid", AsyncMock(return_value=NIL)
     )
     monkeypatch.setattr(provision_operation, "_add_network", network)
     record = await asyncio.to_thread(_run_provision_body, request)
