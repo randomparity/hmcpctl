@@ -517,28 +517,40 @@ async def _run_media_left(call, inputs: LparResidueInputs) -> Finding | None:
 _INSPECT = "Inspect the device and verify ownership independently before taking action."
 
 
+def _observe_disk(row, complete, pairs, disputed):
+    name, key = row.get("backing_name"), row.get("id")
+    match = storage_lifecycle.is_run_disk_name(name)
+    if match:
+        identity = storage_lifecycle._mapping_id(key) or "unknown target"
+        pairs.add((identity, name))
+    if (match or not complete) and isinstance(key, str):
+        disputed.add(key.rsplit("/", 1)[-1].strip())
+
+
 def _observe_mappings(rows, pairs, disputed, mounted, unread):
     """A later read can add evidence but cannot invalidate an earlier sighting."""
     incomplete = False
+    unidentified = False
+    unaccounted = set(mounted)
     for row in rows:
         complete = storage_lifecycle._mapping_complete(row)
         incomplete |= not complete
         if not isinstance(row, dict):
             continue
-        name, key = row.get("backing_name"), row.get("id")
+        _observe_disk(row, complete, pairs, disputed)
         # Unmount resolves the medium anew, even if it moved after the optical read.
-        if (
-            isinstance(name, str)
-            and name in mounted
-            and (not complete or row["backing_kind"] == "VirtualOpticalMedia")
-        ):
-            mounted[name].add(key.split("/", 1)[1] if complete else None)
-        match = storage_lifecycle.is_run_disk_name(name)
-        if match:
-            identity = storage_lifecycle._mapping_id(key) or "unknown target"
-            pairs.add((identity, name))
-        if (match or not complete) and isinstance(key, str):
-            disputed.add(key.rsplit("/", 1)[-1].strip())
+        optical = row.get("backing_kind") == "VirtualOpticalMedia"
+        if complete and not optical:
+            continue
+        name = row.get("backing_name")
+        if isinstance(name, str) and name in mounted:
+            mounted[name].add(row["id"].split("/", 1)[1] if complete else None)
+            unaccounted.discard(name)
+        else:
+            unidentified |= optical and not complete
+    if unidentified:
+        for name in unaccounted:
+            mounted[name].add(None)
     if incomplete:
         unread.append("incomplete storage mapping identity or backing")
 

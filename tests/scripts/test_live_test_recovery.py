@@ -2744,6 +2744,26 @@ def test_disk_cli_moved_medium(
     assert _RUN_DISK in out and "Inspect" in out
 
 
+@pytest.mark.parametrize("arm", [40, 78])
+@pytest.mark.parametrize("disk_first", [True, False])
+@pytest.mark.parametrize("backing", [{"backing_name": None}, {"backing_name": {}}, {}])
+def test_disk_cli_unidentified_medium(
+    tmp_path, monkeypatch, capsys, arm, disk_first, backing
+):
+    disk = dict(_MATCH, id="vhost0/vtopt3")
+    moved = {"id": disk["id"], "backing_kind": "VirtualOpticalMedia", **backing}
+    control = dict(_MATCH, backing_kind="VirtualOpticalMedia", backing_name=_BLANK)
+    ambiguous = [moved, control]
+    reads = (
+        [[disk], ambiguous, [_EMPTY]] if disk_first else [ambiguous, [disk], [_EMPTY]]
+    )
+    assert _disk_cli(tmp_path, monkeypatch, arm, reads, extra=True) == 2
+    out = capsys.readouterr().out
+    assert _RUN_DISK in out and "Inspect" in out and "NOT READ" in out
+    assert "--name hmcpctl_live_abcdef01" not in out
+    assert f"--name {_BLANK}" in out and "unmapped server adapter" in out
+
+
 def test_a_vdisk_resize_document_reads_the_run_disk_witness():
     document = _lpar_document([0, 78])
     document["run"]["group"] = "vdisk-resize"
