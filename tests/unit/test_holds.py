@@ -8,6 +8,7 @@ import threading
 from contextlib import closing
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS
 
 from hmcpctl.call_context import HOLD_EXEMPT_TOOLS, CallContext, calling, current_call
 from hmcpctl.operations.logical import holds, store
@@ -394,3 +395,12 @@ def test_system_write_refuses_unknown_store_but_reads_pass(damage, monkeypatch):
         pytest.raises(OperationRefused),
     ):
         holds.enforce_system_hold(SYS)
+
+
+@pytest.mark.parametrize("invalid", [*INVALID_UUIDS, *NON_STRING_UUIDS])
+def test_invalid_partition_cannot_acquire_a_hold(invalid):
+    with pytest.raises(ValueError, match="resource UUID"):
+        holds.place_hold(
+            SYS, invalid, consumer_label="test", agent_id="a", connection="c"
+        )
+    assert not holds.list_holds()
