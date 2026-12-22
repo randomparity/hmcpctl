@@ -167,8 +167,10 @@ def _system_uuid_from_vios(vios_elem: ET.Element) -> str | None:
     segment a mapping create's ``AssociatedLogicalPartition`` href must also carry
     (ADR 0179): only the final path segment identifies the system.
     """
-    link = vios_elem.find(f"{{{_UOM_NS}}}AssociatedManagedSystem")
-    href = link.get("href") if link is not None else None
+    links = _children_named(vios_elem, "AssociatedManagedSystem")
+    if len(links) != 1 or links[0].tag != _UOM + "AssociatedManagedSystem":
+        return None
+    href = links[0].get("href")
     if not isinstance(href, str):
         return None
     _, marker, tail = urlparse(href).path.rpartition("/ManagedSystem/")

@@ -185,11 +185,22 @@ async def test_create_fails_closed_without_associated_managed_system(mock_hmc, c
 
 @pytest.mark.asyncio
 @_parametrize_create
-async def test_create_fails_closed_with_malformed_associated_managed_system(
-    mock_hmc, create
+@pytest.mark.parametrize(
+    "body",
+    [
+        vios_entry(system_uuid="not-a-uuid"),
+        vios_entry().replace(
+            "</PartitionUUID>",
+            '</PartitionUUID><AssociatedManagedSystem rel="related" '
+            f'href="/rest/api/uom/ManagedSystem/{LPAR_UUID}"/>',
+        ),
+    ],
+    ids=["malformed", "conflicting"],
+)
+async def test_create_fails_closed_with_invalid_associated_managed_system(
+    mock_hmc, create, body
 ):
-    """A present but non-UUID AssociatedManagedSystem segment fails closed too."""
-    _, post = _routes(mock_hmc, _ok(body=vios_entry(system_uuid="not-a-uuid")))
+    _, post = _routes(mock_hmc, _ok(body=body))
 
     async with HMCClient(make_config()) as hmc:
         with pytest.raises(HMCError, match="AssociatedManagedSystem"):
