@@ -1091,9 +1091,14 @@ def _write_recorded_state(root, sha, state, group):
     ],
 )
 async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
-    monkeypatch, candidate, adapter_type, servers, operation, case
+    monkeypatch, candidate, mock_hmc, adapter_type, servers, operation, case
 ):
     from unittest.mock import AsyncMock
+
+    from conftest import assert_no_mutating_requests
+    from defusedxml import ElementTree as DET
+    from live_connection import offline_hmc_config
+    from storage import volume_group_fixtures as storage
 
     matrix = _matrix(monkeypatch)
     from live_test import runner
@@ -1123,30 +1128,61 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
                 "Resource": {"VirtualSlotNumber": "031"},
             }
         )
-    mappings = [
-        {"id": None},
-        {"id": None},
-        {"id": "vhost0/vtd0"},
-        {"id": "vhost0/vtd1"},
-    ]
-    if case == "duplicate_mapping":
-        mappings = [
-            {"id": "vhost0/vtd0", "backing_name": name} for name in ("lv0", "lv1")
-        ]
+    state.call = AsyncMock(side_effect=[("PASS", servers), ("PASS", clients)])
+    arm = network._Arm(None, state)
+    arm.system_uuid = storage.SYSTEM
+    arm.lpar_uuid = "00000004-abcd-4ef0-8abc-000000000004"
+    scope = network._Boundary("3", "example", "1")
+    xml = storage.optical_inventory(storage.VIOS, "other", arm.lpar_uuid)
+    entry = DET.fromstring(xml)
+    node = entry.find("{*}content/{*}VirtualIOServer")
+    storage.change(node, "PartitionName", scope.vios)
+    storage.change(node, "PartitionID", scope.vios_id)
+    group = node.find("{*}VirtualSCSIMappings")
+    optical = group.findall("{*}VirtualSCSIMapping")[-1]
+    storage.change(optical.find("{*}ClientAdapter"), "RemoteLogicalPartitionID", "1")
+    storage.change(optical.find("{*}ServerAdapter"), "LocalPartitionID", "1")
+    group[:] = [optical]
+    listing = storage.serialized(entry).replace("?group=ViosSCSIMapping", "")
+    mock_hmc.get(storage.PEERS).respond(200, text=storage.feed(storage.PEERS, listing))
+
+    extra = copy.deepcopy(optical)
+    storage.change(extra.find("{*}ServerAdapter"), "BackingDeviceName", "second.iso")
+    storage.change(extra.find("{*}Storage/*"), "MediaName", "second.iso")
+    duplicate = case == "duplicate_mapping"
+    if not duplicate:
+        storage.change(extra.find("{*}TargetDevice/*"), "TargetName", "vtopt2")
+    group.append(extra)
+    detail = mock_hmc.get(storage.VIOS_PATH + "?group=ViosSCSIMapping").respond(
+        200, text=storage.serialized(entry)
+    )
+    monkeypatch.setattr(
+        "hmcpctl.client.client_factory.build_config",
+        lambda **kwargs: offline_hmc_config(verify_ssl=True),
+    )
     if case in {"duplicate_slot", "foreign", "duplicate_mapping"}:
         operation = None
-    state.call = AsyncMock(
-        side_effect=[("PASS", servers), ("PASS", clients), ("PASS", mappings)]
-    )
-    await network._Arm(None, state).client_round_trip(
-        adapter_type, network._Boundary("3", "example", "1")
-    )
+    if duplicate:
+        with pytest.raises(network._Stop, match="unverified mapping baseline"):
+            await arm.client_round_trip(adapter_type, scope)
+        assert state.results[-1]["status"] == "FAIL"
+        assert "MANUAL RECOVERY REQUIRED" in state.results[-1]["data"]
+        expected = ["FAIL", "FAIL"]
+    else:
+        await arm.client_round_trip(adapter_type, scope)
+        assert len(arm.mapping_baseline["mappings"]) == 2
+        expected = ["SKIP"]
+    baseline = network.network_mappings.BASELINE
+    (read,) = [row for row in state.results if row["tool"] == baseline]
+    assert read["status"] == ("FAIL" if duplicate else "PASS")
+    assert detail.call_count == 1
+    assert_no_mutating_requests(mock_hmc)
     value = matrix.generate_matrix(
         _write_recorded_state(root, sha, state, "network"), root
     )
     assert value["observations"] == []
     assert [row for row in value["outcomes"] if row["status"] != "PASS"] == [
-        {"operation": operation, "subtask": 9, "status": "SKIP"}
+        {"operation": operation, "subtask": 9, "status": status} for status in expected
     ]
     selected = dict(plan(sha), arms=["lpar-netboot", "network"])
     if operation is None:
