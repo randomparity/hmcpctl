@@ -47,6 +47,8 @@ arm and independent recovery.
   to verify supplied peers, including unrelated valid peers.
 - Check the complete adapter list before slot selection or claiming a
   missing slot. Require distinct adapter UUIDs and local slots. Check a
+  supplied AdapterType independently of ResourceType. Require exactly
+  one Client value on both kinds of read and creation replies. Check a
   supplied local partition number and parent link against the client.
   Validate the kind's remote partition ID and slot and the linked VIOS
   against one another and the REST inventory. Bound numeric text by the
@@ -59,12 +61,15 @@ arm and independent recovery.
   fixture proof, deletion or restoration. Creation still requires kind,
   UUID, local slot and matching remote number and slot. Use the readback
   spelling for deletion. Keep existing placement comparison with validated
-  scalar values and UUID keys. Leave Ethernet processing unchanged.
+  scalar values and UUID keys at collision, final comparison and
+  recovery. Leave Ethernet processing unchanged.
 - Reject conflicting probes before mutation and unreadable paired
   evidence before the next paired write. An invalid add or readback
   prevents deletion and stops further mutations. Preserve existing
   refusal and residue diagnostics. Revalidate supplied saved ownership
-  rows and fresh REST reads before clearing paired recovery. Use the
+  rows and fresh REST reads before clearing paired recovery. Retain
+  supplied probe, inventory, add and later listing rows even without
+  a baseline in the private recovery input. Use the
   allowed system and scoped inventories for the current REST context.
   Report unreadable evidence and preserve independent mapping findings.
 
