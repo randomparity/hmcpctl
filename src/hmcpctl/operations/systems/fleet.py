@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_resolution import summary_for, system_operating
 from hmcpctl.client.core import HMCClient
 from hmcpctl.discovery_limits import MAX_PARENT_DISCOVERY_SYSTEMS
@@ -123,20 +122,12 @@ async def operating_system_entry(
 async def _stopped_operating(hmc: HMCClient, uuid: str) -> UnreadableSystem | None:
     """The record for a system that left `operating` after the inventory read."""
     try:
-        summaries = await hmc.list_system_summaries()
+        summary = summary_for(await hmc.list_system_summaries(), uuid)
     except HMCTLSFingerprintError:
         raise
-    except HMCError:
+    except (HMCError, ValueError):
         return None
-    for summary in summaries:
-        identity = summary.get("UUID") if isinstance(summary, dict) else None
-        if (
-            isinstance(identity, str)
-            and is_uuid(identity)
-            and resource_uuid_key(identity) == resource_uuid_key(uuid)
-        ):
-            return unreadable_system(summary)
-    return None
+    return unreadable_system(summary) if summary else None
 
 
 async def read_fleet(
