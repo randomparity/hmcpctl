@@ -11,7 +11,7 @@ import httpx
 
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_inventory import LparDescription, PartitionProfileIdentity
-from hmcpctl._api_xml import created_document, flatten
+from hmcpctl._api_xml import created_document
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.mapping_inventory import _optional
 from hmcpctl.documents.common import UOM_NS
@@ -183,7 +183,7 @@ async def _submit(
             return None
         element, resource = observed
         inventory._check_partition_resource(resource)
-        entry = flatten(element, resource)
+        entry = inventory._inventory_entry(element, resource, "PartitionUUID")
         entry["UUID"] = inventory._partition_uuid(entry, resource)
         row = inventory._partition(hmc, entry, system)
         if element is not None:

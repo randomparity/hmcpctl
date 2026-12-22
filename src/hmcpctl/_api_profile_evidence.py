@@ -10,8 +10,9 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 from hmcpctl import _api_inventory as inventory
 from hmcpctl._api_adapter_evidence import prove_empty
 from hmcpctl._api_network import check_adapter_owner, network_identities
-from hmcpctl._api_storage_mutations import scoped_mappings
-from hmcpctl._api_xml import flatten, observed_feed, scalar
+from hmcpctl._api_storage_mutations import _mapping_evidence, scoped_mappings
+from hmcpctl._api_xml import observed_feed, scalar
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.inventory import number
@@ -23,7 +24,6 @@ from hmcpctl.documents.partition_profile import N, one
 from hmcpctl.documents.storage import storage_mapping_id
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.ownership import MutationTarget
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text, localname, require_element_content
 
 _Fields = dict[str, object]
@@ -166,21 +166,18 @@ async def _scsi(
     clients = {}
     identities = set()
     for entry, node in rows:
-        row = flatten(entry, node)
+        row = inventory._inventory_entry(entry, node, "AdapterUUID")
         uuid = row["UUID"]
-        if (
-            not isinstance(uuid, str)
-            or not is_uuid(uuid)
-            or uuid.casefold() in identities
-        ):
+        key = resource_uuid_key(uuid)
+        if key in identities:
             raise ValueError("Missing or duplicate storage adapter identity")
-        identities.add(uuid.casefold())
+        identities.add(key)
         inventory._check_identity(row["Resource"], uuid, "AdapterUUID")
         _check_links(
             entry,
             {
                 normalize_path(path + "/" + uuid),
-                f"/rest/api/uom/{kind}/{uuid.casefold()}",
+                f"/rest/api/uom/{kind}/{key}",
             },
             str(response.request.url),
         )
@@ -190,7 +187,7 @@ async def _scsi(
         remote = number(node, "RemoteSlotNumber")
         if not all((slot, server, remote)) or slot in clients:
             raise ValueError("Ambiguous storage adapter")
-        clients[slot] = (uuid.casefold(), server, remote)
+        clients[slot] = (key, server, remote)
     return clients
 
 
@@ -218,13 +215,15 @@ async def _backings(
         servers[key] = row.uuid
     fields: _Fields = {}
     mapped = set()
+    partition = resource_uuid_key(target.uuid)
     for key in {item[1] for item in clients.values()}:
         if key not in servers:
             raise ValueError("Storage adapter references an unknown VIOS")
         uuid = servers[key]
         rows = await scoped_mappings(hmc, uuid, system=target.system_uuid, number=key)
         for mapping in rows:
-            if (mapping_lpar_uuid(mapping) or "").casefold() != target.uuid.casefold():
+            client = mapping_lpar_uuid(mapping)
+            if client is None or resource_uuid_key(client) != partition:
                 continue
             server = mapping["ServerAdapter"]
             slot = _slot(server.get("RemoteSlotNumber"))
@@ -243,8 +242,8 @@ async def _backings(
             ):
                 raise ValueError("No identified disk or optical media")
             fields[f"scsi[{slot}].backing[{storage_mapping_id(mapping)}]"] = (
-                uuid,
-                storage,
+                resource_uuid_key(uuid),
+                _mapping_evidence(mapping)["Storage"],
             )
             mapped.add(slot)
     if mapped != clients.keys():

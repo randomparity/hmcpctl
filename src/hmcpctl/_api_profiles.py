@@ -12,8 +12,14 @@ from hmcpctl import _api_jobs
 from hmcpctl._api_inventory import PartitionProfileIdentity
 from hmcpctl._api_lifecycle import mutation_target
 from hmcpctl._api_profile_evidence import compare
-from hmcpctl._api_submission import _identity, acknowledgement, checked_job_href
+from hmcpctl._api_submission import (
+    _identity,
+    _job_path_key,
+    acknowledgement,
+    checked_job_href,
+)
 from hmcpctl._api_xml import flatten, observed_feed, scalar
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.discovery import _children, _href, _one
 from hmcpctl.client.volume_group_inventory import _reference
@@ -86,10 +92,8 @@ def _check_binding(
         path = _href(url)
         if href.startswith(("/", "https://")):
             path = _reference(href, hmc._rest_base_url, "")
-        if (
-            path.removeprefix("/rest/api/uom/").casefold()
-            != f"LogicalPartition/{expected.lpar_uuid}/do/SaveCurrentConfig".casefold()
-        ):
+        target = f"LogicalPartition/{expected.lpar_uuid}/do/SaveCurrentConfig"
+        if _job_path_key(path.removeprefix("/rest/api/uom/")) != _job_path_key(target):
             raise ValueError("Different profile job URL")
     request = _one(resource, ns, "JobRequestInstance")
     _check_parameters(
@@ -113,10 +117,9 @@ def _check_identity_fields(
     }
     for field, wanted in fields.items():
         _placed(resource, ns, field, resource)
-        if (
-            _one(resource, ns, field) is not None
-            and (scalar(resource, field, ns) or "").casefold() != wanted.casefold()
-        ):
+        if _one(resource, ns, field) is not None and resource_uuid_key(
+            scalar(resource, field, ns)
+        ) != resource_uuid_key(wanted):
             raise ValueError("Different profile job target")
 
 
@@ -210,12 +213,20 @@ async def _fresh(hmc: HMCClient, target: MutationTarget, name: str) -> None:
         raise ValueError(f"Profile {name!r} exists. Choose a fresh profile name.")
 
 
+def _target_key(target: MutationTarget) -> MutationTarget:
+    return replace(
+        target,
+        system_uuid=resource_uuid_key(target.system_uuid),
+        uuid=resource_uuid_key(target.uuid),
+    )
+
+
 async def _submit(
     hmc: HMCClient, target: MutationTarget, result: ProfileSaveResult
 ) -> ProfileSaveResult:
     await _fresh(hmc, target, result.profile_name)
     refreshed = await _authorize(hmc, target.uuid, target.system_uuid)
-    if refreshed != target:
+    if _target_key(refreshed) != _target_key(target):
         raise ValueError("Partition identity changed. Reconcile before saving.")
     await _fresh(hmc, target, result.profile_name)
     path, document = core._profile_request(
