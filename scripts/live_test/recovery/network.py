@@ -84,6 +84,13 @@ def _baseline_row(rows: list[Any], tool: str) -> Any:
     return None
 
 
+def _named_scope(config: dict) -> bool:
+    return all(
+        isinstance(value, str) and value.strip() and value == value.strip()
+        for value in (config.get("system_name"), config.get("lp3_name"))
+    )
+
+
 def network_inputs_from_document(
     document: Any, subtasks: list[int]
 ) -> NetworkInputs | None:
@@ -100,15 +107,24 @@ def network_inputs_from_document(
         if isinstance(row, dict)
         and row.get("tool") in (network_mappings.BASELINE, network_mappings.AFTER)
     )
+    rest_reads = tuple(row for row in rows if _rest_observation(row))
     if (
         network.SUBTASK not in subtasks
         or not isinstance(config, dict)
         or not isinstance(artifacts, dict)
+        or (rest_reads and not _named_scope(config))
     ):
-        if mapping_reads:
-            return NetworkInputs("", "", None, {}, None, mapping_reads=mapping_reads)
+        if mapping_reads or rest_reads:
+            return NetworkInputs(
+                "",
+                "",
+                None,
+                {},
+                None,
+                mapping_reads=mapping_reads,
+                rest_reads=rest_reads,
+            )
         return None
-    rest_reads = tuple(row for row in rows if _rest_observation(row))
     adapters = {
         kind: data
         for kind in network.ROUND_TRIP_ADAPTER_TYPES
@@ -157,6 +173,8 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     """A network on the test VLAN, adapters and labels off ST9's baselines."""
     if inputs.mapping_reads and not inputs.system_name:
         raise StateUnreadable("Invalid ST9 mapping result envelope")
+    if inputs.rest_reads and not inputs.system_name:
+        raise StateUnreadable("Invalid ST9 REST result envelope")
     unreadable = []
     try:
         findings = await _network_inventory(call, inputs)
@@ -173,19 +191,8 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     return findings
 
 
-async def _rest_owners(call, inputs: NetworkInputs):
-    async def read(tool):
-        status, data = await call(tool, system_name_or_uuid=inputs.system_name)
-        if status != "PASS":
-            raise ValueError("REST owner inventory unavailable")
-        return data
-
-    system = network_rest.system_identity(await read(_SYSTEM), inputs.system_name)
-    lpars = await read("hmc_list_lpars")
-    vioses = await read("hmc_list_vios")
-    current = network_rest.owners(
-        inputs.system_name, system, inputs.lpar_name, lpars, vioses
-    )
+def _saved_owners(inputs: NetworkInputs, system: str, lpars: object, vioses: object):
+    """Bind the saved probe and owner feeds, including sparse probe-only results."""
     saved = {}
     for row in inputs.rest_reads:
         tool = row["tool"]
@@ -212,6 +219,23 @@ async def _rest_owners(call, inputs: NetworkInputs):
         )
         if resource_uuid_key(identity) != before.client:
             raise ValueError("Wrong saved REST client")
+    return before
+
+
+async def _rest_owners(call, inputs: NetworkInputs):
+    async def read(tool):
+        status, data = await call(tool, system_name_or_uuid=inputs.system_name)
+        if status != "PASS":
+            raise ValueError("REST owner inventory unavailable")
+        return data
+
+    system = network_rest.system_identity(await read(_SYSTEM), inputs.system_name)
+    lpars = await read("hmc_list_lpars")
+    vioses = await read("hmc_list_vios")
+    current = network_rest.owners(
+        inputs.system_name, system, inputs.lpar_name, lpars, vioses
+    )
+    before = _saved_owners(inputs, system, lpars, vioses)
     for row in inputs.rest_reads:
         tool = row["tool"]
         if kind := _storage_kind(tool):

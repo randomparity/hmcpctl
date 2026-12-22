@@ -331,11 +331,7 @@ def _client(kind):
         "wrong system",
         "link",
         "id",
-        "number",
-        "slot",
         "projection",
-        "peer",
-        "port",
     ],
 )
 async def test_add_needs_one_owner(monkeypatch, kind, fault):
@@ -353,17 +349,25 @@ async def test_add_needs_one_owner(monkeypatch, kind, fault):
         fields["ConnectingPartition"]["href"] = f"{FRAME}/LogicalPartition/{LPAR_ID}"
     elif fault == "id":
         fields["Metadata"] = {"Atom": {"AtomID": FOREIGN}}
-    elif fault == "number":
-        row["paired_identity"]["remote_partition_id"] = True
-    elif fault == "slot":
-        row["paired_identity"]["remote_slot"] = 77
     elif fault == "projection":
         row["paired_identity"] = None
-    elif fault == "peer":
-        row["paired_identity"]["remote_vios_uuid"] = FOREIGN
-    elif fault == "port":
-        row["paired_identity"]["wwpns"] = list(reversed(PORTS.split()))
     await _exercise_add(monkeypatch, kind, row, valid=not fault)
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("remote_partition_id", True),
+        ("remote_slot", 77),
+        ("remote_vios_uuid", FOREIGN),
+        ("wwpns", list(reversed(PORTS.split()))),
+    ],
+)
+async def test_conflicting_creation_projection(monkeypatch, kind, key, value):
+    row = _client(kind)
+    row["paired_identity"][key] = value
+    await _exercise_add(monkeypatch, kind, row, valid=False)
 
 
 @pytest.mark.parametrize("kind", STORAGE)
@@ -417,7 +421,8 @@ async def test_complete_owner_feeds(monkeypatch, tool, fault):
         resource["PartitionType"] = (
             "AIX/Linux" if tool == "hmc_list_vios" else "Virtual IO Server"
         )
-    elif fault == "bad envelope":
+    else:
+        assert fault == "bad envelope"
         data["unreadable_systems"] = ["other"]
     monkeypatch.setattr(hmc, "_" + tool, lambda _, data=data: ("PASS", data))
     await _run(monkeypatch, hmc)
@@ -463,34 +468,14 @@ async def test_equivalent_uuid_case_across_reads(monkeypatch):
 
 @pytest.mark.parametrize("kind", STORAGE)
 @pytest.mark.parametrize(
-    "fault",
-    [
-        "peer",
-        "ambiguous owner",
-        "crossed number",
-        "alias",
-        "alternate",
-        "client",
-        "attrs",
-        "malformed",
-        "prefix",
-        "padded",
-        "reuse",
-        "competing link",
-        "competing attribute",
-    ],
+    "fault", ["peer", "crossed number", "alias", "alternate", "client", "reuse"]
 )
-async def test_unselected_adapter_fields_block_add_and_recovery(
-    monkeypatch, kind, fault
-):
+async def test_unselected_adapter_ownership(monkeypatch, kind, fault):
     row = _client(kind)
     fields = row["Resource"]
-    link = fields["ConnectingPartition"]
     if fault == "peer":
-        link["href"] = f"{FRAME}/VirtualIOServer/{FOREIGN}"
+        fields["ConnectingPartition"]["href"] = f"{FRAME}/VirtualIOServer/{FOREIGN}"
         row["paired_identity"]["remote_vios_uuid"] = FOREIGN
-    elif fault == "ambiguous owner":
-        link["other"] = FOREIGN
     elif fault == "crossed number":
         fields[REMOTE_FIELDS[kind][0]] = "9"
         row["paired_identity"]["remote_partition_id"] = 9
@@ -501,20 +486,31 @@ async def test_unselected_adapter_fields_block_add_and_recovery(
         fields[REMOTE_FIELDS[other][0]] = "9"
     elif fault == "client":
         row["link"] = f"{FRAME}/LogicalPartition/{FOREIGN}/{kind}/{MIXED}"
-    elif fault == "attrs":
-        fields["AdapterType"]["@attrs"]["ksv"] = ["Client"]
-    elif fault == "malformed":
-        link["href"] = "https://[" + PEER
-    elif fault == "prefix":
-        link["href"] = f"{FRAME}/LogicalPartition/{LPAR_ID}{PEER}"
     elif fault == "reuse":
         row["UUID"] = VIOS_ID
-    elif fault == "competing link":
-        link["ksv"] = ["V1_3_0", "V1_4_0"]
-    elif fault == "competing attribute":
-        fields["AdapterType"]["@attrs"]["text"] = "Server"
-    elif fault == "padded":
-        fields["SystemName"] = SYSTEM + " "
+    await _unselected_conflict(monkeypatch, kind, row)
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ConnectingPartition", {"href": PEER, "other": FOREIGN}),
+        ("ConnectingPartition", {"href": "https://[" + PEER}),
+        ("ConnectingPartition", {"href": f"{FRAME}/LogicalPartition/{LPAR_ID}{PEER}"}),
+        ("ConnectingPartition", {"href": PEER, "ksv": ["V1_3_0", "V1_4_0"]}),
+        ("AdapterType", {"text": "Client", "@attrs": {"ksv": ["Client"]}}),
+        ("AdapterType", {"text": "Client", "@attrs": {"text": "Server"}}),
+        ("SystemName", SYSTEM + " "),
+    ],
+)
+async def test_unselected_adapter_fields(monkeypatch, kind, field, value):
+    row = _client(kind)
+    row["Resource"][field] = value
+    await _unselected_conflict(monkeypatch, kind, row)
+
+
+async def _unselected_conflict(monkeypatch, kind, row):
     data = [row, {"UUID": FOREIGN, "Resource": {"VirtualSlotNumber": "2"}}]
     hmc = FakeHMC()
     _supply_listing(hmc, kind, data)
@@ -669,3 +665,33 @@ async def test_flattened_add_cannot_prove_ownership(monkeypatch, kind):
     await _exercise_add(monkeypatch, kind, reply, valid=False)
     with pytest.raises(recovery.StateUnreadable):
         await _recover(FakeHMC(), [_row(f"{ADD_TOOL[kind]} (paired)", reply)])
+
+
+@pytest.mark.parametrize("fault", ["null", "missing", "config", "dispatch", "name"])
+async def test_conflicting_probe_in_bad_document(fault):
+    document = {
+        "config": {"system_name": SYSTEM, "lp3_name": LPAR},
+        "artifacts": {},
+        "results": [
+            _row(
+                "hmc_get_system",
+                {"UUID": SYSTEM_ID, "Resource": {"SystemName": "other"}},
+            )
+        ],
+    }
+    if fault == "null":
+        document["artifacts"] = None
+    elif fault == "missing":
+        del document["artifacts"]
+    elif fault == "config":
+        document["config"] = None
+    elif fault == "name":
+        document["config"]["system_name"] = False
+    inputs = recovery.network_inputs_from_document(
+        document, [2] if fault == "dispatch" else [2, 9]
+    )
+    assert inputs is not None
+    call = AsyncMock(side_effect=AssertionError("unexpected device read"))
+    with pytest.raises(recovery.StateUnreadable):
+        await recovery.check_network(call, inputs)
+    call.assert_not_awaited()

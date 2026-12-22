@@ -33,9 +33,9 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
+from live_test import network_mappings, network_rest
+from live_test.network_rest import REMOTE_FIELDS as _REMOTE_FIELDS
 
-from .. import network_mappings, network_rest
-from ..network_rest import REMOTE_FIELDS as _REMOTE_FIELDS
 from ..observation import Assertion, CallFailure
 from ..results import entries
 from ..results import resource as get_resource
