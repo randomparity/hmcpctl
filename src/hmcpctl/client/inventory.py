@@ -22,7 +22,7 @@ from hmcpctl.client.volume_group_inventory import (
     _resource,
     _scalar,
 )
-from hmcpctl.client.volume_group_lifecycle import parent_system
+from hmcpctl.client.volume_group_lifecycle import group_system
 from hmcpctl.documents.storage import (
     group_backing_identifiers,
     named_storage_children,
@@ -226,20 +226,6 @@ def _disks(node: Element, resource: dict[str, Any]) -> dict[str, Mapping[str, An
         if disk.find(_UOM + "DiskCapacity") is not None:
             _scalar(disk, _UOM + "DiskCapacity")
     return named_storage_children(resource["VirtualDisks"], "VirtualDisk", "DiskName")
-
-
-def group_system(rows: list[dict[str, Any]], scope: str | None) -> str | None:
-    """Carry any observed system through group selection and the detail read."""
-    for row in rows:
-        resource = row.get("Resource")
-        if isinstance(resource, Mapping) and "AssociatedManagedSystem" in resource:
-            system = parent_system(resource)
-            if scope is not None and (
-                not is_uuid(scope) or system != resource_uuid_key(scope)
-            ):
-                raise HMCError("Conflicting VolumeGroup parent. Refresh the VIOS.")
-            scope = system
-    return scope
 
 
 def _unique_group_backings(resources: Iterable[Mapping[str, Any]]) -> None:

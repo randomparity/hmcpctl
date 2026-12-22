@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal, get_args
 
@@ -109,6 +109,8 @@ class VolumeGroupState:
     child_collections: frozenset[str]
     capacity: Decimal
     free: Decimal
+    # VIOS context for later reads, independent of the group's optional link.
+    verified_system: str | None = field(default=None, compare=False)
 
     @property
     def empty(self) -> bool:

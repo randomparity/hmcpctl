@@ -12,7 +12,7 @@ serialize writers to one VIOS's storage for the whole operation.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -234,6 +234,20 @@ def _parent_reference(resource: Mapping[str, Any]) -> str:
 def parent_system(resource: Mapping[str, Any]) -> str:
     system_uuid = _parent_reference(resource)
     return resource_uuid_key(system_uuid)
+
+
+def group_system(rows: list[dict[str, Any]], scope: str | None) -> str | None:
+    """Carry any observed system through group selection and the detail read."""
+    for row in rows:
+        resource = row.get("Resource")
+        if isinstance(resource, Mapping) and "AssociatedManagedSystem" in resource:
+            system = parent_system(resource)
+            if scope is not None and (
+                not is_uuid(scope) or system != resource_uuid_key(scope)
+            ):
+                raise HMCError("Conflicting VolumeGroup parent. Refresh the VIOS.")
+            scope = system
+    return scope
 
 
 def vios_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -634,6 +648,7 @@ async def _verify_devices(
             if target.selection is not None:
                 views.append(target.selection["Resource"])
         listing = groups if local else await hmc._guarded_groups(uuid)
+        group_system(listing, key[2])
         mappings = await hmc._guarded_mapping_view(uuid, key)
         views.append(mappings["Resource"])
         if target.system_name is not None and any(
@@ -726,8 +741,8 @@ async def check_create_disks(
     hmc: VolumeGroupLifecycleClient[VolumeGroupState],
     vios_uuid: str,
     physical_volumes: list[str],
-) -> None:
-    """Refuse, before the create write, a disk the selected VIOS shows in use (ADR 0405).
+) -> str:
+    """Refuse in-use disks before create and return the VIOS system key for readback.
 
     Raises:
         ValueError: If a disk is unlisted, not reported available, held by a volume
@@ -736,9 +751,11 @@ async def check_create_disks(
             disks share a device identity, or the VIOS inventories disagree.
     """
     vios = await hmc._guarded_vios(vios_uuid)
+    identity = vios_identity(vios)
     listing = await hmc._guarded_groups(vios_uuid)
+    group_system(listing, identity[2])
     selected = _free_devices(physical_volumes, listing, vios, verb="create")
-    mappings = await hmc._guarded_mapping_view(vios_uuid, vios_identity(vios))
+    mappings = await hmc._guarded_mapping_view(vios_uuid, identity)
     _refuse_mapped(mappings, vios_uuid, selected)
     _inspect_consumers(
         vios_uuid,
@@ -749,6 +766,7 @@ async def check_create_disks(
         local=True,
         extending=True,
     )
+    return identity[2]
 
 
 async def _write_then_read(
@@ -809,6 +827,7 @@ async def _membership_change(
     async def verified() -> dict[str, Any]:
         entry = await hmc._guarded_group(vios_uuid, vg_uuid)
         after = volume_group_state(entry, vg_uuid, operation)
+        group_system([entry], before.verified_system)
         identity_error = None
         try:
             verify_physical_disk_identities(entry, expected)
@@ -918,7 +937,9 @@ async def _resolve(
     operation: str,
     vios: Mapping[str, Any],
 ) -> tuple[str, VolumeGroupState, list[dict[str, Any]]]:
+    system = parent_system(vios["Resource"])
     listing = await hmc._guarded_groups(vios_uuid)
+    group_system(listing, system)
     _group_members(listing)
     _reconcile_groups(vios_uuid, vios["Resource"], listing)
     selected = select_volume_group(listing, vios_uuid, vg)
@@ -928,9 +949,9 @@ async def _resolve(
         raise ValueError(
             "Refusing to change rootvg: it holds the VIOS's own system volumes."
         )
-    state = volume_group_state(
-        await hmc._guarded_group(vios_uuid, vg_uuid), vg_uuid, operation
-    )
+    detail = await hmc._guarded_group(vios_uuid, vg_uuid)
+    state = volume_group_state(detail, vg_uuid, operation)
+    group_system([detail], system)
     refuse_system_group(state)
     if volume_group_state(selected, vg_uuid, operation) != state:
         raise HMCError(
@@ -938,7 +959,7 @@ async def _resolve(
         )
     _check_other_backings(listing, vg_uuid, state, operation)
     _physical_paths(vios["Resource"], _group_members(listing))
-    return vg_uuid, state, listing
+    return vg_uuid, replace(state, verified_system=system), listing
 
 
 async def extend_volume_group(
@@ -1072,6 +1093,7 @@ async def delete_volume_group(
 
     async def listed() -> str:
         entries = await hmc._guarded_groups(vios_uuid)
+        group_system(entries, state.verified_system)
         observed = _inventory_ids(entries)
         selected_key = resource_uuid_key(vg_uuid)
         missing = known - {selected_key} - observed

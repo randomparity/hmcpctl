@@ -250,10 +250,12 @@ def _before_volume_group_post() -> Generator[None, None, None]:
 def _checked_membership_document(
     element: ET.Element, vg_uuid: str, expected: VolumeGroupState | None
 ) -> VolumeGroupState:
-    state = volume_group_state(
-        {"Resource": element_to_dict(element)}, vg_uuid, "VolumeGroup membership update"
-    )
-    if expected is not None and state != expected:
+    entry = {"Resource": element_to_dict(element)}
+    state = volume_group_state(entry, vg_uuid, "VolumeGroup membership update")
+    if expected is None:
+        return state
+    volume_group_lifecycle.group_system([entry], expected.verified_system)
+    if state != expected:
         raise ValueError(
             "VolumeGroup changed since its safety checks; refusing the membership update."
         )
@@ -861,14 +863,19 @@ class StorageMixin:
         (ADR 0405). Peer VIOSes are not read.
         """
 
-        await volume_group_lifecycle.check_create_disks(
+        system = await volume_group_lifecycle.check_create_disks(
             self, vios_uuid, physical_volumes
         )
+
+        async def readback() -> None:
+            groups = await self.list_volume_groups(vios_uuid)
+            volume_group_lifecycle.group_system(groups, system)
+
         xml = build_volume_group_document(name, physical_volumes)
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup"
         resp = await self._reconcile_storage_mutation(
             "create_volume_group",
-            lambda: self.list_volume_groups(vios_uuid),
+            readback,
             lambda: self._put(
                 path,
                 xml,

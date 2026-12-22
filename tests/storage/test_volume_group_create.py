@@ -157,6 +157,31 @@ async def test_create_fails_closed_without_writing(mock_hmc, case):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("readback", [False, True])
+async def test_create_checks_group_system_before_and_after_put(mock_hmc, readback):
+    put = _serve(mock_hmc, eligible_vios())
+    groups = feed(GROUPS, capture("rest-volume-group"))
+    link = f'<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{OTHER_GROUP}"/>'
+    conflict = feed(
+        GROUPS,
+        capture("rest-volume-group").replace("<FreeSpace ", link + "<FreeSpace "),
+    )
+    responses = [httpx.Response(200, text=conflict)]
+    if readback:
+        put.respond(503)
+        responses.insert(0, httpx.Response(200, text=groups))
+    mock_hmc.get(GROUPS).mock(side_effect=responses)
+
+    with pytest.raises(HMCError, match="Conflicting VolumeGroup parent") as caught:
+        await _create([DISK])
+
+    assert put.call_count == int(readback)
+    if readback:
+        assert caught.value.status_code == 503
+        assert "readback failed" in str(caught.value)
+
+
+@pytest.mark.asyncio
 async def test_paginated_readback_cannot_hide_uncertain_put(mock_hmc):
     put = _serve(mock_hmc, eligible_vios())
     put.respond(503)
