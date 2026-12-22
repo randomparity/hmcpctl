@@ -31,8 +31,9 @@ Keep the current facade callers responsible for the following checks.
   validated identity. Missing mapping links cannot establish a match.
   Retain lowercase group keys and the exact disk proof structure. Disk
   names and backing evidence keep their own comparison rules.
-- Submission and profile job echoes check resource, system and applicable
-  profile UUIDs. Preserve optional echoes, URL origin and operation checks.
+- Submission and profile job echoes check resource and applicable profile
+  UUIDs. Compare system echoes when the binding caller supplies an expected
+  system. Preserve optional echoes, URL origin and operation checks.
   Job identifiers and other parameters keep their separate rules.
 
 Inspect CLI and MCP callers for independent comparisons. Remove the 44
