@@ -193,6 +193,26 @@ async def test_create_rejects_conflicting_group_parent_in_put_response(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("rel", "SELF"),
+        ("href", f"/rest/api/uom/ManagedSystem/{SYSTEM}?group=detail"),
+    ],
+)
+async def test_create_checks_returned_system_link(mock_hmc, field, value):
+    put = _serve(mock_hmc, eligible_vios())
+    groups = DET.fromstring(_groups_with_parents(SYSTEM, VIOS))
+    groups.find(".//{*}AssociatedManagedSystem").set(field, value)
+    put.respond(200, text=serialized(groups))
+
+    with pytest.raises(HMCError, match="may have been applied.*Do not retry"):
+        await _create([DISK])
+
+    assert put.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("status", "body", "resource"),
     [
         (204, "", None),

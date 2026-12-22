@@ -126,20 +126,23 @@ def _parent(node: Element, tag: str, request: str, path: str) -> None:
     if node.find(_UOM + tag) is None:
         return
     parent = _one(node, _UOM + tag)
-    if len(parent) or (parent.text or "").strip():
+    if (
+        len(parent)
+        or (parent.text or "").strip()
+        or _parent_link(parent.attrib, tag, request) != path
+    ):
         raise ValueError(f"Conflicting {tag} parent")
-    _parent_link(parent.attrib, tag, request, path)
 
 
-def _parent_link(link: object, tag: str, request: str, path: str) -> None:
+def _parent_link(link: object, tag: str, request: str) -> str:
     if (
         not isinstance(link, Mapping)
         or link.get("rel") != "related"
         or link.keys() - (_METADATA_ATTRIBUTES | {"href", "rel"})
         or not isinstance(link.get("href"), str | None)
-        or _reference(link.get("href"), request, "") != path
     ):
         raise ValueError(f"Conflicting {tag} parent")
+    return _reference(link.get("href"), request, "")
 
 
 def _check_associations(node: Element, kind: str, request: str, identity: str) -> None:

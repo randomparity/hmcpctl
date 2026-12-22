@@ -903,11 +903,18 @@ class StorageMixin:
         try:
             volume_group_lifecycle.group_system(groups, system)
             owner = _path(path.removesuffix("/VolumeGroup"))
-            tag = "AssociatedVirtualIOServer"
             for group in groups:
                 resource = group["Resource"]
-                if isinstance(resource, Mapping) and tag in resource:
-                    _parent_link(resource[tag], tag, self._rest_base_url + path, owner)
+                if not isinstance(resource, Mapping):
+                    continue
+                for tag in ("AssociatedManagedSystem", "AssociatedVirtualIOServer"):
+                    if tag not in resource:
+                        continue
+                    linked = _parent_link(
+                        resource[tag], tag, self._rest_base_url + path
+                    )
+                    if tag == "AssociatedVirtualIOServer" and linked != owner:
+                        raise ValueError(f"Conflicting {tag} parent")
         except (HMCError, ValueError) as exc:
             raise HMCError(
                 f"create_volume_group may have been applied: {exc} "
