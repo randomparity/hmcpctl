@@ -1340,8 +1340,10 @@ async def test_no_contained_readback(service):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["case", "inner", "second"])
-async def test_readback_identity(service, fault):
-    service.terminal_xml = fresh_xml("new")
+@pytest.mark.parametrize("full_result", [True, False])
+async def test_readback_identity(service, fault, full_result):
+    if not full_result:
+        service.terminal_xml = fresh_xml("new")
     original = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     service.docs[original] = service.docs.pop(G)
     field(service.docs[original], "Metadata/Atom/AtomID").text = original
@@ -1382,7 +1384,8 @@ async def test_readback_identity(service, fault):
 
     service.submit = submit
     outcome = await fresh_save(service)
-    assert outcome.execution == "unknown" and "identity" in outcome.error
+    assert outcome.execution == ("completed" if full_result else "unknown")
+    assert outcome.requested_change == "unverified" and "identity" in outcome.error
 
 
 @pytest.mark.asyncio

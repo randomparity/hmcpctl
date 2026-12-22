@@ -1308,7 +1308,7 @@ def _saved_profile(
     after: NativeProfile,
     previous: set[str],
 ) -> PartitionProfileOutcome:
-    if outcome.execution != "completed" and (
+    if before is None and (
         after.name != outcome.profile_name or resource_uuid_key(after.uuid) in previous
     ):
         raise ValueError(
