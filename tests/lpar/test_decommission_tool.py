@@ -2325,3 +2325,59 @@ async def test_partition_evidence_preview_id(monkeypatch, value):
             hmc, LPAR_UUID, system_name_or_uuid="system-a", expected=expected
         )
     hmc.submit_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["listing", "last_listing", "duplicate", "attribute", "last_detail"]
+)
+async def test_partition_number_evidence(monkeypatch, fault):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    request = hmc._request_with_uuid_path_arguments.side_effect
+
+    async def empty_vios(method, path, **kwargs):
+        if kwargs["headers"]["Accept"] == "VirtualIOServer":
+            return httpx.Response(
+                200,
+                text='<feed xmlns="http://www.w3.org/2005/Atom"/>',
+                request=httpx.Request("GET", hmc._rest_base_url + path),
+            )
+        return await request(method, path, **kwargs)
+
+    async def listing(_system):
+        if fault == "attribute":
+            row = _lpar()
+            row["Resource"]["PartitionID"] = {"text": TARGET_PARTITION_ID}
+            return [row]
+        if fault == "listing" and hmc.list_logical_partitions.await_count > 1:
+            return [_lpar(partition_id="8")]
+        if hmc.delete_adapter.await_count:
+            if fault == "last_listing":
+                return [_lpar(partition_id="8")]
+            if fault == "duplicate":
+                return [_lpar(), _lpar(VIOS_UUID, name="other")]
+        return [_lpar()]
+
+    async def detail(_uuid):
+        row = _lpar()
+        if fault == "last_detail" and hmc.delete_adapter.await_count:
+            row["Resource"]["PartitionID"] = {"text": TARGET_PARTITION_ID}
+        return row
+
+    hmc._request_with_uuid_path_arguments.side_effect = empty_vios
+    hmc.list_logical_partitions.side_effect = listing
+    hmc.get_logical_partition.side_effect = detail
+    with pytest.raises(HMCError):
+        await decommission_lpar(
+            hmc,
+            LPAR_UUID,
+            system_name_or_uuid="system-a",
+            strict=fault in ("listing", "last_listing", "duplicate"),
+            ownership_override=True,
+        )
+    if fault in ("listing", "attribute"):
+        hmc.submit_job.assert_not_awaited()
+    else:
+        assert hmc.delete_adapter.await_count == 6
+    hmc.delete_logical_partition.assert_not_awaited()

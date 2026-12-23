@@ -37,6 +37,7 @@ from hmcpctl.operations.lpar.ownership import (
     MutationTarget,
     _resolve_system_name,
     authorize_decommission_lpar_ownership_snapshot,
+    check_override,
 )
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.resource_identity import guard_partition, resolve_system_uuid
@@ -299,13 +300,15 @@ def _text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _partition_id(resource: dict[str, Any]) -> int | None:
-    if "PartitionID" not in resource:
-        return None
-    value = leaf_text(resource["PartitionID"])
-    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
-        raise HMCError("Malformed partition ID. Refresh scoped inventory.")
-    return int(value)
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
 
 
 def _records(container: Any, singular: str) -> tuple[dict[str, Any], ...]:
@@ -449,17 +452,9 @@ async def workflow_partitions(
 ) -> list[dict[str, Any]]:
     if not strict:
         return await hmc.list_logical_partitions(system_uuid)
-    return await _checked_partitions(hmc, system_uuid, require_body=True)
-
-
-async def _checked_partitions(
-    hmc: HMCClient, system_uuid: str, *, require_body: bool
-) -> list[dict[str, Any]]:
     from hmcpctl._api_inventory import _partitions
 
-    rows = await _partitions(
-        hmc, system_uuid, "LogicalPartition", require_body=require_body
-    )
+    rows = await _partitions(hmc, system_uuid, "LogicalPartition", require_body=True)
     if any(not row.uuid for row, _ in rows):
         raise HMCError("Unidentified logical partition in scoped inventory.")
     return [dict(row.raw) for row, _ in rows]
@@ -524,7 +519,7 @@ async def checked_workflow_target(
         (resource_uuid_key(target.system_uuid), resource_uuid_key(target.uuid))
         != (resource_uuid_key(system_uuid), resource_uuid_key(uuid))
         or target.name != leaf_text(resource.get("PartitionName"))
-        or target.number != _partition_id(resource)
+        or target.number != _as_int(resource.get("PartitionID"))
     ):
         raise HMCError("Partition identity changed during ownership resolution.")
     return target
@@ -1037,6 +1032,46 @@ def _inventory_warnings(
     return tuple(warnings)
 
 
+def _partition_number(node: Element) -> int | None:
+    from hmcpctl.client.discovery import _one
+    from hmcpctl.documents.common import UOM_NS
+
+    try:
+        if _one(node, UOM_NS, "PartitionID") is None:
+            return None
+        return wire.number(node, "PartitionID")
+    except ValueError as exc:
+        raise HMCError("Malformed partition ID. Refresh scoped inventory.") from exc
+
+
+async def _decommission_partition(
+    hmc: HMCClient, system_uuid: str, selector: str, *, require_body: bool
+) -> tuple[str, str, int | None, str | None]:
+    """Bind the scoped row and detail before projection loses numeric evidence."""
+    from hmcpctl._api_inventory import _detail, _partitions
+
+    rows = await _partitions(
+        hmc, system_uuid, "LogicalPartition", require_body=require_body
+    )
+    if any(not row.uuid or not row.name for row, _ in rows):
+        raise HMCError("Incomplete partition identity in scoped inventory.")
+    child = _select_target([dict(row.raw) for row, _ in rows], system_uuid, selector)
+    uuid = child["UUID"]
+    name = leaf_text(_resource(child).get("PartitionName"))
+    if not isinstance(name, str) or sum(row.name == name for row, _ in rows) != 1:
+        raise HMCError("Ambiguous partition ownership name.")
+    numbers = {
+        resource_uuid_key(row.uuid): _partition_number(node) for row, node in rows
+    }
+    number = numbers[resource_uuid_key(uuid)]
+    if number is not None and list(numbers.values()).count(number) != 1:
+        raise HMCError("Ambiguous partition ID in scoped inventory.")
+    detail = await _detail(hmc, (uuid, name), system_uuid)
+    if detail is None or _partition_number(detail[1]) != number:
+        raise HMCError("Partition detail differs from the scoped inventory.")
+    return uuid, name, number, detail[0].state
+
+
 async def _inventory(
     hmc: HMCClient,
     system_name_or_uuid: str,
@@ -1047,38 +1082,20 @@ async def _inventory(
     expected: Mapping[str, Any] | None = None,
 ) -> _Inventory:
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
-    children = await _checked_partitions(hmc, system_uuid, require_body=strict)
-    child = _select_target(children, system_uuid, lpar_name_or_uuid)
-    lpar_uuid = child["UUID"]
-    names = [leaf_text(_resource(row).get("PartitionName")) for row in children]
-    partition_name = leaf_text(_resource(child).get("PartitionName"))
-    if (
-        not isinstance(partition_name, str)
-        or not all(names)
-        or names.count(partition_name) != 1
-    ):
-        raise HMCError("Incomplete or ambiguous partition ownership name.")
-    partition_id = _partition_id(_resource(child))
-    if (
-        partition_id is not None
-        and sum(_partition_id(_resource(row)) == partition_id for row in children) != 1
-    ):
-        raise HMCError("Ambiguous partition ID in scoped inventory.")
+    lpar_uuid, partition_name, partition_id, state = await _decommission_partition(
+        hmc, system_uuid, lpar_name_or_uuid, require_body=strict
+    )
     if strict:
-        target = await checked_workflow_target(
-            hmc, system_uuid, system_name_or_uuid, child
+        from hmcpctl._api_inventory import _requested_system_name, _system_name
+
+        check_override(ownership_override)
+        system_name = await _system_name(
+            hmc, system_uuid, expected_name=_requested_system_name(system_name_or_uuid)
         )
-        system_name, state = target.system, target.state
     else:
         system_name = await _resolve_system_name(hmc, system_uuid, system_name_or_uuid)
         if not is_uuid(system_name_or_uuid) and system_name != system_name_or_uuid:
             raise HMCError("Managed system name changed during ownership resolution.")
-        resource = await checked_partition_resource(
-            hmc, system_uuid, lpar_uuid, partition_name
-        )
-        if _partition_id(resource) != partition_id:
-            raise HMCError("Partition identity changed during ownership resolution.")
-        state = _text(leaf_text(resource.get("PartitionState")))
     if expected is not None:
         preview_id = expected.get("partition_id")
         if (
@@ -1446,41 +1463,25 @@ async def _delete_lpar_step(
 
 
 async def _check_partition_detail(hmc: HMCClient, inventory: _Inventory) -> None:
-    resource = await checked_partition_resource(
-        hmc, inventory.system_uuid, inventory.lpar_uuid, inventory.lpar_name
+    _, name, number, _ = await _decommission_partition(
+        hmc, inventory.system_uuid, inventory.lpar_uuid, require_body=True
     )
-    if _partition_id(resource) != inventory.partition_id:
+    if name != inventory.lpar_name or number != inventory.partition_id:
         raise HMCError("Partition identity changed during decommission.")
 
 
 async def _reauthorize(
     hmc: HMCClient, inventory: _Inventory, *, override: bool, strict: bool
 ) -> None:
+    await _check_partition_detail(hmc, inventory)
     if strict:
-        from hmcpctl._api_lifecycle import mutation_target
+        from hmcpctl._api_inventory import _system_name
 
-        target = await mutation_target(
-            hmc,
-            inventory.lpar_uuid,
-            inventory.system_name,
-            override,
-            require_system=True,
-            resolved_system_uuid=inventory.system_uuid,
+        check_override(override)
+        await resolve_system_uuid(hmc, inventory.system_uuid)
+        await _system_name(
+            hmc, inventory.system_uuid, expected_name=inventory.system_name
         )
-        if (
-            resource_uuid_key(target.system_uuid),
-            resource_uuid_key(target.uuid),
-            target.name,
-            target.number,
-        ) != (
-            resource_uuid_key(inventory.system_uuid),
-            resource_uuid_key(inventory.lpar_uuid),
-            inventory.ownership_lpar_name,
-            inventory.partition_id,
-        ):
-            raise HMCError("Partition identity changed during decommission.")
-    else:
-        await _check_partition_detail(hmc, inventory)
     await authorize_decommission_lpar_ownership_snapshot(
         hmc,
         inventory.system_name,
