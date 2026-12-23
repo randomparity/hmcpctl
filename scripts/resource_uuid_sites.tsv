@@ -33,13 +33,6 @@
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	key	1	references.get((item.vios_uuid, item.kind, item.name), [])
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	clean_storage	compare	1	i.vios_uuid in authorized_vios
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	owned_items	fold	1	partition_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	compare	1	str(g.get("UUID") or "").lower() == add["vg_uuid"]
-#2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	fold	1	str(g.get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	reconfigure_body.body	compare	1	(system_uuid, lpar_uuid) != authorized_media.partition
-#2366	src/hmcpctl/operations/lpar/reconfiguration/media.py	recorded_media	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != partition
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_mapping_ids	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
-#2374	src/hmcpctl/operations/lpar/reconfiguration/core.py	_mapping_ids	fold	1	(found.lpar_uuid or "").lower()
-#2374	src/hmcpctl/operations/lpar/reconfiguration/media.py	InstallerMedia.check_plan	compare	1	(plan["system_uuid"], plan["lpar_uuid"]) != self.partition
 #2376	scripts/live_capture_sweep.py	resolve_system	compare	1	system.lower() == uuid
 #2376	scripts/live_capture_sweep.py	resolve_system	fold	1	system.lower()
 #2376	scripts/live_test/arms/bare_cec.py	<module>	pattern	1	r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\\Z"

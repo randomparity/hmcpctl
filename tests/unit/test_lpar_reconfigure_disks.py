@@ -12,6 +12,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS, VALID_UUIDS
 from unit.test_lpar_reconfigure import ARGS, LPAR, OTHER, SYS, FakeHMC, _effects
 from unit.test_lpar_reconfigure import hmc as base_hmc  # noqa: F401 - a fixture
 
@@ -36,7 +37,9 @@ def _mapping(name, lpar, adapter, target="vtscsi0"):
     return {
         "Resource": {
             "ServerAdapter": {"AdapterName": adapter},
-            "TargetDevice": {"VirtualDiskTargetDevice": {"TargetName": target}},
+            "TargetDevice": {
+                "LogicalVolumeVirtualTargetDevice": {"TargetName": target}
+            },
             "AssociatedLogicalPartition": {
                 "href": f"https://hmc.test/rest/api/uom/LogicalPartition/{lpar.upper()}"
             },
@@ -460,14 +463,27 @@ def test_resume_after_an_uncertain_save_classifies_by_readback(hmc, monkeypatch)
     assert _writes(hmc).count("save") == 1
 
 
-async def _classify(kind, effect_key, plan, ctx_partition=(SYS, LPAR)):
-    effect = SimpleNamespace(key=effect_key, kind=kind, target="", status="uncertain")
+async def _classify(kind, effect_key, plan, ctx_partition=(SYS, LPAR), *, target=None):
+    if target is None:
+        target = (
+            f"lpar:{ctx_partition[1]}"
+            if kind == "vios.storage_map"
+            else f"vios:{VIOS.upper()}"
+        )
+    effect = SimpleNamespace(
+        key=effect_key, kind=kind, target=target, status="uncertain"
+    )
     ctx = SimpleNamespace(
         connection="<default>",
         host="hmc.test",
         partition=ctx_partition,
         operation_id="op-1",
-        recorded=lambda key: SimpleNamespace(status="applied", identity=plan),
+        recorded=lambda key: SimpleNamespace(
+            status="applied",
+            identity=plan,
+            kind=reconfigure.PLAN_KIND,
+            target=f"lpar:{ctx_partition[1]}",
+        ),
     )
     return await reconfigure.RECONFIGURE_CLASSIFIERS[kind](ctx, effect)
 
@@ -476,6 +492,9 @@ def _disk_plan(**extra):
     return {
         "system_uuid": SYS,
         "lpar_uuid": LPAR,
+        "profile_patch": None,
+        "current": None,
+        "rename": None,
         "disks": {
             "add": [{**ADD}],
             "detach": [
@@ -507,9 +526,132 @@ async def test_disk_classifiers_refuse_plan_without_disk_leg(
         await _classify(kind, key, {"lpar_uuid": LPAR, **disk_leg})
 
 
+@pytest.mark.parametrize(
+    ("leg", "fault"),
+    [
+        (leg, fault)
+        for leg in ("add", "detach")
+        for fault in (
+            "unreadable",
+            "target",
+            "missing",
+            "invalid",
+            "client_link",
+            "missing_id",
+            "duplicate",
+            "foreign",
+            "kind",
+            "pool",
+            "disk_parent",
+            "group_parent",
+            "empty_link",
+            "truncated",
+            "conflict",
+            "before",
+            "after",
+        )
+    ]
+    + [("detach", "reused"), ("detach", "changed"), ("add", "group")],
+)
+def test_resume_keeps_uncertain_mapping_on_inconclusive_inventory(
+    hmc, monkeypatch, leg, fault
+):
+    hmc.state = "not activated"
+    item = ADD if leg == "add" else {"vios_uuid": VIOS, "name": "root1"}
+    patch = {"disks": {leg: [item]}}
+    original_map = hmc.map_storage_to_lpar
+
+    async def interrupted(*args):
+        if leg == "add":
+            await original_map(*args)
+        else:
+            hmc.calls.append("detach")
+        raise HMCError("lost response")
+
+    method = "map_storage_to_lpar" if leg == "add" else "delete_storage_mapping"
+    monkeypatch.setattr(hmc, method, interrupted)
+    first = _run(patch)
+    assert first.effects[-1].status == "uncertain"
+    before = _writes(hmc)
+    listing = hmc.list_storage_mappings
+
+    async def unreadable(vios):
+        rows = await listing(vios)
+        target = rows[-1 if leg == "add" else 0]["Resource"]
+        if fault == "missing_id":
+            del target["TargetDevice"]
+        elif fault == "missing":
+            del target["AssociatedLogicalPartition"]
+        elif fault == "invalid":
+            target["AssociatedLogicalPartition"]["href"] = "/LogicalPartition/bad"
+        elif fault == "client_link":
+            target["AssociatedLogicalPartition"]["href"] += "\n"
+        elif fault == "unreadable":
+            del target["Storage"]
+            del target["ServerAdapter"]["AdapterName"]
+        elif fault == "target":
+            target["TargetDevice"] = {"PhysicalVolumeVirtualTargetDevice": {}}
+        elif fault == "pool":
+            _pool(target, item["name"])
+        elif fault == "kind":
+            target["Storage"] = {"PhysicalVolume": {"VolumeName": item["name"]}}
+            target["TargetDevice"] = {
+                "PhysicalVolumeVirtualTargetDevice": {"TargetName": "vtscsi0"}
+            }
+        elif fault == "duplicate":
+            rows.append({"Resource": target})
+        elif fault == "foreign":
+            target["AssociatedLogicalPartition"]["href"] = f"/LogicalPartition/{OTHER}"
+        elif fault == "reused":
+            target["Storage"]["VirtualDisk"]["DiskName"] = "different"
+        elif fault == "changed":
+            target["ServerAdapter"]["AdapterName"] = "vhost8"
+        elif fault in ("disk_parent", "group_parent"):
+            disk = target["Storage"]["VirtualDisk"]
+            link = f"/rest/api/uom/VirtualIOServer/{OTHER}/VolumeGroup/{VG}"
+            if fault == "disk_parent":
+                disk["@attrs"] = {"href": f"{link}/VirtualDisk/{item['name']}"}
+            else:
+                disk["VolumeGroup"] = {"href": link, "rel": "related"}
+        elif fault in ("truncated", "conflict", "empty_link"):
+            _contradictory_groups(target, item["name"], fault)
+        elif fault == "group":
+            target["Storage"]["VirtualDisk"]["href"] = (
+                f"/VolumeGroup/{OTHER}/VirtualDisk/{item['name']}"
+            )
+        else:
+            conflict = _mapping("other", OTHER, target["ServerAdapter"]["AdapterName"])
+            rows.insert(0 if fault == "before" else len(rows), conflict)
+        return rows
+
+    monkeypatch.setattr(hmc, "list_storage_mappings", unreadable)
+    resumed = _run(patch, continuation="resume")
+    assert _writes(hmc) == before
+    assert resumed.outcome == "needs_attention"
+    assert resumed.effects[-1].status == "uncertain"
+
+
 @pytest.mark.asyncio
-async def test_disk_map_and_unmap_classifiers(hmc):
-    plan = _disk_plan()
+@pytest.mark.parametrize(
+    ("kind", "key", "target"),
+    [
+        ("vios.storage_map", "map:0", f"lpar:{OTHER}"),
+        ("vios.storage_unmap", "unmap:0", f"lpar:{VIOS}"),
+        ("vios.virtual_disk", "disk:0", f"vios:{OTHER}"),
+    ],
+)
+async def test_disk_classifiers_refuse_wrong_guard_or_target(hmc, kind, key, target):
+    with pytest.raises(HMCValidationError, match="target"):
+        await _classify(kind, key, _disk_plan(), target=target)
+    with pytest.raises(HMCValidationError, match="guard"):
+        await _classify(kind, key, _disk_plan(), ctx_partition=(SYS, OTHER))
+    assert not _writes(hmc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [LPAR, LPAR.upper()])
+async def test_disk_map_and_unmap_classifiers(hmc, saved):
+    plan = _disk_plan(lpar_uuid=saved)
     assert (
         await _classify("vios.virtual_disk", "disk:0", plan)
     ).status == "not_applied"
@@ -524,6 +666,204 @@ async def test_disk_map_and_unmap_classifiers(hmc):
     assert (disk.status, disk.identity["disk_name"]) == ("applied", "data1")
     assert (await _classify("vios.storage_map", "map:0", plan)).status == "applied"
     assert (await _classify("vios.storage_unmap", "unmap:0", plan)).status == "applied"
+
+
+def _contradictory_groups(row, name, fault):
+    disk = row["Storage"]["VirtualDisk"]
+    prefix = f"/rest/api/uom/VirtualIOServer/{VIOS}/VolumeGroup"
+    link = "" if fault == "empty_link" else f"{prefix}/{OTHER}"
+    if fault == "conflict":
+        link += f"/VirtualDisk/{name}"
+        disk["VolumeGroup"] = {"href": f"{prefix}/{VG}", "rel": "related"}
+    disk["@attrs"] = {"href": link}
+
+
+def _pool(row, name):
+    row["Storage"] = {"LogicalUnit": {"UnitName": name}}
+    row["TargetDevice"] = {
+        "SharedStoragePoolLogicalUnitVirtualTargetDevice": {"TargetName": "vtscsi8"}
+    }
+
+
+@pytest.mark.parametrize(
+    "fault", ["truncated", "conflict", "empty_link", "client_link"]
+)
+@pytest.mark.parametrize("stage", ["plan", "write"])
+def test_detach_refuses_inconsistent_mapping_links(hmc, fault, stage):
+    hmc.state = "not activated"
+    original = hmc.list_storage_mappings
+    calls = 0
+
+    async def listing(vios):
+        nonlocal calls
+        calls += 1
+        rows = await original(vios)
+        if stage == "plan" or calls > 1:
+            if fault == "client_link":
+                rows[0]["Resource"]["AssociatedLogicalPartition"]["href"] += ";bad"
+            else:
+                _contradictory_groups(rows[0]["Resource"], "root1", fault)
+        return rows
+
+    hmc.list_storage_mappings = listing
+    record = _run({"disks": {"detach": [{"vios_uuid": VIOS, "name": "root1"}]}})
+    assert record.outcome == "failed"
+    assert not _writes(hmc)
+    assert calls == (1 if stage == "plan" else 2)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("stage", ["plan", "write", "foreign", "mixed"])
+def test_detach_requires_unique_id_across_names(hmc, reverse, stage):
+    hmc.state = "not activated"
+    original = hmc.list_storage_mappings
+    calls = 0
+
+    async def listing(vios):
+        nonlocal calls
+        calls += 1
+        rows = await original(vios)
+        if stage == "mixed" or (stage == "foreign" and calls > 1):
+            rows.append(_mapping("root1", OTHER, "vhost2", "vtscsi2"))
+        elif stage == "plan" or calls > 1:
+            rows.append(_mapping("other", OTHER, "vhost0"))
+        return rows[::-1] if reverse else rows
+
+    hmc.list_storage_mappings = listing
+    record = _run(
+        {
+            **({"name": "web2"} if stage == "mixed" else {}),
+            "disks": {"detach": [{"vios_uuid": VIOS, "name": "root1"}]},
+        }
+    )
+    assert record.outcome == "failed"
+    assert not _writes(hmc)
+    assert calls == (1 if stage in ("plan", "mixed") else 2)
+
+
+@pytest.mark.parametrize("failure", ["stale", "unavailable"])
+def test_map_retry_requires_fresh_absence(hmc, monkeypatch, failure):
+    hmc.state = "not activated"
+    patch = {"disks": {"add": [ADD]}}
+
+    async def interrupted(*args):
+        hmc.calls.append("map data1")
+        raise HMCError("lost reply")
+
+    attach = hmc.map_storage_to_lpar
+    monkeypatch.setattr(hmc, "map_storage_to_lpar", interrupted)
+    assert _run(patch).effects[-1].status == "uncertain"
+    resolver = reconfigure.resolve_vios_uuid
+    observe = hmc.list_storage_mappings
+    reads = iter([[], [_mapping("data1", LPAR, "vhost3")]])
+    vioses = iter([VIOS, OTHER])
+
+    async def resolve(*args, **kwargs):
+        return next(vioses)
+
+    async def listing(vios):
+        return next(reads)
+
+    if failure == "unavailable":
+        monkeypatch.setattr(reconfigure, "resolve_vios_uuid", resolve)
+    hmc.list_storage_mappings = listing
+    resumed = _run(patch, continuation="resume")
+    assert resumed.outcome == "needs_attention"
+    assert resumed.state == "paused"
+    assert _writes(hmc).count("map data1") == 1
+    assert len(_ledger()) == 1
+    if failure == "unavailable":
+        monkeypatch.setattr(reconfigure, "resolve_vios_uuid", resolver)
+        hmc.list_storage_mappings = observe
+        hmc.map_storage_to_lpar = attach
+        assert _run(patch, continuation="resume").outcome == "completed"
+        assert _writes(hmc).count("create data1") == 1
+
+
+@pytest.mark.asyncio
+async def test_replay_requires_vios_on_saved_system(hmc, monkeypatch):
+    async def moved(*args, **kwargs):
+        return OTHER
+
+    monkeypatch.setattr(reconfigure, "resolve_vios_uuid", moved)
+    with pytest.raises(engine.OperationFailed, match="VIOS"):
+        await _classify("vios.storage_map", "map:0", _disk_plan())
+    assert not _writes(hmc)
+
+
+@pytest.mark.parametrize("client", [*INVALID_UUIDS, *NON_STRING_UUIDS])
+def test_mapping_cannot_confirm_absence_for_invalid_clients(client):
+    with pytest.raises((HMCError, ValueError)):
+        reconfigure._mapping_ids(
+            [_mapping("data1", LPAR, "vhost1")], "data1", client, vios_uuid=VIOS
+        )
+
+
+@pytest.mark.parametrize("client", INVALID_UUIDS)
+def test_mapping_checks_original_client_segment(client):
+    row = _mapping("data1", LPAR, "vhost1")
+    row["Resource"]["AssociatedLogicalPartition"]["href"] = (
+        f"/LogicalPartition/{client}"
+    )
+    with pytest.raises((HMCError, ValueError)):
+        reconfigure._mapping_ids([row], "data1", MIXED, vios_uuid=VIOS)
+
+
+@pytest.mark.parametrize("container", ["Storage", "TargetDevice"])
+def test_disk_matching_ignores_metadata_but_refuses_extra_devices(container):
+    mapping = _mapping("data1", LPAR, "vhost1")
+    device = mapping["Resource"][container]
+    device["@attrs"] = {"ksv": "V1_1_0"}
+    assert reconfigure._mapping_ids([mapping], "data1", LPAR, vios_uuid=VIOS) == [
+        "vhost1/vtscsi0"
+    ]
+    device["extra"] = {}
+    with pytest.raises(HMCError):
+        reconfigure._mapping_ids([mapping], "data1", LPAR, vios_uuid=VIOS)
+
+
+@pytest.mark.parametrize("client", VALID_UUIDS)
+@pytest.mark.parametrize(
+    "parent",
+    [
+        "",
+        f"/VolumeGroup/{VG}",
+        f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}/VolumeGroup/{VG.upper()}",
+    ],
+)
+def test_disk_matching_preserves_names_and_compares_client_and_parent_keys(
+    client, parent
+):
+    rows = [_mapping("data1", client, "vhost1"), _mapping("pool", OTHER, "vhost2")]
+    disk = rows[0]["Resource"]["Storage"]["VirtualDisk"]
+    disk["@attrs"] = {"href": f"{parent}/VirtualDisk/data1"}
+    if parent:
+        disk["VolumeGroup"] = {"href": parent, "rel": "related"}
+    _pool(rows[1]["Resource"], "unrelated")
+    assert reconfigure._mapping_ids(rows, "data1", client, vios_uuid=VIOS) == [
+        "vhost1/vtscsi0"
+    ]
+    assert not reconfigure._mapping_ids(rows, "Data1", client, vios_uuid=VIOS)
+
+
+@pytest.mark.asyncio
+async def test_replay_checks_group_parent_and_preserves_saved_spelling(hmc):
+    plan = _disk_plan()
+    plan["disks"]["add"][0]["vg_uuid"] = VG.upper()
+    hmc.disks.add(ADD["name"])
+    verdict = await _classify("vios.virtual_disk", "disk:0", plan)
+    assert verdict.identity["vg_uuid"] == VG.upper()
+    groups = await hmc.list_volume_groups(VIOS)
+    groups[0]["Resource"]["AssociatedManagedSystem"] = {
+        "href": f"/rest/api/uom/ManagedSystem/{OTHER}"
+    }
+
+    async def stale(vios):
+        return groups
+
+    hmc.list_volume_groups = stale
+    with pytest.raises(HMCError, match="parent"):
+        await _classify("vios.virtual_disk", "disk:0", plan)
 
 
 @pytest.mark.asyncio

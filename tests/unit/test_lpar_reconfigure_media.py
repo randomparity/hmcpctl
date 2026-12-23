@@ -7,6 +7,7 @@ the optical mappings, the root disk mapping and the pending boot string.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -87,6 +88,7 @@ class MediaHMC:
     def __init__(self, fake: FakeHMC):
         self.fake = fake
         self.mounted = [MEDIA]
+        self.optical_client = LPAR
         self.vios = [VIOS]
         self.disk_mappings = [_vscsi(2, {"VirtualDisk": {"DiskName": DISK}})]
         self.pending: str | None = None
@@ -103,7 +105,9 @@ class MediaHMC:
         if self.list_error is not None:
             raise self.list_error
         return [
-            _vscsi(4, {"VirtualOpticalMedia": {"MediaName": name}})["Resource"]
+            _vscsi(
+                4, {"VirtualOpticalMedia": {"MediaName": name}}, self.optical_client
+            )["Resource"]
             for name in self.mounted
         ]
 
@@ -314,18 +318,62 @@ def test_a_refused_unmount_still_mapped_fails_when_nothing_else_landed(media):
     assert media.mounted == [MEDIA]
 
 
-def test_a_refused_unmount_after_the_boot_write_pauses_and_resume_retries(media):
+def _refused_detach_after_boot(media):
     _provisioned()
     media.unmount_error = HMCError("VIOS refused", 500)
     first = _run(BOTH)
     assert (first.state, first.outcome) == ("paused", "needs_attention")
     assert ("boot", "lpar.boot_order", "applied") in _effects(first)
+    assert _effects(first)[-1] == (
+        "media_detach",
+        "vios.optical_unmount",
+        "not_applied",
+    )
     assert "power the partition off" in " ".join(first.result["warnings"])
     media.unmount_error = None
+    return first
+
+
+@pytest.mark.parametrize("client", [LPAR, LPAR.upper()])
+def test_a_refused_unmount_after_the_boot_write_pauses_and_resume_retries(
+    media, client
+):
+    _refused_detach_after_boot(media)
+    media.optical_client = client
     done = _run(BOTH, continuation="resume")
     assert (done.state, done.outcome) == ("terminal", "completed")
     assert media.mounted == []
     assert _writes(media) == ["boot", "unmount", "unmount"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda m: setattr(m, "optical_client", LPAR + "\t"),
+        lambda m: setattr(m, "optical_client", OTHER),
+        lambda m: setattr(m, "list_error", HMCError("down", 503)),
+        lambda m: setattr(m, "mounted", [MEDIA, MEDIA]),
+    ],
+)
+def test_detach_retry_requires_one_readable_mapping_to_the_same_client(media, change):
+    first = _refused_detach_after_boot(media)
+    change(media)
+    paused = _run(BOTH, continuation="resume")
+    assert _writes(media) == ["boot", "unmount"]
+    assert (paused.state, paused.outcome) == ("paused", "needs_attention")
+    assert paused.effects == first.effects
+
+
+@pytest.mark.parametrize("mounted", [[], [MEDIA.upper()]])
+def test_detach_retry_observes_exact_media_already_absent(media, mounted):
+    _refused_detach_after_boot(media)
+    media.mounted = mounted.copy()
+    done = _run(BOTH, continuation="resume")
+    assert _writes(media) == ["boot", "unmount"]
+    assert (done.state, done.outcome) == ("terminal", "completed")
+    assert done.effects[-1].status == "applied"
+    assert done.effects[-1].identity == {"vios_uuid": VIOS, "media_name": MEDIA}
+    assert media.mounted == mounted
 
 
 def test_an_unmount_that_errors_but_landed_is_applied(media, monkeypatch):
@@ -787,6 +835,14 @@ def test_root_mapping_conflicting_client_blocks_boot(media, client):
     assert _writes(media) == []
 
 
+def test_root_boot_refuses_a_client_changed_by_url_parsing(media):
+    _provisioned()
+    client = LPAR[:8] + "\t" + LPAR[8:]
+    media.disk_mappings = [_vscsi(2, {"VirtualDisk": {"DiskName": DISK}}, client)]
+    assert _run({"boot": "root_disk"}).outcome == "failed"
+    assert not _writes(media)
+
+
 def test_root_mapping_matches_only_exact_disk_and_valid_client(media):
     _provisioned()
     media.disk_mappings = [
@@ -843,3 +899,140 @@ def test_optical_target_cannot_supply_the_root_disk_path(media):
     result = _run({"boot": "root_disk"})
     assert result.outcome == "failed"
     assert _writes(media) == []
+
+
+def test_recorded_media_accepts_case_variants_of_admission_but_keeps_guard():
+    binding = reconfigure_media.InstallerMedia(SYS, LPAR, VIOS, MEDIA)
+    plan = SimpleNamespace(
+        key="plan",
+        kind="reconfiguration",
+        status="applied",
+        target=f"lpar:{LPAR}",
+        identity={
+            "system_uuid": SYS,
+            "lpar_uuid": LPAR,
+            "media": {"vios_uuid": VIOS.upper(), "media_name": MEDIA},
+        },
+    )
+    record = SimpleNamespace(
+        system_uuid=SYS.upper(),
+        partition_uuid=LPAR.upper(),
+        effects=(binding.effect(), plan),
+    )
+    assert reconfigure_media.recorded_media(
+        record, plan_key=plan.key, plan_kind=plan.kind
+    ) == ((SYS.upper(), LPAR.upper()), binding)
+    plan.target = f"lpar:{OTHER}"
+    with pytest.raises(OperationFailed, match="guard"):
+        reconfigure_media.recorded_media(record, plan_key=plan.key, plan_kind=plan.kind)
+
+
+def test_saved_guard_and_media_preserve_case_but_detect_a_second_owner():
+    _provisioned()
+    media = reconfigure_media.InstallerMedia.from_ledger(SYS.upper(), LPAR.upper())
+    media.check_plan(
+        {
+            "system_uuid": SYS,
+            "lpar_uuid": LPAR,
+            "media": {"vios_uuid": VIOS.upper(), "media_name": MEDIA},
+        }
+    )
+    with pytest.raises(OperationFailed):
+        media.check_plan(
+            {
+                "system_uuid": SYS,
+                "lpar_uuid": LPAR,
+                "media": {"vios_uuid": VIOS, "media_name": MEDIA.upper()},
+            }
+        )
+    with store.session() as conn, store.write_transaction(conn):
+        store.add_ledger(
+            conn,
+            "other",
+            key="partition",
+            kind="partition",
+            system_uuid=SYS.upper(),
+            partition_uuid=LPAR.upper(),
+            identity={"lpar_uuid": LPAR},
+        )
+    with pytest.raises(OperationFailed, match="multiple"):
+        reconfigure_media.InstallerMedia.from_ledger(SYS, LPAR)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("client", [LPAR + "\n", LPAR + ";bad", OTHER])
+def test_optical_planning_requires_the_original_client(media, reverse, client):
+    _provisioned()
+    rows = [
+        _vscsi(4, {"VirtualOpticalMedia": {"MediaName": MEDIA}}, client)["Resource"],
+        _vscsi(5, {"VirtualOpticalMedia": {"MediaName": "other.iso"}})["Resource"],
+    ]
+    media.fake.list_optical_mappings = AsyncMock(
+        return_value=rows[::-1] if reverse else rows
+    )
+    assert _run({"installer_media": "detach"}).outcome == "failed"
+    assert not _writes(media)
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "client_link"])
+def test_ambiguous_optical_evidence_keeps_detach_uncertain(media, monkeypatch, fault):
+    _provisioned()
+
+    async def interrupted(*args, **kwargs):
+        media.fake.calls.append("unmount")
+        if fault == "duplicate":
+            media.mounted = [MEDIA, MEDIA]
+        else:
+            rows = await media.list_optical_mappings(VIOS, LPAR)
+            rows[0]["AssociatedLogicalPartition"]["href"] += "\n"
+            media.fake.list_optical_mappings = AsyncMock(return_value=rows)
+        raise HMCError("lost reply")
+
+    monkeypatch.setattr(reconfigure_media, "unmount_optical_media", interrupted)
+    first = _run({"installer_media": "detach"})
+    assert first.effects[-1].status == "uncertain"
+    resumed = _run({"installer_media": "detach"}, continuation="resume")
+    assert resumed.effects[-1].status == "uncertain"
+    assert _writes(media) == ["unmount"]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_media_reconciliation_compares_validated_target_and_preserves_journal(
+    media, retry
+):
+    _provisioned()
+    first = _run({"installer_media": "detach"})
+    binding = reconfigure_media.InstallerMedia(SYS, LPAR, VIOS, MEDIA)
+    with store.session() as conn, store.write_transaction(conn):
+        store.record_intent(
+            conn,
+            first.operation_id,
+            "media_detach",
+            "vios.optical_unmount",
+            f"lpar:{LPAR.upper()}",
+        )
+        original = conn.execute(
+            "SELECT digest, request_json FROM operations"
+        ).fetchone()
+        store.set_state(conn, first.operation_id, "paused", "needs_attention")
+    if retry:
+        media.mounted = [MEDIA]
+    ctx = engine.OperationContext.load(
+        first.operation_id, "resume", reconfigure.media_classifiers(binding)
+    )
+    assert not asyncio.run(ctx.reconcile())
+    if retry:
+        assert (
+            _run({"installer_media": "detach"}, continuation="resume").outcome
+            == "completed"
+        )
+        assert not media.mounted
+    with store.read_session() as conn:
+        assert (
+            conn.execute("SELECT digest, request_json FROM operations").fetchone()
+            == original
+        )
+        effects = store.load_effects(conn, first.operation_id)
+    assert effects["plan"] == first.effects[0]
+    assert effects["media_detach"].target == f"lpar:{LPAR.upper()}"
+    assert effects["media_detach"].identity == {"vios_uuid": VIOS, "media_name": MEDIA}
