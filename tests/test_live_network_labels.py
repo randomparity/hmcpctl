@@ -216,7 +216,14 @@ async def test_rejected_change_or_accepted_probe(monkeypatch, at):
 async def test_large_saved_comparisons(monkeypatch, tmp_path, vios):
     monkeypatch.setattr(arm, "VIOS", vios)
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: TAG)
-    hmc = FakeHMC(groups={f"group-{i}" for i in range(400)}, group_remove_fails=True)
+    hmc = FakeHMC(
+        groups={f"group-{i}" for i in range(400)},
+        group_remove_fails=True,
+        other_groups=("other,msp",),
+    )
+    hmc.scsi = (
+        "".join(f"{vios},1,{n},server,any,any\n" for n in range(100, 200)) + hmc.scsi
+    )
     hmc.scsi = hmc.scsi.replace(VIOS, vios)
     hmc.fc[0]["lpar_name"] = vios
     state = await _run(monkeypatch, hmc)
@@ -227,6 +234,12 @@ async def test_large_saved_comparisons(monkeypatch, tmp_path, vios):
     rows = json.loads(path.read_text())["results"]
     by_tool = {row["tool"]: row for row in rows}
     for phase, count in (("baseline", 400), ("final", 401)):
+        names = by_tool[f"hmc_run_command (group names, {phase})"]["data"]
+        assert len(names) == count + 1 and names[-1] == "other,msp"
+        serving = by_tool[f"hmc_run_command (vSCSI adapters, label owners, {phase})"][
+            "data"
+        ]
+        assert "".join(serving) == hmc.scsi
         assert len(by_tool[f"{GROUPS} (vFC group labels, {phase})"]["data"]) == count
         assert (
             by_tool[f"{PORTS} (FC-port labels, {phase})"]["data"][0]["port_label"] == ""

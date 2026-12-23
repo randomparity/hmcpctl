@@ -919,8 +919,17 @@ class _Arm:
 
     # -- reads ---------------------------------------------------------------
 
-    async def command(self, label: str, cmd: str) -> str | None:
+    async def command(
+        self, label: str, cmd: str, *, keep_lines: bool = False
+    ) -> str | None:
         result = await self.state.call(self.client, "hmc_run_command", cmd=cmd)
+        status, data = result
+        if keep_lines and status == "PASS" and isinstance(data, str):
+            # RunState truncates scalar text. Keep the complete label evidence.
+            self.note(
+                label, "hmc_run_command", (status, data.splitlines(keepends=True))
+            )
+            return data
         text = self.data(label, "hmc_run_command", result)
         return text if isinstance(text, str) else None
 
@@ -965,11 +974,14 @@ class _Arm:
             return storage_placements(listed)
         return _placements(listed)
 
-    async def scsi_rows(self, label: str) -> list[dict[str, str]] | None:
+    async def scsi_rows(
+        self, label: str, *, keep_lines: bool = False
+    ) -> list[dict[str, str]] | None:
         text = await self.command(
             f"vSCSI adapters, {label}",
             f"lshwres -r virtualio --rsubtype scsi --level lpar "
             f"-m {shlex.quote(self.system)} -F {_SCSI_FIELDS}",
+            keep_lines=keep_lines,
         )
         return None if text is None else _csv_rows(text, _SCSI_FIELDS)
 
@@ -1061,7 +1073,7 @@ class _Arm:
         self, boundary: _Boundary, phase: str, owners: network_rest.Owners
     ) -> bool:
         """Both ends of each serving connection must identify the selected VIOS."""
-        rows = await self.scsi_rows(phase)
+        rows = await self.scsi_rows(phase, keep_lines=True)
         known = [(str(number), name) for number, name in owners.server_names.items()]
         known.append((boundary.lpar_id, self.lpar))
         if not rows or not _virtual_slots_consistent(rows, known_partitions=known):
@@ -1104,6 +1116,7 @@ class _Arm:
         names = await self.command(
             f"group names, {label}",
             f"lslabelvios -r group -m {shlex.quote(self.system)} -F name,resource",
+            keep_lines=True,
         )
         if not await self.label_owner(boundary, label) or self.owners is None:
             return None
