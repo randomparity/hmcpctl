@@ -1055,22 +1055,31 @@ class _Arm:
                 return False
         except ValueError:
             return False
-        return await self.serving_vios_matches(boundary, phase)
+        return await self.serving_vios_matches(boundary, phase, owners)
 
-    async def serving_vios_matches(self, boundary: _Boundary, phase: str) -> bool:
+    async def serving_vios_matches(
+        self, boundary: _Boundary, phase: str, owners: network_rest.Owners
+    ) -> bool:
+        """Both ends of each serving connection must identify the selected VIOS."""
         rows = await self.scsi_rows(phase)
-        known = ((boundary.vios_id, boundary.vios), (boundary.lpar_id, self.lpar))
-        return bool(
-            rows
-            and _virtual_slots_consistent(rows, known_partitions=known)
-            and {
-                (row["lpar_name"], row["lpar_id"])
-                for row in rows
-                if row["adapter_type"] == "server"
-                and row["remote_lpar_id"] == boundary.lpar_id
-            }
-            == {(boundary.vios, boundary.vios_id)}
-        )
+        known = [(str(number), name) for number, name in owners.server_names.items()]
+        known.append((boundary.lpar_id, self.lpar))
+        if not rows or not _virtual_slots_consistent(rows, known_partitions=known):
+            return False
+        servers = {
+            (row["lpar_id"], row["slot_num"], row["remote_slot_num"])
+            for row in rows
+            if row["adapter_type"] == "server"
+            and row["remote_lpar_id"] == boundary.lpar_id
+        }
+        clients = {
+            (row["remote_lpar_id"], row["remote_slot_num"], row["slot_num"])
+            for row in rows
+            if row["adapter_type"] == "client" and row["lpar_id"] == boundary.lpar_id
+        }
+        return servers == clients and {number for number, _, _ in servers} == {
+            boundary.vios_id
+        }
 
     async def label_inventory(
         self, boundary: _Boundary, label: str

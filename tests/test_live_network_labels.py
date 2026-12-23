@@ -278,3 +278,48 @@ async def test_non_vfc_groups(monkeypatch, other):
     state = await _run(monkeypatch, hmc)
     assert len(_writes(hmc)) == (7 if other == "other,msp" else 0)
     assert not _manual(state)
+
+
+@pytest.mark.parametrize("at", [0, 2, 5])
+@pytest.mark.parametrize("fault", ["remote", "slot", "member", "missing", None])
+async def test_serving_relationship(monkeypatch, at, fault):
+    hmc = FakeHMC()
+    cli = hmc._hmc_run_command
+    vioses = hmc._hmc_list_vios
+    groups = hmc._hmc_list_vios_vfc_group_labels
+
+    def scoped(kwargs):
+        status, data = vioses(kwargs)
+        resource = {"PartitionID": "2", "PartitionName": "vios-B"}
+        data["entries"].append({"UUID": FOREIGN, "Resource": resource})
+        return status, data
+
+    def members(kwargs):
+        status, rows = groups(kwargs)
+        for row in rows:
+            if row["name"] == arm.PRE_EXISTING_GROUP:
+                row["vios"] += ",vios-B/2"
+        return status, rows
+
+    def inventory(kwargs):
+        status, data = cli(kwargs)
+        if "--rsubtype scsi" not in kwargs["cmd"]:
+            return status, data
+        data += "vios-B,2,10,server,any,any\n"
+        if len(_writes(hmc)) == at and any(t == PORTS for t, _ in hmc.calls):
+            if fault == "remote":
+                data = data.replace("client,1,11", "client,2,11")
+            if fault == "slot":
+                data = data.replace("client,1,11", "client,1,12")
+            if fault == "member":
+                data = data.replace("vios-B", "other-vios")
+            if fault == "missing":
+                data = data.replace(f"{arm.LPAR},3,2,client,1,11\n", "")
+        return status, data
+
+    monkeypatch.setattr(hmc, "_hmc_run_command", inventory)
+    monkeypatch.setattr(hmc, "_hmc_list_vios", scoped)
+    monkeypatch.setattr(hmc, "_" + GROUPS, members)
+    state = await _run(monkeypatch, hmc)
+    assert len(_writes(hmc)) == (at if fault else 7)
+    assert bool(_manual(state)) == bool(at and fault)
