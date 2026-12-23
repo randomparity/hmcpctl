@@ -86,38 +86,16 @@ class NetworkMixin:
             ValueError: If system_uuid is invalid.
         """
 
-        _reject_non_uuid_path_argument("system_uuid", system_uuid)
-        switch_link = None
-        if switch_uuid:
-            switch_link = (
-                f"{self._rest_base_url}/rest/api/uom/ManagedSystem/"
-                f"{system_uuid}/VirtualSwitch/{switch_uuid}"
-            )
-        from hmcpctl.documents.storage import build_virtual_network_document
-
-        xml = build_virtual_network_document(
-            name, vlan_id, virtual_switch_id, switch_link, tagged
-        )
-        path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork"
-        from hmcpctl.client._network_response import rows
-
-        response = await self._write_uom_response(
-            "PUT",
-            path,
-            xml,
-            resource_type="VirtualNetwork",
-            include_schema_version=False,
-            uuid_path_arguments={"system_uuid": system_uuid},
-            success_codes=(200, 201, 202, 204),
-        )
-        entries = rows(
-            response,
-            "VirtualNetwork",
+        row, _ = await _create_virtual_network(
+            self,
             system_uuid,
-            switch_number=virtual_switch_id,
-            switch_uuid=switch_uuid or None,
+            name,
+            vlan_id,
+            virtual_switch_id,
+            switch_uuid=switch_uuid,
+            tagged=tagged,
         )
-        return entries[0] if entries else None
+        return row
 
     async def delete_virtual_network(
         self: NetworkClient, system_uuid: str, network_uuid: str
@@ -132,3 +110,47 @@ class NetworkMixin:
         await self._delete(
             f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork/{network_uuid}"
         )
+
+
+async def _create_virtual_network(
+    self: NetworkClient,
+    system_uuid: str,
+    name: str,
+    vlan_id: int,
+    virtual_switch_id: int,
+    *,
+    switch_uuid: str | None = None,
+    tagged: bool = False,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Return this PUT's projected row and member UUID independently."""
+    _reject_non_uuid_path_argument("system_uuid", system_uuid)
+    switch_link = None
+    if switch_uuid:
+        switch_link = (
+            f"{self._rest_base_url}/rest/api/uom/ManagedSystem/"
+            f"{system_uuid}/VirtualSwitch/{switch_uuid}"
+        )
+    from hmcpctl.documents.storage import build_virtual_network_document
+
+    xml = build_virtual_network_document(
+        name, vlan_id, virtual_switch_id, switch_link, tagged
+    )
+    path = f"/rest/api/uom/ManagedSystem/{system_uuid}/VirtualNetwork"
+    from hmcpctl.client._network_response import creation
+
+    response = await self._write_uom_response(
+        "PUT",
+        path,
+        xml,
+        resource_type="VirtualNetwork",
+        include_schema_version=False,
+        uuid_path_arguments={"system_uuid": system_uuid},
+        success_codes=(200, 201, 202, 204),
+    )
+    return creation(
+        response,
+        "VirtualNetwork",
+        system_uuid,
+        switch_number=virtual_switch_id,
+        switch_uuid=switch_uuid or None,
+    )

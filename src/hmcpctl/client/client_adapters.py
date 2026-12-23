@@ -135,27 +135,34 @@ class AdaptersMixin:
     ) -> dict[str, Any] | None:
         """Add a Virtual Ethernet client network adapter to an LPAR."""
 
-        from hmcpctl.client._network_response import rows
+        row, _ = await _add_network_adapter(self, lpar_uuid, spec)
+        return row
 
-        _reject_non_uuid_path_argument("lpar_uuid", lpar_uuid)
-        path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}/ClientNetworkAdapter"
-        xml = build_client_network_adapter_document(spec)
-        response = await self._write_uom_response(
-            "PUT",
-            path,
-            xml,
-            resource_type="ClientNetworkAdapter",
-            include_schema_version=False,
-            uuid_path_arguments={"lpar_uuid": lpar_uuid},
-            success_codes=(200, 201, 202, 204),
-        )
-        entries = rows(
-            response,
-            "ClientNetworkAdapter",
-            lpar_uuid,
-            switch_number=spec.virtual_switch_id,
-        )
-        return entries[0] if entries else None
+
+async def _add_network_adapter(
+    self: AdaptersClient, lpar_uuid: str, spec: ClientNetworkAdapterSpec
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Return this PUT's projected row and member UUID independently."""
+    from hmcpctl.client._network_response import creation
+
+    _reject_non_uuid_path_argument("lpar_uuid", lpar_uuid)
+    path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}/ClientNetworkAdapter"
+    xml = build_client_network_adapter_document(spec)
+    response = await self._write_uom_response(
+        "PUT",
+        path,
+        xml,
+        resource_type="ClientNetworkAdapter",
+        include_schema_version=False,
+        uuid_path_arguments={"lpar_uuid": lpar_uuid},
+        success_codes=(200, 201, 202, 204),
+    )
+    return creation(
+        response,
+        "ClientNetworkAdapter",
+        lpar_uuid,
+        switch_number=spec.virtual_switch_id,
+    )
 
 
 async def _complete_network_adapter_feed(

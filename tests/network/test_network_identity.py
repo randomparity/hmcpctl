@@ -1,7 +1,10 @@
 """Compare member fields, typed links and location claims through the client."""
 
+import asyncio
+
 import httpx
 import pytest
+from conftest import make_config
 from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 from test_network_response import (
     ADAPTER,
@@ -19,7 +22,11 @@ from test_network_response import (
     _target_link,
 )
 
+from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
 from hmcpctl.documents.common import UOM_NS
+from hmcpctl.errors import HMCError
+from hmcpctl.xmlutil import parse_feed
 
 pytestmark = pytest.mark.asyncio
 families = pytest.mark.parametrize("family", [NETWORK, ADAPTER])
@@ -338,3 +345,128 @@ async def test_sent_switch(mock_hmc, *, sent, owner, member, valid):
         valid=valid,
         switch_uuid=sent,
     )
+
+
+async def _put(client, family, owner=PARENT):
+    if family == NETWORK:
+        from hmcpctl.client.client_network import _create_virtual_network
+
+        return await _create_virtual_network(client, owner, "net", 1, 0)
+    from hmcpctl.client.client_adapters import _add_network_adapter
+
+    return await _add_network_adapter(client, owner, ClientNetworkAdapterSpec(1))
+
+
+@families
+async def test_creation_sources(mock_hmc, family):
+    path = f"/rest/api/uom/{_owner(family)}/{PARENT}/{family}"
+    bare = f'<{family} xmlns="{UOM_NS}"/>'
+    content = f"<content>{bare}</content>"
+    location = ("Location", f"/{family}/{MEMBER}")
+    other = ("Content-Location", MEMBER.lower())
+    cases = [
+        ("", [location], MEMBER),
+        ("", [("Content-Location", MEMBER)], MEMBER),
+        ("", [location, other], MEMBER),
+        ("", [other, location], MEMBER.lower()),
+        ("", [], None),
+        ("", [("Content-Location", "/" + family)], None),
+        ("", [("Location", "")], None),
+        (bare, [], None),
+        (bare, [location], MEMBER),
+        (_resource(family), [], MEMBER),
+        (_entry(family), [other], MEMBER.lower()),
+        (FEED + f"<id>{MEMBER}</id></feed>", [], None),
+        (FEED + _target_link(f"/{family}/{MEMBER}", "edit") + "</feed>", [], None),
+    ]
+    linked = _entry(family).replace(
+        f"/{family}/{MEMBER}", f"/{family}/{MEMBER.lower()}"
+    )
+    identifier = f"<id>{MEMBER.upper()}</id>"
+    fields = f"<content>{_resource(family)}</content>"
+    cases.append((linked, [], MEMBER.lower()))
+    cases.append(
+        (f"{FEED}<entry>{identifier}{fields}</entry></feed>", [], MEMBER.upper())
+    )
+    if family == ADAPTER:
+        direct = bare.replace("/>", f"><AdapterUUID>{MEMBER}</AdapterUUID></{family}>")
+        cases.append((direct, [], MEMBER))
+        direct_id = f"<AdapterUUID>{MEMBER.upper()}</AdapterUUID>"
+        cases.append((_resource(family, direct_id), [], MEMBER))
+    subjects = [
+        f"<id>{MEMBER}</id>",
+        f"<id>urn:uuid:{MEMBER}</id>",
+        *(_target_link(MEMBER, rel) for rel in ("SELF", "edit", "alternate")),
+    ]
+    for subject in subjects:
+        cases.append((f"{FEED}<entry>{subject}{content}</entry></feed>", [], MEMBER))
+    for link in (
+        _target_link(f"/{family}/{MEMBER}"),
+        _target_link(f"/VirtualSwitch/{MEMBER}"),
+        _target_link(f"/{_owner(family)}/{PARENT}", "parent"),
+    ):
+        cases.append((f"{FEED}<entry>{link}{content}</entry></feed>", [], None))
+    async with HMCClient(make_config()) as client:
+        for body, headers, expected in cases:
+            response = httpx.Response(201, content=body, headers=headers)
+            mock_hmc.put(path).mock(return_value=response)
+            row = next(iter(parse_feed(body)), None) if body else None
+            assert await _put(client, family) == (row, expected)
+            if family == NETWORK:
+                public = await client.create_virtual_network(PARENT, "net", 1, 0)
+            else:
+                public = await client.add_network_adapter(
+                    PARENT, ClientNetworkAdapterSpec(1)
+                )
+            assert public == row
+    assert len(mock_hmc.calls) == 2 * len(cases) + 2
+
+
+@families
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("second", ["success", "http", "conflict"])
+async def test_creation_overlap(mock_hmc, family, first, second):
+    owners = (PARENT, VALID_UUIDS[-1])
+    entered = [asyncio.Event(), asyncio.Event()]
+    done = [asyncio.Event(), asyncio.Event()]
+    body = _resource(family).replace(MEMBER, MIXED)
+    replies = [
+        httpx.Response(201, headers={"Location": MEMBER}),
+        {
+            "success": httpx.Response(201, text=body),
+            "http": httpx.Response(409, headers={"Location": MIXED}),
+            "conflict": httpx.Response(201, text=body, headers={"Location": MEMBER}),
+        }[second],
+    ]
+
+    async def reply(request):
+        index = owners.index(request.url.path.split("/")[-2])
+        if index:
+            await entered[0].wait()
+        entered[index].set()
+        await entered[1 - index].wait()
+        if index != first:
+            await done[1 - index].wait()
+        return replies[index]
+
+    async def create(index):
+        try:
+            return await _put(client, family, owners[index])
+        finally:
+            done[index].set()
+
+    for owner in owners:
+        path = f"/rest/api/uom/{_owner(family)}/{owner}/{family}"
+        mock_hmc.put(path).mock(side_effect=reply)
+    async with HMCClient(make_config()) as client, asyncio.timeout(5):
+        left, right = await asyncio.gather(create(0), create(1), return_exceptions=True)
+        assert left == (None, MEMBER)
+        if second == "success":
+            assert right == (parse_feed(body)[0], MIXED)
+        else:
+            assert isinstance(right, HMCError)
+            assert right.status_code == (409 if second == "http" else 201)
+        path = f"/rest/api/uom/{_owner(family)}/{PARENT}/{family}"
+        mock_hmc.put(path).mock(return_value=httpx.Response(204))
+        assert await _put(client, family) == (None, None)
+    assert len(mock_hmc.calls) == 5
