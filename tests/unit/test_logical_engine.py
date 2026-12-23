@@ -7,6 +7,7 @@ import sqlite3
 import threading
 
 import pytest
+from resource_uuid_cases import MIXED, NIL
 
 from hmcpctl import errors
 from hmcpctl.errors import HMCError, HMCTransportError
@@ -578,13 +579,13 @@ def test_applied_effect_is_not_rewritten_on_replay(monkeypatch):
 
 
 def test_abandon_writes_nothing_and_releases_the_guard():
-    _crashed(partition=("sys", "lpar"))
+    _crashed(partition=(MIXED, NIL))
     writer = Writer()
     record = _submit(body=_body(writer), continuation="abandon")
     assert (record.state, record.outcome, writer.calls) == ("terminal", "abandoned", 0)
 
     async def guarded(ctx):
-        ctx.guard("sys", "lpar")
+        ctx.guard(MIXED, NIL)
         return BodyResult("completed")
 
     assert _submit(_request("r2"), guarded).outcome == "completed"
@@ -630,8 +631,8 @@ def test_boot_continues_a_ready_to_boot_operation():
 
 def test_guard_refuses_a_second_operation_on_the_partition():
     async def holder(ctx):
-        ctx.guard("sys", "lpar")
-        ctx.guard("sys", "lpar")
+        ctx.guard(MIXED, NIL)
+        ctx.guard(MIXED, NIL)
         return BodyResult("ready_to_boot")
 
     first = _submit(_request("r1"), holder)
@@ -642,8 +643,8 @@ def test_guard_refuses_a_second_operation_on_the_partition():
 
 def test_guard_cannot_move_to_another_partition():
     async def body(ctx):
-        ctx.guard("sys", "a")
-        ctx.guard("sys", "b")
+        ctx.guard(MIXED, NIL)
+        ctx.guard(MIXED, MIXED)
         return BodyResult("completed")
 
     record = _submit(body=body)
@@ -655,7 +656,7 @@ def test_ledger_add_is_idempotent_across_replays(monkeypatch):
     calls = []
 
     async def body(ctx):
-        ctx.ledger_add("disk", "disk", "sys", "lpar", {"name": "d1"})
+        ctx.ledger_add("disk", "disk", MIXED, NIL, {"name": "d1"})
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("first run dies")
@@ -867,42 +868,40 @@ def test_join_without_timeout_waits_for_the_worker():
 
 def test_ledger_entries_lists_one_kind_on_one_system():
     async def body(ctx):
-        ctx.ledger_add("root_disk", "virtual_disk", "sys", "lpar", {"disk_name": "d1"})
-        ctx.ledger_add("partition", "partition", "sys", "lpar", {"lpar_uuid": "lpar"})
-        ctx.ledger_add("other", "virtual_disk", "sys2", None, {"disk_name": "d2"})
+        ctx.ledger_add("root_disk", "virtual_disk", MIXED, NIL, {"disk_name": "d1"})
+        ctx.ledger_add("partition", "partition", MIXED, NIL, {"lpar_uuid": NIL})
+        ctx.ledger_add("other", "virtual_disk", NIL, None, {"disk_name": "d2"})
         return BodyResult("completed")
 
     record = _submit(body=body)
     with store.session() as conn:
-        entries = store.ledger_entries(conn, "virtual_disk", "sys")
-    assert entries == [(record.operation_id, "lpar", {"disk_name": "d1"})]
+        entries = store.ledger_entries(conn, "virtual_disk", MIXED)
+    assert entries == [(record.operation_id, NIL, {"disk_name": "d1"})]
 
 
 def test_ledger_remove_deletes_matching_rows_of_one_partition_across_operations():
     async def first(ctx):
-        ctx.ledger_add("root_disk", "virtual_disk", "sys", "lpar", {"disk_name": "d1"})
-        ctx.ledger_add("partition", "partition", "sys", "lpar", {"lpar_uuid": "lpar"})
+        ctx.ledger_add("root_disk", "virtual_disk", MIXED, NIL, {"disk_name": "d1"})
+        ctx.ledger_add("partition", "partition", MIXED, NIL, {"lpar_uuid": NIL})
         return BodyResult("completed")
 
     async def second(ctx):
         extra = {"disk_name": "d1", "capacity_mib": 10}
-        ctx.ledger_add("added_disk:0", "virtual_disk", "sys", "lpar", extra)
-        ctx.ledger_add(
-            "other_lpar", "virtual_disk", "sys", "lpar-b", {"disk_name": "d1"}
-        )
-        ctx.ledger_add("other_disk", "virtual_disk", "sys", "lpar", {"disk_name": "d2"})
-        removed = ctx.ledger_remove("virtual_disk", "sys", "lpar", {"disk_name": "d1"})
+        ctx.ledger_add("added_disk:0", "virtual_disk", MIXED, NIL, extra)
+        ctx.ledger_add("other_lpar", "virtual_disk", MIXED, MIXED, {"disk_name": "d1"})
+        ctx.ledger_add("other_disk", "virtual_disk", MIXED, NIL, {"disk_name": "d2"})
+        removed = ctx.ledger_remove("virtual_disk", MIXED, NIL, {"disk_name": "d1"})
         return BodyResult("completed", {"removed": removed})
 
     _submit(body=first)
     record = _submit(_request("r2"), body=second)
     assert record.result == {"removed": 2}
     with store.session() as conn:
-        left = store.ledger_entries(conn, "virtual_disk", "sys")
-        partitions = store.ledger_entries(conn, "partition", "sys")
+        left = store.ledger_entries(conn, "virtual_disk", MIXED)
+        partitions = store.ledger_entries(conn, "partition", MIXED)
     assert [(lpar, identity) for _, lpar, identity in left] == [
-        ("lpar-b", {"disk_name": "d1"}),
-        ("lpar", {"disk_name": "d2"}),
+        (MIXED, {"disk_name": "d1"}),
+        (NIL, {"disk_name": "d2"}),
     ]
     assert len(partitions) == 1
 
@@ -912,13 +911,13 @@ def test_recorded_partition_reads_the_guard_without_creating_a_store():
     assert not (store.state_dir() / store.DB_NAME).exists()
 
     async def body(ctx):
-        ctx.guard("sys", "lpar")
+        ctx.guard(MIXED, NIL)
         return BodyResult("completed")
 
     _submit(body=body)
     assert engine.recorded_partition("agent-a", "r1", "hmc_test_tool") == (
-        "sys",
-        "lpar",
+        MIXED,
+        NIL,
     )
     assert engine.recorded_partition("agent-a", "r1", "other_tool") is None
     _submit(_request("r2"))
@@ -955,3 +954,64 @@ def test_unresolved_effect_requires_reconciliation_before_writing():
     with pytest.raises(errors.HMCValidationError, match="must be reconciled first"):
         asyncio.run(ctx.effect("step0", "test.k0", "lpar:x", write))
     assert write.calls == 0
+
+
+@pytest.mark.parametrize(
+    "continuation,outcome", [("resume", "needs_attention"), ("boot", "ready_to_boot")]
+)
+def test_saved_guard_conflict_refuses_before_work_and_allows_abandon(
+    continuation, outcome
+):
+    async def pause(ctx):
+        return BodyResult(outcome)
+
+    first = _submit(body=pause)
+    other = _submit(_request("r2"), pause)
+    with store.session() as conn, store.write_transaction(conn):
+        store.set_partition(conn, first.operation_id, MIXED, NIL)
+        store.set_partition(conn, other.operation_id, MIXED.upper(), NIL)
+    writer = Writer()
+    assert (
+        _reason(_submit, body=_body(writer), continuation=continuation)
+        == "partition_busy"
+    )
+    assert writer.calls == 0
+    assert _submit(continuation="abandon").outcome == "abandoned"
+    assert (
+        _submit(_request("r2"), _body(writer), continuation=continuation).outcome
+        == "completed"
+    )
+    assert writer.calls == 1
+
+
+def test_invalid_saved_guard_refuses_before_dispatch():
+    async def pause(ctx):
+        return BodyResult("needs_attention")
+
+    first = _submit(body=pause)
+    with store.session() as conn, store.write_transaction(conn):
+        store.set_partition(conn, first.operation_id, MIXED, "invalid")
+    writer = Writer()
+    assert (
+        _reason(_submit, body=_body(writer), continuation="resume") == "store_corrupt"
+    )
+    assert writer.calls == 0
+
+
+def test_guard_retains_saved_case_and_excludes_other_writers():
+    async def pause(ctx):
+        ctx.guard(MIXED, MIXED.upper())
+        ctx.guard(MIXED.upper(), MIXED.lower())
+        return BodyResult("ready_to_boot")
+
+    async def contender(ctx):
+        ctx.guard(MIXED.lower(), MIXED)
+        return BodyResult("completed")
+
+    first = _submit(body=pause)
+    assert (first.system_uuid, first.partition_uuid, first.outcome) == (
+        MIXED,
+        MIXED.upper(),
+        "ready_to_boot",
+    )
+    assert _submit(_request("r2"), contender).outcome == "failed"

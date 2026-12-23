@@ -16,8 +16,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..._resource_uuid import is_uuid, resource_uuid_key
 from ...call_context import HOLD_EXEMPT_TOOLS, current_call
-from ...resource_identity import PartitionGuard, is_uuid
+from ...resource_identity import PartitionGuard
 from . import store
 from .store import OperationRefused
 
@@ -88,7 +89,7 @@ def _validate_label(label: object) -> str:
 def _row(conn: sqlite3.Connection, partition_uuid: str) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM holds WHERE partition_uuid = ? ORDER BY system_uuid LIMIT 1",
-        (partition_uuid.lower(),),
+        (resource_uuid_key(partition_uuid),),
     ).fetchone()
 
 
@@ -106,17 +107,13 @@ def place_hold(
     and ``partition_held`` when another agent or label holds it (ADR 0193 Decision 1).
     """
     label = _validate_label(consumer_label)
-    system, partition = system_uuid.lower(), partition_uuid.lower()
+    system, partition = store.partition_key(system_uuid, partition_uuid)
     with store.session() as conn, store.write_transaction(conn):
-        guard = conn.execute(
-            "SELECT operation_id FROM operations WHERE lower(system_uuid) = ?"
-            " AND lower(partition_uuid) = ? AND state != 'terminal'",
-            (system, partition),
-        ).fetchone()
+        guard = store.guard_holder(conn, None, system, partition)
         if guard is not None:
             raise OperationRefused(
                 "partition_guarded",
-                f"operation {guard['operation_id']} is running on partition {partition}; "
+                f"operation {guard} is running on partition {partition}; "
                 "let it finish or abandon it first",
             )
         existing = _row(conn, partition)
@@ -167,7 +164,7 @@ def release_hold(
 
     Writes nothing to the HMC and never deletes the partition (ADR 0193 Decision 1).
     """
-    system, partition = system_uuid.lower(), partition_uuid.lower()
+    system, partition = store.partition_key(system_uuid, partition_uuid)
     with store.session() as conn, store.write_transaction(conn):
         row = conn.execute(
             "SELECT * FROM holds WHERE system_uuid = ? AND partition_uuid = ?",
@@ -234,7 +231,7 @@ def list_holds() -> tuple[Hold, ...]:
 
 def operator_release(partition_uuid: str) -> tuple[Hold, ...]:
     """Release every hold on *partition_uuid* for the local operator (ADR 0193 Decision 7)."""
-    partition = partition_uuid.lower()
+    partition = resource_uuid_key(partition_uuid)
     with store.read_session() as conn:
         if conn is None:
             return ()
@@ -293,7 +290,7 @@ def enforce_system_hold(system_uuid: str) -> None:
             if conn is None
             else conn.execute(
                 "SELECT partition_uuid FROM holds WHERE system_uuid = ? ORDER BY partition_uuid LIMIT 1",
-                (system_uuid.lower(),),
+                (resource_uuid_key(system_uuid),),
             ).fetchone()
         )
     if row is not None:

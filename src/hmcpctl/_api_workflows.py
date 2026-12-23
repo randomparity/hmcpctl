@@ -26,6 +26,7 @@ from hmcpctl._api_workflow_models import (
     LogicalResult,
     decommission_result,
 )
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client._response_text import observed_payload
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -197,16 +198,14 @@ def _check_power_receipt(
     data: Mapping[str, Any],
 ) -> None:
     action, document = _power_intent(record, args, effect)
-    uuid = record.partition_uuid
+    _, guarded_key = store.partition_key(record.system_uuid, record.partition_uuid)
     path = data["submitted_path"]
     prefix = "/rest/api/uom/LogicalPartition/"
     submitted_uuid = path.removeprefix(prefix).partition("/")[0]
     if (
-        not uuid
-        or not record.system_uuid
-        or effect.target != f"lpar:{uuid}"
+        resource_uuid_key(power._lpar_uuid(effect)) != guarded_key
         or path != f"{prefix}{submitted_uuid}/do/{action}"
-        or (submitted_uuid.lower() if action == "PowerOff" else submitted_uuid) != uuid
+        or resource_uuid_key(submitted_uuid) != guarded_key
         or data["parameters"] != submitted_parameters(document)
     ):
         raise ValueError("Stored submission differs from the guarded power intent")

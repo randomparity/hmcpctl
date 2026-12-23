@@ -7,6 +7,7 @@ import dataclasses
 import json
 import sqlite3
 from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -39,6 +40,7 @@ from lifecycle_fixtures import (
 from lpar.test_provision_install import BUILT_REQUEST
 from lpar.test_provision_install import REQUEST as INSTALL
 from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
+from resource_uuid_cases import MIXED, NIL
 from unit import test_api_media as iso
 from unit.test_api_media import IMAGE, MOUNT, repository
 
@@ -2784,3 +2786,71 @@ async def test_session_end_to_end(mock_hmc, monkeypatch):
         if request.url.path.endswith("/Logon")
     ]
     assert logons == ["PUT", "DELETE"]
+
+
+def test_power_receipt_uuid_comparison_keeps_historical_digest():
+    guard = NIL, MIXED.lower()
+    args = {"mode": "graceful", "action": "start"}
+    row = SimpleNamespace(
+        tool="hmc_power_lpar", system_uuid=NIL, partition_uuid=MIXED.lower()
+    )
+    effect = workflows.EffectRecord(
+        "power", "lpar.power_on", f"lpar:{MIXED.lower()}", "uncertain", None
+    )
+    data = {
+        "job_id": "job-1",
+        "job_href": None,
+        "submitted_path": f"/rest/api/uom/LogicalPartition/{MIXED}/do/PowerOn",
+        "parameters": {"force": "false", "novsi": "true", "bootmode": "norm"},
+        "next_action": "poll_jobs",
+        "receipt_digest": "6c4097095c4a53ea7249b9a827316753280a2316cb6da881c464debc7d66c0ae",  # pragma: allowlist secret -- synthetic receipt digest
+    }
+    workflows._check_power_receipt(row, args, effect, data)
+    workflows._check_receipt_digest("a" * 32, args, guard, effect, data)
+    data["submitted_path"] = data["submitted_path"].replace(MIXED, MIXED.upper())
+    with pytest.raises(OperationRefused, match="original receipt"):
+        workflows._check_receipt_digest("a" * 32, args, guard, effect, data)
+
+    for changed in (NIL, MIXED + "/extra", MIXED + " "):
+        data["submitted_path"] = f"/rest/api/uom/LogicalPartition/{changed}/do/PowerOn"
+        with pytest.raises(ValueError):
+            workflows._check_power_receipt(row, args, effect, data)
+    data["submitted_path"] = f"/rest/api/uom/LogicalPartition/{MIXED}/do/PowerOn"
+    for field, value in (("system_uuid", "invalid"), ("partition_uuid", NIL)):
+        with pytest.raises(ValueError):
+            workflows._check_power_receipt(
+                SimpleNamespace(**(vars(row) | {field: value})), args, effect, data
+            )
+
+
+@pytest.mark.asyncio
+async def test_mixed_case_power_on_receipt_reopens_and_resumes(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    observed = PART.replace(LPAR, MIXED)
+    entry = PARTITION.replace(LPAR, MIXED)
+    mock_hmc.get(PARTITIONS).respond(200, text=feed(entry))
+    mock_hmc.get(observed).respond(200, text=entry)
+    put = mock_hmc.put(observed + "/do/PowerOn").respond(202, text=JOB)
+    mock_hmc.get(JOB_URL).respond(200, text=JOB.replace("RUNNING", "COMPLETED_OK"))
+    state = mock_hmc.get(observed + "/quick/PartitionState").respond(
+        200, text="running"
+    )
+    async with client() as hmc:
+        first = await workflows.power_lpar(
+            hmc,
+            MIXED.lower(),
+            system_name_or_uuid=SYSTEM,
+            action="start",
+            request_id="on",
+        )
+        assert first.next_action == "poll_jobs"
+        assert first.record.effects[0].target == f"lpar:{MIXED.lower()}"
+    store.release_execution_locks()
+    async with client() as hmc:
+        assert (
+            await workflows.power_lpar(hmc, request_id="on", continuation="lookup")
+            == first
+        )
+        result = await workflows.power_lpar(hmc, request_id="on", continuation="resume")
+        assert result.next_action == "complete"
+        assert state.called and put.call_count == 1
