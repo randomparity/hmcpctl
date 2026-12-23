@@ -1049,6 +1049,7 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 libc = ctypes.CDLL(None)
 libc.prctl(36, {initial}, 0, 0, 0)
+signal.signal(signal.SIGINT, signal.default_int_handler)
 before = signal.getsignal(signal.SIGINT)
 r._resources_allow_parallel = lambda: True
 r.TEST_TIMEOUT_SECONDS = 30 if {bool(interrupts) or controller is None!r} else 2
@@ -1366,11 +1367,13 @@ def test_parallel_errors_restore_state_without_success(
     assert "denied" in captured.err and "passed" not in captured.out
 
 
+@pytest.mark.parametrize("ignored", [False, True])
 def test_further_interrupts_cannot_escape_kill_cleanup(
     monkeypatch: pytest.MonkeyPatch,
+    ignored: bool,
 ) -> None:
     phases = []
-    handler = signal.getsignal(signal.SIGINT)
+    handler = signal.SIG_IGN if ignored else signal.default_int_handler
 
     class Process:
         returncode = None
@@ -1394,6 +1397,9 @@ def test_further_interrupts_cannot_escape_kill_cleanup(
 
     def interrupt(_seconds):
         callback = signal.getsignal(signal.SIGINT)
+        if ignored:
+            assert callback == signal.SIG_IGN
+            return
         assert callable(callback) and not isinstance(callback, int)
         callback(signal.SIGINT, None)
         callback(signal.SIGINT, None)
@@ -1403,9 +1409,14 @@ def test_further_interrupts_cannot_escape_kill_cleanup(
         run_tests.subprocess, "Popen", lambda *_args, **_kwargs: process
     )
     monkeypatch.setattr(run_tests, "_wait_parallel", lambda *_args: None)
-    assert run_tests._run_suite(2) == 130
-    assert phases == [signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
-    assert signal.getsignal(signal.SIGINT) == handler
+    previous = signal.signal(signal.SIGINT, handler)
+    try:
+        assert run_tests._run_suite(2) == (0 if ignored else 130)
+        assert signal.getsignal(signal.SIGINT) == handler
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    following = signal.SIGTERM if ignored else signal.SIGKILL
+    assert phases == [signal.SIGTERM, following, following]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux orphan reaping")
@@ -1685,6 +1696,7 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("runner", {str(MODULE_PATH)!r})
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
+signal.signal(signal.SIGINT, signal.default_int_handler)
 before = signal.getsignal(signal.SIGINT)
 r._darwin_resources_allow_parallel = lambda: True
 r.TEST_TIMEOUT_SECONDS = 30 if {interrupt!r} else 2
