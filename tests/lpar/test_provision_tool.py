@@ -319,7 +319,7 @@ VG_FEED = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 VLAN_FEED = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
-    <id>urn:uuid:vn-uuid-0001</id>
+    <id>urn:uuid:00000008-abcd-4ef0-8abc-000000000008</id>
     <title>VirtualNetwork:vn-uuid-0001</title>
     <content type="application/vnd.ibm.powervm.uom+xml">
       <VirtualNetwork xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
@@ -331,10 +331,16 @@ VLAN_FEED = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </feed>
 """
 
-MALFORMED_VLAN_FEED = VLAN_FEED.replace(
-    "<NetworkVLANID>100</NetworkVLANID>",
-    "<NetworkVLANID>not-a-vlan</NetworkVLANID>",
-).replace("VLAN100", "broken-network")
+MALFORMED_VLAN_FEED = (
+    VLAN_FEED.replace(
+        "<NetworkVLANID>100</NetworkVLANID>",
+        "<NetworkVLANID>not-a-vlan</NetworkVLANID>",
+    )
+    .replace("VLAN100", "broken-network")
+    .replace(
+        "00000008-abcd-4ef0-8abc-000000000008", "00000009-abcd-4ef0-8abc-000000000009"
+    )
+)
 
 VALID_VLAN_ENTRY = (
     "<entry>" + VLAN_FEED.split("<entry>", 1)[1].split("</entry>", 1)[0] + "</entry>"
