@@ -15,7 +15,6 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
-from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_factory import open_client
 from hmcpctl.client.client_storage import storage_mapping_id
 from hmcpctl.client.core import HMCClient
@@ -32,7 +31,6 @@ from hmcpctl.operations.logical.store import OperationRefused
 from hmcpctl.operations.lpar.decommission.core import (
     DELETE_LPAR_KEY,
     EFFECT_KINDS,
-    POWER_OFF_KEY,
     DecommissionBlastRadius,
     DecommissionResult,
     DecommissionStorage,
@@ -42,8 +40,6 @@ from hmcpctl.operations.lpar.decommission.core import (
     _vscsi_detach_inventory,
     checked_storage_detail,
     decommission_lpar,
-    partition_target,
-    workflow_partitions,
 )
 from hmcpctl.operations.lpar.decommission.storage import (
     INCOMPLETE,
@@ -190,12 +186,8 @@ def decommission_body(
     """
     cleanup = deletes_owned(arguments)
 
-    async def run(
-        ctx: OperationContext,
-        hmc: HMCClient,
-        gone: bool,
-        result: DecommissionResult | None,
-    ) -> BodyResult:
+    async def run(ctx: OperationContext, hmc: HMCClient, gone: bool) -> BodyResult:
+        result = None
         if not gone:
             expected = None
             if ctx.inline:
@@ -235,6 +227,9 @@ def decommission_body(
             if any(item.get("reason") == INCOMPLETE for item in retained)
             else "completed"
         )
+        if result is None and "lpar_uuid" in ctx.earlier_result:
+            # The partition went in an earlier run: keep that run's inventory.
+            result = _RESULT.validate_python(ctx.earlier_result)
         if result is not None and ctx.inline:
             # Reconciliation proved the guarded UUID gone, even if the original
             # DELETE response was lost and its earlier result still reports error.
@@ -262,16 +257,6 @@ def decommission_body(
         return BodyResult(outcome, stored)
 
     async def body(ctx: OperationContext) -> BodyResult:
-        for key in (POWER_OFF_KEY, DELETE_LPAR_KEY):
-            effect = ctx.recorded(key)
-            if effect and _guarded_target(ctx, effect, key) is None:
-                raise engine.AwaitingEvidence()
-        try:
-            earlier = _stored(
-                ctx.earlier_result, ctx.partition[1] if ctx.partition else None
-            )
-        except ValueError as exc:
-            raise engine.AwaitingEvidence() from exc
         deleted = ctx.recorded(DELETE_LPAR_KEY)
         gone = deleted is not None and deleted.status == "applied"
         if gone and not cleanup:
@@ -286,7 +271,7 @@ def decommission_body(
                     ](ctx, deleted)
                     if verdict.status != "applied":
                         raise engine.AwaitingEvidence()
-                return await run(ctx, hmc, gone, earlier)
+                return await run(ctx, hmc, gone)
             except (ValueError, LookupError, PermissionError) as exc:
                 if ctx.inline and isinstance(exc, OperationRefused):
                     raise
@@ -297,24 +282,6 @@ def decommission_body(
                 ) from exc
 
     return body
-
-
-def _guarded_target(
-    ctx: OperationContext, effect: EffectRecord, key: str
-) -> str | None:
-    if ctx.partition is None:
-        return None
-    try:
-        resource_uuid_key(ctx.partition[0])
-        return partition_target(key, ctx.partition[1], effect).removeprefix("lpar:")
-    except ValueError:
-        return None
-
-
-async def _listed(hmc: HMCClient, system: str, uuid: str) -> bool:
-    entries = await workflow_partitions(hmc, system, strict=True)
-    expected = resource_uuid_key(uuid)
-    return any(resource_uuid_key(entry["UUID"]) == expected for entry in entries)
 
 
 def _target(effect: EffectRecord) -> tuple[str, str]:
@@ -332,12 +299,8 @@ def decommission_classifiers(
     """The live checks for decommission's effects (ADR 0320 Decision 4)."""
 
     async def power_off(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        lpar_uuid = _guarded_target(ctx, effect, POWER_OFF_KEY)
-        if lpar_uuid is None or ctx.partition is None:
-            return Classification("needs_attention")
+        lpar_uuid, _ = _target(effect)
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            if not await _listed(hmc, ctx.partition[0], lpar_uuid):
-                return Classification("needs_attention")
             state = await hmc.get_quick_property(
                 "LogicalPartition", lpar_uuid, "PartitionState"
             )
@@ -391,22 +354,24 @@ def decommission_classifiers(
         return Classification("applied", {"type": adapter_type, "uuid": adapter_uuid})
 
     async def delete(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        lpar_uuid = _guarded_target(ctx, effect, DELETE_LPAR_KEY)
-        if lpar_uuid is None or ctx.partition is None:
+        lpar_uuid, _ = _target(effect)
+        if ctx.partition is None:
             return Classification("needs_attention", reason="no guarded partition")
-        identity = {"lpar_uuid": resource_uuid_key(lpar_uuid)}
         async with client_factory(ctx.connection, ctx.host) as hmc:
             if getattr(ctx, "inline", False):
+                if ctx.partition[1] != lpar_uuid:
+                    return Classification("needs_attention")
                 try:
                     await hmc.get_logical_partition(lpar_uuid)
                 except HMCError as exc:
                     if exc.status_code == 404:
-                        return Classification("applied", identity)
+                        return Classification("applied", {"lpar_uuid": lpar_uuid})
                     raise
                 return Classification("needs_attention")
-            if await _listed(hmc, ctx.partition[0], lpar_uuid):
-                return Classification("not_applied")
-        return Classification("applied", identity)
+            entries = await hmc.list_logical_partitions(ctx.partition[0])
+        if any(str(e.get("UUID") or "").lower() == lpar_uuid for e in entries):
+            return Classification("not_applied")
+        return Classification("applied", {"lpar_uuid": lpar_uuid})
 
     return {
         EFFECT_KINDS["power_off"]: power_off,
@@ -449,22 +414,10 @@ def _agrees(result: DecommissionResult, record: OperationRecord) -> bool:
     return True
 
 
-def _stored(
-    value: Mapping[str, Any] | None, partition: str | None
-) -> DecommissionResult | None:
-    if not value or "lpar_uuid" not in value:
+def _stored(record: OperationRecord) -> DecommissionResult | None:
+    if not record.result or "lpar_uuid" not in record.result:
         return None
-    stored = _RESULT.validate_python(value)
-    expected = resource_uuid_key(partition)
-    identities = [stored.lpar_uuid, stored.blast_radius["lpar_uuid"]]
-    for step in stored.steps:
-        if step.step == DELETE_LPAR_KEY and step.status == "ok":
-            if not isinstance(step.result, Mapping):
-                raise ValueError("Missing stored deletion identity")
-            identities.append(step.result.get("lpar_uuid"))
-    if any(resource_uuid_key(uuid) != expected for uuid in identities):
-        raise ValueError("Stored result differs from the guarded partition")
-    return stored
+    return _RESULT.validate_python(record.result)
 
 
 def _minimal_blast_radius(lpar_uuid: str) -> DecommissionBlastRadius:
@@ -511,12 +464,7 @@ def result_from_record(
     """The tool result: the body's own result where it agrees with the journal, else
     one rebuilt from the effects (ADR 0320 Decision 7). *delete_owned* is the recorded
     mode, which the record does not carry."""
-    stored = _stored(record.result, record.partition_uuid)
-    for effect in record.effects:
-        for key in (POWER_OFF_KEY, DELETE_LPAR_KEY):
-            if effect.key == key or effect.kind == EFFECT_KINDS[key]:
-                resource_uuid_key(record.system_uuid)
-                partition_target(key, record.partition_uuid or "", effect)
+    stored = _stored(record)
     storage = _storage(record, stored) if delete_owned else None
     warnings = record.warnings
     if stored is not None and (

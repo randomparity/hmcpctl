@@ -1369,28 +1369,6 @@ def _incomplete_result(
     )
 
 
-def partition_target(key: str, uuid: str, effect: EffectRecord | None) -> str:
-    """Keep the original journal spelling after checking the whole target."""
-    expected = resource_uuid_key(uuid)
-    if effect is None:
-        return f"lpar:{expected}"
-    label, _, saved = effect.target.partition(":")
-    if (
-        effect.key != key
-        or effect.kind != EFFECT_KINDS[key]
-        or label != "lpar"
-        or resource_uuid_key(saved) != expected
-        or (
-            key == DELETE_LPAR_KEY
-            and effect.identity
-            and "lpar_uuid" in effect.identity
-            and resource_uuid_key(effect.identity["lpar_uuid"]) != expected
-        )
-    ):
-        raise ValueError("Effect differs from the guarded partition")
-    return effect.target
-
-
 async def _power_step_with_errors(
     hmc: HMCClient,
     inventory: _Inventory,
@@ -1417,13 +1395,15 @@ async def _power_step_with_errors(
         return {"job_id": step.result.get("job_id")}
 
     try:
-        recorded = journal.recorded(POWER_OFF_KEY)
-        if inventory.state == "not activated" and recorded is None:
+        if (
+            inventory.state == "not activated"
+            and journal.recorded(POWER_OFF_KEY) is None
+        ):
             return await power_off()
         identity = await journal.effect(
             POWER_OFF_KEY,
             EFFECT_KINDS["power_off"],
-            partition_target(POWER_OFF_KEY, inventory.lpar_uuid, recorded),
+            f"lpar:{inventory.lpar_uuid.lower()}",
             write,
         )
     except _StepFailed as exc:
@@ -1445,15 +1425,13 @@ async def _delete_lpar_step(
 ) -> WorkflowStep:
     async def delete() -> Mapping[str, Any]:
         await hmc.delete_logical_partition(lpar_uuid)
-        return {"lpar_uuid": resource_uuid_key(lpar_uuid)}
+        return {"lpar_uuid": lpar_uuid.lower()}
 
     try:
         await journal.effect(
             DELETE_LPAR_KEY,
             EFFECT_KINDS["delete_lpar"],
-            partition_target(
-                DELETE_LPAR_KEY, lpar_uuid, journal.recorded(DELETE_LPAR_KEY)
-            ),
+            f"lpar:{lpar_uuid.lower()}",
             delete,
         )
     except OperationFailed:
