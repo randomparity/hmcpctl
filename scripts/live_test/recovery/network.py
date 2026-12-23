@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,12 +10,13 @@ from hmcpctl.errors import HMCError
 from live_test import network_mappings, network_rest
 from live_test.arms import network
 
+from . import network_labels
 from .common import Finding, StateUnreadable
 
 
 @dataclass(frozen=True)
 class NetworkInputs:
-    """What the network arm (ST9) read before changing anything."""
+    """Private results and baselines for the network arm (ST9)."""
 
     system_name: str
     lpar_name: str
@@ -24,10 +24,8 @@ class NetworkInputs:
     vlan: int | None
     #: Adapter type -> its baseline listing on the test partition.
     adapters: dict[str, Any]
-    #: The serving VIOS's FC-port label rows, when that round trip read them.
-    fc_labels: list[Any] | None
-    #: Whether the vFC group-label round trip read its baseline.
-    groups_read: bool = False
+    history: tuple
+    stages: dict[str, dict]
     mapping_reads: tuple[dict, ...] = ()
     rest_reads: tuple[dict, ...] = ()
 
@@ -101,6 +99,17 @@ def network_inputs_from_document(
     rows = document.get("results")
     if not isinstance(rows, list):
         return None
+    history = tuple(rows)
+    stages = network_labels.stages(history)
+    evidence = stages or any(
+        isinstance(row, dict)
+        and isinstance(name := row.get("tool"), str)
+        and (
+            name.startswith(("network round trip", "network baseline compare ("))
+            or name.partition(" ")[0].endswith(("_fc_port_label", "_vfc_group_label"))
+        )
+        for row in rows
+    )
     mapping_reads = tuple(
         row
         for row in rows
@@ -112,15 +121,16 @@ def network_inputs_from_document(
         network.SUBTASK not in subtasks
         or not isinstance(config, dict)
         or not isinstance(artifacts, dict)
-        or (rest_reads and not _named_scope(config))
+        or ((rest_reads or evidence) and not _named_scope(config))
     ):
-        if mapping_reads or rest_reads:
+        if mapping_reads or rest_reads or evidence:
             return NetworkInputs(
                 "",
                 "",
                 None,
                 {},
-                None,
+                history,
+                stages,
                 mapping_reads=mapping_reads,
                 rest_reads=rest_reads,
             )
@@ -138,32 +148,16 @@ def network_inputs_from_document(
         and row.get("tool") == "hmc_create_virtual_network (create)"
         for row in rows
     )
-    fc_labels = _baseline_row(
-        rows, "hmc_list_vios_fc_port_labels (FC-port labels, baseline)"
-    )
     vlan = artifacts.get("test_vlan_id") if created else None
-    groups_read = (
-        _baseline_row(
-            rows, "hmc_list_vios_vfc_group_labels (vFC group labels, baseline)"
-        )
-        is not None
-    )
-    if (
-        not mapping_reads
-        and not rest_reads
-        and not adapters
-        and vlan is None
-        and fc_labels is None
-        and not groups_read
-    ):
+    if not (mapping_reads or rest_reads or adapters or evidence or vlan is not None):
         return None
     return NetworkInputs(
         str(config.get("system_name")),
         str(config.get("lp3_name")),
         vlan if isinstance(vlan, int) else None,
         adapters,
-        fc_labels if isinstance(fc_labels, list) else None,
-        groups_read,
+        history,
+        stages,
         mapping_reads,
         rest_reads,
     )
@@ -175,17 +169,33 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         raise StateUnreadable("Invalid ST9 mapping result envelope")
     if inputs.rest_reads and not inputs.system_name:
         raise StateUnreadable("Invalid ST9 REST result envelope")
+    if not inputs.system_name:
+        raise StateUnreadable("Invalid ST9 label result envelope")
     unreadable = []
     try:
-        findings = await _network_inventory(call, inputs, unreadable)
+        findings = await _network_inventory(call, inputs)
     except StateUnreadable as error:
         # A failed network check must not hide independent storage drift.
         findings = error.findings
         unreadable.append(str(error))
+    owners = await _compare_adapters(call, inputs, findings, unreadable)
+    saved = [_recorded_mapping(row) for row in inputs.mapping_reads]
+    if saved and inputs.mapping_reads[0]["tool"] != network_mappings.BASELINE:
+        saved[0] = None
+    mapping = None
     try:
-        await _check_mappings(inputs.mapping_reads, findings)
+        mapping = await _check_mappings(saved, findings, unreadable)
     except StateUnreadable as error:
         unreadable.append(str(error))
+    await network_labels.check(
+        call,
+        inputs,
+        owners,
+        mapping,
+        mappings=saved,
+        findings=findings,
+        unreadable=unreadable,
+    )
     if unreadable:
         raise StateUnreadable("; ".join(unreadable), findings)
     return findings
@@ -297,7 +307,7 @@ async def _compare_adapter(
 
 async def _compare_adapters(
     call, inputs: NetworkInputs, findings: list[Finding], unreadable: list[str]
-) -> None:
+) -> network_rest.Owners | None:
     paired = []
     for kind in inputs.adapters:
         if kind in network_rest.REMOTE_FIELDS:
@@ -308,23 +318,22 @@ async def _compare_adapters(
             except StateUnreadable as error:
                 unreadable.append(str(error))
     if not paired and not inputs.rest_reads:
-        return
+        return None
     try:
         owners = await _rest_owners(call, inputs)
     except ValueError:
         unreadable.append("Could not verify paired REST ownership")
-        return
+        return None
     _check_saved_adapters(inputs, owners[0], unreadable)
     for kind in paired:
         try:
             await _compare_adapter(call, inputs, kind, findings, owners=owners)
         except ValueError:
             unreadable.append(f"Could not verify {kind} REST ownership")
+    return owners[1]
 
 
-async def _network_inventory(
-    call, inputs: NetworkInputs, unreadable: list[str]
-) -> list[Finding]:
+async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     findings: list[Finding] = []
     system = inputs.system_name
     status, data = await call("hmc_list_virtual_networks", system_name_or_uuid=system)
@@ -344,8 +353,6 @@ async def _network_inventory(
                         f"{network.NAME_PREFIX})",
                     )
                 )
-    await _compare_adapters(call, inputs, findings, unreadable)
-    findings += await _network_labels(call, inputs, findings)
     return findings
 
 
@@ -360,12 +367,13 @@ def _recorded_mapping(row: dict) -> dict | None:
     return network_mappings.recorded(row.get("data"))
 
 
-async def _check_mappings(rows: tuple[dict, ...], found: list[Finding]) -> None:
-    if not rows:
-        return
-    saved = [_recorded_mapping(row) for row in rows]
+async def _check_mappings(
+    saved: list[dict | None], found: list[Finding], unreadable: list[str]
+) -> dict | None:
+    if not saved:
+        return None
     before = saved[0]
-    if rows[0]["tool"] != network_mappings.BASELINE or before is None:
+    if before is None:
         raise StateUnreadable("ST9 mapping baseline unavailable", found)
     drift = Finding(
         "vSCSI mappings off baseline",
@@ -387,68 +395,5 @@ async def _check_mappings(rows: tuple[dict, ...], found: list[Finding]) -> None:
     if current != before and drift not in found:
         found.append(drift)
     if None in saved:
-        raise StateUnreadable("ST9 mapping observation failed", found)
-
-
-async def _network_labels(
-    call, inputs: NetworkInputs, found: list[Finding]
-) -> list[Finding]:
-    findings: list[Finding] = []
-    status, groups = await call(
-        "hmc_list_vios_vfc_group_labels", system_name_or_uuid=inputs.system_name
-    )
-    if status == "PASS" and isinstance(groups, list):
-        left = sorted(
-            str(network.group_name(row))
-            for row in groups
-            if isinstance(row, dict)
-            and str(network.group_name(row)).startswith(network.LABEL_PREFIX)
-        )
-        if left:
-            findings.append(
-                Finding(
-                    "vFC group label left",
-                    f"{left} carry the run's prefix",
-                    f"labelvios -m {shlex.quote(inputs.system_name)} -o r -l <label>",
-                )
-            )
-    elif inputs.groups_read:
-        raise StateUnreadable("could not list the vFC group labels", found + findings)
-    if inputs.fc_labels is None:
-        return findings
-    before = {
-        (str(row.get("name")), str(row.get("port_name"))): str(
-            row.get("port_label") or ""
-        )
-        for row in inputs.fc_labels
-        if isinstance(row, dict)
-    }
-    for vios in sorted({name for name, _ in before}):
-        status, rows = await call(
-            "hmc_list_vios_fc_port_labels",
-            system_name_or_uuid=inputs.system_name,
-            vios_name=vios,
-        )
-        if status != "PASS" or not isinstance(rows, list):
-            raise StateUnreadable(
-                f"could not list {vios}'s FC-port labels", found + findings
-            )
-        now = {
-            (str(row.get("name")), str(row.get("port_name"))): str(
-                row.get("port_label") or ""
-            )
-            for row in rows
-            if isinstance(row, dict)
-        }
-        for key, label in before.items():
-            if key[0] == vios and now.get(key) != label:
-                findings.append(
-                    Finding(
-                        "FC-port label off its original",
-                        f"{vios} {key[1]} reads {now.get(key)!r}, was {label!r}",
-                        "hmc_set_vios_fc_port_label with the original label"
-                        if label
-                        else "hmc_remove_vios_fc_port_label",
-                    )
-                )
-    return findings
+        unreadable.append("ST9 mapping observation failed")
+    return current

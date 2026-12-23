@@ -2327,12 +2327,6 @@ _LPAR_CNA = {
     "UUID": "0000C0A0-0000-4000-8000-000000000000",
     "Resource": {"PortVLANID": "1"},
 }
-_FC_ROW = {
-    "name": "vios-A",
-    "lpar_id": "1",
-    "port_name": "fcs0",
-    "port_label": "prod-a",
-}
 
 
 def _network_document(**artifacts):
@@ -2343,18 +2337,6 @@ def _network_document(**artifacts):
             "tool": "hmc_list_adapters (ClientNetworkAdapter, baseline)",
             "status": "PASS",
             "data": [_LPAR_CNA],
-        },
-        {
-            "subtask": 9,
-            "tool": "hmc_list_vios_fc_port_labels (FC-port labels, baseline)",
-            "status": "PASS",
-            "data": [_FC_ROW],
-        },
-        {
-            "subtask": 9,
-            "tool": "hmc_list_vios_vfc_group_labels (vFC group labels, baseline)",
-            "status": "PASS",
-            "data": [{"name": "prod-group"}],
         },
     ]
     return {
@@ -2378,7 +2360,6 @@ def _clean_hmc(**overrides):
         ],
         "hmc_list_adapters": [_LPAR_CNA],
         "hmc_list_vios_vfc_group_labels": [{"name": "prod-group"}],
-        "hmc_list_vios_fc_port_labels": [_FC_ROW],
     }
     responses.update(overrides)
     return responses
@@ -2388,7 +2369,6 @@ def test_network_inputs_come_from_the_runs_own_st9_rows():
     inputs = _network_inputs()
     assert inputs.vlan == 3101
     assert set(inputs.adapters) == {"ClientNetworkAdapter"}
-    assert inputs.fc_labels == [_FC_ROW]
     assert recovery.network_inputs_from_document(_network_document(), [2]) is None
     skipped = _network_document()
     skipped["results"] = [{"subtask": 9, "tool": "network arm", "status": "SKIP"}]
@@ -2445,10 +2425,6 @@ async def test_a_clean_network_run_yields_no_findings():
             "ClientNetworkAdapter off its baseline",
         ),
         (
-            {"hmc_list_vios_fc_port_labels": [{**_FC_ROW, "port_label": "hmcl-x"}]},
-            "FC-port label off its original",
-        ),
-        (
             {"hmc_list_vios_vfc_group_labels": [{"name": "hmcl-0a1b2c3d"}]},
             "vFC group label left",
         ),
@@ -2462,13 +2438,10 @@ async def test_each_network_residue_is_a_finding(overrides, what):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "tool", ["hmc_list_virtual_networks", "hmc_list_vios_vfc_group_labels"]
-)
-async def test_an_unreadable_network_listing_is_not_clean(tool):
+async def test_an_unreadable_network_listing_is_not_clean():
     with pytest.raises(recovery.StateUnreadable):
         await recovery.check_network(
-            _caller(_clean_hmc(**{tool: None})), _network_inputs()
+            _caller(_clean_hmc(hmc_list_virtual_networks=None)), _network_inputs()
         )
 
 
@@ -4909,3 +4882,23 @@ def test_sriov_ambiguous_profile_identity(sriov_attempt, record):
         for identity in record.split(",")
     )
     assert recover(f'lpar-c,default_profile,"{entries}"') == 2
+
+
+def test_label_listing_guard():
+    for system in ("sys-one", "a system", "one's system"):
+        cmd = f"lslabelvios -r group -m {shlex.quote(system)} -F name,resource"
+        recovery.guard_read_only("hmc_run_command", {"cmd": cmd})
+        with pytest.raises(recovery.MutatingCallRefused):
+            recovery.guard_read_only("hmc_run_command", {"cmd": cmd, "other": True})
+        for variant in (
+            cmd + " ",
+            cmd + " -x",
+            cmd + "'",
+            cmd.replace("-r group", "-r port"),
+            cmd.replace("name,resource", "name"),
+            cmd.replace("-m", "--id"),
+            cmd + "\n",
+            cmd.replace("-F", "-f"),
+        ):
+            with pytest.raises(recovery.MutatingCallRefused):
+                recovery.guard_read_only("hmc_run_command", {"cmd": variant})
