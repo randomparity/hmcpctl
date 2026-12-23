@@ -3569,6 +3569,22 @@ def test_label_skip_failed_listings(label_run, fault):
     recover(0 if fault == "clean" else 2)
 
 
+@pytest.mark.parametrize("missing", ["hmc_get_system", "serving"])
+@pytest.mark.parametrize("which", ["first", "last"])
+def test_label_skip_remaining_mapping_owner(label_run, monkeypatch, missing, which):
+    hmc = FakeHMC()
+    with monkeypatch.context() as offline:
+        offline.setattr(hmc, "answer", _unavailable_label_read(hmc, missing))
+        rows, saved, recover = label_run(hmc)
+    first = next(
+        row for row in rows if row["tool"] == network.network_mappings.BASELINE
+    )
+    mapping = first if which == "first" else saved[network.network_mappings.AFTER]
+    mapping["data"]["server"] = FOREIGN
+    hmc.groups.add("hmcl-independent")
+    recover(2, "vSCSI mappings off baseline", "hmcl-independent")
+
+
 def test_label_skip_cannot_hide_failed_port_owner(label_run, monkeypatch):
     hmc = FakeHMC()
     with monkeypatch.context() as offline:
@@ -3589,6 +3605,22 @@ def test_label_skip_mistagged_inventory(label_run):
     recover(2)
 
 
+@pytest.mark.parametrize("refused", [True, False])
+def test_label_skip_st2_outcomes(label_run, refused):
+    hmc = FakeHMC(fc_labels={}, labels_refused=refused)
+    rows, saved, recover = label_run(hmc)
+    hmc.labels_refused = False
+    if _GROUPS not in saved:
+        rows.insert(0, saved[_NAMES] | {"tool": _GROUPS, "subtask": 2})
+    elif refused:
+        assert saved[_GROUPS]["note"] == "unmet: read-failed"
+        saved[_GROUPS]["note"] = _UNSAFE
+    else:
+        assert saved[_GROUPS]["result"] == "passed"
+        saved[_GROUPS]["data"] = [None]
+    recover(2)
+
+
 def test_label_skip_and_complete_attempt(label_run):
     _, skip, _ = label_run(FakeHMC(fc_labels={}))
     rows, saved, recover = label_run(FakeHMC())
@@ -3600,15 +3632,23 @@ def test_label_skip_and_complete_attempt(label_run):
     recover(2)
 
 
-@pytest.mark.parametrize("fault", ["early", "late", "warning", "late-listing"])
+@pytest.mark.parametrize(
+    "fault", ["early", "late", "warning", "late-listing", "between", "during", "before"]
+)
 def test_label_skip_stage_position(label_run, fault):
     rows, saved, recover = label_run(FakeHMC(fc_labels={}))
     first = saved[f"{_PORTS} (FC-port labels, baseline)"]
     start, end = rows.index(first), rows.index(saved[_GROUP_CHECK]) + 1
-    if fault in ("early", "late"):
+    if fault not in ("warning", "late-listing"):
         block = rows[start:end]
         del rows[start:end]
-        position = 0 if fault == "early" else len(rows)
+        position = {
+            "early": 0,
+            "late": len(rows),
+            "between": rows.index(saved["hmc_add_vscsi_adapter"]) + 1,
+            "before": rows.index(saved["hmc_add_vfc_adapter"]),
+            "during": rows.index(saved["hmc_list_virtual_networks (final)"]) + 1,
+        }[fault]
         rows[position:position] = block
     elif fault == "warning":
         rows.insert(end, first | {"tool": "network round trip", "status": "FAIL"})
@@ -3649,6 +3689,45 @@ def test_label_skip_network_identity(label_run, monkeypatch, fault):
     recover(2)
 
 
+@pytest.mark.parametrize(
+    "fault",
+    ["late", "duplicate", "missing", "mistagged", "twice", "refused", "invalid", "tag"],
+)
+def test_label_skip_network_order(label_run, monkeypatch, fault):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(
+        other_groups=(f"{_LABEL_NAME},msp",),
+        duplicate_vlan_accepted=fault in ("twice", "refused"),
+    )
+    rows, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    before = saved["hmc_list_virtual_networks (before delete)"]
+    duplicate = saved["hmc_create_virtual_network (duplicate VLAN)"]
+    deletion = saved["hmc_delete_virtual_network (delete)"]
+    if fault == "late":
+        rows.remove(before)
+        rows.insert(
+            rows.index(saved["hmc_list_virtual_networks (after delete)"]) + 1, before
+        )
+    elif fault == "duplicate":
+        rows.remove(duplicate)
+        rows.insert(rows.index(before), duplicate)
+    elif fault == "missing":
+        rows.remove(deletion)
+    elif fault == "twice":
+        recover(0)
+        return
+    elif fault == "refused":
+        duplicate["note"] = "device refused probe"
+    elif fault == "invalid":
+        duplicate["note"] = _UNSAFE
+    elif fault == "tag":
+        saved["hmc_list_virtual_networks (after delete)"]["subtask"] = 2
+    else:
+        deletion["subtask"] = 2
+    recover(2)
+
+
 def test_label_skip_unrepresentable_probe(label_run, monkeypatch):
     name = "bad=name"
     hmc = FakeHMC(scsi=SCSI_TOWARD_LPAR.replace(VIOS, name))
@@ -3659,8 +3738,16 @@ def test_label_skip_unrepresentable_probe(label_run, monkeypatch):
     recover(0)
 
 
-def test_label_skip_changed_final(label_run, monkeypatch):
+@pytest.mark.parametrize(
+    "fault", [{"subtask": 2}, {"status": "PASS"}, {"data": None}, {"data": "manual"}]
+)
+@pytest.mark.parametrize("case", ["normal", "no-vlan", "oversize"])
+def test_label_skip_changed_final(label_run, monkeypatch, fault, case):
     hmc = FakeHMC(fc_labels={})
+    if case == "no-vlan":
+        hmc.trunk_switches = []
+    elif case == "oversize":
+        hmc.fc_labels["fcs" + "1" * 200] = ""
     original = hmc._hmc_list_vios_fc_port_labels
     first = True
 
@@ -3677,3 +3764,5 @@ def test_label_skip_changed_final(label_run, monkeypatch):
     assert saved[_SET_LABEL]["note"] == _UNSAFE
     assert saved["network round trip"]["status"] == "FAIL"
     recover(1, VIOS, "fcs1")
+    saved["network round trip"].update(fault)
+    recover(2, VIOS, "fcs1")

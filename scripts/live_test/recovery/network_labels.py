@@ -104,16 +104,20 @@ def _st2(row, tool):
     outcome = row.get("status"), row.get("result")
     if row["tool"] == f"{tool} (empty)":
         return outcome == ("PASS", "observed") and data == [] and row.get("note") == ""
-    if row["tool"] != tool or data is None:
+    if row["tool"] != tool or data is None or data == []:
         return False
+    if row.get("note") == "unmet: read-failed":
+        return outcome == ("FAIL", "failed") and isinstance(data, str)
+    rows = network.entries(data)
+    if tool == _PORTS:
+        parsed = network._all(rows, network._fc_port_label_row)
+        assertion = "fc-port-rows-parsed"
+    else:
+        parsed = network._all(rows, lambda entry: bool(network.group_name(entry)))
+        assertion = "group-rows-parsed"
     if outcome == ("FAIL", "failed"):
-        return bool(row.get("note"))
-    return (
-        outcome == ("PASS", "passed")
-        and row.get("note") == ""
-        and isinstance(data, list)
-        and bool(data)
-    )
+        return not parsed and row.get("note") == f"unmet: {assertion}"
+    return outcome == ("PASS", "passed") and row.get("note") == "" and parsed
 
 
 def _label_row(title):
@@ -209,12 +213,25 @@ def _check_position(inputs, start):
     before = [
         row.get("tool") for row in inputs.history[:start] if isinstance(row, dict)
     ]
+    if not before or before[-1] not in (
+        "hmc_add_vfc_adapter",
+        "VirtualFibreChannelClientAdapter round trip",
+        "hmc_add_vfc_adapter (VirtualFibreChannelClientAdapter round trip)",
+    ):
+        raise ValueError("ST9 label skip outside the post-adapter stage")
     if any(tool not in before for tool in _ORIGINAL) or any(
-        read["tool"] not in before for read in inputs.mapping_reads
+        isinstance(row, dict)
+        and row.get("tool")
+        in (network.network_mappings.BASELINE, network.network_mappings.AFTER)
+        for row in inputs.history[start:]
     ):
         raise ValueError("ST9 label skip precedes ownership checks")
     if any(
-        isinstance(tool, str) and tool.startswith("network baseline compare (")
+        isinstance(tool, str)
+        and (
+            tool.startswith("network baseline compare (")
+            or tool.endswith((" (final)", ", final)"))
+        )
         for tool in before
     ):
         raise ValueError("ST9 label skip follows final comparisons")
@@ -310,29 +327,52 @@ def _networks(row):
     return networks
 
 
+def _network_action(row):
+    return _record(row, "PASS", "observed") or _record(row, "FAIL", "failed")
+
+
 def _network_witnesses(inputs):
     titles = [
         "hmc_list_virtual_networks (baseline)",
         "hmc_create_virtual_network (create)",
         "hmc_list_virtual_networks (after create)",
+        "hmc_create_virtual_network (duplicate VLAN)",
         "hmc_list_virtual_networks (after duplicate)",
         "hmc_list_virtual_networks (before delete)",
+    ]
+    deletion = [
+        "hmc_delete_virtual_network (delete)",
+        "hmc_list_virtual_networks (after delete)",
     ]
     reads = [
         row
         for row in inputs.history
-        if isinstance(row, dict) and row.get("tool") in titles
+        if isinstance(row, dict) and row.get("tool") in titles + deletion
     ]
-    if [r["tool"] for r in reads] != titles:
+    evidence, cleanup = reads[: len(titles)], reads[len(titles) :]
+    if [r["tool"] for r in evidence] != titles:
         raise ValueError("Ambiguous ST9 network observation order")
+    before, action, created, probe, duplicate, deleting = evidence
+    snapshots = [_networks(row) for row in (before, created, duplicate, deleting)]
+    count = len(snapshots[-1]) - len(snapshots[0])
+    if count not in (1, 2) or [r["tool"] for r in cleanup] != deletion * count:
+        raise ValueError("Invalid ST9 deletion order")
     if inputs.history.index(reads[-1]) >= inputs.history.index(
         inputs.stages["baseline"]["ports"]
     ):
         raise ValueError("Late ST9 network evidence")
-    action = reads.pop(1)
-    if not (_record(action, "PASS", "observed") or _record(action, "FAIL", "failed")):
-        raise ValueError("Invalid ST9 network creation record")
-    return [_networks(row) for row in reads]
+    if not all(_network_action(row) for row in [action, *cleanup[::2]]):
+        raise ValueError("Invalid ST9 network action record")
+    if not (
+        _network_action(probe)
+        or _record(probe, "PASS", "observed", "device refused probe")
+    ):
+        raise ValueError("Invalid ST9 duplicate action record")
+    if count == 2 and not _record(probe, "PASS", "observed"):
+        raise ValueError("Contradicted ST9 duplicate creation")
+    if any(_data(row) is None for row in cleanup[1::2]):
+        raise ValueError("Invalid ST9 deletion readback")
+    return snapshots
 
 
 def _generated_name(inputs):
@@ -363,6 +403,15 @@ def _generated_name(inputs):
     return network.LABEL_PREFIX + tag
 
 
+def _guidance(mapping, port, name):
+    affected = (
+        f"inspect VIOS partition {mapping['server_id']} ports {port!r}, {network.ABSENT_PORT!r} "
+        f"and vFC group labels {name!r}, {name + '-r'!r}"
+    )
+    guidance = f"compare private owner and label baselines for {mapping['vios']!r}"
+    return f"MANUAL RECOVERY REQUIRED: {affected} ({guidance})"
+
+
 def _unsafe(inputs, mapping, baseline, name):
     ports = baseline.ports
     port = next(iter(ports), "")
@@ -376,16 +425,28 @@ def _unsafe(inputs, mapping, baseline, name):
         return True
     # The run tag has fixed width. Only its length matters for the display bound.
     name = network.LABEL_PREFIX + "0" * 8
-    vios = mapping["vios"]
-    affected = (
-        f"inspect VIOS partition {mapping['server_id']} ports {port!r}, {probe!r} "
-        f"and vFC group labels {name!r}, {name + '-r'!r}"
-    )
-    guidance = f"compare private owner and label baselines for {vios!r}"
     return (
-        len(f"MANUAL RECOVERY REQUIRED: {affected} ({guidance})") > 300
-        or network._label_probe(inputs.system_name, vios, name, probe) is None
+        len(_guidance(mapping, port, name)) > 300
+        or network._label_probe(inputs.system_name, mapping["vios"], name, probe)
+        is None
     )
+
+
+def _warning(row, mapping, ports, name):
+    if not _record(row, "FAIL", "failed") or not isinstance(row["data"], str):
+        return False
+    port = next(iter(ports), "")
+    if not name:
+        # Without a VLAN witness only the shape is checkable, never a collision.
+        match = re.search(r"vFC group labels '(hmcl-[0-9a-f]{8})'", row["data"])
+        name = match[1] if match else network.LABEL_PREFIX + "0" * 8
+    expected = _guidance(mapping, port, name)
+    if len(expected) > 300:
+        expected = (
+            f"MANUAL RECOVERY REQUIRED: inspect VIOS partition {mapping['server_id']} "
+            "label inventories (read full identifiers from the private baseline and final rows)"
+        )
+    return row["data"] == expected
 
 
 def _comparison(row, same):
@@ -427,11 +488,18 @@ def _proven_skip(inputs, saved, mapping, reason, failed):
         return occupied
     if occupied or not _unsafe(inputs, mapping, baseline, name):
         return False
-    final = saved.get("final")
+    return _confirm_final(inputs, baseline, saved.get("final"), mapping, name, warnings)
+
+
+def _confirm_final(inputs, baseline, final, mapping, name, warnings):
     if not final or _occupied(inputs.stages["final"], name):
         return False
     index = inputs.history.index(inputs.stages["final"]["serving"])
     if warnings != ([] if final == baseline else [index + 3]):
+        return False
+    if warnings and not _warning(
+        inputs.history[warnings[0]], mapping, baseline.ports, name
+    ):
         return False
     return _comparison(
         inputs.history[index + 1], baseline.ports == final.ports
@@ -487,17 +555,25 @@ def _saved(inputs, original, mappings, unreadable, *, failed):
                 f"{mappings[0]['vios']!r} at {phase!r}"
             )
             continue
-        if clients and any(
-            not _matches(owners, clients, later) for later in mappings[1:]
-        ):
+        if not _saved_mappings(owners, clients, mappings):
             unreadable.append(
-                f"Inspect {mappings[0]['vios']!r} later ST9 mapping slots at {phase!r}"
+                f"Inspect {mappings[0]['vios']!r} ST9 mapping slots or owners at {phase!r}"
             )
         data["names"] = _lines(data["names"])
         result[phase] = _inventory(
             data, owners, mappings[0], phase, unreadable, failed=unavailable
         )
     return result
+
+
+def _saved_mappings(owners, clients, mappings):
+    if clients is not None:
+        return all(_matches(owners, clients, later) for later in mappings[1:])
+    first = mappings[0]
+    return all(
+        labels.serving_owner(owners, mapping, first["vios"], first["server_id"])
+        for mapping in mappings
+    )
 
 
 def _saved_owners(inputs, data, failed):
