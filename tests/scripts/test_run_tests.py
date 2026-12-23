@@ -932,6 +932,100 @@ def _wait_for_parallel_workers(
         _wait_for_process_marker(tmp_path / f"ready-{pid}", process)
 
 
+def _interrupt_at(point: str | None) -> str:
+    if point is None:
+        return ""
+    return f"""
+import subprocess, sys
+# Exercise the timed polling fallback even on interpreters with pidfd or kqueue.
+for method in ('_wait_pidfd', '_wait_kqueue'):
+    if hasattr(subprocess.Popen, method):
+        setattr(subprocess.Popen, method, lambda self, timeout: False)
+point = {point!r}
+def observe_wait(process, timeout, *args):
+    try:
+        return original_wait(process, timeout, *args)
+    except subprocess.TimeoutExpired:
+        Path('expired').touch()
+        raise
+    finally:
+        if point == 'handoff' and timeout == r.TEST_TIMEOUT_SECONDS:
+            Path('second').touch()
+            os.kill(os.getpid(), signal.SIGINT)
+r._wait_parallel = observe_wait
+injected = False
+def watch(frame, event, arg):
+    global injected
+    name = frame.f_code.co_name
+    if event == 'call' and name in ('_sweep_linux', '_sweep_darwin'):
+        sys.setprofile(None)
+        Path('sweep').write_text(str(int(frame.f_locals['sig'])))
+        return
+    if injected:
+        return
+    process = frame.f_locals.get('self')
+    if not isinstance(process, subprocess.Popen):
+        return
+    if point == 'protected':
+        match = event == 'call' and name == '_try_wait'
+    else:
+        match = (event == ('c_call' if point == 'before' else 'c_return')
+                 and name == ('_internal_poll' if point == 'poll' else '_wait')
+                 and getattr(arg, '__name__', None) == 'acquire'
+                 and arg.__self__ is process._waitpid_lock)
+    marker = 'interrupted' if point.startswith('grace') else 'ready'
+    if match and Path(marker).exists():
+        injected = True
+        Path('injected').touch()
+        for _ in range({{'burst': 3, 'grace-burst': 2}}.get(point, 1)):
+            os.kill(os.getpid(), signal.SIGINT)
+sys.setprofile(watch)
+"""
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="parallel runner")
+@pytest.mark.parametrize(
+    "point",
+    ["before", "wait", "poll", "protected", "grace", "handoff", "burst", "grace-burst"],
+)
+def test_parallel_interrupt_at_wait_boundary(tmp_path: Path, point: str) -> None:
+    grace = point.startswith("grace")
+    repeated = grace or point in ("burst", "handoff")
+    controller = f"""import os, pathlib, signal, time
+def interrupt(sig, frame):
+    print('diagnostic sentinel', flush=True)
+    pathlib.Path('interrupted').touch()
+    if not {repeated!r}:
+        raise SystemExit(2)
+signal.signal(signal.SIGINT, interrupt)
+pathlib.Path('pid-' + str(os.getpid())).touch()
+pathlib.Path('ready').touch()
+time.sleep(60)
+"""
+    if sys.platform == "darwin":
+        result = _darwin_parallel_probe(
+            tmp_path, controller, interrupt=grace, point=point
+        )
+        assert result["recorded"] == 1
+    else:
+        result = _parallel_probe(
+            tmp_path, controller, interrupts=int(grace), point=point
+        )
+        assert result["state"] == 1
+    assert (tmp_path / "injected").exists()
+    assert (result["status"], result["survivors"]) == (130, [])
+    assert result["handler_restored"]
+    if not repeated or grace:
+        assert (tmp_path / "interrupted").exists()
+        assert result["stderr"].count(b"diagnostic sentinel") == 1
+    if point == "handoff":
+        assert (tmp_path / "second").exists()
+    if repeated:
+        assert not (tmp_path / "expired").exists()
+        first = signal.SIGKILL if point.endswith("burst") else signal.SIGTERM
+        assert int((tmp_path / "sweep").read_text()) == first
+
+
 def _parallel_probe(
     tmp_path: Path,
     controller: str | None,
@@ -942,6 +1036,7 @@ def _parallel_probe(
     launch_interrupt: bool = False,
     inventory_error: bool = False,
     ready_workers: int = 0,
+    point: str | None = None,
 ) -> dict:
     """Exercise the real runner in isolation; contain only after recording survivors."""
     if controller is not None:
@@ -961,13 +1056,13 @@ if {controller is not None!r}:
     r.TERMINATE_GRACE_SECONDS = .3
     r.INTERRUPT_GRACE_SECONDS = 5
 original_wait = getattr(r, '_wait_parallel', None)
-def ready_timeout(process, timeout):
+def ready_timeout(process, timeout, *args):
     deadline = time.monotonic() + 60
     while len(list(Path('.').glob('nested-ready-*'))) < {ready_workers}:
         if process.poll() is not None or time.monotonic() >= deadline:
             raise OSError('workers did not reach timeout fixture')
         time.sleep(.01)
-    return original_wait(process, .3)
+    return original_wait(process, .3, *args)
 if {ready_workers}:
     r._wait_parallel = ready_timeout
 original_popen = r.subprocess.Popen
@@ -980,7 +1075,7 @@ def interrupted_launch(*args, **kwargs):
 if {launch_interrupt!r}:
     r.subprocess.Popen = interrupted_launch
 original_stop = getattr(r, '_stop_parallel', None)
-def broken_inventory_stop(process):
+def broken_inventory_stop(process, kill_now):
     original_children = r._direct_children
     failed = False
     def children():
@@ -990,9 +1085,10 @@ def broken_inventory_stop(process):
             raise OSError('inventory unavailable')
         return original_children()
     r._direct_children = children
-    return original_stop(process)
+    return original_stop(process, kill_now)
 if {inventory_error!r}:
     r._stop_parallel = broken_inventory_stop
+{_interrupt_at(point)}
 try:
     status = r.main()
 except BaseException as error:
@@ -1303,7 +1399,11 @@ def test_further_interrupts_cannot_escape_kill_cleanup(
         callback(signal.SIGINT, None)
 
     monkeypatch.setattr(run_tests.time, "sleep", interrupt)
-    assert run_tests._stop_parallel(cast(subprocess.Popen[bytes], process))
+    monkeypatch.setattr(
+        run_tests.subprocess, "Popen", lambda *_args, **_kwargs: process
+    )
+    monkeypatch.setattr(run_tests, "_wait_parallel", lambda *_args: None)
+    assert run_tests._run_suite(2) == 130
     assert phases == [signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
     assert signal.getsignal(signal.SIGINT) == handler
 
@@ -1569,7 +1669,12 @@ def test_group_members_lists_leader_and_orphaned_member() -> None:
 
 
 def _darwin_parallel_probe(
-    tmp_path: Path, controller: str | None, *, interrupt: bool = False, ready: int = 0
+    tmp_path: Path,
+    controller: str | None,
+    *,
+    interrupt: bool = False,
+    ready: int = 0,
+    point: str | None = None,
 ) -> dict:
     """Run the real runner on macOS; report recorded `pid-*` processes left alive."""
     if controller is not None:
@@ -1586,15 +1691,16 @@ r.TEST_TIMEOUT_SECONDS = 30 if {interrupt!r} else 2
 r.TERMINATE_GRACE_SECONDS = .3
 r.INTERRUPT_GRACE_SECONDS = 5
 original_wait = r._wait_parallel
-def ready_timeout(process, timeout):
+def ready_timeout(process, timeout, *args):
     deadline = time.monotonic() + 60
     while len(list(Path('.').glob('ready-*'))) < {ready}:
         if process.poll() is not None or time.monotonic() >= deadline:
             raise OSError('workers did not reach the timeout fixture')
         time.sleep(.01)
-    return original_wait(process, .3)
+    return original_wait(process, .3, *args)
 if {ready}:
     r._wait_parallel = ready_timeout
+{_interrupt_at(point)}
 try:
     status = r.main()
 except BaseException as error:
