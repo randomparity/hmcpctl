@@ -251,11 +251,11 @@ async def test_create_virtual_network(mock_hmc):
     ).mock(return_value=httpx.Response(201, text=VNETWORK_ENTRY))
     async with HMCClient(make_config()) as hmc:
         net = await hmc.create_virtual_network(
-            SYSTEM_UUID, "VLAN100-ETHERNET0", 100, 3, switch_uuid="vswitch-uuid-1"
+            SYSTEM_UUID, "VLAN100-ETHERNET0", 100, 3, switch_uuid=SWITCH_1_UUID
         )
     body = route.calls.last.request.content.decode()
     assert "VLAN100-ETHERNET0" in body and ">100<" in body and ">3<" in body
-    assert "VirtualSwitch/vswitch-uuid-1" in body
+    assert f"VirtualSwitch/{SWITCH_1_UUID}" in body
     assert net is not None
 
 

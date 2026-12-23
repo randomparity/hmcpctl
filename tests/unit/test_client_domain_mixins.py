@@ -389,9 +389,7 @@ async def test_network_mixin_routes_empty_feeds_and_delete():
     assert await client.list_virtual_networks(UUID_A) == []
     assert await client.list_network_bridges(UUID_A) == []
     assert (
-        await client.create_virtual_network(
-            UUID_A, "net", 100, 0, switch_uuid="switch-1"
-        )
+        await client.create_virtual_network(UUID_A, "net", 100, 0, switch_uuid=UUID_B)
         is None
     )
     await client.delete_virtual_network(UUID_A, UUID_B)
@@ -401,7 +399,7 @@ async def test_network_mixin_routes_empty_feeds_and_delete():
     args = client._write_uom_response.await_args.args
     assert (
         f"https://hmc.test:12443/rest/api/uom/ManagedSystem/{UUID_A}/"
-        "VirtualSwitch/switch-1" in args[2]
+        f"VirtualSwitch/{UUID_B}" in args[2]
     )
     assert client._write_uom_response.await_args.kwargs == {
         "resource_type": "VirtualNetwork",

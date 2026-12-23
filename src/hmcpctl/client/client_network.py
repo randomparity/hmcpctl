@@ -53,7 +53,7 @@ class NetworkMixin:
             uuid_path_arguments={"system_uuid": system_uuid},
             headers=self._uom_headers("VirtualNetwork"),
         )
-        return rows(response, "VirtualNetwork", allow_empty=True)
+        return rows(response, "VirtualNetwork", system_uuid, allow_empty=True)
 
     async def list_network_bridges(
         self: NetworkClient, system_uuid: str
@@ -110,7 +110,13 @@ class NetworkMixin:
             uuid_path_arguments={"system_uuid": system_uuid},
             success_codes=(200, 201, 202, 204),
         )
-        entries = rows(response, "VirtualNetwork")
+        entries = rows(
+            response,
+            "VirtualNetwork",
+            system_uuid,
+            switch_number=virtual_switch_id,
+            switch_uuid=switch_uuid or None,
+        )
         return entries[0] if entries else None
 
     async def delete_virtual_network(
