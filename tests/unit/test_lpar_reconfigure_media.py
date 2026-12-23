@@ -88,6 +88,7 @@ class MediaHMC:
     def __init__(self, fake: FakeHMC):
         self.fake = fake
         self.mounted = [MEDIA]
+        self.optical_client = LPAR
         self.vios = [VIOS]
         self.disk_mappings = [_vscsi(2, {"VirtualDisk": {"DiskName": DISK}})]
         self.pending: str | None = None
@@ -104,7 +105,9 @@ class MediaHMC:
         if self.list_error is not None:
             raise self.list_error
         return [
-            _vscsi(4, {"VirtualOpticalMedia": {"MediaName": name}})["Resource"]
+            _vscsi(
+                4, {"VirtualOpticalMedia": {"MediaName": name}}, self.optical_client
+            )["Resource"]
             for name in self.mounted
         ]
 
@@ -315,18 +318,62 @@ def test_a_refused_unmount_still_mapped_fails_when_nothing_else_landed(media):
     assert media.mounted == [MEDIA]
 
 
-def test_a_refused_unmount_after_the_boot_write_pauses_and_resume_retries(media):
+def _refused_detach_after_boot(media):
     _provisioned()
     media.unmount_error = HMCError("VIOS refused", 500)
     first = _run(BOTH)
     assert (first.state, first.outcome) == ("paused", "needs_attention")
     assert ("boot", "lpar.boot_order", "applied") in _effects(first)
+    assert _effects(first)[-1] == (
+        "media_detach",
+        "vios.optical_unmount",
+        "not_applied",
+    )
     assert "power the partition off" in " ".join(first.result["warnings"])
     media.unmount_error = None
+    return first
+
+
+@pytest.mark.parametrize("client", [LPAR, LPAR.upper()])
+def test_a_refused_unmount_after_the_boot_write_pauses_and_resume_retries(
+    media, client
+):
+    _refused_detach_after_boot(media)
+    media.optical_client = client
     done = _run(BOTH, continuation="resume")
     assert (done.state, done.outcome) == ("terminal", "completed")
     assert media.mounted == []
     assert _writes(media) == ["boot", "unmount", "unmount"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda m: setattr(m, "optical_client", LPAR + "\t"),
+        lambda m: setattr(m, "optical_client", OTHER),
+        lambda m: setattr(m, "list_error", HMCError("down", 503)),
+        lambda m: setattr(m, "mounted", [MEDIA, MEDIA]),
+    ],
+)
+def test_detach_retry_requires_one_readable_mapping_to_the_same_client(media, change):
+    first = _refused_detach_after_boot(media)
+    change(media)
+    paused = _run(BOTH, continuation="resume")
+    assert _writes(media) == ["boot", "unmount"]
+    assert (paused.state, paused.outcome) == ("paused", "needs_attention")
+    assert paused.effects == first.effects
+
+
+@pytest.mark.parametrize("mounted", [[], [MEDIA.upper()]])
+def test_detach_retry_observes_exact_media_already_absent(media, mounted):
+    _refused_detach_after_boot(media)
+    media.mounted = mounted.copy()
+    done = _run(BOTH, continuation="resume")
+    assert _writes(media) == ["boot", "unmount"]
+    assert (done.state, done.outcome) == ("terminal", "completed")
+    assert done.effects[-1].status == "applied"
+    assert done.effects[-1].identity == {"vios_uuid": VIOS, "media_name": MEDIA}
+    assert media.mounted == mounted
 
 
 def test_an_unmount_that_errors_but_landed_is_applied(media, monkeypatch):

@@ -90,6 +90,7 @@ from .media import (
     plan_media,
     recorded_media,
     require_detachable,
+    resume_media_write,
     target_key,
 )
 
@@ -1542,9 +1543,15 @@ async def _apply(
         await _resolve(hmc, system_uuid, lpar_uuid)
         if key == MEDIA_KEY:
             require_detachable(await _read_view(hmc, system_uuid, lpar_uuid), lpar_uuid)
-        if key in (BOOT_KEY, MEDIA_KEY):
-            write = (boot_write if key == BOOT_KEY else media_write)(hmc, wire)
+            write = (
+                await resume_media_write(hmc, wire)
+                if ctx.continuation == "resume"
+                else media_write(hmc, wire)
+            )
             await ctx.effect(key, kind, target, write)
+            continue
+        if key == BOOT_KEY:
+            await ctx.effect(key, kind, target, boot_write(hmc, wire))
             continue
         if _stale(ctx, plan, await _read_view(hmc, system_uuid, lpar_uuid)):
             raise OperationFailed(

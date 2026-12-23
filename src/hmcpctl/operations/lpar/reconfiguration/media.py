@@ -426,6 +426,26 @@ def boot_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
     return write
 
 
+async def resume_media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
+    """Recheck the saved plan before renewing a detach intent (ADR 0321)."""
+    media = plan["media"]
+    assert media is not None
+    left = await _media_paths(
+        hmc, media["vios_uuid"], plan["lpar_uuid"], media["media_name"]
+    )
+    if len(left) > 1:
+        raise OperationFailed(
+            "Multiple installer media mappings. Inspect the VIOS before resuming."
+        )
+    if left:
+        return media_write(hmc, plan)
+
+    async def already_detached() -> Mapping[str, Any]:
+        return {"vios_uuid": media["vios_uuid"], "media_name": media["media_name"]}
+
+    return already_detached
+
+
 def media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
     """Remove the installer media's mapping; a refusal is classified by one listing."""
     media, lpar_uuid = plan.get("media"), plan["lpar_uuid"]
