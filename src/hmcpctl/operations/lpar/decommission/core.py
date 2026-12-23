@@ -1079,12 +1079,16 @@ async def _inventory(
         if _partition_id(resource) != partition_id:
             raise HMCError("Partition identity changed during ownership resolution.")
         state = _text(leaf_text(resource.get("PartitionState")))
-    if expected is not None and (
-        partition_name != expected.get("lpar_name")
-        or partition_id != expected.get("partition_id")
-        or resource_uuid_key(lpar_uuid) != resource_uuid_key(expected.get("lpar_uuid"))
-    ):
-        raise HMCError("Partition identity differs from the authorized inventory.")
+    if expected is not None:
+        preview_id = expected.get("partition_id")
+        if (
+            partition_name != expected.get("lpar_name")
+            or (preview_id is not None and type(preview_id) is not int)
+            or partition_id != preview_id
+            or resource_uuid_key(lpar_uuid)
+            != resource_uuid_key(expected.get("lpar_uuid"))
+        ):
+            raise HMCError("Partition identity differs from the authorized inventory.")
     owner = await authorize_decommission_lpar_ownership_snapshot(
         hmc, system_name, partition_name, ownership_override=ownership_override
     )

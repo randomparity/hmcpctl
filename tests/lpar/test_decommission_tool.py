@@ -15,7 +15,7 @@ from xml.etree.ElementTree import Element, SubElement, fromstring, tostring
 import httpx
 import pytest
 from conftest import assert_only_these_client_methods_used
-from resource_uuid_cases import MIXED
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
 from hmcpctl.audit import sink as audit_sink
 from hmcpctl.config import HMCConfig
@@ -406,18 +406,27 @@ async def test_decommission_rejects_uuid_outside_selected_system(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hmc_uuid", VALID_UUIDS)
 async def test_decommission_resolves_uuid_case_insensitively(
     monkeypatch: pytest.MonkeyPatch,
+    hmc_uuid: str,
 ) -> None:
     calls: list[str] = []
-    hmc_uuid = "abcdefab-cdef-abcd-efab-cdefabcdefab"
     hmc = _client()
     hmc.list_logical_partitions.return_value = [_lpar(uuid=hmc_uuid)]
-    hmc.get_logical_partition.return_value = _lpar(uuid=hmc_uuid)
+    hmc.get_logical_partition.return_value = _lpar(uuid=hmc_uuid.swapcase())
     _patch_common(monkeypatch, calls)
 
     result = await decommission_lpar(
-        hmc, hmc_uuid.upper(), dry_run=True, system_name_or_uuid="system-a"
+        hmc,
+        hmc_uuid.upper(),
+        dry_run=True,
+        system_name_or_uuid="system-a",
+        expected={
+            "lpar_uuid": hmc_uuid.lower(),
+            "lpar_name": "aix-prod",
+            "partition_id": 7,
+        },
     )
 
     assert result.lpar_uuid == hmc_uuid
@@ -2226,6 +2235,7 @@ async def test_storage_inventory_preserves_fatal_tls_without_followup_reads(meth
         "duplicate_id",
         "bad_id",
         "system",
+        "after_power",
         "final",
     ],
 )
@@ -2249,6 +2259,12 @@ async def test_partition_evidence(monkeypatch, fault):
     elif fault == "bad_id":
         rows[0]["Resource"]["PartitionID"] = "+1"
     elif fault == "final":
+
+        async def change_after_detach(*_args):
+            hmc.get_logical_partition.return_value = _lpar(MIXED, partition_id="8")
+
+        hmc.delete_adapter.side_effect = change_after_detach
+    elif fault == "after_power":
         hmc.get_logical_partition.side_effect = [
             detail,
             detail,
@@ -2272,7 +2288,40 @@ async def test_partition_evidence(monkeypatch, fault):
             hmc, MIXED.lower(), system_name_or_uuid="system-a", ownership_override=True
         )
     if fault == "final":
+        assert hmc.delete_adapter.await_count == 6
+    if fault in ("after_power", "final"):
         hmc.submit_job.assert_awaited_once()
     else:
         hmc.submit_job.assert_not_awaited()
     hmc.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", INVALID_UUIDS)
+async def test_partition_evidence_invalid_detail_uuid(monkeypatch, invalid):
+    calls = []
+    hmc = _client()
+    _patch_common(monkeypatch, calls)
+    hmc.list_logical_partitions.return_value = [_lpar(MIXED)]
+    detail = hmc.get_logical_partition.return_value = _lpar(MIXED)
+    detail["Resource"]["PartitionUUID"] = invalid
+    with pytest.raises(HMCError):
+        await decommission_lpar(hmc, MIXED, system_name_or_uuid="system-a")
+    assert not any(call.startswith("authorize:") for call in calls)
+    hmc.submit_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, 7.0])
+async def test_partition_evidence_preview_id(monkeypatch, value):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    row = _lpar(partition_id=str(int(value)))
+    hmc.list_logical_partitions.return_value = [row]
+    hmc.get_logical_partition.return_value = row
+    expected = {"lpar_uuid": LPAR_UUID, "lpar_name": "aix-prod", "partition_id": value}
+    with pytest.raises(HMCError, match="authorized inventory"):
+        await decommission_lpar(
+            hmc, LPAR_UUID, system_name_or_uuid="system-a", expected=expected
+        )
+    hmc.submit_job.assert_not_awaited()
