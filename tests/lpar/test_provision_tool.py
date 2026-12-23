@@ -198,7 +198,7 @@ def persistence(monkeypatch):
 SYSTEM_UUID = "00000000-0000-0000-0000-000000000001"
 LPAR_UUID = "00000000-0000-0000-0000-000000000002"
 VIOS_UUID = "00000000-0000-0000-0000-000000000003"
-ADAPTER_UUID = "adapter-uuid-0001"
+ADAPTER_UUID = "abcdabcd-abcd-abcd-abcd-abcdabcd0001"
 VG_UUID = "vg-uuid-0001"
 VLAN_ID = 100
 
@@ -955,7 +955,15 @@ class SavedApply:
         self.applied: list[tuple] = []
         self.refusal: Exception | None = None
         self.moves_last = True
-        self.adapters = [{"Resource": {"PortVLANID": str(VLAN_ID)}}]
+        self.adapters = [
+            {
+                "UUID": ADAPTER_UUID,
+                "Resource": {
+                    "PortVLANID": str(VLAN_ID),
+                    "MACAddress": "aa:bb:cc:dd:ee:ff",
+                },
+            }
+        ]
         self.mapped = True
 
     async def resource(self, _hmc, _lpar):
@@ -1544,9 +1552,7 @@ def test_provision_passes_caller_token_to_creation(monkeypatch, mock_hmc, saved_
     _mock_preconditions(mock_hmc)
     create_route = _mock_execution_steps(mock_hmc)
     _partitions_after(mock_hmc, create_route, f"{OWNER_STAMP} [caller CHG-9]")
-    result = hmc_provision_lpar(
-        **_provision_args(name="p-lpar", power_on=False, caller_token="CHG-9")
-    )
+    result = hmc_provision_lpar(**_provision_args(power_on=False, caller_token="CHG-9"))
     assert result.resource_created is True
     assert result.ownership_stamped is True
 

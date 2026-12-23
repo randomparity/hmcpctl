@@ -33,7 +33,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
-from live_test import network_mappings, network_rest
+from live_test import network_labels, network_mappings, network_rest
 from live_test.network_rest import REMOTE_FIELDS as _REMOTE_FIELDS
 
 from ..observation import Assertion, CallFailure
@@ -52,7 +52,7 @@ NAME_PREFIX = "hmcpctl-live-"
 #: 16 characters (HSCLC3A4, V10R3 live run 2026-10-06), and the renamed label adds
 #: "-r" to the prefix and 8 hex characters.
 LABEL_PREFIX = "hmcl-"
-#: A port name no VIOS has, for the label negative.
+#: Only probe this name after verifying its absence on the serving VIOS.
 ABSENT_PORT = "fcs9999"
 _READ_FAILED = Assertion("read-failed", False)
 #: The client adapter types ST9 adds and removes on the test partition.
@@ -349,7 +349,6 @@ class _Boundary:
 
 Listing = dict[str, Mapping[str, object]]
 Networks = dict[str, tuple[int, str]]
-Groups = dict[str, dict[str, str]]
 
 
 def _group_member(row: dict[str, str], boundary: _Boundary) -> bool:
@@ -395,13 +394,6 @@ def _csv_rows(text: str, fields: str) -> list[dict[str, str]] | None:
     if not rows or any(len(row) != len(names) for row in rows):
         return None
     return [dict(zip(names, row, strict=True)) for row in rows]
-
-
-def _plain_label(value: str) -> bool:
-    """Whether the label tools accept `value` back, so it can be restored exactly."""
-    return bool(value.strip()) and not any(
-        ord(character) < 0x20 or ord(character) == 0x7F for character in value
-    )
 
 
 def _added_network(
@@ -716,8 +708,7 @@ def _label_probe(
             )
             subject = label
     except HMCError:
-        # An unrepresentable selector cannot prove a device refusal. Leave
-        # the failed call in the results and let the arm restore its state.
+        # An unrepresentable selector cannot prove a device refusal.
         return None
     command = (
         f"labelvios -m {shlex.quote(system)} -o {operation} -l {shlex.quote(label)} "
@@ -928,8 +919,17 @@ class _Arm:
 
     # -- reads ---------------------------------------------------------------
 
-    async def command(self, label: str, cmd: str) -> str | None:
+    async def command(
+        self, label: str, cmd: str, *, keep_lines: bool = False
+    ) -> str | None:
         result = await self.state.call(self.client, "hmc_run_command", cmd=cmd)
+        status, data = result
+        if keep_lines and status == "PASS" and isinstance(data, str):
+            # RunState truncates scalar text. Keep the complete label evidence.
+            self.note(
+                label, "hmc_run_command", (status, data.splitlines(keepends=True))
+            )
+            return data
         text = self.data(label, "hmc_run_command", result)
         return text if isinstance(text, str) else None
 
@@ -974,11 +974,14 @@ class _Arm:
             return storage_placements(listed)
         return _placements(listed)
 
-    async def scsi_rows(self, label: str) -> list[dict[str, str]] | None:
+    async def scsi_rows(
+        self, label: str, *, keep_lines: bool = False
+    ) -> list[dict[str, str]] | None:
         text = await self.command(
             f"vSCSI adapters, {label}",
             f"lshwres -r virtualio --rsubtype scsi --level lpar "
             f"-m {shlex.quote(self.system)} -F {_SCSI_FIELDS}",
+            keep_lines=keep_lines,
         )
         return None if text is None else _csv_rows(text, _SCSI_FIELDS)
 
@@ -1021,46 +1024,114 @@ class _Arm:
             self.mapping_baseline = current
         return self.mapping_baseline == current
 
-    async def fc_labels(self, boundary: _Boundary, label: str) -> dict[str, str] | None:
-        result = await self.state.call(
+    async def label_owner(self, boundary: _Boundary, label: str) -> bool:
+        """Reconcile the saved owner, fresh inventories and serving vSCSI rows."""
+        phase = f"label owners, {label}"
+        system = await self.state.call(
+            self.client, "hmc_get_system", system_name_or_uuid=self.system
+        )
+        client = await self.state.call(
+            self.client,
+            "hmc_get_lpar",
+            system_name_or_uuid=self.system,
+            lpar_name_or_uuid=self.lpar,
+        )
+        lpars = await self.state.call(
+            self.client, "hmc_list_lpars", system_name_or_uuid=self.system
+        )
+        vioses = await self.state.call(
+            self.client, "hmc_list_vios", system_name_or_uuid=self.system
+        )
+        system_data = self.data(phase, "hmc_get_system", system)
+        client_data = self.data(phase, "hmc_get_lpar", client)
+        lpar_data = self.data(phase, "hmc_list_lpars", lpars)
+        vios_data = self.data(phase, "hmc_list_vios", vioses)
+        owners = self.owners
+        if owners is None or self.mapping_baseline is None:
+            return False
+        try:
+            parent = network_rest.system_identity(system_data, self.system)
+            identity = network_rest.client_identity(
+                client_data, self.system, self.system_uuid, self.lpar, boundary.lpar_id
+            )
+            current = network_rest.owners(
+                self.system, self.system_uuid, self.lpar, lpar_data, vios_data
+            )
+            if resource_uuid_key(parent) != resource_uuid_key(self.system_uuid):
+                return False
+            if owners != current or resource_uuid_key(identity) != owners.client:
+                return False
+            if not network_labels.serving_owner(
+                owners, self.mapping_baseline, boundary.vios, boundary.vios_id
+            ):
+                return False
+        except ValueError:
+            return False
+        return await self.serving_vios_matches(boundary, phase, owners)
+
+    async def serving_vios_matches(
+        self, boundary: _Boundary, phase: str, owners: network_rest.Owners
+    ) -> bool:
+        """Both ends of each serving connection must identify the selected VIOS."""
+        rows = await self.scsi_rows(phase, keep_lines=True)
+        known = [(str(number), name) for number, name in owners.server_names.items()]
+        known.append((boundary.lpar_id, self.lpar))
+        if not rows or not _virtual_slots_consistent(rows, known_partitions=known):
+            return False
+        servers = {
+            (row["lpar_id"], row["slot_num"], row["remote_slot_num"])
+            for row in rows
+            if row["adapter_type"] == "server"
+            and row["remote_lpar_id"] == boundary.lpar_id
+        }
+        clients = {
+            (row["remote_lpar_id"], row["remote_slot_num"], row["slot_num"])
+            for row in rows
+            if row["adapter_type"] == "client" and row["lpar_id"] == boundary.lpar_id
+        }
+        return servers == clients and {number for number, _, _ in servers} == {
+            boundary.vios_id
+        }
+
+    async def label_inventory(
+        self, boundary: _Boundary, label: str
+    ) -> network_labels.Inventory | None:
+        ports = await self.state.call(
             self.client,
             "hmc_list_vios_fc_port_labels",
             system_name_or_uuid=self.system,
             vios_name=boundary.vios,
         )
-        data = self.data(
-            f"FC-port labels, {label}", "hmc_list_vios_fc_port_labels", result
+        port_data = self.data(
+            f"FC-port labels, {label}", "hmc_list_vios_fc_port_labels", ports
         )
-        if not isinstance(data, list):
-            return None
-        return {
-            str(row.get("port_name")): str(row.get("port_label") or "")
-            for row in data
-            if isinstance(row, Mapping)
-        }
-
-    async def groups(self, label: str) -> Groups | None:
-        result = await self.state.call(
+        groups = await self.state.call(
             self.client,
             "hmc_list_vios_vfc_group_labels",
             system_name_or_uuid=self.system,
         )
-        data = self.data(
-            f"vFC group labels, {label}", "hmc_list_vios_vfc_group_labels", result
+        group_data = self.data(
+            f"vFC group labels, {label}", "hmc_list_vios_vfc_group_labels", groups
         )
-        if not isinstance(data, list):
+        names = await self.command(
+            f"group names, {label}",
+            f"lslabelvios -r group -m {shlex.quote(self.system)} -F name,resource",
+            keep_lines=True,
+        )
+        if not await self.label_owner(boundary, label) or self.owners is None:
             return None
-        groups: Groups = {}
-        for row in data:
-            if not isinstance(row, dict) or not all(
-                isinstance(value, str) for value in row.values()
-            ):
-                return None
-            name = row.get("name")
-            if not name or not name.strip() or name in groups:
-                return None
-            groups[name] = dict(row)
-        return groups
+        try:
+            rows = network_labels.groups(group_data, self.owners)
+            network_labels.confirm_groups(
+                rows,
+                _csv_rows(names or "", "name,resource"),
+                f"{LABEL_PREFIX}{self.tag}",
+            )
+            return network_labels.ports(
+                port_data, boundary.vios, boundary.vios_id
+            ), rows
+        except (ValueError, TypeError):
+            return None
 
     # -- preconditions -------------------------------------------------------
 
@@ -1797,59 +1868,89 @@ class _Arm:
         )
         return self.note(label, "hmc_remove_vios_fc_port_label", result)
 
-    async def port_label_baseline(
-        self, boundary: _Boundary
-    ) -> tuple[dict[str, str], str, str] | None:
-        """The VIOS's FC-port labels, and the port and label the round trip uses."""
-        baseline = await self.fc_labels(boundary, "baseline")
-        if not baseline:
+    async def label_round_trips(self, boundary: _Boundary) -> None:
+        baseline = await self.label_inventory(boundary, "baseline")
+        name = f"{LABEL_PREFIX}{self.tag}"
+        renamed = f"{name}-r"
+        if baseline is None:
             self.skip(
-                "hmc_set_vios_fc_port_label",
-                f"{boundary.vios}'s FC-port labels could not be read or list no port",
+                "hmc_set_vios_fc_port_label", "unverified label inventories or owners"
             )
-            return None
-        port, original = next(iter(baseline.items()))
-        if original and not _plain_label(original):
-            self.skip(
-                "hmc_set_vios_fc_port_label",
-                f"{port}'s current label cannot be restored exactly",
-            )
-            return None
-        self.baseline(
-            f"{boundary.vios} FC-port labels",
-            lambda: self.fc_labels(boundary, "final"),
-            baseline,
-        )
-        return baseline, port, original
-
-    async def fc_port_label_round_trip(self, boundary: _Boundary) -> None:
-        found = await self.port_label_baseline(boundary)
-        if found is None:
             return
-        baseline, port, original = found
-        test = f"{LABEL_PREFIX}{self.tag}"
-        await self.set_port_label("test label", boundary, test, port)
-        after_set = await self.fc_labels(boundary, "after set")
-        label_set = after_set is not None and after_set.get(port) == test
-        negative = await self.set_port_label("absent port", boundary, test, ABSENT_PORT)
-        if negative == "PASS":
-            await self.remove_port_label("absent port", boundary, ABSENT_PORT)
-        after_negative = await self.fc_labels(boundary, "after absent port")
-        refused = (
-            negative == "REFUSED"
-            and after_negative is not None
-            and after_negative == after_set
+        port = next(iter(baseline[0]), "")
+        affected = (
+            f"inspect VIOS partition {boundary.vios_id} ports {port!r}, {ABSENT_PORT!r} "
+            f"and vFC group labels {name!r}, {renamed!r}"
         )
-        removed = await self.remove_port_label("remove", boundary, port)
-        after_remove = await self.fc_labels(boundary, "after remove")
-        label_removed = (
-            removed == "PASS"
-            and after_remove is not None
-            and not after_remove.get(port)
-        )
-        if original and (after_remove or {}).get(port) != original:
-            await self.set_port_label("restore", boundary, original, port)
-        restored = await self.fc_labels(boundary, "after restore") == baseline
+        guidance = f"compare private owner and label baselines for {boundary.vios!r}"
+        # RunState.record displays only the first 300 characters on failure.
+        if len(f"MANUAL RECOVERY REQUIRED: {affected} ({guidance})") > 300:
+            port = ""
+            affected = f"inspect VIOS partition {boundary.vios_id} label inventories"
+            guidance = "read full identifiers from the private baseline and final rows"
+        restored = True
+        if (
+            not port
+            or ABSENT_PORT in baseline[0]
+            or {name, renamed} & baseline[1].keys()
+            or any(row["port_label"] == name for row in baseline[0].values())
+            or _label_probe(self.system, boundary.vios, name, ABSENT_PORT) is None
+        ):
+            self.skip(
+                "hmc_set_vios_fc_port_label", "unsafe or unavailable label baseline"
+            )
+        else:
+            restored = await self.fc_port_label_round_trip(
+                boundary, baseline, port, name
+            )
+            if restored:
+                restored = await self.group_label_round_trip(
+                    boundary, baseline, name, renamed
+                )
+        final = await self.label_inventory(boundary, "final")
+        for index, title in enumerate(
+            (f"{boundary.vios} FC-port labels", "vFC group labels")
+        ):
+            same = final is not None and final[index] == baseline[index]
+            self.state.record(
+                SUBTASK,
+                f"network baseline compare ({title})",
+                "PASS" if same else "FAIL",
+                None if same else "inspect the baseline and final label inventories",
+            )
+        if not restored or final != baseline:
+            self.manual(affected, guidance)
+
+    async def fc_port_label_round_trip(
+        self,
+        boundary: _Boundary,
+        baseline: network_labels.Inventory,
+        port: str,
+        test: str,
+    ) -> bool:
+        ports, groups = baseline
+        original = ports[port]["port_label"]
+        marked = ports | {port: ports[port] | {"port_label": test}}, groups
+        empty = ports | {port: ports[port] | {"port_label": ""}}, groups
+        status = await self.set_port_label("test label", boundary, test, port)
+        current = await self.label_inventory(boundary, "after set")
+        label_set = status == "PASS" and current == marked
+        refused = label_removed = False
+        if label_set:
+            status = await self.set_port_label(
+                "absent port", boundary, test, ABSENT_PORT
+            )
+            current = await self.label_inventory(boundary, "after absent port")
+            refused = status == "REFUSED" and current == marked
+        if refused:
+            status = await self.remove_port_label("remove", boundary, port)
+            current = await self.label_inventory(boundary, "after remove")
+            label_removed = status == "PASS" and current == empty
+        restored = label_removed
+        if label_removed and original:
+            status = await self.set_port_label("restore", boundary, original, port)
+            current = await self.label_inventory(boundary, "after restore")
+            restored = status == "PASS" and current == baseline
         cleanup = "passed" if restored else "failed"
         self.state.record_verified(
             SUBTASK,
@@ -1864,37 +1965,20 @@ class _Arm:
             cleanup=cleanup,
             data=None,
         )
-        self.state.record_verified(
-            SUBTASK,
-            "hmc_remove_vios_fc_port_label",
-            operation="vios_label.remove_fc_port",
-            scenario="st9-fc-port-label",
-            assertions=[
-                Assertion("label-removed", label_removed),
-                Assertion("labels-equal-baseline", restored),
-            ],
-            cleanup=cleanup,
-            data=None,
-        )
-        if not restored:
-            operation = f"-o s -l {shlex.quote(original)}" if original else "-o r"
-            try:
-                record = build_attribute_record(
-                    [
-                        ("resource", "fcport"),
-                        ("port_name", port),
-                        ("vios_names", boundary.vios),
-                    ]
-                )
-                command = (
-                    f"labelvios -m {shlex.quote(self.system)} {operation} "
-                    f"-i {shlex.quote(record)}"
-                )
-            except (HMCError, ValueError):
-                command = (
-                    f"labelvios {operation} for port {port!r} on {boundary.vios!r}"
-                )
-            self.manual(f"{boundary.vios} {port} label is not its original", command)
+        if refused:
+            self.state.record_verified(
+                SUBTASK,
+                "hmc_remove_vios_fc_port_label",
+                operation="vios_label.remove_fc_port",
+                scenario="st9-fc-port-label",
+                assertions=[
+                    Assertion("label-removed", label_removed),
+                    Assertion("labels-equal-baseline", restored),
+                ],
+                cleanup=cleanup,
+                data=None,
+            )
+        return restored
 
     # -- (e) vFC group label -------------------------------------------------
 
@@ -1925,15 +2009,18 @@ class _Arm:
         return self.note("rename", "hmc_update_vios_vfc_group_label", result)
 
     async def rename_and_remove_group(
-        self, baseline: Groups, group: dict[str, str], renamed: str
+        self,
+        boundary: _Boundary,
+        baseline: network_labels.Inventory,
+        group: dict[str, str],
+        renamed: str,
     ) -> tuple[bool, bool | None]:
-        """Remove only the proven renamed group while the entire inventory agrees."""
-        expected = baseline | {renamed: group | {"name": renamed}}
+        expected = baseline[0], baseline[1] | {renamed: group | {"name": renamed}}
         status = await self.rename_group(group["name"], renamed)
-        current = await self.groups("after rename")
+        current = await self.label_inventory(boundary, "after rename")
         if status != "PASS" or current != expected:
             return False, None
-        if await self.groups("before remove") != expected:
+        if await self.label_inventory(boundary, "before remove") != expected:
             return True, None
         result = await self.state.call(
             self.client,
@@ -1945,35 +2032,35 @@ class _Arm:
             "remove", "hmc_remove_vios_vfc_group_label", result
         ) == "PASS"
 
-    async def group_label_round_trip(self, boundary: _Boundary) -> None:
-        baseline = await self.groups("baseline")
-        name = f"{LABEL_PREFIX}{self.tag}"
-        renamed = f"{name}-r"
-        if baseline is None or {name, renamed} & baseline.keys():
-            self.skip(
-                "hmc_create_vios_vfc_group_label", "the group labels could not be read"
-            )
-            return
-        self.baseline("vFC group labels", lambda: self.groups("final"), baseline)
+    async def group_label_round_trip(
+        self,
+        boundary: _Boundary,
+        baseline: network_labels.Inventory,
+        name: str,
+        renamed: str,
+    ) -> bool:
         created = await self.create_group("create", boundary, name)
-        after_create = await self.groups("after create")
-        group = after_create.get(name) if after_create is not None else None
-        listed = duplicate_refused = False
+        after_create = await self.label_inventory(boundary, "after create")
+        group = after_create[1].get(name) if after_create is not None else None
+        listed = duplicate_refused = restored = False
         renamed_ok = removed = None
         if (
             created == "PASS"
             and group is not None
             and _group_member(group, boundary)
-            and after_create == baseline | {name: group}
+            and after_create == (baseline[0], baseline[1] | {name: group})
         ):
             listed = True
             duplicate = await self.create_group("duplicate", boundary, name)
-            if await self.groups("after duplicate") == after_create:
-                duplicate_refused = duplicate == "REFUSED"
+            current = await self.label_inventory(boundary, "after duplicate")
+            duplicate_refused = duplicate == "REFUSED" and current == after_create
+            if duplicate_refused:
                 renamed_ok, removed = await self.rename_and_remove_group(
-                    baseline, group, renamed
+                    boundary, baseline, group, renamed
                 )
-        restored = removed is not None and await self.groups("after remove") == baseline
+        if removed is not None:
+            current = await self.label_inventory(boundary, "after group remove")
+            restored = removed and current == baseline
         cleanup = "passed" if restored else "failed"
         self.state.record_verified(
             SUBTASK,
@@ -2010,11 +2097,7 @@ class _Arm:
                 cleanup=cleanup,
                 data=None,
             )
-        if not restored:
-            self.manual(
-                f"vFC group labels {name} and {renamed} are unverified",
-                "inspect names and VIOS members against the baseline before removal",
-            )
+        return restored
 
 
 async def mutate_virtual_networking(client: Client, state: RunState) -> None:
@@ -2032,8 +2115,7 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
             await arm.storage_owners()
             await arm.client_round_trip("VirtualSCSIClientAdapter", boundary)
             await arm.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
-            await arm.fc_port_label_round_trip(boundary)
-            await arm.group_label_round_trip(boundary)
+            await arm.label_round_trips(boundary)
     except _Stop:
         arm.skip("remaining round trips", "stopped after a reversal was not confirmed")
     await arm.compare_baselines()

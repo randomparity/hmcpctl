@@ -13,6 +13,7 @@ from test_provision_install import (
     DISK,
     LPAR,
     OPTICAL,
+    PROFILE,
     REQUEST,
     SYSTEM,
     VIOS,
@@ -21,7 +22,7 @@ from test_provision_install import (
     _scsi_mapping,
 )
 
-from hmcpctl.operations.logical import engine
+from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import OperationRequest
 from hmcpctl.operations.logical.models import EffectRecord
 from hmcpctl.operations.logical.store import OperationRefused
@@ -56,6 +57,7 @@ class BootHMC(FakeHMC):
         self.state = "not activated"
         self.extra_mappings: dict[str, list[dict[str, Any]]] = {}
         self.mac_hex = "020000000001"
+        self.adapter = "a0000000-abcd-0000-8000-000000000001".upper()
 
     async def get_logical_partition(self, _lpar: str) -> dict[str, Any]:
         return {"Resource": {"PartitionState": self.state}}
@@ -82,7 +84,7 @@ class BootHMC(FakeHMC):
 
     async def list_adapters(self, _lpar: str, _kind: str) -> list[dict[str, Any]]:
         resource = {"PortVLANID": "100", "MACAddress": self.mac_hex}
-        return [{"UUID": "adapter-1", "Resource": resource}]
+        return [{"UUID": self.adapter, "Resource": resource}]
 
 
 class Boot(Writes):
@@ -119,7 +121,7 @@ class Boot(Writes):
 
     async def power(self, _hmc, _system, lpar, _assessment, **kw) -> dict:
         self.calls.append("power_on")
-        assert lpar == LPAR and kw["partition_profile_uuid"] == "profile-1"
+        assert lpar == LPAR and kw["partition_profile_uuid"] == PROFILE
         if self.power_error is not None:
             raise self.power_error
         self.hmc.state = "starting"
@@ -413,10 +415,13 @@ def test_deferred_pauses_ready_to_boot_and_continuation_boot_powers_on(boot):
     ("change", "problem"),
     [
         (lambda b: setattr(b.hmc, "state", "running"), "not powered off"),
+        (lambda b: b.hmc.move_root_disk(), "root disk"),
         (lambda b: b.hmc.media.clear(), "no longer in the media repository"),
+        (lambda b: b.hmc.groups[1].update(UUID=OTHER_VIOS), "repository"),
         (lambda b: b.hmc.mount(), "not mapped once"),
         (lambda b: b.hmc.optical.clear(), "not mapped once"),
         (lambda b: b.boot.append(["/other"]), "pending boot order differs"),
+        (lambda b: setattr(b.hmc, "adapter", OTHER_VIOS), "adapter"),
         (lambda b: setattr(b.hmc, "mac_hex", "020000000009"), "MAC the media binds"),
         (
             lambda b: b.hmc.extra_mappings.setdefault(OTHER_VIOS, []).append(
@@ -454,6 +459,29 @@ def test_continuation_boot_revalidates_and_never_powers_on_a_changed_partition(
         s.step for s in result_from_record(record).steps if s.status == "skipped"
     ]
     assert skipped[-3:] == ["refcode_baseline", "power_on", "wait_boot_started"]
+
+    boot.calls.clear()
+    resumed = _submit(boot, request=REQUEST, continuation="resume", rid=rid)
+    assert resumed.outcome == "needs_attention"
+    assert not result_from_record(resumed).workflow_completed
+    assert problem in _step(resumed, "revalidate_boot").result
+    assert boot.calls == []
+
+
+def test_resume_reports_ready_again_after_restoring_the_original_mount(boot):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    mount = boot.hmc.optical.pop()
+    refused = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+    assert refused.outcome == "needs_attention"
+    boot.hmc.optical.append(mount)
+    boot.calls.clear()
+
+    resumed = _submit(boot, request=REQUEST, continuation="resume", rid=rid)
+
+    assert resumed.outcome == "ready_to_boot"
+    assert result_from_record(resumed).workflow_completed
+    assert boot.calls == []
 
 
 def test_an_optical_mapping_on_another_vios_is_not_a_disk(boot):
@@ -521,7 +549,7 @@ def test_the_worker_baseline_classifier_always_reads_again():
         effect.kind
     ]
 
-    worker = SimpleNamespace(inline=False)
+    worker = SimpleNamespace(inline=False, partition=(SYSTEM, LPAR))
     verdict = asyncio.run(classifier(worker, effect))  # type: ignore[arg-type]
 
     assert verdict.status == "not_applied"
@@ -637,3 +665,64 @@ def test_the_wait_ends_when_the_calls_own_wait_does(boot, monkeypatch):
     )
 
     assert windows == [10.0]
+
+
+@pytest.mark.parametrize("current", [PROFILE.upper(), OTHER_VIOS, "invalid"])
+def test_boot_only_uses_the_profile_confirmed_by_name(boot, current):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    boot.profile_uuid = current
+
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    if current == PROFILE.upper():
+        assert boot.calls.count("power_on") == 1
+    else:
+        assert "power_on" not in boot.calls
+        assert record.outcome == "needs_attention"
+        steps = {s["step"]: s["status"] for s in record.result["steps"]}
+        assert steps["profile_readback"] == "error"
+
+
+@pytest.mark.parametrize("group", [REQUEST.storage.vg_uuid.upper(), OTHER_VIOS])
+def test_boot_requires_consistent_group_link(boot, group, monkeypatch):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    servers = asyncio.run(boot.hmc.list_vios(SYSTEM))
+    mappings = servers[0]["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
+    mappings[0]["Storage"]["VirtualDisk"]["VolumeGroup"] = {
+        "rel": "related",
+        "href": f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}/VolumeGroup/{group}",
+    }
+
+    async def inventory(_system):
+        return servers
+
+    monkeypatch.setattr(boot.hmc, "list_vios", inventory)
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    assert boot.calls.count("power_on") == int(group != OTHER_VIOS)
+    if group == OTHER_VIOS:
+        assert record.outcome == "needs_attention"
+        assert result_from_record(record).workflow_completed is False
+
+
+def test_rejected_mount_target_cannot_reuse_the_ready_result(boot):
+    rid = f"boot-{next(_IDS)}"
+    first = _submit(boot, request=REQUEST, rid=rid)
+    assert first.outcome == "ready_to_boot"
+    assert result_from_record(first).workflow_completed is True
+    with store.session() as conn, store.write_transaction(conn):
+        conn.execute(
+            "UPDATE effects SET target=? WHERE operation_id=? AND key='mount'",
+            (f"lpar:{OTHER_VIOS}", first.operation_id),
+        )
+    boot.calls.clear()
+
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    assert record.outcome == "needs_attention"
+    assert boot.calls == []
+    result = result_from_record(record)
+    assert result.workflow_completed is False
+    assert result.warnings == record.warnings

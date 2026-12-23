@@ -377,6 +377,15 @@ def _installer_inventory(router, image, fault):
     )
 
 
+def _installer_adapter(mock_hmc):
+    adapter = entry(
+        "ClientNetworkAdapter",
+        OTHER,
+        "<PortVLANID>100</PortVLANID><MACAddress>020000000001</MACAddress>",
+    )
+    mock_hmc.get(PART + "/ClientNetworkAdapter").respond(200, text=feed(adapter))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault",
@@ -417,12 +426,7 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
         document = document.replace(SYSTEM, OTHER)
     mock_hmc.get(PART).respond(200, text=document, headers={"ETag": "one"})
     mock_hmc.get(PART + "?group=Advanced").respond(200, text=document)
-    adapter = entry(
-        "ClientNetworkAdapter",
-        OTHER,
-        "<PortVLANID>100</PortVLANID><MACAddress>020000000001</MACAddress>",
-    )
-    mock_hmc.get(PART + "/ClientNetworkAdapter").respond(200, text=feed(adapter))
+    _installer_adapter(mock_hmc)
     monkeypatch.setattr(provision, "list_lpar_refcodes", AsyncMock(return_value=[]))
     put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
     install = dataclasses.replace(
@@ -449,7 +453,15 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
                 )
 
             await add("disk", {"device_id": "disk-one", "disk_inventory": original})
-            await add("network", {"mac": "02:00:00:00:00:01"})
+            await add("network", {"mac": "02:00:00:00:00:01", "adapter_uuid": OTHER})
+            await add(
+                "upload",
+                {
+                    "vg_uuid": GROUP,
+                    "vios_uuid": VIOS,
+                    "media_name": provision.media_name_for(ctx.operation_id),
+                },
+            )
             await add(
                 "mount",
                 {
@@ -1794,10 +1806,16 @@ async def _upload_only(hmc, router, install, visible):
 
         await add("create", {"lpar_uuid": LPAR, "name": "lpar"}, "system:" + SYSTEM)
         await add("stamp", {"owner": "agent"})
-        await add("network", {"mac": install.adapters.mac})
+        await add("network", {"mac": install.adapters.mac, "adapter_uuid": OTHER})
         await add(
             "disk",
-            {"disk_name": "work", "device_id": "disk-one", "disk_inventory": proof},
+            {
+                "disk_name": "work",
+                "device_id": "disk-one",
+                "disk_inventory": proof,
+                "vios_uuid": VIOS,
+                "vg_uuid": GROUP,
+            },
             "vios:" + VIOS,
         )
         await add("storage", {"storage_name": "work", "vios_uuid": VIOS})
@@ -1821,6 +1839,7 @@ async def test_same_name_upload_recovery(mock_hmc, monkeypatch, outcome):
     from hmcpctl import api
 
     fleet(mock_hmc, monkeypatch)
+    _installer_adapter(mock_hmc)
     owned = PARTITION.replace(
         "</LogicalPartition>",
         "<Description>[hmcpctl owner:agent created:2026-01-01]</Description></LogicalPartition>",
@@ -2066,7 +2085,7 @@ async def test_decommission_power_barrier(mock_hmc, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["disk", "storage"])
-@pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.parametrize("valid", [True, False, "wrong_kind"])
 async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
     fleet(mock_hmc, monkeypatch)
     mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
@@ -2089,6 +2108,8 @@ async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
             raise TimeoutError
 
         target = "vios:" + VIOS if key == "disk" else "lpar:" + LPAR
+        if valid == "wrong_kind":
+            target = "system:" + target.partition(":")[2]
         await ctx.effect(key, provision.EFFECT_KINDS[key], target, submitted)
 
     prior = engine.submit(_REQUEST, lost)
@@ -2103,7 +2124,7 @@ async def test_provision_storage_proof(mock_hmc, monkeypatch, key, valid):
         )
         assert (resumed.outcome, resumed.effects[0].status) == (
             ("completed", "applied")
-            if valid and key == "storage"
+            if valid is True and key == "storage"
             else ("needs_attention", "uncertain")
         )
 
@@ -2266,7 +2287,13 @@ async def test_provision_boot_observation(mock_hmc, monkeypatch, boot):
             "create", {"lpar_uuid": LPAR, "name": install.name}, "system:" + SYSTEM
         )
         await add("stamp", {"owner": "agent"})
-        await add("profile", {"profile_uuid": "profile"})
+        await add(
+            "profile",
+            {"profile_uuid": PROFILE},
+            provision.profile_write.target_by_name(
+                LPAR, provision.profile_name_for(ctx.operation_id)
+            ),
+        )
         await add("refcode_baseline", old)
         await add("power_on", {"job_id": "J1"})
         return engine.BodyResult("needs_attention")
