@@ -20,13 +20,13 @@ both switch placements, Location and Content-Location, in either order.
 
 | Evidence | Rule |
 | --- | --- |
-| Parent | Require one parent per feed or entry. |
+| Parent | Supplied parents in the same feed or entry must agree. |
 | SELF, edit, resource alternate | Pair these subjects with that context's explicit parent. |
 | Feed subject collection | Compare owners with peers and parent locally. |
 | Related collection, switch or other member | Keep only its own claims. |
 | Kind and member | Compare supplied and paired owners throughout the response. |
 | Shorthand with a declared role | Require one assignment per shorthand destination. |
-| Generic duplicate of assigned qualified shorthand | Keep its assignment. |
+| Generic duplicate of assigned qualified shorthand | Keep its assignment and require a compatible child role. |
 | Other untyped shorthand for a known UUID | Require exactly one compatible role. |
 | No relevant declarations | Preserve unrelated references without inventing a role. |
 
