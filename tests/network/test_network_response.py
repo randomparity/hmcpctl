@@ -426,3 +426,143 @@ async def test_captured_feed(mock_hmc):
     async with HMCClient(make_config()) as client:
         result = await client.list_virtual_networks(path.split("/")[-2])
     assert len(result) == 2 and result == parse_feed(response.content)
+
+
+def _uri_response(family, source, href):
+    link = f'<link rel="edit" type="text/xml" href="{href}"/>'
+    association = (
+        f'<AssociatedSwitch href="{href}"/>'
+        if family == NETWORK
+        else f"<AssociatedVirtualSwitch>{link}</AssociatedVirtualSwitch>"
+    )
+    entry = _entry(family, association if source == "switch" else "")
+    if source == "entry":
+        entry = entry.replace("</entry>", link + "</entry>")
+    body = FEED + (link if source == "feed" else "") + entry + "</feed>"
+    headers = [(source, href)] if "Location" in source else []
+    return httpx.Response(200, headers=headers, text=body)
+
+
+def _check_uri_error(error, method, family, code):
+    assert f"{method} /rest/api/uom/" in str(error)
+    assert f"/{PARENT}/{family} response" in str(error)
+    assert error.status_code == code and error.body is None
+    assert "marker" not in "".join(traceback.format_exception(error))
+    cause = error.__cause__
+    assert isinstance(cause, ValueError)
+    assert error.__context__ is cause
+    assert cause.__cause__ is cause.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "source", ["feed", "entry", "switch", "Location", "Content-Location"]
+)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "1foo:marker/..",
+        "/marker|/..",
+        "/marker[/..",
+        "/marker%xy/..",
+        "https://[marker]",
+        "https://host:marker",
+        "?marker|",
+        "#marker%",
+    ],
+)
+async def test_invalid_uri(mock_hmc, family, method, source, bad):
+    from hmcpctl.client import _network_response as boundary
+
+    href = bad + f"/{family}/{MEMBER}"
+    response = _uri_response(family, source, href)
+    with (
+        patch.object(boundary, "flatten", wraps=boundary.flatten) as project,
+        pytest.raises(HMCError) as error,
+    ):
+        await _call(mock_hmc, method, family, response)
+    _check_uri_error(error.value, method, family, 200)
+    assert not project.called and len(mock_hmc.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "source", ["feed", "entry", "switch", "Location", "Content-Location"]
+)
+@pytest.mark.parametrize(
+    "prefix", ["./1foo:marker/..", "/docs/..", "https://example.test", "/a//.."]
+)
+async def test_allowed_uri(mock_hmc, family, method, source, prefix):
+    kind = "VirtualSwitch" if source == "switch" else family
+    response = _uri_response(family, source, f"{prefix}/{kind}/{MEMBER}")
+    result = await _call(mock_hmc, method, family, response)
+    rows = parse_feed(response.content)
+    assert result == (rows if method == "GET" else rows[0])
+    assert len(mock_hmc.calls) == 3
+
+
+@pytest.mark.parametrize("header", ["Location", "Content-Location"])
+async def test_empty_uri_reply(mock_hmc, family, header):
+    response = httpx.Response(
+        201, headers=[(header, "/" + MEMBER), (header, "//[marker]")]
+    )
+    with pytest.raises(HMCError) as error:
+        await _call(mock_hmc, "PUT", family, response)
+    _check_uri_error(error.value, "PUT", family, 201)
+    assert len(mock_hmc.calls) == 3
+
+
+@pytest.mark.parametrize("fragment", ["#", "#marker"])
+async def test_content_location_fragment(mock_hmc, family, fragment):
+    response = httpx.Response(
+        201, headers={"Content-Location": "/" + MEMBER + fragment}
+    )
+    with pytest.raises(HMCError) as error:
+        await _call(mock_hmc, "PUT", family, response)
+    _check_uri_error(error.value, "PUT", family, 201)
+    assert len(mock_hmc.calls) == 3
+
+
+async def test_uri_sources(mock_hmc, method, family):
+    from hmcpctl.client import _network_response as boundary
+
+    response = _uri_response(family, "switch", f"./VirtualSwitch//{MEMBER}#info")
+    response.headers.update(
+        [("Location", MEMBER + "#info"), ("Content-Location", "../" + MEMBER + "%23")]
+    )
+    refs = []
+    collect = boundary._references
+
+    def capture(raw, root):
+        refs.extend(collect(raw, root))
+        return refs
+
+    with patch.object(boundary, "_references", side_effect=capture) as check:
+        await _call(mock_hmc, method, family, response)
+    _, root = check.call_args.args
+    assert [name for name, _ in refs[:2]] == ["location", "content-location"]
+    assert [node for node, _ in refs[2:]] == [
+        node for node in root.iter() if "href" in node.attrib
+    ]
+    assert [value.raw for _, value in refs[:2]] == [
+        MEMBER + "#info",
+        "../" + MEMBER + "%23",
+    ]
+    assert refs[-1][1].supplied.path == f"./VirtualSwitch//{MEMBER}"
+    assert refs[-1][1].resolved.path.endswith(f"/{PARENT}/VirtualSwitch//{MEMBER}")
+
+
+@pytest.mark.parametrize("header", ["Location", "Content-Location"])
+async def test_empty_header_reference(mock_hmc, family, method, header):
+    response = (
+        _uri_response(family, header, "")
+        if method == "GET"
+        else httpx.Response(201, headers={header: ""})
+    )
+    result = await _call(mock_hmc, method, family, response)
+    assert result == (parse_feed(response.content) if method == "GET" else None)
+    assert len(mock_hmc.calls) == 3
+
+
+@pytest.mark.parametrize("source", ["feed", "entry", "switch"])
+async def test_empty_xml_reference(mock_hmc, family, method, source):
+    with pytest.raises(HMCError, match="Unsupported"):
+        await _call(mock_hmc, method, family, _uri_response(family, source, ""))

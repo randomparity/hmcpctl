@@ -8,6 +8,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 import httpx
 
 from hmcpctl._api_xml import _INVALID, _entry, _root, flatten
+from hmcpctl.client._network_uri import Reference, reference
 from hmcpctl.client._response_text import _parameters, observed_payload
 from hmcpctl.client.core import MEDIA_UOM, _typed_get_body
 from hmcpctl.client.volume_group_inventory import _ATOM, _UOM, _guarded_feed, _one
@@ -306,6 +307,23 @@ def _entries(
     return pairs
 
 
+def _references(
+    response: httpx.Response, root: Element | None
+) -> list[tuple[str | Element, Reference]]:
+    base = response.request.url
+    found: list[tuple[str | Element, Reference]] = []
+    for name, value in response.headers.multi_items():
+        if name == "content-location" and "#" in value:
+            raise ValueError("Fragment in network Content-Location")
+        if name in {"location", "content-location"}:
+            found.append((name, reference(value, base)))
+    if root is not None:
+        for node in root.iter():
+            if node.tag in {_ATOM + "link", _UOM + "AssociatedSwitch", _UOM + "link"}:
+                found.append((node, reference(node.attrib["href"], base)))
+    return found
+
+
 def rows(
     response: httpx.Response, kind: str, *, allow_empty: bool = False
 ) -> list[dict[str, Any]]:
@@ -320,6 +338,7 @@ def rows(
     try:
         root = _root(observed_payload(response, path)) if response.content else None
         pairs = _validate(response, root, kind)
+        _references_for_response = _references(response, root)
     except (*_INVALID, HMCError) as exc:
         # The shared observation decoder labels errors as GET even on creation.
         cause = exc.__cause__ if isinstance(exc, HMCError) else exc
