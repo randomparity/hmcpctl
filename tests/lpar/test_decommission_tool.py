@@ -15,6 +15,7 @@ from xml.etree.ElementTree import Element, SubElement, fromstring, tostring
 import httpx
 import pytest
 from conftest import assert_only_these_client_methods_used
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
 from hmcpctl.audit import sink as audit_sink
 from hmcpctl.config import HMCConfig
@@ -165,6 +166,34 @@ def _adapter_feed(adapter_type: str, adapters: list[dict[str, object]]) -> str:
     return tostring(root, encoding="unicode")
 
 
+async def partition_response(hmc, path, arguments):
+    atom = "{http://www.w3.org/2005/Atom}"
+    uom = "{http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/}"
+    feed = Element(atom + "feed")
+    listing = "system_uuid" in arguments
+    rows = (
+        await hmc.list_logical_partitions(arguments["system_uuid"])
+        if listing
+        else [await hmc.get_logical_partition(arguments["lpar_uuid"])]
+    )
+    for row in rows:
+        entry = SubElement(feed, atom + "entry")
+        SubElement(entry, atom + "id").text = row.get("UUID")
+        resource = SubElement(
+            SubElement(entry, atom + "content"), uom + "LogicalPartition"
+        )
+        for key, value in row["Resource"].items():
+            if isinstance(value, dict):
+                SubElement(resource, uom + key, value)
+            else:
+                SubElement(resource, uom + key).text = str(value)
+    return httpx.Response(
+        200,
+        text=tostring(feed if listing else feed[0], encoding="unicode"),
+        request=httpx.Request("GET", hmc._rest_base_url + path),
+    )
+
+
 def _client(*, complete: bool = True) -> AsyncMock:
     hmc = AsyncMock()
     hmc.list_logical_partitions.return_value = [_lpar()]
@@ -204,7 +233,11 @@ def _client(*, complete: bool = True) -> AsyncMock:
         return adapters[adapter_type]
 
     hmc.list_adapters.side_effect = list_adapters
-    hmc._uom_headers = Mock(side_effect=lambda kind: {"Accept": kind})
+    hmc._rest_base_url = "https://hmc.test"
+    hmc._system_summaries.return_value = [
+        {"UUID": SYSTEM_UUID, "State": "operating", "SystemName": "system-a"}
+    ]
+    hmc._uom_headers = Mock(side_effect=lambda kind, **_: {"Accept": kind})
 
     async def adapter_request(method, path, *, headers, uuid_path_arguments):
         assert method == "GET" and uuid_path_arguments == {
@@ -215,7 +248,17 @@ def _client(*, complete: bool = True) -> AsyncMock:
         entries = await hmc.list_adapters(uuid_path_arguments["parent_uuid"], kind)
         return httpx.Response(200, text=_adapter_feed(kind, entries))
 
-    hmc._request_with_uuid_path_arguments.side_effect = adapter_request
+    hmc.adapter_request.side_effect = adapter_request
+
+    async def request(method, path, *, headers, uuid_path_arguments):
+        assert method == "GET"
+        if headers["Accept"] == "LogicalPartition":
+            return await partition_response(hmc, path, uuid_path_arguments)
+        return await hmc.adapter_request(
+            method, path, headers=headers, uuid_path_arguments=uuid_path_arguments
+        )
+
+    hmc._request_with_uuid_path_arguments.side_effect = request
     hmc.list_vios.return_value = [
         {"UUID": VIOS_UUID, "Resource": {"PartitionName": "vios1"}}
     ]
@@ -244,19 +287,12 @@ def _patch_common(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
         assert hmc is not None
         return SYSTEM_UUID
 
-    async def resolve_names(
-        hmc, system_uuid: str, fallback: str, lpar_uuid: str
-    ) -> tuple[str, str]:
-        calls.append(f"resolve_names:{system_uuid}:{fallback}:{lpar_uuid}")
-        return ("system-a", "aix-prod")
-
     async def authorize(
         hmc, system_name: str, lpar_name: str, *, ownership_override: bool = False
     ) -> None:
         calls.append(f"authorize:{system_name}:{lpar_name}:{ownership_override}")
 
     monkeypatch.setattr(ops, "resolve_system_uuid", resolve_system_uuid)
-    monkeypatch.setattr(ops, "resolve_lpar_ownership_names", resolve_names)
     monkeypatch.setattr(
         ops, "authorize_decommission_lpar_ownership_snapshot", authorize
     )
@@ -346,7 +382,7 @@ async def test_decommission_rejects_uuid_outside_selected_system(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hmc = _client()
-    hmc.list_logical_partitions.return_value = [_lpar(uuid="other-uuid")]
+    hmc.list_logical_partitions.return_value = [_lpar(uuid=VIOS_UUID)]
     authorize = AsyncMock()
 
     from hmcpctl.operations.lpar.decommission import core as ops
@@ -365,18 +401,27 @@ async def test_decommission_rejects_uuid_outside_selected_system(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hmc_uuid", VALID_UUIDS)
 async def test_decommission_resolves_uuid_case_insensitively(
     monkeypatch: pytest.MonkeyPatch,
+    hmc_uuid: str,
 ) -> None:
     calls: list[str] = []
-    hmc_uuid = "abcdefab-cdef-abcd-efab-cdefabcdefab"
     hmc = _client()
     hmc.list_logical_partitions.return_value = [_lpar(uuid=hmc_uuid)]
-    hmc.get_logical_partition.return_value = _lpar(uuid=hmc_uuid)
+    hmc.get_logical_partition.return_value = _lpar(uuid=hmc_uuid.swapcase())
     _patch_common(monkeypatch, calls)
 
     result = await decommission_lpar(
-        hmc, hmc_uuid.upper(), dry_run=True, system_name_or_uuid="system-a"
+        hmc,
+        hmc_uuid.upper(),
+        dry_run=True,
+        system_name_or_uuid="system-a",
+        expected={
+            "lpar_uuid": hmc_uuid.lower(),
+            "lpar_name": "aix-prod",
+            "partition_id": 7,
+        },
     )
 
     assert result.lpar_uuid == hmc_uuid
@@ -525,7 +570,6 @@ async def test_decommission_refuses_when_vios_storage_detail_is_unavailable(
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a:{LPAR_UUID}",
         "authorize:system-a:aix-prod:False",
     ]
 
@@ -652,7 +696,6 @@ async def test_decommission_dry_run_inventories_without_mutating(
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a:{LPAR_UUID}",
         "authorize:system-a:aix-prod:False",
     ]
     hmc.submit_job.assert_not_awaited()
@@ -673,11 +716,6 @@ async def test_decommission_enforces_ownership_even_for_dry_run(
     from hmcpctl.operations.lpar.decommission import core as ops
 
     monkeypatch.setattr(ops, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID))
-    monkeypatch.setattr(
-        ops,
-        "resolve_lpar_ownership_names",
-        AsyncMock(return_value=("system-a", "aix-prod")),
-    )
     monkeypatch.setattr(
         ops,
         "authorize_decommission_lpar_ownership_snapshot",
@@ -722,11 +760,6 @@ async def test_decommission_override_reads_and_reports_both_ownership_snapshots(
     from hmcpctl.operations.lpar.decommission import core as ops
 
     monkeypatch.setattr(ops, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID))
-    monkeypatch.setattr(
-        ops,
-        "resolve_lpar_ownership_names",
-        AsyncMock(return_value=("system-a", "aix-prod")),
-    )
     descriptions = AsyncMock(
         side_effect=(
             "[hmcpctl owner:bob created:2026-08-14]",
@@ -758,11 +791,6 @@ async def test_decommission_revalidates_changed_owner_before_mutation(
     from hmcpctl.operations.lpar.decommission import core as ops
 
     monkeypatch.setattr(ops, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID))
-    monkeypatch.setattr(
-        ops,
-        "resolve_lpar_ownership_names",
-        AsyncMock(return_value=("system-a", "aix-prod")),
-    )
     descriptions = AsyncMock(
         side_effect=(
             "[hmcpctl owner:alice created:2026-08-14]",
@@ -876,7 +904,6 @@ async def test_decommission_runs_power_off_adapter_delete_and_lpar_delete_in_ord
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a:{LPAR_UUID}",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
         "submit_job",
@@ -931,7 +958,6 @@ async def test_decommission_marks_already_off_lpar_without_power_job(
     hmc.wait_for_job_entry.assert_not_awaited()
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a:{LPAR_UUID}",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
         "get_state",
@@ -1150,7 +1176,6 @@ async def test_decommission_stops_after_first_adapter_failure(
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a:{LPAR_UUID}",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
@@ -1194,10 +1219,12 @@ async def test_decommission_dry_run_makes_no_unclassified_call(
         hmc,
         frozenset(
             {
+                "_system_summaries",  # GET: unique system name for ownership
                 "list_logical_partitions",  # read: find the partition on the system
                 "get_logical_partition",  # read: its current state and attributes
                 "list_adapters",  # synthetic remote adapter service
                 "_request_with_uuid_path_arguments",  # GET: complete four-kind inventory
+                "adapter_request",
                 "_uom_headers",  # pure: typed read headers
                 "list_vios",  # read: every VIOS on the system
                 "get_vios_storage_detail",  # read: each VIOS's storage mappings
@@ -1732,7 +1759,7 @@ async def test_decommission_refresh_rejects_unverified_inventory(monkeypatch, fa
     hmc = _client()
     _patch_common(monkeypatch, [])
     detached = False
-    original_request = hmc._request_with_uuid_path_arguments.side_effect
+    original_request = hmc.adapter_request.side_effect
 
     async def mapping(*_args):
         nonlocal detached
@@ -1780,7 +1807,7 @@ async def test_decommission_refresh_rejects_unverified_inventory(monkeypatch, fa
         return httpx.Response(200, text=tostring(root, encoding="unicode"))
 
     hmc.delete_storage_mapping.side_effect = mapping
-    hmc._request_with_uuid_path_arguments.side_effect = request
+    hmc.adapter_request.side_effect = request
     if fault == "owner":
 
         async def authorize(*_args, **_kwargs):
@@ -1882,8 +1909,8 @@ async def test_initial_raw_adapter_inventory_fails_before_first_mutation(
         else:
             SubElement(root, "{urn:unknown}entry")
         response = httpx.Response(200, text=tostring(root, encoding="unicode"))
-    hmc._request_with_uuid_path_arguments.return_value = response
-    hmc._request_with_uuid_path_arguments.side_effect = None
+    hmc.adapter_request.return_value = response
+    hmc.adapter_request.side_effect = None
     with pytest.raises((ValueError, HMCError)):
         await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
     hmc.submit_job.assert_not_awaited()
@@ -1896,11 +1923,11 @@ async def test_initial_raw_adapter_inventory_fails_before_first_mutation(
 async def test_exact_empty_204_adapter_feed_is_complete(monkeypatch):
     hmc = _client()
     _patch_common(monkeypatch, [])
-    hmc._request_with_uuid_path_arguments.side_effect = None
-    hmc._request_with_uuid_path_arguments.return_value = httpx.Response(204)
+    hmc.adapter_request.side_effect = None
+    hmc.adapter_request.return_value = httpx.Response(204)
     result = await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
     assert result.workflow_completed and result.resource_deleted
-    assert hmc._request_with_uuid_path_arguments.await_count == 8
+    assert hmc.adapter_request.await_count == 8
     hmc.delete_adapter.assert_not_awaited()
 
 
@@ -1921,7 +1948,7 @@ async def test_refresh_metadata_cannot_hide_existing_adapter(monkeypatch, hidden
         nonlocal detached
         detached = True
 
-    original_request = hmc._request_with_uuid_path_arguments.side_effect
+    original_request = hmc.adapter_request.side_effect
 
     async def request(method, path, **kwargs):
         response = await original_request(method, path, **kwargs)
@@ -1939,7 +1966,7 @@ async def test_refresh_metadata_cannot_hide_existing_adapter(monkeypatch, hidden
 
     hmc.list_adapters.side_effect = inventory
     hmc.delete_storage_mapping.side_effect = detach
-    hmc._request_with_uuid_path_arguments.side_effect = request
+    hmc.adapter_request.side_effect = request
     result = await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
     assert detached  # Actual canonical mapping phase was reached.
     assert not result.workflow_completed and not result.resource_deleted
@@ -1957,7 +1984,7 @@ async def test_adapter_feed_preserves_native_metadata_and_person_fields(monkeypa
 
     hmc = _client()
     _patch_common(monkeypatch, [])
-    original_request = hmc._request_with_uuid_path_arguments.side_effect
+    original_request = hmc.adapter_request.side_effect
 
     async def request(method, path, **kwargs):
         response = await original_request(method, path, **kwargs)
@@ -1973,7 +2000,7 @@ async def test_adapter_feed_preserves_native_metadata_and_person_fields(monkeypa
             SubElement(author, atom + "email").text = "synthetic@example.test"
         return httpx.Response(200, text=tostring(root, encoding="unicode"))
 
-    hmc._request_with_uuid_path_arguments.side_effect = request
+    hmc.adapter_request.side_effect = request
     result = await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
     assert result.workflow_completed and result.resource_deleted
     assert hmc.delete_adapter.await_count == 6
@@ -2168,3 +2195,186 @@ async def test_storage_inventory_preserves_fatal_tls_without_followup_reads(meth
     assert caught.value is failure
     getattr(hmc, method).assert_awaited_once()
     assert hmc.mock_calls[-1][0] == method
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "duplicate",
+        "name",
+        "parent",
+        "detail",
+        "number",
+        "alias",
+        "reread",
+        "duplicate_id",
+        "bad_id",
+        "system",
+        "after_power",
+        "final",
+    ],
+)
+async def test_partition_evidence(monkeypatch, fault):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    rows = hmc.list_logical_partitions.return_value = [_lpar(MIXED)]
+    detail = hmc.get_logical_partition.return_value = _lpar(MIXED)
+    if fault == "duplicate":
+        rows.append(_lpar(MIXED.upper(), name="other"))
+    elif fault == "alias":
+        rows.append(_lpar(LPAR_UUID, partition_id="8"))
+    elif fault == "system":
+        hmc._system_summaries.return_value[0]["SystemName"] = "System-A"
+    elif fault == "duplicate_id":
+        rows.append(_lpar(LPAR_UUID, name="other"))
+    elif fault == "bad_id":
+        rows[0]["Resource"]["PartitionID"] = "+1"
+    elif fault == "final":
+
+        async def change_after_detach(*_args):
+            hmc.get_logical_partition.return_value = _lpar(MIXED, partition_id="8")
+
+        hmc.delete_adapter.side_effect = change_after_detach
+    elif fault == "after_power":
+        hmc.get_logical_partition.side_effect = [
+            detail,
+            detail,
+            _lpar(MIXED, partition_id="8"),
+        ]
+    elif fault == "parent":
+        rows[0]["Resource"]["AssociatedManagedSystem"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{VIOS_UUID}",
+            "rel": "related",
+        }
+    elif fault == "detail":
+        detail["UUID"] = LPAR_UUID
+    elif fault == "name":
+        detail["Resource"]["PartitionName"] = "AIX-prod"
+    elif fault == "number":
+        detail["Resource"]["PartitionID"] = "8"
+    else:
+        hmc.get_logical_partition.side_effect = [detail, _lpar(LPAR_UUID)]
+    with pytest.raises((ValueError, HMCError)):
+        await decommission_lpar(
+            hmc, MIXED.lower(), system_name_or_uuid="system-a", ownership_override=True
+        )
+    if fault == "final":
+        assert hmc.delete_adapter.await_count == 6
+    if fault in ("after_power", "final"):
+        hmc.submit_job.assert_awaited_once()
+    else:
+        hmc.submit_job.assert_not_awaited()
+    hmc.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", INVALID_UUIDS)
+async def test_partition_evidence_invalid_detail_uuid(monkeypatch, invalid):
+    calls = []
+    hmc = _client()
+    _patch_common(monkeypatch, calls)
+    hmc.list_logical_partitions.return_value = [_lpar(MIXED)]
+    detail = hmc.get_logical_partition.return_value = _lpar(MIXED)
+    detail["Resource"]["PartitionUUID"] = invalid
+    with pytest.raises(HMCError):
+        await decommission_lpar(hmc, MIXED, system_name_or_uuid="system-a")
+    assert not any(call.startswith("authorize:") for call in calls)
+    hmc.submit_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, 7.0])
+async def test_partition_evidence_preview_id(monkeypatch, value):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    row = _lpar(partition_id=str(int(value)))
+    hmc.list_logical_partitions.return_value = [row]
+    hmc.get_logical_partition.return_value = row
+    expected = {"lpar_uuid": LPAR_UUID, "lpar_name": "aix-prod", "partition_id": value}
+    with pytest.raises(HMCError, match="authorized inventory"):
+        await decommission_lpar(
+            hmc, LPAR_UUID, system_name_or_uuid="system-a", expected=expected
+        )
+    hmc.submit_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["listing", "last_listing", "duplicate", "attribute", "last_detail"]
+)
+async def test_partition_number_evidence(monkeypatch, fault):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    request = hmc._request_with_uuid_path_arguments.side_effect
+
+    async def empty_vios(method, path, **kwargs):
+        if kwargs["headers"]["Accept"] == "VirtualIOServer":
+            return httpx.Response(
+                200,
+                text='<feed xmlns="http://www.w3.org/2005/Atom"/>',
+                request=httpx.Request("GET", hmc._rest_base_url + path),
+            )
+        return await request(method, path, **kwargs)
+
+    async def listing(_system):
+        if fault == "attribute":
+            row = _lpar()
+            row["Resource"]["PartitionID"] = {"text": TARGET_PARTITION_ID}
+            return [row]
+        if fault == "listing" and hmc.list_logical_partitions.await_count > 1:
+            return [_lpar(partition_id="8")]
+        if hmc.delete_adapter.await_count:
+            if fault == "last_listing":
+                return [_lpar(partition_id="8")]
+            if fault == "duplicate":
+                return [_lpar(), _lpar(VIOS_UUID, name="other")]
+        return [_lpar()]
+
+    async def detail(_uuid):
+        row = _lpar()
+        if fault == "last_detail" and hmc.delete_adapter.await_count:
+            row["Resource"]["PartitionID"] = {"text": TARGET_PARTITION_ID}
+        return row
+
+    hmc._request_with_uuid_path_arguments.side_effect = empty_vios
+    hmc.list_logical_partitions.side_effect = listing
+    hmc.get_logical_partition.side_effect = detail
+    with pytest.raises(HMCError):
+        await decommission_lpar(
+            hmc,
+            LPAR_UUID,
+            system_name_or_uuid="system-a",
+            strict=fault in ("listing", "last_listing", "duplicate"),
+            ownership_override=True,
+        )
+    if fault in ("listing", "attribute"):
+        hmc.submit_job.assert_not_awaited()
+    else:
+        assert hmc.delete_adapter.await_count == 6
+    hmc.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_read", [False, True])
+async def test_decommission_requires_unique_system_name(monkeypatch, after_read):
+    hmc = _client()
+    hmc.config = HMCConfig.from_mapping({"host": "h", "agent_id": "alice"})
+    systems = hmc._system_summaries.return_value
+    hmc.list_system_summaries.return_value = systems
+    duplicate = {**systems[0], "UUID": VIOS_UUID}
+    if not after_read:
+        systems.append(duplicate)
+
+    async def description(*args, **kwargs):
+        if after_read:
+            systems.append(duplicate)
+        return ""
+
+    read = AsyncMock(side_effect=description)
+    monkeypatch.setattr("hmcpctl.operations.lpar.ownership.get_lpar_description", read)
+    with pytest.raises(ValueError, match="Ambiguous managed-system name"):
+        await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid=SYSTEM_UUID)
+    assert read.await_count == int(after_read)
+    hmc.submit_job.assert_not_awaited()
+    hmc.delete_logical_partition.assert_not_awaited()
