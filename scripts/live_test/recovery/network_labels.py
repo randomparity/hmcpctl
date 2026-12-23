@@ -205,23 +205,31 @@ def _skip_sequence(inputs, vios):
     start = records[0][0]
     if [(i, row["tool"]) for i, row in records] != list(enumerate(expected, start)):
         raise ValueError("Invalid ST9 label sequence")
-    _check_position(inputs, start)
+    _check_position(inputs, start, vios)
     return reason, failed
 
 
-def _check_position(inputs, start):
+def _vfc_predecessor(row, vios, lpar):
+    if not isinstance(row, dict) or row.get("data") != "None":
+        return False
+    match row.get("tool"):
+        case "hmc_add_vfc_adapter":
+            return _record(row, "PASS", "passed")
+        case "VirtualFibreChannelClientAdapter round trip":
+            note = "the baseline could not be read"
+        case "hmc_add_vfc_adapter (VirtualFibreChannelClientAdapter round trip)":
+            note = (
+                f"{vios} has no server slot of this kind assigned to "
+                f"{lpar} (gap: slots open to any partition are not used)"
+            )
+        case _:
+            return False
+    return _record(row, "SKIP", "skipped", note)
+
+
+def _check_position(inputs, start, vios):
     previous = inputs.history[start - 1] if start else None
-    if (
-        not isinstance(previous, dict)
-        or type(previous.get("subtask")) is not int
-        or previous["subtask"] != network.SUBTASK
-        or previous.get("tool")
-        not in (
-            "hmc_add_vfc_adapter",
-            "VirtualFibreChannelClientAdapter round trip",
-            "hmc_add_vfc_adapter (VirtualFibreChannelClientAdapter round trip)",
-        )
-    ):
+    if not _vfc_predecessor(previous, vios, inputs.lpar_name):
         raise ValueError("ST9 label skip outside the post-adapter stage")
     before = [
         row.get("tool") for row in inputs.history[:start] if isinstance(row, dict)
@@ -377,19 +385,21 @@ def _network_witnesses(inputs):
         raise ValueError("Invalid ST9 duplicate action record")
     if count == 2 and not _record(probe, "PASS", "observed"):
         raise ValueError("Contradicted ST9 duplicate creation")
-    _check_survivors(snapshots[0], snapshots[-1], cleanup[1::2])
+    # The producer deletes in the order of the listing that established the additions.
+    expected = snapshots[1] if count == 1 else snapshots[2]
+    _check_survivors(snapshots[0], expected, cleanup)
     return snapshots
 
 
-def _check_survivors(baseline, previous, readbacks):
-    """Each delete removes one addition and preserves every survivor's identity."""
-    for row in readbacks:
-        remaining = _networks(row)
-        if len(remaining) != len(previous) - 1 or not (
-            baseline.items() <= remaining.items() <= previous.items()
-        ):
+def _check_survivors(baseline, expected, cleanup):
+    remaining = expected.copy()
+    additions = (key for key in expected if key not in baseline)
+    for key, action, read in zip(additions, cleanup[::2], cleanup[1::2], strict=True):
+        del remaining[key]
+        if _networks(read) != remaining:
             raise ValueError("Invalid ST9 deletion readback")
-        previous = remaining
+        if action["status"] != "PASS" and remaining != baseline:
+            raise ValueError("ST9 stopped before the last deletion")
 
 
 def _generated_name(inputs):

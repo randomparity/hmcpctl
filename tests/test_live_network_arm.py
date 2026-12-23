@@ -3405,7 +3405,7 @@ def test_label_skip_non_vfc_collision(label_run, monkeypatch, other):
 def test_label_skip_exact_comparisons(label_run, monkeypatch, which):
     hmc = FakeHMC(fc_labels={})
     original = LPAR if which == "lpar" else VIOS
-    name = f"labels-{which}"
+    name = "labels-lp3" if which == "lpar" else "labels-vios"
     hmc.scsi = hmc.scsi.replace(original, name)
     if which == "vios":
         hmc.fc[0]["lpar_name"] = name
@@ -3728,7 +3728,7 @@ def test_label_skip_network_order(label_run, monkeypatch, fault):
     recover(2)
 
 
-@pytest.mark.parametrize("fault", ["mistag", "interruption"])
+@pytest.mark.parametrize("fault", ["mistag", "interruption", "title", "status"])
 def test_label_skip_predecessor(label_run, fault):
     hmc = FakeHMC(fc_labels={})
     rows, saved, recover = label_run(hmc)
@@ -3737,6 +3737,10 @@ def test_label_skip_predecessor(label_run, fault):
     recover(0)
     if fault == "mistag":
         rows[start - 1]["subtask"] = 2
+    elif fault == "title":
+        rows[start - 1]["tool"] = "VirtualFibreChannelClientAdapter round trip"
+    elif fault == "status":
+        del rows[start - 1]["status"]
     else:
         rows.insert(start, None)
     recover(2)
@@ -3744,21 +3748,48 @@ def test_label_skip_predecessor(label_run, fault):
     recover(2, "hmcl-independent")
 
 
-def test_label_skip_surviving_network(label_run, monkeypatch):
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_label_skip_after_vfc_skip(label_run, monkeypatch, unreadable):
+    hmc = FakeHMC(fc=[], fc_labels={})
+    if unreadable:
+        monkeypatch.setattr(
+            hmc, "_hmc_list_fc_ports", lambda args: ("FAIL", "unavailable")
+        )
+    rows, saved, recover = label_run(hmc)
+    previous = rows[rows.index(saved[f"{_PORTS} (FC-port labels, baseline)"]) - 1]
+    assert previous["status"] == "SKIP"
+    recover(0)
+    previous["note"] = _UNSAFE
+    recover(2)
+
+
+@pytest.mark.parametrize("fault", ["tag", "survivor", "first", "last"])
+def test_label_skip_surviving_network(label_run, monkeypatch, fault):
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     hmc = FakeHMC(other_groups=(f"{_LABEL_NAME},msp",), duplicate_vlan_accepted=True)
     rows, saved, recover = label_run(hmc)
     assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
     recover(0)
+    saved["hmc_list_virtual_networks (before delete)"]["data"].reverse()
+    recover(0)
     first, _ = [
         r for r in rows if r["tool"] == "hmc_list_virtual_networks (after delete)"
     ]
-    [survivor] = [
-        entry["Resource"]
-        for entry in first["data"]
-        if entry["Resource"]["NetworkName"].endswith(_LABEL_TAG + "-dup")
-    ]
-    survivor["NetworkName"] = survivor["NetworkName"].replace(_LABEL_TAG, "cafefeed")
+    if fault == "survivor":
+        first["data"] = saved["hmc_list_virtual_networks (after create)"]["data"]
+    elif fault == "tag":
+        survivor = first["data"][-1]["Resource"]
+        survivor["NetworkName"] = survivor["NetworkName"].replace(
+            _LABEL_TAG, "cafefeed"
+        )
+    else:
+        actions = [
+            r for r in rows if r["tool"] == "hmc_delete_virtual_network (delete)"
+        ]
+        _failed(actions[0 if fault == "first" else 1])
+        if fault == "last":
+            recover(0)
+            return
     recover(2)
     hmc.groups.add("hmcl-independent")
     recover(2, "hmcl-independent")
