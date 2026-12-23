@@ -6,12 +6,14 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Self
+from unittest.mock import AsyncMock
 
 import pytest
 
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import LparPhysicalIO
 from hmcpctl.documents.partition_profile import apply_profile_patch
+from hmcpctl.errors import HMCError
 from hmcpctl.operations.logical import engine
 from hmcpctl.operations.logical.engine import BodyResult, OperationRequest
 from hmcpctl.operations.logical.models import EffectRecord
@@ -102,6 +104,7 @@ def _classify(hmc: FakeHMC, key: str, target: str, *, request=REQUEST, ctx=None)
         host="hmc.test",
         connection="<default>",
         operation_id=OPERATION,
+        arguments={"system_name_or_uuid": SYSTEM},
         partition=(SYSTEM, LPAR),
     )
     return asyncio.run(classifier(context, effect))
@@ -171,14 +174,25 @@ def test_network_classifies_by_the_adapters_on_the_vlan():
     hmc = FakeHMC()
     hmc.adapters = [_adapter("a0", vlan="200")]
     assert _classify(hmc, "network", f"lpar:{LPAR}").status == "not_applied"
-    hmc.adapters.append(_adapter("A1"))
-    verdict = _classify(hmc, "network", f"lpar:{LPAR}")
+    hmc.adapters.append(_adapter("a0000000-abcd-0000-8000-000000000001".upper()))
+    verdict = _classify(hmc, "network", f"lpar:{LPAR.upper()}")
     assert (verdict.status, verdict.identity) == (
         "applied",
-        {"adapter_uuid": "a1", "mac": "aa:bb:cc:dd:ee:ff"},
+        {
+            "adapter_uuid": "a0000000-abcd-0000-8000-000000000001",
+            "mac": "aa:bb:cc:dd:ee:ff",
+        },
     )
     hmc.adapters.append(_adapter("a2"))
     assert _classify(hmc, "network", f"lpar:{LPAR}").status == "needs_attention"
+
+
+@pytest.mark.parametrize("target", [f"lpar:{VIOS}", f"vios:{LPAR}", "lpar:bad"])
+def test_network_refuses_an_unbound_target_before_inventory(target):
+    hmc = FakeHMC()
+    hmc.list_adapters = AsyncMock(return_value=[_adapter(GROUP)])
+    assert _classify(hmc, "network", target).status == "needs_attention"
+    hmc.list_adapters.assert_not_awaited()
 
 
 def _group(*disks: str) -> dict:
@@ -191,7 +205,8 @@ def test_disk_classifies_by_name_in_its_group():
     hmc.groups = [_group("other")]
     assert _classify(hmc, "disk", f"vios:{VIOS}").status == "not_applied"
     hmc.groups = [_group("other", "lv-a")]
-    verdict = _classify(hmc, "disk", f"vios:{VIOS}")
+    assert _classify(hmc, "disk", f"vios:{LPAR}").status == "needs_attention"
+    verdict = _classify(hmc, "disk", f"vios:{VIOS.upper()}")
     assert verdict.status == "applied"
     assert verdict.identity == {
         "vios_uuid": VIOS,
@@ -201,34 +216,122 @@ def test_disk_classifies_by_name_in_its_group():
     }
 
 
+@pytest.mark.parametrize("contents", [(), ("lv-a",)])
+def test_disk_replay_holds_a_name_found_in_another_group(contents):
+    hmc = FakeHMC()
+    hmc.groups = [_group(*contents), {**_group("lv-a"), "UUID": LPAR}]
+    assert _classify(hmc, "disk", f"vios:{VIOS}").status == "needs_attention"
+
+
+def test_unreadable_disk_group_cannot_settle_creation():
+    hmc = FakeHMC()
+    hmc.groups = [{**_group("lv-a"), "UUID": "unreadable"}]
+    assert _classify(hmc, "disk", f"vios:{VIOS}").status == "needs_attention"
+
+
 def test_disk_another_operation_owns_needs_attention():
     _ledger_elsewhere(
         "root_disk",
         "virtual_disk",
-        {"vios_uuid": VIOS, "vg_uuid": GROUP, "disk_name": "lv-a"},
+        {"vios_uuid": VIOS.upper(), "vg_uuid": GROUP.upper(), "disk_name": "lv-a"},
     )
     hmc = FakeHMC()
     hmc.groups = [_group("lv-a")]
     assert _classify(hmc, "disk", f"vios:{VIOS}").status == "needs_attention"
 
 
-def test_mapping_classifies_by_backing_and_client():
-    hmc = FakeHMC()
-    mapping = {
+def _disk_mapping(client):
+    return {
         "Resource": {
             "Storage": {"VirtualDisk": {"DiskName": "lv-a"}},
             "AssociatedLogicalPartition": {
-                "href": f"https://hmc.test/rest/api/uom/LogicalPartition/{LPAR}"
+                "href": f"https://hmc.test/rest/api/uom/LogicalPartition/{client}"
             },
         }
     }
+
+
+def test_mapping_classifies_by_backing_and_client():
+    hmc = FakeHMC()
     assert _classify(hmc, "storage", f"lpar:{LPAR}").status == "not_applied"
-    hmc.mappings = [mapping]
-    verdict = _classify(hmc, "storage", f"lpar:{LPAR}")
+    hmc.mappings = [_disk_mapping(VIOS)]
+    assert _classify(hmc, "storage", f"lpar:{LPAR}").status == "not_applied"
+    hmc.mappings = [_disk_mapping(LPAR)]
+    verdict = _classify(hmc, "storage", f"lpar:{LPAR.upper()}")
     assert (verdict.status, verdict.identity) == (
         "applied",
         {"vios_uuid": VIOS, "storage_name": "lv-a"},
     )
+
+
+@pytest.mark.parametrize("requested", ["VirtualDisk", "PhysicalVolume"])
+@pytest.mark.parametrize(
+    ("observed", "field"),
+    [
+        ("VirtualDisk", "DiskName"),
+        ("PhysicalVolume", "VolumeName"),
+        ("VirtualOpticalMedia", "MediaName"),
+    ],
+)
+def test_mapping_requires_the_requested_backing_kind(requested, observed, field):
+    hmc = FakeHMC()
+    mapping = _disk_mapping(LPAR)
+    mapping["Resource"]["Storage"] = {observed: {field: "lv-a"}}
+    hmc.mappings = [mapping]
+    request = replace(REQUEST, storage=ProvisionStorage(VIOS, "lv-a", requested))
+    verdict = _classify(hmc, "storage", f"lpar:{LPAR.upper()}", request=request)
+    assert verdict.status == ("applied" if requested == observed else "not_applied")
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("target", [f"lpar:{VIOS.upper()}", f"vios:{LPAR}", "lpar:bad"])
+def test_mapping_requires_the_guarded_client_before_lookup(target, inline):
+    hmc = FakeHMC()
+    hmc.mappings = [_disk_mapping(VIOS)]
+    ctx = SimpleNamespace(
+        inline=inline,
+        partition=(SYSTEM, LPAR),
+        host="hmc.test",
+        connection="<default>",
+    )
+    assert _classify(hmc, "storage", target, ctx=ctx).status == "needs_attention"
+
+
+@pytest.mark.parametrize(
+    "client", ["malformed", "", "attributed", "ambiguous", "duplicate"]
+)
+def test_resume_keeps_uncertain_mapping_when_client_cannot_be_verified(client):
+    hmc = FakeHMC()
+    hmc.mappings = [
+        _disk_mapping(LPAR if client in ("duplicate", "ambiguous") else client)
+    ]
+    backing = hmc.mappings[0]["Resource"]["Storage"]
+    if client == "attributed":
+        backing["VirtualDisk"]["DiskName"] = {"@attrs": {"ksv": "1"}, "text": "lv-a"}
+    elif client == "ambiguous":
+        backing["PhysicalVolume"] = {"VolumeName": "other"}
+    elif client == "duplicate":
+        hmc.mappings *= 2
+    write = AsyncMock(side_effect=[HMCError("lost response"), {}])
+
+    async def body(ctx):
+        ctx.guard(SYSTEM, LPAR)
+        await ctx.effect("storage", EFFECT_KINDS["storage"], f"lpar:{LPAR}", write)
+        return BodyResult("completed")
+
+    request = OperationRequest("hmc_test_tool", "agent", "<default>", "h", "map", {})
+    first = engine.submit(request, body, wait_seconds=10)
+    assert first.effects[0].status == "uncertain"
+    resumed = engine.submit(
+        request,
+        body,
+        wait_seconds=10,
+        continuation="resume",
+        classifiers=provision_classifiers(REQUEST, lambda _connection, _host: hmc),
+    )
+    write.assert_awaited_once()
+    assert resumed.outcome == "needs_attention"
+    assert resumed.effects[0].status == "uncertain"
 
 
 @pytest.mark.parametrize(
@@ -246,6 +349,14 @@ def test_power_on_needs_the_saved_profile_activated(state, last, status):
     assert _classify(hmc, "power_on", f"lpar:{LPAR}").status == status
 
 
+@pytest.mark.parametrize("key", ["power_on", "default_profile", "apply_saved"])
+def test_activation_classifiers_reject_a_different_partition_before_lookup(key):
+    hmc = FakeHMC()
+    hmc.get_logical_partition = AsyncMock()
+    assert _classify(hmc, key, f"lpar:{SYSTEM}").status == "needs_attention"
+    hmc.get_logical_partition.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("default", "status"), [(SAVED, "applied"), ("default_profile", "not_applied")]
 )
@@ -259,7 +370,7 @@ def _applied_hmc() -> FakeHMC:
     """A partition after a proven apply: both profiles saved, adapter and disk held."""
     hmc = FakeHMC()
     hmc.last_activated = hmc.default = SAVED
-    hmc.adapters = [_adapter("net-1")]
+    hmc.adapters = [_adapter("a0000000-abcd-0000-8000-000000000001")]
     hmc.mappings = [
         {
             "Resource": {
@@ -508,11 +619,136 @@ def test_a_paused_result_carries_the_engine_s_reason():
 
 
 def test_unavailable_inventory_cannot_settle_an_uncertain_disk_creation():
-    from hmcpctl.errors import HMCError
-
     hmc = FakeHMC()
     hmc.groups = [{"UUID": GROUP, "Resource": {}}]
     with pytest.raises(HMCError, match="VirtualDisks"):
         _classify(hmc, "disk", f"vios:{VIOS}")
     hmc.groups = [_group()]
     assert _classify(hmc, "disk", f"vios:{VIOS}").status == "not_applied"
+
+
+def test_replay_requires_valid_partition_and_adapter_observations():
+    hmc = FakeHMC()
+    hmc.adapters = [_adapter("invalid")]
+    assert _classify(hmc, "network", f"lpar:{LPAR}").status == "needs_attention"
+    hmc.partitions = [_partition(uuid="invalid")]
+    assert _classify(hmc, "create", f"system:{SYSTEM}").status == "needs_attention"
+
+
+@pytest.mark.parametrize("saved", [SYSTEM.upper(), VIOS])
+def test_unguarded_create_uses_the_original_system_before_settling(saved):
+    hmc = FakeHMC()
+    hmc.list_logical_partitions = AsyncMock(return_value=[_partition(STAMP)])
+    write = AsyncMock(side_effect=HMCError("lost"))
+
+    async def body(ctx):
+        await ctx.effect("create", EFFECT_KINDS["create"], f"system:{saved}", write)
+        return BodyResult("completed")
+
+    request = OperationRequest(
+        "hmc_test_tool",
+        "agent",
+        "<default>",
+        "h",
+        "create",
+        {"system_name_or_uuid": SYSTEM},
+    )
+    first = engine.submit(request, body, wait_seconds=10)
+    assert first.partition_uuid is None
+    resumed = engine.submit(
+        request,
+        body,
+        wait_seconds=10,
+        continuation="resume",
+        classifiers=provision_classifiers(REQUEST, lambda *_: hmc),
+    )
+    write.assert_awaited_once()
+    if saved == VIOS:
+        hmc.list_logical_partitions.assert_not_awaited()
+        assert resumed.outcome == "needs_attention"
+        assert resumed.effects[0].status == "uncertain"
+    else:
+        hmc.list_logical_partitions.assert_awaited_once_with(saved)
+        assert resumed.effects[0].status == "applied"
+
+
+def test_guarded_create_cannot_adopt_a_replacement_or_another_system():
+    hmc = FakeHMC()
+    hmc.partitions = [_partition(STAMP, VIOS)]
+    assert _classify(hmc, "create", f"system:{SYSTEM}").status == "needs_attention"
+    assert _classify(hmc, "create", f"system:{VIOS}").status == "needs_attention"
+
+
+def test_root_mapping_names_are_exact_and_can_have_attributes():
+    hmc = FakeHMC()
+    row = _disk_mapping(LPAR.upper())
+    hmc.mappings = [row]
+    disk = row["Resource"]["Storage"]["VirtualDisk"]
+    disk["DiskName"] = "LV-A"
+    assert _classify(hmc, "storage", f"lpar:{LPAR}").status == "not_applied"
+    disk["DiskName"] = {"text": "lv-a"}
+    assert _classify(hmc, "storage", f"lpar:{LPAR}").status == "applied"
+
+
+@pytest.mark.parametrize("guarded_name", ["different", REQUEST.name])
+def test_worker_stamp_requires_a_unique_name_bound_to_the_guard(
+    monkeypatch, guarded_name
+):
+    from hmcpctl.operations.lpar.provisioning import operation
+
+    hmc = FakeHMC()
+    hmc.partitions = [_partition(), _partition(uuid=VIOS)]
+    hmc.partitions[0]["Resource"]["PartitionName"] = guarded_name
+    write = AsyncMock()
+    monkeypatch.setattr(operation, "stamp_created_lpar_ownership", write)
+    run = operation._Run(SimpleNamespace(inline=False), hmc, SYSTEM, REQUEST)
+    with pytest.raises(HMCError, match="unique provisioned name"):
+        asyncio.run(run._write_stamp(SYSTEM, LPAR))
+    write.assert_not_awaited()
+    with pytest.raises(HMCError, match="unique provisioned name"):
+        _classify(hmc, "stamp", f"lpar:{LPAR}")
+
+
+def test_unloaded_optical_and_unmapped_adapter_do_not_change_the_root_proof():
+    from conftest import live_fixture
+
+    from hmcpctl.client.client_parse import parse_hmc_feed
+    from hmcpctl.operations.lpar.provisioning import operation
+
+    capture = live_fixture("rest-vios-scsi-mapping-unmapped-adapter")
+    entry = parse_hmc_feed(capture["body"], capture["path"])[0]
+    rows = entry["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
+    optical, adapter, _ = rows
+    hmc = _applied_hmc()
+    hmc.mappings.extend([optical, adapter])
+    for key in ("storage", "apply_saved"):
+        assert _classify(hmc, key, f"lpar:{LPAR}").status == "applied"
+
+    hmc.list_vios = AsyncMock(return_value=[entry])
+    assert (
+        asyncio.run(operation._partition_disks(hmc, SYSTEM, LPAR, REQUEST.storage))
+        == []
+    )
+
+    adapter["ServerAdapter"]["BackingDeviceName"] = "lv-a"
+    with pytest.raises(HMCError, match="backing"):
+        _classify(hmc, "storage", f"lpar:{LPAR}")
+
+
+@pytest.mark.parametrize("key", ["storage", "apply_saved"])
+@pytest.mark.parametrize(
+    "vios, group",
+    [(VIOS.upper(), GROUP.upper()), (LPAR, GROUP), (VIOS, LPAR), (VIOS, "bad")],
+)
+def test_matching_disk_requires_consistent_group_link(key, vios, group):
+    hmc = _applied_hmc()
+    disk = hmc.mappings[0]["Resource"]["Storage"]["VirtualDisk"]
+    disk["VolumeGroup"] = {
+        "rel": "related",
+        "href": f"/rest/api/uom/VirtualIOServer/{vios}/VolumeGroup/{group}",
+    }
+    if group == GROUP.upper():
+        assert _classify(hmc, key, f"lpar:{LPAR}").status == "applied"
+    else:
+        with pytest.raises(HMCError, match="VolumeGroup"):
+            _classify(hmc, key, f"lpar:{LPAR}")

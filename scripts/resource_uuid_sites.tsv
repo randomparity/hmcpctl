@@ -43,48 +43,6 @@
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	key	1	references.get((item.vios_uuid, item.kind, item.name), [])
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	clean_storage	compare	1	i.vios_uuid in authorized_vios
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	owned_items	fold	1	partition_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/media.py	repository_group	fold	1	str(group.get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._legs	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._map_guarded	fold	1	owner.uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._media	fold	1	request.storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._persist	compare	1	profile.uuid != identity.get("profile_uuid")
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_create	fold	1	uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_disk	fold	1	(storage.vg_uuid or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_disk	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_mount	fold	1	self.request.storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_storage	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_Run._write_upload	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_adapter_identity	fold	1	uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_checked_mapping	fold	1	(mapping_lpar_uuid(matches[0][0]) or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_checked_mapping	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_confirmed_disk	fold	1	(storage.vg_uuid or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_confirmed_disk	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	compare	1	uuid == vios
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	1	(mapping_lpar_uuid(row) or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	1	str(server.get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_installer_storage	fold	2	(mapping_lpar_uuid(row) or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_observed_disk	fold	1	storage.vg_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_observed_disk	fold	1	str(row["UUID"]).lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_partition_disks	compare	1	(mapping_lpar_uuid(mapping) or "").lower() != lpar_uuid
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_partition_disks	fold	1	(mapping_lpar_uuid(mapping) or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_partition_disks	fold	1	str(vios.get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_root_mappings	compare	1	(found.lpar_uuid or "").lower() == lpar_uuid
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_root_mappings	fold	1	(found.lpar_uuid or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_stamp_state	compare	1	str(e.get("UUID") or "").lower() == lpar_uuid
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	_stamp_state	fold	1	str(e.get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	boot_problem	compare	1	ctx.partition != (system_uuid, lpar_uuid)
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	boot_problem	fold	1	request.storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.create	fold	1	str(found[0].get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	compare	1	_target_uuid(effect) != storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	compare	1	str(g.get("UUID") or "").lower() == vg_uuid
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	1	(storage.vg_uuid or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	1	str(g.get("UUID") or "").lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.disk	fold	2	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.mapping	fold	1	storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.mount	fold	1	request.storage.vios_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/provisioning/operation.py	provision_classifiers.upload	fold	1	request.storage.vios_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	compare	1	str(g.get("UUID") or "").lower() == add["vg_uuid"]
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	_classify_disk	fold	1	str(g.get("UUID") or "").lower()
 #2366	src/hmcpctl/operations/lpar/reconfiguration/core.py	reconfigure_body.body	compare	1	(system_uuid, lpar_uuid) != authorized_media.partition
