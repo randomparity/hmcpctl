@@ -35,9 +35,11 @@ Test offline locally and in CI on Ubuntu amd64 with Python 3.11–3.15.
    slash-prefixed and UUID URN shorthand keep the role implied by their source
    or declaration. Validate required positions with
    [ADR 0469](../../adr/0469-resource-uuid-ownership.md), including explicit
-   owners. A qualified child cannot be the parent. A single opaque slot
-   on an XML link still requires a member UUID, including related PowerVM
-   links without a declared kind. Keep unresolved aliases for #2439.
+   owners. A qualified child cannot be the parent. An explicit help link with
+   generic XML and no resource path, placement or declaration can name a page
+   such as `./guide`. Otherwise a single opaque slot on an XML link requires
+   a member UUID, including related PowerVM links without a declared kind.
+   Keep unresolved aliases for #2439.
    Preserve unrelated help, HTML and console pages and literal empty HTTP
    references. Query or fragment alone retains the resolved collection
    shape without supplying its owner (C2).

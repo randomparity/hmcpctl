@@ -129,6 +129,12 @@ def _html_page(source: Source) -> bool:
 
 
 def _alias(parts: list[str], expected: str | None, source: Source) -> Target | None:
+    if (
+        expected is None
+        and source.relation == "help"
+        and source.media in {"application/xml", "text/xml"}
+    ):
+        return None
     if len(parts) == 1 and source.media in _XML:
         return Target(expected, parts[0])
     optional = _html_page(source) or (expected is None and source.atom is None)

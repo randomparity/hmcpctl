@@ -665,6 +665,10 @@ CONSOLE = "/rest/api/uom/ManagementConsole/{m}"
 @pytest.mark.parametrize(
     "rel,media,path,valid",
     [
+        ("help", "application/xml", "./guide", True),
+        (REGISTRY + "help", "text/xml", "/help", True),
+        ("help", "application/xml", "/{k}/marker", False),
+        (REGISTRY + "help", "text/xml; type={k}", "/help", False),
         ("related", "text/html", "./help/guide", True),
         ("related", "text/html; x-view=compact", "./help/guide", True),
         ("related", "text/html; x-view=compact; type=VirtualSwitch", "/{k}/{m}", False),
@@ -739,6 +743,11 @@ async def test_self_placement(mock_hmc, method, family, source, member):
     path = "/" + kind + ("/" + MEMBER if member else "")
     reply = _uri_response(family, source, path, REGISTRY + "SELF", "")
     await _check_reply(mock_hmc, method, family, reply, member == (source != "feed"))
+
+
+async def test_switch_help(mock_hmc, method, family):
+    reply = _uri_response(family, "switch", "./guide", "help", "application/xml")
+    await _check_reply(mock_hmc, method, family, reply, False)
 
 
 async def test_switch_parent_relation(mock_hmc, method, family):
