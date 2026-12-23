@@ -26,12 +26,14 @@ Use offline tests on the local host and CI on Ubuntu amd64 with Python 3.11–3.
   Reject whitespace, controls, illegal characters and malformed percent escapes
   even in segments later removed. A colon in the first relative segment
   requires a valid scheme or an explicit prefix such as `./`.
-  Keep query and fragment delimiters separate. A second raw hash is invalid.
+  A second raw hash is invalid. Only
+  [Content-Location](https://www.rfc-editor.org/rfc/rfc9110#section-8.7)
+  forbids even the first raw hash.
 - Check authority as a whole, including bracketed IPv6 or IPvFuture and numeric
   ports. For [HTTP(S)](https://www.rfc-editor.org/rfc/rfc9110#section-4.2)
   and inherited web authorities, require a host and reject user information.
-  Use the client's network port range for explicit ports. Keep valid
-  non-web references including UUID URNs.
+  Require nonempty web ports to be in 1–65535. Keep generic scheme ports
+  decimal and preserve non-web references including UUID URNs.
 - Resolve against the request using
   [section 5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2).
   Preserve the original text and components alongside the resolved components
