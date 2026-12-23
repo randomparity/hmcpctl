@@ -1207,7 +1207,7 @@ _UOM_SEGMENT_POLICIES = {
 _UUID_UOM_REQUEST_SITES = {
     "core.HMCClient.get_verified_logical_partition": "lpar_uuid",
     "client_adapters._complete_network_adapter_feed": "lpar_uuid",
-    "client_adapters.AdaptersMixin.add_network_adapter": "lpar_uuid",
+    "client_adapters._add_network_adapter": "lpar_uuid",
     "client_cluster.ClusterMixin.create_logical_unit": "cluster_uuid",
     "client_cluster.ClusterMixin.delete_logical_unit": "cluster_uuid",
     "client_lpars.LparsMixin.create_logical_partition": "system_uuid",
@@ -1217,7 +1217,7 @@ _UUID_UOM_REQUEST_SITES = {
     "client_lpars.LparsMixin.read_logical_partition_document": "lpar_uuid",
     "client_lpars.LparsMixin.update_logical_partition": "lpar_uuid",
     "client_lpm.LpmMixin._lpar_job": "lpar_uuid",
-    "client_network.NetworkMixin.create_virtual_network": "system_uuid",
+    "client_network._create_virtual_network": "system_uuid",
     "client_network.NetworkMixin.delete_virtual_network": "system_uuid network_uuid",
     "client_network.NetworkMixin.list_network_bridges": "system_uuid",
     "client_network.NetworkMixin.list_virtual_networks": "system_uuid",
@@ -1278,7 +1278,7 @@ _UUID_UOM_SITES = {
 } | {
     (
         "client_network",
-        "NetworkMixin.create_virtual_network",
+        "_create_virtual_network",
         "system_uuid",
         "document-link",
     ),
@@ -1295,7 +1295,7 @@ _CLASSIFIED_UOM_SITES = (
         # These document/comparison identities are classified, not UUID-governed.
         (
             "client_network",
-            "NetworkMixin.create_virtual_network",
+            "_create_virtual_network",
             "switch_uuid",
             "document-link",
         ),

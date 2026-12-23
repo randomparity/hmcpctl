@@ -9,7 +9,7 @@ import httpx
 
 from hmcpctl._api_xml import _INVALID, _entry, _root, flatten
 from hmcpctl.client._network_identity import check_identity
-from hmcpctl.client._network_links import observations, relation
+from hmcpctl.client._network_links import _SUBJECT, Observation, observations, relation
 from hmcpctl.client._network_uri import Reference, reference
 from hmcpctl.client._response_text import _parameters, observed_payload
 from hmcpctl.client.core import MEDIA_UOM, _typed_get_body
@@ -322,7 +322,7 @@ def _references(
     return found
 
 
-def rows(
+def _checked(
     response: httpx.Response,
     kind: str,
     owner: str,
@@ -330,8 +330,8 @@ def rows(
     allow_empty: bool = False,
     switch_number: int | None = None,
     switch_uuid: str | None = None,
-) -> list[dict[str, Any]]:
-    """Validate the entire response before projecting the first entry."""
+) -> tuple[list[tuple[Element | None, Element]], list[Observation]]:
+    """Validate one reply before either projection."""
     path = response.request.url.path
     method = response.request.method
     if method == "GET":
@@ -360,4 +360,52 @@ def rows(
             "Check for an unambiguous network document before proceeding.",
             response.status_code,
         ) from cause
+    return pairs, links
+
+
+def rows(
+    response: httpx.Response, kind: str, owner: str, *, allow_empty: bool = False
+) -> list[dict[str, Any]]:
+    """Project an inventory only after checking the entire reply."""
+    pairs, _ = _checked(response, kind, owner, allow_empty=allow_empty)
     return [flatten(entry, resource) for entry, resource in pairs]
+
+
+def _linked_member(links: list[Observation]) -> str | None:
+    for source, _, target in links:
+        if target is None or target.member is None:
+            continue
+        if isinstance(source.node, str) or (
+            source.placement == "entry" and source.relation in _SUBJECT
+        ):
+            return target.member
+    return None
+
+
+def _field_member(entry: Element | None, resource: Element) -> str | None:
+    identifier = entry.findtext(_ATOM + "id") if entry is not None else None
+    if identifier is not None:
+        return identifier.removeprefix("urn:uuid:")
+    return resource.findtext(
+        f"{_UOM}Metadata/{_UOM}Atom/{_UOM}AtomID"
+    ) or resource.findtext(_UOM + "AdapterUUID")
+
+
+def creation(
+    response: httpx.Response,
+    kind: str,
+    owner: str,
+    *,
+    switch_number: int | None,
+    switch_uuid: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Keep one supplied spelling after agreement, including header-only PUTs."""
+    pairs, links = _checked(
+        response, kind, owner, switch_number=switch_number, switch_uuid=switch_uuid
+    )
+    member = _linked_member(links)
+    if not pairs:
+        return None, member
+    entry, resource = pairs[0]
+    member = member or _field_member(entry, resource)
+    return flatten(entry, resource), member
