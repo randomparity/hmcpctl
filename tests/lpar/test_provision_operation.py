@@ -216,6 +216,19 @@ def test_disk_classifies_by_name_in_its_group():
     }
 
 
+@pytest.mark.parametrize("contents", [(), ("lv-a",)])
+def test_disk_replay_holds_a_name_found_in_another_group(contents):
+    hmc = FakeHMC()
+    hmc.groups = [_group(*contents), {**_group("lv-a"), "UUID": LPAR}]
+    assert _classify(hmc, "disk", f"vios:{VIOS}").status == "needs_attention"
+
+
+def test_unreadable_disk_group_cannot_settle_creation():
+    hmc = FakeHMC()
+    hmc.groups = [{**_group("lv-a"), "UUID": "unreadable"}]
+    assert _classify(hmc, "disk", f"vios:{VIOS}").status == "needs_attention"
+
+
 def test_disk_another_operation_owns_needs_attention():
     _ledger_elsewhere(
         "root_disk",

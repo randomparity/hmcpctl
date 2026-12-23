@@ -567,6 +567,26 @@ def _empty_scsi_mapping(row: dict[str, Any], vios: str) -> bool:
     )
 
 
+async def _worker_disk_present(
+    hmc: HMCClient, vios: str, storage: ProvisionStorage
+) -> bool | None:
+    """None means the group or name is ambiguous. Mapping uses only the name."""
+    wanted = resource_uuid_key(storage.vg_uuid)
+    present = None
+    for group in await hmc.list_volume_groups(vios):
+        uuid = group.get("UUID")
+        if not isinstance(uuid, str) or not is_uuid(uuid):
+            return None
+        found = storage.storage_name in virtual_disk_names(group)
+        if resource_uuid_key(uuid) == wanted:
+            if present is not None:
+                return None
+            present = found
+        elif found:
+            return None
+    return present
+
+
 async def _root_mappings(
     hmc: HMCClient, request: ProvisionRequest, lpar_uuid: str
 ) -> list[dict[str, Any]]:
@@ -887,20 +907,23 @@ class _Run:
         )
 
     async def _check_replayed_devices(self, lpar_uuid: str) -> None:
-        network = self.ctx.recorded("network")
-        if (
-            network
-            and network.status == "applied"
-            and not await _adapter_matches(self.hmc, self.ctx, self.request, lpar_uuid)
+        def applied(key: str) -> bool:
+            effect = self.ctx.recorded(key)
+            return effect is not None and effect.status == "applied"
+
+        if applied("network") and not await _adapter_matches(
+            self.hmc, self.ctx, self.request, lpar_uuid
         ):
             raise engine.AwaitingEvidence()
         # Inline storage already requires the stronger scoped mapping and disk proof.
-        mapping = self.ctx.recorded("storage")
-        if (
-            not self.ctx.inline
-            and mapping
-            and mapping.status == "applied"
-            and not await _root_mappings(self.hmc, self.request, lpar_uuid)
+        if self.ctx.inline:
+            return
+        storage = self.request.storage
+        if applied("storage"):
+            if not await _root_mappings(self.hmc, self.request, lpar_uuid):
+                raise engine.AwaitingEvidence()
+        elif applied("disk") and not await _worker_disk_present(
+            self.hmc, storage.vios_uuid, storage
         ):
             raise engine.AwaitingEvidence()
 
@@ -2132,19 +2155,12 @@ def provision_classifiers(
                 if not device or not _confirmed_disk(effect, storage, device):
                     return Classification("needs_attention")
             else:
-                groups = await hmc.list_volume_groups(server)
-                group = [
-                    g
-                    for g in groups
-                    if isinstance(value := g.get("UUID"), str)
-                    and is_uuid(value)
-                    and resource_uuid_key(value) == group_key
-                ]
-                if len(group) != 1:
+                present = await _worker_disk_present(hmc, server, storage)
+                if present is None:
                     return Classification(
                         "needs_attention", reason="the volume group is unreadable"
                     )
-                if storage.storage_name not in virtual_disk_names(group[0]):
+                if not present:
                     return Classification("not_applied")
         identity: dict[str, Any] = {
             "vios_uuid": resource_uuid_key(storage.vios_uuid),

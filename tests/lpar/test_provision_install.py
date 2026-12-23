@@ -1371,3 +1371,43 @@ def test_resuming_without_installer_rechecks_the_adapter_and_root(
         assert resumed.outcome == "needs_attention"
         power.assert_not_awaited()
         assert writes.calls == []
+
+
+@pytest.mark.parametrize(
+    "status", ["matching", "missing", "moved", "duplicate", "alias"]
+)
+def test_resume_checks_created_disk_before_mapping(writes, monkeypatch, status):
+    rid = f"disk-{next(_IDS)}"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            provision_operation, "_map_storage", AsyncMock(side_effect=HMCError("lost"))
+        )
+        first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    assert next(e for e in first.effects if e.key == "disk").status == "applied"
+    writes.calls.clear()
+    mapped = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
+    monkeypatch.setattr(
+        writes.hmc, "list_storage_mappings", AsyncMock(side_effect=[[], mapped])
+    )
+    root, repo = writes.hmc.groups
+    root["UUID"] = GROUP.upper()
+    disk = {"DiskName": "lv-a"}
+    root["Resource"]["VirtualDisks"] = {
+        "VirtualDisk": [] if status in {"missing", "moved"} else [disk]
+    }
+    repo["Resource"]["VirtualDisks"] = {
+        "VirtualDisk": [disk] if status in {"moved", "duplicate"} else []
+    }
+    if status == "alias":
+        writes.hmc.groups.append({**root, "UUID": GROUP})
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    if status == "matching":
+        assert resumed.outcome == "ready_to_boot"
+        assert writes.calls[0] == "storage"
+        assert "disk" not in writes.calls
+    else:
+        assert resumed.outcome == "needs_attention"
+        assert writes.calls == []
