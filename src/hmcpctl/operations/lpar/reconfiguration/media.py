@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from hmcpctl._resource_uuid import resource_uuid_key
@@ -43,6 +43,7 @@ from ...logical.engine import (
 )
 from ...logical.models import EffectRecord, OperationRecord
 from ..boot_order import read_lpar_boot_order, set_lpar_boot_order
+from ..profiles import write as profile_write
 
 if TYPE_CHECKING:
     from .core import PartitionView, ReconfigurationPlan
@@ -85,6 +86,15 @@ def require_detachable(view: PartitionView, lpar_uuid: str) -> None:
             f"{view['rmc'] or 'unknown'!r}: the HMC would remove the VIOS mapping and "
             "leave the client adapter. Power the partition off, then detach"
         )
+
+
+def target_key(target: str) -> tuple[str, ...]:
+    """Keep the effect target syntax exact while comparing its UUID components."""
+    if "/profile:" in target:
+        lpar, profile = profile_write.parse_target(target)
+        return "profile", resource_uuid_key(lpar), resource_uuid_key(profile)
+    label, _, uuid = target.partition(":")
+    return label, resource_uuid_key(uuid)
 
 
 class MissingProvisionEvidence(OperationFailed):
@@ -139,11 +149,25 @@ class InstallerMedia:
     def partition(self) -> tuple[str, str]:
         return self.system_uuid, self.lpar_uuid
 
+    def identity_key(self) -> tuple[str, str, str, str]:
+        return (
+            *store.partition_key(*self.partition),
+            resource_uuid_key(self.vios_uuid),
+            self.media_name,
+        )
+
     def check_plan(self, plan: ReconfigurationPlan) -> None:
         media = plan.get("media")
-        if (plan["system_uuid"], plan["lpar_uuid"]) != self.partition or (
+        if store.partition_key(
+            plan["system_uuid"], plan["lpar_uuid"]
+        ) != store.partition_key(*self.partition) or (
             media is not None
-            and media != {"vios_uuid": self.vios_uuid, "media_name": self.media_name}
+            and (
+                set(media) != {"vios_uuid", "media_name"}
+                or resource_uuid_key(media["vios_uuid"])
+                != resource_uuid_key(self.vios_uuid)
+                or media["media_name"] != self.media_name
+            )
         ):
             raise OperationFailed(
                 "the reconfiguration plan differs from the authorized installer media"
@@ -159,14 +183,19 @@ def recorded_media(
     binding = None
     if admitted is not None:
         binding = InstallerMedia(**(admitted.identity or {}))
-        if admitted != binding.effect():
+        expected = binding.effect()
+        if replace(admitted, target=expected.target) != expected or target_key(
+            admitted.target
+        ) != target_key(expected.target):
             raise OperationFailed("malformed recorded installer-media admission")
     partition = binding.partition if binding is not None else None
     if record.system_uuid is not None or record.partition_uuid is not None:
         guard = record.system_uuid, record.partition_uuid
         if not all(isinstance(value, str) and is_uuid(value) for value in guard):
             raise OperationFailed("malformed recorded partition guard")
-        if partition is not None and partition != guard:
+        if partition is not None and store.partition_key(
+            *partition
+        ) != store.partition_key(*guard):
             raise OperationFailed(
                 "the recorded guard differs from the authorized partition"
             )
@@ -177,8 +206,11 @@ def recorded_media(
         if (
             effect.kind != plan_kind
             or record.partition_uuid is None
-            or (plan["system_uuid"], plan["lpar_uuid"]) != partition
-            or effect.target != f"lpar:{record.partition_uuid}"
+            or partition is None
+            or store.partition_key(plan["system_uuid"], plan["lpar_uuid"])
+            != store.partition_key(*partition)
+            or target_key(effect.target)
+            != ("lpar", resource_uuid_key(record.partition_uuid))
         ):
             raise OperationFailed("the recorded plan differs from the partition guard")
         media = plan.get("media")
@@ -229,20 +261,35 @@ def _child(node: object, name: str) -> object:
     return node.get(name) if isinstance(node, Mapping) else None
 
 
+def mapping_client_key(mapping: Mapping[str, Any]) -> str:
+    """URL parsing can discard control characters and final path parameters."""
+    href = _child(mapping.get("AssociatedLogicalPartition"), "href")
+    if not isinstance(href, str) or not href.isprintable():
+        raise HMCError("Unreadable mapping client link")
+    path = href.partition("#")[0].partition("?")[0]
+    client = mapping_lpar_uuid(mapping)
+    if (
+        not client
+        or not is_uuid(client)
+        or not path.endswith(f"/LogicalPartition/{client}")
+    ):
+        raise HMCError("Invalid mapping client identity")
+    return resource_uuid_key(client)
+
+
 async def _media_paths(
     hmc: HMCClient, vios_uuid: str, lpar_uuid: str, media_name: str
 ) -> list[Mapping[str, Any]]:
     """The partition's optical mappings on *vios_uuid* that hold *media_name*."""
-    return [
-        mapping
-        for mapping in await hmc.list_optical_mappings(vios_uuid, lpar_uuid)
-        if leaf_text(
-            _child(
-                _child(_child(mapping, "Storage"), "VirtualOpticalMedia"), "MediaName"
-            )
-        )
-        == media_name
-    ]
+    wanted = resource_uuid_key(lpar_uuid)
+    paths = []
+    for mapping in await hmc.list_optical_mappings(vios_uuid, lpar_uuid):
+        if mapping_client_key(mapping) != wanted:
+            raise HMCError("Conflicting optical mapping client")
+        medium = _child(_child(mapping, "Storage"), "VirtualOpticalMedia")
+        if leaf_text(_child(medium, "MediaName")) == media_name:
+            paths.append(mapping)
+    return paths
 
 
 async def root_disk_path(
@@ -253,8 +300,7 @@ async def root_disk_path(
     for entry in await hmc.list_storage_mappings(disk["vios_uuid"]):
         resource = entry.get("Resource", entry) if isinstance(entry, Mapping) else None
         if mapped_storage_name(resource, "VirtualDisk") == disk["disk_name"]:
-            client = mapping_lpar_uuid(resource)
-            if resource_uuid_key(client) != resource_uuid_key(lpar_uuid):
+            if mapping_client_key(resource) != resource_uuid_key(lpar_uuid):
                 raise OperationFailed(
                     "Conflicting root disk client. Nothing was written."
                 )
@@ -380,6 +426,26 @@ def boot_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
     return write
 
 
+async def resume_media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
+    """Recheck the saved plan before renewing a detach intent (ADR 0321)."""
+    media = plan["media"]
+    assert media is not None
+    left = await _media_paths(
+        hmc, media["vios_uuid"], plan["lpar_uuid"], media["media_name"]
+    )
+    if len(left) > 1:
+        raise OperationFailed(
+            "Multiple installer media mappings. Inspect the VIOS before resuming."
+        )
+    if left:
+        return media_write(hmc, plan)
+
+    async def already_detached() -> Mapping[str, Any]:
+        return {"vios_uuid": media["vios_uuid"], "media_name": media["media_name"]}
+
+    return already_detached
+
+
 def media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
     """Remove the installer media's mapping; a refusal is classified by one listing."""
     media, lpar_uuid = plan.get("media"), plan["lpar_uuid"]
@@ -412,6 +478,8 @@ def media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
                 raise
             except HMCError:
                 raise exc from None
+            if len(left) > 1:
+                raise
             if left:
                 raise EffectNotApplied(
                     f"the HMC refused to detach the installer media from LPAR "
