@@ -3270,7 +3270,7 @@ def test_label_original_evidence(label_run, fault):
         recover(2, VIOS, "mapping slots")
     else:
         saved["hmc_run_command (group names, baseline)"]["data"] = ["other,vfc"]
-        recover(2, PRE_EXISTING_GROUP, "other", VIOS)
+        assert "STRANDED" not in recover(2, PRE_EXISTING_GROUP, "other", VIOS)
 
 
 @pytest.mark.parametrize("fault", ["owner", "mapping", "serving"])
@@ -3296,3 +3296,13 @@ def test_label_unsupported_selector(label_run, monkeypatch):
     _, _, recover = label_run(hmc)
     recover(2, "current ST9 label owners", VIOS)
     assert all(tool != "hmc_run_command" for tool, _ in hmc.calls)
+
+
+def test_label_current_name_dispute(label_run):
+    hmc = FakeHMC()
+    _, _, recover = label_run(hmc)
+    hmc.other_groups = ("other,vfc",)
+    hmc.groups.clear()
+    output = recover(2, VIOS, PRE_EXISTING_GROUP, "other")
+    assert output.count("STRANDED") == 1
+    assert "groups 'other'" not in output

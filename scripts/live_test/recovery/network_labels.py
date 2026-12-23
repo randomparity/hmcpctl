@@ -239,13 +239,21 @@ def _differences(before: Inventory, after: Inventory):
     for kind in ("ports", "groups"):
         left, right = getattr(before, kind), getattr(after, kind)
         if left is not None and right is not None:
+            # Compare memberships only where both detailed lists identify the group.
+            keys = (
+                left.keys() & right.keys()
+                if kind == "groups"
+                else left.keys() | right.keys()
+            )
             changed.update(
-                (kind, key)
-                for key in left.keys() | right.keys()
-                if left.get(key) != right.get(key)
+                (kind, key) for key in keys if left.get(key) != right.get(key)
             )
     if before.names is not None and after.names is not None:
-        changed.update(("groups", key) for key in before.names ^ after.names)
+        names = before.names ^ after.names
+        for stage in (before, after):
+            if stage.groups is not None and stage.names is not None:
+                names -= stage.names ^ stage.groups.keys()
+        changed.update(("groups", key) for key in names)
     return changed
 
 
