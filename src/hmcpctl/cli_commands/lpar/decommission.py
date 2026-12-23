@@ -244,10 +244,11 @@ def _run(
     """Submit, wait for the worker to end, render, and exit 1 unless it completed."""
     try:
         record = _submit(request_id, continuation, arguments, target)
+        result = result_from_record(record, delete_owned=deletes_owned(arguments))
     except ValueError as exc:
         fail(exc)
     _render_decommission_result(
-        result_from_record(record, delete_owned=deletes_owned(arguments)),
+        result,
         arguments["lpar_name_or_uuid"],
         format,
         arguments["system_name_or_uuid"],

@@ -179,3 +179,23 @@ cli.app(args=['lpars', 'decommission', 'target', '--request-id', 'r1', '--system
     assert run.stdout.startswith("Section\tItem\tField\tValue\n")
     assert "disk-雪[long]-" * 10 in run.stdout
     assert "…" not in run.stdout
+
+
+def test_resume_reports_conflicting_partition_evidence(monkeypatch):
+    from lpar.test_decommission_operation import ARGUMENTS, _record
+    from resource_uuid_cases import MIXED
+
+    from hmcpctl.operations.logical.models import EffectRecord
+
+    effect = EffectRecord("delete_lpar", "lpar.delete", f"lpar:{MIXED}", "applied", {})
+    monkeypatch.setattr(
+        command, "ssh_config", lambda: SimpleNamespace(agent_id="agent")
+    )
+    monkeypatch.setattr(command.engine, "recorded_arguments", lambda *_: ARGUMENTS)
+    monkeypatch.setattr(command, "_submit", lambda *_: _record([effect]))
+    args = ["lpars", "decommission", "--request-id", "r"]
+    run = CliRunner().invoke(cli.app, [*args, "--continuation", "resume", "--yes"])
+    assert run.exit_code == 1
+    assert not run.stdout
+    error = click.unstyle(run.stderr)
+    assert "Error: Effect differs from the guarded partition" in " ".join(error.split())
