@@ -845,15 +845,19 @@ every change whatever the call returned, and verifies restoration:
   server adapters and the test partition's storage mappings must be unchanged
   afterwards. With no such slot, that round trip SKIPs. Each vFC add
   takes a WWPN pair from the system's pool.
-- **Labels.** On the serving VIOS's first FC port it sets
-  `hmcl-<8 hex>`, tries the same on port `fcs9999` (expected refused),
-  removes the label and puts back the original. It creates a vFC group label
-  `hmcl-<8 hex>` (the HMC caps a group label at 16 characters), tries to create it again (expected refused), renames
-  it with `-r` and removes it. The group must list the serving VIOS alone.
-  ST9 compares complete group rows before renaming and before removing the
-  verified renamed label. A changed or unreadable listing after a write
-  requires manual inspection. A label the tools cannot write back exactly,
-  or a baseline read the HMC refuses, SKIPs that round trip.
+- **Labels.** Before changing either label, ST9 checks the serving VIOS name,
+  partition number and UUID against the mapping and scoped inventories. It
+  verifies all FC ports on that VIOS, vFC group memberships and available group
+  names. Missing or disputed evidence, a present `fcs9999`, an occupied test
+  name or an original label it cannot restore exactly skips both exercises.
+  ST9 sets `hmcl-<8 hex>` on the first FC port, expects refusal on `fcs9999`,
+  removes the test label and restores any nonempty original. It creates a vFC
+  group of the same name containing only the serving VIOS, expects duplicate
+  creation to fail, appends `-r` within the 16-character limit and removes the
+  verified renamed group. It checks ownership and both complete inventories
+  after each request, including refusals, and again before group removal.
+  Drift, missing readback or an unexpected outcome stops label writes. Inspect
+  the affected ports and groups against the private baseline and final rows.
 
 A reversal that fails or cannot be confirmed is a FAIL row marked
 `MANUAL RECOVERY REQUIRED`, and nothing after it runs. The arm ends with one
