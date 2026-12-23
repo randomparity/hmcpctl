@@ -770,6 +770,20 @@ def _check_mapping_vios(disk: dict[str, Any], vios_uuid: str) -> None:
                 raise HMCError("The virtual disk mapping names another VIOS")
 
 
+def _check_mapping_devices(resource: dict[str, Any], name: str) -> None:
+    """Only child elements identify devices. Retain attributes on the devices themselves."""
+    devices = resource.copy()
+    for field in ("Storage", "TargetDevice"):
+        container = resource.get(field)
+        if isinstance(container, Mapping) and "@attrs" in container:
+            devices[field] = {k: v for k, v in container.items() if k != "@attrs"}
+    mapped_storage_name(devices, "VirtualDisk")
+    # Shared pool units have no backing name in the public storage projection.
+    unit = (devices.get("Storage") or {}).get("LogicalUnit")
+    if unit and leaf_text(unit.get("UnitName")) == name:
+        raise HMCError("A logical unit shares the planned disk name")
+
+
 def _mapping_ids(
     entries: list[dict[str, Any]],
     name: str,
@@ -787,11 +801,7 @@ def _mapping_ids(
     for entry in entries:
         found = storage_mapping(entry)
         resource = entry.get("Resource", entry)
-        mapped_storage_name(resource, "VirtualDisk")
-        # Shared pool units have no backing name in the public storage projection.
-        unit = (resource.get("Storage") or {}).get("LogicalUnit")
-        if unit and leaf_text(unit.get("UnitName")) == name:
-            raise HMCError("A logical unit shares the planned disk name")
+        _check_mapping_devices(resource, name)
         if found.id:
             if found.id in seen:
                 raise HMCError("Duplicate storage mapping ID on the VIOS")

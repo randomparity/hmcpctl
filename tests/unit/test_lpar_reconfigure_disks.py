@@ -754,6 +754,19 @@ def test_mapping_cannot_confirm_absence_for_invalid_clients(client):
         )
 
 
+@pytest.mark.parametrize("container", ["Storage", "TargetDevice"])
+def test_disk_matching_ignores_metadata_but_refuses_extra_devices(container):
+    mapping = _mapping("data1", LPAR, "vhost1")
+    device = mapping["Resource"][container]
+    device["@attrs"] = {"ksv": "V1_1_0"}
+    assert reconfigure._mapping_ids([mapping], "data1", LPAR, vios_uuid=VIOS) == [
+        "vhost1/vtscsi0"
+    ]
+    device["extra"] = {}
+    with pytest.raises(HMCError):
+        reconfigure._mapping_ids([mapping], "data1", LPAR, vios_uuid=VIOS)
+
+
 @pytest.mark.parametrize("client", VALID_UUIDS)
 def test_disk_matching_preserves_names_and_compares_client_and_parent_keys(client):
     rows = [_mapping("data1", client, "vhost1"), _mapping("pool", OTHER, "vhost2")]
