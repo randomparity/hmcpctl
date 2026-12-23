@@ -3355,3 +3355,325 @@ def test_label_current_name_dispute(label_run):
     findings, _, clues = output.partition("NOT READ")
     assert PRE_EXISTING_GROUP in findings and "other" in clues
     assert "groups 'other'" not in findings
+
+
+_SET_LABEL = "hmc_set_vios_fc_port_label"
+_UNAVAILABLE = "unverified label inventories or owners"
+_UNSAFE = "unsafe or unavailable label baseline"
+_GROUP_CHECK = "network baseline compare (vFC group labels)"
+_NAMES = "hmc_run_command (group names, baseline)"
+_LABEL_TAG = "ab12cd34"
+_LABEL_NAME = "hmcl-" + _LABEL_TAG
+
+
+@pytest.mark.parametrize(
+    "fault", ["reason", "position", "missing", "duplicate", "truncated"]
+)
+def test_label_skip_sequence(label_run, fault):
+    hmc = FakeHMC(fc_labels={})
+    rows, saved, recover = label_run(hmc)
+    skip = saved[_SET_LABEL]
+    assert skip["note"] == _UNSAFE
+    i = rows.index(skip)
+    if fault == "reason":
+        skip["note"] = _UNAVAILABLE
+    elif fault == "position":
+        rows.insert(i - 1, rows.pop(i))
+    elif fault == "missing":
+        rows.remove(skip)
+    elif fault == "duplicate":
+        rows.insert(i, skip.copy())
+    else:
+        del rows[rows.index(saved[_GROUP_CHECK]) :]
+    hmc.fc_labels["fcs1"] = "independent"
+    recover(2, "fcs1", VIOS)
+
+
+@pytest.mark.parametrize("other", [f"{_LABEL_NAME},msp", f"{_LABEL_NAME}-r,vnic"])
+def test_label_skip_non_vfc_collision(label_run, monkeypatch, other):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(other_groups=(other,), groups={f"g{i}" for i in range(400)})
+    _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    assert len(saved[_NAMES]["data"]) == 401 and _GROUP_CHECK not in saved
+    recover(0, "CLEAN")
+    saved[_NAMES]["data"][-1] = other.replace(_LABEL_TAG, "11111111")
+    recover(2)
+
+
+@pytest.mark.parametrize("which", ["lpar", "vios"])
+def test_label_skip_exact_comparisons(label_run, monkeypatch, which):
+    hmc = FakeHMC(fc_labels={})
+    original = LPAR if which == "lpar" else VIOS
+    name = f"labels-{which}"
+    hmc.scsi = hmc.scsi.replace(original, name)
+    if which == "vios":
+        hmc.fc[0]["lpar_name"] = name
+    monkeypatch.setattr(sys.modules[__name__], which.upper(), name)
+    _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNSAFE
+    recover(0)
+    saved[_GROUP_CHECK].update(
+        status="FAIL",
+        result="failed",
+        data="inspect the baseline and final label inventories",
+    )
+    recover(2)
+
+
+@pytest.mark.parametrize("fault", ["single", "mistag", "write", "summary", "readback"])
+def test_label_skip_surviving_rows(label_run, fault):
+    attempted, changes, _ = label_run(FakeHMC())
+    hmc = FakeHMC(fc_labels={})
+    rows, saved, recover = label_run(hmc)
+    if fault == "single":
+        rows[:] = [saved[_GROUP_CHECK]]
+    elif fault == "mistag":
+        saved[_SET_LABEL]["subtask"] = 2
+    elif fault == "readback":
+        rows.append(changes["hmc_run_command (group names, after set)"])
+    elif fault == "summary":
+        rows.append(changes["hmc_create_vios_vfc_group_label"])
+    else:
+        write = next(r for r in attempted if r["tool"].startswith(f"{_SET_LABEL} ("))
+        rows.insert(0, write | {"subtask": 2})
+    hmc.groups.add("hmcl-independent")
+    recover(2, "hmcl-independent")
+
+
+@pytest.mark.parametrize(
+    "fault", ["absent", "note", "subtask", "result", "data", "comparison"]
+)
+def test_label_skip_disputed_proof(label_run, fault):
+    rows, saved, recover = label_run(FakeHMC(fc_labels={}))
+    if fault == "absent":
+        rows.remove(saved[f"{_PORTS} (FC-port labels, baseline)"])
+    elif fault == "comparison":
+        saved[_GROUP_CHECK]["tool"] += " extra"
+    else:
+        del saved[_SET_LABEL][fault]
+    recover(2)
+
+
+@pytest.mark.parametrize(
+    "stage", ["baseline", "after create", "after duplicate", "before delete"]
+)
+@pytest.mark.parametrize("fault", ["duplicate", "mistag", "wrong network", "missing"])
+def test_label_skip_corroborates_network(label_run, monkeypatch, stage, fault):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    rows, saved, recover = label_run(FakeHMC(fc_labels={"fcs0": _LABEL_NAME}))
+    assert saved[_SET_LABEL]["note"] == _UNSAFE
+    witness = saved[f"hmc_list_virtual_networks ({stage})"]
+    if fault == "duplicate":
+        rows.append(witness.copy())
+    elif fault == "mistag":
+        witness["subtask"] = 2
+    elif fault == "wrong network":
+        witness["data"][-1]["Resource"]["NetworkName"] = (
+            "hmcpctl-live-vlan3101-00000000"
+        )
+    else:
+        rows.remove(witness)
+    recover(2)
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "probe", "long", "name", "group", "renamed", "false"]
+)
+def test_label_skip_unsafe_causes(label_run, monkeypatch, case):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    ports = {
+        "empty": {},
+        "probe": {network.ABSENT_PORT: ""},
+        "long": {"fcs" + "1" * 200: ""},
+        "name": {"fcs0": _LABEL_NAME},
+        "false": {"fcs0": _LABEL_NAME},
+    }
+    groups = {"group": {_LABEL_NAME}, "renamed": {_LABEL_NAME + "-r"}}
+    hmc = FakeHMC(
+        fc_labels=ports.get(case, {"fcs0": ""}), groups=groups.get(case, set())
+    )
+    _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNSAFE
+    if case == "false":
+        for phase in ("baseline", "final"):
+            saved[f"{_PORTS} (FC-port labels, {phase})"]["data"][0]["port_label"] = ""
+        hmc.fc_labels["fcs0"] = ""
+        recover(2)
+    elif case in groups:
+        recover(1, _LABEL_NAME, VIOS)
+    else:
+        recover(0)
+
+
+def _unavailable_label_read(hmc, missing):
+    answer = hmc.answer
+    reached = False
+
+    def reply(tool, kwargs):
+        nonlocal reached
+        if tool == _PORTS and "vios_name" in kwargs:
+            reached = True
+        if reached:
+            key = tool
+            if tool == "hmc_run_command":
+                key = "names" if "lslabelvios" in kwargs["cmd"] else "serving"
+            if key == missing:
+                hmc.calls.append((tool, kwargs))
+                return "FAIL", "read failed"
+        return answer(tool, kwargs)
+
+    return reply
+
+
+@pytest.mark.parametrize(
+    "missing", [_PORTS, _GROUPS, "names", *_LABEL_OWNERS, "serving"]
+)
+def test_label_skip_failed_baseline(label_run, monkeypatch, missing):
+    hmc = FakeHMC()
+    with monkeypatch.context() as offline:
+        offline.setattr(hmc, "answer", _unavailable_label_read(hmc, missing))
+        _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    assert _GROUP_CHECK not in saved
+    serving = "hmc_run_command (vSCSI adapters, label owners, baseline)"
+    assert (serving in saved) == (missing not in _LABEL_OWNERS)
+    recover(0)
+    hmc.groups.add("hmcl-unrelated")
+    recover(1, "hmcl-unrelated")
+    if missing == "hmc_get_system":
+        saved["hmc_get_lpar (label owners, baseline)"]["data"]["UUID"] = FOREIGN
+    else:
+        saved["hmc_get_system (label owners, baseline)"]["data"]["UUID"] = FOREIGN
+    recover(2, "hmcl-unrelated")
+
+
+@pytest.mark.parametrize(
+    "fault", ["clean", "wrong-tag", "duplicate", "truncated", "late-read", "null"]
+)
+def test_label_skip_failed_listings(label_run, fault):
+    hmc = FakeHMC(labels_refused=True)
+    rows, saved, recover = label_run(hmc)
+    hmc.labels_refused = False
+    row = saved[f"{_GROUPS} (vFC group labels, baseline)"]
+    if fault == "wrong-tag":
+        row["subtask"] = "9"
+    elif fault == "duplicate":
+        rows.insert(0, row)
+    elif fault == "truncated":
+        rows.remove(row)
+    elif fault == "late-read":
+        rows.append(row | {"tool": f"{_GROUPS} (vFC group labels, final)"})
+    elif fault == "null":
+        row.update(status="PASS", result="observed", data=None)
+    recover(0 if fault == "clean" else 2)
+
+
+def test_label_skip_cannot_hide_failed_port_owner(label_run, monkeypatch):
+    hmc = FakeHMC()
+    with monkeypatch.context() as offline:
+        offline.setattr(hmc, "answer", _unavailable_label_read(hmc, _GROUPS))
+        _, saved, recover = label_run(hmc)
+    saved[f"{_PORTS} (FC-port labels, baseline)"]["data"][0]["name"] = "other"
+    hmc.groups.clear()
+    recover(2, PRE_EXISTING_GROUP)
+
+
+def test_label_skip_mistagged_inventory(label_run):
+    rows, saved, recover = label_run(FakeHMC(fc_labels={}))
+    title = f"{_PORTS} (empty)"
+    if title in saved:
+        saved[title]["subtask"] = 9
+    else:
+        rows.append(saved[f"{_PORTS} (FC-port labels, baseline)"] | {"tool": title})
+    recover(2)
+
+
+def test_label_skip_and_complete_attempt(label_run):
+    _, skip, _ = label_run(FakeHMC(fc_labels={}))
+    rows, saved, recover = label_run(FakeHMC())
+    first = next(
+        i for i, row in enumerate(rows) if row["tool"].startswith(f"{_SET_LABEL} (")
+    )
+    rows.insert(first, skip[_SET_LABEL])
+    assert saved[_SET_LABEL]["result"] == "passed"
+    recover(2)
+
+
+@pytest.mark.parametrize("fault", ["early", "late", "warning", "late-listing"])
+def test_label_skip_stage_position(label_run, fault):
+    rows, saved, recover = label_run(FakeHMC(fc_labels={}))
+    first = saved[f"{_PORTS} (FC-port labels, baseline)"]
+    start, end = rows.index(first), rows.index(saved[_GROUP_CHECK]) + 1
+    if fault in ("early", "late"):
+        block = rows[start:end]
+        del rows[start:end]
+        position = 0 if fault == "early" else len(rows)
+        rows[position:position] = block
+    elif fault == "warning":
+        rows.insert(end, first | {"tool": "network round trip", "status": "FAIL"})
+    else:
+        st2 = [
+            r
+            for r in rows
+            if r["subtask"] == 2 and r["tool"].startswith((_PORTS, _GROUPS))
+        ]
+        for row in st2:
+            rows.remove(row)
+        if not st2:
+            st2 = [first | {"tool": f"{_PORTS} (empty)", "subtask": 2}]
+        offset = rows.index(first)
+        rows[offset:offset] = st2
+    recover(2)
+
+
+@pytest.mark.parametrize("fault", ["after", "moved", "mistagged", "invalid", "extra"])
+def test_label_skip_network_identity(label_run, monkeypatch, fault):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    rows, saved, recover = label_run(FakeHMC(fc_labels={"fcs0": _LABEL_NAME}))
+    created = saved["hmc_create_virtual_network (create)"]
+    after = saved["hmc_list_virtual_networks (after create)"]
+    if fault == "after":
+        saved["hmc_run_command (group names, final)"]["data"].insert(
+            0, f"{_LABEL_NAME},msp\n"
+        )
+    elif fault == "moved":
+        rows.remove(created)
+        rows.append(created)
+    elif fault == "mistagged":
+        created["subtask"] = 9.0
+    elif fault == "invalid":
+        after["data"][-1]["UUID"] = []
+    else:
+        rows.insert(rows.index(created), created.copy())
+    recover(2)
+
+
+def test_label_skip_unrepresentable_probe(label_run, monkeypatch):
+    name = "bad=name"
+    hmc = FakeHMC(scsi=SCSI_TOWARD_LPAR.replace(VIOS, name))
+    hmc.fc[0]["lpar_name"] = name
+    monkeypatch.setattr(sys.modules[__name__], "VIOS", name)
+    _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNSAFE
+    recover(0)
+
+
+def test_label_skip_changed_final(label_run, monkeypatch):
+    hmc = FakeHMC(fc_labels={})
+    original = hmc._hmc_list_vios_fc_port_labels
+    first = True
+
+    def read(kwargs):
+        nonlocal first
+        if "vios_name" in kwargs:
+            if not first:
+                hmc.fc_labels["fcs1"] = "prod"
+            first = False
+        return original(kwargs)
+
+    monkeypatch.setattr(hmc, "_" + _PORTS, read)
+    _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNSAFE
+    assert saved["network round trip"]["status"] == "FAIL"
+    recover(1, VIOS, "fcs1")
