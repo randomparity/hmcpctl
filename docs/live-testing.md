@@ -1229,8 +1229,11 @@ preflight can authorize dispatch.
 For this route ST39 creates scratch with one REST request. It requires the
 requested name and a distinct UUID in both the reply and a fresh scoped read
 before stamping ownership. Uncertain identity or ownership leaves the scratch
-intent for manual inspection. ST39 runs the inactive cases above and deletes
-the confirmed scratch partition without power actions.
+intent for manual inspection. ST39 runs the inactive resource changes, no-op
+and refusal checks, and pending boot order checks described above. It deletes
+the confirmed scratch partition without power actions. Only the standalone
+diagnostic selects a dedicated slot or renames scratch. The release route
+requires no spare slot, even when dedicated settings are present.
 Only after cleanup and baseline comparison does it increase and restore memory,
 then increase and restore shared processor units. It journals each intent
 durably before transport. The response must already agree with the intended
