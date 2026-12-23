@@ -764,7 +764,7 @@ async def test_provision_unknown_create_preserves_uncertainty_and_stops_legs(
     network = AsyncMock()
     monkeypatch.setattr(provision_operation, "_create_and_stamp_lpar", create)
     monkeypatch.setattr(
-        provision_operation, "resolve_system_uuid", AsyncMock(return_value="sys")
+        provision_operation, "resolve_system_uuid", AsyncMock(return_value=NIL)
     )
     monkeypatch.setattr(provision_operation, "_add_network", network)
     found = [{"UUID": "new", "Resource": {"PartitionName": "new"}}] if exists else []

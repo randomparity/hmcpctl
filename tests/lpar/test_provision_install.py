@@ -73,6 +73,7 @@ LPAR = "00000000-0000-0000-0000-0000000000b2"
 VIOS = "00000000-0000-0000-0000-0000000000c3"
 GROUP = "00000000-0000-0000-0000-0000000000d4"
 REPO_GROUP = "00000000-0000-0000-0000-0000000000e5"
+PROFILE = "00000000-0000-0000-0000-0000000000a6"
 MAC = "02:00:00:00:00:01"
 URL = "https://media.example.test/lpar-a.iso"
 OPTICAL = "/vdevice/v-scsi@30000004/disk@8100000000000000"
@@ -158,7 +159,10 @@ class FakeHMC:
             {"UUID": GROUP, "Resource": {}},
             {
                 "UUID": REPO_GROUP.upper(),
-                "Resource": {"MediaRepositories": {"VirtualMediaRepository": {}}},
+                "Resource": {
+                    "MediaRepositories": {"VirtualMediaRepository": {}},
+                    "VirtualDisks": {"VirtualDisk": []},
+                },
             },
         ]
 
@@ -172,6 +176,11 @@ class FakeHMC:
         backing = {"VirtualOpticalMedia": {"MediaName": name or self.media_name}}
         self.optical.append(_scsi_mapping(4, backing))
 
+    def move_root_disk(self) -> None:
+        root, repo = self.groups
+        repo["Resource"]["VirtualDisks"] = root["Resource"]["VirtualDisks"]
+        root["Resource"]["VirtualDisks"] = {"VirtualDisk": []}
+
     async def list_volume_groups(self, _vios: str) -> list[dict[str, Any]]:
         return self.groups
 
@@ -180,6 +189,14 @@ class FakeHMC:
 
     async def list_optical_mappings(self, _vios: str, _lpar: str) -> list[dict]:
         return self.optical
+
+    async def list_adapters(self, _lpar: str, _kind: str) -> list[dict]:
+        return [
+            {
+                "UUID": "A0000000-ABCD-0000-8000-000000000001",
+                "Resource": {"PortVLANID": "100", "MACAddress": MAC},
+            }
+        ]
 
     async def list_storage_mappings(self, _vios: str) -> list[dict]:
         return [_scsi_mapping(2, {"VirtualDisk": {"DiskName": "lv-a"}})]
@@ -202,6 +219,7 @@ class Writes:
         self.mount_error: Exception | None = None
         self.upload_error: Exception | None = None
         self.readback: str | None = None
+        self.profile_uuid = PROFILE
         self.optical_slot: list[int | None] = []
         self.boot: list[list[str]] = []
         po = provision_operation
@@ -229,6 +247,10 @@ class Writes:
     def record(self, name: str):
         async def write(*_args: Any, **_kwargs: Any) -> None:
             self.calls.append(name)
+            if name == "disk":
+                self.hmc.groups[0]["Resource"]["VirtualDisks"] = {
+                    "VirtualDisk": [{"DiskName": "lv-a"}]
+                }
 
         return write
 
@@ -240,7 +262,10 @@ class Writes:
         self.calls.append("network")
         self.network_mac.append(mac)
         hex_mac = (self.adapter_mac or "").replace(":", "").upper()
-        return {"UUID": "adapter-1", "Resource": {"MACAddress": hex_mac}}
+        return {
+            "UUID": "a0000000-abcd-0000-8000-000000000001",
+            "Resource": {"MACAddress": hex_mac},
+        }
 
     async def build(self, command: tuple[str, ...], request: bytes) -> bytes:
         self.calls.append("build")
@@ -313,7 +338,7 @@ class Writes:
         )
 
     async def profile(self, *_args: Any) -> Any:
-        return SimpleNamespace(uuid="profile-1", element=None)
+        return SimpleNamespace(uuid=self.profile_uuid, element=None)
 
     def problem(
         self, _element: Any, _request: Any, _sriov: int, slot=None
@@ -384,10 +409,14 @@ def test_a_clean_install_run_pauses_ready_to_boot_with_the_media_first(writes):
         ("boot_order", "lpar.boot_order"),
     ]
     name = media_name_for(record.operation_id)
+    assert (
+        next(e for e in record.effects if e.key == "upload").identity["vg_uuid"]
+        == REPO_GROUP
+    )
     assert writes.network_mac == [MAC]
     assert writes.upload_kwargs == {
         "vios": VIOS,
-        "group": REPO_GROUP,
+        "group": REPO_GROUP.upper(),
         "name": name,
         "url": URL,
         "system_name_or_uuid": SYSTEM,
@@ -531,11 +560,31 @@ def _classify(hmc: FakeHMC, key: str, target: str, request=REQUEST, recorded=Non
     return asyncio.run(classifier(ctx, effect))
 
 
+@pytest.mark.parametrize(
+    ("key", "target"),
+    [
+        ("upload", f"vios:{LPAR}"),
+        ("upload", f"lpar:{VIOS}"),
+        ("upload", "vios:bad"),
+        ("mount", f"lpar:{VIOS}"),
+        ("mount", f"vios:{LPAR}"),
+        ("mount", "lpar:bad"),
+    ],
+)
+def test_media_classifiers_require_the_bound_target_before_lookup(key, target):
+    hmc = FakeHMC()
+    hmc.list_volume_groups = AsyncMock()
+    hmc.list_optical_mappings = AsyncMock()
+    assert _classify(hmc, key, target).status == "needs_attention"
+    hmc.list_volume_groups.assert_not_awaited()
+    hmc.list_optical_mappings.assert_not_awaited()
+
+
 def test_the_upload_classifier_reads_the_repository_by_name():
     hmc = FakeHMC()
     assert _classify(hmc, "upload", f"vios:{VIOS}").status == "not_applied"
     hmc.media = [{"MediaName": hmc.media_name}]
-    verdict = _classify(hmc, "upload", f"vios:{VIOS}")
+    verdict = _classify(hmc, "upload", f"vios:{VIOS.upper()}")
     assert verdict.status == "applied"
     assert verdict.identity == {
         "vios_uuid": VIOS,
@@ -552,7 +601,7 @@ def test_the_mount_classifier_reads_the_optical_mapping_listing():
     hmc.mount("someone-else.iso")
     assert _classify(hmc, "mount", f"lpar:{LPAR}").status == "not_applied"
     hmc.mount()
-    verdict = _classify(hmc, "mount", f"lpar:{LPAR}")
+    verdict = _classify(hmc, "mount", f"lpar:{LPAR.upper()}")
     assert verdict.status == "applied"
     assert verdict.identity == {
         "vios_uuid": VIOS,
@@ -579,6 +628,8 @@ def test_the_boot_order_classifier_compares_the_pending_boot_string(
     mount = EffectRecord(
         "mount", "vios.optical_mapping", "x", "applied", {"device_path": OPTICAL}
     )
+    wrong = _classify(FakeHMC(), "boot_order", f"lpar:{VIOS}", recorded=mount)
+    assert wrong.status == "needs_attention"
     verdict = _classify(FakeHMC(), "boot_order", f"lpar:{LPAR}", recorded=mount)
     assert verdict.status == status
 
@@ -589,7 +640,7 @@ def test_a_pinned_mac_adapter_that_differs_needs_attention():
     async def adapters(_lpar, _kind):
         return [
             {
-                "UUID": "a",
+                "UUID": "a0000000-abcd-0000-8000-000000000001",
                 "Resource": {"PortVLANID": "100", "MACAddress": "020000000009"},
             }
         ]
@@ -602,7 +653,7 @@ def test_a_pinned_mac_adapter_that_differs_needs_attention():
     async def pinned(_lpar, _kind):
         return [
             {
-                "UUID": "a",
+                "UUID": "a0000000-abcd-0000-8000-000000000001",
                 "Resource": {"PortVLANID": "100", "MACAddress": "020000000001"},
             }
         ]
@@ -1163,3 +1214,256 @@ def test_capability_refusal_during_continuation_stays_paused(
     assert after.warnings == (f"{capability_error.__name__}: unsupported environment",)
     assert not after.effects
     assert writes.calls == []
+
+
+def test_upload_duplicate_and_wire_spelling():
+    hmc = FakeHMC()
+    hmc.list_optical_media = AsyncMock(return_value=[{"MediaName": hmc.media_name}] * 2)
+    request = replace(REQUEST, storage=replace(REQUEST.storage, vios_uuid=VIOS.upper()))
+    result = _classify(hmc, "upload", f"vios:{VIOS}", request)
+    assert result.status == "needs_attention"
+    hmc.list_optical_media.assert_awaited_once_with(VIOS.upper(), REPO_GROUP.upper())
+
+
+@pytest.mark.parametrize(
+    "target", [f"vios:{VIOS.upper()}", f"vios:{LPAR}", f"lpar:{VIOS}"]
+)
+def test_applied_upload_preserves_target_and_request_digest_on_resume(writes, target):
+    rid = f"install-{next(_IDS)}"
+    writes.mount_error = HMCError("lost")
+    first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    query = "SELECT digest, request_json FROM operations WHERE operation_id = ?"
+    with store.session() as conn, store.write_transaction(conn):
+        before = tuple(conn.execute(query, (first.operation_id,)).fetchone())
+        conn.execute(
+            "UPDATE effects SET target=? WHERE operation_id=? AND key='upload'",
+            (target, first.operation_id),
+        )
+    writes.mount_error = None
+    resumed = _submit(writes, continuation="resume", rid=rid)
+    valid = target == f"vios:{VIOS.upper()}"
+    assert resumed.outcome == ("ready_to_boot" if valid else "needs_attention")
+    assert writes.calls.count("mount") == 1 + int(valid)
+    assert writes.calls.count("upload") == 1
+    assert next(e for e in resumed.effects if e.key == "upload").target == target
+    with store.read_session() as conn:
+        assert tuple(conn.execute(query, (first.operation_id,)).fetchone()) == before
+
+
+def test_mixed_case_creation_keeps_requests_and_stable_keys(
+    writes, monkeypatch, creation_mock
+):
+    po = provision_operation
+    monkeypatch.setattr(
+        po, "resolve_system_uuid", AsyncMock(return_value=SYSTEM.upper())
+    )
+    creation = LparCreationResult(True, {"UUID": LPAR.upper()}, True, ())
+    monkeypatch.setattr(po, "_create_and_stamp_lpar", creation_mock(creation))
+    mount = AsyncMock(side_effect=writes.mount)
+    monkeypatch.setattr(po, "mount_optical_media", mount)
+    request = replace(REQUEST, storage=replace(REQUEST.storage, vios_uuid=VIOS.upper()))
+    record = _submit(writes, request=request)
+    assert record.outcome == "ready_to_boot"
+    assert mount.await_args.args[1:] == (VIOS.upper(), LPAR.upper())
+    assert record.system_uuid == SYSTEM and record.partition_uuid == LPAR
+    for effect in record.effects:
+        assert effect.target == effect.target.lower()
+    with store.read_session() as conn:
+        assert conn is not None
+        rows = conn.execute(
+            "SELECT system_uuid, partition_uuid FROM ledger WHERE operation_id=?",
+            (record.operation_id,),
+        )
+        assert [tuple(row) for row in rows] == [(SYSTEM, LPAR)] * 3
+
+
+@pytest.mark.parametrize("field", ["vios_uuid", "vg_uuid", "media_name"])
+def test_conflicting_upload_receipt_stops_before_mount_retry(writes, field):
+    writes.mount_error = HMCError("lost")
+    rid = f"install-{next(_IDS)}"
+    first = _submit(writes, rid=rid)
+    saved = next(e for e in first.effects if e.key == "upload")
+    with store.session() as conn, store.write_transaction(conn):
+        store.record_outcome(
+            conn,
+            first.operation_id,
+            "upload",
+            "applied",
+            {**saved.identity, field: LPAR},
+        )
+    writes.mount_error = None
+    resumed = _submit(writes, continuation="resume", rid=rid)
+    assert resumed.outcome == "needs_attention"
+    assert writes.calls.count("mount") == 1
+
+
+@pytest.mark.parametrize("change", ["lun", "duplicate", "missing", "slot"])
+def test_resuming_with_changed_mount_stops_before_default_or_boot_order(writes, change):
+    rid = f"install-{next(_IDS)}"
+    writes.readback = "profile not ready"
+    first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    writes.readback = None
+    if change == "lun":
+        target = writes.hmc.optical[0]["TargetDevice"]["Device"]
+        target["LogicalUnitAddress"] = "0x8200000000000000"
+    elif change == "duplicate":
+        writes.hmc.mount()
+    elif change == "missing":
+        writes.hmc.optical.clear()
+    else:
+        mount = next(e for e in first.effects if e.key == "mount")
+        with store.session() as conn, store.write_transaction(conn):
+            store.record_outcome(
+                conn,
+                first.operation_id,
+                "mount",
+                "applied",
+                {**mount.identity, "client_slot": 7},
+            )
+    writes.calls.clear()
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    assert writes.calls == []
+    assert resumed.outcome == "needs_attention"
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_retrying_a_mount_requires_one_uploaded_image(writes, copies):
+    rid = f"install-{next(_IDS)}"
+    writes.mount_error = HMCError("lost")
+    first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    writes.mount_error = None
+    writes.hmc.media *= copies
+    writes.calls.clear()
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    assert writes.calls == []
+    assert resumed.outcome == "needs_attention"
+
+
+@pytest.mark.parametrize(
+    "changed", ["adapter", "mac", "kind", "client", "moved", "none"]
+)
+def test_resuming_without_installer_rechecks_the_adapter_and_root(
+    writes, monkeypatch, changed
+):
+    request = replace(REQUEST, install=None, power_on=True, boot="immediate")
+    rid = f"plain-{next(_IDS)}"
+    writes.readback = "profile not ready"
+    first = _submit(writes, request, rid=rid)
+    assert first.outcome == "needs_attention"
+    writes.readback = None
+    writes.calls.clear()
+    power = AsyncMock(return_value={})
+    monkeypatch.setattr(provision_operation, "_power_on", power)
+    adapters = asyncio.run(writes.hmc.list_adapters(LPAR, "ClientNetworkAdapter"))
+    mappings = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
+    if changed == "adapter":
+        adapters[0]["UUID"] = GROUP
+    elif changed == "mac":
+        adapters[0]["Resource"]["MACAddress"] = "020000000009"
+    elif changed == "kind":
+        mappings[0]["Storage"] = {"PhysicalVolume": {"VolumeName": "lv-a"}}
+    elif changed == "client":
+        mappings[0].pop("AssociatedLogicalPartition")
+    elif changed == "moved":
+        writes.hmc.move_root_disk()
+    monkeypatch.setattr(writes.hmc, "list_adapters", AsyncMock(return_value=adapters))
+    monkeypatch.setattr(
+        writes.hmc, "list_storage_mappings", AsyncMock(return_value=mappings)
+    )
+
+    resumed = _submit(writes, request, continuation="resume", rid=rid)
+
+    if changed == "none":
+        assert resumed.outcome == "configured"
+        power.assert_awaited_once()
+    else:
+        assert resumed.outcome == "needs_attention"
+        power.assert_not_awaited()
+        assert writes.calls == []
+
+
+@pytest.mark.parametrize(
+    "status", ["matching", "missing", "moved", "duplicate", "alias"]
+)
+def test_resume_checks_created_disk_before_mapping(writes, monkeypatch, status):
+    rid = f"disk-{next(_IDS)}"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            provision_operation, "_map_storage", AsyncMock(side_effect=HMCError("lost"))
+        )
+        first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    assert next(e for e in first.effects if e.key == "disk").status == "applied"
+    writes.calls.clear()
+    mapped = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
+
+    async def mappings(_vios):
+        return mapped if "storage" in writes.calls else []
+
+    monkeypatch.setattr(writes.hmc, "list_storage_mappings", mappings)
+    root, repo = writes.hmc.groups
+    root["UUID"] = GROUP.upper()
+    disk = {"DiskName": "lv-a"}
+    root["Resource"]["VirtualDisks"] = {
+        "VirtualDisk": [] if status in {"missing", "moved"} else [disk]
+    }
+    repo["Resource"]["VirtualDisks"] = {
+        "VirtualDisk": [disk] if status in {"moved", "duplicate"} else []
+    }
+    if status == "alias":
+        writes.hmc.groups.append({**root, "UUID": GROUP})
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    if status == "matching":
+        assert resumed.outcome == "ready_to_boot"
+        assert writes.calls[0] == "storage"
+        assert "disk" not in writes.calls
+    else:
+        assert resumed.outcome == "needs_attention"
+        assert writes.calls == []
+
+
+@pytest.mark.parametrize("client", ["missing", "matching", "absent"])
+def test_retry_after_an_earlier_absence_requires_current_mapping_evidence(
+    writes, monkeypatch, client
+):
+    rid = f"retry-{next(_IDS)}"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            provision_operation, "_map_storage", AsyncMock(side_effect=HMCError("lost"))
+        )
+        first = _submit(writes, rid=rid)
+    assert next(e for e in first.effects if e.key == "storage").status == "uncertain"
+    writes.calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(writes.hmc, "list_storage_mappings", AsyncMock(return_value=[]))
+        patch.setattr(writes.hmc, "list_adapters", AsyncMock(return_value=[]))
+        held = _submit(writes, continuation="resume", rid=rid)
+    assert held.outcome == "needs_attention"
+    assert next(e for e in held.effects if e.key == "storage").status == "not_applied"
+    assert writes.calls == []
+
+    mapped = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
+    if client == "missing":
+        mapped[0].pop("AssociatedLogicalPartition")
+
+    async def mappings(_vios):
+        return [] if client == "absent" and "storage" not in writes.calls else mapped
+
+    monkeypatch.setattr(writes.hmc, "list_storage_mappings", mappings)
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    if client == "missing":
+        assert writes.calls == []
+        assert resumed.outcome == "needs_attention"
+    else:
+        assert writes.calls.count("storage") == (1 if client == "absent" else 0)
+        assert resumed.outcome == "ready_to_boot"
