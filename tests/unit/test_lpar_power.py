@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -651,8 +653,6 @@ def test_failed_job_warning_omits_remote_diagnostic_and_unknown_state(hmc, monke
 
 
 def test_power_uses_observed_spelling_for_requests_and_keys_for_guard(hmc):
-    from unittest.mock import AsyncMock
-
     hmc.list_system_summaries = AsyncMock(
         return_value=[{"UUID": SYS.upper(), "SystemName": "sysA"}]
     )
@@ -677,3 +677,73 @@ def test_power_uses_observed_spelling_for_requests_and_keys_for_guard(hmc):
     )
     assert (record.system_uuid, record.partition_uuid) == (SYS, LPAR)
     assert record.effects[0].target == f"lpar:{LPAR}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action,state", [("start", "running"), ("stop", "not activated")]
+)
+async def test_worker_power_replay_requires_the_guarded_target(hmc, action, state):
+    kind = power.EFFECT_KINDS[action]
+    ctx = SimpleNamespace(
+        partition=(SYS, LPAR.upper()), connection="<default>", host="h"
+    )
+    check = power.POWER_CLASSIFIERS[kind]
+    hmc.get_quick_property = AsyncMock(return_value=state)
+    for target in (f"lpar:{SYS}", f"system:{LPAR}", "lpar:"):
+        effect = power.EffectRecord("power", kind, target, "uncertain", None)
+        assert (await check(ctx, effect)).status == "needs_attention"
+    hmc.get_quick_property.assert_not_awaited()
+    effect = power.EffectRecord("power", kind, f"lpar:{LPAR}", "uncertain", None)
+    assert (await check(ctx, effect)).status == "applied"
+    ctx.partition = None
+    assert (await check(ctx, effect)).status == "needs_attention"
+    assert not hmc.submits
+
+
+@pytest.mark.asyncio
+async def test_replay_matches_guard_and_effect_case(monkeypatch):
+    hmc = FakeHMC(state="running")
+    monkeypatch.setattr(
+        power,
+        "workflow_partitions",
+        AsyncMock(return_value=[{"UUID": LPAR.upper()}]),
+    )
+    hmc.get_quick_property = AsyncMock(return_value="running")
+    check = power.caller_power_check(hmc, "start", SYS, LPAR)
+    ctx = SimpleNamespace(partition=(SYS.upper(), LPAR.upper()))
+    effect = power.EffectRecord(
+        "power", "lpar.power_on", f"lpar:{LPAR.upper()}", "uncertain", None
+    )
+    assert (await check(ctx, effect)).status == "applied"
+    hmc.get_quick_property.assert_awaited_once_with(
+        "LogicalPartition", LPAR.upper(), "PartitionState"
+    )
+    ctx.partition = SYS, LPAR
+    wrong = power.EffectRecord(
+        "power", "lpar.power_on", f"lpar:{SYS}", "uncertain", None
+    )
+    assert (await check(ctx, wrong)).status == "needs_attention"
+    ctx.partition = LPAR, SYS
+    assert (await check(ctx, effect)).status == "needs_attention"
+    assert not hmc.submits
+
+
+@pytest.mark.parametrize(
+    "kind,target",
+    [
+        ("lpar.power_on", f"lpar:{SYS}"),
+        ("lpar.power_on", "lpar:invalid"),
+        ("lpar.power_off", f"lpar:{LPAR}"),
+    ],
+)
+def test_applied_effect_cannot_redirect_replay(hmc, kind, target):
+    _crashed("start")
+    with store.session() as conn, store.write_transaction(conn):
+        conn.execute("UPDATE effects SET kind = ?, target = ?", (kind, target))
+        store.record_outcome(conn, "0" * 32, "power", "applied", {"job_id": None})
+    hmc.get_quick_property = AsyncMock(return_value="running")
+    record = _run("start", continuation="resume")
+    assert _end(record) == ("paused", "needs_attention")
+    hmc.get_quick_property.assert_not_awaited()
+    assert not hmc.submits and not hmc.waits

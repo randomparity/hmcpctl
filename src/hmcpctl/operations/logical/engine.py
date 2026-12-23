@@ -514,6 +514,19 @@ def _admit_existing(
     if continuation == "abandon":
         store.set_state(conn, operation_id, "terminal", "abandoned")
         return operation_id, False
+    if row["partition_uuid"] is not None or row["system_uuid"] is not None:
+        try:
+            holder = store.guard_holder(
+                conn, operation_id, row["system_uuid"], row["partition_uuid"]
+            )
+        except ValueError as exc:
+            raise OperationRefused(
+                "store_corrupt", "Invalid saved partition guard"
+            ) from exc
+        if holder is not None:
+            raise OperationRefused(
+                "partition_busy", f"operation {holder} holds this partition"
+            )
     store.set_state(conn, operation_id, "running", None)
     return operation_id, True
 
@@ -732,6 +745,7 @@ class OperationContext:
         self.host: str = row["host"]
         self.continuation = continuation
         self.inline = False
+        self.wire_partition_uuid: str | None = None
         self.observe_write: Callable[[EffectRecord], AbstractContextManager[None]] = (
             lambda _: nullcontext()
         )
@@ -784,9 +798,9 @@ class OperationContext:
     def guard(self, system_uuid: str, partition_uuid: str) -> None:
         """Hold the ADR 0190 partition guard for this operation until it is terminal."""
         wanted = (system_uuid, partition_uuid)
-        if self._partition == wanted:
-            return
         if self._partition is not None:
+            if store.partition_key(*self._partition) == store.partition_key(*wanted):
+                return
             raise ValueError(
                 f"operation {self.operation_id} already guards another partition"
             )

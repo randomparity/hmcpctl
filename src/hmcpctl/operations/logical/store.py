@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast, get_args
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.errors import HMCValidationError
 
 from ...config import UNRESOLVED_CONNECTION, ConfigError, resolve_connection_profile
@@ -680,6 +681,14 @@ def set_state(
     )
 
 
+def partition_key(system: object, partition: object) -> tuple[str, str]:
+    """Comparison key only. Journal and receipt digests bind the original spelling.
+
+    SQLite NOCASE against validated ASCII keys also matches mixed-case stored UUIDs.
+    """
+    return resource_uuid_key(system), resource_uuid_key(partition)
+
+
 def _retained_identity(kind: str, identity: Mapping[str, Any]) -> dict[str, Any] | None:
     """ADR0323's readable projection; unreadable rows require lossless ADR0336 evidence."""
     name_field = "disk_name" if kind == "virtual_disk" else "media_name"
@@ -689,12 +698,16 @@ def _retained_identity(kind: str, identity: Mapping[str, Any]) -> dict[str, Any]
         else ("vios_uuid", name_field)
     )
     if (
-        not all(isinstance(identity.get(key), str) for key in fields)
+        not all(
+            isinstance(identity.get(key), str) and is_uuid(identity[key])
+            for key in fields[:-1]
+        )
+        or not isinstance(identity.get(name_field), str)
         or not identity[name_field]
     ):
         return None
     return {
-        key: identity[key].lower() if key.endswith("_uuid") else identity[key]
+        key: identity[key] if key == name_field else resource_uuid_key(identity[key])
         for key in fields
     }
 
@@ -735,18 +748,26 @@ def _reclaim_decommission_ledger(
         or len(result_json.encode("utf-8")) > MAX_RESULT_BYTES
     ):
         return
-    partition = row["partition_uuid"].lower()
     effects = load_effects(conn, operation_id)
     deleted = effects.get("delete_lpar")
     if (
         deleted is None
         or deleted.kind != "lpar.delete"
         or deleted.status != "applied"
-        or deleted.target.lower() != f"lpar:{partition}"
-        or str((deleted.identity or {}).get("lpar_uuid", "")).lower() != partition
         or any(e.status in ("intended", "uncertain") for e in effects.values())
     ):
         return
+    try:
+        system, partition = partition_key(row["system_uuid"], row["partition_uuid"])
+        label, _, target = deleted.target.partition(":")
+        if (
+            label != "lpar"
+            or resource_uuid_key(target) != partition
+            or resource_uuid_key((deleted.identity or {}).get("lpar_uuid")) != partition
+        ):
+            return
+    except ValueError:
+        return  # Unverified delete evidence cannot authorize reclamation.
     result = json.loads(result_json)
     storage = result.get("storage") if isinstance(result, dict) else None
     if (
@@ -760,9 +781,9 @@ def _reclaim_decommission_ledger(
         return
     rows = conn.execute(
         "SELECT operation_id, key, kind, identity_json FROM ledger"
-        " WHERE lower(system_uuid) = ? AND lower(partition_uuid) = ?"
+        " WHERE system_uuid = ? COLLATE NOCASE AND partition_uuid = ? COLLATE NOCASE"
         " AND kind IN ('partition', 'virtual_disk', 'installer_media')",
-        (row["system_uuid"].lower(), partition),
+        (system, partition),
     ).fetchall()
     if not all(
         r["kind"] == "partition" or _retained_row(r, storage["retained"]) for r in rows
@@ -820,12 +841,17 @@ def set_phase(conn: sqlite3.Connection, operation_id: str, phase: str) -> None:
 
 
 def guard_holder(
-    conn: sqlite3.Connection, operation_id: str, system_uuid: str, partition_uuid: str
+    conn: sqlite3.Connection,
+    operation_id: str | None,
+    system_uuid: str,
+    partition_uuid: str,
 ) -> str | None:
+    """Return a competing operation. Hold placement excludes no operation."""
     row = conn.execute(
-        "SELECT operation_id FROM operations WHERE system_uuid = ? AND partition_uuid = ?"
-        " AND state != 'terminal' AND operation_id != ?",
-        (system_uuid, partition_uuid, operation_id),
+        "SELECT operation_id FROM operations WHERE system_uuid = ? COLLATE NOCASE"
+        " AND partition_uuid = ? COLLATE NOCASE"
+        " AND state != 'terminal' AND operation_id IS NOT ?",
+        (*partition_key(system_uuid, partition_uuid), operation_id),
     ).fetchone()
     return None if row is None else row["operation_id"]
 
@@ -934,8 +960,8 @@ def ledger_entries(
     """Every ledger entry of *kind* on *system_uuid*: (operation id, partition, identity)."""
     rows = conn.execute(
         "SELECT operation_id, partition_uuid, identity_json FROM ledger"
-        " WHERE kind = ? AND system_uuid = ? ORDER BY created_at, operation_id, key",
-        (kind, system_uuid),
+        " WHERE kind = ? AND system_uuid = ? COLLATE NOCASE ORDER BY created_at, operation_id, key",
+        (kind, resource_uuid_key(system_uuid)),
     ).fetchall()
     return [
         (row["operation_id"], row["partition_uuid"], json.loads(row["identity_json"]))
@@ -954,19 +980,33 @@ def owned_partition_ledger_entries(
 
     The caller holds a read transaction. Two candidates establish ambiguity for either lookup.
     """
+    scope = partition_key(system_uuid, partition_uuid)
     owners = conn.execute(
-        "SELECT DISTINCT operation_id FROM ledger WHERE kind = ? AND system_uuid = ?"
+        "SELECT DISTINCT operation_id FROM ledger WHERE kind = ? AND system_uuid = ? COLLATE NOCASE"
         " AND partition_uuid = ? COLLATE NOCASE LIMIT 2",
-        (owner_kind, system_uuid, partition_uuid),
+        (owner_kind, *scope),
     ).fetchall()
     if len(owners) != 1:
         return len(owners), []
     rows = conn.execute(
-        "SELECT identity_json FROM ledger WHERE operation_id = ? AND kind = ? AND system_uuid = ?"
+        "SELECT identity_json FROM ledger WHERE operation_id = ? AND kind = ? AND system_uuid = ? COLLATE NOCASE"
         " AND partition_uuid = ? COLLATE NOCASE LIMIT 2",
-        (owners[0]["operation_id"], resource_kind, system_uuid, partition_uuid),
+        (owners[0]["operation_id"], resource_kind, *scope),
     )
     return 1, [json.loads(row["identity_json"]) for row in rows]
+
+
+def _ledger_matches(identity: Mapping[str, Any], match: Mapping[str, Any]) -> bool:
+    for field, expected in match.items():
+        actual = identity.get(field)
+        if field in ("lpar_uuid", "vios_uuid", "vg_uuid"):
+            if not isinstance(actual, str) or not is_uuid(actual):
+                return False
+            if resource_uuid_key(actual) != resource_uuid_key(expected):
+                return False
+        elif actual != expected:
+            return False
+    return True
 
 
 def ledgered_elsewhere(
@@ -976,8 +1016,7 @@ def ledgered_elsewhere(
     with read_session() as conn:
         entries = [] if conn is None else ledger_entries(conn, kind, system_uuid)
     return any(
-        operation_id != exclude_operation_id
-        and all(identity.get(key) == value for key, value in match.items())
+        operation_id != exclude_operation_id and _ledger_matches(identity, match)
         for operation_id, _partition, identity in entries
     )
 
@@ -994,9 +1033,9 @@ def ledger_request(
     row = conn.execute(
         "SELECT l.operation_id, o.state, o.outcome, o.request_json FROM ledger l"
         " LEFT JOIN operations o ON o.operation_id = l.operation_id"
-        " WHERE l.kind = ? AND lower(l.system_uuid) = ? AND lower(l.partition_uuid) = ?"
+        " WHERE l.kind = ? AND l.system_uuid = ? COLLATE NOCASE AND l.partition_uuid = ? COLLATE NOCASE"
         " ORDER BY l.created_at DESC LIMIT 1",
-        (kind, system_uuid.lower(), partition_uuid.lower()),
+        (kind, *partition_key(system_uuid, partition_uuid)),
     ).fetchone()
     if row is None:
         return None
@@ -1018,16 +1057,13 @@ def remove_ledger(
     """
     rows = conn.execute(
         "SELECT operation_id, key, identity_json FROM ledger"
-        " WHERE kind = ? AND system_uuid = ? AND partition_uuid = ?",
-        (kind, system_uuid, partition_uuid),
+        " WHERE kind = ? AND system_uuid = ? COLLATE NOCASE AND partition_uuid = ? COLLATE NOCASE",
+        (kind, *partition_key(system_uuid, partition_uuid)),
     ).fetchall()
     doomed = [
         (row["operation_id"], row["key"])
         for row in rows
-        if all(
-            json.loads(row["identity_json"]).get(field) == value
-            for field, value in match.items()
-        )
+        if _ledger_matches(json.loads(row["identity_json"]), match)
     ]
     conn.executemany("DELETE FROM ledger WHERE operation_id = ? AND key = ?", doomed)
     return len(doomed)
