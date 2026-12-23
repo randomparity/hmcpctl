@@ -20,7 +20,8 @@ _PARENT = {
     _SWITCH: "ManagedSystem",
 }
 _OWNERS = set(_PARENT.values())
-_KINDS = _OWNERS.union(_PARENT)
+_RESOURCES = {*_PARENT, "ManagementConsole"}
+_KINDS = _OWNERS | _RESOURCES
 
 
 class Target(NamedTuple):
@@ -97,11 +98,11 @@ def _expected(source: Source, family: str) -> str | None:
     return source.declared
 
 
-def _child(path: list[str]) -> Target:
+def _resource(path: list[str]) -> Target:
     match path:
-        case [kind] if kind in _PARENT:
+        case [kind] if kind in _RESOURCES:
             return Target(kind, None)
-        case [kind, member] if kind in _PARENT:
+        case [kind, member] if kind in _RESOURCES:
             return Target(kind, member)
     raise ValueError("Invalid network resource path")
 
@@ -113,7 +114,7 @@ def _qualified(path: list[str], expected: str | None) -> Target:
         case [parent, owner, member] if member not in _KINDS:
             return Target(expected, member, parent, owner)
         case [parent, owner, *tail] if tail:
-            child = _child(tail)
+            child = _resource(tail)
             return Target(child.kind, child.member, parent, owner)
     raise ValueError("Missing network owner")
 
@@ -153,8 +154,8 @@ def _target(ref: Reference, source: Source, expected: str | None) -> Target | No
     for index, part in enumerate(parts):
         if part in _OWNERS:
             return _qualified(parts[index:], expected)
-        if part in _PARENT:
-            return _child(parts[index:])
+        if part in _RESOURCES:
+            return _resource(parts[index:])
     return _alias(parts, expected, source)
 
 

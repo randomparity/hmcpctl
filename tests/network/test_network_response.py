@@ -658,6 +658,7 @@ async def test_required_positions(mock_hmc, family, method, source, pattern):
 
 ATOM = "application/atom+xml; type="
 POWER = MEDIA_UOM + "; type="
+CONSOLE = "/rest/api/uom/ManagementConsole/{m}"
 
 
 @pytest.mark.parametrize("source", ["feed", "entry"])
@@ -667,6 +668,12 @@ POWER = MEDIA_UOM + "; type="
         ("related", "text/html", "./help/guide", True),
         ("related", "text/html; x-view=compact", "./help/guide", True),
         ("related", "text/html; x-view=compact; type=VirtualSwitch", "/{k}/{m}", False),
+        ("MANAGEMENT_CONSOLE", "", CONSOLE, True),
+        ("MANAGEMENT_CONSOLE", POWER + "ManagementConsole", CONSOLE, True),
+        ("MANAGEMENT_CONSOLE", ATOM + "entry", CONSOLE, True),
+        ("MANAGEMENT_CONSOLE", POWER + "{k}", CONSOLE, False),
+        ("MANAGEMENT_CONSOLE", ATOM + "feed", CONSOLE, False),
+        ("edit", ATOM + "entry", CONSOLE, False),
         ("related", "", "help/guide", True),
         ("related", "", "{m}", True),
         ("edit", "text/xml", "marker/path", False),
