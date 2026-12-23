@@ -546,6 +546,10 @@ class FakeHMC:
         return "<ok/>"
 
     # -- systems --------------------------------------------------------- #
+    async def _system_summaries(self, *, require_complete):
+        assert require_complete
+        return await self.list_system_summaries()
+
     async def list_system_summaries(self):
         self._record("list_system_summaries")
         resource = self.system["Resource"]

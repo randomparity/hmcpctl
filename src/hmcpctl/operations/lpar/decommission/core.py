@@ -35,7 +35,6 @@ from hmcpctl.operations.logical.engine import OperationFailed
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
 from hmcpctl.operations.lpar.ownership import (
     MutationTarget,
-    _resolve_system_name,
     authorize_decommission_lpar_ownership_snapshot,
     check_override,
 )
@@ -1081,21 +1080,19 @@ async def _inventory(
     strict: bool = False,
     expected: Mapping[str, Any] | None = None,
 ) -> _Inventory:
+    from hmcpctl._api_inventory import _system_name
+
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)
     lpar_uuid, partition_name, partition_id, state = await _decommission_partition(
         hmc, system_uuid, lpar_name_or_uuid, require_body=strict
     )
     if strict:
-        from hmcpctl._api_inventory import _requested_system_name, _system_name
-
         check_override(ownership_override)
-        system_name = await _system_name(
-            hmc, system_uuid, expected_name=_requested_system_name(system_name_or_uuid)
-        )
-    else:
-        system_name = await _resolve_system_name(hmc, system_uuid, system_name_or_uuid)
-        if not is_uuid(system_name_or_uuid) and system_name != system_name_or_uuid:
-            raise HMCError("Managed system name changed during ownership resolution.")
+    system_name = await _system_name(
+        hmc,
+        system_uuid,
+        expected_name=None if is_uuid(system_name_or_uuid) else system_name_or_uuid,
+    )
     if expected is not None:
         preview_id = expected.get("partition_id")
         if (
@@ -1462,26 +1459,24 @@ async def _delete_lpar_step(
     return WorkflowStep("delete_lpar", "ok", {"lpar_uuid": lpar_uuid})
 
 
-async def _check_partition_detail(hmc: HMCClient, inventory: _Inventory) -> None:
+async def _check_decommission_target(hmc: HMCClient, inventory: _Inventory) -> None:
+    from hmcpctl._api_inventory import _system_name
+
     _, name, number, _ = await _decommission_partition(
         hmc, inventory.system_uuid, inventory.lpar_uuid, require_body=True
     )
     if name != inventory.lpar_name or number != inventory.partition_id:
         raise HMCError("Partition identity changed during decommission.")
+    await _system_name(hmc, inventory.system_uuid, expected_name=inventory.system_name)
 
 
 async def _reauthorize(
     hmc: HMCClient, inventory: _Inventory, *, override: bool, strict: bool
 ) -> None:
-    await _check_partition_detail(hmc, inventory)
     if strict:
-        from hmcpctl._api_inventory import _system_name
-
         check_override(override)
         await resolve_system_uuid(hmc, inventory.system_uuid)
-        await _system_name(
-            hmc, inventory.system_uuid, expected_name=inventory.system_name
-        )
+    await _check_decommission_target(hmc, inventory)
     await authorize_decommission_lpar_ownership_snapshot(
         hmc,
         inventory.system_name,
@@ -1615,7 +1610,7 @@ async def decommission_lpar(
     if strict:
         await _reauthorize(hmc, inventory, override=ownership_override, strict=True)
     else:
-        await _check_partition_detail(hmc, inventory)
+        await _check_decommission_target(hmc, inventory)
     delete_step = await _delete_lpar_step(hmc, inventory.lpar_uuid, journal)
     steps.append(delete_step)
     if delete_step.status != "ok":

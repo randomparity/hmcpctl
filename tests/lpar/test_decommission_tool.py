@@ -287,17 +287,12 @@ def _patch_common(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
         assert hmc is not None
         return SYSTEM_UUID
 
-    async def resolve_names(hmc, system_uuid: str, fallback: str) -> str:
-        calls.append(f"resolve_names:{system_uuid}:{fallback}")
-        return "system-a"
-
     async def authorize(
         hmc, system_name: str, lpar_name: str, *, ownership_override: bool = False
     ) -> None:
         calls.append(f"authorize:{system_name}:{lpar_name}:{ownership_override}")
 
     monkeypatch.setattr(ops, "resolve_system_uuid", resolve_system_uuid)
-    monkeypatch.setattr(ops, "_resolve_system_name", resolve_names)
     monkeypatch.setattr(
         ops, "authorize_decommission_lpar_ownership_snapshot", authorize
     )
@@ -575,7 +570,6 @@ async def test_decommission_refuses_when_vios_storage_detail_is_unavailable(
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a",
         "authorize:system-a:aix-prod:False",
     ]
 
@@ -702,7 +696,6 @@ async def test_decommission_dry_run_inventories_without_mutating(
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a",
         "authorize:system-a:aix-prod:False",
     ]
     hmc.submit_job.assert_not_awaited()
@@ -723,11 +716,6 @@ async def test_decommission_enforces_ownership_even_for_dry_run(
     from hmcpctl.operations.lpar.decommission import core as ops
 
     monkeypatch.setattr(ops, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID))
-    monkeypatch.setattr(
-        ops,
-        "_resolve_system_name",
-        AsyncMock(return_value="system-a"),
-    )
     monkeypatch.setattr(
         ops,
         "authorize_decommission_lpar_ownership_snapshot",
@@ -772,11 +760,6 @@ async def test_decommission_override_reads_and_reports_both_ownership_snapshots(
     from hmcpctl.operations.lpar.decommission import core as ops
 
     monkeypatch.setattr(ops, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID))
-    monkeypatch.setattr(
-        ops,
-        "_resolve_system_name",
-        AsyncMock(return_value="system-a"),
-    )
     descriptions = AsyncMock(
         side_effect=(
             "[hmcpctl owner:bob created:2026-08-14]",
@@ -808,11 +791,6 @@ async def test_decommission_revalidates_changed_owner_before_mutation(
     from hmcpctl.operations.lpar.decommission import core as ops
 
     monkeypatch.setattr(ops, "resolve_system_uuid", AsyncMock(return_value=SYSTEM_UUID))
-    monkeypatch.setattr(
-        ops,
-        "_resolve_system_name",
-        AsyncMock(return_value="system-a"),
-    )
     descriptions = AsyncMock(
         side_effect=(
             "[hmcpctl owner:alice created:2026-08-14]",
@@ -926,7 +904,6 @@ async def test_decommission_runs_power_off_adapter_delete_and_lpar_delete_in_ord
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
         "submit_job",
@@ -981,7 +958,6 @@ async def test_decommission_marks_already_off_lpar_without_power_job(
     hmc.wait_for_job_entry.assert_not_awaited()
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
         "get_state",
@@ -1200,7 +1176,6 @@ async def test_decommission_stops_after_first_adapter_failure(
     )
     assert calls == [
         "resolve_system_uuid:system-a",
-        f"resolve_names:{SYSTEM_UUID}:system-a",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
         "authorize:system-a:aix-prod:False",
@@ -1244,6 +1219,7 @@ async def test_decommission_dry_run_makes_no_unclassified_call(
         hmc,
         frozenset(
             {
+                "_system_summaries",  # GET: unique system name for ownership
                 "list_logical_partitions",  # read: find the partition on the system
                 "get_logical_partition",  # read: its current state and attributes
                 "list_adapters",  # synthetic remote adapter service
@@ -2249,11 +2225,7 @@ async def test_partition_evidence(monkeypatch, fault):
     elif fault == "alias":
         rows.append(_lpar(LPAR_UUID, partition_id="8"))
     elif fault == "system":
-        from hmcpctl.operations.lpar.decommission import core as ops
-
-        monkeypatch.setattr(
-            ops, "_resolve_system_name", AsyncMock(return_value="System-A")
-        )
+        hmc._system_summaries.return_value[0]["SystemName"] = "System-A"
     elif fault == "duplicate_id":
         rows.append(_lpar(LPAR_UUID, name="other"))
     elif fault == "bad_id":
@@ -2380,4 +2352,29 @@ async def test_partition_number_evidence(monkeypatch, fault):
         hmc.submit_job.assert_not_awaited()
     else:
         assert hmc.delete_adapter.await_count == 6
+    hmc.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_read", [False, True])
+async def test_decommission_requires_unique_system_name(monkeypatch, after_read):
+    hmc = _client()
+    hmc.config = HMCConfig.from_mapping({"host": "h", "agent_id": "alice"})
+    systems = hmc._system_summaries.return_value
+    hmc.list_system_summaries.return_value = systems
+    duplicate = {**systems[0], "UUID": VIOS_UUID}
+    if not after_read:
+        systems.append(duplicate)
+
+    async def description(*args, **kwargs):
+        if after_read:
+            systems.append(duplicate)
+        return ""
+
+    read = AsyncMock(side_effect=description)
+    monkeypatch.setattr("hmcpctl.operations.lpar.ownership.get_lpar_description", read)
+    with pytest.raises(ValueError, match="Ambiguous managed-system name"):
+        await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid=SYSTEM_UUID)
+    assert read.await_count == int(after_read)
+    hmc.submit_job.assert_not_awaited()
     hmc.delete_logical_partition.assert_not_awaited()

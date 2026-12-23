@@ -493,9 +493,6 @@ async def test_decommission_refuses_an_untrusted_vios_feed(
     )
     precheck = AsyncMock(return_value=None)
     monkeypatch.setattr(
-        decommission_module, "_resolve_system_name", AsyncMock(return_value=SYSTEM_NAME)
-    )
-    monkeypatch.setattr(
         decommission_module, "_inventory_adapters", AsyncMock(return_value=())
     )
     monkeypatch.setattr(
