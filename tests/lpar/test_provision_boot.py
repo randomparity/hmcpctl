@@ -22,7 +22,7 @@ from test_provision_install import (
     _scsi_mapping,
 )
 
-from hmcpctl.operations.logical import engine
+from hmcpctl.operations.logical import engine, store
 from hmcpctl.operations.logical.engine import OperationRequest
 from hmcpctl.operations.logical.models import EffectRecord
 from hmcpctl.operations.logical.store import OperationRefused
@@ -676,6 +676,30 @@ def test_boot_requires_consistent_group_link(boot, group, monkeypatch):
         return servers
 
     monkeypatch.setattr(boot.hmc, "list_vios", inventory)
-    _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
 
     assert boot.calls.count("power_on") == int(group != OTHER_VIOS)
+    if group == OTHER_VIOS:
+        assert record.outcome == "needs_attention"
+        assert result_from_record(record).workflow_completed is False
+
+
+def test_rejected_mount_target_cannot_reuse_the_ready_result(boot):
+    rid = f"boot-{next(_IDS)}"
+    first = _submit(boot, request=REQUEST, rid=rid)
+    assert first.outcome == "ready_to_boot"
+    assert result_from_record(first).workflow_completed is True
+    with store.session() as conn, store.write_transaction(conn):
+        conn.execute(
+            "UPDATE effects SET target=? WHERE operation_id=? AND key='mount'",
+            (f"lpar:{OTHER_VIOS}", first.operation_id),
+        )
+    boot.calls.clear()
+
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    assert record.outcome == "needs_attention"
+    assert boot.calls == []
+    result = result_from_record(record)
+    assert result.workflow_completed is False
+    assert result.warnings == record.warnings

@@ -2383,8 +2383,8 @@ def result_from_record(record: OperationRecord) -> ProvisionResult:
     finished = ("configured", "ready_to_boot", "boot_started")
     if record.result and record.outcome in (*finished, "needs_attention", "failed"):
         result = _RESULT.validate_python(record.result)
-        if (record.outcome in finished or _agrees(result, record)) and (
-            record.outcome != "failed" or not result.workflow_completed
+        if record.outcome in finished or (
+            not result.workflow_completed and _agrees(result, record)
         ):
             # A pause the engine added (an open effect, a classifier's reason) is why
             # the operation stopped, so it joins the body's own warnings.
