@@ -541,6 +541,8 @@ async def test_disk_classifiers_refuse_plan_without_disk_leg(
             "foreign",
             "kind",
             "pool",
+            "disk_parent",
+            "group_parent",
             "before",
             "after",
         )
@@ -598,6 +600,13 @@ def test_resume_keeps_uncertain_mapping_on_inconclusive_inventory(
             target["Storage"]["VirtualDisk"]["DiskName"] = "different"
         elif fault == "changed":
             target["ServerAdapter"]["AdapterName"] = "vhost8"
+        elif fault in ("disk_parent", "group_parent"):
+            disk = target["Storage"]["VirtualDisk"]
+            link = f"/rest/api/uom/VirtualIOServer/{OTHER}/VolumeGroup/{VG}"
+            if fault == "disk_parent":
+                disk["@attrs"] = {"href": f"{link}/VirtualDisk/{item['name']}"}
+            else:
+                disk["VolumeGroup"] = {"href": link, "rel": "related"}
         elif fault == "group":
             target["Storage"]["VirtualDisk"]["href"] = (
                 f"/VolumeGroup/{OTHER}/VirtualDisk/{item['name']}"
@@ -740,15 +749,23 @@ async def test_replay_requires_vios_on_saved_system(hmc, monkeypatch):
 @pytest.mark.parametrize("client", [*INVALID_UUIDS, *NON_STRING_UUIDS])
 def test_mapping_cannot_confirm_absence_for_invalid_clients(client):
     with pytest.raises((HMCError, ValueError)):
-        reconfigure._mapping_ids([_mapping("data1", LPAR, "vhost1")], "data1", client)
+        reconfigure._mapping_ids(
+            [_mapping("data1", LPAR, "vhost1")], "data1", client, vios_uuid=VIOS
+        )
 
 
 @pytest.mark.parametrize("client", VALID_UUIDS)
-def test_disk_matching_preserves_names_and_normalizes_only_the_client(client):
+def test_disk_matching_preserves_names_and_compares_client_and_parent_keys(client):
     rows = [_mapping("data1", client, "vhost1"), _mapping("pool", OTHER, "vhost2")]
+    disk = rows[0]["Resource"]["Storage"]["VirtualDisk"]
+    link = f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}/VolumeGroup/{VG.upper()}"
+    disk["@attrs"] = {"href": f"{link}/VirtualDisk/data1"}
+    disk["VolumeGroup"] = {"href": link, "rel": "related"}
     _pool(rows[1]["Resource"], "unrelated")
-    assert reconfigure._mapping_ids(rows, "data1", client) == ["vhost1/vtscsi0"]
-    assert not reconfigure._mapping_ids(rows, "Data1", client)
+    assert reconfigure._mapping_ids(rows, "data1", client, vios_uuid=VIOS) == [
+        "vhost1/vtscsi0"
+    ]
+    assert not reconfigure._mapping_ids(rows, "Data1", client, vios_uuid=VIOS)
 
 
 @pytest.mark.asyncio

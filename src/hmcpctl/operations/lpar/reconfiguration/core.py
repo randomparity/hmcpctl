@@ -18,6 +18,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
@@ -60,6 +61,7 @@ from ...logical.engine import (
 )
 from ...logical.models import EffectRecord
 from ...storage.resources import (
+    _mapping_href,
     disk_mappings,
     storage_mapping,
     virtual_disk_names,
@@ -753,11 +755,27 @@ def require_persistable(
             )
 
 
+def _check_mapping_vios(disk: dict[str, Any], vios_uuid: str) -> None:
+    """An inline disk may omit links, but each supplied parent must agree."""
+    for node in (disk, disk.get("VolumeGroup", {})):
+        if not isinstance(node, dict):
+            raise HMCError("Unreadable virtual disk group link")
+        path = urlsplit(_mapping_href(node)).path
+        parts = path.partition("/VirtualDisk/")[0].split("/")
+        for index, part in enumerate(parts):
+            if part == "VirtualIOServer" and (
+                index + 1 == len(parts)
+                or resource_uuid_key(parts[index + 1]) != resource_uuid_key(vios_uuid)
+            ):
+                raise HMCError("The virtual disk mapping names another VIOS")
+
+
 def _mapping_ids(
     entries: list[dict[str, Any]],
     name: str,
     lpar_uuid: str,
     *,
+    vios_uuid: str,
     mapping_id: str | None = None,
     vg_uuid: str | None = None,
 ) -> list[str]:
@@ -784,6 +802,7 @@ def _mapping_ids(
             continue
         if found.backing_kind != "VirtualDisk" or not found.id:
             raise HMCError("Cannot identify a unique virtual disk mapping")
+        _check_mapping_vios(resource["Storage"]["VirtualDisk"], vios_uuid)
         client = resource_uuid_key(found.lpar_uuid)
         if client != wanted:
             foreign = True
@@ -913,6 +932,7 @@ async def _planned_detach(
         await hmc.list_storage_mappings(vios_uuid),
         item.name,
         lpar_uuid,
+        vios_uuid=vios_uuid,
     )
     if len(ids) != 1:
         raise OperationFailed(
@@ -1302,6 +1322,7 @@ def _unmap_write(hmc: HMCClient, lpar_uuid: str, item: DiskDetachPlan) -> Write:
                 await hmc.list_storage_mappings(vios_uuid),
                 item["name"],
                 lpar_uuid,
+                vios_uuid=vios_uuid,
                 mapping_id=mapping_id,
             )
         except (HMCError, ValueError, TypeError) as exc:
@@ -1509,6 +1530,7 @@ async def _apply(
                 await hmc.list_storage_mappings(add["vios_uuid"]),
                 add["name"],
                 lpar_uuid,
+                vios_uuid=add["vios_uuid"],
                 vg_uuid=add["vg_uuid"],
             ):
                 raise OperationFailed(
@@ -2080,7 +2102,13 @@ async def _classify_unmap(
         entries = await hmc.list_storage_mappings(item["vios_uuid"])
     if not item["mapping_id"]:
         raise HMCValidationError("Missing recorded mapping ID")
-    ids = _mapping_ids(entries, item["name"], lpar_uuid, mapping_id=item["mapping_id"])
+    ids = _mapping_ids(
+        entries,
+        item["name"],
+        lpar_uuid,
+        vios_uuid=item["vios_uuid"],
+        mapping_id=item["mapping_id"],
+    )
     if ids:
         if ids != [item["mapping_id"]]:
             raise HMCError("The recorded disk mapping changed")
@@ -2127,7 +2155,13 @@ async def _classify_map(ctx: OperationContext, effect: EffectRecord) -> Classifi
     async with open_client(ctx.connection, ctx.host) as hmc:
         await _require_disk_vios(hmc, add["vios_uuid"], plan["system_uuid"])
         entries = await hmc.list_storage_mappings(add["vios_uuid"])
-    if _mapping_ids(entries, add["name"], lpar_uuid, vg_uuid=add["vg_uuid"]):
+    if _mapping_ids(
+        entries,
+        add["name"],
+        lpar_uuid,
+        vios_uuid=add["vios_uuid"],
+        vg_uuid=add["vg_uuid"],
+    ):
         return Classification(
             "applied", {"vios_uuid": add["vios_uuid"], "storage_name": add["name"]}
         )
