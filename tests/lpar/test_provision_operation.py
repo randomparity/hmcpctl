@@ -694,3 +694,26 @@ def test_worker_stamp_requires_a_unique_name_bound_to_the_guard(
     write.assert_not_awaited()
     with pytest.raises(HMCError, match="unique provisioned name"):
         _classify(hmc, "stamp", f"lpar:{LPAR}")
+
+
+def test_unloaded_optical_and_unmapped_adapter_do_not_change_the_root_proof():
+    from conftest import live_fixture
+
+    from hmcpctl.client.client_parse import parse_hmc_feed
+    from hmcpctl.operations.lpar.provisioning import operation
+
+    capture = live_fixture("rest-vios-scsi-mapping-unmapped-adapter")
+    entry = parse_hmc_feed(capture["body"], capture["path"])[0]
+    rows = entry["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
+    optical, adapter, _ = rows
+    hmc = _applied_hmc()
+    hmc.mappings.extend([optical, adapter])
+    for key in ("storage", "apply_saved"):
+        assert _classify(hmc, key, f"lpar:{LPAR}").status == "applied"
+
+    hmc.list_vios = AsyncMock(return_value=[entry])
+    assert asyncio.run(operation._partition_disks(hmc, SYSTEM, LPAR)) == []
+
+    adapter["ServerAdapter"]["BackingDeviceName"] = "lv-a"
+    with pytest.raises(HMCError, match="backing"):
+        _classify(hmc, "storage", f"lpar:{LPAR}")

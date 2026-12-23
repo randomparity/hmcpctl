@@ -534,6 +534,16 @@ def _backing(row: Mapping[str, Any]) -> tuple[str, str]:
     return kind, name
 
 
+def _empty_scsi_mapping(row: dict[str, Any], vios: str) -> bool:
+    """Allow an unmapped server adapter or an unloaded optical drive."""
+    from hmcpctl.client.volume_group_lifecycle import _backings
+
+    return (
+        row.get("Storage") in (None, "")
+        and next(_backings([row], {}, vios), None) is None
+    )
+
+
 async def _root_mappings(
     hmc: HMCClient, request: ProvisionRequest, lpar_uuid: str
 ) -> list[dict[str, Any]]:
@@ -542,6 +552,8 @@ async def _root_mappings(
     matches = []
     for entry in await hmc.list_storage_mappings(storage.vios_uuid):
         row = entry.get("Resource", entry)
+        if _empty_scsi_mapping(row, storage.vios_uuid):
+            continue
         if _backing(row) != (storage.kind, storage.storage_name):
             continue
         client = mapping_lpar_uuid(row)
@@ -614,6 +626,10 @@ async def _partition_disks(
         resource = vios.get("Resource") or {}
         for kind in ("VirtualSCSIMapping", "VirtualFibreChannelMapping"):
             for mapping in _vios_mappings(resource, f"{kind}s", kind):
+                if kind == "VirtualSCSIMapping" and _empty_scsi_mapping(
+                    mapping, server
+                ):
+                    continue
                 client = mapping_lpar_uuid(mapping)
                 if client is None or not is_uuid(client):
                     raise HMCError("Cannot verify the client of a boot mapping.")
@@ -621,7 +637,7 @@ async def _partition_disks(
                     continue
                 if kind == "VirtualFibreChannelMapping":
                     disks.append((server, kind, None))
-                elif mapping.get("Storage"):
+                else:
                     backing, name = _backing(mapping)
                     if backing != "VirtualOpticalMedia":
                         disks.append((server, backing, name))
@@ -666,6 +682,8 @@ async def _installer_storage(
         if server_key == vios:
             selected = rows
         for row in rows:
+            if _empty_scsi_mapping(row, server_key):
+                continue
             if resource_uuid_key(mapping_lpar_uuid(row)) != client_key:
                 continue
             path = device_path(row)
