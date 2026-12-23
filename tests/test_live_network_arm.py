@@ -2725,7 +2725,10 @@ async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
     from conftest import assert_no_mutating_requests
     from live_test.recovery import network as recovery
 
-    hmc = FakeHMC()
+    hmc = FakeHMC(
+        scsi="vios-A,1,3,server,3,8\nacmesys9-lp3,3,8,client,1,3\n"
+        "vios-A,1,5,server,3,2\nacmesys9-lp3,3,2,client,1,5\n"
+    )
     state = _state(monkeypatch, hmc, http=True)
     observed = _mapping_routes(monkeypatch, mock_hmc, index, fault)
     await network.mutate_virtual_networking(object(), state)
@@ -2755,7 +2758,11 @@ async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
         assert [item.what for item in exc.value.findings] == [
             "vSCSI mappings off baseline"
         ]
-    elif unreadable or (fault == "backing" and index == 1):
+    elif (
+        unreadable
+        or (fault == "backing" and index == 1)
+        or (fault == "slot" and index == 4)
+    ):
         with pytest.raises(recovery.StateUnreadable, match="mapping") as exc:
             await recovery.check_network(call, inputs)
         assert [item.what for item in exc.value.findings] == (
@@ -2913,3 +2920,438 @@ def test_st9_mapping_unreadable_saved_row(
     )
     assert observed.call_count == 4 + index
     assert_no_mutating_requests(mock_hmc)
+
+
+_OTHER_PAIR = "vios-A,1,18,server,3,9\nacmesys9-lp3,3,9,client,1,18\n"
+_PORTS = "hmc_list_vios_fc_port_labels"
+_GROUPS = "hmc_list_vios_vfc_group_labels"
+_LABEL_OWNERS = ["hmc_get_system", "hmc_get_lpar", "hmc_list_lpars", "hmc_list_vios"]
+
+
+@pytest.fixture(params=[[9], [2, 9]])
+def label_run(request, tmp_path, monkeypatch, capsys):
+    import asyncio
+    import json
+    from contextlib import asynccontextmanager
+    from dataclasses import asdict
+
+    import live_test_recovery as recovery
+
+    @asynccontextmanager
+    async def served():
+        yield object()
+
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(runner, "served_client", served)
+
+    def produce(hmc):
+        state = _state(monkeypatch, hmc)
+        if 2 in request.param:
+            asyncio.run(network.inventory_network(object(), state))
+        asyncio.run(network.mutate_virtual_networking(object(), state))
+        rows = state.results
+        by_tool = {row["tool"]: row for row in rows}
+
+        def recover(code, *targets):
+            path = tmp_path / "private.json"
+            doc = {
+                "run": {
+                    "group": "network",
+                    "subtasks": request.param,
+                    "partial": False,
+                },
+                "artifacts": asdict(state.artifacts),
+                "config": asdict(state.config),
+                "results": rows,
+            }
+            runner.evidence.write_results(path, json.dumps(doc, default=str))
+            hmc.calls.clear()
+            capsys.readouterr()
+            assert recovery.main(["--results", str(path)]) == code
+            output = capsys.readouterr().out
+            assert not hmc.mutations()
+            assert "labelvios -m" not in output and "hmc_set_vios_" not in output
+            assert "hmc_remove_vios_" not in output and "ERROR:" not in output
+            for target in targets:
+                assert target in output
+            assert recovery.network_inputs_from_document(
+                json.loads(path.read_text()), request.param
+            ).history == tuple(rows)
+            return output
+
+        return rows, by_tool, recover
+
+    return produce
+
+
+def _failed(row):
+    row.update(status="FAIL", result="failed", data="unavailable")
+
+
+@pytest.mark.parametrize("fault", ["port", "group", "names", "details"])
+def test_label_sibling(label_run, monkeypatch, fault):
+    hmc = FakeHMC(absent_port_accepted=fault == "port")
+    if fault != "port":
+        hmc.fc_labels.clear()
+    _, saved, recover = label_run(hmc)
+    missing = _GROUPS
+    if fault == "port":
+        _failed(saved[f"{_GROUPS} (vFC group labels, final)"])
+        missing = _PORTS
+    elif fault == "group":
+        _failed(saved[f"{_PORTS} (FC-port labels, final)"])
+        saved[f"{_GROUPS} (vFC group labels, final)"]["data"] = []
+        saved["hmc_run_command (group names, final)"]["data"] = [
+            "No results were found."
+        ]
+    else:
+        hmc.groups.clear()
+        if fault == "details":
+            for phase in ("baseline", "final"):
+                _failed(saved[f"{_GROUPS} (vFC group labels, {phase})"])
+            call = hmc._hmc_run_command
+            hmc._hmc_run_command = lambda args: (
+                ("FAIL", None) if args["cmd"].startswith("lslabelvios") else call(args)
+            )
+    if fault != "details":
+        monkeypatch.setattr(hmc, "_" + missing, lambda args: ("FAIL", None))
+    recover(2, VIOS, "fcs0" if fault == "port" else PRE_EXISTING_GROUP)
+
+
+def _omit_slot(monkeypatch, hmc, rows, fault):
+    read = network.network_mappings.read
+
+    async def optional(*args):
+        reply = await read(*args)
+        reply["mappings"]["vhost0/vtd0"][fault] = None
+        return reply
+
+    monkeypatch.setattr(network.network_mappings, "read", optional)
+    for row in rows:
+        if row["tool"].startswith("ST9 vSCSI mappings"):
+            row["data"]["mappings"]["vhost0/vtd0"][fault] = None
+        if row["tool"].startswith("hmc_run_command (vSCSI adapters, label owners, "):
+            row["data"] = hmc.scsi.splitlines(keepends=True)
+
+
+@pytest.mark.parametrize(
+    "fault", ["saved", "fresh", "extra", "server_slot", "client_slot"]
+)
+def test_label_slots(label_run, monkeypatch, fault):
+    hmc = FakeHMC()
+    if fault == "extra":
+        hmc.scsi += _OTHER_PAIR
+    rows, saved, recover = label_run(hmc)
+    assert "hmc_run_command (vSCSI adapters, label owners, final)" in saved
+    if fault == "saved":
+        saved["hmc_run_command (vSCSI adapters, label owners, baseline)"]["data"] = (
+            _OTHER_PAIR.splitlines(keepends=True)
+        )
+    elif fault == "fresh":
+        hmc.scsi = _OTHER_PAIR
+    elif fault != "extra":
+        hmc.scsi = _OTHER_PAIR
+        _omit_slot(monkeypatch, hmc, rows, fault)
+    if fault in ("saved", "fresh"):
+        recover(2, "mapping slots")
+    else:
+        recover(0, "CLEAN")
+        assert any("scsi" in args.get("cmd", "") for _, args in hmc.calls)
+
+
+@pytest.mark.parametrize("tool", _LABEL_OWNERS)
+@pytest.mark.parametrize("order", [0, 1])
+@pytest.mark.parametrize(
+    "fault", ["foreign", "missing", "duplicate", "mistag", "failed", "wrong", "tag"]
+)
+def test_label_owners(label_run, tool, order, fault):
+    from copy import deepcopy
+
+    hmc = FakeHMC()
+    rows, saved, recover = label_run(hmc)
+    owner = saved[f"{tool} (label owners, final)"]
+    damaged = deepcopy(owner)
+    if fault in ("mistag", "tag"):
+        damaged["subtask"] = 2
+    elif fault == "failed":
+        _failed(damaged)
+    elif fault in ("foreign", "wrong"):
+        record = damaged["data"]
+        record.get("entries", [record])[0]["UUID"] = FOREIGN
+    if fault == "missing":
+        rows.remove(owner)
+    elif fault in ("wrong", "tag"):
+        rows[rows.index(owner)] = damaged
+    else:
+        rows.insert(rows.index(owner) + order, damaged)
+    hmc.groups.add("hmcl-independent")
+    recover(2, "label owners", "hmcl-independent")
+
+
+@pytest.mark.parametrize("kind", ["ports", "groups", "names"])
+@pytest.mark.parametrize("fault", ["null", "missing", "malformed", "duplicate"])
+def test_label_invalid(label_run, kind, fault):
+    hmc = FakeHMC()
+    rows, saved, recover = label_run(hmc)
+    title = {
+        "ports": f"{_PORTS} (FC-port labels, final)",
+        "groups": f"{_GROUPS} (vFC group labels, final)",
+        "names": "hmc_run_command (group names, final)",
+    }[kind]
+    row = saved[title]
+    if fault == "missing":
+        rows.remove(row)
+    elif fault == "duplicate":
+        rows.append(row)
+    else:
+        row["data"] = None if fault == "null" else [{}]
+    hmc.networks[FOREIGN] = (3101, "other")
+    recover(2, kind, "network left on the test VLAN")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["clean", "empty", "large", "port", "group", "new-port", "new-group", "saved"],
+)
+def test_label_changes(label_run, fault):
+    hmc = (
+        FakeHMC(fc_labels={}, groups=set())
+        if fault.startswith(("new", "empty"))
+        else FakeHMC()
+    )
+    if fault == "large":
+        hmc.groups = {f"g-{n}" for n in range(400)}
+    _, saved, recover = label_run(hmc)
+    if fault.startswith("new"):
+        if fault == "new-port":
+            hmc.fc_labels["fcs1"] = "added"
+        else:
+            hmc.groups.add("new-group")
+        recover(1, VIOS, "fcs1" if fault == "new-port" else "new-group")
+    elif fault == "saved":
+        saved[f"{_PORTS} (FC-port labels, final)"]["data"][0]["port_label"] = "changed"
+        assert "STRANDED" not in recover(2, VIOS, "fcs0")
+    elif fault == "port":
+        hmc.fc_labels["fcs0"] = "manual"
+        recover(1, VIOS, "fcs0", "FC-port label off its original")
+    elif fault == "group":
+        hmc.groups.clear()
+        recover(1, VIOS, PRE_EXISTING_GROUP)
+    else:
+        recover(0, "CLEAN")
+
+
+def test_label_foreign_with_failed_read(label_run):
+    hmc = FakeHMC()
+    _, saved, recover = label_run(hmc)
+    _failed(saved[f"{_GROUPS} (vFC group labels, baseline)"])
+    saved["hmc_get_system (label owners, baseline)"]["data"]["UUID"] = FOREIGN
+    recover(2, "Disputed ST9 label owners")
+
+
+@pytest.mark.parametrize(
+    "owner", ["hmc_get_system", "hmc_get_lpar (label owners, final)"]
+)
+def test_label_independent_scan(label_run, monkeypatch, owner):
+    hmc = FakeHMC()
+    _, saved, recover = label_run(hmc)
+    _failed(saved[owner])
+    hmc.groups.add("hmcl-orphan")
+    monkeypatch.setattr(hmc, "_" + _GROUPS, lambda args: ("FAIL", None))
+    recover(2, "hmcl-orphan", "vFC group label left")
+
+
+def test_label_no_replay(label_run):
+    hmc = FakeHMC()
+    _, saved, recover = label_run(hmc)
+    saved["hmc_run_command (group names, baseline)"]["data"] = ["unreadable"]
+    recover(2, "names")
+    assert [args["cmd"] for tool, args in hmc.calls if tool == "hmc_run_command"] == [
+        f"lslabelvios -r group -m {SYSTEM} -F name,resource",
+        f"lshwres -r virtualio --rsubtype scsi --level lpar -m {SYSTEM} -F {network._SCSI_FIELDS}",
+    ]
+
+
+def test_label_current_port_unreadable(label_run, monkeypatch):
+    hmc = FakeHMC()
+    _, _, recover = label_run(hmc)
+    monkeypatch.setattr(hmc, "_" + _PORTS, lambda args: ("PASS", None))
+    hmc.groups.clear()
+    recover(2, VIOS, PRE_EXISTING_GROUP, "ports")
+
+
+@pytest.fixture
+def two_vios():
+    hmc = FakeHMC()
+    feed = hmc._hmc_list_vios
+
+    def both(args):
+        status, data = feed(args)
+        member = {"PartitionID": "2", "PartitionName": "vios-B"}
+        data["entries"].append({"UUID": FOREIGN, "Resource": member})
+        return status, data
+
+    hmc._hmc_list_vios = both
+    return hmc
+
+
+def test_label_unverified_prefix_owner(label_run, two_vios):
+    rows, _, recover = label_run(two_vios)
+    baseline = next(
+        row for row in rows if row["tool"] == network.network_mappings.BASELINE
+    )
+    assert baseline["data"]["server_id"] == "1"
+    baseline["data"]["vios"] = "vios-B"
+    two_vios.groups.add("hmcl-orphan")
+    output = recover(
+        2, "hmcl-orphan", "vFC group label left", "Disputed ST9 label owners"
+    )
+    assert "serving VIOS '" not in output
+
+
+@pytest.mark.parametrize("case", ["loss", "disputed", "prefix"])
+def test_label_group_clues(label_run, two_vios, case):
+    name = "hmcl-existing" if case == "prefix" else PRE_EXISTING_GROUP
+    two_vios.groups = {name}
+    read = two_vios._hmc_list_vios_vfc_group_labels
+
+    def details(args):
+        status, rows = read(args)
+        for row in rows:
+            if row["name"] == name:
+                row["vios"] = "vios-B/2"
+        return status, rows
+
+    two_vios._hmc_list_vios_vfc_group_labels = details
+    _, _, recover = label_run(two_vios)
+    if case != "prefix":
+        two_vios.groups.clear()
+    if case == "disputed":
+        two_vios.other_groups = (f"{name},vfc",)
+        assert "STRANDED" not in recover(2, VIOS, "vios-B", name)
+    else:
+        recover(1, VIOS, "vios-B", name, "STRANDED")
+    assert sum(tool == _GROUPS for tool, _ in two_vios.calls) == 1
+
+
+@pytest.mark.parametrize("saved_only", [True, False, None])
+def test_label_member(label_run, saved_only, two_vios):
+    _, saved, recover = label_run(two_vios)
+    if saved_only is None:
+        recover(0, "CLEAN")
+        return
+    for phase in ["final"] if saved_only else ["baseline", "final"]:
+        saved[f"{_GROUPS} (vFC group labels, {phase})"]["data"][0]["vios"] += (
+            ",vios-B/2"
+        )
+    recover(2 if saved_only else 1, VIOS, "vios-B", PRE_EXISTING_GROUP)
+
+
+@pytest.mark.parametrize("fault", ["failed", "conflict", "noted", "noted-port"])
+def test_label_later_failure(label_run, fault):
+    import live_test_recovery as recovery
+
+    hmc = FakeHMC(absent_port_accepted=fault == "failed")
+    rows, saved, recover = label_run(hmc)
+    later = saved[network.network_mappings.AFTER]
+    if fault == "failed":
+        _failed(later)
+        recover(2, "fcs0", VIOS)
+    else:
+        later["data"]["mappings"]["vhost0/vtd0"]["server_slot"] = "19"
+        if fault.startswith("noted"):
+            later["note"] = "warning"
+        if fault == "noted":
+            recover(2, VIOS, "mapping slots")
+        else:
+            hmc.fc_labels["fcs0"] = "manual"
+            recover(2, VIOS, "mapping slots", "fcs0")
+    history = [
+        r
+        for r in rows
+        if r["tool"].startswith(
+            (
+                "hmc_set_vios_fc_port_label",
+                "network round trip",
+                "network baseline compare",
+            )
+        )
+    ]
+    history.append({})
+    doc = {
+        "config": {"system_name": SYSTEM, "lp3_name": LPAR},
+        "results": history,
+        "artifacts": {},
+    }
+    assert recovery.network_inputs_from_document(doc, [9]).history == tuple(history)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        ["vios-A,1,11,server,3,2\n"],
+        ["vios-B,2,11,server,3,2\n", "acmesys9-lp3,3,2,client,2,11\n"],
+    ],
+)
+def test_label_serving_rows(label_run, data):
+    _, saved, recover = label_run(FakeHMC())
+    saved["hmc_run_command (vSCSI adapters, label owners, final)"]["data"] = data
+    recover(2, VIOS, "mapping slots")
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "missing", "foreign", "disagree"])
+def test_label_original_evidence(label_run, fault):
+    rows, saved, recover = label_run(FakeHMC())
+    baseline = next(
+        row for row in rows if row["tool"] == network.network_mappings.BASELINE
+    )
+    if fault == "duplicate":
+        rows.append(saved["hmc_get_system"])
+        recover(2, "original ST9 label owners")
+    elif fault == "missing":
+        rows.remove(baseline)
+        recover(2, "original ST9 label mapping")
+    elif fault == "foreign":
+        baseline["data"]["server"] = FOREIGN
+        recover(2, VIOS, "mapping slots")
+    else:
+        saved["hmc_run_command (group names, baseline)"]["data"] = ["other,vfc"]
+        assert "STRANDED" not in recover(2, PRE_EXISTING_GROUP, "other", VIOS)
+
+
+@pytest.mark.parametrize("fault", ["owner", "mapping", "serving"])
+def test_label_current_unavailable(label_run, monkeypatch, fault):
+    hmc = FakeHMC(absent_port_accepted=True)
+    _, _, recover = label_run(hmc)
+    if fault == "owner":
+        hmc.vios_status = "FAIL"
+    elif fault == "mapping":
+
+        async def unavailable(*args):
+            raise OSError
+
+        monkeypatch.setattr(network.network_mappings, "read", unavailable)
+    else:
+        monkeypatch.setattr(hmc, "_hmc_run_command", lambda args: ("FAIL", None))
+    recover(2, "current ST9 label owners", VIOS, "fcs0")
+
+
+def test_label_unsupported_selector(label_run, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SYSTEM", "-test")
+    hmc = FakeHMC()
+    _, _, recover = label_run(hmc)
+    recover(2, "current ST9 label owners", VIOS)
+    assert all(tool != "hmc_run_command" for tool, _ in hmc.calls)
+
+
+def test_label_current_name_dispute(label_run):
+    hmc = FakeHMC()
+    _, _, recover = label_run(hmc)
+    hmc.other_groups = ("other,vfc",)
+    hmc.groups.clear()
+    output = recover(2, VIOS, PRE_EXISTING_GROUP, "other")
+    assert output.count("STRANDED") == 1
+    findings, _, clues = output.partition("NOT READ")
+    assert PRE_EXISTING_GROUP in findings and "other" in clues
+    assert "groups 'other'" not in findings

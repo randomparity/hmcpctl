@@ -863,11 +863,13 @@ A reversal that fails or cannot be confirmed is a FAIL row marked
 `MANUAL RECOVERY REQUIRED`, and nothing after it runs. The arm ends with one
 `network baseline compare` row per baseline it read.
 
-The recovery check witnesses subtask 9 from the baselines the run recorded:
-no network on the run's VLAN (`artifacts.test_vlan_id`), whatever its name; the
-test partition's client network, vSCSI and vFC adapters as before; the serving
-VIOS's FC-port labels as before; and no vFC group label named `hmcl-*`.
-Subtask 2 only reads. After an interrupted run (exit 2), check the same by hand.
+For subtask 9, recovery checks the test VLAN (`artifacts.test_vlan_id`) for
+networks and compares the test partition's client network, vSCSI and vFC
+adapters with their baselines. Inspect the named VIOS, FC ports, group names
+and memberships against the private baseline, final and current observations.
+Check any `hmcl-*` groups separately. Disputed evidence, including a mismatch
+between mapped slots and the serving adapters, gives exit 2. A saved change
+alone does not show current residue. Subtask 2 only reads.
 
 ### The vmedia arm
 
