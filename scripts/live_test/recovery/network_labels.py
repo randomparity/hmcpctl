@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from live_test import network_labels as labels
-from live_test import network_mappings, network_rest
+from live_test import network_rest
 from live_test.arms import network
 from live_test.recovery.common import Finding
 
@@ -109,7 +109,7 @@ def _original(inputs):
     return _owners(inputs, [saved.get(tool) for tool in _ORIGINAL])
 
 
-def _serving(data, owners, lpar, mappings):
+def _serving(data, owners, lpar, mapping):
     known = [(str(n), name) for n, name in owners.server_names.items()]
     known.append((str(owners.number), lpar))
     rows = network._csv_rows(data, network._SCSI_FIELDS)
@@ -125,20 +125,22 @@ def _serving(data, owners, lpar, mappings):
         for r in rows
         if r["adapter_type"] == "server" and r["remote_lpar_id"] == str(owners.number)
     }
-    if not mappings or clients != servers:
+    if clients != servers or not _matches(owners, clients, mapping):
         raise ValueError("No matching reciprocal rows")
-    for mapping in mappings:
-        if mapping is None or not labels.serving_owner(
-            owners, mapping, mapping["vios"], mapping["server_id"]
-        ):
-            raise ValueError("Mapping owner differs")
-        number = mapping["server_id"]
-        if {n for n, _, _ in servers} != {number}:
-            raise ValueError("Different serving VIOS")
-        for target in mapping["mappings"].values():
-            pair = (number, target["client_slot"], target["server_slot"])
-            if None not in pair and pair not in clients:
-                raise ValueError("Mapping slot pair absent")
+    return clients
+
+
+def _matches(owners, clients, mapping):
+    number = mapping["server_id"]
+    if {n for n, _, _ in clients} != {number} or not labels.serving_owner(
+        owners, mapping, mapping["vios"], number
+    ):
+        return False
+    for target in mapping["mappings"].values():
+        pair = (number, target["client_slot"], target["server_slot"])
+        if None not in pair and pair not in clients:
+            return False
+    return True
 
 
 @dataclass
@@ -196,13 +198,19 @@ def _saved(inputs, original, mappings, unreadable):
             owners = _owners(inputs, [data[k] for k in _PROBES])
             if owners != original:
                 raise ValueError("Changed owner")
-            _serving(_lines(data["serving"]), owners, inputs.lpar_name, mappings)
+            clients = _serving(
+                _lines(data["serving"]), owners, inputs.lpar_name, mappings[0]
+            )
         except ValueError:
             unreadable.append(
                 f"Disputed ST9 label owners or mapping slots for "
                 f"{mappings[0]['vios']!r} at {phase!r}"
             )
             continue
+        if any(not _matches(owners, clients, later) for later in mappings[1:]):
+            unreadable.append(
+                f"Inspect {mappings[0]['vios']!r} later ST9 mapping slots at {phase!r}"
+            )
         data["names"] = _lines(data["names"])
         result[phase] = _inventory(data, owners, mappings[0], phase, unreadable)
     return result
@@ -219,7 +227,7 @@ async def _fresh(call, inputs, data, current, mapping):
     )
     if status != "PASS" or not isinstance(serving, str):
         raise ValueError("No serving read")
-    _serving(serving, current, inputs.lpar_name, [mapping])
+    _serving(serving, current, inputs.lpar_name, mapping)
     status, ports = await call(
         _PORTS, system_name_or_uuid=system, vios_name=mapping["vios"]
     )
@@ -302,16 +310,11 @@ async def _scan(call, inputs, findings):
     return {"groups": groups, "names": text}
 
 
-async def check(call, inputs, owners, mapping, *, findings, unreadable):
+async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable):
     data = await _scan(call, inputs, findings)
     if not inputs.stages:
         return
-    mappings = [network_mappings.recorded(_data(r)) for r in inputs.mapping_reads]
-    if (
-        not mappings
-        or not mappings[0]
-        or inputs.mapping_reads[0]["tool"] != network_mappings.BASELINE
-    ):
+    if not mappings or not mappings[0]:
         unreadable.append("Missing original ST9 label mapping")
         return
     first = mappings[0]

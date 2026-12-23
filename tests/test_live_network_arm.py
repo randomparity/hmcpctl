@@ -3110,7 +3110,8 @@ def test_label_invalid(label_run, kind, fault):
 
 
 @pytest.mark.parametrize(
-    "fault", ["empty", "large", "port", "group", "new-port", "new-group", "saved"]
+    "fault",
+    ["clean", "empty", "large", "port", "group", "new-port", "new-group", "saved"],
 )
 def test_label_changes(label_run, fault):
     hmc = (
@@ -3199,13 +3200,25 @@ def test_label_member(label_run, saved_only):
     recover(2 if saved_only else 1, VIOS, "vios-B", PRE_EXISTING_GROUP)
 
 
-def test_label_later_failure(label_run):
+@pytest.mark.parametrize("fault", ["failed", "conflict", "noted", "noted-port"])
+def test_label_later_failure(label_run, fault):
     import live_test_recovery as recovery
 
-    hmc = FakeHMC(absent_port_accepted=True)
+    hmc = FakeHMC(absent_port_accepted=fault == "failed")
     rows, saved, recover = label_run(hmc)
-    _failed(saved[network.network_mappings.AFTER])
-    recover(2, "fcs0", VIOS)
+    later = saved[network.network_mappings.AFTER]
+    if fault == "failed":
+        _failed(later)
+        recover(2, "fcs0", VIOS)
+    else:
+        later["data"]["mappings"]["vhost0/vtd0"]["server_slot"] = "19"
+        if fault.startswith("noted"):
+            later["note"] = "warning"
+        if fault == "noted":
+            recover(2, VIOS, "mapping slots")
+        else:
+            hmc.fc_labels["fcs0"] = "manual"
+            recover(2, VIOS, "mapping slots", "fcs0")
     history = [
         r
         for r in rows

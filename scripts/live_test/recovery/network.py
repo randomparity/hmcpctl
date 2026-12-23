@@ -179,13 +179,22 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         findings = error.findings
         unreadable.append(str(error))
     owners = await _compare_adapters(call, inputs, findings, unreadable)
+    saved = [_recorded_mapping(row) for row in inputs.mapping_reads]
+    if saved and inputs.mapping_reads[0]["tool"] != network_mappings.BASELINE:
+        saved[0] = None
     mapping = None
     try:
-        mapping = await _check_mappings(inputs.mapping_reads, findings, unreadable)
+        mapping = await _check_mappings(saved, findings, unreadable)
     except StateUnreadable as error:
         unreadable.append(str(error))
     await network_labels.check(
-        call, inputs, owners, mapping, findings=findings, unreadable=unreadable
+        call,
+        inputs,
+        owners,
+        mapping,
+        mappings=saved,
+        findings=findings,
+        unreadable=unreadable,
     )
     if unreadable:
         raise StateUnreadable("; ".join(unreadable), findings)
@@ -359,13 +368,12 @@ def _recorded_mapping(row: dict) -> dict | None:
 
 
 async def _check_mappings(
-    rows: tuple[dict, ...], found: list[Finding], unreadable: list[str]
+    saved: list[dict | None], found: list[Finding], unreadable: list[str]
 ) -> dict | None:
-    if not rows:
+    if not saved:
         return None
-    saved = [_recorded_mapping(row) for row in rows]
     before = saved[0]
-    if rows[0]["tool"] != network_mappings.BASELINE or before is None:
+    if before is None:
         raise StateUnreadable("ST9 mapping baseline unavailable", found)
     drift = Finding(
         "vSCSI mappings off baseline",
