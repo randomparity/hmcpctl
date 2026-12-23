@@ -6,16 +6,16 @@ an exception at lock acquisition prevented `Popen` from collecting that status.
 
 ## Scope and success
 
-Keep status collection in `_wait_parallel`. A temporary SIGINT handler counts deliveries
-without raising while the runner polls, checks Linux descendants or waits for up to
-100 ms. Respect ignored SIGINT. Restore the caller's handler on exit, including errors.
-Report pending interrupts after the bounded operation, even if the controller exited.
+Use one non-raising SIGINT handler through parallel launch, both waits and cleanup.
+Keep status collection in `_wait_parallel`. Check the shared count between operations
+including the existing 100 ms wait slices. Respect ignored SIGINT and restore the
+caller's handler on exit, including errors. Count interruptions even on child exit.
 A check only around timed waits leaves polling exposed. Accessing the interpreter's
 lock in production would tie cleanup to an implementation detail.
 
 For C1–C2, `_run_suite` forwards SIGINT once to the owned group when the controller is
-still unreaped. A second delivery skips or ends diagnostic grace. Existing cleanup
-handles further interrupts, escalates and preserves errors. Successful interruption
+still unreaped. A second delivery skips or ends diagnostic grace. A third skips TERM or
+cuts it short. Further deliveries leave KILL cleanup and errors intact. Interruption
 replays diagnostics and returns 130. Keep timeout 124, ordinary statuses and failure 1
 for cleanup errors. No caller migration or new policy is needed.
 
@@ -40,6 +40,7 @@ inside existing isolated fixtures. Hostile same-user code already controls the r
 
 ## Validation
 
-C3–C4 require real SIGINT at both acquisition returns, timed-wait controls and grace.
+For C3–C4 inject real SIGINT at both acquisition returns, the timed-wait controls,
+grace and handoff. Check the first cleanup signal and whether grace expired.
 Keep pre-containment survivor checks and the original macOS and Linux tests.
 Run local verification and Linux CI across Python 3.11–3.15.
