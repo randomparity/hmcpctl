@@ -1406,6 +1406,16 @@ class _Run:
     ) -> Mapping[str, Any] | None:
         """Run one effect; an error pauses the run, or with *definite* an
         ``EffectNotApplied`` propagates so the run ends ``failed``."""
+        # A worker can pause after proving absence. That proof expires before a retry.
+        recorded = self.ctx.recorded(key)
+        if (
+            not self.ctx.inline
+            and key in {"network", "disk", "storage", "upload", "mount"}
+            and recorded is not None
+            and recorded.status == "not_applied"
+            and await self.ctx._classify(recorded) is not None
+        ):
+            raise engine.AwaitingEvidence()
         # Only the steps this leg's own write produced may replace its summary step.
         self.assignment_steps = ()
         try:

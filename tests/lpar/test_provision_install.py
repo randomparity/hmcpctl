@@ -1403,9 +1403,11 @@ def test_resume_checks_created_disk_before_mapping(writes, monkeypatch, status):
     assert next(e for e in first.effects if e.key == "disk").status == "applied"
     writes.calls.clear()
     mapped = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
-    monkeypatch.setattr(
-        writes.hmc, "list_storage_mappings", AsyncMock(side_effect=[[], mapped])
-    )
+
+    async def mappings(_vios):
+        return mapped if "storage" in writes.calls else []
+
+    monkeypatch.setattr(writes.hmc, "list_storage_mappings", mappings)
     root, repo = writes.hmc.groups
     root["UUID"] = GROUP.upper()
     disk = {"DiskName": "lv-a"}
@@ -1427,3 +1429,41 @@ def test_resume_checks_created_disk_before_mapping(writes, monkeypatch, status):
     else:
         assert resumed.outcome == "needs_attention"
         assert writes.calls == []
+
+
+@pytest.mark.parametrize("client", ["missing", "matching", "absent"])
+def test_retry_after_an_earlier_absence_requires_current_mapping_evidence(
+    writes, monkeypatch, client
+):
+    rid = f"retry-{next(_IDS)}"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            provision_operation, "_map_storage", AsyncMock(side_effect=HMCError("lost"))
+        )
+        first = _submit(writes, rid=rid)
+    assert next(e for e in first.effects if e.key == "storage").status == "uncertain"
+    writes.calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(writes.hmc, "list_storage_mappings", AsyncMock(return_value=[]))
+        patch.setattr(writes.hmc, "list_adapters", AsyncMock(return_value=[]))
+        held = _submit(writes, continuation="resume", rid=rid)
+    assert held.outcome == "needs_attention"
+    assert next(e for e in held.effects if e.key == "storage").status == "not_applied"
+    assert writes.calls == []
+
+    mapped = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
+    if client == "missing":
+        mapped[0].pop("AssociatedLogicalPartition")
+
+    async def mappings(_vios):
+        return [] if client == "absent" and "storage" not in writes.calls else mapped
+
+    monkeypatch.setattr(writes.hmc, "list_storage_mappings", mappings)
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    if client == "missing":
+        assert writes.calls == []
+        assert resumed.outcome == "needs_attention"
+    else:
+        assert writes.calls.count("storage") == (1 if client == "absent" else 0)
+        assert resumed.outcome == "ready_to_boot"
