@@ -433,14 +433,12 @@ async def _stamp_state(
     hmc: HMCClient,
     system_uuid: str,
     lpar_uuid: str,
-    caller_token: str | None,
+    request: ProvisionRequest,
     *,
-    expected_name: str | None,
+    strict: bool,
 ) -> str:
     """``ours``, ``absent`` or ``foreign``, from the partition's description."""
-    entries = await workflow_partitions(
-        hmc, system_uuid, strict=expected_name is not None
-    )
+    entries = await workflow_partitions(hmc, system_uuid, strict=strict)
     found = [
         e
         for e in entries
@@ -450,7 +448,7 @@ async def _stamp_state(
     ]
     if len(found) != 1:
         raise HMCError(f"LPAR {lpar_uuid} is not in its system's partition list")
-    if expected_name is not None and _named(entries, expected_name) != found:
+    if _named(entries, request.name) != found:
         raise HMCError(
             "The guarded partition no longer has its unique provisioned name."
         )
@@ -460,8 +458,8 @@ async def _stamp_state(
     if facts["owner"] != _agent(hmc):
         return "foreign"
     description = facts["description"] or ""
-    if caller_token is not None and (
-        parse_lpar_ownership_caller_token(description) != caller_token
+    if request.caller_token is not None and (
+        parse_lpar_ownership_caller_token(description) != request.caller_token
     ):
         return "absent"
     return "ours"
@@ -854,13 +852,13 @@ class _Run:
             self._target("stamp", f"lpar:{resource_uuid_key(lpar_uuid)}"),
             lambda: self._write_stamp(system_uuid, lpar_uuid),
         )
-        if self.ctx.inline and self.ctx.continuation != "none":
+        if self.ctx.continuation != "none":
             state = await _stamp_state(
                 self.hmc,
                 system_uuid,
                 lpar_uuid,
-                self.request.caller_token,
-                expected_name=self.request.name,
+                self.request,
+                strict=self.ctx.inline,
             )
             if state != "ours":
                 raise HMCError("the original partition ownership is unconfirmed")
@@ -1250,8 +1248,8 @@ class _Run:
             self.hmc,
             system_uuid,
             lpar_uuid,
-            token,
-            expected_name=self.request.name if self.ctx.inline else None,
+            self.request,
+            strict=self.ctx.inline,
         )
         if state == "foreign":
             raise HMCError(f"LPAR {lpar_uuid} carries another agent's ownership stamp")
@@ -1267,8 +1265,8 @@ class _Run:
                 self.hmc,
                 system_uuid,
                 lpar_uuid,
-                token,
-                expected_name=self.request.name if self.ctx.inline else None,
+                self.request,
+                strict=self.ctx.inline,
             )
         if state != "ours":
             raise EffectNotApplied(
@@ -1987,8 +1985,8 @@ def provision_classifiers(
                 hmc,
                 ctx.partition[0],
                 lpar,
-                request.caller_token,
-                expected_name=request.name if ctx.inline else None,
+                request,
+                strict=ctx.inline,
             )
             agent = _agent(hmc)
         if state == "ours":

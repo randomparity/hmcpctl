@@ -675,3 +675,22 @@ def test_root_mapping_names_are_exact_and_can_have_attributes():
     assert _classify(hmc, "storage", f"lpar:{LPAR}").status == "not_applied"
     disk["DiskName"] = {"text": "lv-a"}
     assert _classify(hmc, "storage", f"lpar:{LPAR}").status == "applied"
+
+
+@pytest.mark.parametrize("guarded_name", ["different", REQUEST.name])
+def test_worker_stamp_requires_a_unique_name_bound_to_the_guard(
+    monkeypatch, guarded_name
+):
+    from hmcpctl.operations.lpar.provisioning import operation
+
+    hmc = FakeHMC()
+    hmc.partitions = [_partition(), _partition(uuid=VIOS)]
+    hmc.partitions[0]["Resource"]["PartitionName"] = guarded_name
+    write = AsyncMock()
+    monkeypatch.setattr(operation, "stamp_created_lpar_ownership", write)
+    run = operation._Run(SimpleNamespace(inline=False), hmc, SYSTEM, REQUEST)
+    with pytest.raises(HMCError, match="unique provisioned name"):
+        asyncio.run(run._write_stamp(SYSTEM, LPAR))
+    write.assert_not_awaited()
+    with pytest.raises(HMCError, match="unique provisioned name"):
+        _classify(hmc, "stamp", f"lpar:{LPAR}")

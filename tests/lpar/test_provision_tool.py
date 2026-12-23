@@ -1544,9 +1544,7 @@ def test_provision_passes_caller_token_to_creation(monkeypatch, mock_hmc, saved_
     _mock_preconditions(mock_hmc)
     create_route = _mock_execution_steps(mock_hmc)
     _partitions_after(mock_hmc, create_route, f"{OWNER_STAMP} [caller CHG-9]")
-    result = hmc_provision_lpar(
-        **_provision_args(name="p-lpar", power_on=False, caller_token="CHG-9")
-    )
+    result = hmc_provision_lpar(**_provision_args(power_on=False, caller_token="CHG-9"))
     assert result.resource_created is True
     assert result.ownership_stamped is True
 
