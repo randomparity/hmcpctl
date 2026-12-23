@@ -658,3 +658,23 @@ def test_boot_only_uses_the_profile_confirmed_by_name(boot, current):
         assert record.outcome == "needs_attention"
         steps = {s["step"]: s["status"] for s in record.result["steps"]}
         assert steps["profile_readback"] == "error"
+
+
+@pytest.mark.parametrize("group", [REQUEST.storage.vg_uuid.upper(), OTHER_VIOS])
+def test_boot_requires_consistent_group_link(boot, group, monkeypatch):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    servers = asyncio.run(boot.hmc.list_vios(SYSTEM))
+    mappings = servers[0]["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
+    mappings[0]["Storage"]["VirtualDisk"]["VolumeGroup"] = {
+        "rel": "related",
+        "href": f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}/VolumeGroup/{group}",
+    }
+
+    async def inventory(_system):
+        return servers
+
+    monkeypatch.setattr(boot.hmc, "list_vios", inventory)
+    _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    assert boot.calls.count("power_on") == int(group != OTHER_VIOS)

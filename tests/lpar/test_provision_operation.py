@@ -712,8 +712,30 @@ def test_unloaded_optical_and_unmapped_adapter_do_not_change_the_root_proof():
         assert _classify(hmc, key, f"lpar:{LPAR}").status == "applied"
 
     hmc.list_vios = AsyncMock(return_value=[entry])
-    assert asyncio.run(operation._partition_disks(hmc, SYSTEM, LPAR)) == []
+    assert (
+        asyncio.run(operation._partition_disks(hmc, SYSTEM, LPAR, REQUEST.storage))
+        == []
+    )
 
     adapter["ServerAdapter"]["BackingDeviceName"] = "lv-a"
     with pytest.raises(HMCError, match="backing"):
         _classify(hmc, "storage", f"lpar:{LPAR}")
+
+
+@pytest.mark.parametrize("key", ["storage", "apply_saved"])
+@pytest.mark.parametrize(
+    "vios, group",
+    [(VIOS.upper(), GROUP.upper()), (LPAR, GROUP), (VIOS, LPAR), (VIOS, "bad")],
+)
+def test_matching_disk_requires_consistent_group_link(key, vios, group):
+    hmc = _applied_hmc()
+    disk = hmc.mappings[0]["Resource"]["Storage"]["VirtualDisk"]
+    disk["VolumeGroup"] = {
+        "rel": "related",
+        "href": f"/rest/api/uom/VirtualIOServer/{vios}/VolumeGroup/{group}",
+    }
+    if group == GROUP.upper():
+        assert _classify(hmc, key, f"lpar:{LPAR}").status == "applied"
+    else:
+        with pytest.raises(HMCError, match="VolumeGroup"):
+            _classify(hmc, key, f"lpar:{LPAR}")

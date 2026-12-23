@@ -516,7 +516,23 @@ def _mount_identity(vios_uuid: str, media_name: str, path: str) -> dict[str, Any
     }
 
 
-def _backing(row: Mapping[str, Any]) -> tuple[str, str]:
+def _check_group_link(link: object, root: ProvisionStorage) -> None:
+    from hmcpctl.client.volume_group_lifecycle import _scoped_group_link
+
+    if (
+        not isinstance(link, Mapping)
+        or link.get("rel") != "related"
+        or not isinstance(href := link.get("href"), str)
+    ):
+        raise HMCError("Cannot verify the root disk VolumeGroup link.")
+    group = _scoped_group_link(href, root.vios_uuid)
+    if root.vg_uuid is not None and group != resource_uuid_key(root.vg_uuid):
+        raise HMCError("The mapped root disk belongs to another VolumeGroup.")
+
+
+def _backing(
+    row: Mapping[str, Any], root: ProvisionStorage | None = None
+) -> tuple[str, str]:
     """Identify the one backing before comparing a provisioning mapping."""
     storage = row.get("Storage")
     if not isinstance(storage, Mapping) or len(storage) != 1:
@@ -531,6 +547,13 @@ def _backing(row: Mapping[str, Any]) -> tuple[str, str]:
     name = leaf_text(item.get(field)) if field and isinstance(item, Mapping) else None
     if not isinstance(name, str) or not name:
         raise HMCError("Cannot verify the name of a storage mapping.")
+    if (
+        root is not None
+        and kind == root.kind == "VirtualDisk"
+        and name == root.storage_name
+        and "VolumeGroup" in item
+    ):
+        _check_group_link(item["VolumeGroup"], root)
     return kind, name
 
 
@@ -554,7 +577,7 @@ async def _root_mappings(
         row = entry.get("Resource", entry)
         if _empty_scsi_mapping(row, storage.vios_uuid):
             continue
-        if _backing(row) != (storage.kind, storage.storage_name):
+        if _backing(row, storage) != (storage.kind, storage.storage_name):
             continue
         client = mapping_lpar_uuid(row)
         if client is None or not is_uuid(client):
@@ -618,6 +641,7 @@ async def _partition_disks(
     hmc: HMCClient,
     system_uuid: str,
     lpar_uuid: str,
+    storage: ProvisionStorage,
 ) -> list[tuple[str, str, str | None]]:
     """VIOS, backing kind and name of each non-optical mapping for this partition."""
     disks: list[tuple[str, str, str | None]] = []
@@ -638,7 +662,7 @@ async def _partition_disks(
                 if kind == "VirtualFibreChannelMapping":
                     disks.append((server, kind, None))
                 else:
-                    backing, name = _backing(mapping)
+                    backing, name = _backing(mapping, storage)
                     if backing != "VirtualOpticalMedia":
                         disks.append((server, backing, name))
     return disks
@@ -775,7 +799,7 @@ async def boot_problem(
             hmc, ctx, request.storage, optional_int(resource.get("PartitionID"))
         ):
             return "the installer root and media mappings are not verified"
-    elif await _partition_disks(hmc, system_uuid, lpar_uuid) != [
+    elif await _partition_disks(hmc, system_uuid, lpar_uuid, request.storage) != [
         (resource_uuid_key(vios), request.storage.kind, request.storage.storage_name)
     ]:
         return "the owned root disk is no longer the partition's only disk"
