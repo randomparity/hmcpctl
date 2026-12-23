@@ -17,12 +17,14 @@ would miss receipts consumed when a workflow continues.
 - **C1.** Match the effect kind and target label. Compare the system against
   the resolved request on continuation, the partition against the guard and
   the VIOS against the storage request. Before a guard exists, use the
-  recorded system target for creation lookup. Preserve the existing name,
+  recorded system target for creation lookup only after comparing it with
+  the resolved saved selector. Preserve the existing name,
   ownership, physical I/O and ledger checks. Reject a conflicting guard,
   observation or saved identity before dependent writes.
 - **C1.** Require a unique usable adapter on the requested VLAN for network
   reconciliation. Check the disk group, exact backing kind and name, and
-  mapping client. Preserve the stronger inline device and job checks.
+  mapping client. Read attributed names by kind. Hold ambiguous backing
+  evidence. Preserve the stronger inline device and job checks.
   Require one media repository and an unambiguous named upload and mount.
   For boot, compare the recorded adapter and storage identities as well as
   the existing MAC, paths, slot and boot order.
