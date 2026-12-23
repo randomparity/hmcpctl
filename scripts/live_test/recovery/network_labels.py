@@ -255,6 +255,9 @@ def _differences(before: Inventory, after: Inventory):
 
 
 def _compare(vios, saved, fresh, findings, unreadable, prefix, *, owners):
+    owner_verified = bool(saved) or fresh is not None
+    if fresh is None:
+        fresh = Inventory()
     baseline = saved.get("baseline", Inventory())
     final = saved.get("final", Inventory())
     if not {"baseline", "final"} <= saved.keys():
@@ -271,7 +274,7 @@ def _compare(vios, saved, fresh, findings, unreadable, prefix, *, owners):
         detail = f"serving VIOS {vios!r} {kind} {key!r}"
         return f"{detail} observed members {sorted(members)}" if members else detail
 
-    _prefix(findings, prefix, describe)
+    _prefix(findings, prefix, describe if owner_verified else None)
     for phase, stage in (*saved.items(), ("current", fresh)):
         for key in sorted(stage.disputed_names()):
             unreadable.append(f"Inspect {phase} {describe('groups', key)}")
@@ -340,7 +343,7 @@ async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable
         unreadable.append("Disputed original ST9 label owners")
         return _prefix(findings, prefix)
     saved = _saved(inputs, original, [m for m in mappings if m], unreadable)
-    fresh = Inventory()
+    fresh = None
     try:
         if (
             owners is None

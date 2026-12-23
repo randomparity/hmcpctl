@@ -3195,6 +3195,20 @@ def two_vios():
     return hmc
 
 
+def test_label_unverified_prefix_owner(label_run, two_vios):
+    rows, _, recover = label_run(two_vios)
+    baseline = next(
+        row for row in rows if row["tool"] == network.network_mappings.BASELINE
+    )
+    assert baseline["data"]["server_id"] == "1"
+    baseline["data"]["vios"] = "vios-B"
+    two_vios.groups.add("hmcl-orphan")
+    output = recover(
+        2, "hmcl-orphan", "vFC group label left", "Disputed ST9 label owners"
+    )
+    assert "serving VIOS '" not in output
+
+
 @pytest.mark.parametrize("case", ["loss", "disputed", "prefix"])
 def test_label_group_clues(label_run, two_vios, case):
     name = "hmcl-existing" if case == "prefix" else PRE_EXISTING_GROUP
