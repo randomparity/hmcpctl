@@ -36,7 +36,7 @@ UOM = "{http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/}"
 
 VNETWORK_ENTRY = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <entry xmlns="http://www.w3.org/2005/Atom">
-  <id>urn:uuid:vnet-uuid-1</id>
+  <id>urn:uuid:00000008-abcd-4ef0-8abc-000000000008</id>
   <title>VirtualNetwork:VLAN100-ETHERNET0</title>
   <content type="application/vnd.ibm.powervm.uom+xml">
     <VirtualNetwork xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
@@ -328,7 +328,7 @@ def test_create_virtual_network_tool_maps_public_arguments(monkeypatch, mock_hmc
     )
 
     body = route.calls.last.request.content.decode()
-    assert result["UUID"] == "vnet-uuid-1"
+    assert result["UUID"] == "00000008-abcd-4ef0-8abc-000000000008"
     assert "VLAN100-ETHERNET0" in body
     assert ">100<" in body and ">1<" in body and ">true<" in body
     switch = _vnet_children(body)[1]
