@@ -86,7 +86,7 @@ def _record(row, status, result, note=""):
         and row.get("status") == status
         and row.get("result") == result
         and row.get("note") == note
-        and "data" in row
+        and isinstance(row.get("data"), (str, dict, list))
     )
 
 

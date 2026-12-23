@@ -3728,6 +3728,24 @@ def test_label_skip_network_order(label_run, monkeypatch, fault):
     recover(2)
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        "hmc_create_virtual_network (create)",
+        "hmc_create_virtual_network (duplicate VLAN)",
+        "hmc_delete_virtual_network (delete)",
+    ],
+)
+@pytest.mark.parametrize("scalar", [None, False, 1, 1.5])
+def test_label_skip_action_data(label_run, monkeypatch, action, scalar):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(other_groups=(f"{_LABEL_NAME},msp",))
+    _, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    saved[action]["data"] = scalar
+    recover(2)
+
+
 @pytest.mark.parametrize("fault", ["mistag", "interruption", "title", "status"])
 def test_label_skip_predecessor(label_run, fault):
     hmc = FakeHMC(fc_labels={})
