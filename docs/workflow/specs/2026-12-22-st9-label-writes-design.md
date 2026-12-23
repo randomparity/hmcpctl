@@ -31,6 +31,9 @@ A group needs complete membership. Resolve comma-separated name/number pairs
 (`vios`) or names (`vios_names`) against the scoped VIOS inventory. Require supplied
 representations including `vios_ids` to agree without duplicates. Check resource and
 membership type where present. Only the serving VIOS can belong to the new group.
+Corroborate vFC names against a read-only listing of group names and resources.
+Require explicit no-results evidence for an empty system listing. Other resource
+types may coexist, but their names cannot collide with either generated name.
 
 ## Success
 
@@ -46,7 +49,7 @@ membership type where present. Only the serving VIOS can belong to the new group
   failed dispatch or an unexpected probe success ends writes without speculative undo.
 - #2427 evidence. Preserve raw baseline and final reads plus separate comparisons
   in the private results. On unconfirmed changes or final drift, emit a compact
-  manual warning naming the VIOS, test and probe ports and both generated groups.
+  manual warning identifying the VIOS by number and name, test and probe ports and both generated groups.
   Keep it separate from bulky inventories. No repair commands.
 
 ## Failure model
