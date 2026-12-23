@@ -244,15 +244,6 @@ def _lpar_config_verdict(
     config: live_config.LiveTestConfig, *, guest: bool = False
 ) -> ArmVerdict:
     """Describe the selected ST39 scratch and guest effects."""
-    transition = "scratch deletion" if guest else "SMS"
-    arm = _same_system_dedicated_config(config)
-    dedicated = (
-        f"scratch profile {arm.profile_name}: dedicated slot {arm.drc_index or dedicated_pcie.AUTO_SELECTED_SLOT}; "
-        "requires unowned/no-profile baseline; assign through hmc_modify_lpar and restore "
-        f"before {transition}, then compare all profiles and slot ownership"
-        if arm is not None
-        else "dedicated assignment unavailable: requires dedicated settings for this same system"
-    )
     if guest:
         return ArmVerdict(
             "lpar-config",
@@ -260,12 +251,26 @@ def _lpar_config_verdict(
             "running guest release route",
             (
                 f"managed system {config.system_name}",
-                dedicated,
-                f"one inactive {lpar_config.NAME_PREFIX}<8 hex> scratch partition created, changed and deleted",
-                "separate running guest after cleanup, four resource writes at most, no power actions",
+                (
+                    f"one inactive {lpar_config.NAME_PREFIX}<8 hex> scratch partition created, "
+                    "memory, processors and pending boot order changed, then deleted"
+                ),
+                (
+                    "separate running guest after cleanup, four resource writes at most, "
+                    "no power actions"
+                ),
             ),
             config.system_name,
         )
+    arm = _same_system_dedicated_config(config)
+    dedicated = (
+        f"scratch profile {arm.profile_name}: dedicated slot "
+        f"{arm.drc_index or dedicated_pcie.AUTO_SELECTED_SLOT}; "
+        "requires unowned/no-profile baseline; assign through hmc_modify_lpar and restore "
+        "before SMS, then compare all profiles and slot ownership"
+        if arm is not None
+        else "dedicated assignment unavailable: requires dedicated settings for this same system"
+    )
     return ArmVerdict(
         "lpar-config",
         True,

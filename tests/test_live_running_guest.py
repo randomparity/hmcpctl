@@ -774,10 +774,33 @@ def guest(monkeypatch, tmp_path, boundary):  # noqa: F811 — imported fixture
 
 
 @pytest.mark.asyncio
-async def test_round_trip_and_independent_recovery(guest):
+@pytest.mark.parametrize("slot", ["ok", "owned", "unconfigured"])
+async def test_round_trip_and_independent_recovery(guest, slot):
     g = guest
+    if slot == "unconfigured":
+        g.config = replace(
+            g.config, dedicated_pcie_system_name="", dedicated_pcie_lpar_prefix=""
+        )
+        _, g.digest = g.arm.bind(g.config, g.hmc)
+    else:
+        g.scratch.mode = slot
     await g.preflight()
     assert await g.run() == 0
+    assert g.scratch.deleted
+    assert (
+        g.scratch.inventory_reads == g.scratch.profile_reads == g.scratch.renames == 0
+    )
+    for tool, kwargs in g.scratch.calls:
+        assert tool != "hmc_unassign_dedicated_pcie_slot"
+        assert "assignments" not in kwargs
+    observations = json.loads(evidence.observations_path(str(g.results)).read_text())
+    assert sorted(item["operation"] for item in observations) == [
+        "boot_order.clear",
+        "boot_order.set",
+        "lpar.dlpar_mem",
+        "lpar.dlpar_proc",
+        "lpar.modify",
+    ]
     assert g.writes == [
         ("hmc_dlpar_mem", {"desired_memory": 2304}),
         ("hmc_dlpar_mem", {"desired_memory": 2048}),
@@ -793,7 +816,7 @@ async def test_round_trip_and_independent_recovery(guest):
     assert g.receipt.is_file()
 
 
-def test_named_preflight_requires_hardware_and_binding(guest, monkeypatch):
+def test_named_preflight_requires_hardware_and_binding(guest, monkeypatch, capsys):
     g = guest
     monkeypatch.setattr(
         live_test_preflight, "_check_configuration", lambda _: (g.config, "")
@@ -805,6 +828,9 @@ def test_named_preflight_requires_hardware_and_binding(guest, monkeypatch):
         live_test_preflight.main([*args, "--skip-hardware"])
     assert not g.b.reads
     assert live_test_preflight.main(args) == 0
+    output = capsys.readouterr().out
+    assert "dedicated" not in output and "rename" not in output
+    assert "pending boot order" in output
     assert g.b.reads
     assert live_test_preflight.main(args) != 0
 
@@ -1069,7 +1095,6 @@ async def test_stale_inventory_before_scratch(guest):
         "set_refused",
         "ignore_memory_write",
         "pool_drift",
-        "rename_back_lies",
     ],
 )
 async def test_failed_scratch_blocks_all_guest_calls(guest, fault):

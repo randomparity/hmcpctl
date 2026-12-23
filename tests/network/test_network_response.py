@@ -6,6 +6,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from conftest import live_response, make_config
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
 from hmcpctl.client.core import MEDIA_UOM, HMCClient
 from hmcpctl.documents.adapters import ClientNetworkAdapterSpec
@@ -262,7 +263,7 @@ async def test_numeric_length(mock_hmc, family, method):
 async def test_complete(mock_hmc, method, family, media):
     extra = (
         f"<AdapterUUID>{MEMBER}</AdapterUUID>"
-        '<AssociatedVirtualSwitch><link rel="related" href="/switch"/></AssociatedVirtualSwitch>'
+        f'<AssociatedVirtualSwitch><link rel="related" href="/{MEMBER}"/></AssociatedVirtualSwitch>'
         if family == ADAPTER
         else "<NetworkName>net</NetworkName>"
     )
@@ -285,18 +286,19 @@ async def test_original_evidence(mock_hmc, method, family, body):
     from hmcpctl.client import _network_response as boundary
 
     xml = FEED + _entry(family) + "</feed>" if body else ""
+    first, second, third = ("/" + value for value in (MEMBER, MIXED, PARENT))
     headers = [
-        ("Location", "/first"),
-        ("Location", "/second"),
-        ("Content-Location", "/third"),
+        ("Location", first),
+        ("Location", second),
+        ("Content-Location", third),
     ]
     response = httpx.Response(200, headers=headers, content=xml)
     with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
         await _call(mock_hmc, method, family, response)
     raw, root, *_ = validate.call_args.args
     assert raw.request.method == method and PARENT in raw.request.url.path
-    assert raw.headers.get_list("location") == ["/first", "/second"]
-    assert raw.headers["content-location"] == "/third"
+    assert raw.headers.get_list("location") == [first, second]
+    assert raw.headers["content-location"] == third
     assert raw.content == xml.encode()
     if not body:
         assert root is None
@@ -428,10 +430,19 @@ async def test_captured_feed(mock_hmc):
     assert len(result) == 2 and result == parse_feed(response.content)
 
 
-def _uri_response(family, source, href):
-    link = f'<link rel="edit" type="text/xml" href="{href}"/>'
+def _uri_response(family, source, href, rel=None, media=""):
+    attrs = f'href="{href}"'
+    if rel is not None:
+        attrs += f' rel="{rel}"'
+    if media:
+        attrs += f' type="{media}"'
+    link = (
+        f'<link rel="edit" type="text/xml" href="{href}"/>'
+        if rel is None
+        else f"<link {attrs}/>"
+    )
     association = (
-        f'<AssociatedSwitch href="{href}"/>'
+        f"<AssociatedSwitch {attrs}/>"
         if family == NETWORK
         else f"<AssociatedVirtualSwitch>{link}</AssociatedVirtualSwitch>"
     )
@@ -535,8 +546,13 @@ async def test_uri_sources(mock_hmc, method, family):
         refs.extend(collect(raw, root))
         return refs
 
-    with patch.object(boundary, "_references", side_effect=capture) as check:
+    with (
+        patch.object(boundary, "_references", side_effect=capture) as check,
+        pytest.raises(HMCError) as error,
+    ):
         await _call(mock_hmc, method, family, response)
+    _check_uri_error(error.value, method, family, 200)
+    assert len(mock_hmc.calls) == 3
     _, root = check.call_args.args
     assert [name for name, _ in refs[:2]] == ["location", "content-location"]
     assert [node for node, _ in refs[2:]] == [
@@ -566,3 +582,237 @@ async def test_empty_header_reference(mock_hmc, family, method, header):
 async def test_empty_xml_reference(mock_hmc, family, method, source):
     with pytest.raises(HMCError, match="Unsupported"):
         await _call(mock_hmc, method, family, _uri_response(family, source, ""))
+
+
+async def _check_reply(router, method, family, reply, valid):
+    from hmcpctl.client import _network_response as boundary
+
+    if valid:
+        result = await _call(router, method, family, reply)
+        rows = parse_feed(reply.content) if reply.content else []
+        assert result == (rows if method == "GET" else next(iter(rows), None))
+    else:
+        with (
+            patch.object(boundary, "flatten", wraps=boundary.flatten) as project,
+            pytest.raises(HMCError) as error,
+        ):
+            await _call(router, method, family, reply)
+        assert not project.called
+        _check_uri_error(error.value, method, family, reply.status_code)
+    assert len(router.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "source", ["feed", "entry", "switch", "Location", "Content-Location"]
+)
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{m}",
+        "./{m}",
+        "../{p}/{m}",
+        "/rest/api/uom/{o}/{p}/{m}",
+        "{k}/{m}",
+        "./{k}/{m}",
+        "../{p}/{k}/{m}",
+        "/rest/api/uom/{o}/{p}/{k}/{m}",
+    ],
+)
+@pytest.mark.parametrize("valid", [True, False])
+async def test_member_forms(mock_hmc, family, method, source, *, pattern, valid):
+    kind = "VirtualSwitch" if source == "switch" else family
+    owner = "LogicalPartition" if kind == ADAPTER else "ManagedSystem"
+    href = pattern.format(
+        m=MEMBER if valid else MEMBER[:-1] + "G", p=PARENT, o=owner, k=kind
+    )
+    reply = _uri_response(family, source, href, "alternate", "application/xml")
+    await _check_reply(mock_hmc, method, family, reply, valid)
+
+
+@pytest.mark.parametrize(
+    "source", ["feed", "entry", "switch", "Location", "Content-Location"]
+)
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "../{k}/{m}",
+        "/rest/api/uom/{o}/{k}/{m}",
+        "/{o}//{k}/{m}",
+        "../marker/{k}/{m}",
+        "/{o}/marker/{m}",
+        "/{o}//{m}",
+        "..//{m}",
+        "/{o}/%20/{k}/{m}",
+        "/{k}//{m}",
+        "/{k}/",
+        "/{o}",
+    ],
+)
+async def test_required_positions(mock_hmc, family, method, source, pattern):
+    kind = "VirtualSwitch" if source == "switch" else family
+    owner = "LogicalPartition" if kind == ADAPTER else "ManagedSystem"
+    href = pattern.format(k=kind, m=MEMBER, o=owner)
+    reply = _uri_response(family, source, href, "related", "text/html")
+    await _check_reply(mock_hmc, method, family, reply, False)
+
+
+ATOM = "application/atom+xml; type="
+POWER = MEDIA_UOM + "; type="
+CONSOLE = "/rest/api/uom/ManagementConsole/{m}"
+
+
+@pytest.mark.parametrize("source", ["feed", "entry"])
+@pytest.mark.parametrize(
+    "rel,media,path,valid",
+    [
+        ("help", "application/xml", "./guide", True),
+        (REGISTRY + "help", "text/xml", "/help", True),
+        ("help", "application/xml", "/{k}/marker", False),
+        (REGISTRY + "help", "text/xml; type={k}", "/help", False),
+        ("related", "text/html", "./help/guide", True),
+        ("related", "text/html; x-view=compact", "./help/guide", True),
+        ("related", "text/html; x-view=compact; type=VirtualSwitch", "/{k}/{m}", False),
+        ("MANAGEMENT_CONSOLE", "", CONSOLE, True),
+        ("MANAGEMENT_CONSOLE", POWER + "ManagementConsole", CONSOLE, True),
+        ("MANAGEMENT_CONSOLE", ATOM + "entry", CONSOLE, True),
+        ("MANAGEMENT_CONSOLE", POWER + "{k}", CONSOLE, False),
+        ("MANAGEMENT_CONSOLE", ATOM + "feed", CONSOLE, False),
+        ("edit", ATOM + "entry", CONSOLE, False),
+        ("related", "", "help/guide", True),
+        ("related", "", "{m}", True),
+        ("edit", "text/xml", "marker/path", False),
+        ("alternate", "text/html", "./console", True),
+        ("related", "text/html", "/{k}/marker", False),
+        ("parent", "application/xml", "/{o}/{p}", True),
+        ("parent", "application/xml", "../{p}", True),
+        ("parent", "application/xml", "../{p}/{m}", False),
+        ("parent", "application/xml", "/{o}/{p}/{m}", False),
+        (REGISTRY + "parent", ATOM + "entry", "{p}", True),
+        ("parent", "", "/{k}/{m}", False),
+        ("parent", "", "/{o}/marker", False),
+        ("edit", POWER + "{k}", "urn:uuid:{m}", True),
+        (REGISTRY + "EDIT", "text/xml", "marker", False),
+        ("alternate", "application/xml; type={k}", "/{k}/{m}", True),
+        ("alternate", "text/html", "/VirtualSwitch/{m}", False),
+        ("alternate", POWER + "VirtualSwitch", "/{k}/{m}", False),
+        ("edit", "text/xml; type=VirtualSwitch", "{m}", False),
+        ("edit", "text/xml; type={k}; type={k}", "{m}", False),
+        ("related", ATOM + "entry", "/{k}/{m}", True),
+        ("related", ATOM + "entry", "/{k}", False),
+        ("related", ATOM + "feed", "/{o}/{p}/{k}", True),
+        ("related", ATOM + "feed", "/{k}/{m}", False),
+        ("related", ATOM + "{k}", "{m}", False),
+        ("related", POWER + "{k}", "/VirtualSwitch/{m}", False),
+        (
+            "related",
+            POWER + "VirtualSwitch",
+            "/ManagedSystem/{p}/VirtualSwitch/{m}",
+            True,
+        ),
+        ("related", "", "/{other}/{p}/{k}/{m}", False),
+        ("related", "", "/{o}/{p}/{k}/{m}/marker", False),
+    ],
+)
+async def test_declarations(
+    mock_hmc, family, method, source, *, rel, media, path, valid
+):
+    owner, other = ("ManagedSystem", "LogicalPartition")
+    if family == ADAPTER:
+        owner, other = other, owner
+    href = path.format(o=owner, p=PARENT, k=family, m=MEMBER, other=other)
+    reply = _uri_response(family, source, href, rel, media.format(k=family))
+    await _check_reply(mock_hmc, method, family, reply, valid)
+
+
+@pytest.mark.parametrize(
+    "pattern", ["{m}", "./{m}", "../{p}/{m}", "/rest/api/uom/{o}/{p}/{m}"]
+)
+@pytest.mark.parametrize("media", [MEDIA_UOM, "application/xml", "text/xml"])
+@pytest.mark.parametrize("valid", [True, False])
+async def test_related_xml(mock_hmc, family, method, pattern, *, media, valid):
+    owner = "LogicalPartition" if family == ADAPTER else "ManagedSystem"
+    href = pattern.format(m=MEMBER if valid else MEMBER[:-1] + "G", p=PARENT, o=owner)
+    reply = _uri_response(family, "entry", href, "related", media)
+    await _check_reply(mock_hmc, method, family, reply, valid)
+
+
+@pytest.mark.parametrize("source", ["feed", "entry", "switch"])
+@pytest.mark.parametrize("member", [True, False])
+async def test_self_placement(mock_hmc, method, family, source, member):
+    kind = "VirtualSwitch" if source == "switch" else family
+    path = "/" + kind + ("/" + MEMBER if member else "")
+    reply = _uri_response(family, source, path, REGISTRY + "SELF", "")
+    await _check_reply(mock_hmc, method, family, reply, member == (source != "feed"))
+
+
+async def test_switch_help(mock_hmc, method, family):
+    reply = _uri_response(family, "switch", "./guide", "help", "application/xml")
+    await _check_reply(mock_hmc, method, family, reply, False)
+
+
+async def test_switch_parent_relation(mock_hmc, method, family):
+    reply = _uri_response(family, "switch", MEMBER, REGISTRY + "parent", "")
+    await _check_reply(mock_hmc, method, family, reply, False)
+
+
+@pytest.mark.parametrize("suffix", ["?detail=1", "#info"])
+@pytest.mark.parametrize("full", [True, False])
+async def test_collection_context(mock_hmc, family, suffix, full):
+    owner = "LogicalPartition" if family == ADAPTER else "ManagedSystem"
+    href = (f"/rest/api/uom/{owner}/{PARENT}/{family}" if full else "") + suffix
+    reply = _uri_response(family, "feed", href, "self", ATOM + "feed")
+    await _check_reply(mock_hmc, "PUT", family, reply, True)
+
+
+@pytest.mark.parametrize("header", ["Location", "Content-Location"])
+@pytest.mark.parametrize("value", [MEMBER, "marker", "?detail=1", "#ref"])
+async def test_empty_put_links(mock_hmc, family, header, value):
+    reply = httpx.Response(201, headers=[(header, MEMBER), (header, value)])
+    valid = value == MEMBER or (value.startswith("?") and header == "Content-Location")
+    await _check_reply(mock_hmc, "PUT", family, reply, valid)
+
+
+@pytest.mark.parametrize("source", ["feed", "entry", "switch"])
+async def test_link_observations(mock_hmc, method, family, source):
+    from hmcpctl.client import _network_response as boundary
+
+    owner = (
+        "LogicalPartition"
+        if family == ADAPTER and source != "switch"
+        else "ManagedSystem"
+    )
+    path = f"/{owner}/{PARENT}/{MEMBER}"
+    reply = _uri_response(family, source, path, "related", ATOM + "entry")
+    reply.headers.update([("Location", MEMBER), ("Content-Location", "./" + MEMBER)])
+    seen = []
+    observe = boundary.observations
+
+    def capture(*args):
+        seen.extend(observe(*args))
+        return seen
+
+    with patch.object(boundary, "observations", side_effect=capture):
+        await _check_reply(mock_hmc, method, family, reply, True)
+    assert [link.reference.raw for link in seen[:2]] == [MEMBER, "./" + MEMBER]
+    assert all(
+        link.target.owner is None and link.reference.inherited for link in seen[:2]
+    )
+    (link,) = [link for link in seen if link.reference.raw == path]
+    assert link.source.placement == source
+    assert link.source.node in link.source.context.iter()
+    assert link.source.relation == "related" and link.source.atom == "entry"
+    assert link.target.kind == ("VirtualSwitch" if source == "switch" else None)
+    assert (link.target.owner_kind, link.target.owner, link.target.member) == (
+        owner,
+        PARENT,
+        MEMBER,
+    )
+
+
+@pytest.mark.parametrize("value", [*VALID_UUIDS, *INVALID_UUIDS])
+async def test_uuid_corpus(mock_hmc, family, method, value):
+    from urllib.parse import quote
+
+    href = f"/{family}/{quote(value, safe='')}"
+    reply = _uri_response(family, "entry", href, "edit", "text/xml")
+    await _check_reply(mock_hmc, method, family, reply, value in VALID_UUIDS)

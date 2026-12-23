@@ -1587,6 +1587,8 @@ def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
         )
     )
     assert "SMS" not in boundary and "no other partition" not in boundary
+    assert "dedicated" not in boundary and "rename" not in boundary
+    assert "pending boot order" in boundary
     assert sorted(path.parent.iterdir()) == [path]
     result, arguments, digest = command._command("lpar-config", reviewed)
     assert result == path.with_name("results.json")
