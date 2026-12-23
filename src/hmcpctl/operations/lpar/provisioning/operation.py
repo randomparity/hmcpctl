@@ -902,7 +902,7 @@ class _Run:
                 raise engine.AwaitingEvidence() from exc
 
     def _replaying_setup(self) -> bool:
-        # Once boot order has landed, boot_problem revalidates before power-on.
+        # Once boot order has landed, boot_problem checks readiness and power-on.
         order = self.ctx.recorded("boot_order")
         return self.ctx.continuation != "none" and (
             order is None or order.status != "applied"
@@ -1134,6 +1134,7 @@ class _Run:
         self, system_uuid: str, lpar_uuid: str, profile_uuid: str | None
     ) -> BodyResult:
         """Write the boot order after the default profile (ADR 0319), then pause or boot."""
+        order = self.ctx.recorded("boot_order")
         completed = profile_uuid is not None and (
             await self._leg(
                 "boot_order",
@@ -1145,6 +1146,12 @@ class _Run:
         if not completed:
             return BodyResult("needs_attention", self._result(lpar_uuid, False))
         if not self._booting():
+            if (
+                order is not None
+                and order.status == "applied"
+                and not await self._revalidate_boot(system_uuid, lpar_uuid)
+            ):
+                return self._attention(lpar_uuid)
             self.ctx.set_phase("ready_to_boot")
             return BodyResult(
                 "ready_to_boot", self._result(lpar_uuid, True, UNVERIFIED)
@@ -1156,21 +1163,25 @@ class _Run:
         _skip_steps(self.steps, list(skipped))
         return BodyResult("needs_attention", self._result(lpar_uuid, False, UNVERIFIED))
 
+    async def _revalidate_boot(self, system_uuid: str, lpar_uuid: str) -> bool:
+        problem = await boot_problem(
+            self.hmc, self.ctx, self.request, system_uuid, lpar_uuid
+        )
+        self.steps.append(
+            WorkflowStep("revalidate_boot", "error" if problem else "ok", problem)
+        )
+        return problem is None
+
     async def _boot(
         self, system_uuid: str, lpar_uuid: str, profile_uuid: str
     ) -> BodyResult:
         """Revalidate, journal the baseline, power on once, then wait (ADR 0326)."""
         self.ctx.set_phase("booting")
         lpar = f"lpar:{resource_uuid_key(lpar_uuid)}"
-        if self.ctx.recorded("power_on") is None:
-            problem = await boot_problem(
-                self.hmc, self.ctx, self.request, system_uuid, lpar_uuid
-            )
-            self.steps.append(
-                WorkflowStep("revalidate_boot", "error" if problem else "ok", problem)
-            )
-            if problem is not None:
-                return self._attention(lpar_uuid, *_BOOT_STEPS[1:])
+        if self.ctx.recorded("power_on") is None and not await self._revalidate_boot(
+            system_uuid, lpar_uuid
+        ):
+            return self._attention(lpar_uuid, *_BOOT_STEPS[1:])
         names = await resolve_ssh_names(self.hmc, system_uuid, lpar_uuid)
         baseline = await self._leg(
             "refcode_baseline", lpar, lambda: self._write_baseline(*names)

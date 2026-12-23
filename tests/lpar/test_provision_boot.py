@@ -460,6 +460,29 @@ def test_continuation_boot_revalidates_and_never_powers_on_a_changed_partition(
     ]
     assert skipped[-3:] == ["refcode_baseline", "power_on", "wait_boot_started"]
 
+    boot.calls.clear()
+    resumed = _submit(boot, request=REQUEST, continuation="resume", rid=rid)
+    assert resumed.outcome == "needs_attention"
+    assert not result_from_record(resumed).workflow_completed
+    assert problem in _step(resumed, "revalidate_boot").result
+    assert boot.calls == []
+
+
+def test_resume_reports_ready_again_after_restoring_the_original_mount(boot):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    mount = boot.hmc.optical.pop()
+    refused = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+    assert refused.outcome == "needs_attention"
+    boot.hmc.optical.append(mount)
+    boot.calls.clear()
+
+    resumed = _submit(boot, request=REQUEST, continuation="resume", rid=rid)
+
+    assert resumed.outcome == "ready_to_boot"
+    assert result_from_record(resumed).workflow_completed
+    assert boot.calls == []
+
 
 def test_an_optical_mapping_on_another_vios_is_not_a_disk(boot):
     boot.hmc.extra_mappings[OTHER_VIOS] = [
