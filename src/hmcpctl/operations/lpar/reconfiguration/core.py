@@ -62,7 +62,6 @@ from ...logical.engine import (
 from ...logical.models import EffectRecord
 from ...storage.resources import (
     _mapping_href,
-    disk_mappings,
     storage_mapping,
     virtual_disk_names,
     volume_group,
@@ -755,19 +754,42 @@ def require_persistable(
             )
 
 
-def _check_mapping_vios(disk: dict[str, Any], vios_uuid: str) -> None:
-    """An inline disk may omit links, but each supplied parent must agree."""
-    for node in (disk, disk.get("VolumeGroup", {})):
+def _mapping_group_key(path: str, vios_uuid: str) -> str:
+    parent, marker, group = path.rpartition("/VolumeGroup/")
+    if not marker:
+        raise HMCError("Incomplete virtual disk group link")
+    if parent not in ("", "/rest/api/uom"):
+        root, marker, server = parent.rpartition("/VirtualIOServer/")
+        if (
+            not marker
+            or root not in ("", "/rest/api/uom")
+            or resource_uuid_key(server) != resource_uuid_key(vios_uuid)
+        ):
+            raise HMCError("The virtual disk mapping names another VIOS")
+    return resource_uuid_key(group)
+
+
+def _check_mapping_links(
+    disk: dict[str, Any], name: str, vios_uuid: str, vg_uuid: str | None
+) -> None:
+    """Detach has no planned group, but any supplied parent claims must still agree."""
+    groups = {resource_uuid_key(vg_uuid)} if vg_uuid is not None else set()
+    href = _mapping_href(disk)
+    if "href" in disk or "href" in disk.get("@attrs", {}):
+        path = urlsplit(href).path.rstrip("/")
+        parent, marker, linked = path.rpartition("/VirtualDisk/")
+        if not marker or linked != name:
+            raise HMCError("Unreadable or conflicting virtual disk link")
+        if parent not in ("", "/rest/api/uom"):
+            groups.add(_mapping_group_key(parent, vios_uuid))
+    if "VolumeGroup" in disk:
+        node = disk["VolumeGroup"]
         if not isinstance(node, dict):
             raise HMCError("Unreadable virtual disk group link")
-        path = urlsplit(_mapping_href(node)).path
-        parts = path.partition("/VirtualDisk/")[0].split("/")
-        for index, part in enumerate(parts):
-            if part == "VirtualIOServer" and (
-                index + 1 == len(parts)
-                or resource_uuid_key(parts[index + 1]) != resource_uuid_key(vios_uuid)
-            ):
-                raise HMCError("The virtual disk mapping names another VIOS")
+        path = urlsplit(_mapping_href(node)).path.rstrip("/")
+        groups.add(_mapping_group_key(path, vios_uuid))
+    if len(groups) > 1:
+        raise HMCError("The virtual disk mapping names conflicting volume groups")
 
 
 def _check_mapping_devices(resource: dict[str, Any], name: str) -> None:
@@ -812,13 +834,13 @@ def _mapping_ids(
             continue
         if found.backing_kind != "VirtualDisk" or not found.id:
             raise HMCError("Cannot identify a unique virtual disk mapping")
-        _check_mapping_vios(resource["Storage"]["VirtualDisk"], vios_uuid)
+        _check_mapping_links(
+            resource["Storage"]["VirtualDisk"], name, vios_uuid, vg_uuid
+        )
         client = resource_uuid_key(found.lpar_uuid)
         if client != wanted:
             foreign = True
             continue
-        if vg_uuid is not None and not disk_mappings([resource], vg_uuid, name):
-            raise HMCError("The virtual disk mapping belongs to another volume group")
         ids.append(found.id)
     if foreign and (ids or mapping_id is not None or vg_uuid is not None):
         raise HMCError("The virtual disk mapping belongs to a different client")

@@ -543,6 +543,9 @@ async def test_disk_classifiers_refuse_plan_without_disk_leg(
             "pool",
             "disk_parent",
             "group_parent",
+            "empty_link",
+            "truncated",
+            "conflict",
             "before",
             "after",
         )
@@ -607,6 +610,8 @@ def test_resume_keeps_uncertain_mapping_on_inconclusive_inventory(
                 disk["@attrs"] = {"href": f"{link}/VirtualDisk/{item['name']}"}
             else:
                 disk["VolumeGroup"] = {"href": link, "rel": "related"}
+        elif fault in ("truncated", "conflict", "empty_link"):
+            _contradictory_groups(target, item["name"], fault)
         elif fault == "group":
             target["Storage"]["VirtualDisk"]["href"] = (
                 f"/VolumeGroup/{OTHER}/VirtualDisk/{item['name']}"
@@ -660,11 +665,43 @@ async def test_disk_map_and_unmap_classifiers(hmc, saved):
     assert (await _classify("vios.storage_unmap", "unmap:0", plan)).status == "applied"
 
 
+def _contradictory_groups(row, name, fault):
+    disk = row["Storage"]["VirtualDisk"]
+    prefix = f"/rest/api/uom/VirtualIOServer/{VIOS}/VolumeGroup"
+    link = "" if fault == "empty_link" else f"{prefix}/{OTHER}"
+    if fault == "conflict":
+        link += f"/VirtualDisk/{name}"
+        disk["VolumeGroup"] = {"href": f"{prefix}/{VG}", "rel": "related"}
+    disk["@attrs"] = {"href": link}
+
+
 def _pool(row, name):
     row["Storage"] = {"LogicalUnit": {"UnitName": name}}
     row["TargetDevice"] = {
         "SharedStoragePoolLogicalUnitVirtualTargetDevice": {"TargetName": "vtscsi8"}
     }
+
+
+@pytest.mark.parametrize("fault", ["truncated", "conflict", "empty_link"])
+@pytest.mark.parametrize("stage", ["plan", "write"])
+def test_detach_refuses_inconsistent_group_evidence(hmc, fault, stage):
+    hmc.state = "not activated"
+    original = hmc.list_storage_mappings
+    calls = 0
+
+    async def listing(vios):
+        nonlocal calls
+        calls += 1
+        rows = await original(vios)
+        if stage == "plan" or calls > 1:
+            _contradictory_groups(rows[0]["Resource"], "root1", fault)
+        return rows
+
+    hmc.list_storage_mappings = listing
+    record = _run({"disks": {"detach": [{"vios_uuid": VIOS, "name": "root1"}]}})
+    assert record.outcome == "failed"
+    assert not _writes(hmc)
+    assert calls == (1 if stage == "plan" else 2)
 
 
 @pytest.mark.parametrize("reverse", [True, False])
@@ -768,12 +805,22 @@ def test_disk_matching_ignores_metadata_but_refuses_extra_devices(container):
 
 
 @pytest.mark.parametrize("client", VALID_UUIDS)
-def test_disk_matching_preserves_names_and_compares_client_and_parent_keys(client):
+@pytest.mark.parametrize(
+    "parent",
+    [
+        "",
+        f"/VolumeGroup/{VG}",
+        f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}/VolumeGroup/{VG.upper()}",
+    ],
+)
+def test_disk_matching_preserves_names_and_compares_client_and_parent_keys(
+    client, parent
+):
     rows = [_mapping("data1", client, "vhost1"), _mapping("pool", OTHER, "vhost2")]
     disk = rows[0]["Resource"]["Storage"]["VirtualDisk"]
-    link = f"/rest/api/uom/VirtualIOServer/{VIOS.upper()}/VolumeGroup/{VG.upper()}"
-    disk["@attrs"] = {"href": f"{link}/VirtualDisk/data1"}
-    disk["VolumeGroup"] = {"href": link, "rel": "related"}
+    disk["@attrs"] = {"href": f"{parent}/VirtualDisk/data1"}
+    if parent:
+        disk["VolumeGroup"] = {"href": parent, "rel": "related"}
     _pool(rows[1]["Resource"], "unrelated")
     assert reconfigure._mapping_ids(rows, "data1", client, vios_uuid=VIOS) == [
         "vhost1/vtscsi0"
