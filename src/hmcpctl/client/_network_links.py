@@ -1,12 +1,12 @@
-"""Check a network link while its source and original spelling are available."""
+"""Check network links while their sources and original spellings are available."""
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 from urllib.parse import unquote
 from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 
-from hmcpctl._resource_uuid import is_uuid
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client._network_uri import Reference
 from hmcpctl.client._response_text import _parameters
 from hmcpctl.client.core import MEDIA_UOM
@@ -227,3 +227,98 @@ def observations(
                     raise ValueError("Invalid network resource UUID")
         result.append(Observation(source, ref, target))
     return result
+
+
+_Key = TypeVar("_Key")
+_Alias = tuple[str | None, str | None, str]
+_Owners = dict[tuple[str, str], str]
+_SUBJECT = {"self", "edit", "alternate"}
+
+
+def _agree(values: dict[_Key, str], key: _Key, value: str | None) -> None:
+    if value is not None and values.setdefault(key, value) != value:
+        raise ValueError("Contradictory network links")
+
+
+def _parents(links: list[Observation]) -> dict[Element | None, str]:
+    parents: dict[Element | None, str] = {}
+    collections: dict[Element | None, str] = {}
+    for source, _, target in links:
+        if target is None:
+            continue
+        if source.relation == "parent":
+            _agree(parents, source.context, resource_uuid_key(target.member))
+        elif (
+            source.placement == "feed"
+            and source.relation in _SUBJECT
+            and target.member is None
+            and target.owner is not None
+        ):
+            _agree(collections, source.context, resource_uuid_key(target.owner))
+    for context, owner in collections.items():
+        if parents.get(context, owner) != owner:
+            raise ValueError("Conflicting feed owner")
+    return parents
+
+
+def _check_aliases(
+    aliases: list[_Alias],
+    assignments: dict[_Alias, str],
+    kinds: dict[str, set[str]],
+    owners: _Owners,
+) -> None:
+    # An inferred owner must agree but cannot disambiguate the next alias.
+    inferred: _Owners = {}
+    for alias in aliases:
+        parent, owner, member = alias
+        if member not in kinds:
+            continue
+        options = kinds[member]
+        if owner is not None:
+            assigned = assignments.get(alias)
+            candidates = {assigned} if assigned is not None else options
+            options = {
+                kind
+                for kind in candidates
+                if kind in _PARENT
+                and (parent is None or parent == _PARENT[kind])
+                and owners.get((kind, member), owner) == owner
+            }
+        if len(options) != 1:
+            raise ValueError("Ambiguous network link")
+        _agree(inferred, (next(iter(options)), member), owner)
+
+
+def _shorthand(ref: Reference, kind: str) -> bool:
+    # A named path has its kind directly before the checked member segment.
+    prefix = ref.resolved.path.rpartition("/")[0]
+    return unquote(prefix.rpartition("/")[2]) != kind
+
+
+def check_agreement(links: list[Observation], family: str) -> None:
+    """Compare declarations only after gathering the entire response."""
+    parents = _parents(links)
+    entries: dict[Element | None, str] = {}
+    owners: _Owners = {}
+    kinds: dict[str, set[str]] = {}
+    assignments: dict[_Alias, str] = {}
+    aliases: list[_Alias] = []
+    for source, ref, target in links:
+        if target is None or target.member is None:
+            continue
+        member = resource_uuid_key(target.member)
+        owner = resource_uuid_key(target.owner) if target.owner is not None else None
+        alias = (target.owner_kind, owner, member)
+        kind = target.kind
+        if kind is None:
+            aliases.append(alias)
+            continue
+        kinds.setdefault(member, set()).add(kind)
+        if _shorthand(ref, kind):
+            _agree(assignments, alias, kind)
+        _agree(owners, (kind, member), owner)
+        if kind == family and source.relation in _SUBJECT:
+            if source.placement == "entry":
+                _agree(entries, source.context, member)
+            _agree(owners, (kind, member), parents.get(source.context))
+    _check_aliases(aliases, assignments, kinds, owners)

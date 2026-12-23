@@ -458,7 +458,9 @@ def _check_uri_error(error, method, family, code):
     assert f"{method} /rest/api/uom/" in str(error)
     assert f"/{PARENT}/{family} response" in str(error)
     assert error.status_code == code and error.body is None
-    assert "marker" not in "".join(traceback.format_exception(error))
+    chain = "".join(traceback.format_exception(error)).lower()
+    assert "marker" not in chain
+    assert all(value.lower() not in chain for value in (MEMBER, MIXED, VALID_UUIDS[-1]))
     cause = error.__cause__
     assert isinstance(cause, ValueError)
     assert error.__context__ is cause
@@ -815,4 +817,307 @@ async def test_uuid_corpus(mock_hmc, family, method, value):
 
     href = f"/{family}/{quote(value, safe='')}"
     reply = _uri_response(family, "entry", href, "edit", "text/xml")
+    if value in VALID_UUIDS:
+        reply = httpx.Response(200, text=reply.text.replace(MEMBER, value))
     await _check_reply(mock_hmc, method, family, reply, value in VALID_UUIDS)
+
+
+def _target_link(href, rel="related", media="text/html"):
+    return f'<link rel="{rel}" href="{href}" type="{media}"/>'
+
+
+def _switch_content(family, href):
+    if family == NETWORK:
+        link = f'<AssociatedSwitch href="{href}"/>'
+    else:
+        link = (
+            f"<AssociatedVirtualSwitch>{_target_link(href)}</AssociatedVirtualSwitch>"
+        )
+    return f"<content>{_resource(family, link)}</content>"
+
+
+def _member_reply(parts, headers=()):
+    entry = f"<entry><id>{MEMBER}</id>{parts}</entry>"
+    return httpx.Response(200, headers=headers, text=FEED + entry + "</feed>")
+
+
+def _link_reply(family, placement, links, *, headers=()):
+    entry = _entry(family)
+    if placement == "entry":
+        entry = entry.replace("</title>", "</title>" + links)
+        links = ""
+    return httpx.Response(200, headers=headers, text=FEED + links + entry + "</feed>")
+
+
+def _owner(family):
+    return "ManagedSystem" if family == NETWORK else "LogicalPartition"
+
+
+@pytest.mark.parametrize(
+    ("placement", "other"),
+    [
+        ("entry", "feed"),
+        ("entry", "split-feed"),
+        ("entry", "Location"),
+        ("entry", "Content-Location"),
+        ("feed", "entry"),
+        ("feed", "Location"),
+        ("feed", "Content-Location"),
+    ],
+)
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize(
+    ("owner", "member", "valid"),
+    [
+        (PARENT.upper(), MEMBER.lower(), True),
+        (MIXED, MEMBER, False),
+        (MIXED, VALID_UUIDS[-1], True),
+    ],
+)
+async def test_member_owner_across_links(
+    mock_hmc, family, method, *, placement, other, first, split, owner, member, valid
+):
+    base = "/rest/api/uom/" + _owner(family)
+    primary, secondary = (member, MEMBER) if other == "entry" else (MEMBER, member)
+    relation = "SELF" if placement == "entry" else "edit"
+    if split:
+        links = [
+            _target_link(f"/{family}/{primary}", relation),
+            _target_link(f"{base}/{owner}", "parent"),
+        ]
+    else:
+        links = [
+            _target_link(f"{base}/{owner}/{family}/{primary}", relation),
+            _target_link("./help/guide"),
+        ]
+    declarations = {"entry": "", "feed": ""}
+    declarations[placement] = "".join(links if first else links[::-1])
+    href = f"{base}/{PARENT}/{family}/{secondary}"
+    headers = {}
+    if other == "split-feed":
+        parent = _target_link(f"{base}/{PARENT}", "parent")
+        edit = _target_link(f"/{family}/{secondary}", "edit")
+        declarations["feed"] = parent + edit if first else edit + parent
+    elif other in declarations:
+        declarations[other] = _target_link(href, "SELF" if other == "entry" else "edit")
+    else:
+        headers[other] = href
+    entry = (
+        f"<entry><id>urn:uuid:{MEMBER}</id>{declarations['entry']}"
+        f"<content>{_resource(family)}</content></entry>"
+    )
+    feed = declarations["feed"]
+    body = FEED + (feed + entry if first else entry + feed) + "</feed>"
+    reply = httpx.Response(200, headers=headers, text=body)
+    await _check_reply(mock_hmc, method, family, reply, valid)
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_unrelated_feed_members(mock_hmc, family, method, first):
+    base = "/rest/api/uom/" + _owner(family)
+    links = [
+        _target_link(f"{base}/{PARENT}/{family}/{MEMBER}", "edit"),
+        _target_link(f"{base}/{MIXED}/{family}/{VALID_UUIDS[-1]}", "edit"),
+    ]
+    reply = _link_reply(family, "feed", "".join(links if first else links[::-1]))
+    await _check_reply(mock_hmc, method, family, reply, True)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("related", [VALID_UUIDS[-1], MEMBER.lower()])
+async def test_mixed_feed_owners(mock_hmc, family, method, first, related):
+    base = "/rest/api/uom/" + _owner(family)
+    pair = _target_link(f"{base}/{PARENT}", "parent") + _target_link(
+        f"/{family}/{MEMBER}", "edit"
+    )
+    sibling = _target_link(f"{base}/{MIXED}/{family}/{related}")
+    links = sibling + pair if first else pair + sibling
+    entry = _entry(family).replace(
+        f"/{family}/{MEMBER}", f"{base}/{PARENT}/{family}/{MEMBER}"
+    )
+    reply = httpx.Response(200, text=FEED + links + entry + "</feed>")
+    await _check_reply(mock_hmc, method, family, reply, related != MEMBER.lower())
+
+
+@pytest.mark.parametrize("parent", [False, True])
+async def test_mixed_switch_owner(mock_hmc, method, parent):
+    base = "/rest/api/uom/ManagedSystem"
+    switch = f"{base}/{PARENT}/VirtualSwitch/{VALID_UUIDS[-1]}"
+    body = _uri_response(NETWORK, "switch", switch).text
+    if parent:
+        link = _target_link(f"{base}/{PARENT}", "parent")
+        body = body.replace("</entry>", link + "</entry>")
+    location = f"{base}/{MIXED}/{NETWORK}/{MEMBER}"
+    reply = httpx.Response(200, text=body, headers={"Location": location})
+    await _check_reply(mock_hmc, method, NETWORK, reply, not parent)
+
+
+async def test_mixed_collection_owner(mock_hmc, method, family):
+    base = "/rest/api/uom/" + _owner(family)
+    links = _target_link(f"{base}/{PARENT}/{family}", "SELF")
+    links += _target_link(f"/{family}/{MEMBER}", "edit")
+    location = f"{base}/{MIXED}/{family}/{MEMBER}"
+    reply = _link_reply(family, "feed", links, headers={"Location": location})
+    await _check_reply(mock_hmc, method, family, reply, True)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("source", ["inline", "parent", "Location"])
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_entry_collection_owner(
+    mock_hmc, family, method, *, first, source, conflict
+):
+    base = "/rest/api/uom/" + _owner(family)
+    path = f"/{family}/{MEMBER}"
+    collection = _target_link(
+        f"{base}/{MIXED}/{family}", media="application/atom+xml; type=feed"
+    )
+    links = [
+        _target_link(base + "/" + PARENT + path if source == "inline" else path, "SELF")
+    ]
+    headers = {}
+    if source == "parent":
+        links.append(_target_link(f"{base}/{PARENT}", "parent"))
+    if source == "Location":
+        headers["Location"] = f"{base}/{PARENT}{path}"
+    if conflict:
+        if source == "inline":
+            links.append(_target_link(f"{base}/{MIXED}", "parent"))
+        else:
+            links.append(_target_link(f"{base}/{MIXED}{path}", "edit"))
+    links.append(collection)
+    claims = "".join(links if first else links[::-1])
+    reply = _member_reply(claims + f"<content>{_resource(family)}</content>", headers)
+    await _check_reply(mock_hmc, method, family, reply, not conflict)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("member_form", ["short", "full", "split"])
+@pytest.mark.parametrize("switch_form", ["short", "full"])
+@pytest.mark.parametrize("alias", ["none", "member", "switch", "ambiguous", "conflict"])
+async def test_qualified_destinations(
+    mock_hmc, family, method, *, first, member_form, switch_form, alias
+):
+    member = f"/rest/api/uom/{_owner(family)}/{PARENT}"
+    switch = f"/rest/api/uom/ManagedSystem/{MIXED}"
+    suffix = "/" + MEMBER.lower()
+    member_path = member + suffix if member_form == "short" else f"/{family}{suffix}"
+    if member_form == "full":
+        member_path = member + member_path
+    switch_path = switch + ("/VirtualSwitch" if switch_form == "full" else "") + suffix
+    claims = _target_link(member_path, "SELF")
+    if member_form == "split":
+        claims += _target_link(member, "parent")
+    claims += {
+        "none": "",
+        "member": _target_link(member + suffix),
+        "switch": _target_link(switch + suffix),
+        "ambiguous": _target_link("./" + MEMBER),
+        "conflict": _target_link(
+            member.replace(PARENT, VALID_UUIDS[-1]) + suffix, "edit"
+        ),
+    }[alias]
+    content = _switch_content(family, switch_path)
+    reply = _member_reply(claims + content if first else content + claims)
+    await _check_reply(
+        mock_hmc, method, family, reply, alias not in {"ambiguous", "conflict"}
+    )
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_same_qualified_shorthand(mock_hmc, method, first):
+    href = f"/ManagedSystem/{PARENT}/{MEMBER}"
+    one = _target_link(href, "edit")
+    two = _target_link(
+        href.replace(MEMBER, MEMBER.lower()), media="text/xml; type=VirtualSwitch"
+    )
+    reply = _link_reply(NETWORK, "entry", one + two if first else two + one)
+    await _check_reply(mock_hmc, method, NETWORK, reply, False)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("qualified_switch", [True, False])
+@pytest.mark.parametrize("declaration", ["omitted", "same", "conflict", "unbound"])
+async def test_repeated_destination(
+    mock_hmc, method, family, *, first, qualified_switch, declaration
+):
+    qualified, other = (
+        ("VirtualSwitch", family) if qualified_switch else (family, "VirtualSwitch")
+    )
+    parent = "/ManagedSystem" if family == NETWORK else ".."
+    path = f"{parent}/{PARENT}/{MEMBER}"
+    omitted = f"/{other}/{MEMBER}"
+    identity, switch = (omitted, path) if qualified_switch else (path, omitted)
+    generic = path if declaration != "unbound" else f"./{MEMBER}"
+    media = {
+        "same": "application/xml; type=" + qualified,
+        "conflict": "application/xml; type=" + other,
+    }.get(declaration, "application/xml")
+    link = _target_link(generic, "related", media)
+    anchors = _target_link(identity, "SELF") + _switch_content(family, switch)
+    reply = _member_reply(link + anchors if first else anchors + link)
+    await _check_reply(
+        mock_hmc, method, family, reply, declaration in {"omitted", "same"}
+    )
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "one,two,valid",
+    [
+        (("parent", "/{o}/{p}"), ("SELF", "/{o}/{p}/{f}"), True),
+        (("parent", "/{o}/{p}"), ("SELF", "/{o}/{x}/{f}"), False),
+        (("SELF", "/{o}/{p}/{f}"), ("SELF", "/{o}/{x}/{f}"), False),
+        (("edit", "{m}"), ("related", "/{o}/{p}/{m}"), True),
+        (("edit", "/{o}/{p}/{f}/{m}"), ("related", "/{o}/{x}/{m}"), False),
+        (("related", "/{o}/{p}/{m}"), ("related", "/{o}/{x}/{m}"), False),
+        (("related", "/VirtualSwitch/{m}"), ("related", "./{m}"), False),
+        (("related", "/VirtualSwitch/{x}"), ("related", "/{o}/{p}/{m}"), True),
+    ],
+)
+async def test_feed_claims(mock_hmc, family, method, *, first, one, two, valid):
+    claims = []
+    for rel, path in (one, two) if first else (two, one):
+        href = path.format(o=_owner(family), f=family, p=PARENT, x=MIXED, m=MEMBER)
+        claims.append(_target_link(href, rel))
+    reply = _link_reply(family, "feed", "".join(claims))
+    await _check_reply(mock_hmc, method, family, reply, valid)
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_unbound_qualification(mock_hmc, family, method, first):
+    switch = _target_link("/VirtualSwitch/" + MEMBER)
+    alias = _target_link(f"/ManagedSystem/{PARENT}/{MEMBER}")
+    reply = _link_reply(family, "feed", alias + switch if first else switch + alias)
+    await _check_reply(mock_hmc, method, family, reply, family == ADAPTER)
+
+
+@pytest.mark.parametrize("rel", ["edit", "alternate"])
+async def test_entry_subject(mock_hmc, method, family, rel):
+    reply = _link_reply(family, "entry", _target_link(MIXED, rel))
+    await _check_reply(mock_hmc, method, family, reply, False)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("child", ["ManagementConsole", "VirtualSwitch"])
+async def test_inherited_owner_role(mock_hmc, family, method, first, child):
+    path = f"../{PARENT}/{MIXED}"
+    typed = _target_link(path, media="application/xml; type=" + child)
+    alias = _target_link(path, media="application/xml")
+    reply = _link_reply(family, "feed", typed + alias if first else alias + typed)
+    await _check_reply(mock_hmc, method, family, reply, child == "VirtualSwitch")
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("other", [PARENT.upper(), MIXED])
+async def test_empty_put_owners(mock_hmc, family, first, other):
+    headers = [
+        ("Location", f"/{_owner(family)}/{PARENT}/{family}/{MEMBER}"),
+        (
+            "Content-Location",
+            f"/{_owner(family)}/{other}/{family}/{MEMBER.lower()}?marker",
+        ),
+    ]
+    reply = httpx.Response(201, headers=headers if first else headers[::-1])
+    await _check_reply(mock_hmc, "PUT", family, reply, other == PARENT.upper())
