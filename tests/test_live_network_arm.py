@@ -3728,6 +3728,42 @@ def test_label_skip_network_order(label_run, monkeypatch, fault):
     recover(2)
 
 
+@pytest.mark.parametrize("fault", ["mistag", "interruption"])
+def test_label_skip_predecessor(label_run, fault):
+    hmc = FakeHMC(fc_labels={})
+    rows, saved, recover = label_run(hmc)
+    start = rows.index(saved[f"{_PORTS} (FC-port labels, baseline)"])
+    assert rows[start - 1] is saved["hmc_add_vfc_adapter"]
+    recover(0)
+    if fault == "mistag":
+        rows[start - 1]["subtask"] = 2
+    else:
+        rows.insert(start, None)
+    recover(2)
+    hmc.groups.add("hmcl-independent")
+    recover(2, "hmcl-independent")
+
+
+def test_label_skip_surviving_network(label_run, monkeypatch):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(other_groups=(f"{_LABEL_NAME},msp",), duplicate_vlan_accepted=True)
+    rows, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    recover(0)
+    first, _ = [
+        r for r in rows if r["tool"] == "hmc_list_virtual_networks (after delete)"
+    ]
+    [survivor] = [
+        entry["Resource"]
+        for entry in first["data"]
+        if entry["Resource"]["NetworkName"].endswith(_LABEL_TAG + "-dup")
+    ]
+    survivor["NetworkName"] = survivor["NetworkName"].replace(_LABEL_TAG, "cafefeed")
+    recover(2)
+    hmc.groups.add("hmcl-independent")
+    recover(2, "hmcl-independent")
+
+
 def test_label_skip_unrepresentable_probe(label_run, monkeypatch):
     name = "bad=name"
     hmc = FakeHMC(scsi=SCSI_TOWARD_LPAR.replace(VIOS, name))

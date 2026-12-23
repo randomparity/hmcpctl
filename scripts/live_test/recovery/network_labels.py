@@ -210,15 +210,22 @@ def _skip_sequence(inputs, vios):
 
 
 def _check_position(inputs, start):
+    previous = inputs.history[start - 1] if start else None
+    if (
+        not isinstance(previous, dict)
+        or type(previous.get("subtask")) is not int
+        or previous["subtask"] != network.SUBTASK
+        or previous.get("tool")
+        not in (
+            "hmc_add_vfc_adapter",
+            "VirtualFibreChannelClientAdapter round trip",
+            "hmc_add_vfc_adapter (VirtualFibreChannelClientAdapter round trip)",
+        )
+    ):
+        raise ValueError("ST9 label skip outside the post-adapter stage")
     before = [
         row.get("tool") for row in inputs.history[:start] if isinstance(row, dict)
     ]
-    if not before or before[-1] not in (
-        "hmc_add_vfc_adapter",
-        "VirtualFibreChannelClientAdapter round trip",
-        "hmc_add_vfc_adapter (VirtualFibreChannelClientAdapter round trip)",
-    ):
-        raise ValueError("ST9 label skip outside the post-adapter stage")
     if any(tool not in before for tool in _ORIGINAL) or any(
         isinstance(row, dict)
         and row.get("tool")
@@ -370,9 +377,19 @@ def _network_witnesses(inputs):
         raise ValueError("Invalid ST9 duplicate action record")
     if count == 2 and not _record(probe, "PASS", "observed"):
         raise ValueError("Contradicted ST9 duplicate creation")
-    if any(_data(row) is None for row in cleanup[1::2]):
-        raise ValueError("Invalid ST9 deletion readback")
+    _check_survivors(snapshots[0], snapshots[-1], cleanup[1::2])
     return snapshots
+
+
+def _check_survivors(baseline, previous, readbacks):
+    """Each delete removes one addition and preserves every survivor's identity."""
+    for row in readbacks:
+        remaining = _networks(row)
+        if len(remaining) != len(previous) - 1 or not (
+            baseline.items() <= remaining.items() <= previous.items()
+        ):
+            raise ValueError("Invalid ST9 deletion readback")
+        previous = remaining
 
 
 def _generated_name(inputs):
