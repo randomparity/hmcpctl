@@ -262,14 +262,15 @@ def _parents(links: list[Observation]) -> dict[Element | None, str]:
 
 
 def _check_aliases(
-    aliases: list[_Alias],
+    aliases: list[tuple[Source, _Alias]],
     assignments: dict[_Alias, str],
     kinds: dict[str, set[str]],
     owners: _Owners,
-) -> None:
+) -> dict[Source, str]:
+    roles: dict[Source, str] = {}
     # An inferred owner must agree but cannot disambiguate the next alias.
     inferred: _Owners = {}
-    for alias in aliases:
+    for source, alias in aliases:
         parent, owner, member = alias
         if member not in kinds:
             continue
@@ -286,7 +287,9 @@ def _check_aliases(
             }
         if len(options) != 1:
             raise ValueError("Ambiguous network link")
-        _agree(inferred, (next(iter(options)), member), owner)
+        roles[source] = next(iter(options))
+        _agree(inferred, (roles[source], member), owner)
+    return roles
 
 
 def _shorthand(ref: Reference, kind: str) -> bool:
@@ -295,14 +298,19 @@ def _shorthand(ref: Reference, kind: str) -> bool:
     return unquote(prefix.rpartition("/")[2]) != kind
 
 
-def check_agreement(links: list[Observation], family: str) -> None:
-    """Compare declarations only after gathering the entire response."""
+def check_agreement(
+    links: list[Observation],
+    family: str,
+    *,
+    fields: dict[str, set[str]] | None = None,
+) -> dict[Source, str]:
+    """Return inferred roles without replacing the original link evidence."""
     parents = _parents(links)
     entries: dict[Element | None, str] = {}
     owners: _Owners = {}
     kinds: dict[str, set[str]] = {}
     assignments: dict[_Alias, str] = {}
-    aliases: list[_Alias] = []
+    aliases: list[tuple[Source, _Alias]] = []
     for source, ref, target in links:
         if target is None or target.member is None:
             continue
@@ -311,7 +319,7 @@ def check_agreement(links: list[Observation], family: str) -> None:
         alias = (target.owner_kind, owner, member)
         kind = target.kind
         if kind is None:
-            aliases.append(alias)
+            aliases.append((source, alias))
             continue
         kinds.setdefault(member, set()).add(kind)
         if _shorthand(ref, kind):
@@ -321,4 +329,7 @@ def check_agreement(links: list[Observation], family: str) -> None:
             if source.placement == "entry":
                 _agree(entries, source.context, member)
             _agree(owners, (kind, member), parents.get(source.context))
-    _check_aliases(aliases, assignments, kinds, owners)
+    # Fields fill gaps only. An existing link decision must survive a shared UUID.
+    for key, fallback in (fields or {}).items():
+        kinds.setdefault(key, fallback)
+    return _check_aliases(aliases, assignments, kinds, owners)

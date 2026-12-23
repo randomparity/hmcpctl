@@ -149,7 +149,12 @@ class AdaptersMixin:
             uuid_path_arguments={"lpar_uuid": lpar_uuid},
             success_codes=(200, 201, 202, 204),
         )
-        entries = rows(response, "ClientNetworkAdapter")
+        entries = rows(
+            response,
+            "ClientNetworkAdapter",
+            lpar_uuid,
+            switch_number=spec.virtual_switch_id,
+        )
         return entries[0] if entries else None
 
 
@@ -170,4 +175,4 @@ async def _complete_network_adapter_feed(
     )
     from hmcpctl.client._network_response import rows
 
-    return rows(response, "ClientNetworkAdapter", allow_empty=allow_empty)
+    return rows(response, "ClientNetworkAdapter", lpar_uuid, allow_empty=allow_empty)
