@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -20,9 +20,11 @@ from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
 from hmcpctl.client.client_parse import parse_hmc_feed
-
-from .._resource_uuid import is_uuid, resource_uuid_key
-from ..documents.storage import (
+from hmcpctl.client.discovery import _one as _optional_field
+from hmcpctl.client.discovery import _scalar as _optional_scalar
+from hmcpctl.documents.storage import (
+    _TARGET_DEVICE_ELEMENTS,
+    MAPPING_NAME_FIELDS,
     STORAGE_KINDS,
     StorageKind,
     VolumeGroupState,
@@ -36,8 +38,10 @@ from ..documents.storage import (
     storage_quantity,
     volume_group_state,
 )
+from hmcpctl.xmlutil import element_to_dict, localname, require_element_content
+
+from .._resource_uuid import is_uuid, resource_uuid_key
 from ..errors import HMCError, HMCTLSFingerprintError
-from ..xmlutil import element_to_dict, localname
 from . import volume_group_lifecycle
 from .client_contracts import StorageClient, _reject_non_uuid_path_argument
 from .volume_group_inventory import (
@@ -786,6 +790,155 @@ def _insert_disk(vg_elem: ET.Element, disk_name: str, element: ET.Element) -> No
     disks.insert(list(disks).index(metadata[0]) + 1 if metadata else 0, element)
 
 
+def _mapping_document(response: httpx.Response, vios: str) -> ET.Element:
+    from hmcpctl.client.inventory import _entries, _payload, _placement, _root
+
+    path = _path(response.request.url.path)
+    payload = _payload(response, path)
+    if not payload:
+        raise ValueError("Missing VIOS response")
+    root = _root(payload)
+    if any(
+        link.get("rel", "").casefold() in {"next", "prev", "previous"}
+        for link in root.iter(_ATOM + "link")
+    ):
+        raise ValueError("Incomplete VIOS inventory")
+    node = root
+    if root.tag != _UOM + "VirtualIOServer":
+        [(_, node)] = _entries(
+            root, "VirtualIOServer", str(response.request.url), path, False
+        )
+    _placement(root, "VirtualIOServer", [node])
+    keys = {_vios_entry_key(root, node, response)}
+    for field in ("Metadata/Atom/AtomID", "PartitionUUID"):
+        identity = _optional_scalar(node, _UOM_NS, field)
+        if identity is not None:
+            keys.add(resource_uuid_key(identity))
+    if keys - {None, resource_uuid_key(vios)}:
+        raise ValueError("Conflicting VIOS identities")
+    return node
+
+
+def _mapping_name(node: ET.Element, field: str) -> str:
+    if (
+        any(localname(key) == field for key in node.attrib)
+        or node.find(_UOM + "href") is not None
+    ):
+        raise ValueError("Ambiguous backing fields")
+    name = _scalar(node, _UOM + field)
+    if not name.isprintable() or name != node.findtext(_UOM + field):
+        raise ValueError("Unreadable backing name")
+    return name
+
+
+def _backing_target(row: ET.Element, claimed: str | None) -> str:
+    """Return the compatible target kind. Only optical drives may be unloaded."""
+    storage = _optional_field(row, _UOM_NS, "Storage")
+    if storage is None:
+        if claimed is not None:
+            raise ValueError("Missing claimed backing")
+        return _TARGET_DEVICE_ELEMENTS["VirtualOpticalMedia"]
+    [backing] = storage
+    kind = localname(backing.tag)
+    if kind == "LogicalUnit":
+        field, target = "UnitName", "SharedStoragePoolLogicalUnitVirtualTargetDevice"
+    elif kind in MAPPING_NAME_FIELDS:
+        field, target = MAPPING_NAME_FIELDS[kind], _TARGET_DEVICE_ELEMENTS[kind]
+    else:
+        raise ValueError("Unsupported backing")
+    name = _mapping_name(backing, field)
+    if claimed is not None and claimed != name:
+        raise ValueError("Conflicting backing names")
+    if kind == "VirtualDisk":
+        path = urlparse(backing.get("href", "")).path.rstrip("/")
+        _, marker, linked = path.rpartition("/VirtualDisk/")
+        if marker and linked != name:
+            raise ValueError("Conflicting mapped disk link")
+    return target
+
+
+def _device_field(node: ET.Element, field: str) -> None:
+    name = _optional_field(node, _UOM_NS, field)
+    if name is not None and (
+        len(name) or any(localname(k) == "text" for k in name.attrib)
+    ):
+        raise ValueError("Invalid device name")
+
+
+def _server_backing_name(row: ET.Element) -> str | None:
+    """Check fields that flatten into identity and return any server backing claim."""
+    client = _optional_field(row, _UOM_NS, "ClientAdapter")
+    if client is not None:
+        require_element_content(client)
+    adapter = _optional_field(row, _UOM_NS, "ServerAdapter")
+    targets = _optional_field(row, _UOM_NS, "TargetDevice")
+    link = _optional_field(row, _UOM_NS, "AssociatedLogicalPartition")
+    if link is not None:
+        require_element_content(link)
+        if len(link) or not link.get("href", "").strip():
+            raise ValueError("Unreadable client link")
+        lpar_uuid_from_href(link.get("href"))
+    if targets is not None:
+        require_element_content(targets)
+        for target in targets:
+            _device_field(target, "TargetName")
+    if adapter is not None:
+        _device_field(adapter, "AdapterName")
+        if _optional_field(adapter, _UOM_NS, "BackingDeviceName") is not None:
+            return _mapping_name(adapter, "BackingDeviceName")
+    return None
+
+
+def _mapping_row(row: ET.Element) -> dict[str, Any]:
+    fields = (
+        "ServerAdapter",
+        "ClientAdapter",
+        "TargetDevice",
+        "Storage",
+        "AssociatedLogicalPartition",
+    )
+    if not any(row.find(_UOM + field) is not None for field in fields):
+        raise ValueError("Empty mapping")
+    target = _backing_target(row, _server_backing_name(row))
+    mapping = cast("dict[str, Any]", element_to_dict(row))
+    if (
+        storage_mapping_id(mapping)
+        and row.find(f"{_UOM}TargetDevice/{_UOM}{target}") is None
+    ):
+        raise ValueError("Conflicting or missing backing for target")
+    return mapping
+
+
+def _mapping_rows(response: httpx.Response, vios: str) -> list[dict[str, Any]]:
+    """Check raw evidence before filtering while allowing ADR 0168 null identities."""
+    from hmcpctl.client.inventory import _INVALID, _children, _placed
+    from hmcpctl.client.mapping_inventory import _collection_rows
+    from hmcpctl.xmlutil import _IGNORED_ATTRS
+
+    try:
+        node = _mapping_document(response, vios)
+        collection = _one(node, _UOM + "VirtualSCSIMappings")
+        require_element_content(collection)
+        for child in collection.iter():
+            if not child.tag.startswith(_UOM):
+                raise ValueError("Unexpected mapping namespace")
+            if len(child):
+                require_element_content(child)
+            # General inventory accepts HMC bookkeeping beyond optical ownership proof.
+            for key in child.attrib.keys() & _IGNORED_ATTRS:
+                del child.attrib[key]
+        _placed(collection, "Resource", [])
+        rows = _collection_rows(node)
+        storage = _children(rows, "Storage")
+        for kind in (*MAPPING_NAME_FIELDS, "LogicalUnit"):
+            _placed(collection, kind, _children(storage, kind))
+        return [_mapping_row(row) for row in rows]
+    except _INVALID as error:
+        raise HMCError(
+            "Invalid storage mappings. Refresh the VIOS inventory."
+        ) from error
+
+
 class StorageMixin:
     # Virtual storage (children of VirtualIOServer)
     def get_lpar_link(self: StorageClient, system_uuid: str, lpar_uuid: str) -> str:
@@ -1300,34 +1453,16 @@ class StorageMixin:
         Requests the documented ``ViosSCSIMapping`` extended group.
         """
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping"
-        xml = await self._get(
+        response = await self._request_with_uuid_path_arguments(
+            "GET",
             path,
-            "VirtualIOServer",
             uuid_path_arguments={"vios_uuid": vios_uuid},
+            headers=self._uom_headers("VirtualIOServer"),
         )
-        if not xml:
-            return []
-
-        entries = parse_hmc_feed(xml, path)
-        if not entries:
-            return []
-
-        detail = entries[0]
-        mappings = detail.get("Resource", {}).get("VirtualSCSIMappings", {})
-        if not isinstance(mappings, dict):
-            return []
-        mappings = mappings.get("VirtualSCSIMapping", [])
-        if not isinstance(mappings, list):
-            mappings = [mappings] if mappings else []
-
+        mappings = _mapping_rows(response, vios_uuid)
         if lpar_uuid:
-            mappings = [
-                m
-                for m in mappings
-                if isinstance(m, dict) and _mapping_targets_lpar(m, lpar_uuid)
-            ]
-
-        return mappings if isinstance(mappings, list) else [mappings]
+            return [row for row in mappings if _mapping_targets_lpar(row, lpar_uuid)]
+        return mappings
 
     async def delete_storage_mapping(
         self: StorageClient, vios_uuid: str, mapping_id: str, lpar_uuid: str
