@@ -159,7 +159,10 @@ class FakeHMC:
             {"UUID": GROUP, "Resource": {}},
             {
                 "UUID": REPO_GROUP.upper(),
-                "Resource": {"MediaRepositories": {"VirtualMediaRepository": {}}},
+                "Resource": {
+                    "MediaRepositories": {"VirtualMediaRepository": {}},
+                    "VirtualDisks": {"VirtualDisk": []},
+                },
             },
         ]
 
@@ -172,6 +175,11 @@ class FakeHMC:
     def mount(self, name: str | None = None) -> None:
         backing = {"VirtualOpticalMedia": {"MediaName": name or self.media_name}}
         self.optical.append(_scsi_mapping(4, backing))
+
+    def move_root_disk(self) -> None:
+        root, repo = self.groups
+        repo["Resource"]["VirtualDisks"] = root["Resource"]["VirtualDisks"]
+        root["Resource"]["VirtualDisks"] = {"VirtualDisk": []}
 
     async def list_volume_groups(self, _vios: str) -> list[dict[str, Any]]:
         return self.groups
@@ -239,6 +247,10 @@ class Writes:
     def record(self, name: str):
         async def write(*_args: Any, **_kwargs: Any) -> None:
             self.calls.append(name)
+            if name == "disk":
+                self.hmc.groups[0]["Resource"]["VirtualDisks"] = {
+                    "VirtualDisk": [{"DiskName": "lv-a"}]
+                }
 
         return write
 
@@ -1334,7 +1346,9 @@ def test_retrying_a_mount_requires_one_uploaded_image(writes, copies):
     assert resumed.outcome == "needs_attention"
 
 
-@pytest.mark.parametrize("changed", ["adapter", "mac", "kind", "client", "none"])
+@pytest.mark.parametrize(
+    "changed", ["adapter", "mac", "kind", "client", "moved", "none"]
+)
 def test_resuming_without_installer_rechecks_the_adapter_and_root(
     writes, monkeypatch, changed
 ):
@@ -1357,6 +1371,8 @@ def test_resuming_without_installer_rechecks_the_adapter_and_root(
         mappings[0]["Storage"] = {"PhysicalVolume": {"VolumeName": "lv-a"}}
     elif changed == "client":
         mappings[0].pop("AssociatedLogicalPartition")
+    elif changed == "moved":
+        writes.hmc.move_root_disk()
     monkeypatch.setattr(writes.hmc, "list_adapters", AsyncMock(return_value=adapters))
     monkeypatch.setattr(
         writes.hmc, "list_storage_mappings", AsyncMock(return_value=mappings)

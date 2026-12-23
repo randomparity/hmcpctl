@@ -825,6 +825,8 @@ async def boot_problem(
             hmc, ctx, request.storage, optional_int(resource.get("PartitionID"))
         ):
             return "the installer root and media mappings are not verified"
+    elif not await _worker_disk_present(hmc, vios, request.storage):
+        return "the root disk is not uniquely identified in its volume group"
     elif await _partition_disks(hmc, system_uuid, lpar_uuid, request.storage) != [
         (resource_uuid_key(vios), request.storage.kind, request.storage.storage_name)
     ]:
@@ -919,10 +921,11 @@ class _Run:
         if self.ctx.inline:
             return
         storage = self.request.storage
-        if applied("storage"):
-            if not await _root_mappings(self.hmc, self.request, lpar_uuid):
-                raise engine.AwaitingEvidence()
-        elif applied("disk") and not await _worker_disk_present(
+        if applied("storage") and not await _root_mappings(
+            self.hmc, self.request, lpar_uuid
+        ):
+            raise engine.AwaitingEvidence()
+        if applied("disk") and not await _worker_disk_present(
             self.hmc, storage.vios_uuid, storage
         ):
             raise engine.AwaitingEvidence()

@@ -415,6 +415,7 @@ def test_deferred_pauses_ready_to_boot_and_continuation_boot_powers_on(boot):
     ("change", "problem"),
     [
         (lambda b: setattr(b.hmc, "state", "running"), "not powered off"),
+        (lambda b: b.hmc.move_root_disk(), "root disk"),
         (lambda b: b.hmc.media.clear(), "no longer in the media repository"),
         (lambda b: b.hmc.groups[1].update(UUID=OTHER_VIOS), "repository"),
         (lambda b: b.hmc.mount(), "not mapped once"),
