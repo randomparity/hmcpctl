@@ -3621,6 +3621,25 @@ def test_label_skip_st2_outcomes(label_run, refused):
     recover(2)
 
 
+@pytest.mark.parametrize("label_run", [[2, 9]], indirect=True)
+@pytest.mark.parametrize("tool", [_PORTS, _GROUPS])
+@pytest.mark.parametrize("scalar", [None, False, 1, 1.5])
+def test_label_skip_failed_st2_data(label_run, monkeypatch, tool, scalar):
+    hmc = FakeHMC(fc_labels={})
+    listing = getattr(hmc, "_" + tool)
+
+    def malformed_st2(kwargs):
+        monkeypatch.setattr(hmc, "_" + tool, listing)
+        return "PASS", [{"name": ""}]
+
+    monkeypatch.setattr(hmc, "_" + tool, malformed_st2)
+    _, saved, recover = label_run(hmc)
+    assert saved[tool]["result"] == "failed"
+    recover(0)
+    saved[tool]["data"] = scalar
+    recover(2)
+
+
 def test_label_skip_and_complete_attempt(label_run):
     _, skip, _ = label_run(FakeHMC(fc_labels={}))
     rows, saved, recover = label_run(FakeHMC())

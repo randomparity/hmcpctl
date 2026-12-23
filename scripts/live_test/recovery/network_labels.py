@@ -16,6 +16,7 @@ from live_test.recovery.common import Finding
 _PORTS = "hmc_list_vios_fc_port_labels"
 _GROUPS = "hmc_list_vios_vfc_group_labels"
 _SET = "hmc_set_vios_fc_port_label"
+_SAVED_TYPES = (str, dict, list)
 _UNAVAILABLE = "unverified label inventories or owners"
 _UNSAFE = "unsafe or unavailable label baseline"
 _GROUP_CHECK = "network baseline compare (vFC group labels)"
@@ -86,7 +87,7 @@ def _record(row, status, result, note=""):
         and row.get("status") == status
         and row.get("result") == result
         and row.get("note") == note
-        and isinstance(row.get("data"), (str, dict, list))
+        and isinstance(row.get("data"), _SAVED_TYPES)
     )
 
 
@@ -104,7 +105,7 @@ def _st2(row, tool):
     outcome = row.get("status"), row.get("result")
     if row["tool"] == f"{tool} (empty)":
         return outcome == ("PASS", "observed") and data == [] and row.get("note") == ""
-    if row["tool"] != tool or data is None or data == []:
+    if row["tool"] != tool or not isinstance(data, _SAVED_TYPES) or data == []:
         return False
     if row.get("note") == "unmet: read-failed":
         return outcome == ("FAIL", "failed") and isinstance(data, str)
