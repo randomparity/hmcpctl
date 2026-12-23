@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
+from resource_uuid_cases import MIXED, NIL
 
 from hmcpctl import errors
 from hmcpctl.operations.logical import models, store
@@ -933,10 +934,13 @@ def test_write_transaction_rolls_back_body_failure():
         assert conn.execute("SELECT * FROM example").fetchall() == []
 
 
+_PART = "bbbbbbbb-1111-2222-3333-444444444444"
+
+
 def _decommission_ledger(conn):
     operation = _oid(80)
     _seed(conn, operation)
-    identity = {"vios_uuid": "A", "vg_uuid": "B", "disk_name": "data"}
+    identity = {"vios_uuid": MIXED.upper(), "vg_uuid": NIL, "disk_name": "data"}
     result = {
         "storage": {
             "deleted": [],
@@ -944,8 +948,8 @@ def _decommission_ledger(conn):
             "retained": [
                 {
                     "kind": "virtual_disk",
-                    "vios_uuid": "a",
-                    "vg_uuid": "b",
+                    "vios_uuid": MIXED.lower(),
+                    "vg_uuid": NIL,
                     "disk_name": "data",
                     "reason": "referenced",
                 }
@@ -961,18 +965,20 @@ def _decommission_ledger(conn):
                 operation,
             ),
         )
-        store.set_partition(conn, operation, "sys", "part")
-        store.record_intent(conn, operation, "delete_lpar", "lpar.delete", "lpar:part")
+        store.set_partition(conn, operation, MIXED.lower(), _PART)
+        store.record_intent(
+            conn, operation, "delete_lpar", "lpar.delete", f"lpar:{_PART.upper()}"
+        )
         store.record_outcome(
-            conn, operation, "delete_lpar", "applied", {"lpar_uuid": "part"}
+            conn, operation, "delete_lpar", "applied", {"lpar_uuid": _PART}
         )
         for key, kind, system, partition in (
-            ("p", "partition", "sys", "part"),
-            ("d", "virtual_disk", "SYS", "PART"),
-            ("duplicate", "virtual_disk", "sys", "part"),
-            ("other", "virtual_disk", "sys", "other"),
-            ("system", "virtual_disk", "other", "part"),
-            ("future", "unknown", "sys", "part"),
+            ("p", "partition", MIXED.lower(), _PART),
+            ("d", "virtual_disk", MIXED.upper(), _PART.upper()),
+            ("duplicate", "virtual_disk", MIXED.lower(), _PART),
+            ("other", "virtual_disk", MIXED.lower(), NIL),
+            ("system", "virtual_disk", NIL, _PART),
+            ("future", "unknown", MIXED.lower(), _PART),
         ):
             store.add_ledger(
                 conn,
@@ -1049,8 +1055,8 @@ def test_ineligible_decommission_preserves_ledger(change):
         elif change in {"kind", "target", "identity", "uncertain"}:
             field, value = {
                 "kind": ("kind", "wrong"),
-                "target": ("target", "lpar:other"),
-                "identity": ("identity_json", '{"lpar_uuid":"other"}'),
+                "target": ("target", f"lpar:{NIL}"),
+                "identity": ("identity_json", json.dumps({"lpar_uuid": NIL})),
                 "uncertain": ("status", "uncertain"),
             }[change]
             conn.execute(f"UPDATE effects SET {field} = ?", (value,))
@@ -1119,15 +1125,15 @@ def test_terminal_reclamation_requires_media_and_unreadable_provenance(covered):
     with store.session() as conn:
         operation, result = _decommission_ledger(conn)
         malformed = {"media_name": "partial", "raw": [None, False, {"n": 5}]}
-        media = {"vios_uuid": "V", "media_name": "image"}
+        media = {"vios_uuid": MIXED.upper(), "media_name": "image"}
         for key, identity in (("bad", malformed), ("media", media)):
             store.add_ledger(
                 conn,
                 "expired",
                 key=key,
                 kind="installer_media",
-                system_uuid="sys",
-                partition_uuid="part",
+                system_uuid=MIXED.lower(),
+                partition_uuid=_PART,
                 identity=identity,
             )
         payload = json.loads(result)
@@ -1135,7 +1141,7 @@ def test_terminal_reclamation_requires_media_and_unreadable_provenance(covered):
             [
                 {
                     "kind": "installer_media",
-                    "vios_uuid": "v",
+                    "vios_uuid": MIXED.lower(),
                     "media_name": "image",
                     "reason": "referenced",
                 },
@@ -1163,7 +1169,7 @@ def test_ledger_ownership_query_does_not_create_missing_store():
     root = store.state_dir()
     assert not store.ledgered_elsewhere(
         "virtual_disk",
-        "system-a",
+        MIXED,
         {"disk_name": "disk-a"},
         exclude_operation_id=_oid(1),
     )
@@ -1173,23 +1179,23 @@ def test_ledger_ownership_query_does_not_create_missing_store():
 @pytest.mark.parametrize(
     ("excluded", "kind", "system", "match", "expected"),
     [
-        (1, "virtual_disk", "system-a", {"disk_name": "disk-a"}, False),
-        (2, "virtual_disk", "system-a", {"disk_name": "disk-a"}, True),
-        (2, "installer_media", "system-a", {"disk_name": "disk-a"}, False),
-        (2, "virtual_disk", "system-b", {"disk_name": "disk-a"}, False),
-        (2, "virtual_disk", "system-a", {"disk_name": "disk-b"}, False),
+        (1, "virtual_disk", MIXED, {"disk_name": "disk-a"}, False),
+        (2, "virtual_disk", MIXED, {"disk_name": "disk-a"}, True),
+        (2, "installer_media", MIXED, {"disk_name": "disk-a"}, False),
+        (2, "virtual_disk", NIL, {"disk_name": "disk-a"}, False),
+        (2, "virtual_disk", MIXED, {"disk_name": "disk-b"}, False),
         (
             2,
             "virtual_disk",
-            "system-a",
-            {"disk_name": "disk-a", "vios_uuid": "other"},
+            MIXED,
+            {"disk_name": "disk-a", "vios_uuid": NIL},
             False,
         ),
         (
             2,
             "virtual_disk",
-            "system-a",
-            {"disk_name": "disk-a", "vios_uuid": "vios-a"},
+            MIXED,
+            {"disk_name": "disk-a", "vios_uuid": _PART},
             True,
         ),
     ],
@@ -1206,9 +1212,9 @@ def test_ledger_ownership_query_excludes_self_and_matches_resource_scope(
                 _oid(1),
                 key="disk",
                 kind="virtual_disk",
-                system_uuid="system-a",
-                partition_uuid="partition-a",
-                identity={"disk_name": "disk-a", "vios_uuid": "vios-a"},
+                system_uuid=MIXED,
+                partition_uuid=_PART,
+                identity={"disk_name": "disk-a", "vios_uuid": _PART},
             )
     assert (
         store.ledgered_elsewhere(
@@ -1228,3 +1234,109 @@ def test_reclamation_requires_a_transaction_before_removing_rows():
             )
         assert list(conn.execute("SELECT * FROM ledger")) == before
         assert store.read_record(conn, operation).state == "running"
+
+
+def test_ownership_and_removal_compare_only_resource_fields():
+    match = {"vios_uuid": MIXED.upper(), "vg_uuid": NIL, "disk_name": "Data"}
+    with store.session() as conn:
+        with store.write_transaction(conn):
+            for key, values in (
+                ("unreadable", {"disk_name": "Data"}),
+                ("owned", dict(match, vios_uuid=MIXED.lower())),
+                ("other", dict(match, vg_uuid=MIXED)),
+            ):
+                store.add_ledger(
+                    conn,
+                    "producer",
+                    key=key,
+                    kind="virtual_disk",
+                    system_uuid=MIXED,
+                    partition_uuid=MIXED.upper(),
+                    identity=values,
+                )
+
+        def claimed(**change):
+            return store.ledgered_elsewhere(
+                "virtual_disk",
+                MIXED.lower(),
+                dict(match, **change),
+                exclude_operation_id="other",
+            )
+
+        assert claimed()
+        assert not claimed(disk_name="data")
+        assert not claimed(vios_uuid=NIL)
+        with store.write_transaction(conn):
+            assert (
+                store.remove_ledger(conn, "virtual_disk", MIXED.upper(), MIXED, match)
+                == 1
+            )
+        assert {row["key"] for row in conn.execute("SELECT key FROM ledger")} == {
+            "unreadable",
+            "other",
+        }
+
+
+def test_reopened_ledger_keeps_spelling_and_refuses_two_owners(monkeypatch):
+    with store.session() as conn, store.write_transaction(conn):
+        monkeypatch.setattr(store, "_clock", lambda: 1.0)
+        for key, kind in (("P", "partition"), ("Media", "installer_media")):
+            store.add_ledger(
+                conn,
+                _oid(1),
+                key=key,
+                kind=kind,
+                system_uuid=MIXED,
+                partition_uuid=_PART.upper(),
+                identity={"lpar_uuid": _PART.upper()},
+            )
+
+    def owned(conn):
+        return store.owned_partition_ledger_entries(
+            conn, MIXED.lower(), _PART, "partition", "installer_media"
+        )
+
+    with store.session() as conn, store.write_transaction(conn):
+        assert owned(conn) == (1, [{"lpar_uuid": _PART.upper()}])
+        assert store.ledger_entries(conn, "partition", MIXED.upper()) == [
+            (_oid(1), _PART.upper(), {"lpar_uuid": _PART.upper()})
+        ]
+        assert store.ledger_request(conn, "partition", MIXED.lower(), NIL) is None
+        monkeypatch.setattr(store, "_clock", lambda: 2.0)
+        store.add_ledger(
+            conn,
+            _oid(2),
+            key="partition",
+            kind="partition",
+            system_uuid=MIXED.upper(),
+            partition_uuid=_PART,
+            identity={"lpar_uuid": _PART},
+        )
+        assert owned(conn) == (2, [])
+        assert store.ledger_request(
+            conn, "partition", MIXED.lower(), _PART.upper()
+        ) == (_oid(2), None, None, None)
+        assert tuple(
+            conn.execute(
+                "SELECT key, system_uuid, partition_uuid FROM ledger WHERE key = 'P'"
+            ).fetchone()
+        ) == ("P", MIXED, _PART.upper())
+    assert store.ledgered_elsewhere(
+        "partition", MIXED.lower(), {"lpar_uuid": _PART}, exclude_operation_id=_oid(2)
+    )
+
+
+def test_invalid_delete_uuid_cannot_authorize_reclamation():
+    with store.session() as conn:
+        operation, result = _decommission_ledger(conn)
+        with store.write_transaction(conn):
+            conn.execute(
+                "UPDATE effects SET target = ?, identity_json = ?",
+                ("lpar:bad", '{"lpar_uuid":"bad"}'),
+            )
+            conn.execute("UPDATE operations SET partition_uuid = 'bad'")
+            conn.execute("UPDATE ledger SET partition_uuid = 'bad'")
+            store.set_state(
+                conn, operation, "terminal", "completed", result_json=result
+            )
+        assert conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 6

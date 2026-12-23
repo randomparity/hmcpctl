@@ -27,7 +27,7 @@ from ...jobs import (
 )
 from ...resource_identity import guard_partition, resolve_system_uuid
 from ...xmlutil import leaf_text
-from ..logical import engine
+from ..logical import engine, store
 from ..logical.engine import (
     BodyResult,
     Classification,
@@ -314,9 +314,15 @@ def power_body(
                 # Replay after the write: re-resolving could turn a transient read
                 # error into a terminal "failed" for a partition already powered.
                 ctx.set_phase("transitioning")
-                lpar_uuid = _lpar_uuid(recorded)
-                system_uuid = (ctx.partition or ("", lpar_uuid))[0]
-                wire_lpar_uuid = lpar_uuid
+                if (
+                    ctx.partition is None
+                    or recorded.kind != EFFECT_KINDS[action]
+                    or (lpar_uuid := _guarded_lpar(ctx, recorded)) is None
+                ):
+                    return BodyResult("needs_attention")
+                system_uuid = ctx.partition[0]
+                # Inline reconciliation may have just observed a different spelling.
+                wire_lpar_uuid = ctx.wire_partition_uuid or lpar_uuid
                 identity = recorded.identity or {}
                 result = _result(action, mode, system_uuid, lpar_uuid, None)
             else:
@@ -359,7 +365,7 @@ def power_body(
 
 def _lpar_uuid(effect: EffectRecord) -> str:
     prefix, _, uuid = effect.target.partition(":")
-    if prefix != "lpar" or not uuid:
+    if prefix != "lpar" or not is_uuid(uuid):
         raise ValueError(f"effect {effect.key} has no partition target")
     return uuid
 
@@ -368,23 +374,44 @@ def caller_power_check(
     hmc: HMCClient, action: PowerAction, system: str, lpar: str
 ) -> engine.Classifier:
     async def check(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        system_uuid, uuid, _ = await _resolve_and_authorize_power_target(
+        system_uuid, uuid, entry = await _resolve_and_authorize_power_target(
             hmc, system, lpar, strict=True
         )
-        if ctx.partition != (system_uuid, uuid) or _lpar_uuid(effect) != uuid:
+        if (
+            ctx.partition is None
+            or store.partition_key(*ctx.partition)
+            != store.partition_key(system_uuid, uuid)
+            or _guarded_lpar(ctx, effect) is None
+        ):
             return Classification("needs_attention")
-        if not _reached(action, await _state(hmc, uuid)):
+        if not _reached(action, await _state(hmc, entry["UUID"])):
             return Classification("needs_attention")
+        ctx.wire_partition_uuid = entry["UUID"]
         return Classification("applied")
 
     return check
 
 
+def _guarded_lpar(ctx: OperationContext, effect: EffectRecord) -> str | None:
+    if ctx.partition is None:
+        return None
+    try:
+        uuid = _lpar_uuid(effect)
+    except ValueError:
+        return None
+    return (
+        uuid if resource_uuid_key(uuid) == resource_uuid_key(ctx.partition[1]) else None
+    )
+
+
 async def _classify_power_on(
     ctx: OperationContext, effect: EffectRecord
 ) -> Classification:
+    lpar = _guarded_lpar(ctx, effect)
+    if lpar is None:
+        return Classification("needs_attention")
     async with open_client(ctx.connection, ctx.host) as hmc:
-        state = await _state(hmc, _lpar_uuid(effect))
+        state = await _state(hmc, lpar)
     if state in ACTIVATED_STATES:
         return Classification("applied", {"job_id": None})
     # 'not activated' cannot tell a queued PowerOn from none, so it is not resubmitted.
@@ -401,8 +428,11 @@ async def _classify_power_on(
 async def _classify_power_off(
     ctx: OperationContext, effect: EffectRecord
 ) -> Classification:
+    lpar = _guarded_lpar(ctx, effect)
+    if lpar is None:
+        return Classification("needs_attention")
     async with open_client(ctx.connection, ctx.host) as hmc:
-        state = await _state(hmc, _lpar_uuid(effect))
+        state = await _state(hmc, lpar)
     if state == _NOT_ACTIVATED:
         return Classification("applied", {"job_id": None})
     reported_state = _partition_state_for_warning(state)
