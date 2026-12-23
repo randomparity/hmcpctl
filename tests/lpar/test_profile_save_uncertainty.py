@@ -16,6 +16,7 @@ from lpar.test_provision_tool import (
     _provision_args,
     hmc_provision_lpar,
     persistence,
+    saved_apply,
 )
 
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
@@ -25,12 +26,13 @@ from hmcpctl.operations.lpar.profiles.core import PartitionProfileOutcome
 from hmcpctl.operations.lpar.provisioning import operation
 from hmcpctl.operations.lpar.provisioning.core import ProvisionRequest
 
-__all__ = ["_patch_stamp_ownership", "persistence"]
+__all__ = ["_patch_stamp_ownership", "persistence", "saved_apply"]
 
 
 @pytest.mark.parametrize("legacy_record", [False, True])
 @pytest.mark.parametrize("has_handle", [False, True])
 @pytest.mark.parametrize("observation", ["absent", "matching", "mismatched"])
+@pytest.mark.usefixtures("saved_apply")
 def test_pending_profile_is_reconciled_without_another_save(
     monkeypatch, mock_hmc, persistence, has_handle, observation, legacy_record
 ):
@@ -119,6 +121,7 @@ def test_pending_profile_is_reconciled_without_another_save(
 
 @pytest.mark.parametrize("stage", ["save", "readback", "legacy-readback"])
 @pytest.mark.parametrize("error_type", [HMCError, ValueError, HMCTLSFingerprintError])
+@pytest.mark.usefixtures("saved_apply")
 def test_profile_provider_failures_do_not_enter_public_or_stored_results(
     monkeypatch, mock_hmc, persistence, stage, error_type
 ):
