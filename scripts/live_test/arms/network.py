@@ -1878,6 +1878,16 @@ class _Arm:
             )
             return
         port = next(iter(baseline[0]), "")
+        affected = (
+            f"inspect VIOS partition {boundary.vios_id} ports {port!r}, {ABSENT_PORT!r} "
+            f"and vFC group labels {name!r}, {renamed!r}"
+        )
+        guidance = f"compare private owner and label baselines for {boundary.vios!r}"
+        # RunState.record displays only the first 300 characters on failure.
+        if len(f"MANUAL RECOVERY REQUIRED: {affected} ({guidance})") > 300:
+            port = ""
+            affected = f"inspect VIOS partition {boundary.vios_id} label inventories"
+            guidance = "read full identifiers from the private baseline and final rows"
         restored = True
         if (
             not port
@@ -1909,11 +1919,7 @@ class _Arm:
                 None if same else "inspect the baseline and final label inventories",
             )
         if not restored or final != baseline:
-            self.manual(
-                f"inspect VIOS partition {boundary.vios_id} ports {port!r}, {ABSENT_PORT!r} "
-                f"and vFC group labels {name!r}, {renamed!r}",
-                f"compare private owner and label baselines for {boundary.vios!r}",
-            )
+            self.manual(affected, guidance)
 
     async def fc_port_label_round_trip(
         self,

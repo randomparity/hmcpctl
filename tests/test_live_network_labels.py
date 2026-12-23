@@ -336,3 +336,15 @@ async def test_serving_relationship(monkeypatch, at, fault):
     state = await _run(monkeypatch, hmc)
     assert len(_writes(hmc)) == (at if fault else 7)
     assert bool(_manual(state)) == bool(at and fault)
+
+
+@pytest.mark.parametrize("digits", [200, 2100])
+async def test_unreportable_port(monkeypatch, digits):
+    port = "fcs" + "1" * digits
+    hmc = FakeHMC(fc_labels={port: ""})
+    state = await _run(monkeypatch, hmc)
+    assert not _writes(hmc)
+    baseline = next(
+        r for r in state.results if r["tool"] == f"{PORTS} (FC-port labels, baseline)"
+    )
+    assert baseline["data"][0]["port_name"] == port
