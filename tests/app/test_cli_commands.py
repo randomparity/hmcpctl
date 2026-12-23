@@ -413,13 +413,19 @@ class FakeHMC:
         self._record("create_virtual_disk", vios_uuid, vg_uuid, disk_name, capacity_mib)
         return self.disk
 
-    def _uom_headers(self, kind):
+    _rest_base_url = "https://hmc.test"
+
+    def _uom_headers(self, kind, **_):
         return {"Accept": kind}
 
     async def _request_with_uuid_path_arguments(
         self, method, path, *, headers, uuid_path_arguments
     ):
         self._record("_request_with_uuid_path_arguments", method, path)
+        if headers["Accept"] == "LogicalPartition":
+            from lpar.test_decommission_tool import partition_response
+
+            return await partition_response(self, path, uuid_path_arguments)
         kind = path.rsplit("/", 1)[1]
         kinds = (
             "ClientNetworkAdapter",
@@ -540,6 +546,10 @@ class FakeHMC:
         return "<ok/>"
 
     # -- systems --------------------------------------------------------- #
+    async def _system_summaries(self, *, require_complete):
+        assert require_complete
+        return await self.list_system_summaries()
+
     async def list_system_summaries(self):
         self._record("list_system_summaries")
         resource = self.system["Resource"]

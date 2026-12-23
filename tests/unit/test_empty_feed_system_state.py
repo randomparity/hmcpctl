@@ -483,20 +483,15 @@ async def test_partition_membership_check_names_the_system_state(
 async def test_decommission_refuses_an_untrusted_vios_feed(
     mock_hmc, monkeypatch, dry_run
 ) -> None:
-    _mock_no_connection_system(mock_hmc)
-    identity = decommission_module._ResolvedInventoryIdentity(
-        SYSTEM_UUID, SYSTEM_NAME, LPAR_UUID, "lpar-a", None
+    entry = captured_lpar_entry(LPAR_UUID, "lpar-a")
+    namespace = 'xmlns="http://www.w3.org/2005/Atom"'
+    _mock_no_connection_system(mock_hmc).respond(
+        200, text=f"<feed {namespace}>{entry}</feed>"
     )
-    snapshot = ("lpar-a", 3, "not activated")
-    precheck = AsyncMock()
-    monkeypatch.setattr(
-        decommission_module,
-        "_resolve_inventory_identity",
-        AsyncMock(return_value=identity),
+    mock_hmc.get(f"/rest/api/uom/LogicalPartition/{LPAR_UUID}").respond(
+        200, text=entry.replace("<entry>", f"<entry {namespace}>")
     )
-    monkeypatch.setattr(
-        decommission_module, "_partition_snapshot", AsyncMock(return_value=snapshot)
-    )
+    precheck = AsyncMock(return_value=None)
     monkeypatch.setattr(
         decommission_module, "_inventory_adapters", AsyncMock(return_value=())
     )
@@ -518,7 +513,7 @@ async def test_decommission_refuses_an_untrusted_vios_feed(
     assert "Cannot list VIOSes" in message
     assert repr(SYSTEM_NAME) in message
     assert "State 'no connection'" in message
-    precheck.assert_not_awaited()
+    precheck.assert_awaited_once()
     writes = [
         call.request
         for call in mock_hmc.calls

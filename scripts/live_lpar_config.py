@@ -1,8 +1,9 @@
 """Run the lpar-config arm of the live integration suite against a real HMC.
 
 Covers subtask 39: it creates one scratch partition named
-`hmcpctl-live-lpar-<8 hex>`, changes its memory, processors, name and boot
-order, then deletes it. The standalone diagnostic activates scratch to SMS.
+`hmcpctl-live-lpar-<8 hex>`, changes its memory, processors and pending boot
+order, then deletes it. Only the standalone diagnostic exercises optional
+dedicated assignment, renames scratch and activates it to SMS.
 The bound release route leaves scratch inactive and tests a distinct running
 guest after cleanup (issue #2311).
 

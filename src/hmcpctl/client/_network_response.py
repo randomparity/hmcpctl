@@ -8,6 +8,7 @@ from xml.etree.ElementTree import Element  # nosec B405 -- annotations only
 import httpx
 
 from hmcpctl._api_xml import _INVALID, _entry, _root, flatten
+from hmcpctl.client._network_links import check_agreement, observations, relation
 from hmcpctl.client._network_uri import Reference, reference
 from hmcpctl.client._response_text import _parameters, observed_payload
 from hmcpctl.client.core import MEDIA_UOM, _typed_get_body
@@ -159,11 +160,7 @@ def _link(node: Element, allowed: set[str]) -> None:
     rel = node.get("rel", "SELF")
     if len(rel.split()) != 1 or rel != rel.strip() or not node.get("href", "").strip():
         raise ValueError("Invalid link")
-    # Atom permits the registry URI (RFC 8288, A.2). Its path is case-sensitive.
-    origin, path, name = rel.partition("/assignments/relation/")
-    if path and origin.casefold() == "http://www.iana.org":
-        rel = name
-    if rel.casefold() in {
+    if relation(rel) in {
         "next",
         "previous",
         "prev",
@@ -338,7 +335,9 @@ def rows(
     try:
         root = _root(observed_payload(response, path)) if response.content else None
         pairs = _validate(response, root, kind)
-        _references_for_response = _references(response, root)
+        check_agreement(
+            observations(root, _references(response, root), kind, method), kind
+        )
     except (*_INVALID, HMCError) as exc:
         # The shared observation decoder labels errors as GET even on creation.
         cause = exc.__cause__ if isinstance(exc, HMCError) else exc

@@ -1,8 +1,8 @@
 """LPAR configuration, DLPAR and boot-order scenarios: the lpar-config arm (#1345).
 
-Subtask 39 creates one run-unique scratch partition, changes its configuration
-through the six operations under test, and deletes it. The standalone diagnostic
-activates scratch to SMS. A bound release run leaves scratch inactive and
+Subtask 39 changes resources and pending boot order on one scratch partition.
+Only the standalone diagnostic exercises dedicated assignment, renames scratch
+and activates it to SMS. A bound release run leaves scratch inactive and
 performs the four guest writes after verified cleanup.
 """
 
@@ -1463,8 +1463,7 @@ def _observe(
     )
 
 
-def _observe_identity(state: RunState, run: _Run, cleanup: str) -> None:
-    """The rename and boot-order observations; literal sites, as `_observe`."""
+def _observe_rename(state: RunState, run: _Run, cleanup: str) -> None:
     state.record_verified(
         SUBTASK,
         "hmc_rename_lpar",
@@ -1490,6 +1489,9 @@ def _observe_identity(state: RunState, run: _Run, cleanup: str) -> None:
         cleanup=cleanup,
         data=run.data.get("hmc_rename_lpar"),
     )
+
+
+def _observe_boot(state: RunState, run: _Run, cleanup: str) -> None:
     state.record_verified(
         SUBTASK,
         "hmc_set_lpar_boot_order",
@@ -1557,6 +1559,30 @@ async def _release_guest(
     return True
 
 
+async def _configure_scratch(client: Client, state: RunState, run: _Run) -> None:
+    if not state.dlpar_attempt:
+        run.dedicated = await _select_dedicated(client, state, run)
+    for path in ("SR-IOV", "vNIC"):
+        print(
+            f"ST39 {path} assignments require separate authorization and backing hardware/RMC"
+        )
+    try:
+        if not await _create(client, state, run):
+            return
+        if not await _dedicated_case(client, state, run):
+            return
+        await _modify_case(client, state, run)
+        await _memory_cases(client, state, run)
+        await _processor_cases(client, state, run)
+        if not state.dlpar_attempt:
+            await _rename_case(client, state, run)
+        await _boot_cases(client, state, run)
+        if not state.dlpar_attempt:
+            await _activated_cases(client, state, run)
+    finally:
+        await _teardown(client, state, run, inactive_only=bool(state.dlpar_attempt))
+
+
 async def exercise_lpar_config(client: Client, state: RunState) -> None:
     print("\n=== ST39: LPAR configuration, DLPAR and boot order (issue #1345) ===")
     if state.group != GROUP:
@@ -1584,37 +1610,20 @@ async def exercise_lpar_config(client: Client, state: RunState) -> None:
         return
     suffix = uuid.uuid4().hex[:8]
     run = _Run(system, f"{NAME_PREFIX}{suffix}", f"{TOKEN_PREFIX}{suffix}", region)
-    run.dedicated = await _select_dedicated(client, state, run)
-    for path in ("SR-IOV", "vNIC"):
-        print(
-            f"ST39 {path} assignments require separate authorization and backing hardware/RMC"
-        )
-    try:
-        if await _create(client, state, run) and await _dedicated_case(
-            client, state, run
-        ):
-            await _modify_case(client, state, run)
-            await _memory_cases(client, state, run)
-            await _processor_cases(client, state, run)
-            await _rename_case(client, state, run)
-            await _boot_cases(client, state, run)
-            if not state.dlpar_attempt:
-                await _activated_cases(client, state, run)
-    finally:
-        await _teardown(client, state, run, inactive_only=bool(state.dlpar_attempt))
+    await _configure_scratch(client, state, run)
     same = await _compare(client, state, run, baseline)
     dedicated_same = await _dedicated_compare(client, state, run)
     same = same and dedicated_same
     if run.created:
         cleanup = "passed" if run.deleted and same else "failed"
         if state.dlpar_attempt:
-            _observe_identity(state, run, cleanup)
-            _observe_dedicated(state, run, cleanup)
+            _observe_boot(state, run, cleanup)
             restored = await _release_guest(client, state, run, cleanup)
             _observe(state, run, cleanup, restored=restored)
         else:
             _observe(state, run, cleanup)
-            _observe_identity(state, run, cleanup)
+            _observe_rename(state, run, cleanup)
+            _observe_boot(state, run, cleanup)
             _observe_dedicated(state, run, cleanup)
 
 

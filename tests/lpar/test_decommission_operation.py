@@ -242,11 +242,13 @@ def test_the_guard_takes_lower_cased_uuids(monkeypatch):
         return await write()
 
     journal.effect = effect
+    hmc = _client()
+    hmc._system_summaries.return_value[0]["UUID"] = SYSTEM_UUID.replace("1", "a")
     asyncio.run(
         decommission_lpar(
-            _client(),
+            hmc,
             "aix-prod",
-            system_name_or_uuid="s",
+            system_name_or_uuid="system-a",
             dry_run=True,
             journal=journal,
         )
