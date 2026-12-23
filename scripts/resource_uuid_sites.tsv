@@ -1,5 +1,3 @@
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_delete_lpar_step	fold	1	lpar_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_delete_lpar_step.delete	fold	1	lpar_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_adapters	fold	1	adapter['uuid'].lower()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_adapters	fold	1	inventory.lpar_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_adapters.delete	fold	1	adapter["uuid"].lower()
@@ -10,7 +8,6 @@
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_evidence	fold	1	client.casefold()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_evidence	fold	1	lpar_uuid.casefold()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_matches_target	compare	1	link_uuid == lpar_uuid
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_power_step_with_errors	fold	1	inventory.lpar_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_vscsi_detach_inventory	fold	1	client.casefold()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	_vscsi_detach_inventory	fold	1	lpar_uuid.casefold()
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	adapter_key	fold	1	adapter_uuid.lower()
@@ -22,9 +19,6 @@
 #2366	src/hmcpctl/operations/lpar/decommission/core.py	unmap_key	fold	1	vios_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.adapter	compare	1	item["uuid"].lower() == adapter_uuid
 #2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.adapter	fold	1	item["uuid"].lower()
-#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.delete	compare	1	ctx.partition[1] != lpar_uuid
-#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.delete	compare	1	str(e.get("UUID") or "").lower() == lpar_uuid
-#2366	src/hmcpctl/operations/lpar/decommission/operation.py	decommission_classifiers.delete	fold	1	str(e.get("UUID") or "").lower()
 #2366	src/hmcpctl/operations/lpar/decommission/operation.py	owned_vios	key	1	frozenset(item.vios_uuid for item in items)
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	_references	key	1	found.setdefault((vios_uuid, kind, name), [])
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	_vios_details	fold	1	uuid.lower()
