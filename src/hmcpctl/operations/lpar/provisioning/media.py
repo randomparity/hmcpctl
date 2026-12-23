@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCValidationError
 from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
@@ -490,16 +491,22 @@ def client_slot(path: str) -> int:
 
 
 async def repository_group(hmc: HMCClient, vios_uuid: str) -> str:
+    """Lowercase key persisted in decommission targets."""
+    group = await _repository_group(hmc, vios_uuid)
+    return resource_uuid_key(group)
+
+
+async def _repository_group(hmc: HMCClient, vios_uuid: str) -> str:
     """The UUID of the one volume group on *vios_uuid* holding a media repository."""
     groups = [
-        str(group.get("UUID") or "").lower()
+        group.get("UUID")
         for group in await hmc.list_volume_groups(vios_uuid)
         if _child(
             _child(group.get("Resource"), "MediaRepositories"), "VirtualMediaRepository"
         )
         is not None
     ]
-    if len(groups) != 1 or not groups[0]:
+    if len(groups) != 1 or not isinstance(groups[0], str) or not is_uuid(groups[0]):
         raise ValueError(
             f"VIOS {vios_uuid} must hold exactly one media repository for install media; "
             f"it holds {len(groups)}. hmcpctl does not create one: create it with "

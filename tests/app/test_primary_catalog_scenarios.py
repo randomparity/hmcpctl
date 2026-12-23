@@ -149,10 +149,6 @@ class BootHMC(FakeHMC):
         mappings = {"VirtualSCSIMappings": {"VirtualSCSIMapping": own}}
         return [{"UUID": VIOS.upper(), "Resource": mappings}]
 
-    async def list_adapters(self, _lpar: str, _kind: str) -> list[dict[str, Any]]:
-        resource = {"PortVLANID": "100", "MACAddress": MAC.replace(":", "")}
-        return [{"UUID": "adapter-1", "Resource": resource}]
-
 
 class Boot(Writes):
     """Provision's writes plus the boot: the handoff code is the first read after power-on."""
