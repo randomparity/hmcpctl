@@ -56,6 +56,7 @@ class BootHMC(FakeHMC):
         self.state = "not activated"
         self.extra_mappings: dict[str, list[dict[str, Any]]] = {}
         self.mac_hex = "020000000001"
+        self.adapter = "a0000000-abcd-0000-8000-000000000001".upper()
 
     async def get_logical_partition(self, _lpar: str) -> dict[str, Any]:
         return {"Resource": {"PartitionState": self.state}}
@@ -82,7 +83,7 @@ class BootHMC(FakeHMC):
 
     async def list_adapters(self, _lpar: str, _kind: str) -> list[dict[str, Any]]:
         resource = {"PortVLANID": "100", "MACAddress": self.mac_hex}
-        return [{"UUID": "adapter-1", "Resource": resource}]
+        return [{"UUID": self.adapter, "Resource": resource}]
 
 
 class Boot(Writes):
@@ -409,6 +410,18 @@ def test_deferred_pauses_ready_to_boot_and_continuation_boot_powers_on(boot):
     assert _step(booted, "revalidate_boot").status == "ok"
 
 
+def test_moved_repository_holds_boot_before_replaying_the_mount(boot):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    boot.hmc.groups[1].update(UUID=OTHER_VIOS)
+    boot.calls.clear()
+
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    assert (record.state, record.outcome) == ("paused", "needs_attention")
+    assert boot.calls == []
+
+
 @pytest.mark.parametrize(
     ("change", "problem"),
     [
@@ -417,6 +430,7 @@ def test_deferred_pauses_ready_to_boot_and_continuation_boot_powers_on(boot):
         (lambda b: b.hmc.mount(), "not mapped once"),
         (lambda b: b.hmc.optical.clear(), "not mapped once"),
         (lambda b: b.boot.append(["/other"]), "pending boot order differs"),
+        (lambda b: setattr(b.hmc, "adapter", OTHER_VIOS), "adapter"),
         (lambda b: setattr(b.hmc, "mac_hex", "020000000009"), "MAC the media binds"),
         (
             lambda b: b.hmc.extra_mappings.setdefault(OTHER_VIOS, []).append(
@@ -521,7 +535,7 @@ def test_the_worker_baseline_classifier_always_reads_again():
         effect.kind
     ]
 
-    worker = SimpleNamespace(inline=False)
+    worker = SimpleNamespace(inline=False, partition=(SYSTEM, LPAR))
     verdict = asyncio.run(classifier(worker, effect))  # type: ignore[arg-type]
 
     assert verdict.status == "not_applied"

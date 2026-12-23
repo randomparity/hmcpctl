@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS
 
 from hmcpctl.config import parse_iso_url_allowlist
 from hmcpctl.operations.lpar.provisioning.media import (
@@ -165,7 +166,7 @@ class _Groups:
     def __init__(self, *repos: bool) -> None:
         self.groups = [
             {
-                "UUID": f"VG-{index}",
+                "UUID": MIXED if index else NIL,
                 "Resource": (
                     {"MediaRepositories": {"VirtualMediaRepository": {}}}
                     if repo
@@ -180,7 +181,16 @@ class _Groups:
 
 
 def test_repository_group_is_the_one_group_holding_a_repository():
-    assert asyncio.run(repository_group(_Groups(False, True), "vios")) == "vg-1"  # type: ignore[arg-type]
+    group = asyncio.run(repository_group(_Groups(False, True), "vios"))  # type: ignore[arg-type]
+    assert group == MIXED.lower()
+
+
+@pytest.mark.parametrize("invalid", INVALID_UUIDS + NON_STRING_UUIDS)
+def test_repository_group_rejects_malformed_identity(invalid):
+    groups = _Groups(True)
+    groups.groups[0]["UUID"] = invalid
+    with pytest.raises(ValueError, match="exactly one media repository"):
+        asyncio.run(repository_group(groups, "vios"))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("repos", [(), (False,), (True, True)])

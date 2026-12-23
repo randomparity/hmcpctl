@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_factory import open_client
 from hmcpctl.client.client_storage import mapping_lpar_uuid
 from hmcpctl.client.core import HMCClient
@@ -92,13 +93,13 @@ from hmcpctl.operations.lpar.provisioning.media import (
     UNVERIFIED,
     MediaBinding,
     MediaMismatch,
+    _repository_group,
     bind_built,
     bind_prepared,
     client_slot,
     device_path,
     media_name_for,
     parse_result,
-    repository_group,
     target_request,
 )
 from hmcpctl.operations.lpar.workflow_contract import (
@@ -109,7 +110,7 @@ from hmcpctl.operations.lpar.workflow_contract import (
 )
 from hmcpctl.operations.storage.iso_upload import upload_iso
 from hmcpctl.operations.storage.optical import mount_optical_media
-from hmcpctl.operations.storage.resources import storage_mapping, virtual_disk_names
+from hmcpctl.operations.storage.resources import virtual_disk_names
 from hmcpctl.operations.virtualization.pcie import (
     PcieAssignmentUnavailableError,
     SriovLogicalPortCapabilityError,
@@ -324,6 +325,12 @@ async def _partition_resource(hmc: HMCClient, lpar_uuid: str) -> Mapping[str, An
     resource = (entry or {}).get("Resource") if isinstance(entry, dict) else None
     if not isinstance(resource, dict):
         raise HMCError(f"LPAR {lpar_uuid} could not be read")
+    if (
+        entry
+        and "UUID" in entry
+        and resource_uuid_key(entry["UUID"]) != resource_uuid_key(lpar_uuid)
+    ):
+        raise HMCError("Partition detail does not match the requested LPAR")
     return resource
 
 
@@ -336,11 +343,84 @@ def _agent(hmc: HMCClient) -> str:
     return hmc.config.agent_id or "hmcpctl"
 
 
-def _target_uuid(effect: EffectRecord) -> str:
-    _, _, uuid = effect.target.partition(":")
-    if not uuid:
-        raise ValueError(f"effect {effect.key} has no target UUID")
-    return uuid
+def _bound_target(
+    ctx: OperationContext,
+    request: ProvisionRequest,
+    effect: EffectRecord,
+    system: str | None = None,
+) -> str | None:
+    """Validate the typed journal target without changing its spelling."""
+    if EFFECT_KINDS.get(effect.key) != effect.kind:
+        return None
+    label, _, target = effect.target.partition(":")
+    if effect.key == "create":
+        if system is None or (
+            ctx.partition
+            and resource_uuid_key(ctx.partition[0]) != resource_uuid_key(system)
+        ):
+            return None
+        kind, expected = "system", system
+    elif ctx.partition is None:
+        return None
+    elif effect.key in {"disk", "upload"}:
+        kind, expected = "vios", request.storage.vios_uuid
+    else:
+        kind, expected = "lpar", ctx.partition[1]
+        if effect.key == "profile":
+            target = target.partition("/")[0]
+            if effect.target != profile_write.target_by_name(
+                target, profile_name_for(ctx.operation_id)
+            ):
+                return None
+    if (
+        label != kind
+        or not is_uuid(target)
+        or resource_uuid_key(target) != resource_uuid_key(expected)
+    ):
+        return None
+    return target
+
+
+def _receipt_matches(
+    ctx: OperationContext, request: ProvisionRequest, effect: EffectRecord
+) -> bool:
+    """A successful receipt consumed on continuation must still describe the request."""
+    data = effect.identity or {}
+    storage = request.storage
+    if effect.key == "create":
+        lpar = data.get("lpar_uuid")
+        return (
+            data.get("name") == request.name
+            and isinstance(lpar, str)
+            and is_uuid(lpar)
+            and (
+                ctx.partition is None
+                or resource_uuid_key(lpar) == resource_uuid_key(ctx.partition[1])
+            )
+        )
+    if effect.key == "network":
+        adapter = data.get("adapter_uuid")
+        return (
+            isinstance(adapter, str)
+            and is_uuid(adapter)
+            and (
+                request.adapters.mac is None or data.get("mac") == request.adapters.mac
+            )
+        )
+    if effect.key not in {"disk", "storage", "mount", "upload"}:
+        return True
+    if resource_uuid_key(data.get("vios_uuid")) != resource_uuid_key(storage.vios_uuid):
+        return False
+    if effect.key == "disk":
+        return (
+            resource_uuid_key(data.get("vg_uuid")) == resource_uuid_key(storage.vg_uuid)
+            and data.get("disk_name") == storage.storage_name
+        )
+    if effect.key == "storage":
+        return data.get("storage_name") == storage.storage_name
+    if effect.key == "upload":
+        resource_uuid_key(data.get("vg_uuid"))
+    return data.get("media_name") == media_name_for(ctx.operation_id)
 
 
 def _named(entries: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
@@ -361,7 +441,13 @@ async def _stamp_state(
     entries = await workflow_partitions(
         hmc, system_uuid, strict=expected_name is not None
     )
-    found = [e for e in entries if str(e.get("UUID") or "").lower() == lpar_uuid]
+    found = [
+        e
+        for e in entries
+        if isinstance(value := e.get("UUID"), str)
+        and is_uuid(value)
+        and resource_uuid_key(value) == resource_uuid_key(lpar_uuid)
+    ]
     if len(found) != 1:
         raise HMCError(f"LPAR {lpar_uuid} is not in its system's partition list")
     if expected_name is not None and _named(entries, expected_name) != found:
@@ -384,9 +470,9 @@ async def _stamp_state(
 def _adapter_identity(entry: Mapping[str, Any]) -> dict[str, Any] | None:
     uuid = entry.get("UUID")
     mac = mac_colon_form((entry.get("Resource") or {}).get("MACAddress"))
-    if not isinstance(uuid, str) or not uuid or mac is None:
+    if not isinstance(uuid, str) or not is_uuid(uuid) or mac is None:
         return None
-    return {"adapter_uuid": uuid.lower(), "mac": mac}
+    return {"adapter_uuid": resource_uuid_key(uuid), "mac": mac}
 
 
 async def _media_paths(
@@ -395,25 +481,40 @@ async def _media_paths(
     """Device paths of *lpar_uuid*'s optical mappings that hold *media_name*."""
     paths = []
     for mapping in await hmc.list_optical_mappings(vios_uuid, lpar_uuid):
-        storage = mapping.get("Storage") if isinstance(mapping, dict) else None
-        optical = (
-            storage.get("VirtualOpticalMedia") if isinstance(storage, dict) else None
-        )
-        if (
-            isinstance(optical, dict)
-            and leaf_text(optical.get("MediaName")) == media_name
-        ):
+        if _backing(mapping) == ("VirtualOpticalMedia", media_name):
+            if resource_uuid_key(mapping_lpar_uuid(mapping)) != resource_uuid_key(
+                lpar_uuid
+            ):
+                raise HMCError("Optical mapping belongs to a different partition.")
             paths.append(device_path(mapping))
     return paths
 
 
 def _mount_identity(vios_uuid: str, media_name: str, path: str) -> dict[str, Any]:
     return {
-        "vios_uuid": vios_uuid,
+        "vios_uuid": resource_uuid_key(vios_uuid),
         "media_name": media_name,
         "client_slot": client_slot(path),
         "device_path": path,
     }
+
+
+def _backing(row: Mapping[str, Any]) -> tuple[str, str]:
+    """Identify the one backing before comparing a provisioning mapping."""
+    storage = row.get("Storage")
+    if not isinstance(storage, Mapping) or len(storage) != 1:
+        raise HMCError("Cannot verify a unique backing for a storage mapping.")
+    kind, item = next(iter(storage.items()))
+    field = {
+        "VirtualDisk": "DiskName",
+        "PhysicalVolume": "VolumeName",
+        "VirtualOpticalMedia": "MediaName",
+        "LogicalUnit": "UnitName",
+    }.get(kind)
+    name = leaf_text(item.get(field)) if field and isinstance(item, Mapping) else None
+    if not isinstance(name, str) or not name:
+        raise HMCError("Cannot verify the name of a storage mapping.")
+    return kind, name
 
 
 async def _root_mappings(
@@ -421,12 +522,19 @@ async def _root_mappings(
 ) -> list[dict[str, Any]]:
     """The VIOS mappings of the request's root disk to *lpar_uuid*."""
     storage = request.storage
-    return [
-        entry
-        for entry in await hmc.list_storage_mappings(storage.vios_uuid)
-        if (found := storage_mapping(entry)).backing_name == storage.storage_name
-        and (found.lpar_uuid or "").lower() == lpar_uuid
-    ]
+    matches = []
+    for entry in await hmc.list_storage_mappings(storage.vios_uuid):
+        row = entry.get("Resource", entry)
+        if _backing(row) != (storage.kind, storage.storage_name):
+            continue
+        client = mapping_lpar_uuid(row)
+        if client is None or not is_uuid(client):
+            raise HMCError("Cannot verify the client of a root disk mapping.")
+        if resource_uuid_key(client) == resource_uuid_key(lpar_uuid):
+            matches.append(entry)
+    if len(matches) > 1:
+        raise HMCError("Multiple root disk mappings match the same client.")
+    return matches
 
 
 async def boot_devices(
@@ -481,25 +589,25 @@ async def _partition_disks(
     hmc: HMCClient,
     system_uuid: str,
     lpar_uuid: str,
-) -> list[tuple[str, str | None]]:
-    """``(vios_uuid, backing)`` of every mapping to *lpar_uuid* on the system that is
-    not optical media; a virtual Fibre Channel mapping has no backing name."""
-    disks: list[tuple[str, str | None]] = []
+) -> list[tuple[str, str, str | None]]:
+    """VIOS, backing kind and name of each non-optical mapping for this partition."""
+    disks: list[tuple[str, str, str | None]] = []
     for vios in await hmc.list_vios(system_uuid):
-        vios_uuid = str(vios.get("UUID") or "").lower()
+        server = resource_uuid_key(vios.get("UUID"))
         resource = vios.get("Resource") or {}
         for kind in ("VirtualSCSIMapping", "VirtualFibreChannelMapping"):
             for mapping in _vios_mappings(resource, f"{kind}s", kind):
-                if (mapping_lpar_uuid(mapping) or "").lower() != lpar_uuid:
+                client = mapping_lpar_uuid(mapping)
+                if client is None or not is_uuid(client):
+                    raise HMCError("Cannot verify the client of a boot mapping.")
+                if resource_uuid_key(client) != resource_uuid_key(lpar_uuid):
                     continue
                 if kind == "VirtualFibreChannelMapping":
-                    disks.append((vios_uuid, None))
-                    continue
-                found = storage_mapping(mapping)
-                if mapping.get("Storage") and (
-                    found.backing_kind != "VirtualOpticalMedia"
-                ):
-                    disks.append((vios_uuid, found.backing_name))
+                    disks.append((server, kind, None))
+                elif mapping.get("Storage"):
+                    backing, name = _backing(mapping)
+                    if backing != "VirtualOpticalMedia":
+                        disks.append((server, backing, name))
     return disks
 
 
@@ -513,7 +621,8 @@ async def _installer_storage(
     if ctx.partition is None:
         return False
     system, lpar = ctx.partition
-    vios = storage.vios_uuid.lower()
+    client_key = resource_uuid_key(lpar)
+    vios = resource_uuid_key(storage.vios_uuid)
     name = media_name_for(ctx.operation_id)
     recorded_path = _recorded_field(ctx, "mount", "device_path")
     roots = []
@@ -521,8 +630,8 @@ async def _installer_storage(
     path_claims = 0
     selected = []
     for server in await inventory_sources(hmc, system, strict=True):
-        uuid = str(server.get("UUID") or "").lower()
-        if not uuid:
+        uuid = server.get("UUID")
+        if not isinstance(uuid, str) or not is_uuid(uuid):
             return False
         detail = await checked_storage_detail(
             hmc, system, uuid, lpar, partition_id, require_clients=True
@@ -531,31 +640,38 @@ async def _installer_storage(
         channels = _vios_mappings(
             resource, "VirtualFibreChannelMappings", "VirtualFibreChannelMapping"
         )
-        if any((mapping_lpar_uuid(row) or "").lower() == lpar for row in channels):
+        if any(
+            resource_uuid_key(mapping_lpar_uuid(row)) == client_key for row in channels
+        ):
             return False
         rows = _vios_mappings(resource, "VirtualSCSIMappings", "VirtualSCSIMapping")
-        if uuid == vios:
+        server_key = resource_uuid_key(uuid)
+        if server_key == vios:
             selected = rows
         for row in rows:
-            if (mapping_lpar_uuid(row) or "").lower() != lpar:
+            if resource_uuid_key(mapping_lpar_uuid(row)) != client_key:
                 continue
             path = device_path(row)
             if path and path == recorded_path:
                 path_claims += 1
-            found = storage_mapping(row)
-            if found.backing_kind != "VirtualOpticalMedia":
-                roots.append((uuid, found.backing_kind, found.backing_name))
+            backing, disk_name = _backing(row)
+            if backing != "VirtualOpticalMedia":
+                roots.append((server_key, backing, disk_name))
             elif not path:
                 return False
-            elif found.backing_name == name:
-                mounts.append((uuid, path))
+            elif disk_name == name:
+                mounts.append((server_key, path))
     if roots != [(vios, storage.kind, storage.storage_name)]:
         return False
     if path_claims != 1 or mounts != [(vios, recorded_path)]:
         return False
-    expected = _mount_identity(vios, name, recorded_path)
-    if any(
-        _recorded_field(ctx, "mount", key) != value for key, value in expected.items()
+    recorded_server = _recorded_field(ctx, "mount", "vios_uuid")
+    if not isinstance(recorded_server, str) or not is_uuid(recorded_server):
+        return False
+    if resource_uuid_key(recorded_server) != vios or any(
+        _recorded_field(ctx, "mount", key) != value
+        for key, value in _mount_identity(vios, name, recorded_path).items()
+        if key != "vios_uuid"
     ):
         return False
     return await _checked_mapping(hmc, ctx, storage, lpar, rows=selected)
@@ -575,6 +691,10 @@ async def boot_problem(
 ) -> str | None:
     """Why the partition is no longer as the run left it before power-on, or None
     (ADR 0191 Decision 1, ADR 0326 Decision 2)."""
+    if ctx.partition is None or store.partition_key(
+        *ctx.partition
+    ) != store.partition_key(system_uuid, lpar_uuid):
+        return "the partition guard no longer matches"
     resource = (
         await checked_partition_resource(hmc, system_uuid, lpar_uuid, request.name)
         if ctx.inline
@@ -583,15 +703,20 @@ async def boot_problem(
     state = _state(resource)
     if state != "not activated":
         return f"the partition is {state or 'in an unread state'}, not powered off"
-    vios = request.storage.vios_uuid.lower()
+    vios = request.storage.vios_uuid
     name = media_name_for(ctx.operation_id)
     try:
-        group = await repository_group(hmc, vios)
+        group = await _repository_group(hmc, vios)
     except ValueError:
         return "the media repository is no longer one volume group"
-    if not any(
-        leaf_text(m.get("MediaName")) == name
-        for m in await hmc.list_optical_media(vios, group)
+    if (
+        resource_uuid_key(group)
+        != resource_uuid_key(_recorded_field(ctx, "upload", "vg_uuid"))
+        or sum(
+            leaf_text(m.get("MediaName")) == name
+            for m in await hmc.list_optical_media(vios, group)
+        )
+        != 1
     ):
         return "the installer media is no longer in the media repository"
     if await _media_paths(hmc, vios, lpar_uuid, name) != [
@@ -607,17 +732,22 @@ async def boot_problem(
         return "the pending boot order differs from the one this operation wrote"
     adapters = await _adapters_on_vlan(hmc, lpar_uuid, request.adapters.port_vlan_id)
     identity = _adapter_identity(adapters[0]) if len(adapters) == 1 else None
-    if identity is None or identity["mac"] != _recorded_field(ctx, "network", "mac"):
+    if (
+        identity is None
+        or identity["mac"] != _recorded_field(ctx, "network", "mac")
+        or resource_uuid_key(identity["adapter_uuid"])
+        != resource_uuid_key(_recorded_field(ctx, "network", "adapter_uuid"))
+    ):
         return (
             "the client adapter on the VLAN no longer carries the MAC the media binds"
         )
     if ctx.inline:
-        if ctx.partition != (system_uuid, lpar_uuid) or not await _installer_storage(
+        if not await _installer_storage(
             hmc, ctx, request.storage, optional_int(resource.get("PartitionID"))
         ):
             return "the installer root and media mappings are not verified"
     elif await _partition_disks(hmc, system_uuid, lpar_uuid) != [
-        (vios, request.storage.storage_name)
+        (resource_uuid_key(vios), request.storage.kind, request.storage.storage_name)
     ]:
         return "the owned root disk is no longer the partition's only disk"
     return None
@@ -675,6 +805,25 @@ class _Run:
         )
         return _RESULT.dump_python(result, mode="json")
 
+    def _check_recorded(self, system: str) -> None:
+        # The engine reclassifies open effects but can return applied receipts directly.
+        for key in EFFECT_KINDS:
+            effect = self.ctx.recorded(key)
+            if effect is None:
+                continue
+            try:
+                if _bound_target(self.ctx, self.request, effect, system) is None or (
+                    effect.status == "applied"
+                    and not _receipt_matches(self.ctx, self.request, effect)
+                ):
+                    raise engine.AwaitingEvidence()
+            except ValueError as exc:
+                raise engine.AwaitingEvidence() from exc
+
+    def _target(self, key: str, target: str) -> str:
+        recorded = self.ctx.recorded(key)
+        return recorded.target if recorded else target
+
     async def execute(self) -> BodyResult:
         self.ctx.set_phase("validating")
         created = self.ctx.recorded("create")
@@ -692,7 +841,9 @@ class _Run:
                     f"a precondition no longer holds ({type(exc).__name__}); run "
                     "dry_run with the same arguments to see which"
                 ) from exc
-        system_uuid = (await resolve_system_uuid(self.hmc, self.system)).lower()
+        system_uuid = await resolve_system_uuid(self.hmc, self.system)
+        if self.ctx.continuation != "none":
+            self._check_recorded(system_uuid)
         if self.ctx.inline and created is None:
             await check_storage_scope(self.hmc, system_uuid, self.request.storage)
         self.ctx.set_phase("creating")
@@ -700,7 +851,7 @@ class _Run:
         identity = await self.ctx.effect(
             "stamp",
             EFFECT_KINDS["stamp"],
-            f"lpar:{lpar_uuid}",
+            self._target("stamp", f"lpar:{resource_uuid_key(lpar_uuid)}"),
             lambda: self._write_stamp(system_uuid, lpar_uuid),
         )
         if self.ctx.inline and self.ctx.continuation != "none":
@@ -734,7 +885,7 @@ class _Run:
             completed = (
                 await self._leg(
                     "power_on",
-                    f"lpar:{lpar_uuid}",
+                    f"lpar:{resource_uuid_key(lpar_uuid)}",
                     lambda: self._write_power(lpar_uuid, profile_uuid),
                 )
                 is not None
@@ -743,7 +894,7 @@ class _Run:
             completed = (
                 await self._leg(
                     "apply_saved",
-                    f"lpar:{lpar_uuid}",
+                    f"lpar:{resource_uuid_key(lpar_uuid)}",
                     lambda: self._write_apply(system_uuid, lpar_uuid),
                 )
                 is not None
@@ -781,7 +932,7 @@ class _Run:
         if install.media.mode == "built":
             built = await self._leg(
                 "build",
-                f"lpar:{lpar_uuid}",
+                f"lpar:{resource_uuid_key(lpar_uuid)}",
                 lambda: self._write_build(lpar_uuid),
                 definite=True,
             )
@@ -810,7 +961,7 @@ class _Run:
                 {"media_name": name, "iso_sha256": binding.iso_sha256},
             )
         )
-        vios = request.storage.vios_uuid.lower()
+        vios = resource_uuid_key(request.storage.vios_uuid)
         rest = ("mount_media", *self._persist_steps())
         uploaded = await self._leg(
             "upload",
@@ -821,16 +972,22 @@ class _Run:
         if uploaded is None:
             self._skip_rest(*rest)
             return False
+        if self.ctx.continuation != "none":
+            try:
+                group = await _repository_group(self.hmc, request.storage.vios_uuid)
+            except ValueError as exc:
+                raise engine.AwaitingEvidence() from exc
+            if resource_uuid_key(group) != resource_uuid_key(uploaded.get("vg_uuid")):
+                raise engine.AwaitingEvidence()
         self.ctx.ledger_add(
             MEDIA_LEDGER,
             MEDIA_LEDGER,
-            system_uuid,
-            lpar_uuid,
+            *store.partition_key(system_uuid, lpar_uuid),
             {"vios_uuid": vios, "media_name": name},
         )
         mounted = await self._leg(
             "mount",
-            f"lpar:{lpar_uuid}",
+            f"lpar:{resource_uuid_key(lpar_uuid)}",
             lambda: self._write_mount(lpar_uuid, name),
             definite=True,
         )
@@ -857,7 +1014,7 @@ class _Run:
         completed = profile_uuid is not None and (
             await self._leg(
                 "boot_order",
-                f"lpar:{lpar_uuid}",
+                f"lpar:{resource_uuid_key(lpar_uuid)}",
                 lambda: self._write_boot(lpar_uuid, self.optical_path),
             )
             is not None
@@ -881,7 +1038,7 @@ class _Run:
     ) -> BodyResult:
         """Revalidate, journal the baseline, power on once, then wait (ADR 0326)."""
         self.ctx.set_phase("booting")
-        lpar = f"lpar:{lpar_uuid}"
+        lpar = f"lpar:{resource_uuid_key(lpar_uuid)}"
         if self.ctx.recorded("power_on") is None:
             problem = await boot_problem(
                 self.hmc, self.ctx, self.request, system_uuid, lpar_uuid
@@ -934,7 +1091,7 @@ class _Run:
         )
         identity = await self._leg(
             "profile",
-            profile_write.target_by_name(lpar_uuid, name),
+            profile_write.target_by_name(resource_uuid_key(lpar_uuid), name),
             lambda: write(system_uuid, lpar_uuid, name),
         )
         if identity is None:
@@ -948,7 +1105,14 @@ class _Run:
         problem = (
             "the saved profile is missing"
             if profile is None
-            or (self.ctx.inline and profile.uuid != identity.get("profile_uuid"))
+            or (
+                self.ctx.inline
+                and (
+                    not isinstance(saved := identity.get("profile_uuid"), str)
+                    or not is_uuid(saved)
+                    or resource_uuid_key(profile.uuid) != resource_uuid_key(saved)
+                )
+            )
             else readback_problem(
                 profile.element,
                 self.request,
@@ -965,7 +1129,9 @@ class _Run:
         )
         if self.request.assignments.dedicated:
             written = await self._leg(
-                "dedicated", f"lpar:{lpar_uuid}", lambda: self._write_dedicated(name)
+                "dedicated",
+                f"lpar:{resource_uuid_key(lpar_uuid)}",
+                lambda: self._write_dedicated(name),
             )
             self._replace_assignment_step()
             if written is None:
@@ -974,7 +1140,7 @@ class _Run:
         if (
             await self._leg(
                 "default_profile",
-                f"lpar:{lpar_uuid}",
+                f"lpar:{resource_uuid_key(lpar_uuid)}",
                 lambda: self._write_default(lpar_uuid, name),
             )
             is None
@@ -987,17 +1153,17 @@ class _Run:
         identity = await self.ctx.effect(
             "create",
             EFFECT_KINDS["create"],
-            f"system:{system_uuid}",
+            self._target("create", f"system:{resource_uuid_key(system_uuid)}"),
             lambda: self._write_create(system_uuid),
         )
         lpar_uuid = identity["lpar_uuid"]
-        self.ctx.guard(system_uuid, lpar_uuid)
+        scope = store.partition_key(system_uuid, lpar_uuid)
+        self.ctx.guard(*scope)
         self.ctx.ledger_add(
             PARTITION_LEDGER,
             PARTITION_LEDGER,
-            system_uuid,
-            lpar_uuid,
-            {"lpar_uuid": lpar_uuid, "name": identity["name"]},
+            *scope,
+            {"lpar_uuid": scope[1], "name": identity["name"]},
         )
         self.steps.append(
             WorkflowStep(
@@ -1019,7 +1185,7 @@ class _Run:
                 f"LPAR {lpar_uuid} was found by name after an interrupted create; a "
                 "mksyscfg profile apply is unconfirmed"
             )
-        return lpar_uuid
+        return self.ctx.wire_partition_uuid or lpar_uuid
 
     async def _write_create(self, system_uuid: str) -> dict[str, Any]:
         request = self.request
@@ -1061,8 +1227,9 @@ class _Run:
                 ) from exc
             raise
         uuid = (creation.lpar or {}).get("UUID")
-        if not isinstance(uuid, str) or not uuid:
+        if not isinstance(uuid, str) or not is_uuid(uuid):
             raise HMCError("the create returned no partition UUID")
+        self.ctx.wire_partition_uuid = uuid
         self.ownership_stamped = creation.ownership_stamped
         self.warnings.extend(creation.warnings)
         steps, _ = _creation_followup(creation_request, creation, observations)
@@ -1072,7 +1239,7 @@ class _Run:
             for step in steps[1:]
         ]
         return {
-            "lpar_uuid": uuid.lower(),
+            "lpar_uuid": resource_uuid_key(uuid),
             "name": request.name,
             "follow_ups": follow_ups,
         }
@@ -1122,7 +1289,9 @@ class _Run:
         # Only the steps this leg's own write produced may replace its summary step.
         self.assignment_steps = ()
         try:
-            identity = await self.ctx.effect(key, EFFECT_KINDS[key], target, write)
+            identity = await self.ctx.effect(
+                key, EFFECT_KINDS[key], self._target(key, target), write
+            )
         except OperationFailed:
             raise
         except _LEG_ERRORS as exc:
@@ -1146,7 +1315,11 @@ class _Run:
         return identity
 
     async def _legs(self, system_uuid: str, lpar_uuid: str) -> bool:
-        request, hmc, lpar = self.request, self.hmc, f"lpar:{lpar_uuid}"
+        request, hmc, lpar = (
+            self.request,
+            self.hmc,
+            f"lpar:{resource_uuid_key(lpar_uuid)}",
+        )
         storage = request.storage
         legs: list[tuple[str, str, Callable[[], Awaitable[Mapping[str, Any]]]]] = []
         if request.minimum_affinity_policy is not None:
@@ -1157,7 +1330,7 @@ class _Run:
             legs.append(
                 (
                     "disk",
-                    f"vios:{storage.vios_uuid.lower()}",
+                    f"vios:{resource_uuid_key(storage.vios_uuid)}",
                     lambda: self._write_disk(storage.capacity_mib or 0),
                 )
             )
@@ -1184,8 +1357,7 @@ class _Run:
                 self.ctx.ledger_add(
                     "root_disk",
                     DISK_LEDGER,
-                    system_uuid,
-                    lpar_uuid,
+                    *store.partition_key(system_uuid, lpar_uuid),
                     {k: identity[k] for k in ("vios_uuid", "vg_uuid", "disk_name")},
                 )
         return True
@@ -1295,8 +1467,8 @@ class _Run:
         else:
             await _create_disk(self.hmc, storage, capacity_mib)
         return {
-            "vios_uuid": storage.vios_uuid.lower(),
-            "vg_uuid": (storage.vg_uuid or "").lower(),
+            "vios_uuid": resource_uuid_key(storage.vios_uuid),
+            "vg_uuid": resource_uuid_key(storage.vg_uuid),
             "disk_name": storage.storage_name,
             "capacity_mib": capacity_mib,
             **evidence,
@@ -1309,7 +1481,7 @@ class _Run:
         else:
             await _map_storage(self.hmc, storage, lpar_uuid)
         return {
-            "vios_uuid": storage.vios_uuid.lower(),
+            "vios_uuid": resource_uuid_key(storage.vios_uuid),
             "storage_name": storage.storage_name,
         }
 
@@ -1318,7 +1490,7 @@ class _Run:
 
         mutations._name(storage.storage_name)
         owner = await self._guarded_target()
-        if owner.uuid.lower() != lpar.lower():
+        if resource_uuid_key(owner.uuid) != resource_uuid_key(lpar):
             raise HMCError("Guarded partition differs from mapping client.")
         await authorize_lpar_mutation(
             self.hmc, owner.system, owner.name, ownership_override=False
@@ -1387,7 +1559,7 @@ class _Run:
         storage = self.request.storage
         try:
             require_install_url(self.hmc, binding.url)
-            group = await repository_group(self.hmc, storage.vios_uuid)
+            group = await _repository_group(self.hmc, storage.vios_uuid)
             await upload_iso(
                 self.hmc,
                 storage.vios_uuid,
@@ -1404,13 +1576,13 @@ class _Run:
                 f"the installer media was not uploaded: {exc}"
             ) from exc
         return {
-            "vios_uuid": storage.vios_uuid.lower(),
-            "vg_uuid": group,
+            "vios_uuid": resource_uuid_key(storage.vios_uuid),
+            "vg_uuid": resource_uuid_key(group),
             "media_name": name,
         }
 
     async def _write_mount(self, lpar_uuid: str, name: str) -> dict[str, Any]:
-        vios = self.request.storage.vios_uuid.lower()
+        vios = self.request.storage.vios_uuid
         try:
             await mount_optical_media(
                 self.hmc,
@@ -1654,7 +1826,7 @@ async def _observed_disk(
 
     groups = await group_inventory(hmc, storage.vios_uuid, system)
     matches = [
-        (str(row["UUID"]).lower(), disk)
+        (resource_uuid_key(row["UUID"]), disk)
         for row in groups
         for disk in _collection(row)
         if disk.name == storage.storage_name
@@ -1662,7 +1834,7 @@ async def _observed_disk(
     if len(matches) != 1:
         raise HMCError("cannot identify one matching root disk")
     group, disk = matches[0]
-    if storage.vg_uuid and group != storage.vg_uuid.lower():
+    if storage.vg_uuid and group != resource_uuid_key(storage.vg_uuid):
         raise HMCError("root disk belongs to a different group")
     if storage.capacity_mib is not None and disk.capacity_mib != storage.capacity_mib:
         raise HMCError("root disk capacity differs from the request")
@@ -1696,10 +1868,12 @@ async def _checked_mapping(
     from hmcpctl.client.client_storage import mapping_lpar_uuid
     from hmcpctl.client.volume_group_lifecycle import _backings
 
-    if ctx.partition is None or ctx.partition[1] != lpar:
+    if ctx.partition is None or resource_uuid_key(
+        ctx.partition[1]
+    ) != resource_uuid_key(lpar):
         return False
     system = ctx.partition[0]
-    vios = storage.vios_uuid.lower()
+    vios = storage.vios_uuid
     if rows is None:
         rows = await scoped_mappings(hmc, vios, system=system)
     matches = [
@@ -1708,7 +1882,11 @@ async def _checked_mapping(
         for kind, name, _, claim in _backings([row], {}, vios)
         if kind == storage.kind and name == storage.storage_name
     ]
-    if len(matches) != 1 or (mapping_lpar_uuid(matches[0][0]) or "").lower() != lpar:
+    if (
+        len(matches) != 1
+        or not (client := mapping_lpar_uuid(matches[0][0]))
+        or resource_uuid_key(client) != resource_uuid_key(lpar)
+    ):
         return False
     if storage.kind == "VirtualDisk":
         group, device, _ = await _observed_disk(hmc, system, storage, ctx)
@@ -1716,7 +1894,12 @@ async def _checked_mapping(
         if prior is not None and device != prior:
             return False
         claim = matches[0][1]
-        if claim.get("group") != group or claim.get("UniqueDeviceID") != device:
+        if (
+            not isinstance(linked := claim.get("group"), str)
+            or not is_uuid(linked)
+            or resource_uuid_key(linked) != group
+            or claim.get("UniqueDeviceID") != device
+        ):
             return False
     return True
 
@@ -1734,8 +1917,11 @@ def _confirmed_disk(
     return (
         bool(evidence.get("job_id"))
         and path == f"{prefix}{server}/VolumeGroup/{group}"
-        and server.lower() == storage.vios_uuid.lower()
-        and group.lower() == (storage.vg_uuid or "").lower()
+        and is_uuid(server)
+        and is_uuid(group)
+        and storage.vg_uuid is not None
+        and resource_uuid_key(server) == resource_uuid_key(storage.vios_uuid)
+        and resource_uuid_key(group) == resource_uuid_key(storage.vg_uuid)
     )
 
 
@@ -1745,8 +1931,13 @@ def provision_classifiers(
     """The live checks for provision's effects (ADR 0313 Decision 3)."""
 
     async def create(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        system_uuid = _target_uuid(effect)
         async with client_factory(ctx.connection, ctx.host) as hmc:
+            system = await resolve_system_uuid(
+                hmc, ctx.arguments["system_name_or_uuid"]
+            )
+            system_uuid = _bound_target(ctx, request, effect, system)
+            if system_uuid is None:
+                return Classification("needs_attention")
             found = _named(await hmc.list_logical_partitions(system_uuid), request.name)
             if not found:
                 return Classification("not_applied")
@@ -1754,35 +1945,48 @@ def provision_classifiers(
                 return Classification(
                     "needs_attention", reason="several partitions match"
                 )
-            lpar_uuid = str(found[0].get("UUID") or "").lower()
+            observed = found[0].get("UUID")
+            partition_key = (
+                resource_uuid_key(observed)
+                if isinstance(observed, str) and is_uuid(observed)
+                else None
+            )
+            if ctx.partition and resource_uuid_key(ctx.partition[1]) != partition_key:
+                return Classification("needs_attention")
             owner = lpar_ownership_entry(found[0])["owner"]
             agent = _agent(hmc)
         if request.physical_io.requested:
-            reason = f"LPAR {lpar_uuid} exists; its physical I/O follow-up cannot be verified"
+            reason = f"LPAR {partition_key} exists; its physical I/O follow-up cannot be verified"
         elif owner not in (None, agent):
-            reason = f"LPAR {lpar_uuid} carries another agent's ownership stamp"
-        elif not lpar_uuid or store.ledgered_elsewhere(
+            reason = f"LPAR {partition_key} carries another agent's ownership stamp"
+        elif not partition_key or store.ledgered_elsewhere(
             PARTITION_LEDGER,
             system_uuid,
-            {"lpar_uuid": lpar_uuid},
+            {"lpar_uuid": partition_key},
             exclude_operation_id=ctx.operation_id,
         ):
-            reason = f"LPAR {lpar_uuid or '?'} belongs to another operation"
+            reason = f"LPAR {partition_key or '?'} belongs to another operation"
         else:
-            identity = {"lpar_uuid": lpar_uuid, "name": request.name, "resumed": True}
+            ctx.wire_partition_uuid = observed
+            identity = {
+                "lpar_uuid": partition_key,
+                "name": request.name,
+                "resumed": True,
+            }
             return Classification("applied", identity)
         return Classification(
             "needs_attention", reason=f"{reason}; inspect, then abandon"
         )
 
     async def stamp(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        if ctx.partition is None:
+        lpar = _bound_target(ctx, request, effect)
+        if ctx.partition is None or lpar is None:
             return Classification("needs_attention", reason="no guarded partition")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             state = await _stamp_state(
                 hmc,
                 ctx.partition[0],
-                _target_uuid(effect),
+                lpar,
                 request.caller_token,
                 expected_name=request.name if ctx.inline else None,
             )
@@ -1796,10 +2000,11 @@ def provision_classifiers(
         )
 
     async def network(ctx: OperationContext, effect: EffectRecord) -> Classification:
+        lpar = _bound_target(ctx, request, effect)
+        if lpar is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            found = await _adapters_on_vlan(
-                hmc, _target_uuid(effect), request.adapters.port_vlan_id
-            )
+            found = await _adapters_on_vlan(hmc, lpar, request.adapters.port_vlan_id)
         if not found:
             return Classification("not_applied")
         identity = _adapter_identity(found[0]) if len(found) == 1 else None
@@ -1817,15 +2022,15 @@ def provision_classifiers(
 
     async def disk(ctx: OperationContext, effect: EffectRecord) -> Classification:
         storage = request.storage
-        vg_uuid = (storage.vg_uuid or "").lower()
+        server = _bound_target(ctx, request, effect)
+        if server is None:
+            return Classification("needs_attention")
+        group_key = resource_uuid_key(storage.vg_uuid)
         device = None
         proof = None
         async with client_factory(ctx.connection, ctx.host) as hmc:
             if ctx.inline:
-                if (
-                    ctx.partition is None
-                    or _target_uuid(effect) != storage.vios_uuid.lower()
-                ):
+                if ctx.partition is None:
                     return Classification("needs_attention")
                 _, device, proof = await _observed_disk(
                     hmc, ctx.partition[0], storage, ctx, effect
@@ -1833,9 +2038,13 @@ def provision_classifiers(
                 if not device or not _confirmed_disk(effect, storage, device):
                     return Classification("needs_attention")
             else:
-                groups = await hmc.list_volume_groups(_target_uuid(effect))
+                groups = await hmc.list_volume_groups(server)
                 group = [
-                    g for g in groups if str(g.get("UUID") or "").lower() == vg_uuid
+                    g
+                    for g in groups
+                    if isinstance(value := g.get("UUID"), str)
+                    and is_uuid(value)
+                    and resource_uuid_key(value) == group_key
                 ]
                 if len(group) != 1:
                     return Classification(
@@ -1844,8 +2053,8 @@ def provision_classifiers(
                 if storage.storage_name not in virtual_disk_names(group[0]):
                     return Classification("not_applied")
         identity: dict[str, Any] = {
-            "vios_uuid": storage.vios_uuid.lower(),
-            "vg_uuid": vg_uuid,
+            "vios_uuid": resource_uuid_key(storage.vios_uuid),
+            "vg_uuid": group_key,
             "disk_name": storage.storage_name,
         }
         system_uuid = ctx.partition[0] if ctx.partition else ""
@@ -1864,23 +2073,29 @@ def provision_classifiers(
 
     async def mapping(ctx: OperationContext, effect: EffectRecord) -> Classification:
         storage = request.storage
+        lpar = _bound_target(ctx, request, effect)
+        if lpar is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             mapped = (
-                await _checked_mapping(hmc, ctx, storage, _target_uuid(effect))
+                await _checked_mapping(hmc, ctx, storage, lpar)
                 if ctx.inline
-                else bool(await _root_mappings(hmc, request, _target_uuid(effect)))
+                else bool(await _root_mappings(hmc, request, lpar))
             )
         if mapped:
             identity = {
-                "vios_uuid": storage.vios_uuid.lower(),
+                "vios_uuid": resource_uuid_key(storage.vios_uuid),
                 "storage_name": storage.storage_name,
             }
             return Classification("applied", identity)
         return Classification("not_applied")
 
     async def power_on(ctx: OperationContext, effect: EffectRecord) -> Classification:
+        lpar = _bound_target(ctx, request, effect)
+        if lpar is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            resource = await _partition_resource(hmc, _target_uuid(effect))
+            resource = await _partition_resource(hmc, lpar)
         state = _state(resource)
         if state not in ACTIVATED_STATES:
             return Classification(
@@ -1899,7 +2114,12 @@ def provision_classifiers(
     async def apply_saved(
         ctx: OperationContext, effect: EffectRecord
     ) -> Classification:
-        name, lpar_uuid = profile_name_for(ctx.operation_id), _target_uuid(effect)
+        name, lpar_uuid = (
+            profile_name_for(ctx.operation_id),
+            _bound_target(ctx, request, effect),
+        )
+        if lpar_uuid is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             resource = await _partition_resource(hmc, lpar_uuid)
             if leaf_text(resource.get("LastActivatedProfile")) == name:
@@ -1922,8 +2142,11 @@ def provision_classifiers(
         ctx: OperationContext, effect: EffectRecord
     ) -> Classification:
         name = profile_name_for(ctx.operation_id)
+        lpar = _bound_target(ctx, request, effect)
+        if lpar is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            resource = await _partition_resource(hmc, _target_uuid(effect))
+            resource = await _partition_resource(hmc, lpar)
         if leaf_text(resource.get("DefaultProfileName")) == name:
             return Classification("applied", {"profile_name": name})
         return Classification("not_applied")
@@ -1932,24 +2155,36 @@ def provision_classifiers(
         return Classification("needs_attention", reason=_BUILD_INTERRUPTED)
 
     async def upload(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        vios, name = request.storage.vios_uuid.lower(), media_name_for(ctx.operation_id)
+        vios, name = request.storage.vios_uuid, media_name_for(ctx.operation_id)
+        if _bound_target(ctx, request, effect) is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             try:
-                group = await repository_group(hmc, vios)
+                group = await _repository_group(hmc, vios)
             except ValueError:
                 return Classification(
                     "needs_attention", reason="the media repository is not one group"
                 )
             media = await hmc.list_optical_media(vios, group)
-        if any(leaf_text(m.get("MediaName")) == name for m in media):
-            identity = {"vios_uuid": vios, "vg_uuid": group, "media_name": name}
+        count = sum(leaf_text(m.get("MediaName")) == name for m in media)
+        if count > 1:
+            return Classification("needs_attention")
+        if count:
+            identity = {
+                "vios_uuid": resource_uuid_key(vios),
+                "vg_uuid": resource_uuid_key(group),
+                "media_name": name,
+            }
             return Classification("applied", identity)
         return Classification("not_applied")
 
     async def mount(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        vios, name = request.storage.vios_uuid.lower(), media_name_for(ctx.operation_id)
+        lpar = _bound_target(ctx, request, effect)
+        if lpar is None:
+            return Classification("needs_attention")
+        vios, name = request.storage.vios_uuid, media_name_for(ctx.operation_id)
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            paths = await _media_paths(hmc, vios, _target_uuid(effect), name)
+            paths = await _media_paths(hmc, vios, lpar, name)
         if not paths:
             return Classification("not_applied")
         if len(paths) > 1 or paths[0] is None:
@@ -1961,14 +2196,11 @@ def provision_classifiers(
 
     async def baseline(ctx: OperationContext, effect: EffectRecord) -> Classification:
         # An unsettled read may be repeated only before PowerOn intent (ADR 0326 D3).
+        if _bound_target(ctx, request, effect) is None:
+            return Classification("needs_attention")
         if not ctx.inline:
             return Classification("not_applied")
-        if (
-            effect.key != "refcode_baseline"
-            or ctx.partition is None
-            or effect.target != f"lpar:{ctx.partition[1]}"
-            or ctx.recorded("power_on") is not None
-        ):
+        if ctx.recorded("power_on") is not None:
             return Classification("needs_attention")
         return Classification("not_applied", retry_read=True)
 
@@ -1979,7 +2211,9 @@ def provision_classifiers(
             return Classification(
                 "needs_attention", reason="no mounted media is recorded"
             )
-        lpar_uuid = _target_uuid(effect)
+        lpar_uuid = _bound_target(ctx, request, effect)
+        if lpar_uuid is None:
+            return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             devices = await boot_devices(hmc, request, lpar_uuid, str(optical))
             observed = await read_lpar_boot_order(
@@ -1991,6 +2225,14 @@ def provision_classifiers(
         return Classification("not_applied")
 
     expected = expected_profile(request)
+    check_profile = profile_write.profile_write_classifier(
+        lambda _ctx, _effect: (expected, expected), client_factory
+    )
+
+    async def profile(ctx: OperationContext, effect: EffectRecord) -> Classification:
+        if _bound_target(ctx, request, effect) is None:
+            return Classification("needs_attention")
+        return await check_profile(ctx, effect)
 
     return {
         EFFECT_KINDS["create"]: create,
@@ -1998,9 +2240,7 @@ def provision_classifiers(
         EFFECT_KINDS["network"]: network,
         EFFECT_KINDS["disk"]: disk,
         EFFECT_KINDS["storage"]: mapping,
-        EFFECT_KINDS["profile"]: profile_write.profile_write_classifier(
-            lambda _ctx, _effect: (expected, expected), client_factory
-        ),
+        EFFECT_KINDS["profile"]: profile,
         EFFECT_KINDS["default_profile"]: default_profile,
         EFFECT_KINDS["power_on"]: power_on,
         EFFECT_KINDS["apply_saved"]: apply_saved,
