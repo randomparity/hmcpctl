@@ -73,6 +73,7 @@ LPAR = "00000000-0000-0000-0000-0000000000b2"
 VIOS = "00000000-0000-0000-0000-0000000000c3"
 GROUP = "00000000-0000-0000-0000-0000000000d4"
 REPO_GROUP = "00000000-0000-0000-0000-0000000000e5"
+PROFILE = "00000000-0000-0000-0000-0000000000a6"
 MAC = "02:00:00:00:00:01"
 URL = "https://media.example.test/lpar-a.iso"
 OPTICAL = "/vdevice/v-scsi@30000004/disk@8100000000000000"
@@ -202,6 +203,7 @@ class Writes:
         self.mount_error: Exception | None = None
         self.upload_error: Exception | None = None
         self.readback: str | None = None
+        self.profile_uuid = PROFILE
         self.optical_slot: list[int | None] = []
         self.boot: list[list[str]] = []
         po = provision_operation
@@ -316,7 +318,7 @@ class Writes:
         )
 
     async def profile(self, *_args: Any) -> Any:
-        return SimpleNamespace(uuid="profile-1", element=None)
+        return SimpleNamespace(uuid=self.profile_uuid, element=None)
 
     def problem(
         self, _element: Any, _request: Any, _sriov: int, slot=None

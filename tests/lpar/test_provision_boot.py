@@ -13,6 +13,7 @@ from test_provision_install import (
     DISK,
     LPAR,
     OPTICAL,
+    PROFILE,
     REQUEST,
     SYSTEM,
     VIOS,
@@ -120,7 +121,7 @@ class Boot(Writes):
 
     async def power(self, _hmc, _system, lpar, _assessment, **kw) -> dict:
         self.calls.append("power_on")
-        assert lpar == LPAR and kw["partition_profile_uuid"] == "profile-1"
+        assert lpar == LPAR and kw["partition_profile_uuid"] == PROFILE
         if self.power_error is not None:
             raise self.power_error
         self.hmc.state = "starting"
@@ -651,3 +652,20 @@ def test_the_wait_ends_when_the_calls_own_wait_does(boot, monkeypatch):
     )
 
     assert windows == [10.0]
+
+
+@pytest.mark.parametrize("current", [PROFILE.upper(), OTHER_VIOS, "invalid"])
+def test_boot_only_uses_the_profile_confirmed_by_name(boot, current):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    boot.profile_uuid = current
+
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    if current == PROFILE.upper():
+        assert boot.calls.count("power_on") == 1
+    else:
+        assert "power_on" not in boot.calls
+        assert record.outcome == "needs_attention"
+        steps = {s["step"]: s["status"] for s in record.result["steps"]}
+        assert steps["profile_readback"] == "error"

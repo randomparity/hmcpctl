@@ -1100,17 +1100,14 @@ class _Run:
         profile = await profile_write.profile_by_name(
             self.hmc, lpar_uuid, system_uuid, name
         )
+        saved = identity.get("profile_uuid")
         problem = (
-            "the saved profile is missing"
+            "the saved profile is missing or its identity changed"
             if profile is None
-            or (
-                self.ctx.inline
-                and (
-                    not isinstance(saved := identity.get("profile_uuid"), str)
-                    or not is_uuid(saved)
-                    or resource_uuid_key(profile.uuid) != resource_uuid_key(saved)
-                )
-            )
+            or not isinstance(saved, str)
+            or not is_uuid(saved)
+            or not is_uuid(profile.uuid)
+            or resource_uuid_key(profile.uuid) != resource_uuid_key(saved)
             else readback_problem(
                 profile.element,
                 self.request,
