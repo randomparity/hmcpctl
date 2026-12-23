@@ -411,23 +411,12 @@ def test_deferred_pauses_ready_to_boot_and_continuation_boot_powers_on(boot):
     assert _step(booted, "revalidate_boot").status == "ok"
 
 
-def test_moved_repository_holds_boot_before_replaying_the_mount(boot):
-    rid = f"boot-{next(_IDS)}"
-    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
-    boot.hmc.groups[1].update(UUID=OTHER_VIOS)
-    boot.calls.clear()
-
-    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
-
-    assert (record.state, record.outcome) == ("paused", "needs_attention")
-    assert boot.calls == []
-
-
 @pytest.mark.parametrize(
     ("change", "problem"),
     [
         (lambda b: setattr(b.hmc, "state", "running"), "not powered off"),
         (lambda b: b.hmc.media.clear(), "no longer in the media repository"),
+        (lambda b: b.hmc.groups[1].update(UUID=OTHER_VIOS), "repository"),
         (lambda b: b.hmc.mount(), "not mapped once"),
         (lambda b: b.hmc.optical.clear(), "not mapped once"),
         (lambda b: b.boot.append(["/other"]), "pending boot order differs"),

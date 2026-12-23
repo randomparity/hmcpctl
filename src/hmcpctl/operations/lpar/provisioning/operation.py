@@ -473,6 +473,13 @@ def _adapter_identity(entry: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"adapter_uuid": resource_uuid_key(uuid), "mac": mac}
 
 
+async def _uploaded_image_count(
+    hmc: HMCClient, vios: str, group: str, name: str
+) -> int:
+    media = await hmc.list_optical_media(vios, group)
+    return sum(leaf_text(m.get("MediaName")) == name for m in media)
+
+
 async def _media_paths(
     hmc: HMCClient, vios_uuid: str, lpar_uuid: str, media_name: str
 ) -> list[str | None]:
@@ -486,6 +493,18 @@ async def _media_paths(
                 raise HMCError("Optical mapping belongs to a different partition.")
             paths.append(device_path(mapping))
     return paths
+
+
+async def _mounted_at_recorded_path(
+    hmc: HMCClient, ctx: OperationContext, vios: str, lpar: str, name: str
+) -> bool:
+    paths = await _media_paths(hmc, vios, lpar, name)
+    return (
+        len(paths) == 1
+        and paths[0] is not None
+        and paths[0] == _recorded_field(ctx, "mount", "device_path")
+        and client_slot(paths[0]) == _recorded_field(ctx, "mount", "client_slot")
+    )
 
 
 def _mount_identity(vios_uuid: str, media_name: str, path: str) -> dict[str, Any]:
@@ -710,16 +729,10 @@ async def boot_problem(
     if (
         resource_uuid_key(group)
         != resource_uuid_key(_recorded_field(ctx, "upload", "vg_uuid"))
-        or sum(
-            leaf_text(m.get("MediaName")) == name
-            for m in await hmc.list_optical_media(vios, group)
-        )
-        != 1
+        or await _uploaded_image_count(hmc, vios, group, name) != 1
     ):
         return "the installer media is no longer in the media repository"
-    if await _media_paths(hmc, vios, lpar_uuid, name) != [
-        _recorded_field(ctx, "mount", "device_path")
-    ]:
+    if not await _mounted_at_recorded_path(hmc, ctx, vios, lpar_uuid, name):
         return "the installer media is not mapped once at its recorded device path"
     observed = await read_lpar_boot_order(
         hmc, lpar_uuid, system_name_or_uuid=system_uuid
@@ -970,12 +983,23 @@ class _Run:
         if uploaded is None:
             self._skip_rest(*rest)
             return False
-        if self.ctx.continuation != "none":
+        # An applied boot order is revalidated by boot_problem before power-on.
+        order = self.ctx.recorded("boot_order")
+        replay = self.ctx.continuation != "none" and (
+            order is None or order.status != "applied"
+        )
+        if replay:
             try:
                 group = await _repository_group(self.hmc, request.storage.vios_uuid)
             except ValueError as exc:
                 raise engine.AwaitingEvidence() from exc
-            if resource_uuid_key(group) != resource_uuid_key(uploaded.get("vg_uuid")):
+            if (
+                resource_uuid_key(group) != resource_uuid_key(uploaded.get("vg_uuid"))
+                or await _uploaded_image_count(
+                    self.hmc, request.storage.vios_uuid, group, name
+                )
+                != 1
+            ):
                 raise engine.AwaitingEvidence()
         self.ctx.ledger_add(
             MEDIA_LEDGER,
@@ -992,6 +1016,10 @@ class _Run:
         if mounted is None:
             self._skip_rest(*self._persist_steps())
             return False
+        if replay and not await _mounted_at_recorded_path(
+            self.hmc, self.ctx, request.storage.vios_uuid, lpar_uuid, name
+        ):
+            raise engine.AwaitingEvidence()
         self.optical_slot = int(mounted["client_slot"])
         self.optical_path = str(mounted["device_path"])
         return True
@@ -2160,8 +2188,7 @@ def provision_classifiers(
                 return Classification(
                     "needs_attention", reason="the media repository is not one group"
                 )
-            media = await hmc.list_optical_media(vios, group)
-        count = sum(leaf_text(m.get("MediaName")) == name for m in media)
+            count = await _uploaded_image_count(hmc, vios, group, name)
         if count > 1:
             return Classification("needs_attention")
         if count:

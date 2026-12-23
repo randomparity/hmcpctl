@@ -1276,3 +1276,51 @@ def test_conflicting_upload_receipt_stops_before_mount_retry(writes, field):
     resumed = _submit(writes, continuation="resume", rid=rid)
     assert resumed.outcome == "needs_attention"
     assert writes.calls.count("mount") == 1
+
+
+@pytest.mark.parametrize("change", ["lun", "duplicate", "missing", "slot"])
+def test_resuming_with_changed_mount_stops_before_default_or_boot_order(writes, change):
+    rid = f"install-{next(_IDS)}"
+    writes.readback = "profile not ready"
+    first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    writes.readback = None
+    if change == "lun":
+        target = writes.hmc.optical[0]["TargetDevice"]["Device"]
+        target["LogicalUnitAddress"] = "0x8200000000000000"
+    elif change == "duplicate":
+        writes.hmc.mount()
+    elif change == "missing":
+        writes.hmc.optical.clear()
+    else:
+        mount = next(e for e in first.effects if e.key == "mount")
+        with store.session() as conn, store.write_transaction(conn):
+            store.record_outcome(
+                conn,
+                first.operation_id,
+                "mount",
+                "applied",
+                {**mount.identity, "client_slot": 7},
+            )
+    writes.calls.clear()
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    assert writes.calls == []
+    assert resumed.outcome == "needs_attention"
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_retrying_a_mount_requires_one_uploaded_image(writes, copies):
+    rid = f"install-{next(_IDS)}"
+    writes.mount_error = HMCError("lost")
+    first = _submit(writes, rid=rid)
+    assert first.outcome == "needs_attention"
+    writes.mount_error = None
+    writes.hmc.media *= copies
+    writes.calls.clear()
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    assert writes.calls == []
+    assert resumed.outcome == "needs_attention"
