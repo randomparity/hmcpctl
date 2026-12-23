@@ -955,7 +955,15 @@ class SavedApply:
         self.applied: list[tuple] = []
         self.refusal: Exception | None = None
         self.moves_last = True
-        self.adapters = [{"Resource": {"PortVLANID": str(VLAN_ID)}}]
+        self.adapters = [
+            {
+                "UUID": ADAPTER_UUID,
+                "Resource": {
+                    "PortVLANID": str(VLAN_ID),
+                    "MACAddress": "aa:bb:cc:dd:ee:ff",
+                },
+            }
+        ]
         self.mapped = True
 
     async def resource(self, _hmc, _lpar):

@@ -741,6 +741,19 @@ def _recorded_field(ctx: OperationContext, key: str, field: str) -> Any:
     return ((effect.identity if effect else None) or {}).get(field)
 
 
+async def _adapter_matches(
+    hmc: HMCClient, ctx: OperationContext, request: ProvisionRequest, lpar_uuid: str
+) -> bool:
+    adapters = await _adapters_on_vlan(hmc, lpar_uuid, request.adapters.port_vlan_id)
+    identity = _adapter_identity(adapters[0]) if len(adapters) == 1 else None
+    return (
+        identity is not None
+        and identity["mac"] == _recorded_field(ctx, "network", "mac")
+        and resource_uuid_key(identity["adapter_uuid"])
+        == resource_uuid_key(_recorded_field(ctx, "network", "adapter_uuid"))
+    )
+
+
 async def boot_problem(
     hmc: HMCClient,
     ctx: OperationContext,
@@ -783,14 +796,7 @@ async def boot_problem(
         ctx, "boot_order", "pending_boot_string"
     ):
         return "the pending boot order differs from the one this operation wrote"
-    adapters = await _adapters_on_vlan(hmc, lpar_uuid, request.adapters.port_vlan_id)
-    identity = _adapter_identity(adapters[0]) if len(adapters) == 1 else None
-    if (
-        identity is None
-        or identity["mac"] != _recorded_field(ctx, "network", "mac")
-        or resource_uuid_key(identity["adapter_uuid"])
-        != resource_uuid_key(_recorded_field(ctx, "network", "adapter_uuid"))
-    ):
+    if not await _adapter_matches(hmc, ctx, request, lpar_uuid):
         return (
             "the client adapter on the VLAN no longer carries the MAC the media binds"
         )
@@ -873,6 +879,31 @@ class _Run:
             except ValueError as exc:
                 raise engine.AwaitingEvidence() from exc
 
+    def _replaying_setup(self) -> bool:
+        # Once boot order has landed, boot_problem revalidates before power-on.
+        order = self.ctx.recorded("boot_order")
+        return self.ctx.continuation != "none" and (
+            order is None or order.status != "applied"
+        )
+
+    async def _check_replayed_devices(self, lpar_uuid: str) -> None:
+        network = self.ctx.recorded("network")
+        if (
+            network
+            and network.status == "applied"
+            and not await _adapter_matches(self.hmc, self.ctx, self.request, lpar_uuid)
+        ):
+            raise engine.AwaitingEvidence()
+        # Inline storage already requires the stronger scoped mapping and disk proof.
+        mapping = self.ctx.recorded("storage")
+        if (
+            not self.ctx.inline
+            and mapping
+            and mapping.status == "applied"
+            and not await _root_mappings(self.hmc, self.request, lpar_uuid)
+        ):
+            raise engine.AwaitingEvidence()
+
     def _target(self, key: str, target: str) -> str:
         recorded = self.ctx.recorded(key)
         return recorded.target if recorded else target
@@ -925,6 +956,8 @@ class _Run:
             if not profile_uuid or not self.ctx.recorded("refcode_baseline"):
                 raise engine.AwaitingEvidence()
             return await self._boot(system_uuid, lpar_uuid, profile_uuid)
+        if self._replaying_setup():
+            await self._check_replayed_devices(lpar_uuid)
         completed = await self._legs(system_uuid, lpar_uuid)
         if completed and self.request.install is not None:
             completed = await self._media(system_uuid, lpar_uuid)
@@ -1025,11 +1058,7 @@ class _Run:
         if uploaded is None:
             self._skip_rest(*rest)
             return False
-        # An applied boot order is revalidated by boot_problem before power-on.
-        order = self.ctx.recorded("boot_order")
-        replay = self.ctx.continuation != "none" and (
-            order is None or order.status != "applied"
-        )
+        replay = self._replaying_setup()
         if replay:
             try:
                 group = await _repository_group(self.hmc, request.storage.vios_uuid)

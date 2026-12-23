@@ -377,6 +377,15 @@ def _installer_inventory(router, image, fault):
     )
 
 
+def _installer_adapter(mock_hmc):
+    adapter = entry(
+        "ClientNetworkAdapter",
+        OTHER,
+        "<PortVLANID>100</PortVLANID><MACAddress>020000000001</MACAddress>",
+    )
+    mock_hmc.get(PART + "/ClientNetworkAdapter").respond(200, text=feed(adapter))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault",
@@ -417,12 +426,7 @@ async def test_installer_inventory_before_power(mock_hmc, monkeypatch, fault):
         document = document.replace(SYSTEM, OTHER)
     mock_hmc.get(PART).respond(200, text=document, headers={"ETag": "one"})
     mock_hmc.get(PART + "?group=Advanced").respond(200, text=document)
-    adapter = entry(
-        "ClientNetworkAdapter",
-        OTHER,
-        "<PortVLANID>100</PortVLANID><MACAddress>020000000001</MACAddress>",
-    )
-    mock_hmc.get(PART + "/ClientNetworkAdapter").respond(200, text=feed(adapter))
+    _installer_adapter(mock_hmc)
     monkeypatch.setattr(provision, "list_lpar_refcodes", AsyncMock(return_value=[]))
     put = mock_hmc.put(PART + "/do/PowerOn").respond(202, text=JOB)
     install = dataclasses.replace(
@@ -1835,6 +1839,7 @@ async def test_same_name_upload_recovery(mock_hmc, monkeypatch, outcome):
     from hmcpctl import api
 
     fleet(mock_hmc, monkeypatch)
+    _installer_adapter(mock_hmc)
     owned = PARTITION.replace(
         "</LogicalPartition>",
         "<Description>[hmcpctl owner:agent created:2026-01-01]</Description></LogicalPartition>",

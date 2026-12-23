@@ -182,6 +182,14 @@ class FakeHMC:
     async def list_optical_mappings(self, _vios: str, _lpar: str) -> list[dict]:
         return self.optical
 
+    async def list_adapters(self, _lpar: str, _kind: str) -> list[dict]:
+        return [
+            {
+                "UUID": "A0000000-ABCD-0000-8000-000000000001",
+                "Resource": {"PortVLANID": "100", "MACAddress": MAC},
+            }
+        ]
+
     async def list_storage_mappings(self, _vios: str) -> list[dict]:
         return [_scsi_mapping(2, {"VirtualDisk": {"DiskName": "lv-a"}})]
 
@@ -1324,3 +1332,42 @@ def test_retrying_a_mount_requires_one_uploaded_image(writes, copies):
 
     assert writes.calls == []
     assert resumed.outcome == "needs_attention"
+
+
+@pytest.mark.parametrize("changed", ["adapter", "mac", "kind", "client", "none"])
+def test_resuming_without_installer_rechecks_the_adapter_and_root(
+    writes, monkeypatch, changed
+):
+    request = replace(REQUEST, install=None, power_on=True, boot="immediate")
+    rid = f"plain-{next(_IDS)}"
+    writes.readback = "profile not ready"
+    first = _submit(writes, request, rid=rid)
+    assert first.outcome == "needs_attention"
+    writes.readback = None
+    writes.calls.clear()
+    power = AsyncMock(return_value={})
+    monkeypatch.setattr(provision_operation, "_power_on", power)
+    adapters = asyncio.run(writes.hmc.list_adapters(LPAR, "ClientNetworkAdapter"))
+    mappings = asyncio.run(writes.hmc.list_storage_mappings(VIOS))
+    if changed == "adapter":
+        adapters[0]["UUID"] = GROUP
+    elif changed == "mac":
+        adapters[0]["Resource"]["MACAddress"] = "020000000009"
+    elif changed == "kind":
+        mappings[0]["Storage"] = {"PhysicalVolume": {"VolumeName": "lv-a"}}
+    elif changed == "client":
+        mappings[0].pop("AssociatedLogicalPartition")
+    monkeypatch.setattr(writes.hmc, "list_adapters", AsyncMock(return_value=adapters))
+    monkeypatch.setattr(
+        writes.hmc, "list_storage_mappings", AsyncMock(return_value=mappings)
+    )
+
+    resumed = _submit(writes, request, continuation="resume", rid=rid)
+
+    if changed == "none":
+        assert resumed.outcome == "configured"
+        power.assert_awaited_once()
+    else:
+        assert resumed.outcome == "needs_attention"
+        power.assert_not_awaited()
+        assert writes.calls == []
