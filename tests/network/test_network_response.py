@@ -57,7 +57,9 @@ def _entry(family, extra=""):
     )
 
 
-async def _call(router, method, family, response, *, absence=False):
+async def _call(
+    router, method, family, response, *, absence=False, switch_id=None, switch_uuid=None
+):
     parent = "ManagedSystem" if family == NETWORK else "LogicalPartition"
     path = f"/rest/api/uom/{parent}/{PARENT}/{family}"
     route = (router.get(path) if method == "GET" else router.put(path)).mock(
@@ -71,10 +73,16 @@ async def _call(router, method, family, response, *, absence=False):
                 PARENT, ADAPTER, allow_empty_network=absence
             )
         if family == NETWORK:
-            result = await client.create_virtual_network(PARENT, "net", 1, 0)
+            result = await client.create_virtual_network(
+                PARENT,
+                "net",
+                1,
+                0 if switch_id is None else switch_id,
+                switch_uuid=switch_uuid,
+            )
         else:
             result = await client.add_network_adapter(
-                PARENT, ClientNetworkAdapterSpec(1)
+                PARENT, ClientNetworkAdapterSpec(1, virtual_switch_id=switch_id)
             )
         request = route.calls.last.request
         assert request.headers["Accept"] == "*/*"
@@ -584,17 +592,19 @@ async def test_empty_xml_reference(mock_hmc, family, method, source):
         await _call(mock_hmc, method, family, _uri_response(family, source, ""))
 
 
-async def _check_layers(router, method, family, reply, *, link_valid, valid):
+async def _check_layers(router, method, family, reply, *, link_valid, valid, **kwargs):
     from hmcpctl.client import _network_response as boundary
 
     with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
-        await _check_reply(router, method, family, reply, valid)
+        await _check_reply(router, method, family, reply, valid, **kwargs)
     raw, root, kind = validate.call_args.args
 
     def check_links():
+        from hmcpctl.client._network_links import check_agreement
+
         refs = boundary._references(raw, root)
         links = boundary.observations(root, refs, kind, method)
-        boundary.check_agreement(links, kind)
+        check_agreement(links, kind)
 
     if link_valid:
         check_links()
@@ -604,11 +614,11 @@ async def _check_layers(router, method, family, reply, *, link_valid, valid):
     return raw, root
 
 
-async def _check_reply(router, method, family, reply, valid):
+async def _check_reply(router, method, family, reply, valid, **kwargs):
     from hmcpctl.client import _network_response as boundary
 
     if valid:
-        result = await _call(router, method, family, reply)
+        result = await _call(router, method, family, reply, **kwargs)
         rows = parse_feed(reply.content) if reply.content else []
         assert result == (rows if method == "GET" else next(iter(rows), None))
     else:
@@ -616,7 +626,7 @@ async def _check_reply(router, method, family, reply, valid):
             patch.object(boundary, "flatten", wraps=boundary.flatten) as project,
             pytest.raises(HMCError) as error,
         ):
-            await _call(router, method, family, reply)
+            await _call(router, method, family, reply, **kwargs)
         assert not project.called
         _check_uri_error(error.value, method, family, reply.status_code)
     assert len(router.calls) == 3
@@ -930,7 +940,14 @@ async def test_member_owner_across_links(
     reply = httpx.Response(200, headers=headers, text=body)
     matches = not headers or member != VALID_UUIDS[-1]
     await _check_layers(
-        mock_hmc, method, family, reply, link_valid=valid, valid=valid and matches
+        mock_hmc,
+        method,
+        family,
+        reply,
+        link_valid=valid,
+        valid=valid
+        and matches
+        and (owner != MIXED or (other == "entry" and not split)),
     )
 
 
@@ -971,7 +988,9 @@ async def test_mixed_switch_owner(mock_hmc, method, parent):
         body = body.replace("</entry>", link + "</entry>")
     location = f"{base}/{MIXED}/{NETWORK}/{MEMBER}"
     reply = httpx.Response(200, text=body, headers={"Location": location})
-    await _check_reply(mock_hmc, method, NETWORK, reply, not parent)
+    await _check_layers(
+        mock_hmc, method, NETWORK, reply, link_valid=not parent, valid=False
+    )
 
 
 async def test_mixed_collection_owner(mock_hmc, method, family):
@@ -980,7 +999,7 @@ async def test_mixed_collection_owner(mock_hmc, method, family):
     links += _target_link(f"/{family}/{MEMBER}", "edit")
     location = f"{base}/{MIXED}/{family}/{MEMBER}"
     reply = _link_reply(family, "feed", links, headers={"Location": location})
-    await _check_reply(mock_hmc, method, family, reply, True)
+    await _check_layers(mock_hmc, method, family, reply, link_valid=True, valid=False)
 
 
 @pytest.mark.parametrize("first", [True, False])
@@ -1041,8 +1060,14 @@ async def test_qualified_destinations(
     }[alias]
     content = _switch_content(family, switch_path)
     reply = _member_reply(claims + content if first else content + claims)
-    await _check_reply(
-        mock_hmc, method, family, reply, alias not in {"ambiguous", "conflict"}
+    link_valid = alias not in {"ambiguous", "conflict"}
+    await _check_layers(
+        mock_hmc,
+        method,
+        family,
+        reply,
+        link_valid=link_valid,
+        valid=link_valid and family == ADAPTER,
     )
 
 
