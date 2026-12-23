@@ -19,8 +19,10 @@ and disk mapping that run recorded: a backup still in the catalog (remedy:
 `rmviosbk`) and a disk mapping not put back (remedy: `mkvdev`). It witnesses
 the network arm (subtask 9) by the baselines that run recorded: a network left on
 its test VLAN, a client adapter on the test partition off its baseline, an FC-port
-label off its original, and a vFC group label it named. Subtask 2 only reads, so
-there is nothing for it to leave. It witnesses the lpar-config arm (subtask 39) by
+label off its original, and vFC group membership or name changes. The exact
+`lslabelvios -r group -m <system> -F name,resource` listing checks group names.
+Inspect disputed labels against the private observations. Subtask 2 only reads,
+so there is nothing for it to leave. It witnesses the lpar-config arm (subtask 39) by
 any partition still carrying its reserved `hmcpctl-live-lpar-` prefix, and the
 lpar-power arm (subtask 41) by a `hmcpctl-live-pwr-` partition, a VIOS mapping backed
 by an `lppwr` volume, an `lppwr` volume left in the configured volume group, or a VIOS
@@ -118,6 +120,7 @@ from live_test.recovery.memory import (
     creation_memory_skip_reason,
 )
 from live_test.recovery.network import check_network, network_inputs_from_document
+from live_test.recovery.network_labels import permitted_listing
 from live_test.recovery.partition import (
     check_lpar_config,
     check_lpar_power,
@@ -235,11 +238,13 @@ def guard_read_only(tool: str, arguments: dict[str, Any]) -> None:
     if tool != "hmc_run_command":
         return
     command = str(arguments.get("cmd", "")).strip()
+    if permitted_listing(arguments):
+        return
     if VOLUME_LISTING.fullmatch(command):
         return
     if not command.startswith(_READ_ONLY_COMMAND_PREFIXES):
         raise MutatingCallRefused(
-            "hmc_run_command is read-only only for lssyscfg and lshwres; "
+            "hmc_run_command is read-only only for approved listings. "
             f"refused: {command.split()[0] if command else '(empty)'}"
         )
     if _SHELL_METACHARACTERS & set(command):
