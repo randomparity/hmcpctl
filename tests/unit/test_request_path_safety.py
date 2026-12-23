@@ -135,7 +135,7 @@ _NEW_UUID_PATH_CALLS = (
     ),
     (
         "create_virtual_network",
-        (UUID_B, "network", 2, 0, "switch"),
+        (UUID_B, "network", 2, 0, UUID_A),
         "system_uuid",
         0,
         f"ManagedSystem/{UUID_B}/VirtualNetwork",
