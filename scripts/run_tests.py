@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -241,54 +241,58 @@ def _sweep_darwin(process: subprocess.Popen[bytes] | None, sig: int) -> bool:
     return not members
 
 
-def _wait_parallel(process: subprocess.Popen[bytes], timeout: float) -> None:
+def _wait_parallel(
+    process: subprocess.Popen[bytes], timeout: float, interrupted: Callable[[], bool]
+) -> None:
     deadline = time.monotonic() + timeout
-    while process.poll() is None:
+    while not interrupted() and process.poll() is None:
         if sys.platform == "linux":
             _adopted_children(process)
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(process.args, timeout)
-        try:
+        if interrupted() or remaining <= 0:
+            break
+        with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=min(0.1, remaining))
-        except subprocess.TimeoutExpired:
-            pass
+    if interrupted():
+        raise KeyboardInterrupt
+    if process.returncode is None:
+        raise subprocess.TimeoutExpired(process.args, timeout)
 
 
-def _stop_parallel(process: subprocess.Popen[bytes] | None) -> bool:
+def _settle_parallel_interrupt(
+    process: subprocess.Popen[bytes], interrupted: Callable[[], bool]
+) -> None:
+    _signal_group(process, signal.SIGINT)
+    with contextlib.suppress(subprocess.TimeoutExpired, KeyboardInterrupt):
+        _wait_parallel(process, INTERRUPT_GRACE_SECONDS, interrupted)
+
+
+def _stop_parallel(
+    process: subprocess.Popen[bytes] | None, kill_now: Callable[[], bool]
+) -> None:
     """Bound cleanup of owned children; Linux also owns nested-session descendants."""
-    interrupted = False
     sweep = _sweep_linux if sys.platform == "linux" else _sweep_darwin
-
-    def interrupt(_signum: int, _frame: object) -> None:
-        nonlocal interrupted
-        interrupted = True
-
-    handler = signal.signal(signal.SIGINT, interrupt)
     failure = None
-    try:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            deadline = time.monotonic() + TERMINATE_GRACE_SECONDS
-            while True:
-                if interrupted and sig == signal.SIGTERM:
-                    break
-                try:
-                    empty = sweep(process, sig)
-                except (OSError, ValueError) as error:
-                    failure = OSError(
-                        f"cannot inspect or signal owned pytest children: {error}"
-                    )
-                else:
-                    if (process is None or process.returncode is not None) and empty:
-                        if failure is not None:
-                            raise failure
-                        return interrupted
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.02)
-        raise failure or OSError("owned pytest descendants survived bounded cleanup")
-    finally:
-        signal.signal(signal.SIGINT, handler)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + TERMINATE_GRACE_SECONDS
+        while True:
+            if sig == signal.SIGTERM and kill_now():
+                break
+            try:
+                empty = sweep(process, sig)
+            except (OSError, ValueError) as error:
+                failure = OSError(
+                    f"cannot inspect or signal owned pytest children: {error}"
+                )
+            else:
+                if (process is None or process.returncode is not None) and empty:
+                    if failure is not None:
+                        raise failure
+                    return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+    raise failure or OSError("owned pytest descendants survived bounded cleanup")
 
 
 def _replay(output: BinaryIO) -> None:
@@ -473,6 +477,16 @@ def _run_suite(workers: int) -> int:
         process = None
         interrupted = False
         timed_out = False
+        interrupts = 0
+
+        def interrupt(_signum: int, _frame: object) -> None:
+            # Unwinding Popen here can leave the controller's status unreapable.
+            nonlocal interrupts
+            interrupts += 1
+
+        handler = signal.getsignal(signal.SIGINT) if parallel else None
+        if handler is not None and handler != signal.SIG_IGN:
+            signal.signal(signal.SIGINT, interrupt)
         try:
             try:
                 # The pytest module and options come from validated groups and resource limits.
@@ -484,7 +498,9 @@ def _run_suite(workers: int) -> int:
                     start_new_session=parallel,
                 )
                 if parallel:
-                    _wait_parallel(process, TEST_TIMEOUT_SECONDS)
+                    _wait_parallel(
+                        process, TEST_TIMEOUT_SECONDS, lambda: interrupts >= 1
+                    )
                 else:
                     process.wait(timeout=TEST_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
@@ -494,16 +510,19 @@ def _run_suite(workers: int) -> int:
             except KeyboardInterrupt:
                 interrupted = True
                 if parallel and process is not None:
-                    _signal_group(process, signal.SIGINT)
-                    try:
-                        _wait_parallel(process, INTERRUPT_GRACE_SECONDS)
-                    except (subprocess.TimeoutExpired, KeyboardInterrupt):
-                        pass
+                    _settle_parallel_interrupt(process, lambda: interrupts >= 2)
                 elif process is not None:
                     _settle_interrupted(process)
             finally:
                 if parallel:
-                    interrupted = _stop_parallel(process) or interrupted
+                    # A third interrupt, or a new one during TERM, requests KILL.
+                    before_cleanup = min(interrupts, 2)
+                    try:
+                        _stop_parallel(process, lambda: interrupts > before_cleanup)
+                    finally:
+                        if handler is not None:
+                            signal.signal(signal.SIGINT, handler)
+                    interrupted = interrupted or bool(interrupts)
         except OSError:
             _replay(output)
             raise
