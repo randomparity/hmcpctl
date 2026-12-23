@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from hmcpctl._resource_uuid import resource_uuid_key
@@ -43,6 +43,7 @@ from ...logical.engine import (
 )
 from ...logical.models import EffectRecord, OperationRecord
 from ..boot_order import read_lpar_boot_order, set_lpar_boot_order
+from ..profiles import write as profile_write
 
 if TYPE_CHECKING:
     from .core import PartitionView, ReconfigurationPlan
@@ -85,6 +86,15 @@ def require_detachable(view: PartitionView, lpar_uuid: str) -> None:
             f"{view['rmc'] or 'unknown'!r}: the HMC would remove the VIOS mapping and "
             "leave the client adapter. Power the partition off, then detach"
         )
+
+
+def target_key(target: str) -> tuple[str, ...]:
+    """Keep the effect target syntax exact while comparing its UUID components."""
+    if "/profile:" in target:
+        lpar, profile = profile_write.parse_target(target)
+        return "profile", resource_uuid_key(lpar), resource_uuid_key(profile)
+    label, _, uuid = target.partition(":")
+    return label, resource_uuid_key(uuid)
 
 
 class MissingProvisionEvidence(OperationFailed):
@@ -139,11 +149,25 @@ class InstallerMedia:
     def partition(self) -> tuple[str, str]:
         return self.system_uuid, self.lpar_uuid
 
+    def identity_key(self) -> tuple[str, str, str, str]:
+        return (
+            *store.partition_key(*self.partition),
+            resource_uuid_key(self.vios_uuid),
+            self.media_name,
+        )
+
     def check_plan(self, plan: ReconfigurationPlan) -> None:
         media = plan.get("media")
-        if (plan["system_uuid"], plan["lpar_uuid"]) != self.partition or (
+        if store.partition_key(
+            plan["system_uuid"], plan["lpar_uuid"]
+        ) != store.partition_key(*self.partition) or (
             media is not None
-            and media != {"vios_uuid": self.vios_uuid, "media_name": self.media_name}
+            and (
+                set(media) != {"vios_uuid", "media_name"}
+                or resource_uuid_key(media["vios_uuid"])
+                != resource_uuid_key(self.vios_uuid)
+                or media["media_name"] != self.media_name
+            )
         ):
             raise OperationFailed(
                 "the reconfiguration plan differs from the authorized installer media"
@@ -159,14 +183,19 @@ def recorded_media(
     binding = None
     if admitted is not None:
         binding = InstallerMedia(**(admitted.identity or {}))
-        if admitted != binding.effect():
+        expected = binding.effect()
+        if replace(admitted, target=expected.target) != expected or target_key(
+            admitted.target
+        ) != target_key(expected.target):
             raise OperationFailed("malformed recorded installer-media admission")
     partition = binding.partition if binding is not None else None
     if record.system_uuid is not None or record.partition_uuid is not None:
         guard = record.system_uuid, record.partition_uuid
         if not all(isinstance(value, str) and is_uuid(value) for value in guard):
             raise OperationFailed("malformed recorded partition guard")
-        if partition is not None and partition != guard:
+        if partition is not None and store.partition_key(
+            *partition
+        ) != store.partition_key(*guard):
             raise OperationFailed(
                 "the recorded guard differs from the authorized partition"
             )
@@ -177,8 +206,11 @@ def recorded_media(
         if (
             effect.kind != plan_kind
             or record.partition_uuid is None
-            or (plan["system_uuid"], plan["lpar_uuid"]) != partition
-            or effect.target != f"lpar:{record.partition_uuid}"
+            or partition is None
+            or store.partition_key(plan["system_uuid"], plan["lpar_uuid"])
+            != store.partition_key(*partition)
+            or target_key(effect.target)
+            != ("lpar", resource_uuid_key(record.partition_uuid))
         ):
             raise OperationFailed("the recorded plan differs from the partition guard")
         media = plan.get("media")
@@ -412,6 +444,8 @@ def media_write(hmc: HMCClient, plan: ReconfigurationPlan) -> Write:
                 raise
             except HMCError:
                 raise exc from None
+            if len(left) > 1:
+                raise
             if left:
                 raise EffectNotApplied(
                     f"the HMC refused to detach the installer media from LPAR "
