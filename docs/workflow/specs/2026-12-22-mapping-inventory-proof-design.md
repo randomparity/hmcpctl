@@ -25,6 +25,9 @@ authorization, live runner, hardware, dependency or public interface changes.
   with its own exact name. Check a supplied server backing name for agreement
   and reject incompatible identified targets. An identified target without
   storage is valid only for an unloaded optical drive without backing evidence.
+- The partition association may be absent. If supplied, its `href` must be
+  nonblank. A nonempty link with no final partition segment still identifies
+  no partition under ADR 0168.
 - Keep the ADR 0168 null ID when adapter or target names are unavailable or
   targets are multiple. Retain readable backing data even without an ID.
   Keep the partition filter and projection for disks, physical volumes and

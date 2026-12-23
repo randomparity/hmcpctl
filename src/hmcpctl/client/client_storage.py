@@ -875,7 +875,7 @@ def _server_backing_name(row: ET.Element) -> str | None:
     link = _optional_field(row, _UOM_NS, "AssociatedLogicalPartition")
     if link is not None:
         require_element_content(link)
-        if len(link):
+        if len(link) or not link.get("href", "").strip():
             raise ValueError("Unreadable client link")
         lpar_uuid_from_href(link.get("href"))
     if targets is not None:
@@ -911,7 +911,7 @@ def _mapping_row(row: ET.Element) -> dict[str, Any]:
 
 def _mapping_rows(response: httpx.Response, vios: str) -> list[dict[str, Any]]:
     """Check raw evidence before filtering while allowing ADR 0168 null identities."""
-    from hmcpctl.client.inventory import _INVALID, _placed
+    from hmcpctl.client.inventory import _INVALID, _children, _placed
     from hmcpctl.client.mapping_inventory import _collection_rows
     from hmcpctl.xmlutil import _IGNORED_ATTRS
 
@@ -928,7 +928,11 @@ def _mapping_rows(response: httpx.Response, vios: str) -> list[dict[str, Any]]:
             for key in child.attrib.keys() & _IGNORED_ATTRS:
                 del child.attrib[key]
         _placed(collection, "Resource", [])
-        return [_mapping_row(row) for row in _collection_rows(node)]
+        rows = _collection_rows(node)
+        storage = _children(rows, "Storage")
+        for kind in (*MAPPING_NAME_FIELDS, "LogicalUnit"):
+            _placed(collection, kind, _children(storage, kind))
+        return [_mapping_row(row) for row in rows]
     except _INVALID as error:
         raise HMCError(
             "Invalid storage mappings. Refresh the VIOS inventory."

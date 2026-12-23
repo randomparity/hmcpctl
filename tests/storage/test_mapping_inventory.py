@@ -12,6 +12,7 @@ import sys
 import textwrap
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -27,7 +28,10 @@ from hmcpctl.client.client_storage import (
 )
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
-from hmcpctl.operations.storage.resources import list_storage_mappings
+from hmcpctl.operations.storage.resources import (
+    delete_virtual_disk,
+    list_storage_mappings,
+)
 
 VIOS_UUID = "00000000-0000-0000-0000-000000000003"
 
@@ -617,6 +621,71 @@ async def _listed(mock_hmc, xml, lpar=None, vios=VIOS_UUID):
             return [serialize_tool_result(row) for row in rows]
     finally:
         assert route.call_count == 1
+
+
+_VG = "00000000-0000-4000-8000-000000000012"
+_STRAY = (
+    f'<VirtualDisk href="/rest/api/uom/VirtualIOServer/{VIOS_UUID}'
+    f'/VolumeGroup/{_VG}/VirtualDisk/other"/>'
+)
+_ASSOCIATION = f'<AssociatedLogicalPartition href="{lpar_href(LPAR_A)}" rel="related"/>'
+_EMPTY_OPTICAL = MAPPINGS_FEED.replace(
+    "<Storage><VirtualDisk><DiskName>lv_boot</DiskName></VirtualDisk></Storage>", ""
+).replace("LogicalVolumeVirtualTargetDevice", "VirtualOpticalTargetDevice")
+
+
+@pytest.fixture(
+    params=[
+        (MAPPINGS_FEED.replace("<Storage>", _STRAY + "<Storage>", 1), "other"),
+        (
+            _EMPTY_OPTICAL.replace("<TargetDevice>", _STRAY + "<TargetDevice>", 1),
+            "other",
+        ),
+        (
+            MAPPINGS_FEED.replace(_ASSOCIATION, "<AssociatedLogicalPartition/>"),
+            "lv_boot",
+        ),
+        (MAPPINGS_FEED.replace(lpar_href(LPAR_A), " "), "lv_boot"),
+    ],
+    ids=["misplaced", "optical", "empty-association", "blank-href"],
+)
+def unreadable_mapping(request):
+    return request.param
+
+
+@pytest.mark.asyncio
+async def test_grouped_error_before_filter(mock_hmc, unreadable_mapping):
+    xml, _ = unreadable_mapping
+    with pytest.raises(HMCError, match="Invalid storage mappings"):
+        await _listed(mock_hmc, xml, LPAR_B)
+
+
+@pytest.mark.asyncio
+async def test_grouped_error_before_delete(mock_hmc, unreadable_mapping, monkeypatch):
+    xml, disk = unreadable_mapping
+    route = mock_hmc.get(VIOS_PATH).respond(200, text=xml)
+    delete = AsyncMock(return_value=None)
+    async with HMCClient(make_config()) as hmc:
+        groups = AsyncMock(
+            return_value=[{"UUID": _VG, "Resource": {"GroupName": "vg"}}]
+        )
+        monkeypatch.setattr(hmc, "list_volume_groups", groups)
+        monkeypatch.setattr(hmc, "delete_virtual_disk", delete)
+        with pytest.raises(HMCError, match="Invalid storage mappings"):
+            await delete_virtual_disk(hmc, VIOS_UUID, _VG, disk)
+    delete.assert_not_called()
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_grouped_empty_optical_without_association(mock_hmc):
+    row, _ = await _listed(mock_hmc, _EMPTY_OPTICAL.replace(_ASSOCIATION, ""))
+    assert row == {
+        "id": DISK_ID,
+        "lpar_uuid": None,
+        "backing_kind": None,
+        "backing_name": None,
+    }
 
 
 @pytest.mark.asyncio
