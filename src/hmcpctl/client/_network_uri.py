@@ -68,7 +68,7 @@ def _authority(scheme: str, value: str | None) -> None:
 def _parts(raw: str) -> Parts:
     before, hash_mark, fragment = raw.partition("#")
     path, question, query = before.partition("?")
-    if not raw or _BAD_ESCAPE.search(raw):
+    if _BAD_ESCAPE.search(raw):
         raise ValueError("Invalid network reference")
     if not _SUFFIX.fullmatch(query) or not _SUFFIX.fullmatch(fragment):
         raise ValueError("Invalid network reference")

@@ -548,3 +548,21 @@ async def test_uri_sources(mock_hmc, method, family):
     ]
     assert refs[-1][1].supplied.path == f"./VirtualSwitch//{MEMBER}"
     assert refs[-1][1].resolved.path.endswith(f"/{PARENT}/VirtualSwitch//{MEMBER}")
+
+
+@pytest.mark.parametrize("header", ["Location", "Content-Location"])
+async def test_empty_header_reference(mock_hmc, family, method, header):
+    response = (
+        _uri_response(family, header, "")
+        if method == "GET"
+        else httpx.Response(201, headers={header: ""})
+    )
+    result = await _call(mock_hmc, method, family, response)
+    assert result == (parse_feed(response.content) if method == "GET" else None)
+    assert len(mock_hmc.calls) == 3
+
+
+@pytest.mark.parametrize("source", ["feed", "entry", "switch"])
+async def test_empty_xml_reference(mock_hmc, family, method, source):
+    with pytest.raises(HMCError, match="Unsupported"):
+        await _call(mock_hmc, method, family, _uri_response(family, source, ""))

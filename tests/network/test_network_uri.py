@@ -11,7 +11,6 @@ BASE = httpx.URL("https://example.test/rest/owner/collection?q")
 @pytest.mark.parametrize(
     "raw",
     [
-        "",
         ":bad",
         "1foo:bar",
         "ht%70:host",
@@ -78,6 +77,19 @@ def test_resolution(raw, path, inherited):
     assert result.raw == raw
     assert result.resolved.path == path
     assert result.inherited == inherited
+
+
+def test_empty_reference():
+    result = reference("", BASE)
+    assert result.raw == result.supplied.path == ""
+    assert result.resolved == (
+        "https",
+        "example.test",
+        "/rest/owner/collection",
+        "q",
+        None,
+    )
+    assert result.inherited == 3
 
 
 def test_components():
