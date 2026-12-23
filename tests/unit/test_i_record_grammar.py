@@ -921,7 +921,6 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "create_lpar_via_cli",
         "profile_command",
         "create_vios_vfc_group_label",
-        "fc_port_label_round_trip",
         "remove_vios_fc_port_label",
         "set_lpar_settings",
         "set_lpar_security_policy",

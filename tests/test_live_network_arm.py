@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from storage.volume_group_fixtures import VIOS as VIOS_ID
 
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
@@ -20,7 +21,6 @@ SYSTEM_ID = "11111111-1111-4111-8111-111111111111"
 LPAR_ID = "22222222-2222-4222-8222-222222222222"
 LPAR = "acmesys9-lp3"
 VIOS = "vios-A"
-VIOS_ID = "aaaa0000-aaaa-4000-8000-000000000001"
 EXISTING = {"0000000E-0000-4000-8000-00000000000E": (3100, "existing-net")}
 SCSI_TOWARD_LPAR = "vios-A,1,11,server,3,2\nacmesys9-lp3,3,2,client,1,11\n"
 SCSI_ANY = "vios-A,1,12,server,any,any\n"
@@ -127,6 +127,8 @@ class FakeHMC:
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     counter: int = 0
     mapped: bool = True
+    mapping_server: str | None = VIOS_ID
+    other_groups: tuple[str, ...] = ()
 
     def _new_uuid(self) -> str:
         self.counter += 1
@@ -151,6 +153,9 @@ class FakeHMC:
         cmd = kwargs["cmd"]
         if cmd.startswith("lssyscfg"):
             return "PASS", f"{LPAR},3,{self.state},1\n"
+        if cmd == f"lslabelvios -r group -m {SYSTEM} -F name,resource":
+            rows = [f"{name},vfc" for name in self.groups] + list(self.other_groups)
+            return "PASS", "\n".join(rows) if rows else "No results were found."
         if "--rsubtype scsi" in cmd:
             return "PASS", self.scsi or "No results were found.\n"
         return "FAIL", f"unscripted command {cmd}"
@@ -355,8 +360,23 @@ class FakeHMC:
 
 
 def _state(monkeypatch, hmc: FakeHMC, group: str | None = "network", *, http=False):
-    async def mapping_read(*args):
-        return {"mappings": {"vhost0/vtd0": {"name": "lv0"}} if hmc.mapped else {}}
+    async def mapping_read(system, client, client_id, vios, server_id):
+        target = {
+            "kind": "VirtualDisk",
+            "name": "lv0",
+            "address": None,
+            "client_slot": "2",
+            "server_slot": "11",
+        }
+        return {
+            "system": system,
+            "client": client,
+            "client_id": client_id,
+            "vios": vios,
+            "server": hmc.mapping_server,
+            "server_id": server_id,
+            "mappings": {"vhost0/vtd0": target} if hmc.mapped else {},
+        }
 
     if not http:
         monkeypatch.setattr(network.network_mappings, "read", mapping_read)
@@ -979,10 +999,12 @@ async def test_st9_native_label_collision(monkeypatch, fault):
 async def test_st9_group_custody(monkeypatch, phase, fault):
     hmc = FakeHMC()
     read = hmc._hmc_list_vios_vfc_group_labels
-    reads = 0
+    reads = 1
 
     def inventory(kwargs):
         nonlocal reads
+        if hmc.groups == {PRE_EXISTING_GROUP}:
+            return read(kwargs)
         reads += 1
         status, rows = read(kwargs)
         if reads != phase:
@@ -1124,7 +1146,7 @@ async def test_an_unrestorable_original_label_skips_the_label_round_trip(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_an_accepted_absent_port_label_is_removed_and_fails_the_negative(
+async def test_unexpected_probe_stops_writes(
     monkeypatch,
 ):
     hmc = FakeHMC(absent_port_accepted=True)
@@ -1133,10 +1155,9 @@ async def test_an_accepted_absent_port_label_is_removed_and_fails_the_negative(
 
     observation = _observation(state, "vios_label.set_fc_port")
     assert "unknown-port-refused" not in observation["assertions"]
-    assert any(
-        t == "hmc_remove_vios_fc_port_label" and k["port_name"] == network.ABSENT_PORT
-        for t, k in hmc.calls
-    )
+    assert observation["cleanup"] == "failed"
+    assert hmc.mutations()[-1] == "hmc_set_vios_fc_port_label"
+    assert _manual(state)
 
 
 @pytest.mark.asyncio
@@ -1370,20 +1391,10 @@ async def test_a_group_label_someone_else_adds_is_never_removed(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_unformattable_port_still_records_its_manual_recovery(monkeypatch):
+async def test_unformattable_port_is_not_a_label_target(monkeypatch):
     hmc = FakeHMC(fc_labels={"fcs0,x": "prod-a"})
-
-    def set_label(kwargs):
-        if kwargs["label"] == "prod-a":
-            return "FAIL", "refused"
-        hmc.fc_labels[kwargs["port_name"]] = kwargs["label"]
-        return "PASS", {}
-
-    hmc._hmc_set_vios_fc_port_label = set_label  # type: ignore[method-assign]
-
-    state = await _run(monkeypatch, hmc)
-
-    assert any("label is not its original" in text for text in _manual(state))
+    await _run(monkeypatch, hmc)
+    assert not set(MUTATIONS[-5:]).intersection(hmc.mutations())
 
 
 @pytest.mark.asyncio
