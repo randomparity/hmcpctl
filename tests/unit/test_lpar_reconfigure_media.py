@@ -788,6 +788,14 @@ def test_root_mapping_conflicting_client_blocks_boot(media, client):
     assert _writes(media) == []
 
 
+def test_root_boot_refuses_a_client_changed_by_url_parsing(media):
+    _provisioned()
+    client = LPAR[:8] + "\t" + LPAR[8:]
+    media.disk_mappings = [_vscsi(2, {"VirtualDisk": {"DiskName": DISK}}, client)]
+    assert _run({"boot": "root_disk"}).outcome == "failed"
+    assert not _writes(media)
+
+
 def test_root_mapping_matches_only_exact_disk_and_valid_client(media):
     _provisioned()
     media.disk_mappings = [
@@ -904,12 +912,33 @@ def test_saved_guard_and_media_preserve_case_but_detect_a_second_owner():
         reconfigure_media.InstallerMedia.from_ledger(SYS, LPAR)
 
 
-def test_duplicate_optical_evidence_keeps_detach_uncertain(media, monkeypatch):
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("client", [LPAR + "\n", LPAR + ";bad", OTHER])
+def test_optical_planning_requires_the_original_client(media, reverse, client):
+    _provisioned()
+    rows = [
+        _vscsi(4, {"VirtualOpticalMedia": {"MediaName": MEDIA}}, client)["Resource"],
+        _vscsi(5, {"VirtualOpticalMedia": {"MediaName": "other.iso"}})["Resource"],
+    ]
+    media.fake.list_optical_mappings = AsyncMock(
+        return_value=rows[::-1] if reverse else rows
+    )
+    assert _run({"installer_media": "detach"}).outcome == "failed"
+    assert not _writes(media)
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "client_link"])
+def test_ambiguous_optical_evidence_keeps_detach_uncertain(media, monkeypatch, fault):
     _provisioned()
 
     async def interrupted(*args, **kwargs):
         media.fake.calls.append("unmount")
-        media.mounted = [MEDIA, MEDIA]
+        if fault == "duplicate":
+            media.mounted = [MEDIA, MEDIA]
+        else:
+            rows = await media.list_optical_mappings(VIOS, LPAR)
+            rows[0]["AssociatedLogicalPartition"]["href"] += "\n"
+            media.fake.list_optical_mappings = AsyncMock(return_value=rows)
         raise HMCError("lost reply")
 
     monkeypatch.setattr(reconfigure_media, "unmount_optical_media", interrupted)

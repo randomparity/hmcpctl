@@ -12,7 +12,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, VALID_UUIDS
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS, VALID_UUIDS
 from unit.test_lpar_reconfigure import ARGS, LPAR, OTHER, SYS, FakeHMC, _effects
 from unit.test_lpar_reconfigure import hmc as base_hmc  # noqa: F401 - a fixture
 
@@ -536,6 +536,7 @@ async def test_disk_classifiers_refuse_plan_without_disk_leg(
             "target",
             "missing",
             "invalid",
+            "client_link",
             "missing_id",
             "duplicate",
             "foreign",
@@ -583,6 +584,8 @@ def test_resume_keeps_uncertain_mapping_on_inconclusive_inventory(
             del target["AssociatedLogicalPartition"]
         elif fault == "invalid":
             target["AssociatedLogicalPartition"]["href"] = "/LogicalPartition/bad"
+        elif fault == "client_link":
+            target["AssociatedLogicalPartition"]["href"] += "\n"
         elif fault == "unreadable":
             del target["Storage"]
             del target["ServerAdapter"]["AdapterName"]
@@ -682,9 +685,11 @@ def _pool(row, name):
     }
 
 
-@pytest.mark.parametrize("fault", ["truncated", "conflict", "empty_link"])
+@pytest.mark.parametrize(
+    "fault", ["truncated", "conflict", "empty_link", "client_link"]
+)
 @pytest.mark.parametrize("stage", ["plan", "write"])
-def test_detach_refuses_inconsistent_group_evidence(hmc, fault, stage):
+def test_detach_refuses_inconsistent_mapping_links(hmc, fault, stage):
     hmc.state = "not activated"
     original = hmc.list_storage_mappings
     calls = 0
@@ -694,7 +699,10 @@ def test_detach_refuses_inconsistent_group_evidence(hmc, fault, stage):
         calls += 1
         rows = await original(vios)
         if stage == "plan" or calls > 1:
-            _contradictory_groups(rows[0]["Resource"], "root1", fault)
+            if fault == "client_link":
+                rows[0]["Resource"]["AssociatedLogicalPartition"]["href"] += ";bad"
+            else:
+                _contradictory_groups(rows[0]["Resource"], "root1", fault)
         return rows
 
     hmc.list_storage_mappings = listing
@@ -789,6 +797,16 @@ def test_mapping_cannot_confirm_absence_for_invalid_clients(client):
         reconfigure._mapping_ids(
             [_mapping("data1", LPAR, "vhost1")], "data1", client, vios_uuid=VIOS
         )
+
+
+@pytest.mark.parametrize("client", INVALID_UUIDS)
+def test_mapping_checks_original_client_segment(client):
+    row = _mapping("data1", LPAR, "vhost1")
+    row["Resource"]["AssociatedLogicalPartition"]["href"] = (
+        f"/LogicalPartition/{client}"
+    )
+    with pytest.raises((HMCError, ValueError)):
+        reconfigure._mapping_ids([row], "data1", MIXED, vios_uuid=VIOS)
 
 
 @pytest.mark.parametrize("container", ["Storage", "TargetDevice"])

@@ -261,20 +261,35 @@ def _child(node: object, name: str) -> object:
     return node.get(name) if isinstance(node, Mapping) else None
 
 
+def mapping_client_key(mapping: Mapping[str, Any]) -> str:
+    """URL parsing can discard control characters and final path parameters."""
+    href = _child(mapping.get("AssociatedLogicalPartition"), "href")
+    if not isinstance(href, str) or not href.isprintable():
+        raise HMCError("Unreadable mapping client link")
+    path = href.partition("#")[0].partition("?")[0]
+    client = mapping_lpar_uuid(mapping)
+    if (
+        not client
+        or not is_uuid(client)
+        or not path.endswith(f"/LogicalPartition/{client}")
+    ):
+        raise HMCError("Invalid mapping client identity")
+    return resource_uuid_key(client)
+
+
 async def _media_paths(
     hmc: HMCClient, vios_uuid: str, lpar_uuid: str, media_name: str
 ) -> list[Mapping[str, Any]]:
     """The partition's optical mappings on *vios_uuid* that hold *media_name*."""
-    return [
-        mapping
-        for mapping in await hmc.list_optical_mappings(vios_uuid, lpar_uuid)
-        if leaf_text(
-            _child(
-                _child(_child(mapping, "Storage"), "VirtualOpticalMedia"), "MediaName"
-            )
-        )
-        == media_name
-    ]
+    wanted = resource_uuid_key(lpar_uuid)
+    paths = []
+    for mapping in await hmc.list_optical_mappings(vios_uuid, lpar_uuid):
+        if mapping_client_key(mapping) != wanted:
+            raise HMCError("Conflicting optical mapping client")
+        medium = _child(_child(mapping, "Storage"), "VirtualOpticalMedia")
+        if leaf_text(_child(medium, "MediaName")) == media_name:
+            paths.append(mapping)
+    return paths
 
 
 async def root_disk_path(
@@ -285,8 +300,7 @@ async def root_disk_path(
     for entry in await hmc.list_storage_mappings(disk["vios_uuid"]):
         resource = entry.get("Resource", entry) if isinstance(entry, Mapping) else None
         if mapped_storage_name(resource, "VirtualDisk") == disk["disk_name"]:
-            client = mapping_lpar_uuid(resource)
-            if resource_uuid_key(client) != resource_uuid_key(lpar_uuid):
+            if mapping_client_key(resource) != resource_uuid_key(lpar_uuid):
                 raise OperationFailed(
                     "Conflicting root disk client. Nothing was written."
                 )

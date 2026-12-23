@@ -82,6 +82,7 @@ from .media import (
     MissingProvisionEvidence,
     boot_classifier,
     boot_write,
+    mapping_client_key,
     media_classifier,
     media_write,
     observed,
@@ -837,7 +838,7 @@ def _mapping_ids(
         _check_mapping_links(
             resource["Storage"]["VirtualDisk"], name, vios_uuid, vg_uuid
         )
-        client = resource_uuid_key(found.lpar_uuid)
+        client = mapping_client_key(resource)
         if client != wanted:
             foreign = True
             continue
