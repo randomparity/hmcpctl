@@ -3149,10 +3149,13 @@ def test_label_foreign_with_failed_read(label_run):
     recover(2, "Disputed ST9 label owners")
 
 
-def test_label_independent_scan(label_run, monkeypatch):
+@pytest.mark.parametrize(
+    "owner", ["hmc_get_system", "hmc_get_lpar (label owners, final)"]
+)
+def test_label_independent_scan(label_run, monkeypatch, owner):
     hmc = FakeHMC()
     _, saved, recover = label_run(hmc)
-    _failed(saved["hmc_get_lpar (label owners, final)"])
+    _failed(saved[owner])
     hmc.groups.add("hmcl-orphan")
     monkeypatch.setattr(hmc, "_" + _GROUPS, lambda args: ("FAIL", None))
     recover(2, "hmcl-orphan", "vFC group label left")
@@ -3177,8 +3180,8 @@ def test_label_current_port_unreadable(label_run, monkeypatch):
     recover(2, VIOS, PRE_EXISTING_GROUP, "ports")
 
 
-@pytest.mark.parametrize("saved_only", [True, False, None])
-def test_label_member(label_run, saved_only):
+@pytest.fixture
+def two_vios():
     hmc = FakeHMC()
     feed = hmc._hmc_list_vios
 
@@ -3189,7 +3192,37 @@ def test_label_member(label_run, saved_only):
         return status, data
 
     hmc._hmc_list_vios = both
-    _, saved, recover = label_run(hmc)
+    return hmc
+
+
+@pytest.mark.parametrize("case", ["loss", "disputed", "prefix"])
+def test_label_group_clues(label_run, two_vios, case):
+    name = "hmcl-existing" if case == "prefix" else PRE_EXISTING_GROUP
+    two_vios.groups = {name}
+    read = two_vios._hmc_list_vios_vfc_group_labels
+
+    def details(args):
+        status, rows = read(args)
+        for row in rows:
+            if row["name"] == name:
+                row["vios"] = "vios-B/2"
+        return status, rows
+
+    two_vios._hmc_list_vios_vfc_group_labels = details
+    _, _, recover = label_run(two_vios)
+    if case != "prefix":
+        two_vios.groups.clear()
+    if case == "disputed":
+        two_vios.other_groups = (f"{name},vfc",)
+        assert "STRANDED" not in recover(2, VIOS, "vios-B", name)
+    else:
+        recover(1, VIOS, "vios-B", name, "STRANDED")
+    assert sum(tool == _GROUPS for tool, _ in two_vios.calls) == 1
+
+
+@pytest.mark.parametrize("saved_only", [True, False, None])
+def test_label_member(label_run, saved_only, two_vios):
+    _, saved, recover = label_run(two_vios)
     if saved_only is None:
         recover(0, "CLEAN")
         return
@@ -3305,4 +3338,6 @@ def test_label_current_name_dispute(label_run):
     hmc.groups.clear()
     output = recover(2, VIOS, PRE_EXISTING_GROUP, "other")
     assert output.count("STRANDED") == 1
-    assert "groups 'other'" not in output
+    findings, _, clues = output.partition("NOT READ")
+    assert PRE_EXISTING_GROUP in findings and "other" in clues
+    assert "groups 'other'" not in findings

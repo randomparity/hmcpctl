@@ -149,6 +149,11 @@ class Inventory:
     groups: labels.Rows | None = None
     names: set[str] | None = None
 
+    def disputed_names(self) -> set[str]:
+        if self.groups is None or self.names is None:
+            return set()
+        return self.names ^ self.groups.keys()
+
 
 def _lines(data):
     if not isinstance(data, list) or not all(isinstance(s, str) for s in data):
@@ -179,14 +184,8 @@ def _inventory(data, owners, mapping, phase, unreadable):
             setattr(result, key, check())
         except (TypeError, ValueError):
             unreadable.append(f"Inspect {mapping['vios']!r} {phase} {key}")
-    if result.groups is not None:
-        keys = set(result.groups)
-        if result.names is None:
-            result.names = keys
-        elif difference := keys ^ result.names:
-            unreadable.append(
-                f"Inspect {mapping['vios']!r} {phase} groups {sorted(difference)}"
-            )
+    if result.groups is not None and result.names is None:
+        result.names = set(result.groups)
     return result
 
 
@@ -250,14 +249,12 @@ def _differences(before: Inventory, after: Inventory):
             )
     if before.names is not None and after.names is not None:
         names = before.names ^ after.names
-        for stage in (before, after):
-            if stage.groups is not None and stage.names is not None:
-                names -= stage.names ^ stage.groups.keys()
+        names -= before.disputed_names() | after.disputed_names()
         changed.update(("groups", key) for key in names)
     return changed
 
 
-def _compare(vios, saved, fresh, findings, unreadable, *, owners):
+def _compare(vios, saved, fresh, findings, unreadable, prefix, *, owners):
     baseline = saved.get("baseline", Inventory())
     final = saved.get("final", Inventory())
     if not {"baseline", "final"} <= saved.keys():
@@ -267,13 +264,17 @@ def _compare(vios, saved, fresh, findings, unreadable, *, owners):
         known = {name: str(n) for n, name in owners.server_names.items()}
         members = {
             name
-            for stage in (baseline, final, fresh)
+            for stage in (*saved.values(), fresh)
             if kind == "groups" and stage.groups and key in stage.groups
             for name in labels._members(stage.groups[key], known)
         }
         detail = f"serving VIOS {vios!r} {kind} {key!r}"
         return f"{detail} observed members {sorted(members)}" if members else detail
 
+    _prefix(findings, prefix, describe)
+    for phase, stage in (*saved.items(), ("current", fresh)):
+        for key in sorted(stage.disputed_names()):
+            unreadable.append(f"Inspect {phase} {describe('groups', key)}")
     current = _differences(baseline, fresh)
     for kind, key in sorted(current):
         findings.append(
@@ -290,7 +291,7 @@ def _compare(vios, saved, fresh, findings, unreadable, *, owners):
         unreadable.append(f"Inspect {describe(kind, key)} against saved observations")
 
 
-async def _scan(call, inputs, findings):
+async def _scan(call, inputs):
     system = inputs.system_name
     status, rows = await call(_GROUPS, system_name_or_uuid=system)
     groups = rows if status == "PASS" and isinstance(rows, list) else None
@@ -307,30 +308,37 @@ async def _scan(call, inputs, findings):
                 for row in network._csv_rows(text, "name,resource") or []
                 if row["resource"] == "vfc"
             )
-    if left := sorted(n for n in names if n.startswith(network.LABEL_PREFIX)):
+    left = sorted(n for n in names if n.startswith(network.LABEL_PREFIX))
+    return {"groups": groups, "names": text}, left
+
+
+def _prefix(findings, left, describe=None):
+    if left:
+        detail = (
+            ", ".join(describe("groups", n) for n in left) if describe else str(left)
+        )
         findings.append(
             Finding(
                 "vFC group label left",
-                f"{left} carry the run's prefix",
+                f"Run prefix on {detail}",
                 "Inspect group names and membership on the managed system.",
             )
         )
-    return {"groups": groups, "names": text}
 
 
 async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable):
-    data = await _scan(call, inputs, findings)
+    data, prefix = await _scan(call, inputs)
     if not inputs.stages:
-        return
+        return _prefix(findings, prefix)
     if not mappings or not mappings[0]:
         unreadable.append("Missing original ST9 label mapping")
-        return
+        return _prefix(findings, prefix)
     first = mappings[0]
     try:
         original = _original(inputs)
     except ValueError:
         unreadable.append("Disputed original ST9 label owners")
-        return
+        return _prefix(findings, prefix)
     saved = _saved(inputs, original, [m for m in mappings if m], unreadable)
     fresh = Inventory()
     try:
@@ -348,4 +356,4 @@ async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable
         )
     else:
         fresh = _inventory(data, owners, mapping, "current", unreadable)
-    _compare(first["vios"], saved, fresh, findings, unreadable, owners=original)
+    _compare(first["vios"], saved, fresh, findings, unreadable, prefix, owners=original)
