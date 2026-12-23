@@ -188,6 +188,7 @@ class Owners:
     number: int
     servers: dict[int, str]
     owner_ids: set[str]
+    server_names: dict[int, str]
 
 
 def _entry(
@@ -274,6 +275,7 @@ def owners(
     names: set[str] = set()
     by_number: dict[int, str] = {}
     servers: dict[int, str] = {}
+    server_names: dict[int, str] = {}
     selected = None
     for kind, data in ((CLIENT, lpars), (VIOS, vioses)):
         for row in _members(data):
@@ -288,13 +290,20 @@ def owners(
             by_number[number] = identity
             if kind == VIOS:
                 servers[number] = identity
+                server_names[number] = name
             elif name == client:
                 _inactive(fields)
                 selected = number
     if selected is None:
         raise ValueError("REST client absent from scoped inventory")
     return Owners(
-        system_name, system, by_number[selected], selected, servers, identities
+        system_name,
+        system,
+        by_number[selected],
+        selected,
+        servers,
+        identities,
+        server_names,
     )
 
 
