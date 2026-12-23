@@ -283,8 +283,6 @@ async def test_complete(mock_hmc, method, family, media):
 
 @pytest.mark.parametrize("method,body", [("GET", True), ("PUT", True), ("PUT", False)])
 async def test_original_evidence(mock_hmc, method, family, body):
-    from hmcpctl.client import _network_response as boundary
-
     xml = FEED + _entry(family) + "</feed>" if body else ""
     first, second, third = ("/" + value for value in (MEMBER, MIXED, PARENT))
     headers = [
@@ -293,9 +291,9 @@ async def test_original_evidence(mock_hmc, method, family, body):
         ("Content-Location", third),
     ]
     response = httpx.Response(200, headers=headers, content=xml)
-    with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
-        await _call(mock_hmc, method, family, response)
-    raw, root, *_ = validate.call_args.args
+    raw, root = await _check_layers(
+        mock_hmc, method, family, response, link_valid=True, valid=False
+    )
     assert raw.request.method == method and PARENT in raw.request.url.path
     assert raw.headers.get_list("location") == [first, second]
     assert raw.headers["content-location"] == third
@@ -586,6 +584,26 @@ async def test_empty_xml_reference(mock_hmc, family, method, source):
         await _call(mock_hmc, method, family, _uri_response(family, source, ""))
 
 
+async def _check_layers(router, method, family, reply, *, link_valid, valid):
+    from hmcpctl.client import _network_response as boundary
+
+    with patch.object(boundary, "_validate", wraps=boundary._validate) as validate:
+        await _check_reply(router, method, family, reply, valid)
+    raw, root, kind = validate.call_args.args
+
+    def check_links():
+        refs = boundary._references(raw, root)
+        links = boundary.observations(root, refs, kind, method)
+        boundary.check_agreement(links, kind)
+
+    if link_valid:
+        check_links()
+    else:
+        with pytest.raises(ValueError):
+            check_links()
+    return raw, root
+
+
 async def _check_reply(router, method, family, reply, valid):
     from hmcpctl.client import _network_response as boundary
 
@@ -771,7 +789,7 @@ async def test_collection_context(mock_hmc, family, suffix, full):
 async def test_empty_put_links(mock_hmc, family, header, value):
     reply = httpx.Response(201, headers=[(header, MEMBER), (header, value)])
     valid = value == MEMBER or (value.startswith("?") and header == "Content-Location")
-    await _check_reply(mock_hmc, "PUT", family, reply, valid)
+    await _check_layers(mock_hmc, "PUT", family, reply, link_valid=valid, valid=False)
 
 
 @pytest.mark.parametrize("source", ["feed", "entry", "switch"])
@@ -910,7 +928,10 @@ async def test_member_owner_across_links(
     feed = declarations["feed"]
     body = FEED + (feed + entry if first else entry + feed) + "</feed>"
     reply = httpx.Response(200, headers=headers, text=body)
-    await _check_reply(mock_hmc, method, family, reply, valid)
+    matches = not headers or member != VALID_UUIDS[-1]
+    await _check_layers(
+        mock_hmc, method, family, reply, link_valid=valid, valid=valid and matches
+    )
 
 
 @pytest.mark.parametrize("first", [True, False])
