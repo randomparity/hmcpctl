@@ -15,6 +15,11 @@ from .common import UOM_NS, document_envelope
 
 StorageKind = Literal["PhysicalVolume", "VirtualDisk"]
 STORAGE_KINDS = frozenset(get_args(StorageKind))
+MAPPING_NAME_FIELDS = {
+    "VirtualDisk": "DiskName",
+    "PhysicalVolume": "VolumeName",
+    "VirtualOpticalMedia": "MediaName",
+}
 VIRTUAL_DISK_NAME_MAX = 15
 
 
