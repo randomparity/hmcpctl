@@ -12,12 +12,17 @@ from hmcpctl.client import inventory, mapping_inventory
 from hmcpctl.client.client_factory import client_from_env
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
-from hmcpctl.documents.storage import checked_storage_selector, storage_mapping_id
+from hmcpctl.documents.storage import (
+    MAPPING_NAME_FIELDS,
+    checked_storage_selector,
+    storage_mapping_id,
+)
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage.resources import storage_partition
 
 BASELINE = "ST9 vSCSI mappings (baseline)"
 AFTER = "ST9 vSCSI mappings (after delete)"
+_NAME_FIELDS = MAPPING_NAME_FIELDS | {"LogicalUnit": "UnitName"}
 
 
 def _number(value: str) -> int:
@@ -328,8 +333,11 @@ async def read_all(system: str, uuid: str, server_id: int) -> dict[str, Any]:
                 continue
             target = _record_target(element, mapping, mappings, uuid)
             # Parsing strips the name, so compare it with the text the HMC sent.
-            backing = element.find("{*}Storage/*")
-            if backing is not None and target["name"] not in [n.text for n in backing]:
+            field = _NAME_FIELDS.get(str(target["kind"]))
+            if (
+                field
+                and element.findtext(f"{{*}}Storage/*/{{*}}{field}") != target["name"]
+            ):
                 raise ValueError("Inexact backing name")
             device = element.findtext("{*}TargetDevice/*/{*}TargetName")
             target.update(client=client, device=device)

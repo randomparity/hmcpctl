@@ -96,6 +96,12 @@ def pool(row, name="pool_lu"):
     put(row, "{*}ServerAdapter/{*}BackingDeviceName", name.strip())
 
 
+def masked_pool(row):
+    """A second field holds the unpadded name."""
+    pool(row, " pool_lu")
+    put(row, "{*}Storage/*/{*}DiskLabel", "pool_lu")
+
+
 def tape(row):
     unit = row.find("{*}Storage/{*}VirtualDisk")
     retag(unit.find("{*}DiskName"), "TapeName")
@@ -250,6 +256,7 @@ FAULTS = {
         "linked backing",
     ),
     "padded pool name": (lambda r: pool(r.disk, " pool_lu"), "Inexact"),
+    "masked pool name": (lambda r: masked_pool(r.disk), "Inexact"),
     "no container": (lambda r: r.node.remove(r.group), "VirtualSCSIMappings"),
     "two containers": (lambda r: r.node.append(r.group), "VirtualSCSIMappings"),
     "misplaced row": (lambda r: r.node.append(r.disk), "Misplaced"),
