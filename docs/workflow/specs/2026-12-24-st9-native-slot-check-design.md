@@ -25,8 +25,8 @@ is checked, clients included, because ST9 also takes the used client slot from i
 - An open remote field is `any` or 65535. The shared reader already accepts
   `any`. No capture holds either form, so 65535 as the open number is an
   assumption: it is the highest number the product accepts for a slot. If it is
-  wrong, ST9 stops on a real slot 65535. ST9 picks neither form, because it only
-  takes a slot assigned to its own partition.
+  wrong, ST9 stops on a real slot 65535. ST9 never picks a slot open to any
+  partition. It can pick one assigned to its own partition whose remote slot is open.
 - A local slot occurs once, and a partition has one name and one ID. This is
   the shared reader's existing consistency rule.
 - Two rows compete when they name the same remote endpoint, both fields closed,

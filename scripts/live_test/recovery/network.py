@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.errors import HMCError
-from live_test import network_mappings, network_rest
+from live_test import network_mappings, network_native, network_rest
 from live_test.arms import network
+from live_test.observation import CallFailure
 
 from . import network_labels
 from .common import Finding, StateUnreadable
@@ -28,6 +31,8 @@ class NetworkInputs:
     stages: dict[str, dict]
     mapping_reads: tuple[dict, ...] = ()
     rest_reads: tuple[dict, ...] = ()
+    #: The rows that hold, or name, one of the run's native slot listings.
+    native_reads: tuple[dict, ...] = ()
 
 
 _SYSTEM = "hmc_get_system"
@@ -67,6 +72,59 @@ def _rest_observation(row: Any) -> bool:
     return row.get("status") == "PASS" and (
         tool in _ADDS or _storage_kind(tool) is not None
     )
+
+
+_READS = "baseline|after delete|final"
+_LABEL_READS = (
+    "baseline|before remove|final|after "
+    "(?:set|absent port|remove|restore|create|duplicate|rename|group remove)"
+)
+#: The titles ST9 records its native listings under.
+_NATIVE_TITLES = {
+    network_rest.SCSI: re.compile(
+        r"hmc_run_command \(vSCSI adapters, "
+        rf"(?:serving VIOS|{_READS}|label owners, (?:{_LABEL_READS}))\)"
+    ),
+    network_rest.FC: re.compile(rf"hmc_list_fc_ports \(vFC adapters, (?:{_READS})\)"),
+}
+#: One line of a native vSCSI listing, whatever its numbers hold.
+_SCSI_LINE = re.compile(
+    r"^[^,\n]*,[^,\n]*,[^,\n]*,(?:client|server),[^,\n]*,[^,\n]*$", re.MULTILINE
+)
+#: RunState.record cuts text at this length.
+_TEXT_LIMIT = 2000
+
+
+def _native_kind(row: dict) -> str | None:
+    """The adapter type a native row lists, or None when its label is malformed."""
+    title = row.get("tool")
+    if type(row.get("subtask")) is not int or row["subtask"] != network.SUBTASK:
+        return None
+    for kind, titles in _NATIVE_TITLES.items():
+        if isinstance(title, str) and titles.fullmatch(title):
+            return kind
+    return None
+
+
+def _holds_native_rows(data: Any) -> bool:
+    return any(
+        "remote_slot_num" in item
+        if isinstance(item, dict)
+        else isinstance(item, str) and _SCSI_LINE.search(item) is not None
+        for item in (data if isinstance(data, list) else [data])
+    )
+
+
+def _native_observation(row: Any) -> bool:
+    if not isinstance(row, dict):
+        return False
+    title = str(row.get("tool"))
+    if "(vSCSI adapter" in title or "(vFC adapter" in title:
+        return True
+    subtask = row.get("subtask")
+    if type(subtask) is int and subtask != network.SUBTASK:
+        return False
+    return "hmc_list_fc_ports" in title or _holds_native_rows(row.get("data"))
 
 
 def _baseline_row(rows: list[Any], tool: str) -> Any:
@@ -117,6 +175,8 @@ def network_inputs_from_document(
         and row.get("tool") in (network_mappings.BASELINE, network_mappings.AFTER)
     )
     rest_reads = tuple(row for row in rows if _rest_observation(row))
+    native_reads = tuple(row for row in rows if _native_observation(row))
+    evidence = evidence or native_reads
     if (
         network.SUBTASK not in subtasks
         or not isinstance(config, dict)
@@ -133,6 +193,7 @@ def network_inputs_from_document(
                 stages,
                 mapping_reads=mapping_reads,
                 rest_reads=rest_reads,
+                native_reads=native_reads,
             )
         return None
     adapters = {
@@ -160,18 +221,28 @@ def network_inputs_from_document(
         stages,
         mapping_reads,
         rest_reads,
+        native_reads,
     )
 
 
 async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     """A network on the test VLAN, adapters and labels off ST9's baselines."""
-    if inputs.mapping_reads and not inputs.system_name:
-        raise StateUnreadable("Invalid ST9 mapping result envelope")
-    if inputs.rest_reads and not inputs.system_name:
-        raise StateUnreadable("Invalid ST9 REST result envelope")
     if not inputs.system_name:
-        raise StateUnreadable("Invalid ST9 label result envelope")
-    unreadable = []
+        kind = "mapping" if inputs.mapping_reads else "REST"
+        if not (inputs.mapping_reads or inputs.rest_reads):
+            kind = "label" if inputs.stages or not inputs.native_reads else "native"
+        problems = [f"Invalid ST9 {kind} result envelope", *_saved_native(inputs)]
+        raise StateUnreadable("; ".join(problems))
+    listing = _scsi_listing(inputs.system_name)
+    scsi_replies: list[tuple[str, Any]] = []
+
+    async def keep_scsi_reply(tool, **arguments):
+        reply = await call(tool, **arguments)
+        if arguments.get("cmd") == listing:
+            scsi_replies.append(reply)
+        return reply
+
+    unreadable: list[str] = []
     try:
         findings = await _network_inventory(call, inputs)
     except StateUnreadable as error:
@@ -188,7 +259,7 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     except StateUnreadable as error:
         unreadable.append(str(error))
     await network_labels.check(
-        call,
+        keep_scsi_reply,
         inputs,
         owners,
         mapping,
@@ -196,9 +267,126 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         findings=findings,
         unreadable=unreadable,
     )
+    await _check_native(call, inputs, unreadable, scsi_replies)
     if unreadable:
         raise StateUnreadable("; ".join(unreadable), findings)
     return findings
+
+
+def _scsi_listing(system: str) -> str:
+    return (
+        "lshwres -r virtualio --rsubtype scsi --level lpar "
+        f"-m {shlex.quote(system)} -F {network._SCSI_FIELDS}"
+    )
+
+
+def _listing_read(kind: str, status: object, data: object) -> bool:
+    """Whether a native listing was read. Raises BadListing when it is bad."""
+    if status == "FAIL" and isinstance(data, str):
+        if network_native.refused(data):
+            raise network_native.BadListing(data[-80:])
+        if _holds_native_rows(data):
+            raise network_native.BadListing("a failed read that holds rows")
+        return False
+    if status != "PASS":
+        raise network_native.BadListing(f"unusable status {str(status)[:20]!r}")
+    if kind == network_rest.SCSI:
+        text = _joined(data) if isinstance(data, list) else data
+        data = (
+            network._csv_rows(text, network._SCSI_FIELDS)
+            if isinstance(text, str)
+            else None
+        )
+    network_native.checked(data)
+    return True
+
+
+def _joined(lines: list) -> str | None:
+    return "".join(lines) if all(isinstance(line, str) for line in lines) else None
+
+
+def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
+    """What is wrong with each saved native row, by the check the arm makes."""
+    whole = [
+        text
+        for row in inputs.native_reads
+        if _native_kind(row) == network_rest.SCSI and isinstance(row.get("data"), list)
+        if (text := _joined(row["data"])) is not None
+    ]
+    whole.extend(fresh)
+    problems = []
+    for row in inputs.native_reads:
+        kind, status, data = _native_kind(row), row.get("status"), row.get("data")
+        try:
+            if kind is None:
+                raise network_native.BadListing("malformed tool label or subtask")
+            if (
+                kind == network_rest.SCSI
+                and status == "PASS"
+                and isinstance(data, str)
+                and len(data) >= _TEXT_LIMIT
+            ):
+                data = next((text for text in whole if text.startswith(data)), None)
+                if data is None:
+                    raise network_native.BadListing(
+                        "cut by the recorder, no matching whole copy"
+                    )
+            _listing_read(kind, status, data)
+        except network_native.BadListing as error:
+            number = inputs.history.index(row) + 1
+            title = str(row.get("tool"))[:80]
+            problems.append(f"Inspect saved result {number} {title!r}: {error}")
+    return problems
+
+
+def _never_listed(inputs: NetworkInputs, kind: str) -> bool:
+    """ST9 could not list this kind either, and REST covers the partition's own."""
+    statuses = [
+        row.get("status") for row in inputs.native_reads if _native_kind(row) == kind
+    ]
+    return bool(statuses) and set(statuses) == {"FAIL"} and kind in inputs.adapters
+
+
+async def _check_native(
+    call,
+    inputs: NetworkInputs,
+    unreadable: list[str],
+    scsi_replies: list[tuple[str, Any]],
+) -> None:
+    """Check every saved native row and one fresh listing of each kind."""
+    if not inputs.native_reads:
+        return
+    system = inputs.system_name
+    if not network_labels._selector(system):
+        unreadable.extend(_saved_native(inputs))
+        unreadable.append("Cannot list native adapters: unusable system name")
+        return
+    if not scsi_replies:
+        scsi_replies = [await call("hmc_run_command", cmd=_scsi_listing(system))]
+    status, text = scsi_replies[-1]
+    whole = [text] if status == "PASS" and isinstance(text, str) else []
+    unreadable.extend(_saved_native(inputs, *whole))
+    replies = {
+        network_rest.SCSI: ("fresh vSCSI listing", scsi_replies[-1]),
+        network_rest.FC: (
+            "fresh vFC listing",
+            await call("hmc_list_fc_ports", system_name_or_uuid=system),
+        ),
+    }
+    unavailable = []
+    for kind, (name, (status, data)) in replies.items():
+        if status == "FAIL":
+            data = data.message if isinstance(data, CallFailure) else str(data)
+        try:
+            if not _listing_read(kind, status, data):
+                unavailable.append((kind, name))
+        except network_native.BadListing as error:
+            unreadable.append(
+                f"Inspect the native adapter slots on the HMC: {name}: {error}"
+            )
+    for kind, name in unavailable:
+        if unreadable or not _never_listed(inputs, kind):
+            unreadable.append(f"Could not read the {name}")
 
 
 def _saved_owners(inputs: NetworkInputs, system: str, lpars: object, vioses: object):
