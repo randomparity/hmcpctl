@@ -41,7 +41,7 @@ Everything else follows from the steps reached:
 | call, eight readback rows | each step up to the first not reached | above |
 | set summary | always | `label-set`: step 1, `unknown-port-refused`: step 2, `labels-equal-baseline` and cleanup: restored |
 | remove summary | step 2 reached | `label-removed`: step 3, `labels-equal-baseline` and cleanup: restored |
-| group rows | restored, and only then | start with the group create; no port row among them |
+| group rows | restored, and only then | start with the group create; no port write, port summary or port-step readback among them |
 | eight final reads, two comparisons | always | each comparison agrees with the saved inventories |
 | warning, stop row | not restored, group summary failed, or final differs from baseline | the arm's exact warning |
 
@@ -52,6 +52,7 @@ one `NOT READ` message and exit 2.
 ### Replies
 
 - PASS with no note is a success. On the absent-port step it means the probe was accepted.
+  Its payload is not read, because the readback decides.
 - PASS with `device refused probe` is valid on the absent-port step only, and only when
   its text is the refusal that the arm accepts for this system, VIOS, `T` and `fcs9999`.
   The recorder redacts host names, so the expected text is redacted before comparing.
@@ -68,8 +69,9 @@ network rows prove the run's tag, it must be the same.
 ## Exit codes after a port write
 
 - **0:** the rows match the table, the port is restored, and the current inventory equals
-  the baseline.
-- **1:** the rows match the table and the current inventory differs from the baseline. If
+  the baseline. The final read must equal it too.
+- **1:** the rows match the table and the current inventory differs from the baseline. The
+  final read must show no difference that the current read lacks. If
   the port was not restored, the last readback, the final read and the current read must
   also hold the same ports, with the written port off its original.
 - **2:** anything else. That includes a first write that the HMC refused without effect:
@@ -121,7 +123,8 @@ Each history is made by the scripted arm, alone and after ST2, and judged by the
 of `main()`.
 
 - C1: a clean run gives 0 with an empty and a non-empty original. Removing, repeating or
-  altering any one port label row of those runs gives 2.
+  altering the title, subtask, status, result, note or readback content of any one port
+  label row of those runs gives 2.
 - C2: the refusal note on any other port write, or without the refusal text, gives 2.
 - C3: each step refused, ineffective or accepted unexpectedly gives 1 when a label is left
   and 2 when none is; with one read contradicted it gives 2. A rejected dispatch gives 2.
