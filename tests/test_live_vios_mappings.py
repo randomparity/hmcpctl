@@ -102,6 +102,15 @@ def masked_pool(row):
     put(row, "{*}Storage/*/{*}DiskLabel", "pool_lu")
 
 
+def physical(row, name):
+    unit = row.find("{*}Storage/{*}VirtualDisk")
+    retag(unit.find("{*}DiskName"), "VolumeName")
+    retag(unit, "PhysicalVolume")
+    retag(row.find("{*}TargetDevice/*"), "PhysicalVolumeVirtualTargetDevice")
+    put(row, "{*}Storage/*/{*}VolumeName", name)
+    put(row, "{*}ServerAdapter/{*}BackingDeviceName", name.strip())
+
+
 def tape(row):
     unit = row.find("{*}Storage/{*}VirtualDisk")
     retag(unit.find("{*}DiskName"), "TapeName")
@@ -256,6 +265,7 @@ FAULTS = {
         "linked backing",
     ),
     "padded pool name": (lambda r: pool(r.disk, " pool_lu"), "Inexact"),
+    "padded volume name": (lambda r: physical(r.disk, " hdisk9"), "Inexact"),
     "masked pool name": (lambda r: masked_pool(r.disk), "Inexact"),
     "no container": (lambda r: r.node.remove(r.group), "VirtualSCSIMappings"),
     "two containers": (lambda r: r.node.append(r.group), "VirtualSCSIMappings"),
