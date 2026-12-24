@@ -382,6 +382,14 @@ def test_adapter_absence_needs_a_complete_agreeing_inventory(fault):
     assert "sekret" not in verdict.reason
 
 
+def test_unlisted_partition_leaves_the_adapter_open_without_naming_it():
+    hmc = _client()
+    hmc.list_logical_partitions.return_value = []
+    verdict = _classify_adapter(hmc, _GONE)
+    assert verdict.status == "needs_attention"
+    assert verdict.reason == "the guarded partition could not be verified"
+
+
 def test_unknown_partition_number_cannot_confirm_an_adapter_owner():
     hmc = _client()
     row: dict[str, Any] = _lpar()

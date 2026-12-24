@@ -406,9 +406,15 @@ def decommission_classifiers(
             return Classification("needs_attention", reason="unverified adapter target")
         system_uuid, lpar_uuid = ctx.partition
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            _, _, number, _ = await _decommission_partition(
-                hmc, system_uuid, lpar_uuid, require_body=True
-            )
+            try:
+                _, _, number, _ = await _decommission_partition(
+                    hmc, system_uuid, lpar_uuid, require_body=True
+                )
+            except ValueError:
+                return Classification(
+                    "needs_attention",
+                    reason="the guarded partition could not be verified",
+                )
             try:
                 listed = await _inventory_adapters(hmc, lpar_uuid, number)
             except ValueError as exc:
