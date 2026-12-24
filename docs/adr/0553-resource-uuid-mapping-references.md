@@ -21,7 +21,8 @@ plan, clean up and replay from it. A mapping ID is an adapter and target name pa
 2. A backing element may hold one link, to its volume group on the VIOS that was read.
    Any other link refuses the VIOS before mappings are filtered by kind or name.
 3. A server adapter without a client, target or storage is not a mapping. It has no
-   effect on the unmap or on cleanup.
+   effect on the unmap or on cleanup, unless its slots contradict another adapter's.
+   The checked reader then refuses the VIOS.
 4. An unmap is confirmed only when its mapping ID is absent. If another client now holds
    the ID, the unmap needs attention.
 5. If an unmap is recorded as applied and its mapping is listed again for the same

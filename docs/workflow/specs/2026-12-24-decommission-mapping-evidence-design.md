@@ -49,11 +49,12 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   The operation pauses. A VIOS refused on a resume also stays visible in the result's
   warnings.
 - C6. An unloaded optical mapping is still detached. A server adapter that serves no
-  client is not a mapping and no longer blocks. The captures `rest-vios-groups-comma` and
-  `rest-vios-groups-comma-v11r2` are accepted in both modes, and `rest-vios-scsi-mapping`,
-  `-unmapped-adapter` and `-replace-storage`, which hold no fibre channel group, for a
-  worker and at the narrower query they were taken with. The last needs distinct adapter
-  IDs, which redaction merged. The 13 mapping rows leave `scripts/resource_uuid_sites.tsv`.
+  client is not a mapping and no longer blocks, unless its slots contradict another
+  adapter's. The captures `rest-vios-groups-comma` and `rest-vios-groups-comma-v11r2`
+  are accepted in both modes, and `rest-vios-scsi-mapping`, `-unmapped-adapter` and
+  `-replace-storage`, which hold no fibre channel group, for a worker and at the
+  narrower query they were taken with. The last needs distinct adapter IDs, which
+  redaction merged. The 13 mapping rows leave `scripts/resource_uuid_sites.tsv`.
 
 ## Failure model
 
