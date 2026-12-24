@@ -418,6 +418,8 @@ async def test_a_volume_group_that_changes_after_the_extend_stops_the_delete(
     assert state.artifacts.storage_disk_name == RUN_DISK
     assert _observation(state, "storage.extend_disk")["cleanup"] == "failed"
     _assert_inspection_only(state)
+    # The configured name now lists another group, so the advice names the first one.
+    assert f"in volume group {VG} on VIOS {VIOS}" in _manual(state)[0]["note"]
 
 
 @pytest.mark.asyncio
@@ -437,6 +439,18 @@ async def test_a_restored_name_that_may_exist_stops_the_arm(monkeypatch, fault):
     (note,) = _skips(state)
     assert "inspect only" in note
     assert "remove it" not in note
+
+
+@pytest.mark.asyncio
+async def test_a_restored_name_is_escaped_in_the_advice(monkeypatch):
+    state, hmc = _state(monkeypatch)
+    state.artifacts.storage_disk_name = "hpctl\n\x1b[2Kforged"
+    hmc.listing_faults = {1: "failed"}
+
+    await _run(state)
+
+    (note,) = _skips(state)
+    assert note.isprintable()
 
 
 @pytest.mark.asyncio

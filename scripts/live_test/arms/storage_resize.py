@@ -117,7 +117,7 @@ class _Resize(_Scenario):
             self.config.system_name, self.vios_id, self.config.vdisk_volume_group_name
         )
         return (
-            f"inspect only: look for {name} with {listing}, run "
+            f"inspect only: look for {name!r} with {listing}, run "
             "scripts/live_test_recovery.py, and verify who created it before any change"
         )
 
@@ -174,7 +174,8 @@ class _Resize(_Scenario):
         if self.vg != vg:
             self.record_extend(*extended, restored=False)
             self.manual(
-                f"the volume group changed after {self.name} was created; not deleted",
+                f"{self.name} was created in volume group {vg} on VIOS {self.vios}, but "
+                f"the configured name now resolves to {self.vg}; not deleted",
                 self.delete_command(self.name),
             )
             return
