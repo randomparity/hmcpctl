@@ -580,15 +580,19 @@ _ENTRY_FIELDS = frozenset(
 )
 
 
+class _AdapterFault(ValueError):
+    """A rule an adapter feed broke, in fixed text that quotes none of the feed."""
+
+
 def _check_adapter_metadata(root: Element) -> None:
     """Refuse Atom children that could hide a resource outside an entry's content."""
     metadata = [child for child in root if child.tag != _ATOM + "entry"]
     if any(child.tag not in {_ATOM + name for name in _FEED_FIELDS} for child in root):
-        raise ValueError("unknown feed child")
+        raise _AdapterFault("unknown feed child")
     entry_tags = {_ATOM + name for name in _ENTRY_FIELDS} | {_UOM + "etag"}
     for entry in root.findall(_ATOM + "entry"):
         if any(child.tag not in entry_tags for child in entry):
-            raise ValueError("unknown entry child")
+            raise _AdapterFault("unknown entry child")
         metadata.extend(child for child in entry if child.tag != _ATOM + "content")
     # Native Atom person fields are metadata, never another resource/entry container.
     person_fields = {_ATOM + name for name in ("name", "uri", "email")}
@@ -598,7 +602,7 @@ def _check_adapter_metadata(root: Element) -> None:
         for descendant in item.iter()
         if descendant is not item
     ):
-        raise ValueError("unsupported metadata descendants")
+        raise _AdapterFault("unsupported metadata descendants")
 
 
 def _check_adapter_pages(root: Element) -> None:
@@ -608,21 +612,27 @@ def _check_adapter_pages(root: Element) -> None:
         for link in root.iter(_ATOM + "link")
         for token in link.get("rel", "").split()
     ):
-        raise ValueError("paginated feed")
+        raise _AdapterFault("paginated feed")
 
 
 def _check_adapter_links(
     element: Element, request: str, expected: Mapping[str, str]
 ) -> None:
     """Refuse a link of any relation that names another partition, kind or adapter."""
+    parent = expected["LogicalPartition"]
     for link in element.findall(_ATOM + "link"):
         path = unquote(urlsplit(urljoin(request, link.get("href", ""))).path)
-        parts = [part for part in path.split("/") if part]
+        # A URN or relative reference names a member without its collection.
+        segments = [part.strip().rpartition(":")[2] for part in path.split("/")]
+        parts = ["", *filter(None, segments)]
         if any(part in _ADAPTER_ORDER and part not in expected for part in parts):
-            raise ValueError("a link names another adapter kind")
+            raise _AdapterFault("a link names another adapter kind")
         for collection, member in pairwise(parts):
-            if expected.get(collection) and member.lower() != expected[collection]:
-                raise ValueError("a link names another partition or adapter")
+            key = resource_uuid_key(member) if is_uuid(member) else None
+            named = expected.get(collection)
+            bare = key is not None and collection.lower() in {"", parent}
+            if (named and key != named) or (bare and key not in expected.values()):
+                raise _AdapterFault("a link names another partition or adapter")
 
 
 def _adapter_uuid(
@@ -637,7 +647,7 @@ def _adapter_uuid(
 
     uuid = entry.findtext(_ATOM + "id") or ""
     if not is_uuid(uuid):
-        raise ValueError("missing its UUID or invalid UUID")
+        raise _AdapterFault("missing its UUID or invalid UUID")
     row = _api_inventory._inventory_entry(entry, node, "AdapterUUID")
     _api_inventory._check_identity(_api_inventory._resource(row), uuid, "AdapterUUID")
     parent, key = resource_uuid_key(lpar_uuid), resource_uuid_key(uuid)
@@ -651,7 +661,7 @@ def _adapter_uuid(
     )
     owner = mapping_inventory._optional(node, "LocalPartitionID")
     if owner is not None and owner != partition_id:
-        raise ValueError("adapter does not match the partition ID")
+        raise _AdapterFault("adapter does not match the partition ID")
     return uuid
 
 
@@ -681,7 +691,8 @@ def _adapter_uuids(
             for entry, node in pairs
         ]
     except (HMCError, *_api_xml._INVALID) as exc:
-        raise ValueError(f"Incomplete {adapter_type} inventory: {exc}") from exc
+        rule = exc if isinstance(exc, _AdapterFault) else "unreadable or conflicting"
+        raise ValueError(f"Incomplete {adapter_type} inventory: {rule}") from exc
 
 
 async def _inventory_adapters(

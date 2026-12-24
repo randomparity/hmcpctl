@@ -378,6 +378,8 @@ def test_adapter_absence_needs_a_complete_agreeing_inventory(fault):
     verdict = _classify_adapter(hmc, _GONE)
     assert verdict.status == "needs_attention"
     assert "Incomplete ClientNetworkAdapter" in verdict.reason
+    assert LPAR_UUID not in verdict.reason
+    assert "sekret" not in verdict.reason
 
 
 def test_unknown_partition_number_cannot_confirm_an_adapter_owner():

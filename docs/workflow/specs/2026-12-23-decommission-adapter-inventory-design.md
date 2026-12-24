@@ -57,7 +57,8 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   - A system that stops operating after the partition read may answer 204. That read
     requires a body and comes immediately before the feeds.
   - An unrecognised but truthful link form is refused, so decommission stops safely.
-  - An adapter effect already recorded as applied is not reread (ADR 0320).
+  - A worker run does not reread an adapter effect already recorded as applied
+    (ADR 0320). The inline facade verifies it again.
 - Covered elsewhere — partition targets (#2432), mappings (#2434), owned storage
   (#2435), final inventory (#2378).
 

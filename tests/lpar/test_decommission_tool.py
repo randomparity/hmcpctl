@@ -2005,6 +2005,12 @@ ADAPTER_FAULTS = {
     "entry edit uuid": _link(
         "entry", "edit", f"/rest/api/uom/ClientNetwork%41dapter/{_FOREIGN}"
     ),
+    "entry edit urn": _link("entry", "edit", f"urn:UUID:{_FOREIGN}"),
+    "entry edit relative": _link("entry", "edit", f"./{_FOREIGN}"),
+    "entry self origin": _link(
+        "entry", "SELF", f"https://other.test{_PARENT}/{_NETWORK}"
+    ),
+    "entry self port": _link("entry", "SELF", "https://hmc.test:sekret/x"),
     "atom id": _content("Metadata/Atom/AtomID", _FOREIGN),
     "adapter uuid": _content("AdapterUUID", _FOREIGN),
     "partition number": _content("LocalPartitionID", "8"),
@@ -2068,6 +2074,7 @@ def agreeing_adapter_evidence(feed):
         _link("entry", "SELF", f"{_PARENT}/{_NETWORK}"),
         _link("entry", "edit", f"/rest/api/uom/{_NETWORK.replace('a2', 'A2')}"),
         _link("entry", "up", _PARENT),
+        _link("entry", "alternate", f"urn:uuid:{_ADAPTER}"),
         _link("feed", "MANAGEMENT_CONSOLE", f"/rest/api/uom/ManagementConsole/{MIXED}"),
     ):
         add(feed)
