@@ -189,6 +189,40 @@ def test_timeout_is_reported_apart_from_a_gate_failure(window, monkeypatch):
         invoke(window, "--dry-run")
 
 
+def test_network_target_keeps_a_release_window_closed(window):
+    root, claims, _, _ = window
+    settings = root / ".env"
+    plain = settings.read_text()
+    target = {
+        "hmc_uuid": "00000000-0000-4000-8000-000000000001",
+        "system_name": "private-system",
+        "system_uuid": "00000000-0000-4000-8000-000000000002",
+        "partition_name": "private-partition",
+        "partition_uuid": "00000000-0000-4000-8000-000000000003",
+        "switch_id": 0,
+        "vlan_id": 3150,
+    }
+    setting = f"LIVE_TEST_NETWORK_TARGET_JSON='{json.dumps(target)}'\n"
+
+    def run(arms, text):
+        plan = json.loads(claims.read_text()) | {"arms": arms}
+        claims.write_text(json.dumps(plan))
+        settings.write_text(text)
+        return invoke(window, "--dry-run")
+
+    refused = run(["round2", "network"], plain + setting)
+    assert (refused.returncode, refused.stdout) == (2, "")
+    assert "Remove LIVE_TEST_NETWORK_TARGET_JSON" in refused.stderr
+    assert "private" not in refused.stderr
+    accepted = run(["round2", "network"], plain)
+    assert accepted.returncode == 0, accepted.stderr
+    without_arm = run(["round2"], plain)
+    assert without_arm.returncode == 0, without_arm.stderr
+    with_setting = run(["round2"], plain + setting)
+    assert with_setting.returncode == 0, with_setting.stderr
+    assert json.loads(with_setting.stdout) == json.loads(without_arm.stdout)
+
+
 def test_st9_release_order(window):
     root, claims, _, _ = window
     plan = json.loads(claims.read_text())
