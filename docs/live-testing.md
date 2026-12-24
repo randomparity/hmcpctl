@@ -796,8 +796,9 @@ every change whatever the call returned, and verifies restoration:
   also qualifies with unchanged group inventory. Other diagnostics fail the probe.
   The adapter and label round trips also need exactly one VIOS with a
   vSCSI server adapter toward the test partition (the serving VIOS); otherwise
-  only the VLAN round trip runs. The test partition also needs an applied current
-  configuration: `lssyscfg -r lpar -F name,state,curr_profile,resource_config` must read
+  only the VLAN round trip runs. A bad vSCSI listing (blank, malformed or
+  contradictory) stops ST9 before the VLAN round trip. The test partition also needs
+  an applied current configuration: `lssyscfg -r lpar -F name,state,curr_profile,resource_config` must read
   `resource_config` `1`. At `0` every adapter add is refused with REST0269, even while
   `curr_profile` names a profile; the ST10 profile restore is one known way to reset it.
   Applying the profile once (`chsyscfg -r lpar -m <system> -o apply -p <partition> -n
@@ -878,6 +879,13 @@ and memberships against the private baseline, final and current observations.
 Check any `hmcl-*` groups separately. Disputed evidence, including a mismatch
 between mapped slots and the serving adapters, gives exit 2. A saved change
 alone does not show current residue. Subtask 2 only reads.
+
+Recovery also checks every native vSCSI and vFC listing that ST9 saved, and one fresh
+listing of each kind, by the rule ST9 uses. A bad one gives exit 2, and the message
+names the saved row or the fresh listing to inspect. A bad saved row keeps that file at
+exit 2 after a repair. The message then also names each fresh listing that is bad or
+could not be read. If ST9 never managed to list the vFC adapters and recovery cannot
+either, recovery relies on the REST comparison and can exit 0 without a message.
 
 ### The vmedia arm
 
@@ -1871,7 +1879,10 @@ first. Before removing an assignment by hand, check who made it:
    PASS and `changed` true. A FAIL row saying the assignment could not be verified,
    or an interrupted run without the row, does not settle it: the port may or may not
    be that run's.
-3. The port's current owner and capacity are the ones that run assigned, and the
+3. That file has no `sriov final inventory check` row for subtask 28 with status PASS.
+   Such a row shows that the earlier run already removed its own port, so a port
+   assigned now is not that run's.
+4. The port's current owner and capacity are the ones that run assigned, and the
    system's administrators confirm that nobody has assigned the port since. The
    owner's name alone is not proof.
 
