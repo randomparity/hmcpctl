@@ -10,9 +10,10 @@ for the one client ST9 selects.
 
 ## Decision
 
-Add `read_all(system, uuid, vios, server_id)` to that module. The operator accepted that it is
-private and costs one GET per use. ST40 already holds the four values, so no lookup read is
-needed. The reply must match all four.
+Add `read_all(system, uuid, server_id)` to that module. The operator accepted that it is private
+and costs one GET per use. A run already saves the system UUID, VIOS UUID and VIOS partition number
+in its artifacts, so no lookup read is needed. The reply must match all three. ST9 also checks the
+VIOS name, which the artifacts do not hold.
 
 ST9's `read` and `read_all` share one function that checks the rows. Only the selection differs.
 `src/hmcpctl/client/mapping_inventory.py` and the public list do not change.
@@ -30,11 +31,11 @@ Any of these raises `HMCError`, and no partial result is returned:
 
 | Evidence | Examples |
 |---|---|
-| Identity | wrong system, VIOS UUID, name or number |
+| Identity | wrong system, VIOS UUID or partition number |
 | Reply | error status, empty body, bad XML, pagination, missing or repeated container, misplaced row |
 | Mapping ID | missing adapter or target name, a `/` in either, an ID or target device seen twice |
 | Client | no client link, the VIOS as its own client, one number for two clients, no number in any row |
-| Slots | the two ends disagree, or two adapters claim one server slot or one client slot |
+| Slots | the two ends disagree, or two adapters claim one server slot or the same slot of one client |
 | Backing | unknown kind, linked backing, names that disagree or carry extra spaces, a disk target without storage |
 
 Client numbers are collected from all rows before slots are compared. A row without a client slot
@@ -90,8 +91,8 @@ accepted and listed in `unmapped`.
 2. Each example in the table is refused with `HMCError` for the expected reason.
 3. A reply is refused when only a row without a client slot links the two conflicting claims. The
    same reply with distinct slots is accepted.
-4. An empty container, an empty optical drive, several targets on one adapter and a reply with only
-   other clients are accepted.
+4. An empty container, an empty optical drive, several targets on one adapter, a reply with only
+   other clients, and different clients that use the same client slot number are accepted.
 5. The existing ST9 tests pass unmodified. A new ST9 case shows that `read` still refuses an
    adapter with no mapping.
 6. The mapping collections in the captured replies are accepted. Those captures hold virtual
