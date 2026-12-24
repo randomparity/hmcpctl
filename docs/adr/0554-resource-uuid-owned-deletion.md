@@ -19,23 +19,25 @@ call returns normally when it finds nothing to remove.
    planning, cleanup and replay. The reply must identify the requested group, contradict
    neither its VIOS nor its system, and hold the item's collection. Anything else is
    unreadable: the item is retained, or the delete stays open.
-2. After a worker's delete returns, the group is read again through that reader. The
-   delete is applied only if the item is gone; otherwise it settles `uncertain`.
+2. A worker's delete is verified by its replay check before it settles, as the facade's
+   already is. It is applied only if the item is gone; otherwise it settles `uncertain`.
 3. Replay checks that the saved key and target agree before it reads, and verifies the
    VIOS under the guarded system before the group. A target that does not agree needs
    attention.
 4. A ledger row that is not this partition's, and has an item's kind and name but an
    unreadable VIOS or group, retains the item as `ledgered_elsewhere`.
 5. Links are checked in their raw form, before a URL parser can drop characters. Direct
-   and system-scoped URIs and URNs are read by the same rule: a named parent must match.
+   and system-scoped URIs and URNs are read by the same rule: a parent they name must match.
 6. Relisted mappings are looked up for every item before cleanup's first write.
 
 ## Consequences
 
 - A worker pauses on group replies it used to accept, and resumes once they are readable.
-- A media delete whose repository has gone or moved stays open. If the repository will
-  not return, the operator checks the image and abandons the operation.
-- Each worker delete costs one more read, and each replayed delete one more VIOS read.
+- A media delete whose repository has gone or moved stays open, and so does one after
+  which the HMC no longer lists the repository's media collection. If that lasts, the
+  operator checks the image and abandons the operation.
+- Each worker delete costs one more VIOS read and group read, and each replayed delete one
+  more VIOS read.
 - Keys, kinds, targets and identities are unchanged, so saved operations still resume.
 
 ## Considered & rejected
@@ -50,5 +52,8 @@ call returns normally when it finds nothing to remove.
   the repository or image is not found.
 - Treat a missing repository as proof that the image is gone. judgment: a moved repository
   gives the same reply for the recorded group.
+- Check only that links are plain text. judgment: the client readers compare the parent
+  links they use, but skip an entry link that names another group or system, so a
+  contradicting reply would pass.
 - Fix the link parsing in the client readers. judgment: it is the root cause, but those
   readers serve every storage command and are outside this change. Reported as follow-up.

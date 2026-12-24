@@ -17,7 +17,7 @@ its write loop, so a mapping it removed for one disk looks relisted for the next
 ## Scope
 
 `decommission/storage.py` reads every group through one checked reader, for planning,
-cleanup, replay and the readback after a worker delete. `provisioning/media.py` keeps one
+cleanup, replay and the check after a delete. `provisioning/media.py` keeps one
 `repository_group`, which all callers use, and the raw link check both modules share. The
 client readers, `decommission/core.py`, effect kinds and the inline delete writers stay as
 they are.
@@ -34,16 +34,17 @@ keys, digests and wire spelling do not change. Offline verification only.
   partition's names it, or has its kind and name but an unreadable VIOS or group. Before a delete, the VIOS detail names the guarded system, and the
   group reply names the requested group and contradicts neither the VIOS nor the system.
 - C2. A raw link is refused, before it is parsed, if it holds whitespace or a
-  non-printable character, literally or percent-encoded in its path. In each remaining
-  link, a `ManagedSystem`, `VirtualIOServer` or `VolumeGroup` segment must be followed by
-  the expected UUID, and a UUID without a resource type before it must be one of the
-  expected ones. This covers direct and system-scoped URIs, URNs and every link relation.
-  It applies to the group reply, to each row of the repository lookup, and, for the
-  system, to the VIOS detail that cleanup reads.
+  non-printable character, literally or percent-encoded in its path. In the
+  links that remain, the segment after `ManagedSystem`, `VirtualIOServer` or `VolumeGroup`
+  must be the expected UUID, and a UUID without a resource type before it must be one of
+  the expected ones. Direct and system-scoped URIs and URNs are read alike. A link may end
+  at a collection. The rule covers every link of the group reply. For a row of the
+  repository lookup, and for the system in the VIOS detail that cleanup reads, it covers
+  the SELF link and the links inside the resource; the client drops the others.
 - C3. An item is absent only when a complete reply for its recorded group omits it. A
   reply that is empty, misdirected, malformed, or lacks the disk or media collection
-  leaves the item retained or the delete open. After a worker's delete returns, the group
-  is read again. If the item is still listed or the group cannot be read, the delete
+  leaves the item retained or the delete open. After a worker's delete returns, the replay
+  check runs, as it does for the facade. Unless it proves the item gone, the delete
   settles `uncertain`. Replay first checks that the saved key and target agree, then the
   VIOS, then the group. A target that does not agree needs attention, without a read.
 - C4. `repository_group(hmc, vios_uuid, system_uuid)` returns the group's observed UUID
@@ -60,8 +61,8 @@ keys, digests and wire spelling do not change. Offline verification only.
   disks with one name in two groups that share a mapping without a group link are both
   deleted. A mapping recorded as removed by an earlier run and listed again still retains
   the disk.
-- C8. A test shows that decommission refuses an adapter feed with a resource under
-  `generator`, and fails without the feed-level half of `_check_adapter_metadata`.
+- C8. A test shows that decommission refuses an adapter feed that holds an adapter of
+  another kind under `generator`, and fails without the feed-level half of `_check_adapter_metadata`.
 
 ## Failure model
 
@@ -72,6 +73,11 @@ keys, digests and wire spelling do not change. Offline verification only.
 - Accepted failure classes
   - A worker now stops on a group reply it used to accept. The operator corrects the VIOS
     or resumes later.
+  - A listing with a contradicting link stops an install before its upload. The upload
+    then settles `uncertain`, like any other listing error, and stays paused until the
+    listing is readable.
+  - If the HMC omits `OpticalMedia` once a repository is empty, the delete of its last
+    image stays open. The operator checks the image and abandons the operation.
   - A truthful link form that C2 does not list is refused. Every link inside a VIOS or
     group in `tests/fixtures/live` passes. The only group capture has no disks,
     repository or parent links, and there is no capture of a group listing, so those
