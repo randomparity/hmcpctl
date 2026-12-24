@@ -14,7 +14,7 @@ as a missing slot.
 
 ## The check
 
-`scripts/live_test/network_native.py` holds one function, `checked(rows)`. It
+`scripts/live_test/network_native.py` holds the check, `checked(rows)`. It
 returns the rows unchanged or raises `BadListing`. It takes no arm state, so
 recovery can call it. Both public readers stay as they are. The whole listing
 is checked, clients included, because ST9 also takes the used client slot from it.
@@ -22,10 +22,11 @@ is checked, clients included, because ST9 also takes the used client slot from i
 - A row is a mapping with a partition name and a `client` or `server` type.
 - `slot_num` is 0–65534 and `lpar_id` is 1–65534, in decimal without leading
   zeros. The remote fields have the same bounds, or are open.
-- An open remote field is `any` or 65535. Native listings print `any`. REST uses
-  65535 for the same thing, so 65535 is never a real slot or partition. The
-  native listings captured so far hold no open row. Both forms are accepted and
-  ST9 picks neither, because it only takes a slot assigned to its own partition.
+- An open remote field is `any` or 65535. The shared reader already accepts
+  `any`. No capture holds either form, so 65535 as the open number is an
+  assumption: it is the highest number the product accepts for a slot. If it is
+  wrong, ST9 stops on a real slot 65535. ST9 picks neither form, because it only
+  takes a slot assigned to its own partition.
 - A local slot occurs once, and a partition has one name and one ID. This is
   the shared reader's existing consistency rule.
 - Two rows compete when they name the same remote endpoint, both fields closed,
@@ -49,6 +50,9 @@ at that point, and ST9 creates or deletes nothing after it reads one.
   `MANUAL RECOVERY REQUIRED` failure row and stops the arm. The raw listing is
   already saved by the read, except for a refused vFC listing (below). A clean
   run gains no row.
+- The recorder cuts text at 2,000 characters. When a vSCSI listing is bad, its
+  row holds the list of all lines instead, as the label reads already do. A
+  sound listing is saved as before.
 - vSCSI output that is blank or lacks the requested columns is a bad listing.
 - `hmc_list_fc_ports` refuses a malformed or contradictory listing itself, so ST9
   sees a failed call. Its four refusal messages count as a bad listing. The
@@ -69,8 +73,6 @@ at that point, and ST9 creates or deletes nothing after it reads one.
 - **Accepted:**
   - An unrelated leftover pair that competes for an endpoint stops ST9 until the
     operator cleans it up. The issue asks for this.
-  - Saved vSCSI text is cut at 2,000 characters by the recorder. The failure row
-    names the bad row even when the saved text does not reach it.
   - A well-formed but false listing passes.
   - ST2 reads the vFC listing earlier in the same run. ST9 does not consult that
     saved read, so its VLAN and vSCSI exercises can follow a bad vFC row in it.
