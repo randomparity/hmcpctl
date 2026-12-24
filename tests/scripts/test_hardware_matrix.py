@@ -1160,9 +1160,16 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
         "hmcpctl.client.client_factory.build_config",
         lambda **kwargs: offline_hmc_config(verify_ssl=True),
     )
+    malformed = operation is None
     if case in {"duplicate_slot", "foreign", "duplicate_mapping"}:
         operation = None
-    if duplicate:
+    if malformed:
+        with pytest.raises(network._Stop, match="bad native adapter listing"):
+            await arm.client_round_trip(adapter_type, scope)
+        assert "MANUAL RECOVERY REQUIRED" in state.results[-1]["data"]
+        assert state.call.await_count == 1
+        expected = ["FAIL"]
+    elif duplicate:
         with pytest.raises(network._Stop, match="unverified mapping baseline"):
             await arm.client_round_trip(adapter_type, scope)
         assert state.results[-1]["status"] == "FAIL"
@@ -1173,9 +1180,9 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
         assert len(arm.mapping_baseline["mappings"]) == 2
         expected = ["SKIP"]
     baseline = network.network_mappings.BASELINE
-    (read,) = [row for row in state.results if row["tool"] == baseline]
-    assert read["status"] == ("FAIL" if duplicate else "PASS")
-    assert detail.call_count == 1
+    reads = [row["status"] for row in state.results if row["tool"] == baseline]
+    assert reads == ([] if malformed else ["FAIL" if duplicate else "PASS"])
+    assert detail.call_count == (0 if malformed else 1)
     assert_no_mutating_requests(mock_hmc)
     value = matrix.generate_matrix(
         _write_recorded_state(root, sha, state, "network"), root
