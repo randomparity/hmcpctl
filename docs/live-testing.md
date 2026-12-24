@@ -1011,10 +1011,20 @@ partition. Subtask 3 reads the inventory before the disk and scratch group cycle
 **When ST40 stops.** ST40 sends its next write only while every result so far shows that the disk
 is the one this run created. Otherwise it records a FAIL row marked `MANUAL RECOVERY REQUIRED`,
 keeps the saved name and sends nothing more. The row says what to inspect; it never gives a command
-that changes anything. A mapping or adapter that differs from the baseline is reported the same
-way. ST40 never removes an adapter. Apart from the one guarded delete it expects to be refused, it
-deletes the volume only after a listing shows no mapping backed by it. The attach cycle clears the
-saved name only when the volumes, mappings, adapters and free space are back at the baseline.
+that changes anything. ST40 never removes an adapter. Apart from the one guarded delete it expects
+to be refused, it deletes the volume only after a listing shows no mapping backed by it.
+
+A failed run does not always keep the name. Both cycles clear it when the last delete reports a
+failure but every read is back at the baseline. The first cycle also clears it in these cases:
+
+- The create is refused and nothing changed.
+- An adapter is left over. ST40 reports it in a `MANUAL RECOVERY REQUIRED` row and still deletes the
+  disk. The attach cycle keeps the name in this case.
+- The free space is not back at the baseline after the last delete. The attach cycle keeps the name
+  in this case too.
+
+No name then blocks a rerun, and a rerun overwrites the results file. Run
+[recovery](#4-confirm-the-system-is-clean) and keep a copy of the file first.
 
 **Finishing with a saved name.** While `artifacts.storage_disk_name` in the results file a run
 restores is set, ST40 skips before any request. A clean recovery does not clear the name. To finish:
