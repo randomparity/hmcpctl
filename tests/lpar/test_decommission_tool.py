@@ -2130,6 +2130,9 @@ ADAPTER_FAULTS = {
     "adapter uuid": _content("AdapterUUID", _FOREIGN),
     "partition number": _content("LocalPartitionID", "8"),
     "empty resource": lambda feed: feed.find(f"{_ATOM}entry/{_ATOM}content")[0].clear(),
+    "resource in title": lambda feed: SubElement(
+        feed.find(f"{_ATOM}entry/{_ATOM}title"), _UOM + "VirtualNICDedicated"
+    ),
 }
 RESPONSE_FAULTS = {
     "paged 204": httpx.Response(204, headers={"link": '</page>; rel="next"'}),
