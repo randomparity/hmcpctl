@@ -724,18 +724,13 @@ def _halted_port_verdict(st: str, data: object, port: str) -> tuple[str, str]:
     if st != "PASS" or not isinstance(data, dict):
         return "FAIL", f"logical port {port} could not be read"
     rows = [
-        item
+        (item.get("availability"), item.get("owner_lpar") or None)
         for item in data.get("items") or []
         if isinstance(item, dict) and item.get("logical_port_id") == port
     ]
     if not rows:
         return "SKIP", f"logical port {port} is not listed; its state is not confirmed"
-    free = [
-        row
-        for row in rows
-        if row.get("availability") == "unconfigured" and not row.get("owner_lpar")
-    ]
-    if len(rows) == len(free) == 1:
+    if rows == [("unconfigured", None)]:
         return "PASS", f"logical port {port} is unconfigured"
     return "FAIL", f"logical port {port} does not read as one free port"
 
