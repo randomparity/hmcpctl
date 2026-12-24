@@ -25,7 +25,8 @@ reader's `read_all`. ST9 uses its `read`, which still refuses any adapter withou
 
 - Actors and deployments: a local operator or an agent running hmcpctl or the live tests against
   one HMC.
-- At stake: decommission deletes after this check, so a real conflict must not be hidden.
+- At stake: decommission, storage mapping and optical media writes follow this check, so a real
+  conflict must not be hidden.
 - Accepted: if REST uses another marker, two open adapters are still refused. That is today's
   behavior and deletes nothing.
 - Covered elsewhere: the capture (#2466), native listings (#2471), hardware runs (#2279).
