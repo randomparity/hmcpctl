@@ -4436,6 +4436,7 @@ def _sriov_transcript(scenario, replies, free, owned):
         "logical_failure": (3, TimeoutError()),
         "occupied": (3, owned),
         "profile_busy": (5, "other"),
+        "profile_unread": (5, TimeoutError()),
     }
     if scenario in early_stops:
         index, response = early_stops[scenario]
@@ -4451,6 +4452,10 @@ def _sriov_transcript(scenario, replies, free, owned):
         return [*replies[:14], TimeoutError()]
     if scenario == "remove_failed":
         return [*replies[:15], TimeoutError()]
+    if scenario == "unassign_unread":
+        return [*replies[:9], {"changed": True}, owned, TimeoutError(), *replies[12:]]
+    if scenario == "final_unread":
+        return [*replies[:18], TimeoutError()]
     if scenario == "all_changed":
         return [{"changed": True} if r == {"changed": False} else r for r in replies]
     return replies
@@ -4515,6 +4520,7 @@ def sriov_attempt(tmp_path, monkeypatch, sriov_listing, request):
             "saturated",
             "occupied",
             "profile_busy",
+            "profile_unread",
         )
     )
     assert client.call_tool.await_count == len(replies)
@@ -4825,11 +4831,14 @@ def test_sriov_action_membership(sriov_attempt, fault):
         "logical_failure",
         "occupied",
         "profile_busy",
+        "profile_unread",
         "failed_assign",
         "first_unassign_failed",
         "other_owner",
         "unassign_failed",
         "remove_failed",
+        "unassign_unread",
+        "final_unread",
         "all_changed",
     ],
     indirect=True,
@@ -4866,11 +4875,19 @@ def test_sriov_file_with_a_second_assignment(sriov_attempt, capsys, scenario, da
 
 
 @pytest.mark.parametrize("sriov_attempt", ["all_changed"], indirect=True)
-@pytest.mark.parametrize(("verified", "code"), [("PASS", 2), ("FAIL", 0)])
-def test_sriov_unassign_verdicts_must_agree(sriov_attempt, verified, code):
+@pytest.mark.parametrize(
+    ("profile", "verified", "code"),
+    [
+        ("FAIL", "PASS", 2),
+        ("FAIL", "FAIL", 0),
+        # Files saved before #2487 hold this pair after an unreadable profile.
+        ("PASS", "FAIL", 0),
+    ],
+)
+def test_sriov_unassign_verdicts_must_agree(sriov_attempt, profile, verified, code):
     document, _, recover = sriov_attempt
     rows = {row["tool"]: row for row in document["results"]}
-    rows["sriov post-unassign profile verify"]["status"] = "FAIL"
+    rows["sriov post-unassign profile verify"]["status"] = profile
     rows["hmc_unassign_sriov_logical_port (verified)"]["status"] = verified
     assert recover() == code
 
