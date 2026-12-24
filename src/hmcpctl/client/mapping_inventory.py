@@ -30,6 +30,9 @@ from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
 from hmcpctl.errors import HMCError
 from hmcpctl.xmlutil import element_to_dict, localname, require_element_content
 
+# Taken to mean "any" partition or slot. Constructed data: no capture shows it (#2466).
+_ANY = 65535
+
 
 def _single_id(*values: int | None) -> int | None:
     known = {value for value in values if value is not None}
@@ -217,7 +220,7 @@ def _check_slots(
 ) -> None:
     """Claim both ends of each adapter using all known partition numbers."""
     servers: dict[int, str] = {}
-    remotes: dict[tuple[int | str, int], str] = {}
+    remotes: dict[tuple[int | str, int], str | None] = {}
     server_slots: dict[str, int] = {}
     client_slots: dict[str, int] = {}
     for row in rows:
@@ -241,7 +244,8 @@ def _check_slots(
                 if row in clients
                 else number(server, "RemoteLogicalPartitionID")
             )
-            _claim(remotes, (partition, remote), name)
+            open_to_any = row not in clients and partition == remote == _ANY
+            _claim(remotes, (partition, remote), None if open_to_any else name)
             _claim(client_slots, name, remote)
 
 
