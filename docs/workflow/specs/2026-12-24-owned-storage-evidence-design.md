@@ -32,11 +32,12 @@ keys, digests and wire spelling do not change. Offline verification only.
 
 - C1. An owned item needs a readable ledger row: UUIDs for its VIOS and, for a disk, its
   group, and a name. It is retained as `ledgered_elsewhere` when a row that is not this
-  partition's names it, or has its kind and name but an unreadable VIOS or group. Before a delete, the VIOS detail names the
-  guarded system, and the group reply names the requested group and contradicts neither the
-  VIOS nor the system. The delete reads the group again to edit it, and writes nothing if
-  that reply is partial, is for another group, lacks its physical volumes or disks, or
-  lists the item twice.
+  partition's names it, or has its kind and name but an unreadable VIOS or group. Before a
+  delete, the VIOS detail names the guarded system, and the group reply names the requested
+  group and contradicts neither the VIOS nor the system. A worker's delete reads the group
+  again to edit it, and writes nothing if that reply is marked partial, is for another
+  group, has no single `PhysicalVolumes` and `VirtualDisks` element, or lists the item twice
+  in the list it edits. The failure model names what this second check does not catch.
 - C2. A raw link is refused, before it is parsed, if it holds whitespace or a
   non-printable character, literally or percent-encoded in its path. In the
   links that remain, the segment after `ManagedSystem`, `VirtualIOServer` or `VolumeGroup`
@@ -73,7 +74,8 @@ keys, digests and wire spelling do not change. Offline verification only.
 - Actors and deployments — authorized CLI and MCP workers and inline Python callers
   against one HMC.
 - Invariants and assets — no disk or image is deleted, and no delete is recorded as done,
-  on partial or contradicting evidence. Interrupted operations stay recoverable.
+  on partial or contradicting evidence, except for the edited reply described below.
+  Interrupted operations stay recoverable.
 - Accepted failure classes
   - A worker now stops on a group reply it used to accept. The operator corrects the VIOS
     or resumes later.
@@ -90,13 +92,20 @@ keys, digests and wire spelling do not change. Offline verification only.
     request path and the VIOS detail then carry the parent evidence.
   - State can change between a read and a write. The worker's delete sends `If-Match`,
     which the HMC may ignore (ADR 0328).
-  - When a worker deletes a disk, a reply that lost its media repository looks like a group
-    that never had one, and is still posted back. #2489 owns the comparison with the group
-    listing that closes this.
+  - A worker's delete can still post back a bad copy of the group, and the HMC may then drop
+    what the copy omits. The reply it edits is not refused for these faults, which #2489
+    closes by comparing it with the group listing:
+    - on a disk delete, a lost media repository, which looks like a group without one;
+    - on a disk delete, a repository that lost its image list (`OpticalMedia`). The delete
+      is recorded as done;
+    - an image listed twice across repeated repositories or image lists;
+    - an empty `PhysicalVolumes`;
+    - a wrong system link, an unexpected attribute, or a name padded with spaces.
   - A mapping whose backing is of another kind, has a disk's name and has no group link is
     still ignored, as #2434 disclosed.
 - Covered elsewhere — final inventory (#2378), device fingerprints (#1889), the general
-  ledger (#2396), the same check for standalone disk and image deletes (#2489).
+  ledger (#2396), complete checks of every edited group reply, standalone
+  deletes included (#2489).
 - Not covered — the client readers still drop control characters when other storage
   commands use them. This is reported as a follow-up and has no issue yet.
 
