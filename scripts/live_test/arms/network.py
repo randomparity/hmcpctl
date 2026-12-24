@@ -33,7 +33,13 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
-from live_test import network_labels, network_mappings, network_native, network_rest
+from live_test import (
+    network_labels,
+    network_mappings,
+    network_native,
+    network_rest,
+    network_target,
+)
 from live_test.network_rest import REMOTE_FIELDS as _REMOTE_FIELDS
 
 from ..observation import Assertion, CallFailure
@@ -858,6 +864,8 @@ class _Arm:
         self.lpar_id = ""
         self.vioses: object = None
         self.owners: network_rest.Owners | None = None
+        #: Tool data the approved-target check reads, by its reading name.
+        self.seen: dict[str, object] = {}
         self.switch_name: str | None = None
         self.tag = secrets.token_hex(4)
         self.mapping_baseline: dict[str, Any] | None = None
@@ -938,7 +946,10 @@ class _Arm:
         result = await self.state.call(
             self.client, "hmc_list_virtual_networks", system_name_or_uuid=self.system
         )
-        keyed = _by_uuid(self.data(label, "hmc_list_virtual_networks", result))
+        data = self.seen["networks"] = self.data(
+            label, "hmc_list_virtual_networks", result
+        )
+        keyed = _by_uuid(data)
         if keyed is None or _network_keys(keyed) is None:
             return None
         networks = {}
@@ -1172,6 +1183,7 @@ class _Arm:
         system = await self.state.call(
             self.client, "hmc_get_system", system_name_or_uuid=self.system
         )
+        self.seen["system"] = system[1]
         self.system_uuid = self.probe_target("hmc_get_system", system)
         if not self.system_uuid:
             return False
@@ -1181,6 +1193,7 @@ class _Arm:
             system_name_or_uuid=self.system,
             lpar_name_or_uuid=self.lpar,
         )
+        self.seen["client"] = partition[1]
         self.lpar_id = boundary.lpar_id
         self.lpar_uuid = self.probe_target("hmc_get_lpar", partition)
         return bool(self.lpar_uuid)
@@ -1235,7 +1248,7 @@ class _Arm:
             f"--filter {shlex.quote(build_filter([('lpar_names', self.lpar)]))} "
             f"-F {columns}",
         )
-        rows = _csv_rows(listing or "", columns)
+        rows = self.seen["rows"] = _csv_rows(listing or "", columns)
         if (
             not rows
             or len(rows) != 1
@@ -1294,9 +1307,63 @@ class _Arm:
                 "client network inventory contradicts the target partition",
                 "verify the partition and its adapters before any mutation",
             )
+        target = await self.approved_target(switches, vioses)
         if baseline is None or switches is None or clients is None:
             self.skip("hmc_create_virtual_network", "the baseline could not be read")
             return None
+        chosen = (
+            (target.vlan_id, target.switch_id)
+            if target
+            else self.search_target(baseline, switches, vioses)
+        )
+        if chosen is None:
+            return None
+        vlan, switch = chosen
+        cna = _placements(clients)
+        self.switch_name = _switch_name(switches, switch)
+        self.state.artifacts.test_vlan_id = vlan
+        self.state.artifacts.test_vswitch_id = switch
+        self.baseline("networks", lambda: self.networks("final"), baseline)
+        self.baseline(
+            f"{self.lpar} ClientNetworkAdapter",
+            lambda: self.placements("ClientNetworkAdapter", "final"),
+            cna,
+        )
+        return baseline, vlan, switch, cna
+
+    async def approved_target(
+        self, switches: object, vioses: object
+    ) -> network_target.Target | None:
+        """The approved target once every reading shows it, or None when none is set.
+
+        Raises `network_target.Refused` before ST9's first write.
+        """
+        target = network_target.configured(self.state.config.network_target_json)
+        if target is None:
+            return None
+        phase = "approved target"
+        result = await self.state.call(self.client, "hmc_get_console_info")
+        console = self.data(phase, "hmc_get_console_info", result)
+        result = await self.state.call(
+            self.client, "hmc_list_lpars", system_name_or_uuid=self.system
+        )
+        lpars = self.data(phase, "hmc_list_lpars", result)
+        network_target.check(
+            target,
+            network_target.Readings(
+                console=console,
+                lpars=lpars,
+                vioses=vioses,
+                switches=switches,
+                **self.seen,
+            ),
+        )
+        return target
+
+    def search_target(
+        self, baseline: Networks, switches: object, vioses: object
+    ) -> tuple[int, int] | None:
+        """The first unused VLAN of the range and the lowest switch with a VIOS trunk."""
         config = self.state.config
         vlan = unused_vlan(
             {vlan for vlan, _ in baseline.values()},
@@ -1320,17 +1387,7 @@ class _Arm:
                 "no virtual switch carries a VIOS trunk adapter",
             )
             return None
-        cna = _placements(clients)
-        self.switch_name = _switch_name(switches, switch)
-        self.state.artifacts.test_vlan_id = vlan
-        self.state.artifacts.test_vswitch_id = switch
-        self.baseline("networks", lambda: self.networks("final"), baseline)
-        self.baseline(
-            f"{self.lpar} ClientNetworkAdapter",
-            lambda: self.placements("ClientNetworkAdapter", "final"),
-            cna,
-        )
-        return baseline, vlan, switch, cna
+        return vlan, switch
 
     async def create_network(
         self, label: str, name: str, vlan: int, switch: int
@@ -2150,4 +2207,8 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
             await arm.label_round_trips(boundary)
     except _Stop:
         arm.skip("remaining round trips", "stopped after a reversal was not confirmed")
+    except network_target.Refused as error:
+        state.record(
+            SUBTASK, "network target", "FAIL", f"not the approved target: {error}"
+        )
     await arm.compare_baselines()

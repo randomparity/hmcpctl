@@ -806,7 +806,15 @@ every change whatever the call returned, and verifies restoration:
   `LIVE_TEST_VLAN_RANGE_START`–`END` that no network uses, on the lowest-numbered
   virtual switch that carries a VIOS trunk adapter (read through `hmc_list_vios`). When
   no listed switch has one, or the trunk adapters cannot be read, the VLAN round trip
-  SKIPs with that reason and never falls back to an untrunked switch. It tries a second
+  SKIPs with that reason and never falls back to an untrunked switch. With the optional
+  `LIVE_TEST_NETWORK_TARGET_JSON` (see `.env.example`) it uses only that switch and VLAN,
+  and subtask 9 first confirms from fresh reads that the HMC, system, partition, switch
+  and VLAN are the ones named there. Otherwise a `network target` FAIL row says which
+  reading differs and nothing is written. The arm's earlier checks can end the subtask
+  before that, with their own SKIP or FAIL row and no write: a partition that is not
+  inactive is a SKIP. Recovery exits 2 after a refusal if a saved system,
+  partition or VIOS row was failed, incomplete or contradictory. A release window that
+  runs this arm refuses to start while the setting is present. The arm tries a second
   network on the same VLAN (expected refused; deleted if not), adds a client network
   adapter on that VLAN to the test partition, deletes an unknown adapter UUID
   (expected refused), then removes the adapter and the run's own networks. Any
