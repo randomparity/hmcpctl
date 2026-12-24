@@ -355,12 +355,25 @@ def test_a_contradictory_backing_retains_the_disk(hmc, section, link, client, fi
     [(LPAR, "inventory_incomplete"), (OTHER_LPAR, "referenced")],
 )
 @pytest.mark.parametrize(
-    "section", [("PhysicalVolume", "VolumeName"), ("LogicalUnit", "UnitName")]
+    ("owned", "section"),
+    [
+        ("virtual_disk", ("PhysicalVolume", "VolumeName")),
+        ("virtual_disk", ("LogicalUnit", "UnitName")),
+        ("virtual_disk", ("VirtualOpticalMedia", "MediaName")),
+        ("installer_media", ("PhysicalVolume", "VolumeName")),
+        ("installer_media", ("LogicalUnit", "UnitName")),
+        ("installer_media", ("VirtualDisk", "DiskName")),
+    ],
 )
-def test_a_disk_listed_as_another_kind_is_retained(hmc, section, client, reason):
-    _seed(("root_disk", "virtual_disk", LPAR, DISK))
+def test_an_item_listed_as_another_kind_is_retained(
+    hmc, owned, section, client, reason
+):
+    disk = owned == "virtual_disk"
+    details = DISK if disk else MEDIA
+    _seed(("root_disk" if disk else owned, owned, LPAR, details))
     kind, field = section
-    backing = {field: "lpar-a-root", "VolumeGroup": _group_link(VG)}
+    name = details["disk_name" if disk else "media_name"]
+    backing = {field: name, "VolumeGroup": _group_link(VG if disk else REPO_VG)}
     hmc.get_vios_storage_detail.return_value = _detail(
         _mapping(client, {kind: backing})
     )
@@ -369,8 +382,9 @@ def test_a_disk_listed_as_another_kind_is_retained(hmc, section, client, reason)
 
     hmc.delete_storage_mapping.assert_not_awaited()
     hmc.delete_virtual_disk.assert_not_awaited()
+    hmc.delete_optical_media.assert_not_awaited()
     assert _reasons(record) == [reason]
-    assert _rows() == [(LPAR, DISK)]
+    assert _rows() == [(LPAR, details)]
 
 
 def test_a_relisted_unmap_stops_cleanup(hmc):

@@ -35,7 +35,8 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   the backing element, in the form `/rest/api/uom/VirtualIOServer/{V}/VolumeGroup/{G}`
   for the VIOS that was read. Any other `href` there refuses the VIOS, whatever the
   storage kind or the order of the rows. Cleanup also keeps an owned disk when a backing
-  of another kind carries its exact name and volume group link.
+  of another kind carries its exact name and volume group link, and owned media when a
+  backing of another kind carries its exact name and any volume group link.
 - C3. When a VIOS is refused, a non-dry-run decommission stops before power-off, cleanup
   retains the owned items as `inventory_incomplete`, and replay leaves the unmap open.
 - C4. Replay matches the saved key and target before any read. An absent mapping ID is
