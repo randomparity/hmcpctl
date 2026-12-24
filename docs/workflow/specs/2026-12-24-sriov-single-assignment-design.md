@@ -16,7 +16,7 @@ effective-port checks ([ADR 0463](../../adr/0463-release-evidence-reuse.md)).
 - The assign row (24) is now labelled `hmc_assign_sriov_logical_port (single)`.
 - `scripts/live_test/recovery/sriov.py`: the row 24 label selects the form. The
   old label requires the row 27 records as before. The new label admits none.
-- `docs/live-testing.md`: drop the two sentences about the reassignment.
+- `docs/live-testing.md`: drop the sentence about the reassignment.
 
 The label is needed because absence cannot identify the new form. A skipped
 reassignment is a single row 27 record, so a saved file that lost it would
@@ -42,10 +42,15 @@ cleanup starts from the same state with or without it.
 | The first unassign did not pass (row 27 SKIP) | The row 26 FAIL or SKIP that caused it |
 | A reassignment that did write is undone (row 27 observation) | No second write exists. The row 25 observation still carries cleanup's outcome |
 
-Nothing about cleanup is lost. One thing that is not about cleanup goes: the live
-call that shows an assign of an already assigned port is a no-op. It never backed
-an observation or a release requirement, and
-`tests/unit/test_sriov_logical_port_operations.py` covers that behavior offline.
+Nothing about cleanup is lost. Cleanup removes the port by adapter and logical port
+id, so it does not depend on the two things below, which do go:
+
+- The live call that shows an assign of an already assigned port is a no-op. It never
+  backed an observation or a release requirement, and
+  `tests/unit/test_sriov_logical_port_operations.py` covers that behavior offline.
+- That call also refused a port whose capacity or physical port had changed since the
+  first assign. Row 25 still checks capacity after the assign. Nothing compares either
+  value again after the profile unassign, which does not write the effective port.
 
 The unassign check has the same limit as before. It dispatches a write, and
 records its observation, only when the profile lists the port at the start.
