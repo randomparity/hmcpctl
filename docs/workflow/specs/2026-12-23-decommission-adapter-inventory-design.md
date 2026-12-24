@@ -22,9 +22,9 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
 
 ## Success
 
-- C1. Refuse a feed with an Atom link, or a response with a `Link` or `Content-Range`
-  header, that marks it partial. `next`, `prev` and `previous` count in any letter
-  case, alone, in a list or as the IANA relation URI.
+- C1. Refuse a feed whose Atom links include `next`, `prev` or `previous` in any letter
+  case, alone, in a list or as the IANA relation URI. Refuse a response that carries a
+  `Link` or `Content-Range` header, as the shared reader does.
 - C2. For each entry in the four adapter feeds:
   - The entry ID, and `AtomID` and `AdapterUUID` when supplied, name one UUID. The
     content is one resource of the requested kind.
