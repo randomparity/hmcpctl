@@ -633,14 +633,12 @@ async def test_preflight_can_only_read():
 
 
 def test_a_refusal_hides_a_host_name_in_an_hmc_reply(monkeypatch, capsys):
-    def rename(seen):
-        seen["system"]["name"] = "sys-r1.lab.example.test"
-
-    hmc = ApprovedHMC(rename)
+    name = "sys-r1.lab.example.test"
+    hmc = ApprovedHMC(_put("system", "Resource", "SystemName", value=name))
     config = _approved_state(monkeypatch, hmc).config
     code, output = _preflight(monkeypatch, capsys, hmc, config)
     assert code == 2 and "<REDACTED-HOST>" in output
-    assert "example.test" not in output
+    assert name not in output
 
 
 def test_a_partition_name_no_command_can_carry_is_refused(monkeypatch, capsys):
