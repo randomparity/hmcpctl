@@ -26,12 +26,12 @@ A listing is complete only when it passes the check recovery already uses
 ([ADR 0501](0501-disk-recovery.md)): the group's own heading, the full header, and
 only well-formed, distinct rows.
 
-- Without all three, ST78 neither extends nor deletes. If the create failed and a
-  complete listing does not hold the name, there is no disk to keep, and the arm skips.
-  In every other case it keeps the name in the run's artifacts, reports the
-  state as unresolved, and stops before the media repository.
-- The deletion goes to the volume group that received the create, even if a later read
-  resolves the configured name to another group.
+- Without all three, ST78 neither extends nor deletes. Once a create was sent, it keeps
+  the name in the run's artifacts, reports the state as unresolved, and stops before the
+  media repository. That includes a failed create whose disk is not listed, because the
+  write can still take effect.
+- If the configured name resolves to another volume group after the extend, the disk is
+  unresolved again and is not deleted.
 - Every piece of ST78's advice about a disk that may remain is to inspect it. The arm
   never prints a delete command.
 - The rule lives in the ST78 scenario. ST40's behavior and shared helpers are unchanged.
@@ -40,13 +40,20 @@ only well-formed, distinct rows.
 
 - A disk the run did create stays on the VIOS when its proof is incomplete. The operator
   removes it after inspection. Recovery still finds it by its name prefix.
+- A clean refusal also ends in an inspection row. The next run that restores the name
+  clears it once a complete listing lacks it.
 - A failed deletion of a proven disk also stops the arm and no longer suggests a command.
+- One row the shared check cannot read, even an operator's own volume, makes ST78 skip.
+  Recovery already reports the same listing as unreadable.
 
 ## Considered & rejected
 
 - **Delete when the name is listed, as before.** verified: at 325c33631 the deletion
   condition in `_Resize.disk` is `created is None or self.name in created`, with no
   reference to the create's status.
+- **Treat a failed create with no listed disk as nothing created.** judgment: the call
+  status does not separate a refusal from a timeout, and the next step is a permanent
+  write to the same volume group.
 - **Trust an accepted create when the listing fails.** judgment: a leftover scratch disk
   costs one inspection, and a wrong deletion cannot be undone.
 - **Move the rule into the shared ST40 scenario now.** judgment: #2410 owns ST40's

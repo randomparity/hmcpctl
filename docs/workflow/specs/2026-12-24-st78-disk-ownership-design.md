@@ -21,20 +21,13 @@ keeps extending ST40's `_Scenario`. The current owner stays; no caller migrates.
   `_selected_volumes`, the check recovery uses. The command sent is the same. The
   baseline, post-create, post-cleanup and restored-name reads all go through it.
 - `disk` skips without a create when the drawn name is in the baseline, and forgets it.
-- After the create, `created` decides from the create status and the post-create listing:
-
-| Create | Listing after the create | Result |
-|---|---|---|
-| accepted | complete, name listed | proven: extend, then delete |
-| failed | complete, name absent | nothing created: forget the name, skip |
-| failed | complete, name listed | unresolved |
-| accepted | complete, name absent | unresolved |
-| either | unreadable or incomplete | unresolved |
-
+- The disk is proven only when the create was accepted and a complete listing after it
+  holds the name. Then ST78 extends and deletes it. Every other combination of create
+  status and post-create listing is unresolved.
 - Unresolved means no extend, no delete, the name kept in `storage_disk_name`, and one
   `MANUAL RECOVERY REQUIRED` row whose advice is to inspect.
-- `disk` restores the create's volume-group UUID before the deletion, because the
-  free-space read after the extend resolves it again.
+- The free-space read after the extend resolves the volume group again. If its UUID is
+  not the one that received the create, the disk becomes unresolved and is not deleted.
 - `delete_command`, which the shared `delete` helper prints for a disk that may remain,
   is overridden to return the inspection advice.
 - A name restored from an earlier document gets an ST78 check in place of
@@ -49,9 +42,10 @@ keeps extending ST40's `_Scenario`. The current owner stays; no caller migrates.
 - C2. In the three cases of the issue (volume listed in the baseline, appearing after it,
   present while the post-create listing fails) with a refused create, no extend or
   delete is sent and the fake group's volumes are unchanged.
-- C3. Each unresolved row of the table keeps the name in the artifacts, sends no later
-  mutation including the repository growth, and prints inspection advice without
-  `delete-disk`. The same advice applies when a proven disk's deletion is unconfirmed
+- C3. Each unresolved case (failed create with the name listed or absent, accepted create
+  with the name absent, unreadable or incomplete listing, changed group) keeps the name in
+  the artifacts, sends no later mutation including the repository growth, and prints
+  inspection advice without `delete-disk`. The same advice applies when a proven disk's deletion is unconfirmed
   and when a restored name may still exist.
 - C4. The proven path still extends, confirms and deletes; a failed extend still deletes.
 - C5. Tests run these through `exercise_vdisk_resize` with the scripted HMC.
@@ -65,8 +59,6 @@ keeps extending ST40's `_Scenario`. The current owner stays; no caller migrates.
 - Accepted failure classes.
   - A listing cut exactly between rows looks complete. It can only hide a row; the
     client also refuses a create or an ambiguous deletion by name in its own fresh read.
-  - A failed create that takes effect after the post-create listing is forgotten here.
-    Recovery still finds it by its name prefix.
   - Another writer replacing the proven disk with one of the same random name before the
     deletion is excluded by the serialized-writer rule.
 - Covered elsewhere. ST40 ownership: #2421, #2410. Mapped-disk guard on deletion: the
