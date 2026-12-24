@@ -199,6 +199,9 @@ def _profile_state(value: str = "none") -> tuple[str, str, object]:
     return ("hmc_run_command", "PASS", value)
 
 
+_UNREAD_PROFILE = ("hmc_run_command", "FAIL", "ssh lost")
+
+
 def _sriov_baseline_responses(state):
     healthy = {
         "items": [
@@ -285,6 +288,59 @@ async def test_sriov_baseline_stops_at_first_failed_admission(index, status, dat
     assert next(state._responses, None) is None
     assert state.results[-1]["status"] in {"FAIL", "SKIP"}
     assert not any("assign" in tool for tool, _ in state.calls)
+
+
+def _sriov_row(state, tool) -> tuple[str, str]:
+    (row,) = [row for row in state.results if row["tool"] == tool]
+    return row["status"], row["note"] or row["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("read", "status", "text"),
+    [
+        (_UNREAD_PROFILE, "SKIP", "could not be read"),
+        (_profile_state(), "PASS", "lp3 profile is clean"),
+        (_profile_state(""), "PASS", "lp3 profile is clean"),
+        (_profile_state("17:foreign-port:2"), "SKIP", "17:foreign-port:2"),
+        (_profile_state("0:1:{port}:0"), "PASS", "contains our test port"),
+    ],
+)
+async def test_sriov_baseline_profile_verdict(read, status, text) -> None:
+    state = _ScriptedSriovState([])
+    tool, call_status, data = read
+    if call_status == "PASS":
+        data = data.format(port=state.config.sriov_logical_port_id)
+    state._responses = iter(
+        [*_sriov_baseline_responses(state)[:-1], (tool, call_status, data)]
+    )
+
+    assert await sriov.capture_sriov_baseline(object(), state) is (status == "PASS")
+
+    recorded, detail = _sriov_row(state, "lp3 profile precondition")
+    assert recorded == status
+    assert text in detail
+    assert ("could not be read" in detail) == (read is _UNREAD_PROFILE)
+
+
+@pytest.mark.asyncio
+async def test_sriov_unreadable_baseline_profile_sends_no_write() -> None:
+    state = _ScriptedSriovState([])
+    free = ("hmc_list_sriov_logical_ports", "PASS", _logical_port_state(state))
+    state._responses = iter(
+        [
+            *_sriov_baseline_responses(state)[:-1],
+            _UNREAD_PROFILE,
+            *(free, _UNREAD_PROFILE, free, free, _UNREAD_PROFILE),
+        ]
+    )
+
+    await sriov.exercise_sriov_assignment(object(), state)
+
+    assert next(state._responses, None) is None, "transcript not consumed"
+    assert {row["subtask"] for row in state.results} == {23, 28}
+    for tool, arguments in state.calls:
+        assert tool.startswith("hmc_list_") or arguments["cmd"].startswith("lssyscfg ")
 
 
 def test_sriov_baseline_helpers_require_healthy_adapter() -> None:
@@ -592,14 +648,27 @@ async def test_sriov_idempotent_calls_back_no_observation(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_sriov_unreadable_profile_is_not_a_cleared_profile(monkeypatch) -> None:
-    state = await _run_sriov_arm(
-        monkeypatch, unassign_profile_read=("hmc_run_command", "FAIL", "ssh lost")
-    )
+@pytest.mark.parametrize(
+    ("read", "status", "text"),
+    [
+        (_UNREAD_PROFILE, "FAIL", "could not be read"),
+        (_profile_state("configured-port"), "FAIL", "profile_ports='configured-port'"),
+        (_profile_state(), "PASS", "profile_ports='none'"),
+        (_profile_state(""), "PASS", "profile_ports=''"),
+    ],
+)
+async def test_sriov_post_unassign_profile_verdict(
+    monkeypatch, read, status, text
+) -> None:
+    state = await _run_sriov_arm(monkeypatch, unassign_profile_read=read)
 
+    recorded, detail = _sriov_row(state, "sriov post-unassign profile verify")
+    assert recorded == status
+    assert text in detail
+    assert ("could not be read" in detail) == (read is _UNREAD_PROFILE)
     unassign = _sriov_observations(state)["st26-hmc-unassign-sriov-logical-port"]
-    assert unassign["observation"]["result"] == "failed"
-    assert "profile-ports-cleared" not in unassign["observation"]["assertions"]
+    cleared = "profile-ports-cleared" in unassign["observation"]["assertions"]
+    assert cleared == (status == "PASS")
 
 
 @pytest.mark.asyncio
@@ -654,19 +723,33 @@ async def test_sriov_leaked_port_fails_apart_from_a_clean_profile(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_sriov_listed_profile_fails_apart_from_a_free_port() -> None:
-    """A failed assign leaves the profile listing a port that no partition holds."""
+@pytest.mark.parametrize(
+    ("read", "status", "text"),
+    [
+        (_UNREAD_PROFILE, "FAIL", "could not be read"),
+        (_profile_state("configured-port"), "FAIL", "run: chsyscfg -r prof"),
+        (_profile_state(), "PASS", "restored to baseline"),
+        (_profile_state(""), "PASS", "restored to baseline"),
+    ],
+)
+async def test_sriov_final_profile_verdict_apart_from_a_free_port(
+    read, status, text
+) -> None:
+    """A failed assign can leave the profile listing a port that no partition holds."""
     state = _ScriptedSriovState([])
     free = ("hmc_list_sriov_logical_ports", "PASS", _logical_port_state(state))
-    listed = _profile_state("configured-port")
-    state._responses = iter([free, listed, free, free, listed])
+    state._responses = iter([free, read, free, free, read])
 
-    assert not await sriov.cleanup_sriov(object(), state)
+    assert await sriov.cleanup_sriov(object(), state) is (status == "PASS")
 
     assert _sriov_final_checks(state) == {
         "sriov final inventory check": "PASS",
-        "lp3 profile final check": "FAIL",
+        "lp3 profile final check": status,
     }
+    _, detail = _sriov_row(state, "lp3 profile final check")
+    assert text in detail
+    # The clearing command is only for a profile known to list something.
+    assert ("chsyscfg" in detail) == (read == _profile_state("configured-port"))
 
 
 @pytest.mark.asyncio
