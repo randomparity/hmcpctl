@@ -4,7 +4,8 @@
 stored in the run's artifacts before the create, so ST40's recovery witness covers
 it), grows it to 2 GiB with `hmc_extend_virtual_disk`, confirms the size with the
 VIOS's own `lslv`, deletes it, and compares the group's volumes with the baseline.
-The disk is never mapped.
+The disk is never mapped. It is extended and deleted only when this run is shown to
+have created it (ADR 0552); otherwise it is kept, reported and the arm stops.
 
 `st78-repository-resize` runs only when `LIVE_TEST_REPOSITORY_RESIZE_GIB` names a
 target exactly one GiB above the repository's observed size, so a rerun never grows
@@ -27,8 +28,9 @@ from ..results import field
 from .storage import vios_command
 from .storage_lifecycle import (
     LISTING_NAME,
-    _clear_restored_disk,
     _Scenario,
+    _selected_volumes,
+    volume_listing,
 )
 
 if TYPE_CHECKING:
@@ -102,6 +104,38 @@ class _Resize(_Scenario):
         )
         return listing if st == "PASS" else None
 
+    async def volumes(self, label: str) -> frozenset[str] | None:
+        """The group's volumes, only from a complete listing of the configured group."""
+        group = self.config.vdisk_volume_group_name
+        listing = await self.vios_read(f"{label} volumes", f"lsvg -lv {group}")
+        names, complete = _selected_volumes(listing, group)
+        return frozenset(names) if complete else None
+
+    def delete_command(self, name: str) -> str:
+        """Inspection advice: ST78 never suggests removing a disk that may remain."""
+        listing = volume_listing(
+            self.config.system_name, self.vios_id, self.config.vdisk_volume_group_name
+        )
+        return (
+            f"inspect only: look for {name} with {listing}, run "
+            "scripts/live_test_recovery.py, and verify who created it before any change"
+        )
+
+    async def clear_restored(self) -> bool:
+        """Whether no disk is pending; a restored name is cleared when it is gone."""
+        name = self.artifacts.storage_disk_name
+        if name is None:
+            return True
+        volumes = await self.volumes("restored run disk")
+        if volumes is not None and name not in volumes:
+            self.forget(name)
+            return True
+        self.skip(
+            f"the volume {name!r} an earlier invocation recorded may still exist; "
+            f"{self.delete_command(name)}"
+        )
+        return False
+
     async def disk(self) -> None:
         free = await self.free_mib("baseline")
         volumes = await self.volumes("baseline")
@@ -112,6 +146,11 @@ class _Resize(_Scenario):
             self.skip(f"{free} MiB free < {DISK_TARGET_GIB * 1024} MiB (gap)")
             return
         self.name = self.new_name()
+        if self.name in volumes:
+            self.forget(self.name)
+            self.skip(f"{self.name} is already in the volume group; no disk created")
+            return
+        vg = self.vg
         st, _ = self.note(
             "hmc_create_virtual_disk",
             "run disk",
@@ -125,18 +164,22 @@ class _Resize(_Scenario):
             ),
         )
         created = await self.volumes("post-create")
-        extended = None
-        if st == "PASS" and created is not None and self.name in created:
-            extended = await self.extend(free)
-        else:
-            self.skip(f"the scratch disk {self.name} was not created; not extended")
-        after = None
-        if created is None or self.name in created:
-            _, _, after = await self.delete(self.name, "cleanup")
-        else:
-            self.forget(self.name)
-        if extended is not None:
-            self.record_extend(*extended, restored=after == volumes)
+        if st != "PASS" or created is None or self.name not in created:
+            self.manual(
+                f"cannot confirm that this run created {self.name}; not extended or deleted",
+                self.delete_command(self.name),
+            )
+            return
+        extended = await self.extend(free)
+        if self.vg != vg:
+            self.record_extend(*extended, restored=False)
+            self.manual(
+                f"the volume group changed after {self.name} was created; not deleted",
+                self.delete_command(self.name),
+            )
+            return
+        _, _, after = await self.delete(self.name, "cleanup")
+        self.record_extend(*extended, restored=after == volumes)
         if after is not None and self.name not in after and after != volumes:
             self.manual(
                 "the volume group's volumes differ from the baseline after cleanup",
@@ -297,7 +340,7 @@ async def exercise_vdisk_resize(client: Client, state: RunState) -> None:
     if vios_id is None:
         return
     resize = _Resize(client, state, vios_id)
-    if not await _clear_restored_disk(resize):
+    if not await resize.clear_restored():
         return
     await resize.disk()
     target = state.config.repository_resize_gib
@@ -305,6 +348,9 @@ async def exercise_vdisk_resize(client: Client, state: RunState) -> None:
         resize.skip(
             "LIVE_TEST_REPOSITORY_RESIZE_GIB is not set; the repository is not grown"
         )
+        return
+    if state.artifacts.storage_disk_name is not None:
+        resize.skip("the scratch disk is unresolved; the repository is not grown")
         return
     if not resize.vg:
         resize.skip(
