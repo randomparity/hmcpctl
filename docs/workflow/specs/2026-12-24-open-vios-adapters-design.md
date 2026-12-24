@@ -16,7 +16,8 @@ with each other. A mapped adapter that reports the same pair still conflicts, as
 Dropping the claim would lose that refusal. Server-slot claims do not change.
 
 `_check_slots` remains the only owner of the rule. Its callers need no edit: optical listing, the
-guarded storage view, decommission's grouped read and the ST9 reader.
+guarded storage view, decommission's grouped read and the live-test mapping reader. ST40 uses that
+reader's `read_all`. ST9 uses its `read`, which still refuses any adapter without a mapping.
 
 65535 comes from constructed data. No capture shows REST sending it for "any"; #2466 tracks one.
 
@@ -41,5 +42,6 @@ guarded storage view, decommission's grouped read and the ST9 reader.
 - Contract: which remote pairs conflict. Mode: focused-test.
   `tests/storage/test_open_server_adapters.py` sends constructed replies through the four callers,
   in both row orders. Before the change, the open pair fails with
-  `Contradictory mapping ownership`. Green:
+  `Contradictory mapping ownership`. Earlier checks raise the same text, so each refusal has an
+  accepted twin that differs only in the conflicting value. Green:
   `uv run --no-sync pytest --no-cov tests/storage/test_open_server_adapters.py`.
