@@ -20,6 +20,7 @@ from lpar.test_decommission_tool import (
     _lpar,
     _patch_common,
 )
+from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.logical import engine, store
@@ -207,6 +208,8 @@ def test_incomplete_vscsi_inventory_pauses_with_no_effect_but_holds_the_guard(
     assert record.effects == ()
     assert record.partition_uuid == LPAR_UUID
     assert result_from_record(record).steps[1].status == "error"
+    with pytest.raises(ValueError):
+        result_from_record(replace(record, system_uuid=None))
 
 
 def test_a_partition_another_operation_holds_ends_failed(hmc):
@@ -279,7 +282,10 @@ def _classify(hmc: Any, key: str, target: str):
     effect = EffectRecord(key, kind, target, "uncertain", None)
     classifier = decommission_classifiers(_factory(hmc))[kind]
     ctx = SimpleNamespace(
-        host="hmc.test", connection="<default>", partition=(SYSTEM_UUID, LPAR_UUID)
+        host="hmc.test",
+        connection="<default>",
+        partition=(SYSTEM_UUID, LPAR_UUID),
+        earlier_result={},
     )
     return asyncio.run(classifier(ctx, effect))
 
@@ -289,7 +295,7 @@ def _classify(hmc: Any, key: str, target: str):
     [("not activated", "applied"), ("running", "needs_attention")],
 )
 def test_power_off_classifies_by_partition_state(state, status):
-    hmc = AsyncMock()
+    hmc = _client()
     hmc.get_quick_property.return_value = state
     assert _classify(hmc, "power_off", f"lpar:{LPAR_UUID}").status == status
 
@@ -356,7 +362,7 @@ def _record(effects, *, state="paused", outcome="needs_attention", result=None):
 
 def test_a_running_record_rebuilds_a_valid_result_without_writes_in_flight():
     effects = [
-        EffectRecord("power_off", "lpar.power_off", "lpar:x", "applied", {}),
+        EffectRecord("power_off", "lpar.power_off", f"lpar:{LPAR_UUID}", "applied", {}),
         EffectRecord(UNMAP, "vios.storage_unmap", "vios:v", "intended", None),
     ]
     running = _record(effects, state="running", outcome=None)
@@ -911,3 +917,201 @@ def test_ownership_refusal_after_power_off_pauses_without_another_write(
     assert record.warnings == ("HMCOperationError: HTTP status unavailable",)
     hmc.submit_job.assert_awaited_once()
     hmc.delete_storage_mapping.assert_not_awaited()
+
+
+@pytest.mark.parametrize("key", ["power_off", "delete_lpar"])
+@pytest.mark.parametrize(
+    "target", [*INVALID_UUIDS, MIXED, f"{LPAR_UUID}/", f"vios:{LPAR_UUID}"]
+)
+def test_partition_replay_rejects_wrong_target(hmc, key, target):
+    value = target if target.startswith("vios:") else f"lpar:{target}"
+    assert _classify(hmc, key, value).status == "needs_attention"
+    hmc.get_quick_property.assert_not_awaited()
+    hmc.list_logical_partitions.assert_not_awaited()
+
+
+@pytest.mark.parametrize("uuid", VALID_UUIDS)
+def test_partition_replay_recognizes_listing_case(hmc, uuid):
+    ctx = SimpleNamespace(
+        host="hmc.test",
+        connection="",
+        partition=(SYSTEM_UUID, uuid.upper()),
+        earlier_result={},
+    )
+    hmc.list_logical_partitions.return_value = [_lpar(uuid.lower())]
+    checks = decommission_classifiers(_factory(hmc))
+    for key, status in (("power_off", "applied"), ("delete_lpar", "not_applied")):
+        effect = EffectRecord(key, EFFECT_KINDS[key], f"lpar:{uuid}", "uncertain", None)
+        assert asyncio.run(checks[effect.kind](ctx, effect)).status == status
+    hmc.get_quick_property.assert_awaited_once_with(
+        "LogicalPartition", uuid, "PartitionState"
+    )
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_partition_replay_checks_applied_effects(hmc, stored):
+    record = _submit(hmc)
+    delete = record.effects[-1]
+    record = replace(
+        record,
+        state="paused",
+        outcome="needs_attention",
+        result=record.result if stored else None,
+        effects=(*record.effects[:-1], replace(delete, target=f"lpar:{MIXED}")),
+    )
+    with pytest.raises(ValueError):
+        result_from_record(record)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_partition_replay_inline_power(hmc, changed):
+    hmc.list_logical_partitions.return_value = [_lpar(MIXED)]
+    hmc.get_logical_partition.return_value = _lpar(MIXED)
+    hmc.delete_storage_mapping.side_effect = HMCError("stop")
+    record = _submit(hmc)
+    assert record.partition_uuid == MIXED.lower()
+    power = record.effects[0]
+    assert power.target == f"lpar:{MIXED.lower()}"
+    hmc.submit_job.assert_awaited_once()
+    assert f"/{MIXED}/" in hmc.submit_job.await_args.args[0]
+    saved = replace(power, target=f"lpar:{LPAR_UUID if changed else MIXED.upper()}")
+    with store.session() as conn:
+        row = store.get_operation(conn, record.operation_id)
+    ctx = engine.OperationContext(row, {power.key: saved}, "resume", {})
+    ctx.inline = True
+    inventory = SimpleNamespace(lpar_uuid=MIXED, state="not activated")
+    replay = ops._power_step_with_errors(
+        hmc, inventory, ctx, immediate=False, polling=ops.DEFAULT_POLLING
+    )
+    if changed:
+        with pytest.raises((ValueError, engine.AwaitingEvidence)):
+            asyncio.run(replay)
+    else:
+        assert asyncio.run(replay).status == "ok"
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "duplicate", "parent", "partial", "absent"]
+)
+def test_partition_replay_needs_scoped_evidence(hmc, fault):
+    rows = hmc.list_logical_partitions.return_value = [_lpar(VIOS_UUID)]
+    if fault == "partial":
+        original = hmc._request_with_uuid_path_arguments.side_effect
+
+        async def partial(*args, **kwargs):
+            response = await original(*args, **kwargs)
+            response.headers["Content-Range"] = "items 1-1/2"
+            return response
+
+        hmc._request_with_uuid_path_arguments.side_effect = partial
+    elif fault == "duplicate":
+        rows.append(rows[0])
+    elif fault == "missing":
+        del rows[0]["UUID"]
+    elif fault == "parent":
+        rows[0]["Resource"]["AssociatedManagedSystem"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{LPAR_UUID}",
+            "rel": "related",
+        }
+    if fault == "absent":
+        assert (
+            _classify(hmc, "power_off", f"lpar:{LPAR_UUID}").status == "needs_attention"
+        )
+        assert _classify(hmc, "delete_lpar", f"lpar:{LPAR_UUID}").status == "applied"
+    else:
+        for key in ("power_off", "delete_lpar"):
+            with pytest.raises(HMCError):
+                _classify(hmc, key, f"lpar:{LPAR_UUID}")
+    hmc.get_quick_property.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "fault", ["guard", "system", "kind", "key", "identity", "absent"]
+)
+def test_partition_replay_inline_delete(hmc, fault):
+    target = MIXED.upper() if fault == "absent" else MIXED
+    guard = (
+        None
+        if fault == "guard"
+        else ("invalid" if fault == "system" else SYSTEM_UUID, MIXED)
+    )
+    ctx = SimpleNamespace(
+        host="hmc.test", connection="", partition=guard, inline=True, earlier_result={}
+    )
+    key = "power_off" if fault == "key" else "delete_lpar"
+    kind = EFFECT_KINDS["power_off" if fault == "kind" else "delete_lpar"]
+    identity = {"lpar_uuid": LPAR_UUID} if fault == "identity" else None
+    effect = EffectRecord(key, kind, f"lpar:{target}", "uncertain", identity)
+    hmc.get_logical_partition.side_effect = HMCError("missing", status_code=404)
+    check = decommission_classifiers(_factory(hmc))[EFFECT_KINDS["delete_lpar"]]
+    result = asyncio.run(check(ctx, effect))
+    if fault == "absent":
+        assert result.status == "applied" and result.identity == {
+            "lpar_uuid": MIXED.lower()
+        }
+        hmc.get_logical_partition.assert_awaited_once_with(target)
+    else:
+        assert result.status == "needs_attention"
+        hmc.get_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fault", ["step", "result", "radius", "key", "partial"])
+def test_partition_replay_rejects_disagreeing_earlier_result(hmc, fault):
+    record = _submit(hmc)
+    if fault == "step":
+        record.result["steps"][-1]["result"]["lpar_uuid"] = MIXED
+    elif fault == "result":
+        record.result["lpar_uuid"] = MIXED
+    elif fault in ("radius", "partial"):
+        if fault == "partial":
+            del record.result["lpar_uuid"]
+        record.result["blast_radius"]["lpar_uuid"] = MIXED
+    else:
+        delete = replace(record.effects[-1], key="other")
+        record = replace(record, effects=(*record.effects[:-1], delete))
+    with pytest.raises(ValueError):
+        result_from_record(record)
+
+
+@pytest.mark.parametrize("fault", ["effect", "stored", "key", "partial"])
+def test_partition_replay_body_checks_before_completion(hmc, fault):
+    record = _submit(hmc)
+    with store.session() as conn:
+        row = store.get_operation(conn, record.operation_id)
+    delete = record.effects[-1]
+    if fault == "effect":
+        delete = replace(delete, target=f"lpar:{MIXED}")
+    elif fault == "key":
+        delete = replace(delete, key="other")
+    ctx = engine.OperationContext(row, {delete.key: delete}, "resume", {})
+    if fault == "partial":
+        del record.result["lpar_uuid"]
+        record.result["blast_radius"]["lpar_uuid"] = MIXED
+        ctx.earlier_result = record.result
+    elif fault == "stored":
+        ctx.earlier_result = {**ctx.earlier_result, "lpar_uuid": MIXED}
+    hmc.reset_mock()
+    with pytest.raises(engine.AwaitingEvidence):
+        asyncio.run(decommission_body(ARGUMENTS, _factory(hmc))(ctx))
+    assert not hmc.mock_calls
+
+
+@pytest.mark.parametrize("fault", ["kind", "result"])
+def test_partition_replay_reconcile(hmc, fault):
+    hmc.delete_logical_partition.side_effect = HMCError("lost")
+    record = _submit(hmc)
+    with store.session() as conn:
+        row = store.get_operation(conn, record.operation_id)
+    delete = record.effects[-1]
+    if fault == "kind":
+        delete = replace(delete, kind=EFFECT_KINDS["adapter"])
+    ctx = engine.OperationContext(
+        row, {delete.key: delete}, "resume", decommission_classifiers(_factory(hmc))
+    )
+    if fault == "result":
+        ctx.earlier_result = {**ctx.earlier_result, "lpar_uuid": MIXED}
+    hmc.list_logical_partitions.return_value = []
+    hmc.reset_mock()
+    assert asyncio.run(ctx.reconcile())
+    assert ctx.recorded(delete.key) == delete
+    assert not hmc.mock_calls
