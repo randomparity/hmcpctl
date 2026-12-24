@@ -14,8 +14,8 @@ holds, and ST2 lists the network without comparing it with the target.
 
 `read_target` in `scripts/live_test/arms/network.py` makes the eight reads that `Readings` lists,
 with the registered tools ST9 uses, and returns them. The `lssyscfg` command text and its parser
-are shared with ST9. A failed read becomes `None`, which `check` refuses. The caller passes a
-function that sees each result, so ST2 can record it and preflight can name the reads that failed.
+are shared with ST9. The caller passes a function that turns each result into data. ST2's records
+the result and returns `None` for a failed read, which `check` refuses. Preflight's refuses there.
 ST9 keeps its own collection: its reads also feed its baselines and are spread over its steps.
 
 ## ST2
@@ -37,12 +37,16 @@ Preflight checks the target when the setting is present and the selection runs S
 
 - It reads through `runner.served_client`, the composition a live run and recovery use, so the
   replies have the shapes ST9 sees. A wrapper around the client passes on only tools the catalog
-  marks as `read`, and `hmc_run_command` only with the one shared `lssyscfg` text.
+  marks as `read`, and `hmc_run_command` only with the one shared `lssyscfg` text. The calls are
+  fixed already; the wrapper keeps a later edit to the shared collector from writing here.
 - **Match:** it says so and goes on to today's last line.
-- **Refusal:** it prints the difference and any reads that failed, and exits 2, the code of the
-  existing hardware refusals. It does not print "the runner would start". An HMC that cannot be
-  reached is a refusal here, although the envelope and provision VLAN probes stay advisory. The
-  text of a failed read is not printed, because it can hold the HMC's address.
+- **Refusal:** it prints the difference and exits 2, the code of the existing hardware refusals.
+  It does not print "the runner would start". An HMC that cannot be reached is a refusal here,
+  although the envelope and provision VLAN probes stay advisory.
+- **Failed read:** the first one ends the check, because a timeout can take minutes and no later
+  read can change the refusal. The refusal names the tool. The error text can hold the HMC's
+  address, so it is not printed, and logging is off during the reads: the in-process server
+  would log each failure to stderr with a traceback.
 - **`--skip-hardware`:** it says the target was NOT checked and exits as today. It contacts no
   HMC, and the template refusals and verdicts it exists for still apply.
 - **Configuration or credentials that fail** still exit 1, before any read.
@@ -80,11 +84,12 @@ Without the setting, neither preflight nor ST2 makes a new call or prints or rec
 ## Success
 
 - C1: for each kind of refusal, preflight exits 2, names the reading that differs and sends only
-  the eight reads. The wrapper refuses a write tool and any other command.
+  reads of the eight. The wrapper refuses a write tool and any other command.
 - C2, C6: the same constructed readings give preflight, ST2 and ST9 the same verdict, for a valid
-  target and for each refusal in the first part's tests. Preflight and ST2 give the text of
-  `check` itself; ST9 does too unless one of its earlier stops comes first.
+  target and for each refusal in the first part's tests. ST2 gives the text of `check` itself.
+  Preflight does too unless a read failed, and ST9 unless one of its earlier stops comes first.
 - C3: each of the eight reads failing alone, and a client that cannot connect, are refusals.
+  Through the real served client, a failed read prints the HMC's address on neither stream.
 - C4: the network text names the approved VLAN and switch and not the range.
 - C5: without the setting, ST2's calls and rows, and preflight's calls, output and exit code, are
   today's.
