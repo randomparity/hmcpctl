@@ -1386,9 +1386,11 @@ async def test_st77_real_product_sequence(
         assert "lpar-R1" not in output
 
 
-def test_st77_guest_expectations_accept_the_boot_servers_mac_case():
+def test_st77_guest_expectations_accept_the_boot_servers_mac_case(monkeypatch):
+    from pathlib import Path
     from types import SimpleNamespace
 
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "scripts"))
     from live_test.arms import netboot_guest
     from live_test.arms import product_netboot as arm
 
