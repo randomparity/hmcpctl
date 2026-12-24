@@ -651,7 +651,15 @@ UNSAFE = {
     "too little space": (lambda h: setattr(h, "free_mib", 512), "MiB free"),
     "refused mapping read": (
         lambda h: setattr(h, "read_error", HMCError("conflict")),
-        "baseline volumes",
+        "read of every VIOS mapping",
+    ),
+    "failed mapping read": (
+        lambda h: setattr(h, "read_error", OSError("timed out")),
+        "read of every VIOS mapping",
+    ),
+    "unusable mapping read settings": (
+        lambda h: setattr(h, "read_error", ValueError("bad setting")),
+        "read of every VIOS mapping",
     ),
     "mapping missing from the public list": (
         lambda h: h.unlisted.add(OPERATOR_DISK[0]),
@@ -826,7 +834,7 @@ async def test_an_unknown_system_uuid_creates_nothing(arm, reply):
 
     await _run(state, 0, 40)
 
-    _assert_stopped(state, hmc, 1, "system")
+    _assert_stopped(state, hmc, 1, "hmc_get_system did not return")
     assert [t for t, _ in hmc.calls].count("hmc_get_system") == 1
 
 

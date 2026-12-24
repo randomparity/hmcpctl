@@ -397,9 +397,15 @@ class _Scenario:
         )
         mappings = await self.mappings("baseline")
         adapters = await self.adapters("baseline")
-        inventory = await self.inventory()
-        if not complete or mappings is None or adapters is None or inventory is None:
+        if not complete or mappings is None or adapters is None:
             self.skip("cannot read the baseline volumes, mappings or adapters")
+            return None
+        inventory = await self.inventory()
+        if inventory is None:
+            self.skip(
+                "the separate read of every VIOS mapping failed or refused what it "
+                "found, for example a mapping open to any client"
+            )
             return None
         baseline = _Baseline(
             self.vg, free, frozenset(volumes), mappings, adapters, inventory
@@ -941,6 +947,9 @@ async def _preconditions(client: Client, state: RunState) -> int | None:
         )
         return None
     await _discover_system_uuid(client, state)
+    if not artifacts.system_uuid:
+        skip("hmc_get_system did not return the system UUID")
+        return None
     identities = (artifacts.system_uuid, artifacts.vios_uuid, artifacts.lp3_uuid)
     if vios_id < 1 or not all(is_uuid(value or "") for value in identities):
         skip("the system, VIOS or test partition has no usable identity")
