@@ -1672,6 +1672,14 @@ changes no mapping.
   and compares `lsvg -lv` with the baseline. The assertions are `extend-accepted`,
   `vios-size-confirmed` and `free-space-reduced`. Cleanup passes only when the final listing
   equals the baseline.
+- **Ownership ([ADR 0552](adr/0552-st78-disk-ownership.md)).** ST78 extends or deletes the volume
+  only when a complete baseline listing lacks its name, the HMC accepted the create, and a
+  complete listing after it holds the name. Without a usable baseline, ST78 SKIPs the disk before
+  the create, and an authorized repository growth still runs. After a create without that proof,
+  including a refused one, any volume stays, its name stays in the run's artifacts, the run
+  records `MANUAL RECOVERY REQUIRED`, and the repository is not grown. The same happens when a
+  deletion cannot be confirmed. Inspect the volume group and verify who created the volume before
+  you change anything. A later run that restores the name stops until a complete listing lacks it.
 - **Repository (`st78-repository-resize`).** This runs only when
   `LIVE_TEST_REPOSITORY_RESIZE_GIB` is set, and only when it is exactly one GiB above the
   repository's observed `RepositorySize`. Otherwise it SKIPs, so a rerun never grows the
@@ -1681,7 +1689,8 @@ changes no mapping.
   the target; it reports the file system, which can read below `RepositorySize`) and
   `media-kept` (the `lsrep` media rows are unchanged). Each run needs its own operator
   authorization naming the target.
-- **After.** Recovery witnesses ST78 as it does ST40, for the scratch volume.
+- **After.** Recovery witnesses ST78 as it does ST40, for the scratch volume. It reports any
+  `hpctl<8 hex>` volume in the group for inspection and does not decide who created it.
 
 ### The bare-cec arm
 
