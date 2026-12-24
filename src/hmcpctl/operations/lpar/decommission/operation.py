@@ -165,7 +165,7 @@ async def preview_target(
         return result, None
     if not deletes_owned(arguments):
         return result, journal.target
-    storage = await plan_storage(hmc, *journal.target, strict=strict)
+    storage = await plan_storage(hmc, *journal.target)
     return dataclasses.replace(result, storage=storage), journal.target
 
 
@@ -174,7 +174,7 @@ def owned_vios(target: tuple[str, str] | None) -> frozenset[str]:
     if target is None:
         return frozenset()
     items, _ = owned_items(*target)
-    return frozenset(item.vios_uuid for item in items)
+    return frozenset(resource_uuid_key(item.vios_uuid) for item in items)
 
 
 async def preview(hmc: HMCClient, arguments: Mapping[str, Any]) -> DecommissionResult:

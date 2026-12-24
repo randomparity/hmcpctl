@@ -54,6 +54,7 @@ from hmcpctl.cli_commands.vios import core as cli_vios_core
 from hmcpctl.cli_commands.vios import labels as cli_vios_labels
 from hmcpctl.cli_commands.virtualization import pcie as cli_pcie
 from hmcpctl.cli_commands.virtualization import vnic as cli_vnic
+from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import PollSchedule
@@ -202,6 +203,7 @@ class FakeHMC:
         self.calls: list[tuple[str, tuple, dict]] = []
         self.config = HMCConfig.from_mapping({"host": "hmc.test", "user": "user"})
         self.fail_on: str | None = None
+        self.deleted_storage: set[tuple[str, str]] = set()
         self.fail_status = 500
         self.lpar = {
             "UUID": LPAR_UUID,
@@ -414,6 +416,7 @@ class FakeHMC:
         return self.disk
 
     _rest_base_url = "https://hmc.test"
+    _media_response = HMCClient._media_response
 
     def _uom_headers(self, kind, **_):
         return {"Accept": kind}
@@ -432,6 +435,10 @@ class FakeHMC:
             return await vios_response(
                 self, path, uuid_path_arguments, system=SYSTEM_UUID
             )
+        if headers["Accept"] == "VolumeGroup":
+            from lpar.test_decommission_tool import group_response
+
+            return await group_response(self, path, uuid_path_arguments)
         kind = path.rsplit("/", 1)[1]
         kinds = (
             "ClientNetworkAdapter",
@@ -532,6 +539,7 @@ class FakeHMC:
 
     async def delete_virtual_disk(self, vios_uuid, vg_uuid, disk_name):
         self._record("delete_virtual_disk", vios_uuid, vg_uuid, disk_name)
+        self.deleted_storage.add((vg_uuid, disk_name))
 
     async def map_storage_to_lpar(self, vios_uuid, kind, disk, lpar_uuid, target):
         self._record("map_storage_to_lpar", vios_uuid, kind, disk, lpar_uuid, target)

@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlsplit
+from xml.etree.ElementTree import Element, SubElement, fromstring, tostring
 
+import httpx
 import pytest
-from lpar.test_decommission_tool import vios_response, vscsi_row
+from conftest import live_fixture, volume_group_with_repository
+from lpar.test_decommission_tool import (
+    ATOM,
+    UOM,
+    group_response,
+    serve_deletes,
+    vios_response,
+    vscsi_row,
+)
+from resource_uuid_cases import MIXED
 
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.logical import engine, store
@@ -31,6 +44,7 @@ VIOS = "44444444-4444-4444-4444-444444444444"
 VIOS_B = "55555555-5555-5555-5555-555555555555"
 VG = "66666666-6666-6666-6666-666666666666"
 REPO_VG = "77777777-7777-7777-7777-777777777777"
+OTHER_VG = "88888888-8888-8888-8888-888888888888"
 DISK = {"vios_uuid": VIOS, "vg_uuid": VG, "disk_name": "lpar-a-root"}
 MEDIA = {"vios_uuid": VIOS, "media_name": "hmcpctl_0123456789ab.iso"}
 DISK_ITEM = OwnedItem("virtual_disk", VIOS, "lpar-a-root", VG)
@@ -85,6 +99,10 @@ def hmc() -> AsyncMock:
     client._system_summaries.return_value = [{"UUID": SYSTEM, "State": "operating"}]
 
     async def request(_method, path, *, headers, uuid_path_arguments):
+        if headers == {"Accept": "VolumeGroup"}:
+            group = uuid_path_arguments["vg_uuid"].lower()
+            media = group in {REPO_VG, MIXED.lower()}
+            return await group_response(client, path, uuid_path_arguments, media=media)
         assert headers == {"Accept": "VirtualIOServer"}
         return await vios_response(client, path, uuid_path_arguments)
 
@@ -98,6 +116,7 @@ def hmc() -> AsyncMock:
         },
     ]
     client.list_optical_media.return_value = [{"MediaName": MEDIA["media_name"]}]
+    serve_deletes(client)
     return client
 
 
@@ -195,9 +214,16 @@ async def test_assess_refuses_disk_with_missing_volume_group(hmc, group):
     hmc.delete_virtual_disk.assert_not_awaited()
 
 
-@pytest.mark.parametrize("group", [None, "", 0])
-def test_disk_without_group_is_retained_without_hmc_reads(hmc, group):
-    identity = {**DISK, "vg_uuid": group}
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        *({"vg_uuid": value} for value in (None, "", 0, "bad", f"{VG}\n")),
+        *({"vios_uuid": value} for value in (None, "bad", f"{VIOS}\n")),
+        {"disk_name": ""},
+    ],
+)
+def test_an_unreadable_row_is_retained_without_hmc_reads(hmc, malformed):
+    identity = {**DISK, **malformed}
     _seed(("root_disk", "virtual_disk", LPAR, identity))
 
     record = _run(hmc)
@@ -390,7 +416,7 @@ def test_an_item_listed_as_another_kind_is_retained(
 def test_a_relisted_unmap_stops_cleanup(hmc):
     _seed(("root_disk", "virtual_disk", LPAR, DISK))
     hmc.get_vios_storage_detail.return_value = _detail(_mapping(LPAR, _disk_ref()))
-    hmc.delete_virtual_disk.side_effect = HMCError("connection reset")
+    serve_deletes(hmc, HMCError("connection reset"))
     paused = _run(hmc)
     assert [effect.status for effect in paused.effects] == ["applied", "uncertain"]
 
@@ -407,16 +433,47 @@ def test_a_relisted_unmap_stops_cleanup(hmc):
     assert _rows() == [(LPAR, DISK)]
 
 
+@pytest.mark.parametrize("earlier_run", [False, True])
+def test_one_mapping_shared_by_two_groups_is_removed_once(hmc, earlier_run):
+    """The unlinked mapping names a disk in either group (ADR 0554 Decision 6)."""
+    second = {**DISK, "vg_uuid": OTHER_VG}
+    _seed(
+        ("root_disk", "virtual_disk", LPAR, DISK),
+        ("added_disk:0", "virtual_disk", LPAR, second),
+    )
+    hmc.get_vios_storage_detail.return_value = _detail(_mapping(LPAR, _disk_ref()))
+    if earlier_run:
+        serve_deletes(hmc, HMCError("connection reset"))
+        paused = _run(hmc)
+        assert [e.status for e in paused.effects] == ["applied", "uncertain"]
+
+    record = _run(hmc, continuation="resume" if earlier_run else "none")
+
+    hmc.delete_storage_mapping.assert_awaited_once()
+    if earlier_run:
+        assert hmc.delete_virtual_disk.await_count == 1
+        assert [
+            (entry["reason"], entry["mapping_id"])
+            for entry in record.result["retained"]
+        ] == [("inventory_incomplete", "vhost0/vtscsi0")] * 2
+        assert len(_rows()) == 2
+    else:
+        assert record.result == {"retained": []}
+        assert [call.args[1] for call in hmc.delete_virtual_disk.await_args_list] == [
+            VG,
+            OTHER_VG,
+        ]
+        assert _rows() == []
+
+
 def test_a_remaining_mapping_to_this_partition_is_unmapped_before_the_delete(hmc):
     _seed(("root_disk", "virtual_disk", LPAR, DISK))
     hmc.get_vios_storage_detail.return_value = _detail(_mapping(LPAR, _disk_ref()))
-    order: list[str] = []
-    hmc.delete_storage_mapping.side_effect = lambda *a: order.append("unmap")
-    hmc.delete_virtual_disk.side_effect = lambda *a: order.append("delete")
 
     record = _run(hmc)
 
-    assert order == ["unmap", "delete"]
+    writes = [name for name, *_ in hmc.mock_calls if name.startswith("delete_")]
+    assert writes == ["delete_storage_mapping", "delete_virtual_disk"]
     hmc.delete_storage_mapping.assert_awaited_once_with(VIOS, "vhost0/vtscsi0", LPAR)
     assert [e.key for e in record.effects] == [
         unmap_key(VIOS, "vhost0/vtscsi0"),
@@ -446,7 +503,7 @@ def test_media_without_one_repository_group_is_retained(hmc, repositories):
     _seed(("installer_media", "installer_media", LPAR, MEDIA))
     repository = {"MediaRepositories": {"VirtualMediaRepository": {}}}
     hmc.list_volume_groups.return_value = [
-        {"UUID": f"{index}", "Resource": repository} for index in range(repositories)
+        {"UUID": uuid, "Resource": repository} for uuid in (VG, REPO_VG)[:repositories]
     ]
 
     record = _run(hmc)
@@ -467,6 +524,273 @@ def test_an_absent_or_duplicated_disk_is_retained_with_its_entry(hmc, names, rea
     hmc.delete_virtual_disk.assert_not_awaited()
     assert _reasons(record) == [reason]
     assert _rows() == [(LPAR, DISK)]
+
+
+def _parent(kind: str, href: str):
+    def edit(entry: Element) -> None:
+        group = entry.find(f"{ATOM}content/{UOM}VolumeGroup")
+        SubElement(group, f"{UOM}Associated{kind}", href=href, rel="related")
+
+    return edit
+
+
+def _entry_link(href: str):
+    return lambda entry: SubElement(entry, ATOM + "link", rel="related", href=href)
+
+
+def _drop(*tags: str):
+    def edit(entry: Element) -> None:
+        for parent in [*entry.iter()]:
+            for child in [*parent]:
+                if child.tag in {UOM + tag for tag in tags}:
+                    parent.remove(child)
+
+    return edit
+
+
+def _another_group(entry: Element) -> None:
+    entry.find(ATOM + "id").text = OTHER_VG
+    next(entry.iter(UOM + "AtomID")).text = OTHER_VG
+
+
+_API = "/rest/api/uom"
+_SYSTEM_LINK = f"{_API}/ManagedSystem/{SYSTEM}"
+GROUP_FAULTS = {
+    "another group": _another_group,
+    "no collection": _drop("VirtualDisks", "OpticalMedia"),
+    "moved repository": _drop("VirtualDisks", "MediaRepositories"),
+    "unnamed row": _drop("DiskName", "MediaName"),
+    "other system": _parent("ManagedSystem", f"{_API}/ManagedSystem/{OTHER_LPAR}"),
+    "newline system": _parent("ManagedSystem", f"{_SYSTEM_LINK}\n"),
+    "encoded newline": _parent("ManagedSystem", f"{_SYSTEM_LINK}%0A"),
+    "other VIOS": _parent("VirtualIOServer", f"{_API}/VirtualIOServer/{VIOS_B}"),
+    "scoped VIOS": _entry_link(f"{_SYSTEM_LINK}/VirtualIOServer/{VIOS_B}"),
+    "scoped system": _entry_link(
+        f"{_API}/ManagedSystem/{VIOS_B}/VirtualIOServer/{VIOS}"
+    ),
+    "untyped UUID": _entry_link(f"urn:uuid:{OTHER_VG}"),
+}
+RESPONSE_FAULTS = {
+    "no content": {"status_code": 204},
+    "empty body": {"status_code": 200},
+    "partial": {"status_code": 200, "headers": {"Content-Range": "items 0-0/2"}},
+}
+
+
+def _edit_group(hmc: AsyncMock, fault: str) -> None:
+    """Break every later group reply in one way."""
+    request = hmc._request_with_uuid_path_arguments.side_effect
+
+    async def edited(method, path, **kwargs):
+        response = await request(method, path, **kwargs)
+        if "/VolumeGroup/" not in path:
+            return response
+        if fault in RESPONSE_FAULTS:
+            body = {"text": response.text} if fault == "partial" else {}
+            return httpx.Response(
+                **RESPONSE_FAULTS[fault], **body, request=response.request
+            )
+        entry = fromstring(response.text)
+        GROUP_FAULTS[fault](entry)
+        text = tostring(entry, encoding="unicode")
+        return httpx.Response(200, text=text, request=response.request)
+
+    hmc._request_with_uuid_path_arguments.side_effect = edited
+
+
+OWNED = pytest.mark.parametrize(
+    ("kind", "identity"), [("virtual_disk", DISK), ("installer_media", MEDIA)]
+)
+
+
+@OWNED
+@pytest.mark.parametrize("fault", [*GROUP_FAULTS, *RESPONSE_FAULTS])
+def test_an_unproven_group_retains_the_item(hmc, kind, identity, fault):
+    _seed(("owned", kind, LPAR, identity))
+    _edit_group(hmc, fault)
+
+    record = _run(hmc)
+
+    assert _reasons(record) == ["inventory_incomplete"]
+    assert record.effects == ()
+    assert _rows() == [(LPAR, identity)]
+
+
+@OWNED
+@pytest.mark.parametrize("fault", [*GROUP_FAULTS, *RESPONSE_FAULTS])
+def test_replay_leaves_an_unproven_delete_open(hmc, kind, identity, fault):
+    _seed(("owned", kind, LPAR, identity))
+    serve_deletes(hmc, HMCError("connection reset"))
+    _run(hmc)
+    hmc.get_volume_group.return_value = _group()
+    hmc.list_optical_media.return_value = []
+    _edit_group(hmc, fault)
+    if fault == "unnamed row":
+        hmc.get_volume_group.return_value = _group("x")
+        hmc.list_optical_media.return_value = [{"MediaName": "x"}]
+
+    resumed = _run(hmc, continuation="resume")
+
+    assert (resumed.state, resumed.outcome) == ("paused", "needs_attention")
+    assert [effect.status for effect in resumed.effects] == ["uncertain"]
+    assert _rows() == [(LPAR, identity)]
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("href", [f"{_SYSTEM_LINK}\n", f"{_API}/ManagedSystem/{VIOS}"])
+def test_a_vios_of_another_system_proves_nothing(hmc, href, replay):
+    _seed(("root_disk", "virtual_disk", LPAR, DISK))
+    if replay:
+        serve_deletes(hmc, HMCError("connection reset"))
+        _run(hmc)
+        hmc.get_volume_group.return_value = _group()
+    detail = _detail()
+    detail["Resource"]["AssociatedManagedSystem"] = {"href": href, "rel": "related"}
+    hmc.get_vios_storage_detail.return_value = detail
+
+    record = _run(hmc, continuation="resume" if replay else "none")
+
+    if replay:
+        assert [effect.status for effect in record.effects] == ["uncertain"]
+    else:
+        assert _reasons(record) == ["inventory_incomplete"]
+        hmc.delete_virtual_disk.assert_not_awaited()
+    assert _rows() == [(LPAR, DISK)]
+
+
+@OWNED
+def test_a_worker_delete_that_removed_nothing_is_uncertain(hmc, kind, identity):
+    _seed(("owned", kind, LPAR, identity))
+    hmc.delete_virtual_disk.side_effect = None
+    hmc.delete_optical_media.side_effect = None
+
+    record = _run(hmc)
+
+    assert (record.state, record.outcome) == ("paused", "needs_attention")
+    assert [effect.status for effect in record.effects] == ["uncertain"]
+    assert _rows() == [(LPAR, identity)]
+
+
+def _classify(hmc: AsyncMock, effect: EffectRecord, partition=(SYSTEM, LPAR)):
+    ctx = SimpleNamespace(connection="", host="", partition=partition)
+    return asyncio.run(storage_classifiers(_factory(hmc))[effect.kind](ctx, effect))
+
+
+def _saved(item: OwnedItem, target: str) -> EffectRecord:
+    kind = cleanup.DELETE_KINDS[item.kind]
+    return EffectRecord(delete_key(item), kind, target, "uncertain", None)
+
+
+@pytest.mark.parametrize(
+    ("item", "target"),
+    [
+        (DISK_ITEM, f"vios:{VIOS_B}/vg:{VG}/disk:lpar-a-root"),
+        (DISK_ITEM, f"vios:{VIOS}/vg:{OTHER_VG}/disk:lpar-a-root"),
+        (DISK_ITEM, f"vios:{VIOS}/vg:{VG}/disk:other"),
+        (DISK_ITEM, f"vios:{VIOS}/vg:{VG}/media:lpar-a-root"),
+        (DISK_ITEM, f"vios:{VIOS}/vg:{VG}\n/disk:lpar-a-root"),
+        (DISK_ITEM, f"vios:{VIOS}/vg:{VG}"),
+        (MEDIA_ITEM, f"vios:{VIOS}/vg:bad/media:{MEDIA['media_name']}"),
+        (MEDIA_ITEM, f"vg:{VIOS}/vg:{REPO_VG}/media:{MEDIA['media_name']}"),
+    ],
+)
+def test_replay_refuses_a_disagreeing_target_before_any_read(hmc, item, target):
+    verdict = _classify(hmc, _saved(item, target))
+
+    assert (verdict.status, verdict.reason) == (
+        "needs_attention",
+        "unverified delete target",
+    )
+    assert hmc.mock_calls == []
+
+
+def test_replay_needs_the_guarded_partition(hmc):
+    effect = _saved(DISK_ITEM, f"vios:{VIOS}/vg:{VG}/disk:lpar-a-root")
+    assert _classify(hmc, effect, partition=None).status == "needs_attention"
+    assert hmc.mock_calls == []
+
+
+@pytest.mark.parametrize("group", [MIXED, MIXED.lower()])
+def test_replay_accepts_a_saved_media_receipt(hmc, group):
+    name = "a:b/c.iso"
+    item = OwnedItem("installer_media", VIOS, name)
+    effect = _saved(item, f"vios:{VIOS}/vg:{group}/media:{name}")
+    identity = {"vios_uuid": VIOS, "vg_uuid": group, "media_name": name}
+    assert _classify(hmc, effect) == engine.Classification("applied", identity)
+    hmc.list_optical_media.return_value = [{"MediaName": name}]
+    assert _classify(hmc, effect).status == "not_applied"
+
+
+def test_a_media_request_keeps_the_listed_group_spelling(hmc):
+    _seed(("installer_media", "installer_media", LPAR, MEDIA))
+    hmc.list_volume_groups.return_value[1]["UUID"] = MIXED
+
+    record = _run(hmc)
+
+    hmc.delete_optical_media.assert_awaited_once_with(VIOS, MIXED, MEDIA["media_name"])
+    [effect] = record.effects
+    assert (
+        effect.target == f"vios:{VIOS}/vg:{MIXED.lower()}/media:{MEDIA['media_name']}"
+    )
+    assert effect.identity == {**MEDIA, "vg_uuid": MIXED.lower()}
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "names"),
+    [
+        ("virtual_disk", live_fixture("rest-volume-group")["body"], []),
+        ("installer_media", live_fixture("rest-volume-group")["body"], None),
+        ("installer_media", volume_group_with_repository(), ["media-1", "media-2"]),
+        ("installer_media", volume_group_with_repository(media=False), []),
+    ],
+)
+def test_the_captured_group_is_readable(hmc, kind, body, names):
+    """The capture has no disks and no repository; the captured one is spliced in."""
+    path = urlsplit(live_fixture("rest-volume-group")["path"]).path
+    vios, group = path.split("/")[5], path.split("/")[7]
+    request = httpx.Request("GET", f"https://hmc.test{path}")
+    response = httpx.Response(200, text=body, request=request)
+    hmc._media_response = AsyncMock(return_value=response)
+    read = cleanup._group_names(hmc, SYSTEM, kind, vios, group)
+    if names is None:
+        with pytest.raises(HMCError, match="optical media"):
+            asyncio.run(read)
+    else:
+        assert asyncio.run(read) == names
+
+
+@pytest.mark.parametrize("lpar", [OTHER_LPAR, None, "bad"])
+@pytest.mark.parametrize(
+    ("foreign", "kept"),
+    [
+        (DISK, True),
+        ({**DISK, "vg_uuid": "bad"}, True),
+        ({"disk_name": "lpar-a-root"}, True),
+        ({**DISK, "vg_uuid": OTHER_VG}, False),
+        ({**DISK, "vg_uuid": "bad", "disk_name": "another"}, False),
+        ({"disk_name": ["lpar-a-root"]}, False),
+    ],
+)
+def test_a_row_that_may_name_the_item_retains_it(hmc, lpar, foreign, kept):
+    _seed(
+        ("root_disk", "virtual_disk", LPAR, DISK),
+        ("added_disk:0", "virtual_disk", lpar, foreign),
+    )
+
+    record = _run(hmc)
+
+    assert _reasons(record) == (["ledgered_elsewhere"] if kept else [])
+    assert hmc.delete_virtual_disk.await_count == (0 if kept else 1)
+
+
+def test_an_uppercase_ledger_row_is_owned_and_removed(hmc):
+    group = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+    _seed(("root_disk", "virtual_disk", LPAR, {**DISK, "vg_uuid": group}))
+
+    _run(hmc)
+
+    hmc.delete_virtual_disk.assert_awaited_once_with(VIOS, group.lower(), "lpar-a-root")
+    assert _rows() == []
 
 
 def test_an_item_on_an_unauthorized_vios_is_retained(hmc):
@@ -493,7 +817,7 @@ def test_rows_from_two_operations_for_one_disk_are_removed_together(hmc):
 
 def test_an_uncertain_delete_pauses_and_resume_classifies_it(hmc):
     _seed(("root_disk", "virtual_disk", LPAR, DISK))
-    hmc.delete_virtual_disk.side_effect = HMCError("connection reset")
+    serve_deletes(hmc, HMCError("connection reset"))
 
     paused = _run(hmc)
 
@@ -513,7 +837,7 @@ def test_an_uncertain_delete_pauses_and_resume_classifies_it(hmc):
 
 def test_a_listed_disk_classifies_not_applied_and_is_deleted_again(hmc):
     _seed(("root_disk", "virtual_disk", LPAR, DISK))
-    hmc.delete_virtual_disk.side_effect = [HMCError("connection reset"), None]
+    serve_deletes(hmc, HMCError("connection reset"))
     _run(hmc)
 
     resumed = _run(hmc, continuation="resume")
@@ -524,7 +848,7 @@ def test_a_listed_disk_classifies_not_applied_and_is_deleted_again(hmc):
 
 def test_a_duplicated_name_after_an_uncertain_delete_needs_attention(hmc):
     _seed(("root_disk", "virtual_disk", LPAR, DISK))
-    hmc.delete_virtual_disk.side_effect = HMCError("connection reset")
+    serve_deletes(hmc, HMCError("connection reset"))
     _run(hmc)
     hmc.get_volume_group.return_value = _group("lpar-a-root", "lpar-a-root")
 
@@ -540,7 +864,7 @@ def test_a_412_retains_that_item_finishes_the_others_and_fails(hmc):
         ("root_disk", "virtual_disk", LPAR, DISK),
         ("added_disk:0", "virtual_disk", LPAR, second),
     )
-    hmc.delete_virtual_disk.side_effect = [HMCError("changed", 412), None]
+    serve_deletes(hmc, HMCError("changed", 412))
 
     record = _run(hmc)
 
