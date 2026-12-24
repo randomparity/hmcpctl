@@ -11,23 +11,25 @@ of a disk the run did not create.
 
 One rule decides every step: the cycle sends the next write only when every result the last step
 recorded holds. Anything else records a failure, keeps the saved name, tells the operator to inspect
-only, and stops. The one planned exception is a failed map that left no mapping (row 3).
+only, and stops. Two results only fail the verdict: a failed map that left no mapping (row 3), and a
+leftover adapter pair.
 
 | # | After | The next write is sent only when | Otherwise |
 |---|---|---|---|
 | 1 | create | the request passed; a complete listing of the configured group shows the disk and every earlier volume; the group still has its baseline UUID; free space fell by exactly 1024 MiB | stop |
 | 2 | map, passed | the public list shows the disk once, on the test partition, and every earlier mapping | stop |
-| 3 | map, failed | the public list shows no mapping of the disk; then row 6 applies | stop |
+| 3 | map, failed | the public list shows exactly the earlier mappings; then row 6 applies | stop |
 | 4 | guarded delete | the tool's own refusal names this disk and the test partition, and the disk is still listed | stop |
-| 5 | detach | the request passed and the public list shows no mapping of the disk; then row 6 applies | stop |
+| 5 | detach | the request passed, the public list shows exactly the earlier mappings and the listing still shows the disk; then row 6 applies | stop |
 | 6 | before the last delete | a fresh private read (below) shows the earlier volumes plus this disk, and exactly the earlier mappings | stop |
 
-A leftover adapter pair does not block the last delete. It fails the verdict, as today.
+An adapter without a mapping is a public row with no ID. Rows 3 and 5 leave those rows out.
 
 **The private read.** `_Scenario.unchanged(baseline, *added)` reads every mapping with
-`network_mappings.read_all` and then the group's volumes. It is true only when the group UUID and the
-mappings equal the baseline and the volumes equal the baseline plus `added`. An unreadable or partial
-reply is false. It records no row, because saved evidence pins the rows of a clean run.
+`network_mappings.read_all` and then the group's volumes. It is true only when the mappings equal the
+baseline and the volumes equal the baseline plus `added`. It also compares the group UUID from the
+latest free-space read, which matters after the last delete. An unreadable or partial reply is false.
+It records no row, because saved evidence pins the rows of a clean run.
 
 **Clearing the name.** After the last delete the name is cleared only when the recorded listing and
 then `unchanged(baseline)` both show the baseline, so two listings and a mapping read must agree. A
@@ -38,8 +40,12 @@ passed but the disk is not listed, the disk may be elsewhere and the name is kep
 first cycle can send the request without the part that clears the name; `delete` itself does the same
 as before. The first cycle overrides the volume read (complete listings only, as ST78 does) and the
 recovery commands (inspection only). #2493 can move those overrides up and call `unchanged`.
-Admission is the existing result: a stopped or unrestored cycle returns before the second one, and
-its FAIL rows and saved name already hold ST42. No ADR: this applies ADR 0171 and ADR 0501 in one
+
+**Admission.** Today the second cycle starts whenever the VIOS is restored, even after a failed map or
+a last delete that reported a failure. The first cycle now returns true only when every result it
+recorded holds and the last private read matches. ST42 is already held by any FAIL row or saved name.
+
+No ADR: this applies ADR 0171 and ADR 0501 in one
 test arm.
 
 ### Alternatives
@@ -82,7 +88,9 @@ test arm.
 3. After a confirmed create and a failed map with no mapping, the disk is removed, the name is
    cleared and the verdict is failed.
 4. A disk or mapping that reappears after the last delete keeps the name and fails the cycle.
-5. Each stopped or unrestored cycle sends no attach request and leaves `disk_lifecycle_complete` false.
+5. Each first cycle with a result that does not hold sends no attach request and leaves
+   `disk_lifecycle_complete` false. This includes a failed map that leaves nothing and a last delete
+   whose reply is lost.
 6. A new name that only the public mapping list shows is refused; the test fails without that part of
    `names()`.
 7. ST78's tests pass unmodified.
