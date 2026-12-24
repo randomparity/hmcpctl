@@ -4425,22 +4425,67 @@ def sriov_listing(monkeypatch, mock_hmc):
     assert_no_mutating_requests(mock_hmc)
 
 
+_SRIOV_STOPS = (
+    "abort",
+    "unavailable",
+    "unhealthy",
+    "physical_failure",
+    "saturated",
+    "logical_failure",
+    "occupied",
+    "profile_busy",
+    "profile_unread",
+)
+_SRIOV_HALTED = ("sriov halted port check", "sriov halted profile check")
+
+
+def _sriov_old_stop(rows, port="free"):
+    """The rows an arm from before #2491 saved after a stopped baseline."""
+    del rows[-2:]
+    final = (
+        "hmc_list_sriov_logical_ports (final)",
+        "sriov final inventory check",
+        "lp3 profile final check",
+    )
+    labels = {
+        "free": ("sriov cleanup: port already unconfigured", *final),
+        "removed": (
+            "hmc_unassign_sriov_logical_port (cleanup)",
+            "chhwres -o r (effective cleanup)",
+            *final,
+        ),
+        "foreign": ("sriov cleanup: owner mismatch",),
+    }[port]
+    rows += [_row(28, label) for label in ("sriov pre-cleanup state", *labels)]
+    for row in rows:
+        if row["tool"] == "hmc_unassign_sriov_logical_port (cleanup)":
+            row["data"] = {"changed": False}
+        elif row["tool"] == "sriov cleanup: owner mismatch":
+            row["status"] = "FAIL"
+
+
 def _sriov_transcript(scenario, replies, free, owned):
-    clean = [free, "none", free, free, "none"]
+    unlisted = {"capability": "capability-unavailable", "items": []}
     early_stops = {
-        "abort": (0, TimeoutError()),
-        "unavailable": (0, {"capability": "capability-unavailable"}),
-        "unhealthy": (0, {"items": []}),
-        "physical_failure": (1, TimeoutError()),
-        "saturated": (2, {"items": [{"availability": "1", "capacity_percent": 100}]}),
-        "logical_failure": (3, TimeoutError()),
-        "occupied": (3, owned),
-        "profile_busy": (5, "other"),
-        "profile_unread": (5, TimeoutError()),
+        "abort": (0, TimeoutError(), TimeoutError(), "none"),
+        "unavailable": (0, unlisted, unlisted, "none"),
+        "unhealthy": (0, {"items": []}, free, "none"),
+        "physical_failure": (1, TimeoutError(), free, "none"),
+        "saturated": (
+            2,
+            {"items": [{"availability": "1", "capacity_percent": 100}]},
+            free,
+            "none",
+        ),
+        "logical_failure": (3, TimeoutError(), free, "none"),
+        "occupied": (3, owned, owned, "none"),
+        "profile_busy": (5, "other", free, "other"),
+        "profile_unread": (5, TimeoutError(), free, TimeoutError()),
     }
+    clean = [free, "none", free, free, "none"]
     if scenario in early_stops:
-        index, response = early_stops[scenario]
-        return [*replies[:index], response, *clean]
+        index, *answers = early_stops[scenario]
+        return [*replies[:index], *answers]
     if scenario == "failed_assign":
         return [*replies[:6], TimeoutError(), free, "none", *clean]
     if scenario == "first_unassign_failed":
@@ -4518,9 +4563,6 @@ def sriov_attempt(tmp_path, monkeypatch, sriov_listing, request):
             "unavailable",
             "unhealthy",
             "saturated",
-            "occupied",
-            "profile_busy",
-            "profile_unread",
         )
     )
     assert client.call_tool.await_count == len(replies)
@@ -4823,15 +4865,7 @@ def test_sriov_action_membership(sriov_attempt, fault):
 @pytest.mark.parametrize(
     "sriov_attempt",
     [
-        "abort",
-        "unavailable",
-        "unhealthy",
-        "physical_failure",
-        "saturated",
-        "logical_failure",
-        "occupied",
-        "profile_busy",
-        "profile_unread",
+        *_SRIOV_STOPS,
         "failed_assign",
         "first_unassign_failed",
         "other_owner",
@@ -4846,6 +4880,52 @@ def test_sriov_action_membership(sriov_attempt, fault):
 def test_sriov_finished_attempt_uses_independent_verdict(sriov_attempt):
     _, _, recover = sriov_attempt
     assert recover() == 0
+
+
+@pytest.mark.parametrize("sriov_attempt", _SRIOV_STOPS, indirect=True)
+@pytest.mark.parametrize("port", ["new", "free", "removed", "foreign"])
+def test_sriov_stopped_run_reports_residue(sriov_attempt, capsys, port):
+    """Both forms are complete, and neither hides an assignment that remains."""
+    document, _, recover = sriov_attempt
+    if port != "new":
+        _sriov_old_stop(document["results"], port)
+    assert recover(_ASSIGNED_PROFILE) == 1
+    assert "STRANDED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sriov_attempt", ["occupied"], indirect=True)
+@pytest.mark.parametrize(
+    "damage",
+    ["no port", "no profile", "no rows", "repeated", "swapped", "old lost", "mixed"],
+)
+def test_sriov_stopped_run_refuses_damaged_rows(sriov_attempt, damage):
+    document, _, recover = sriov_attempt
+    rows = document["results"]
+    new = rows[-2:]
+    assert tuple(row["tool"] for row in new) == _SRIOV_HALTED
+    if damage in ("old lost", "mixed"):
+        _sriov_old_stop(rows)
+        rows[-1:] = [] if damage == "old lost" else [rows[-1], *new]
+    else:
+        rows[-2:] = {
+            "no port": new[1:],
+            "no profile": new[:1],
+            "no rows": [],
+            "repeated": [*new, new[1]],
+            "swapped": new[::-1],
+        }[damage]
+    assert recover() == 2
+
+
+@pytest.mark.parametrize("keep_assign", [True, False])
+def test_sriov_passed_baseline_requires_the_cleanup_rows(sriov_attempt, keep_assign):
+    document, _, recover = sriov_attempt
+    kept = range(23, 28 if keep_assign else 24)
+    document["results"] = [
+        *(row for row in document["results"] if row["subtask"] in kept),
+        *(_row(28, label) for label in _SRIOV_HALTED),
+    ]
+    assert recover() == 2
 
 
 @pytest.mark.parametrize(
