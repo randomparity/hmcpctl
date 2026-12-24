@@ -25,6 +25,7 @@ _TARGET = (
 _NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _ARM_ROWS = range(23, 29)
 _ASSIGN = "hmc_assign_sriov_logical_port"
+_HALTED_PORT = "sriov halted port check"
 
 
 def applies(document, subtasks) -> bool:
@@ -58,7 +59,12 @@ def _complete(document):
 
 def _finished(history):
     try:
-        grades = _assignments(history) if _baseline(history) else []
+        passed = _baseline(history)
+        if not passed and history[0]["tool"] == _HALTED_PORT:
+            _halted(history)
+            return not history
+        grades = _assignments(history) if passed else []
+        # A file saved before #2491 has these rows after a stopped baseline too.
         _cleanup(history)
         # Assignments are graded only after the producer attempts cleanup.
         for number, label in grades:
@@ -163,6 +169,11 @@ def _unassign(history, verified):
         verdicts = ("PASS", "FAIL") if profile["status"] == "PASS" else ("FAIL",)
         _take(history, 26, "hmc_unassign_sriov_logical_port (verified)", verdicts)
     return profile["status"] == "PASS"
+
+
+def _halted(history):
+    _take(history, 28, _HALTED_PORT, ("PASS", "SKIP", "FAIL"))
+    _take(history, 28, "sriov halted profile check")
 
 
 def _cleanup(history):

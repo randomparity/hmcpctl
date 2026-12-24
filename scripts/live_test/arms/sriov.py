@@ -77,6 +77,20 @@ class _SriovState:
     capacity_percent: float | None
 
 
+async def _call_sriov_profile(client: Client, state: RunState) -> tuple[str, object]:
+    """Read the profile's sriov_eth_logical_ports field."""
+    config = state.config
+    return await state.call(
+        client,
+        "hmc_run_command",
+        cmd=(
+            f"lssyscfg -r prof -m {config.system_name} "
+            f"--filter 'lpar_names={config.lp3_name},profile_names={config.sriov_profile_name}' "
+            f"-F sriov_eth_logical_ports"
+        ),
+    )
+
+
 async def _read_sriov_state(client: Client, state: RunState) -> _SriovState:
     """Read current SR-IOV state for the test logical port and lp3 profile."""
     config = state.config
@@ -107,16 +121,7 @@ async def _read_sriov_state(client: Client, state: RunState) -> _SriovState:
                 capacity_percent = float(cap) if cap is not None else None
                 break
 
-    # Read profile SR-IOV eth logical ports field
-    st_prof, data_prof = await state.call(
-        client,
-        "hmc_run_command",
-        cmd=(
-            f"lssyscfg -r prof -m {config.system_name} "
-            f"--filter 'lpar_names={config.lp3_name},profile_names={config.sriov_profile_name}' "
-            f"-F sriov_eth_logical_ports"
-        ),
-    )
+    st_prof, data_prof = await _call_sriov_profile(client, state)
     profile_ports: str | None = None
     if st_prof == "PASS" and isinstance(data_prof, str):
         profile_ports = data_prof.strip()
@@ -601,7 +606,7 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> None:
 
 
 async def cleanup_sriov(client: Client, state: RunState) -> bool:
-    """Unassign the test port (cleanup); return whether the baseline is confirmed restored."""
+    """Unassign the test port after a passed baseline; return whether the baseline is confirmed restored."""
     config = state.config
     print("\n=== ST28: SR-IOV Cleanup (issue #217) ===")
 
@@ -710,6 +715,69 @@ async def cleanup_sriov(client: Client, state: RunState) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# ST28 — After a stopped baseline: read both layers, change nothing
+# ---------------------------------------------------------------------------
+
+
+def _halted_port_verdict(st: str, data: object, port: str) -> tuple[str, str]:
+    """Grade the port read. A port the inventory does not list is not clean."""
+    if st != "PASS" or not isinstance(data, dict):
+        return "FAIL", f"logical port {port} could not be read"
+    rows = [
+        item
+        for item in data.get("items") or []
+        if isinstance(item, dict) and item.get("logical_port_id") == port
+    ]
+    if not rows:
+        return "SKIP", f"logical port {port} is not listed; its state is not confirmed"
+    if all(
+        row.get("availability") == "unconfigured" and not row.get("owner_lpar")
+        for row in rows
+    ):
+        return "PASS", f"logical port {port} is unconfigured"
+    return "FAIL", f"logical port {port} is not free"
+
+
+def _halted_profile_verdict(st: str, data: object, name: str) -> tuple[str, str]:
+    """Grade the profile read."""
+    if st != "PASS" or not isinstance(data, str):
+        return "FAIL", f"profile {name} could not be read"
+    if _profile_read_clean(data.strip()):
+        return "PASS", f"profile {name} lists no port"
+    return "FAIL", f"profile {name} lists a port"
+
+
+async def check_halted_sriov(client: Client, state: RunState) -> None:
+    """Record both layers after a stopped baseline, which assigned nothing to remove."""
+    config = state.config
+    print("\n=== ST28: SR-IOV read-only check (issue #2491) ===")
+    port = await state.call(
+        client,
+        "hmc_list_sriov_logical_ports",
+        system_name_or_uuid=config.system_name,
+        adapter_id=str(config.sriov_adapter_id),
+        logical_port_id=config.sriov_logical_port_id,
+    )
+    profile = await _call_sriov_profile(client, state)
+    # Recovery reads the first label as the row form without a cleanup.
+    for label, data, (status, note) in (
+        (
+            "sriov halted port check",
+            port[1],
+            _halted_port_verdict(*port, config.sriov_logical_port_id),
+        ),
+        (
+            "sriov halted profile check",
+            profile[1],
+            _halted_profile_verdict(*profile, config.sriov_profile_name),
+        ),
+    ):
+        if status != "PASS":
+            note += "; this run assigned nothing, so check it manually"
+        state.record(28, label, status, data, note)
+
+
+# ---------------------------------------------------------------------------
 # Top-level orchestrator: ST23–ST28 as a single subtask entry
 # ---------------------------------------------------------------------------
 
@@ -724,7 +792,7 @@ async def exercise_sriov_assignment(client: Client, state: RunState) -> None:
     baseline_ok = await capture_sriov_baseline(client, state)
     if not baseline_ok:
         print("  SR-IOV baseline check failed or SKIP — halting SR-IOV arm")
-        await cleanup_sriov(client, state)
+        await check_halted_sriov(client, state)
         return
 
     evidence = _SriovEvidence()

@@ -260,21 +260,22 @@ async def test_sriov_baseline_admits_clean_inventory_with_scoped_selectors():
     assert all(row["status"] == "PASS" for row in state.results)
 
 
+_SRIOV_STOPS = [
+    (0, "FAIL", None),
+    (0, "PASS", {"capability": "capability-unavailable"}),
+    (0, "PASS", {"items": []}),
+    (1, "FAIL", None),
+    (2, "FAIL", None),
+    (2, "PASS", {"items": [{"availability": "1", "capacity_percent": 99}]}),
+    (3, "FAIL", None),
+    (3, "PASS", "configured"),
+    (5, "FAIL", "ssh lost"),
+    (5, "PASS", "17:foreign-port:2"),
+]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("index", "status", "data"),
-    [
-        (0, "FAIL", None),
-        (0, "PASS", {"capability": "capability-unavailable"}),
-        (0, "PASS", {"items": []}),
-        (1, "FAIL", None),
-        (2, "FAIL", None),
-        (2, "PASS", {"items": [{"availability": "1", "capacity_percent": 99}]}),
-        (3, "FAIL", None),
-        (3, "PASS", "configured"),
-        (5, "PASS", "17:foreign-port:2"),
-    ],
-)
+@pytest.mark.parametrize(("index", "status", "data"), _SRIOV_STOPS)
 async def test_sriov_baseline_stops_at_first_failed_admission(index, status, data):
     state = _ScriptedSriovState([])
     if data == "configured":
@@ -323,24 +324,132 @@ async def test_sriov_baseline_profile_verdict(read, status, text) -> None:
     assert ("could not be read" in detail) == (read is _UNREAD_PROFILE)
 
 
-@pytest.mark.asyncio
-async def test_sriov_unreadable_baseline_profile_sends_no_write() -> None:
+def _sriov_port_row(state, holder: str | None) -> dict[str, object]:
+    """The port as the inventory lists it, held by *holder* or unconfigured."""
+    if holder:
+        return _logical_port_state(state, owner=holder)
+    port = str(state.config.sriov_logical_port_id)
+    row = {"logical_port_id": port, "availability": "unconfigured", "owner_lpar": None}
+    return {"items": [row]}
+
+
+async def _run_stopped_sriov_arm(stop, port, profile) -> _ScriptedSriovState:
+    """Run the arm to *stop*, then answer the halted check's two reads."""
     state = _ScriptedSriovState([])
-    free = ("hmc_list_sriov_logical_ports", "PASS", _logical_port_state(state))
+    index, status, data = stop
+    if data == "configured":
+        data = _logical_port_state(state, owner="another-lpar")
+    responses = _sriov_baseline_responses(state)
+    reads = [("hmc_list_sriov_logical_ports", *port(state)), profile]
     state._responses = iter(
-        [
-            *_sriov_baseline_responses(state)[:-1],
-            _UNREAD_PROFILE,
-            *(free, _UNREAD_PROFILE, free, free, _UNREAD_PROFILE),
-        ]
+        [*responses[:index], (responses[index][0], status, data), *reads]
     )
+    await sriov.exercise_sriov_assignment(object(), state)
+    assert next(state._responses, None) is None, "transcript not consumed"
+    assert len(state.calls) == index + 3
+    for tool, arguments in state.calls:
+        assert tool.startswith("hmc_list_") or arguments["cmd"].startswith("lssyscfg ")
+    return state
+
+
+def _halted_rows(state) -> dict[str, tuple[str, str, object]]:
+    rows = [row for row in state.results if row["subtask"] == 28]
+    assert [row["tool"] for row in rows] == [
+        "sriov halted port check",
+        "sriov halted profile check",
+    ]
+    for row in rows:
+        assert ("check it manually" in row["note"]) == (row["status"] != "PASS")
+        assert not re.search("chhwres|chsyscfg|unassign|RECOVERY", row["note"])
+    return {row["tool"]: (row["status"], row["note"], row["data"]) for row in rows}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", _SRIOV_STOPS)
+@pytest.mark.parametrize("holder", ["test partition", "another-lpar", None])
+async def test_sriov_stopped_baseline_sends_no_write(stop, holder) -> None:
+    def port(state):
+        owner = state.config.lp3_name if holder == "test partition" else holder
+        return "PASS", _sriov_port_row(state, owner)
+
+    state = await _run_stopped_sriov_arm(stop, port, _profile_state())
+
+    rows = _halted_rows(state)
+    status, _, data = rows["sriov halted port check"]
+    assert status == ("FAIL" if holder else "PASS")
+    assert data["items"][0]["availability"] == ("1" if holder else "unconfigured")
+    assert not holder or data["items"][0]["owner_lpar"] in (
+        state.config.lp3_name,
+        holder,
+    )
+    assert rows["sriov halted profile check"][0] == "PASS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("port", "status", "text"),
+    [
+        (("FAIL", "ssh lost"), "FAIL", "could not be read"),
+        (("PASS", {"items": []}), "SKIP", "not confirmed"),
+        (("PASS", "malformed"), "FAIL", "could not be read"),
+        (("PASS", {"owner_lpar": "another-lpar"}), "FAIL", "not free"),
+        (("PASS", {"availability": None}), "FAIL", "not free"),
+    ],
+)
+async def test_sriov_halted_port_is_clean_only_when_read_free(
+    port, status, text
+) -> None:
+    def answer(state):
+        call_status, data = port
+        if isinstance(data, dict) and "items" not in data:
+            inventory = _sriov_port_row(state, None)
+            data = {"items": [inventory["items"][0] | data]}
+        return call_status, data
+
+    state = await _run_stopped_sriov_arm(_SRIOV_STOPS[0], answer, _profile_state())
+
+    recorded, note, _ = _halted_rows(state)["sriov halted port check"]
+    assert recorded == status
+    assert text in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile", "status", "text"),
+    [
+        (_UNREAD_PROFILE, "FAIL", "could not be read"),
+        (_profile_state("0:1:any-port:0"), "FAIL", "lists a port"),
+        (_profile_state("none\n"), "PASS", "lists no port"),
+        (_profile_state(""), "PASS", "lists no port"),
+    ],
+)
+async def test_sriov_halted_profile_verdict(profile, status, text) -> None:
+    state = await _run_stopped_sriov_arm(
+        _SRIOV_STOPS[0], lambda state: ("PASS", _sriov_port_row(state, None)), profile
+    )
+
+    recorded, note, data = _halted_rows(state)["sriov halted profile check"]
+    assert (recorded, data) == (status, profile[2])
+    assert text in note
+
+
+@pytest.mark.asyncio
+async def test_sriov_passed_baseline_still_gets_the_full_cleanup() -> None:
+    state = _ScriptedSriovState([])
+    after = _sriov_arm_transcript(state, profile_prepopulated=False)
+    state._responses = iter([*_sriov_baseline_responses(state), *after])
 
     await sriov.exercise_sriov_assignment(object(), state)
 
     assert next(state._responses, None) is None, "transcript not consumed"
-    assert {row["subtask"] for row in state.results} == {23, 28}
-    for tool, arguments in state.calls:
-        assert tool.startswith("hmc_list_") or arguments["cmd"].startswith("lssyscfg ")
+    assert [row["tool"] for row in state.results if row["subtask"] == 28] == [
+        "sriov pre-cleanup state",
+        "hmc_unassign_sriov_logical_port (cleanup)",
+        "chhwres -o r (effective cleanup)",
+        "hmc_list_sriov_logical_ports (final)",
+        "sriov final inventory check",
+        "lp3 profile final check",
+    ]
 
 
 def test_sriov_baseline_helpers_require_healthy_adapter() -> None:
@@ -2974,41 +3083,6 @@ async def test_sriov_orchestrator_runs_phases_in_order_and_cleans_up() -> None:
         monkeypatch.undo()
 
     assert calls == ["baseline", "assign", "verify", "unassign", "cleanup"]
-
-
-@pytest.mark.asyncio
-async def test_sriov_orchestrator_stops_after_baseline_but_runs_cleanup() -> None:
-    """A failed baseline prevents mutations while preserving the cleanup arm."""
-    calls: list[str] = []
-
-    async def baseline(*_args) -> bool:
-        calls.append("baseline")
-        return False
-
-    async def cleanup(*_args) -> None:
-        calls.append("cleanup")
-
-    monkeypatch = pytest.MonkeyPatch()
-    try:
-        monkeypatch.setattr(sriov, "capture_sriov_baseline", baseline)
-        monkeypatch.setattr(sriov, "cleanup_sriov", cleanup)
-        for name in (
-            "assign_sriov_to_lp3",
-            "verify_sriov_assigned",
-            "unassign_sriov_from_lp3",
-        ):
-            monkeypatch.setattr(
-                sriov, name, AsyncMock(side_effect=AssertionError(name))
-            )
-
-        class State:
-            pass
-
-        await sriov.exercise_sriov_assignment(object(), State())
-    finally:
-        monkeypatch.undo()
-
-    assert calls == ["baseline", "cleanup"]
 
 
 @pytest.mark.asyncio
@@ -5664,7 +5738,7 @@ def test_static_argument_resolution_reads_conversions_and_f_strings(
 
 
 def test_every_sriov_identifier_argument_is_actually_type_checked():
-    """The 23 arguments #763 fixed, and #630's 3, must stay resolvable, not just the budget.
+    """The arguments #763 and #630 fixed, and later ones, must stay resolvable, not just the budget.
 
     The coverage floor in the schema test is a whole-tree total, so a later change
     could stop resolving every SR-IOV identifier and stay under it by resolving
@@ -5694,7 +5768,7 @@ def test_every_sriov_identifier_argument_is_actually_type_checked():
             if "sriov" in (site.tool or "")
             for name, _ in site.arguments
         )
-        == 23
+        == 25
     )
 
 
