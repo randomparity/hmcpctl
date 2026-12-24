@@ -15,6 +15,8 @@ from uuid import UUID
 import pytest
 from live_connection import offline_hmc_config
 
+from hmcpctl.errors import HMCError
+
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
 from live_test import config as live_config  # noqa: E402
@@ -27,13 +29,17 @@ SYSTEM = "sys-A"
 LPAR = "sys-A-lp3"
 LPAR_UUID = "0000AAAA-0000-4000-8000-000000000003"
 CLIENT = f"{LPAR},{LPAR_UUID.lower()},Not Activated,1"
-VIOS = "vios-A-uuid"
+SYSTEM_UUID = "00000000-0000-4000-8000-000000000001"
+VIOS = "0000BBBB-0000-4000-8000-000000000002"
 VIOS_ID = 1
 ROOTVG = "vg-root-uuid"
 CONFIGURED_VG = "vg-cfg-uuid"
+OTHER_CLIENT = "0000cccc-0000-4000-8000-000000000004"
 OPERATOR_DISK = ("vhost0/vtscsi0", LPAR_UUID, "VirtualDisk", "op-disk")
 VIOS_ROWS = {"3,sys-A-lp3,2"}
 LPAR_ROWS = {"2,vios-A,3"}
+#: The VIOS slot and client slot of each server adapter a test can map through.
+SLOTS = {"vhost0": ("3", "2"), "vhost1": ("5", "4"), "vhost2": ("7", "6")}
 MUTATIONS = {
     "hmc_create_virtual_disk",
     "hmc_delete_virtual_disk",
@@ -64,6 +70,10 @@ class FakeHMC:
     client_reads: list[tuple[str, Any]] = field(default_factory=list)
     lose_cleanup_reply: bool = False
     vios_groups: str | None = None
+    vg_uuid: str = CONFIGURED_VG
+    system_reply: tuple[str, Any] = ("PASS", {"UUID": SYSTEM_UUID})
+    read_error: Exception | None = None
+    unlisted: set[str | None] = field(default_factory=set)
     clusters: list[dict[str, Any]] = field(default_factory=list)
     pools: list[dict[str, Any]] = field(default_factory=list)
     absent_pool: tuple[str, Any] = ("PASS", "")
@@ -178,17 +188,49 @@ class FakeHMC:
         ]
         return "PASS", {"workflow_completed": True, "steps": steps}
 
+    async def read_all(self, system: str, uuid: str, server_id: int) -> dict[str, Any]:
+        """The private read: every backing, including pool units."""
+        assert (system, uuid, server_id) == (SYSTEM_UUID, VIOS, VIOS_ID)
+        if self.read_error:
+            raise self.read_error
+        mappings = {}
+        for key, client, kind, name in self.mappings:
+            server_slot, client_slot = SLOTS[key.partition("/")[0]]
+            mappings[key] = {
+                "client": client.lower(),
+                "kind": kind,
+                "name": name,
+                "server_slot": server_slot,
+                "client_slot": client_slot,
+            }
+        return {"mappings": mappings, "unmapped": []}
+
+    def _public_mappings(self) -> list[dict[str, Any]]:
+        """The public list shows a pool unit like an empty optical drive."""
+        return [
+            {
+                "id": key,
+                "lpar_uuid": client,
+                "backing_kind": None if kind == "LogicalUnit" else kind,
+                "backing_name": None if kind == "LogicalUnit" else name,
+            }
+            for key, client, kind, name in sorted(self.mappings)
+            if key not in self.unlisted
+        ]
+
     async def call(self, _client, tool: str, **kwargs: Any) -> tuple[str, Any]:
         self.calls.append((tool, kwargs))
         if tool == "hmc_list_vios":
             return "PASS", [{"UUID": VIOS, "Resource": {"PartitionID": str(VIOS_ID)}}]
         if tool == "hmc_get_lpar":
             return "PASS", {"uuid": LPAR_UUID}
+        if tool == "hmc_get_system":
+            return self.system_reply
         if tool == "hmc_list_volume_groups":
             return "PASS", [
                 {"uuid": ROOTVG, "name": "rootvg", "free_space_gib": 100},
                 {
-                    "uuid": CONFIGURED_VG,
+                    "uuid": self.vg_uuid,
                     "name": self.configured_name,
                     "free_space_gib": self.free_mib / 1024,
                     "free_space_diagnostic": None,
@@ -197,10 +239,7 @@ class FakeHMC:
         if tool == "hmc_run_command":
             return self._command(kwargs["cmd"])
         if tool == "hmc_list_storage_mappings":
-            return "PASS", [
-                dict(zip(("id", "lpar_uuid", "backing_kind", "backing_name"), row))
-                for row in sorted(self.mappings)
-            ]
+            return "PASS", self._public_mappings()
         if tool == "hmc_list_clusters":
             return "PASS", self.clusters
         if tool == "hmc_list_shared_storage_pools":
@@ -235,6 +274,7 @@ def arm(monkeypatch):
     state = runner.RunState(config=config, group="storage")
     hmc = FakeHMC(configured_name=config.vdisk_volume_group_name)
     monkeypatch.setattr(runner.RunState, "call", hmc.call)
+    monkeypatch.setattr(storage_lifecycle.network_mappings, "read_all", hmc.read_all)
     return state, hmc
 
 
@@ -556,43 +596,264 @@ async def test_too_little_free_space_creates_nothing(arm):
     assert any("MiB free in the volume group" in r["note"] for r in state.results)
 
 
-@pytest.mark.asyncio
-async def test_a_restored_run_disk_still_listed_blocks_a_new_one(arm):
-    state, hmc = arm
-    hmc.volumes["hpctl0a1b2c3d"] = 1024
-    state.artifacts.storage_disk_name = "hpctl0a1b2c3d"
-
-    await _run(state, 0, 40)
-
-    assert _mutations(hmc) == []
-    assert state.artifacts.storage_disk_name == "hpctl0a1b2c3d"
+DIRECT_WRITES = [
+    "hmc_create_virtual_disk",
+    "hmc_map_storage_to_lpar",
+    "hmc_delete_virtual_disk",
+    "hmc_detach_storage_mapping",
+    "hmc_delete_virtual_disk",
+]
+WRITES_BEFORE = {1: [], 2: DIRECT_WRITES}
 
 
-@pytest.mark.asyncio
-async def test_a_restored_run_disk_already_gone_is_forgotten(arm):
-    state, hmc = arm
-    state.artifacts.storage_disk_name = "hpctl0a1b2c3d"
+def _other_client(hmc, *, kind="VirtualDisk", name="other-disk"):
+    hmc.mappings.add(("vhost2/vtscsi2", OTHER_CLIENT, kind, name))
+    hmc.vios_rows.add("7,other-lpar,6")
 
-    await _run(state, 0, 40)
 
-    assert "hmc_create_virtual_disk" in _mutations(hmc)
+def _before_cycle(monkeypatch, hmc, cycle, edit):
+    """Change the VIOS just before the numbered cycle reads its baseline."""
+    baseline, cycles = storage_lifecycle._Scenario.baseline, []
+
+    async def edited(scenario):
+        cycles.append(scenario)
+        if len(cycles) == cycle:
+            edit(hmc)
+        return await baseline(scenario)
+
+    monkeypatch.setattr(storage_lifecycle._Scenario, "baseline", edited)
+
+
+def _assert_stopped(state, hmc, cycle, reason):
+    assert _mutations(hmc) == WRITES_BEFORE[cycle]
     assert state.artifacts.storage_disk_name is None
+    assert [reason in r["note"] for r in state.results if r["status"] == "SKIP"] == [
+        True
+    ]
+    assert not storage_lifecycle.disk_lifecycle_complete(state.results, None)
+
+
+def _listing(hmc, old, new):
+    text = hmc._volume_listing().replace(old, new)
+    hmc._volume_listing = lambda: text
+
+
+UNSAFE = {
+    "wrong group listing": (
+        lambda h: _listing(h, f"{h.configured_name}:", "othervg:"),
+        "baseline volumes",
+    ),
+    "unreadable volume row": (
+        lambda h: _listing(h, "VMLibrary  jfs2", "VMLibrary"),
+        "baseline volumes",
+    ),
+    "group replaced": (lambda h: setattr(h, "vg_uuid", ROOTVG), "another UUID"),
+    "too little space": (lambda h: setattr(h, "free_mib", 512), "MiB free"),
+    "refused mapping read": (
+        lambda h: setattr(h, "read_error", HMCError("conflict")),
+        "read of every VIOS mapping",
+    ),
+    "failed mapping read": (
+        lambda h: setattr(h, "read_error", OSError("timed out")),
+        "read of every VIOS mapping",
+    ),
+    "unusable mapping read settings": (
+        lambda h: setattr(h, "read_error", ValueError("bad setting")),
+        "read of every VIOS mapping",
+    ),
+    "mapping missing from the public list": (
+        lambda h: h.unlisted.add(OPERATOR_DISK[0]),
+        "do not agree",
+    ),
+    "unreadable adapter row": (
+        lambda h: h.vios_rows.add("[stderr]"),
+        "do not agree",
+    ),
+    "repeated adapter slot": (
+        lambda h: h.vios_rows.add("3,sys-A-lp3,9"),
+        "do not agree",
+    ),
+    "no adapter for a mapping": (lambda h: h.vios_rows.clear(), "do not agree"),
+    "adapter with another client slot": (
+        lambda h: setattr(h, "vios_rows", {"3,sys-A-lp3,9"}),
+        "do not agree",
+    ),
+    "adapter open to any client": (
+        lambda h: setattr(h, "vios_rows", {"3,,any"}),
+        "do not agree",
+    ),
+    "test partition's adapter names another": (
+        lambda h: setattr(h, "vios_rows", {"3,other-lpar,2"}),
+        "do not agree",
+    ),
+    "another client's adapter names the test partition": (
+        lambda h: (
+            (_other_client(h), h.vios_rows.add("7,sys-A-lp3,6"))
+            and h.vios_rows.discard("7,other-lpar,6")
+        ),
+        "do not agree",
+    ),
+    "no client end": (lambda h: h.lpar_rows.clear(), "do not agree"),
+    "ineligible client": (
+        lambda h: h.client_reads.append(("PASS", CLIENT[:-1] + "0")),
+        "resource_config",
+    ),
+}
 
 
 @pytest.mark.asyncio
-async def test_the_disk_is_named_before_it_is_created(arm, monkeypatch):
+@pytest.mark.parametrize("cycle", [1, 2])
+@pytest.mark.parametrize("case", UNSAFE)
+async def test_unsafe_evidence_stops_a_cycle_before_its_first_write(
+    arm, monkeypatch, case, cycle
+):
     state, hmc = arm
-    named = []
+    edit, reason = UNSAFE[case]
+    _before_cycle(monkeypatch, hmc, cycle, edit)
+
+    await _run(state, 0, 3, 40)
+
+    _assert_stopped(state, hmc, cycle, reason)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cycle", [1, 2])
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda h, name: h.volumes.update({name: 1024}),
+        lambda h, name: _other_client(h, name=name),
+        lambda h, name: _other_client(h, kind="LogicalUnit", name=name),
+    ],
+    ids=["volume", "mapped disk", "pool unit"],
+)
+async def test_a_used_name_is_neither_saved_nor_created(arm, monkeypatch, use, cycle):
+    state, hmc = arm
+    used = "hpctl0000000b"
+    use(hmc, used)
+    tokens = iter(["0000000a", "0000000b"][2 - cycle :])
+    monkeypatch.setattr(storage_lifecycle.secrets, "token_hex", lambda _n: next(tokens))
+    before = hmc.snapshot()
+
+    await _run(state, 0, 40)
+
+    _assert_stopped(state, hmc, cycle, f"{used} is already in use")
+    assert hmc.snapshot() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda h: h.volumes.update({"new-disk": 1024}),
+        lambda h: setattr(h, "free_mib", h.free_mib - 1024),
+        _other_client,
+        lambda h: h.vios_rows.add("9,other-lpar,8"),
+        lambda h: h.lpar_rows.add("9,vios-B,8"),
+    ],
+    ids=["volume", "free space", "mapping", "VIOS adapter", "client adapter"],
+)
+async def test_a_changed_attach_baseline_stops_the_second_create(
+    arm, monkeypatch, edit
+):
+    state, hmc = arm
+    _before_cycle(monkeypatch, hmc, 2, edit)
+
+    await _run(state, 0, 40)
+
+    _assert_stopped(state, hmc, 2, "changed since the first cycle")
+
+
+@pytest.mark.asyncio
+async def test_other_clients_and_leftover_adapters_do_not_stop_a_clean_run(arm):
+    state, hmc = arm
+    _other_client(hmc, kind="LogicalUnit", name="pool-unit")
+    hmc.vios_rows |= {"9,gone-lpar,8", "11,,any"}
+    public = hmc._public_mappings
+    hmc._public_mappings = lambda: [
+        *public(),
+        dict.fromkeys(("id", "lpar_uuid", "backing_kind", "backing_name")),
+    ]
+    before = hmc.snapshot()
+
+    await _run(state, 0, 40)
+
+    assert hmc.snapshot() == before
+    assert storage_lifecycle.disk_lifecycle_complete(state.results, None)
+    assert _mutations(hmc).count("hmc_create_virtual_disk") == 1
+    assert _mutations(hmc).count("hmc_attach_disk_to_lpar") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_saved_disk_name_blocks_every_request(arm, listed):
+    state, hmc = arm
+    if listed:
+        hmc.volumes["hpctl0a1b2c3d"] = 1024
+    await _run(state, 0)
+    state.artifacts.storage_disk_name = "hpctl0a1b2c3d"
+    hmc.calls.clear()
+
+    await _run(state, 40)
+
+    assert hmc.calls == []
+    assert state.artifacts.storage_disk_name == "hpctl0a1b2c3d"
+    note = state.results[-1]["note"]
+    assert "hpctl0a1b2c3d" in note and "inspect only" in note
+    assert "delete" not in note and "remove" not in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("system_uuid", "sys-A"),
+        ("vios_uuid", "vios-A"),
+        ("lp3_uuid", "lp3"),
+        ("vios_partition_id", 0),
+    ],
+)
+async def test_an_unusable_saved_identity_stops_before_any_read(arm, name, value):
+    state, hmc = arm
+    await _run(state, 0)
+    state.artifacts.system_uuid = SYSTEM_UUID
+    setattr(state.artifacts, name, value)
+    hmc.calls.clear()
+
+    await _run(state, 40)
+
+    assert hmc.calls == []
+    assert state.results[-1]["status"] == "SKIP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [("FAIL", None), ("PASS", None), ("PASS", {})])
+async def test_an_unknown_system_uuid_creates_nothing(arm, reply):
+    state, hmc = arm
+    hmc.system_reply = reply
+
+    await _run(state, 0, 40)
+
+    _assert_stopped(state, hmc, 1, "hmc_get_system did not return")
+    assert [t for t, _ in hmc.calls].count("hmc_get_system") == 1
+
+
+@pytest.mark.asyncio
+async def test_each_disk_is_saved_before_it_is_requested(arm, monkeypatch):
+    state, hmc = arm
+    written, requested = [], []
+    state.checkpoint = lambda: written.append(state.artifacts.storage_disk_name)
 
     async def spy(_state, _client, tool, **kwargs):
-        if tool == "hmc_create_virtual_disk":
-            named.append(state.artifacts.storage_disk_name == kwargs["disk_name"])
+        if tool in {"hmc_create_virtual_disk", "hmc_attach_disk_to_lpar"}:
+            requested.append(kwargs["disk_name"])
+            assert written == requested
         return await hmc.call(_client, tool, **kwargs)
 
     monkeypatch.setattr(runner.RunState, "call", spy)
     await _run(state, 0, 40)
 
-    assert named and all(named)
+    assert len(set(requested)) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1007,6 +1268,7 @@ def core_attempt(monkeypatch, directory, candidate):
     monkeypatch.setattr(runner, "served_client", nullcontext)
     monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
     monkeypatch.setattr(runner.RunState, "call", hmc.call)
+    monkeypatch.setattr(storage_lifecycle.network_mappings, "read_all", hmc.read_all)
     group = AsyncMock()
     monkeypatch.setitem(runner.SUBTASKS, 42, group)
     result = directory / "test-results-storage-core.json"
