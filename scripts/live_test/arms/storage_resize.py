@@ -5,7 +5,7 @@ stored in the run's artifacts before the create, so ST40's recovery witness cove
 it), grows it to 2 GiB with `hmc_extend_virtual_disk`, confirms the size with the
 VIOS's own `lslv`, deletes it, and compares the group's volumes with the baseline.
 The disk is never mapped. It is extended and deleted only when this run is shown to
-have created it (ADR 0552); otherwise it is kept, reported and the arm stops.
+have created it (ADR 0552). After a create without that proof the arm reports it and stops.
 
 `st78-repository-resize` runs only when `LIVE_TEST_REPOSITORY_RESIZE_GIB` names a
 target exactly one GiB above the repository's observed size, so a rerun never grows
