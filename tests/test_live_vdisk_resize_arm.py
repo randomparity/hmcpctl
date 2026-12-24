@@ -24,6 +24,9 @@ MUTATIONS = {
     "hmc_resize_media_repository",
 }
 LSREP_HEADER = "Size(mb) Free(mb) Parent Pool         Parent Size      Parent Free"
+RUN_DISK = "hpctldeadbeef"
+#: ``lsvg -lv`` reads of a run that extends its disk, counted from 1.
+BASELINE, POST_CREATE, POST_CLEANUP = 1, 2, 3
 MEDIA = "Name File Size Optical Access\ninstall-A.iso 104 None rw"
 
 
@@ -48,6 +51,15 @@ class FakeHMC:
     lsrep_short_mib: int = 0
     lsrep_frozen: bool = False
     copies: int = 1
+    create_refused: bool = False
+    #: A volume with the requested name that appears just before the create.
+    volume_appears: bool = False
+    create_unlisted: bool = False
+    #: The ``lsvg -lv`` reads (counted from 1) to break, and how.
+    listing_faults: dict[int, str] = field(default_factory=dict)
+    listings: int = 0
+    vg_uuid: str = VG
+    vg_changes_on_extend: bool = False
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def _listing(self) -> str:
@@ -57,9 +69,31 @@ class FakeHMC:
         )
         return f"{self.group}:\nLV NAME  TYPE  LPs  PPs  PVs  LV STATE  MOUNT POINT\n{rows}"
 
+    def _read_listing(self) -> tuple[str, Any]:
+        self.listings += 1
+        listing = self._listing()
+        fault = self.listing_faults.get(self.listings)
+        if fault == "failed":
+            return "FAIL", _failure("HMCError: HTTP 500")
+        if fault == "other-group":
+            return "PASS", listing.replace(f"{self.group}:", "othervg:", 1)
+        if fault == "cut-row":
+            return "PASS", listing.rstrip().rsplit(" ", 2)[0]
+        return "PASS", listing
+
+    def _create(self, name: str, capacity_mib: int) -> tuple[str, Any]:
+        if self.volume_appears:
+            self.volumes[name] = 51200
+        if self.create_refused or name in self.volumes:
+            return "FAIL", _failure("HMCError: HTTP 409")
+        if not self.create_unlisted:
+            self.volumes[name] = capacity_mib
+            self.free_mib -= capacity_mib
+        return "PASS", {}
+
     def _command(self, cmd: str) -> tuple[str, Any]:
         if "lsvg -lv" in cmd:
-            return "PASS", self._listing()
+            return self._read_listing()
         if "lsrep" in cmd:
             size = self.repository_gib * 1024 - self.lsrep_short_mib
             return (
@@ -81,6 +115,8 @@ class FakeHMC:
             return "FAIL", _failure(
                 "HMCError: extend_virtual_disk may have been applied"
             )
+        if self.vg_changes_on_extend:
+            self.vg_uuid = "vg-R2-uuid"
         previous = self.volumes[name] // 1024
         if not self.extend_leaves_size:
             self.free_mib -= size_gib * 1024 - self.volumes[name]
@@ -110,14 +146,16 @@ class FakeHMC:
         self.calls.append((tool, kwargs))
         if tool == "hmc_list_volume_groups":
             return "PASS", [
-                {"uuid": VG, "name": self.group, "free_space_gib": self.free_mib / 1024}
+                {
+                    "uuid": self.vg_uuid,
+                    "name": self.group,
+                    "free_space_gib": self.free_mib / 1024,
+                }
             ]
         if tool == "hmc_run_command":
             return self._command(kwargs["cmd"])
         if tool == "hmc_create_virtual_disk":
-            self.volumes[kwargs["disk_name"]] = kwargs["capacity_mib"]
-            self.free_mib -= kwargs["capacity_mib"]
-            return "PASS", {}
+            return self._create(kwargs["disk_name"], kwargs["capacity_mib"])
         if tool == "hmc_extend_virtual_disk":
             return self._extend(kwargs["disk_name"], kwargs["size_gib"])
         if tool == "hmc_delete_virtual_disk":
@@ -262,17 +300,168 @@ async def test_a_scratch_disk_reported_mapped_fails_the_extend(monkeypatch):
     )
 
 
+def _fix_run_disk_name(monkeypatch) -> None:
+    monkeypatch.setattr(
+        storage_lifecycle.secrets, "token_hex", lambda _size: "deadbeef"
+    )
+
+
+def _assert_inspection_only(state) -> None:
+    """One manual row that says what to inspect and names no removal command."""
+    (row,) = _manual(state)
+    assert "inspect only" in row["note"]
+    assert f"lsvg -lv {state.config.vdisk_volume_group_name}" in row["note"]
+    assert "delete-disk" not in row["note"]
+
+
 @pytest.mark.asyncio
-async def test_a_failed_delete_asks_for_manual_recovery(monkeypatch):
-    state, hmc = _state(monkeypatch)
-    hmc.delete_fails = True
+@pytest.mark.parametrize("how", ["delete refused", "failed", "cut-row"])
+async def test_an_unconfirmed_delete_asks_for_inspection_and_stops(monkeypatch, how):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    if how == "delete refused":
+        hmc.delete_fails = True
+    else:
+        hmc.listing_faults = {POST_CLEANUP: how}
 
     await _run(state)
 
     observed = _observation(state, "storage.extend_disk")
     assert observed["cleanup"] == "failed"
     assert state.artifacts.storage_disk_name is not None
-    assert any("delete-disk" in r["note"] for r in _manual(state))
+    assert _mutations(hmc)[-1] == "hmc_delete_virtual_disk"
+    _assert_inspection_only(state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["failed", "other-group", "cut-row"])
+async def test_an_unusable_baseline_sends_no_mutation(monkeypatch, fault):
+    state, hmc = _state(monkeypatch)
+    hmc.listing_faults = {BASELINE: fault}
+
+    await _run(state)
+
+    assert _mutations(hmc) == []
+    assert state.artifacts.storage_disk_name is None
+    assert any("cannot read" in note for note in _skips(state))
+
+
+@pytest.mark.asyncio
+async def test_a_name_already_in_use_is_left_alone(monkeypatch):
+    state, hmc = _state(monkeypatch)
+    _fix_run_disk_name(monkeypatch)
+    hmc.volumes[RUN_DISK] = 51200
+    before = dict(hmc.volumes)
+
+    await _run(state)
+
+    assert _mutations(hmc) == []
+    assert hmc.volumes == before
+    assert state.artifacts.storage_disk_name is None
+    assert any("already in" in note for note in _skips(state))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "failed", "other-group", "cut-row"])
+async def test_a_refused_create_never_deletes_a_volume_that_appears(monkeypatch, fault):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    _fix_run_disk_name(monkeypatch)
+    hmc.volume_appears = True
+    if fault:
+        hmc.listing_faults = {POST_CREATE: fault}
+
+    await _run(state)
+
+    assert _mutations(hmc) == ["hmc_create_virtual_disk"]
+    assert hmc.volumes == {"op-disk": 102400, RUN_DISK: 51200}
+    assert state.artifacts.storage_disk_name == RUN_DISK
+    _assert_inspection_only(state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "setup",
+    [
+        {"create_refused": True},
+        {"create_unlisted": True},
+        {"listing_faults": {POST_CREATE: "failed"}},
+        {"listing_faults": {POST_CREATE: "other-group"}},
+        {"listing_faults": {POST_CREATE: "cut-row"}},
+    ],
+    ids=["failed-absent", "accepted-absent", "unread", "other-group", "cut-row"],
+)
+async def test_an_unproven_create_preserves_the_disk_and_stops(monkeypatch, setup):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    _fix_run_disk_name(monkeypatch)
+    for name, value in setup.items():
+        setattr(hmc, name, value)
+
+    await _run(state)
+
+    assert _mutations(hmc) == ["hmc_create_virtual_disk"]
+    assert state.artifacts.storage_disk_name == RUN_DISK
+    assert any("unresolved" in note for note in _skips(state))
+    _assert_inspection_only(state)
+
+
+@pytest.mark.asyncio
+async def test_a_volume_group_that_changes_after_the_extend_stops_the_delete(
+    monkeypatch,
+):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    _fix_run_disk_name(monkeypatch)
+    hmc.vg_changes_on_extend = True
+
+    await _run(state)
+
+    assert _mutations(hmc) == ["hmc_create_virtual_disk", "hmc_extend_virtual_disk"]
+    assert RUN_DISK in hmc.volumes
+    assert state.artifacts.storage_disk_name == RUN_DISK
+    assert _observation(state, "storage.extend_disk")["cleanup"] == "failed"
+    _assert_inspection_only(state)
+    # The configured name now lists another group, so the advice names the first one.
+    assert f"in volume group {VG} on VIOS {VIOS}" in _manual(state)[0]["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "failed", "cut-row"])
+async def test_a_restored_name_that_may_exist_stops_the_arm(monkeypatch, fault):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    state.artifacts.storage_disk_name = RUN_DISK
+    if fault:
+        hmc.listing_faults = {1: fault}
+    else:
+        hmc.volumes[RUN_DISK] = 51200
+
+    await _run(state)
+
+    assert _mutations(hmc) == []
+    assert state.artifacts.storage_disk_name == RUN_DISK
+    (note,) = _skips(state)
+    assert "inspect only" in note
+    assert "remove it" not in note
+
+
+@pytest.mark.asyncio
+async def test_a_restored_name_is_escaped_in_the_advice(monkeypatch):
+    state, hmc = _state(monkeypatch)
+    state.artifacts.storage_disk_name = "hpctl\n\x1b[2Kforged"
+    hmc.listing_faults = {1: "failed"}
+
+    await _run(state)
+
+    (note,) = _skips(state)
+    assert note.isprintable()
+
+
+@pytest.mark.asyncio
+async def test_a_restored_name_that_is_gone_is_cleared(monkeypatch):
+    state, _ = _state(monkeypatch)
+    state.artifacts.storage_disk_name = RUN_DISK
+
+    await _run(state)
+
+    assert _observation(state, "storage.extend_disk")["result"] == "passed"
+    assert state.artifacts.storage_disk_name is None
 
 
 @pytest.mark.asyncio
