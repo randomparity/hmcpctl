@@ -82,6 +82,7 @@ from live_test.arms import (
     vios_backup,
     vmedia,
 )
+from live_test.redaction import redact_failure_text
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig, env_var_value
@@ -1504,7 +1505,10 @@ async def _target_refusal(
             raise network_target.Refused(f"{tool} could not be read")
         return data
 
-    listing = network.partition_listing(config.system_name, config.lp3_name)
+    try:
+        listing = network.partition_listing(config.system_name, config.lp3_name)
+    except HMCError as error:
+        return redact_failure_text(str(error))
     state = runner.RunState(config=config)
     logging.disable(logging.CRITICAL)
     try:
@@ -1513,7 +1517,7 @@ async def _target_refusal(
             seen = await network.read_target(reads, state, keep)
         network_target.check(target, seen)
     except network_target.Refused as error:
-        return str(error)
+        return redact_failure_text(str(error))
     except Exception as error:  # noqa: BLE001 - whatever stops the reads is a refusal
         return f"the HMC could not be read ({type(error).__name__})"
     finally:

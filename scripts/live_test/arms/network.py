@@ -399,7 +399,7 @@ async def _inventory_target(client: Client, state: RunState) -> None:
     status, verdict = "PASS", "fresh reads show the approved target"
     try:
         network_target.check(target, await read_target(client, state, keep))
-    except network_target.Refused as error:
+    except (network_target.Refused, HMCError) as error:
         status, verdict = "FAIL", f"not the approved target: {error}"
     state.record(INVENTORY_SUBTASK, "network target", status, verdict)
 

@@ -68,7 +68,8 @@ Without the setting, neither preflight nor ST2 makes a new call or prints or rec
   - ST9 reports a partition that is not inactive as a SKIP before it reaches the check, where
     preflight and ST2 report a refusal. No path writes.
   - An HMC that cannot serve its console record (HTTP 500, #880) refuses each time.
-  - Refusals print identifiers the HMC returned, as ST9's row does, to the operator's terminal.
+  - Refusals print identifiers the HMC returned to the operator's terminal. They go through the
+    redaction that ST9's row gets, which removes host names and addresses.
 - **Covered elsewhere:** later writes and readback (#2390), release dispatch (#2395), storage
   slots (#2407), interrupted runs (#2394).
 

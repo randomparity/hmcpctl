@@ -632,6 +632,30 @@ async def test_preflight_can_only_read():
             await reads.call_tool(tool, arguments)
 
 
+def test_a_refusal_hides_a_host_name_in_an_hmc_reply(monkeypatch, capsys):
+    def rename(seen):
+        seen["system"]["name"] = "sys-r1.lab.example.test"
+
+    hmc = ApprovedHMC(rename)
+    config = _approved_state(monkeypatch, hmc).config
+    code, output = _preflight(monkeypatch, capsys, hmc, config)
+    assert code == 2 and "<REDACTED-HOST>" in output
+    assert "example.test" not in output
+
+
+def test_a_partition_name_no_command_can_carry_is_refused(monkeypatch, capsys):
+    hmc = ApprovedHMC(lambda seen: None)
+    state = _approved_state(monkeypatch, hmc)
+    state.config = replace(state.config, lp3_name="guest,R1")
+    code, output = _preflight(monkeypatch, capsys, hmc, state.config)
+    assert code == 2 and hmc.calls == []
+    assert "preflight refused: not the approved network target: " in output
+    asyncio.run(network._inventory_target(object(), state))
+    ((status, verdict),) = _verdicts(state, 2)
+    assert status == "FAIL" and verdict.startswith("not the approved target: ")
+    assert hmc.mutations() == []
+
+
 @pytest.mark.usefixtures("isolated_live_profile_dir")
 def test_a_failed_target_read_never_prints_the_hmc_address(monkeypatch, capfd):
     """The real in-process server logs a failed tool with its traceback."""
