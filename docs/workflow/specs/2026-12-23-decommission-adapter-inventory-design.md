@@ -31,7 +31,7 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   - A supplied `LocalPartitionID` equals the partition number (ADR 0374). An unknown
     partition number cannot confirm one.
   - A feed or entry SELF link names the requested collection or the entry. Other
-    links in the feed or entry cannot name a different partition, adapter kind or
+    Atom links there cannot name a different partition, adapter kind or
     adapter UUID.
   - A UUID appears once across the four feeds, compared by `resource_uuid_key`.
 - C3. An HTTP 204 without a body or partial marker, and a complete feed with no
@@ -54,6 +54,8 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
 - Accepted failure classes
   - State can change between a read and the next write. The HMC offers no lock.
   - A partial feed with no marker is indistinguishable from a complete one.
+  - A system that stops operating after the partition read may answer 204. That read
+    requires a body and comes immediately before the feeds.
   - An unrecognised but truthful link form is refused, so decommission stops safely.
   - An adapter effect already recorded as applied is not reread (ADR 0320).
 - Covered elsewhere — partition targets (#2432), mappings (#2434), owned storage
