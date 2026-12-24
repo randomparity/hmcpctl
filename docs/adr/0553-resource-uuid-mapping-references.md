@@ -3,8 +3,9 @@
 ## Status
 
 Accepted for [#2434](https://github.com/randomparity/hmcpctl/issues/2434). Amends
-[ADR 0323](0323-decommission-deletes-owned-storage-as-journaled-effects.md) Decision 2 and the unmap check of
-[ADR 0320](0320-decommission-is-a-journaled-operation.md) Decision 4.
+[ADR 0323](0323-decommission-deletes-owned-storage-as-journaled-effects.md) Decision 2, and
+[ADR 0320](0320-decommission-is-a-journaled-operation.md) Decision 4 (the unmap check) and
+Decision 7 (the warnings of a rebuilt result).
 
 ## Context
 
@@ -16,6 +17,7 @@ plan, clean up and replay from it. A mapping ID is an adapter and target name pa
 
 1. Workers and the facade read VIOS mappings through one checked reader for planning,
    cleanup and replay. A refused VIOS blocks the unmap and leaves a saved one open.
+   Cleanup and replay do not check virtual fibre channel rows, which no unmap touches.
 2. A backing element may hold one link, to its volume group on the VIOS that was read.
    Any other link refuses the VIOS before mappings are filtered by kind or name.
 3. A server adapter without a client, target or storage is not a mapping. It has no
@@ -25,6 +27,8 @@ plan, clean up and replay from it. A mapping ID is an adapter and target name pa
 5. If an unmap is recorded as applied and its mapping is listed again for the same
    client, decommission stops and names the mapping. It does not skip the write or
    repeat it.
+6. A result rebuilt from the journal keeps the warnings of the stored inventory it
+   already takes its blast radius from.
 
 ## Consequences
 

@@ -14,7 +14,8 @@ that this client's mapping was removed.
 
 Keep `checked_storage_detail` in `decommission/core.py` as the one owner of mapping
 evidence, and use it for planning, cleanup and replay in both modes. The permissive read
-leaves decommission. `inspect` and provisioning keep their calls to the shared reader.
+leaves decommission. `inspect` and provisioning keep their calls to the shared reader, so
+strict `inspect` and installer checks also refuse a VIOS with an unexpected backing link.
 Fixing only `_references` would leave planning and replay open.
 
 ## Global Constraints
@@ -41,9 +42,10 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   `needs_attention` inline, as today. The ID held by another client is
   `needs_attention`.
 - C5. If an unmap is recorded as applied but its mapping is listed again for the same
-  client, teardown and cleanup stop before their next write. The operation pauses, and
-  its result carries a warning that names the VIOS and mapping. A VIOS refused on a
-  resume also stays visible in the result's warnings.
+  client, teardown stops before its next write with a warning that names the VIOS and
+  mapping, and cleanup keeps the item as `inventory_incomplete` with its `mapping_id`.
+  The operation pauses. A VIOS refused on a resume also stays visible in the result's
+  warnings.
 - C6. An unloaded optical mapping is still detached. A server adapter that serves no
   client is not a mapping and no longer blocks. The captures `rest-vios-groups-comma` and
   `rest-vios-groups-comma-v11r2` are accepted in both modes, and `rest-vios-scsi-mapping`,
