@@ -10,13 +10,19 @@ from hmcpctl._api_xml import _INVALID, _payload, _root, scalar
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client import inventory, mapping_inventory
 from hmcpctl.client.client_factory import client_from_env
+from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_lifecycle import _backings, parent_system
-from hmcpctl.documents.storage import checked_storage_selector, storage_mapping_id
+from hmcpctl.documents.storage import (
+    MAPPING_NAME_FIELDS,
+    checked_storage_selector,
+    storage_mapping_id,
+)
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage.resources import storage_partition
 
 BASELINE = "ST9 vSCSI mappings (baseline)"
 AFTER = "ST9 vSCSI mappings (after delete)"
+_NAME_FIELDS = MAPPING_NAME_FIELDS | {"LogicalUnit": "UnitName"}
 
 
 def _number(value: str) -> int:
@@ -137,7 +143,9 @@ def recorded(data: object) -> dict | None:
         return None
 
 
-def _detail(response: httpx.Response, vios: str, scope: str, local: int) -> Element:
+def _detail(
+    response: httpx.Response, vios: str | None, scope: str, local: int
+) -> Element:
     payload = _payload(response, response.request.url.path)
     if not payload:
         raise ValueError("Missing VIOS detail")
@@ -158,7 +166,7 @@ def _detail(response: httpx.Response, vios: str, scope: str, local: int) -> Elem
     if (
         parent_system(entry["Resource"]) != scope
         or inventory.number(node, "PartitionID") != local
-        or scalar(node, "PartitionName") != vios
+        or (vios is not None and scalar(node, "PartitionName") != vios)
     ):
         raise ValueError("Conflicting grouped VIOS identity")
     return node
@@ -169,7 +177,7 @@ def _record_target(
     mapping: dict[str, Any],
     result: dict[str, dict[str, object]],
     uuid: str,
-) -> None:
+) -> dict[str, object]:
     # Unloaded optical drives yield no backing, but still register a target.
     list(_backings([mapping], result, uuid))
     key = storage_mapping_id(mapping)
@@ -185,6 +193,54 @@ def _record_target(
             mapping_inventory._optional(peer, "RemoteSlotNumber"),
         )
         target[role + "_slot"] = None if slot is None else str(slot)
+    return target
+
+
+def _owned_rows(
+    node: Element,
+    request: str,
+    uuid: str,
+    *,
+    scope: str,
+    local: int,
+    selected: str | None = None,
+    remote: int | None = None,
+) -> list[tuple[Element, dict[str, Any], str | None]]:
+    """Check every row. Only an unfiltered read accepts an adapter with no mapping."""
+    rows = mapping_inventory._rows(node)
+    owners = mapping_inventory._check_ownership(rows, request, scope)
+    server = resource_uuid_key(uuid)
+    numbered: set[str | None] = set()
+    for row in rows:
+        owner = owners.get(row)
+        if owner == server or (owner is None and selected is not None):
+            raise ValueError("Missing or conflicting mapping client")
+        _, client_id = mapping_inventory._adapters(row, local)
+        if client_id is not None and (
+            client_id == local or not 1 <= client_id <= 99_999
+        ):
+            raise ValueError("Conflicting or invalid mapping client number")
+        if client_id is not None:
+            numbered.add(owner)
+        if row.find("{*}Storage/*[@href]") is not None:
+            raise ValueError("Cannot verify linked backing")
+    # Adapters with no mapping name their client only by number, so their slots
+    # can be compared only with clients whose number is known.
+    if selected is None and not numbered.issuperset(owners.values()):
+        raise ValueError("Missing mapping client number")
+    checked = mapping_inventory._checked_rows(
+        rows,
+        owners,
+        uuid,
+        local,
+        selected=selected,
+        partition_id=remote,
+        optical_only=False,
+    )
+    return [
+        (row, mapping, owners.get(row))
+        for row, mapping in zip(rows, checked, strict=True)
+    ]
 
 
 def _snapshot(
@@ -197,33 +253,22 @@ def _snapshot(
     selected: str,
     remote: int,
 ) -> dict[str, dict[str, object]]:
-    rows = mapping_inventory._rows(node)
-    owners = mapping_inventory._check_ownership(rows, request, scope)
-    server = resource_uuid_key(uuid)
-    for row in rows:
-        if row not in owners or owners[row] == server:
-            raise ValueError("Missing or conflicting mapping client")
-        _, client_id = mapping_inventory._adapters(row, local)
-        if client_id is not None and (
-            client_id == local or not 1 <= client_id <= 99_999
-        ):
-            raise ValueError("Conflicting or invalid mapping client number")
-        if row.find("{*}Storage/*[@href]") is not None:
-            raise ValueError("Cannot verify linked backing")
-    checked = mapping_inventory._checked_rows(
-        rows,
-        owners,
-        uuid,
-        local,
-        selected=selected,
-        partition_id=remote,
-        optical_only=False,
-    )
     result: dict[str, dict[str, object]] = {}
-    for element, mapping in zip(rows, checked, strict=True):
-        if owners[element] == selected:
+    for element, mapping, owner in _owned_rows(
+        node, request, uuid, scope=scope, local=local, selected=selected, remote=remote
+    ):
+        if owner == selected:
             _record_target(element, mapping, result, uuid)
     return result
+
+
+async def _grouped(hmc: HMCClient, uuid: str) -> httpx.Response:
+    return await hmc._request_with_uuid_path_arguments(
+        "GET",
+        f"/rest/api/uom/VirtualIOServer/{uuid}?group=ViosSCSIMapping",
+        uuid_path_arguments={"vios_uuid": uuid},
+        headers=hmc._uom_headers("VirtualIOServer"),
+    )
 
 
 async def read(
@@ -240,12 +285,7 @@ async def read(
         server = resource_uuid_key(uuid)
         if resource_uuid_key(parent) != scope or number != local or server == selected:
             raise ValueError("Conflicting mapping server")
-        response = await hmc._request_with_uuid_path_arguments(
-            "GET",
-            f"/rest/api/uom/VirtualIOServer/{uuid}?group=ViosSCSIMapping",
-            uuid_path_arguments={"vios_uuid": uuid},
-            headers=hmc._uom_headers("VirtualIOServer"),
-        )
+        response = await _grouped(hmc, uuid)
     try:
         node = _detail(response, vios, scope, local)
         mappings = _snapshot(
@@ -270,3 +310,43 @@ async def read(
         )
     except _INVALID as exc:
         raise HMCError("Incomplete ST9 mapping inventory") from exc
+
+
+async def read_all(system: str, uuid: str, server_id: int) -> dict[str, Any]:
+    """Return each client's disk mappings and the adapters that have none.
+
+    The caller supplies the VIOS identity saved at the start of the run. The reply must
+    match it, so this costs one GET.
+    """
+    scope, server = resource_uuid_key(system), resource_uuid_key(uuid)
+    async with client_from_env() as hmc:
+        response = await _grouped(hmc, uuid)
+    try:
+        node = _detail(response, None, scope, server_id)
+        mappings: dict[str, dict[str, object]] = {}
+        unmapped = []
+        for element, mapping, client in _owned_rows(
+            node, str(response.request.url), uuid, scope=scope, local=server_id
+        ):
+            if client is None:
+                unmapped.append(mapping_inventory._unmapped(element))
+                continue
+            target = _record_target(element, mapping, mappings, uuid)
+            # Parsing strips the name, so compare it with the text the HMC sent.
+            field = _NAME_FIELDS.get(str(target["kind"]))
+            if (
+                field
+                and element.findtext(f"{{*}}Storage/*/{{*}}{field}") != target["name"]
+            ):
+                raise ValueError("Inexact backing name")
+            device = element.findtext("{*}TargetDevice/*/{*}TargetName")
+            target.update(client=client, device=device)
+    except _INVALID as exc:
+        raise HMCError("Incomplete or conflicting VIOS mapping inventory") from exc
+    return {
+        "system": scope,
+        "server": server,
+        "server_id": server_id,
+        "mappings": mappings,
+        "unmapped": unmapped,
+    }
