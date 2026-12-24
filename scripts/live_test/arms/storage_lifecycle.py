@@ -9,12 +9,15 @@ Before each cycle writes, its reads must agree and the new name must be unused i
 volume group and in every mapping on the VIOS (#2470). A name left by an earlier run
 stops the arm.
 
-The arm only removes the volume it created: its name carries a per-run tag and is
-stored in the run's artifacts before the create. Whether the volume exists is
-always read back through the VIOS's own `lsvg -lv`, never inferred from a call's
-status. The arm never removes an adapter, and deletes the volume only after a
-listing shows no mapping backed by it, except for the one guarded delete it
-expects to be refused.
+The first cycle sends its next write only while every result of the last step proves
+that the disk is the one it created (#2492). Otherwise it keeps the saved name, says
+to inspect only, and stops.
+
+The disk's name carries a per-run tag and is stored in the run's artifacts before the
+create. Whether the volume exists is always read back through the VIOS's own
+`lsvg -lv`, never inferred from a call's status. The arm never removes an adapter, and
+deletes the volume only after a listing shows no mapping backed by it, except for the
+one guarded delete it expects to be refused.
 """
 
 from __future__ import annotations
@@ -139,6 +142,22 @@ _RUN_DISK = re.compile(rf"{DISK_PREFIX}[0-9a-f]{{8}}")
 #: the VIOS shell, so a name is admitted only from a closed character set.
 LISTING_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _MAX_CLIENT_ROW = 4096
+
+
+def _mapped(rows: frozenset[tuple[object, ...]]) -> set[tuple[object, ...]]:
+    """The rows of a public list without those of adapters that have no mapping.
+
+    A row with a backing but no ID is a mapping the HMC describes only in part.
+    """
+    return {row for row in rows if (row[0], *row[2:]) != (None, None, None)}
+
+
+def _adapters_kept(
+    before: tuple[frozenset[str], frozenset[str]],
+    after: tuple[frozenset[str], frozenset[str]] | None,
+) -> bool:
+    """Whether both listings were read and still have every earlier adapter."""
+    return after is not None and before[0] <= after[0] and before[1] <= after[1]
 
 
 class _Stop(Exception):
@@ -314,19 +333,20 @@ class _Scenario:
         self.vg = group.uuid
         return group.free_space_mib
 
+    async def read_listing(self) -> tuple[str, Any]:
+        return await self.state.call(
+            self.client,
+            "hmc_run_command",
+            cmd=volume_listing(
+                self.config.system_name,
+                self.vios_id,
+                self.config.vdisk_volume_group_name,
+            ),
+        )
+
     async def listing(self, label: str) -> object:
         st, listing = self.note(
-            "hmc_run_command",
-            f"{label} volumes",
-            await self.state.call(
-                self.client,
-                "hmc_run_command",
-                cmd=volume_listing(
-                    self.config.system_name,
-                    self.vios_id,
-                    self.config.vdisk_volume_group_name,
-                ),
-            ),
+            "hmc_run_command", f"{label} volumes", await self.read_listing()
         )
         return listing if st == "PASS" else None
 
@@ -375,6 +395,19 @@ class _Scenario:
         except (HMCError, OSError, ValueError):
             return None
         return read["mappings"]
+
+    async def unchanged(self, baseline: _Baseline, *added: str) -> bool:
+        """Whether fresh reads show the baseline's mappings, and its volumes plus *added*.
+
+        No row, like `inventory`. False when a read fails or is incomplete.
+        """
+        if self.vg != baseline.vg or await self.inventory() != baseline.inventory:
+            return False
+        _, listing = await self.read_listing()
+        names, complete = _selected_volumes(
+            listing, self.config.vdisk_volume_group_name
+        )
+        return complete and names == baseline.volumes | {*added}
 
     async def baseline(self) -> _Baseline | None:
         resolved = configured_vg_uuid(self.state)
@@ -482,6 +515,14 @@ class _Scenario:
             f"--system {system}"
         )
 
+    def adapter_command(self) -> str:
+        system = shlex.quote(self.config.system_name)
+        return (
+            f"lshwres -r virtualio --rsubtype scsi -m {system} --level lpar; "
+            f"remove each adapter the run added with chhwres -r virtualio "
+            f"--rsubtype scsi -m {system} -o r --id <partition id> -s <slot>"
+        )
+
     async def detach(
         self, name: str, mapping_id: object, label: str
     ) -> tuple[str, Any, frozenset[tuple[object, ...]] | None, bool]:
@@ -520,16 +561,13 @@ class _Scenario:
             )
         if adapters != baseline.adapters:
             equal = False
-            system = shlex.quote(self.config.system_name)
             self.manual(
                 f"vSCSI adapters differ from the baseline {when}",
-                f"lshwres -r virtualio --rsubtype scsi -m {system} --level lpar; "
-                f"remove each adapter the run added with chhwres -r virtualio "
-                f"--rsubtype scsi -m {system} -o r --id <partition id> -s <slot>",
+                self.adapter_command(),
             )
         return equal
 
-    async def delete(
+    async def send_delete(
         self, name: str, label: str
     ) -> tuple[str, Any, frozenset[str] | None]:
         """Delete the run's unmapped volume and read the volumes back."""
@@ -544,7 +582,13 @@ class _Scenario:
                 disk_name=name,
             ),
         )
-        after = await self.volumes(f"post-{label}")
+        return st, data, await self.volumes(f"post-{label}")
+
+    async def delete(
+        self, name: str, label: str
+    ) -> tuple[str, Any, frozenset[str] | None]:
+        """`send_delete`, then clear the saved name when the volume is not listed."""
+        st, data, after = await self.send_delete(name, label)
         if after is not None and name not in after:
             self.forget(name)
         else:
@@ -556,6 +600,38 @@ class _Scenario:
 
 class _Lifecycle(_Scenario):
     """Create, map, guarded delete, detach, delete (scenario st40-disk-lifecycle)."""
+
+    async def volumes(self, label: str) -> frozenset[str] | None:
+        """The volumes, only from a complete listing of the configured group."""
+        names, complete = _selected_volumes(
+            await self.listing(label), self.config.vdisk_volume_group_name
+        )
+        return frozenset(names) if complete else None
+
+    def inspect_only(self) -> str:
+        listing = volume_listing(
+            self.config.system_name, self.vios_id, self.config.vdisk_volume_group_name
+        )
+        return (
+            f"inspect only: look for {self.name!r} with {listing}, run "
+            "scripts/live_test_recovery.py, and verify who created it before any change"
+        )
+
+    def detach_command(self, mapping_id: object = None) -> str:
+        return self.inspect_only()
+
+    def adapter_command(self) -> str:
+        return (
+            f"inspect only: lshwres -r virtualio --rsubtype scsi -m "
+            f"{shlex.quote(self.config.system_name)} --level lpar; run "
+            "scripts/live_test_recovery.py, and verify who added an adapter before "
+            "any change"
+        )
+
+    def stop(self, what: str) -> _Stop:
+        """Record why the cycle cannot go on; the saved name stays."""
+        self.manual(what, self.inspect_only())
+        return _Stop(what)
 
     def record_create(self, created: tuple[bool, ...], *, restored: bool) -> None:
         self.state.record_verified(
@@ -582,30 +658,34 @@ class _Lifecycle(_Scenario):
         )
 
     async def run(self, baseline: _Baseline) -> bool:
-        """Run the lifecycle; True when the VIOS is back at its baseline."""
+        """Run the lifecycle; True when every result held and the VIOS is restored."""
         await self.require_applied()
         self.name = self.reserve_name(baseline)
         created = await self.create(baseline)
-        if created is None:
-            return False
         try:
-            mapping, mapped, map_data, unmapped_clean = await self.map(baseline)
+            mapping, mapped, map_data, clean = await self.map(baseline)
         except _Stop:
             self.record_create(created, restored=False)
             raise
-        refused = None
         try:
             if mapping is not None:
-                refused = await self.guarded_delete()
-                unmapped_clean = await self.detach_and_check(baseline, mapping)
+                await self.guarded_delete()
+                clean = await self.detach_and_check(baseline, mapping)
+            if not await self.unchanged(baseline, self.name):
+                raise self.stop(
+                    f"the volumes and mappings do not show that {self.name} is safe "
+                    "to delete"
+                )
         except _Stop:
             self.record_map(mapped, map_data, restored=False)
             self.record_create(created, restored=False)
             raise
-        self.record_map(mapped, map_data, restored=unmapped_clean)
-        return await self.final_delete(baseline, created, refused) and unmapped_clean
+        self.record_map(mapped, map_data, restored=clean)
+        deleted = await self.final_delete(baseline, created, mapping is not None)
+        return deleted and clean and all(mapped)
 
-    async def create(self, baseline: _Baseline) -> tuple[bool, ...] | None:
+    async def create(self, baseline: _Baseline) -> tuple[bool, ...]:
+        """Create the disk; returns only when every result shows this run made it."""
         st, _ = self.note(
             "hmc_create_virtual_disk",
             "run disk",
@@ -620,25 +700,25 @@ class _Lifecycle(_Scenario):
         )
         after = await self.volumes("post-create")
         free = await self.free_mib("post-create")
-        listed = after is not None and self.name in after
         created = (
             st == "PASS",
-            listed,
-            free is not None and baseline.free_mib - free >= DISK_SIZE_MIB,
+            after is not None and self.name in after and self.vg == baseline.vg,
+            free is not None and baseline.free_mib - free == DISK_SIZE_MIB,
             after is not None and baseline.volumes <= after,
         )
-        if after is None:
-            self.record_create(created, restored=False)
-            self.manual(
-                f"cannot confirm whether {self.name} was created",
-                self.delete_command(self.name),
-            )
-            raise _Stop("create state unknown")
-        if not listed:
-            self.forget(self.name)
-            self.record_create(created, restored=after == baseline.volumes)
-            return None
-        return created
+        if all(created):
+            return created
+        restored = (
+            st != "PASS"
+            and after == baseline.volumes
+            and free == baseline.free_mib
+            and await self.unchanged(baseline)
+        )
+        self.record_create(created, restored=restored)
+        if not restored:
+            raise self.stop(f"cannot confirm that this run created {self.name}")
+        self.forget(self.name)
+        raise _Stop("the create was refused")
 
     async def map(
         self, baseline: _Baseline
@@ -664,27 +744,24 @@ class _Lifecycle(_Scenario):
         )
         after = await self.mappings("post-map")
         if after is None:
-            self.manual(
-                f"cannot confirm whether {self.name} is mapped", self.detach_command()
-            )
-            raise _Stop("map state unknown")
+            raise self.stop(f"cannot confirm whether {self.name} is mapped")
         rows = self.run_rows(after, self.name)
-        listed = len(rows) == 1 and self.names_partition(rows[0])
+        listed = (
+            len(rows) == 1 and rows[0][0] is not None and self.names_partition(rows[0])
+        )
         mapped = (st == "PASS", listed, baseline.mappings <= after)
-        if not rows:
+        if st != "PASS" and _mapped(after) == _mapped(baseline.mappings):
             # A failed map can leave an adapter with no mapping (#1237).
-            clean = self.drift(
-                baseline, after, await self.adapters("post-map"), "after a failed map"
-            )
-            return None, mapped, data, clean
-        if not listed:
+            adapters = await self.adapters("post-map")
+            if _adapters_kept(baseline.adapters, adapters):
+                clean = self.drift(baseline, after, adapters, "after a failed map")
+                return None, mapped, data, clean
+        if not all(mapped):
             self.record_map(mapped, data, restored=False)
-            self.manual(
-                f"{self.name} is mapped {len(rows)} time(s), not only to the test "
-                "partition",
-                self.detach_command(),
+            raise self.stop(
+                f"the map of {self.name} is not confirmed; it is mapped {len(rows)} "
+                "time(s)"
             )
-            raise _Stop("unexpected mapping")
         return rows[0][0], mapped, data, True
 
     def mapped_disk_refusal(self, data: object) -> bool:
@@ -711,8 +788,8 @@ class _Lifecycle(_Scenario):
             is not None
         )
 
-    async def guarded_delete(self) -> bool:
-        """The delete hmcpctl must refuse while the volume is mapped."""
+    async def guarded_delete(self) -> None:
+        """The delete hmcpctl must refuse, naming this disk and the test partition."""
         st, data = await self.state.call(
             self.client,
             "hmc_delete_virtual_disk",
@@ -733,39 +810,41 @@ class _Lifecycle(_Scenario):
             "PASS" if refused else "FAIL",
             data,
         )
+        if refused:
+            return
         if still is None:
-            self.manual(
-                f"cannot confirm whether the guarded delete removed {self.name}",
-                self.detach_command(),
+            raise self.stop(
+                f"cannot confirm whether the guarded delete removed {self.name}"
             )
-            raise _Stop("guarded delete state unknown")
-        if self.name not in still:
-            self.state.record_verified(
-                SUBTASK,
-                "hmc_delete_virtual_disk",
-                operation="storage.delete_disk",
-                scenario=LIFECYCLE_SCENARIO,
-                assertions=[Assertion("refused-while-mapped", False)],
-                cleanup="failed",
-                data=data,
-            )
-            self.manual(
-                f"the guarded delete of {self.name} was not refused; its mapping "
-                "may now name a missing volume",
-                self.detach_command(),
-            )
-            raise _Stop("guarded delete went through")
         # Only hmcpctl's own guard counts: any other failure (the HMC refusing the
         # VolumeGroup write, a failed mapping read) would hide a guard that missed.
-        return refused
+        self.state.record_verified(
+            SUBTASK,
+            "hmc_delete_virtual_disk",
+            operation="storage.delete_disk",
+            scenario=LIFECYCLE_SCENARIO,
+            assertions=[Assertion("refused-while-mapped", False)],
+            cleanup="failed",
+            data=data,
+        )
+        raise self.stop(
+            f"the guarded delete of {self.name} was not refused for the test partition"
+            if self.name in still
+            else f"the guarded delete of {self.name} was not refused; its mapping may "
+            "now name a missing volume"
+        )
 
     async def detach_and_check(self, baseline: _Baseline, mapping_id: object) -> bool:
-        """Detach and record it; True when mappings and adapters equal the baseline."""
+        """Detach and record it; True when mappings and adapters equal the baseline.
+
+        Only a leftover adapter may differ: it does not stop the last delete.
+        """
         st, data, after, gone = await self.detach(self.name, mapping_id, "run disk")
         adapters = await self.adapters("post-detach")
         volumes = await self.volumes("post-detach")
         mappings_equal = after == baseline.mappings
         adapters_equal = adapters == baseline.adapters
+        survives = volumes is not None and self.name in volumes
         if gone:
             self.drift(baseline, after, adapters, "after the detach")
         self.state.record_verified(
@@ -778,24 +857,29 @@ class _Lifecycle(_Scenario):
                 Assertion("mapping-absent", gone),
                 Assertion("mappings-equal-baseline", mappings_equal),
                 Assertion("adapters-equal-baseline", adapters_equal),
-                Assertion(
-                    "volume-survives", volumes is not None and self.name in volumes
-                ),
+                Assertion("volume-survives", survives),
             ],
             cleanup="not-required",
             data=data,
         )
-        if not gone:
-            raise _Stop("detach not confirmed")
+        if after is None or not (
+            st == "PASS"
+            and survives
+            and _mapped(after) == _mapped(baseline.mappings)
+            and _adapters_kept(baseline.adapters, adapters)
+        ):
+            raise self.stop(f"the detach of {self.name} is not confirmed")
         return mappings_equal and adapters_equal
 
     async def final_delete(
-        self, baseline: _Baseline, created: tuple[bool, ...], refused: bool | None
+        self, baseline: _Baseline, created: tuple[bool, ...], refused: bool
     ) -> bool:
-        st, data, after = await self.delete(self.name, "run disk")
+        """Delete the disk; True when that passed and the VIOS is restored."""
+        st, data, after = await self.send_delete(self.name, "run disk")
         free = await self.free_mib("post-delete")
         absent = after is not None and self.name not in after
-        volumes_equal = after == baseline.volumes
+        # The second look catches a disk or mapping that comes back.
+        volumes_equal = after == baseline.volumes and await self.unchanged(baseline)
         free_restored = free == baseline.free_mib
         self.state.record_verified(
             SUBTASK,
@@ -804,11 +888,7 @@ class _Lifecycle(_Scenario):
             scenario=LIFECYCLE_SCENARIO,
             assertions=[
                 # Only a listed mapping can show the guard refusing.
-                *(
-                    [Assertion("refused-while-mapped", refused)]
-                    if refused is not None
-                    else []
-                ),
+                *([Assertion("refused-while-mapped", True)] if refused else []),
                 Assertion("delete-accepted", st == "PASS"),
                 Assertion("volume-absent", absent),
                 Assertion("volumes-equal-baseline", volumes_equal),
@@ -817,9 +897,14 @@ class _Lifecycle(_Scenario):
             cleanup="not-required",
             data=data,
         )
-        restored = absent and volumes_equal and free_restored
+        restored = volumes_equal and free_restored
         self.record_create(created, restored=restored)
-        return restored
+        if not volumes_equal:
+            raise self.stop(
+                f"cannot confirm that {self.name} is gone and the rest is as before"
+            )
+        self.forget(self.name)
+        return st == "PASS" and restored
 
 
 class _Attach(_Scenario):
