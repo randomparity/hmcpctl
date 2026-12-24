@@ -54,7 +54,8 @@ row. The adapters are first read after the delete, since a read after the detach
 the block while a name is saved, and the steps to finish with a saved name: run recovery on the saved
 file; inspect the volumes, mappings and adapters on every VIOS of the system; verify who created what
 remains and resolve it; then move aside each file that holds the name and that the next run would
-read. A clean recovery alone does not clear the name.
+read. A clean recovery alone does not clear the name. If recovery cannot read the file, the operator
+keeps it and inspects by hand.
 
 A `storage` run restores a name only from the first file that exists: `test-results-storage.json`,
 `test-results-vmedia.json`, then `test-results-round2.json`. `storage-core` restores none; it only
@@ -96,8 +97,9 @@ No ADR: this applies ADR 0171 and ADR 0501 in one test arm, as #2492 did.
    reappears.
 3. After "created, not mapped" with no mapping, the disk is removed and the verdict is failed. The
    name is cleared unless an adapter is left over.
-4. After each stop, `disk_lifecycle_complete` is false, ST42 is skipped, and recovery and the saved
-   results reader still accept the file.
+4. After a stop in the tables, `disk_lifecycle_complete` is false and ST42 is skipped. Recovery and
+   the saved results reader accept the file of a `storage` run. A `storage-core` file whose last
+   group listing omits the configured group is still refused, as today; #2351 owns that.
 5. A first-cycle test fails when the recorded listing after the last delete is dropped from the check
    that clears the name.
 6. ST78's tests pass unmodified.

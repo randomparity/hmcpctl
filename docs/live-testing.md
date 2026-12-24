@@ -983,21 +983,48 @@ partition. Subtask 3 reads the inventory before the disk and scratch group cycle
   row matching the configured name and this run’s subtask 0 UUID with `Not Activated`
   and `resource_config=1`. A failed or uncertain check skips the cycle and
   stops subtask 40. The runner does not apply a profile.
-- **Lifecycle.** The arm reads its baselines: the group's free space, its logical
-  volumes through `viosvrcmd … -c 'lsvg -lv <group>'`, every storage mapping on
-  the VIOS, and the vSCSI adapter rows of the VIOS and the test partition. It
-  creates a 1 GiB volume `hpctl<8 hex>` and maps it to the test partition (the
-  HMC adds a vSCSI adapter pair). A delete while it is mapped is expected to be
-  refused. It then detaches the mapping, checks the volume survived, deletes it,
-  and compares each read with its baseline.
-- **Attach.** Only when the lifecycle left everything at its baseline: the same
-  through `hmc_attach_disk_to_lpar`, then detach and delete.
+- **Before each cycle.** ST40 reads the group's free space, its logical volumes through
+  `viosvrcmd … -c 'lsvg -lv <group>'`, every storage mapping on the VIOS, and the vSCSI adapter
+  rows of the VIOS and the test partition. A second, private read of every mapping must match the
+  mapping list and the adapters. An incomplete reply or a mismatch skips the cycle. So does a
+  mapping open to any client, anywhere on the VIOS: its owner must change it before ST40 can run.
+  The new disk name must be unused in the group and in every mapping, and it is saved in the
+  results file before the request.
+- **Lifecycle.** ST40 creates a 1 GiB volume `hpctl<8 hex>` and maps it to the test partition (the
+  HMC adds a vSCSI adapter pair). A delete while it is mapped is expected to be refused. It then
+  detaches the mapping, checks the volume survived, deletes it, and compares each read with its
+  baseline.
+- **Attach.** Only when every result of the lifecycle held and the baseline is unchanged: the same
+  through `hmc_attach_disk_to_lpar`, then detach and delete. The reply must show that the disk was
+  created, and the listings must show the disk, mapped only to the test partition. If the reply
+  shows that only the map failed and no mapping is listed, ST40 still deletes the disk and the
+  result stays failed.
 
-A mapping the arm cannot confirm gone, or mappings or adapters that differ from
-the baseline, is a FAIL row marked `MANUAL RECOVERY REQUIRED` with the command
-that clears it. The arm never removes an adapter. It deletes the volume only
-after a listing shows no mapping backed by it, except for the one guarded delete
-it expects to be refused.
+**When ST40 stops.** ST40 sends its next write only while every result so far shows that the disk
+is the one this run created. Otherwise it records a FAIL row marked `MANUAL RECOVERY REQUIRED`,
+keeps the saved name and sends nothing more. The row says what to inspect; it never gives a command
+that changes anything. A mapping or adapter that differs from the baseline is reported the same
+way. ST40 never removes an adapter. Apart from the one guarded delete it expects to be refused, it
+deletes the volume only after a listing shows no mapping backed by it. The attach cycle clears the
+saved name only when the volumes, mappings, adapters and free space are back at the baseline.
+
+**Finishing with a saved name.** While `artifacts.storage_disk_name` in the results file a run
+restores is set, ST40 skips before any request. A clean recovery does not clear the name. To finish:
+
+1. Run [recovery](#4-confirm-the-system-is-clean) on the results file that holds the name. If it cannot read the file,
+   keep the file and inspect by hand.
+2. Look for the name in the volume group and the mappings, and for adapters toward the test
+   partition with no mapping. Recovery reads only the VIOS that run selected, so check every VIOS
+   of the system. A rerun may select another VIOS, and it overwrites the results file with the
+   earlier `MANUAL RECOVERY REQUIRED` row.
+3. Verify who created what remains before you change anything, then resolve it.
+4. Move aside every saved results file that holds the name. A `storage` run restores the first of
+   `test-results-storage.json`, `test-results-vmedia.json` and `test-results-round2.json` that
+   exists.
+
+`storage-core` restores no name from any file. It only refuses to start while its own earlier
+results or observations file exists, so resolve a saved name before you move that file or start
+that arm.
 
 **Scratch volume group (subtask 42, #1370).** In a full storage run, this step
 requires verified passes for create, map, detach, delete and attach. A failed
