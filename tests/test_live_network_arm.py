@@ -2639,6 +2639,10 @@ def _break_mapping_evidence(entry, group, fault):
         disk.find("{*}Storage/*").set("href", "/elsewhere")
     elif fault == "no link":
         other.remove(other.find("{*}AssociatedLogicalPartition"))
+    elif fault == "adapter only":
+        server = other.find("{*}ServerAdapter")
+        server.remove(server.find("{*}BackingDeviceName"))
+        other[:] = [server]
     elif fault == "two links":
         selected.append(link)
     elif fault == "wrong system":
@@ -2708,6 +2712,7 @@ DRIFT = ("changed", "address", "backing", "slot")
         "duplicate",
         "misplaced",
         "no link",
+        "adapter only",
         "two links",
         "wrong system",
         "number",
