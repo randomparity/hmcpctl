@@ -43,19 +43,22 @@ from it. ST9 reads vSCSI rows to find its serving VIOS, before its first create.
 It reads vFC rows at the start of the vFC exercise, after the vSCSI exercise has
 been cleaned up. Reading them sooner would change the result rows of a clean run,
 which recovery and the matrix check in sequence. So a bad vFC row stops ST9
-at that point, and nothing is created or deleted after it is read.
+at that point, and ST9 creates or deletes nothing after it reads one.
 
 - At those two reads and at the vSCSI baseline, `BadListing` becomes the existing
   `MANUAL RECOVERY REQUIRED` failure row and stops the arm. The raw listing is
-  already saved by the read. A clean run gains no row.
+  already saved by the read, except for a refused vFC listing (below). A clean
+  run gains no row.
 - vSCSI output that is blank or lacks the requested columns is a bad listing.
 - `hmc_list_fc_ports` refuses a malformed or contradictory listing itself, so ST9
   sees a failed call. Its four refusal messages count as a bad listing. The
   tests produce each through the registered tool, so changed wording fails there.
+  The saved evidence is then the refusal text, without rows or a row number.
 - Any other failed read keeps today's behavior, an unattributed skip.
 - A bad listing at a later read counts as an unreadable one. The existing
   comparison then fails, which stops ST9 before the next write or fails the
-  final comparison.
+  final comparison. At the label baseline the label exercises are skipped and no
+  label is written.
 
 ## Failure model
 
@@ -69,6 +72,8 @@ at that point, and nothing is created or deleted after it is read.
   - Saved vSCSI text is cut at 2,000 characters by the recorder. The failure row
     names the bad row even when the saved text does not reach it.
   - A well-formed but false listing passes.
+  - ST2 reads the vFC listing earlier in the same run. ST9 does not consult that
+    saved read, so its VLAN and vSCSI exercises can follow a bad vFC row in it.
 - **Covered elsewhere:** recovery reading these rows (#2472), agreement with REST
   and mapping owners (#2407), bounds on the REST fields (ADR 0495).
 
@@ -77,16 +82,17 @@ at that point, and nothing is created or deleted after it is read.
 - **Boundary:** HMC command output entering ST9. None is added or widened.
 - **Actor:** the HMC, trusted to authenticate but not to print sound rows.
 - **Control:** the check above, before conversion or selection. Values reach the
-  private results only, cut to 20 characters in the message.
+  private results, and the operator's terminal cut to 20 characters.
 - **Out of scope:** a hostile HMC printing consistent false rows.
 
 ## Success
 
 - C1: each rule above stops the arm, for both kinds and in both row orders.
-- C2: open rows pass and are not picked. Captured listings pass. vFC rows keep
+- C2: open rows pass and are not picked. The captured vFC listing passes, and the
+  vSCSI pairs captured without all six columns pass once completed. vFC rows keep
   their quoted port pair.
-- C3: no create or delete follows the read that returned a bad row, and the
-  failure row says why.
+- C3: no ST9 create or delete follows the ST9 read that returned a bad row, and
+  the failure row says why.
 - C4: the five malformed-CSV matrix cases expect one failure row, one call, no
   mapping read and denied qualification. The other ten are unchanged.
 - C5: 65534, 65535, six digits, 4,301 digits and an ordinary slot run through
