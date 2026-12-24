@@ -45,8 +45,7 @@ recovery commands (inspection only). #2493 can move those overrides up and call 
 a last delete that reported a failure. The first cycle now returns true only when every result it
 recorded holds and the last private read matches. ST42 is already held by any FAIL row or saved name.
 
-No ADR: this applies ADR 0171 and ADR 0501 in one
-test arm.
+No ADR: this applies ADR 0171 and ADR 0501 in one test arm.
 
 ### Alternatives
 
