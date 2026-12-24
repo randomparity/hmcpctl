@@ -14,9 +14,13 @@ inside one test arm.
 
 Before anything else, ST40 looks for a saved disk name. If there is one, it keeps the name, sends
 no request at all, and says to inspect only: run the recovery script and verify who created the
-disk. No listing can clear the name. ST40's existing start checks follow. They now also need the
-saved system, VIOS and partition UUIDs to be UUIDs and the VIOS partition number to be positive,
-because the mapping read takes them as given.
+disk. No listing can clear the name. ST40's existing start checks follow.
+
+The mapping read takes the system UUID, VIOS UUID and VIOS partition number as given, so ST40 checks
+them, and the partition UUID, before any other read. The storage runs do not save a system UUID:
+ST0 never looks it up. When none is saved, ST40 gets it with `hmc_get_system` through the existing
+`_discover_system_uuid` helper, which saves it and records no row. That is one more read for each
+run, besides one mapping read for each cycle.
 
 Each cycle then reads its own baseline and stops unless all of these hold:
 
@@ -47,7 +51,8 @@ because `st42_history.py` and `hardware_matrix.py` compare the exact row sequenc
 - `read_all` refuses a mapping open to any client. ST40 therefore stops before any write on such
   a VIOS.
 - An adapter without a mapping is not compared across the two adapter listings. A partition can
-  hold leftovers from earlier work, and they do not affect a name.
+  hold leftovers from earlier work, and they do not affect a name. A row whose other end is open
+  (`any`) is readable, but cannot match a mapping.
 
 ### Alternatives
 
@@ -66,7 +71,7 @@ because `st42_history.py` and `hardware_matrix.py` compare the exact row sequenc
      not send. Nothing was written, and the reason is recorded.
    - A trusted HMC reports a consistent but false inventory.
 4. **Covered elsewhere.** Anything after a create request is sent, including when a name is then
-   forgotten, and the runbook: #2410. ST78: #2464. Evidence rules and the ST42 gate: #2351.
+   forgotten, and the runbook, including how to finish with a saved name: #2410. ST78: #2464. Evidence rules and the ST42 gate: #2351.
    Hardware runs: #2279.
 
 ### Threat model
@@ -85,7 +90,9 @@ because `st42_history.py` and `hardware_matrix.py` compare the exact row sequenc
    no write for that cycle or a later one, and leaves no saved name.
 3. A name used by a volume, by a mapping of any client, or by a pool unit stops the cycle. The name
    is not saved.
-4. A rerun with a saved name sends no request, keeps the name and tells the operator to inspect.
-5. The saved name is in the artifacts and has been checkpointed when each create request is sent.
-6. ST78's tests pass unmodified.
-7. `read_all` refuses a physical volume name with extra spaces (test only).
+4. A run with no saved system UUID looks it up once and completes. If the lookup fails, nothing is
+   written.
+5. A rerun with a saved name sends no request, keeps the name and tells the operator to inspect.
+6. The saved name is in the artifacts and has been checkpointed when each create request is sent.
+7. ST78's tests pass unmodified.
+8. `read_all` refuses a physical volume name with extra spaces (test only).
