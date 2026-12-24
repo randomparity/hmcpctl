@@ -273,7 +273,7 @@ async def _disk_group(
 
 
 async def _locate(
-    hmc: HMCClient, item: OwnedItem, *, strict: bool
+    hmc: HMCClient, system_uuid: str, item: OwnedItem, *, strict: bool
 ) -> tuple[str | None, int]:
     """The item's group and how many entries carry its name there (group None:
     no single repository). Raises HMCError when the group cannot be read."""
@@ -285,7 +285,9 @@ async def _locate(
         group = await _disk_group(hmc, item.vios_uuid, item.vg_uuid, strict=strict)
         return item.vg_uuid, _disk_count(group, item.name)
     try:
-        repository = await repository_group(hmc, item.vios_uuid)
+        repository = resource_uuid_key(
+            await repository_group(hmc, item.vios_uuid, system_uuid)
+        )
     except ValueError:
         return None, 0
     return repository, await _media_count(hmc, item.vios_uuid, repository, item.name)
@@ -336,7 +338,7 @@ async def assess(
     retained: list[dict[str, str]] = []
     for item in items:
         try:
-            group, count = await _locate(hmc, item, strict=strict)
+            group, count = await _locate(hmc, system_uuid, item, strict=strict)
         except HMCTLSFingerprintError:
             raise
         except HMCError:

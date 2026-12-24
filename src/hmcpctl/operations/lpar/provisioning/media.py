@@ -12,13 +12,15 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
+from itertools import pairwise
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
+from hmcpctl.documents.storage import storage_items
 from hmcpctl.errors import HMCError, HMCValidationError
 from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
 from hmcpctl.xmlutil import leaf_text
@@ -490,23 +492,59 @@ def client_slot(path: str) -> int:
     return int(path.split("@", 2)[1].split("/", 1)[0], 16) - 0x30000000
 
 
-async def repository_group(hmc: HMCClient, vios_uuid: str) -> str:
-    """Lowercase key persisted in decommission targets."""
-    group = await _repository_group(hmc, vios_uuid)
-    return resource_uuid_key(group)
+def link_targets(value: object) -> Iterator[str]:
+    """Every link in a parsed row, as the HMC sent it."""
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key in ("href", "link") and isinstance(item, str):
+                yield item
+            else:
+                yield from link_targets(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from link_targets(item)
 
 
-async def _repository_group(hmc: HMCClient, vios_uuid: str) -> str:
-    """The UUID of the one volume group on *vios_uuid* holding a media repository."""
-    groups = [
-        group.get("UUID")
-        for group in await hmc.list_volume_groups(vios_uuid)
-        if _child(
-            _child(group.get("Resource"), "MediaRepositories"), "VirtualMediaRepository"
+def _plain(text: str) -> bool:
+    return text.isprintable() and " " not in text
+
+
+def check_links(targets: Iterable[str], parents: Mapping[str, str]) -> None:
+    """Refuse a link that names another parent than *parents* (resource type to UUID).
+
+    ``urlsplit`` drops tabs and newlines, so the raw text is checked before it is parsed.
+    """
+    expected = {kind: resource_uuid_key(uuid) for kind, uuid in parents.items()}
+    for target in targets:
+        try:
+            path = unquote(urlsplit(target).path)
+        except ValueError as exc:
+            raise HMCError("Unreadable storage link. Refresh the VIOS.") from exc
+        if not _plain(target) or not _plain(path):
+            raise HMCError("Unreadable storage link. Refresh the VIOS.")
+        segments = ["", *filter(None, re.split("[/:]", path))]
+        for kind, member in pairwise(segments):
+            key = resource_uuid_key(member) if is_uuid(member) else None
+            # URNs and system-scoped links can name a resource without its type.
+            typed = kind[:1].isupper() and kind.isalnum()
+            untyped = key is not None and not typed
+            if (kind in expected and key != expected[kind]) or (
+                untyped and key not in expected.values()
+            ):
+                raise HMCError("A storage link names another parent. Refresh the VIOS.")
+
+
+async def repository_group(hmc: HMCClient, vios_uuid: str, system_uuid: str) -> str:
+    """The UUID, as listed, of the one volume group on *vios_uuid* with a repository."""
+    parents = {"ManagedSystem": system_uuid, "VirtualIOServer": vios_uuid}
+    groups: list[str] = []
+    for row in await hmc.list_volume_groups(vios_uuid):
+        check_links(link_targets(row), {**parents, "VolumeGroup": row["UUID"]})
+        repositories = storage_items(
+            row["Resource"].get("MediaRepositories"), "VirtualMediaRepository"
         )
-        is not None
-    ]
-    if len(groups) != 1 or not isinstance(groups[0], str) or not is_uuid(groups[0]):
+        groups += [row["UUID"]] * len(repositories)
+    if len(groups) != 1:
         raise ValueError(
             f"VIOS {vios_uuid} must hold exactly one media repository for install media; "
             f"it holds {len(groups)}. hmcpctl does not create one: create it with "
