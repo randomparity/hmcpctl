@@ -442,6 +442,13 @@ async def clean_storage(
     items, retained = owned_items(system_uuid, partition_uuid)
     done = [i for i in items if _applied(journal.recorded(delete_key(i)))]
     for item in done:
+        saved = journal.recorded(delete_key(item))
+        if (
+            saved is None
+            or saved.kind != DELETE_KINDS[item.kind]
+            or _saved_delete(saved, item.kind) is None
+        ):
+            raise engine.AwaitingEvidence()
         # A run that stopped between the delete and the ledger write: finish the write.
         journal.ledger_remove(item.kind, system_uuid, partition_uuid, item.identity())
     items = tuple(i for i in items if i not in done)

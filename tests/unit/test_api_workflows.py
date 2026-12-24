@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import sqlite3
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -2514,6 +2515,7 @@ async def test_delete_owned_proof(mock_hmc, media, case):
         *((True, m) for m in ("partial", "different", "changed", "newline", "success")),
         *((False, m) for m in ("partial", "different", "newline", "success")),
         *((False, m) for m in ("already gone", "partial without item")),
+        *((False, m) for m in ("no disks", "no volumes", "listed twice")),
     ],
 )
 async def test_cleanup_checks_actual_group_document(
@@ -2538,6 +2540,10 @@ async def test_cleanup_checks_actual_group_document(
     keep = ("keep", "disk-two")
     source = repository("seed.iso") if media else group(("work", "disk-one"), keep)
     after = repository() if media else group(keep)
+    source, after = (
+        body.replace("<VirtualDisks>", "<PhysicalVolumes/><VirtualDisks>")
+        for body in (source, after)
+    )
     mock_hmc.get(GROUPS).respond(200, text=feed(source))
     post = mock_hmc.post(VG).respond(200)
     reads = 0
@@ -2558,6 +2564,15 @@ async def test_cleanup_checks_actual_group_document(
                 body = source.replace(GROUP, OTHER)
             elif mutation == "changed":
                 body = source.replace("disk-2" if media else "disk-one", "replacement")
+            elif mutation == "no disks":
+                body = source.replace("VirtualDisks>", "Other>")
+            elif mutation == "no volumes":
+                body = source.replace("<PhysicalVolumes/>", "")
+            elif mutation == "listed twice":
+                tag = "VirtualOpticalMedia" if media else "VirtualDisk"
+                row = re.search(f"<{tag}>.*?</{tag}>", source)
+                assert row
+                body = source.replace(row[0], row[0] * 2)
             elif mutation in {"already gone", "partial without item"}:
                 body = after
                 if reads == 2 and mutation == "partial without item":

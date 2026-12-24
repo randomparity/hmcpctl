@@ -35,7 +35,8 @@ keys, digests and wire spelling do not change. Offline verification only.
   partition's names it, or has its kind and name but an unreadable VIOS or group. Before a delete, the VIOS detail names the
   guarded system, and the group reply names the requested group and contradicts neither the
   VIOS nor the system. The delete reads the group again to edit it, and writes nothing if
-  that reply is partial or for another group.
+  that reply is partial, is for another group, lacks its physical volumes or disks, or
+  lists the item twice.
 - C2. A raw link is refused, before it is parsed, if it holds whitespace or a
   non-printable character, literally or percent-encoded in its path. In the
   links that remain, the segment after `ManagedSystem`, `VirtualIOServer` or `VolumeGroup`
@@ -50,6 +51,7 @@ keys, digests and wire spelling do not change. Offline verification only.
   check runs, as it does for the facade. Unless it proves the item gone, the delete
   settles `uncertain`. Replay first checks that the saved key and target agree, then the
   VIOS, then the group. A target that does not agree needs attention, without a read.
+  An applied receipt that does not agree pauses the run and keeps its ledger row.
 - C4. `repository_group(hmc, vios_uuid, system_uuid)` returns the group's observed UUID
   spelling. It raises `ValueError` for zero or several repositories, as today, and
   `HMCError` for a malformed repository collection or a contradicting link. Media requests
@@ -88,6 +90,9 @@ keys, digests and wire spelling do not change. Offline verification only.
     request path and the VIOS detail then carry the parent evidence.
   - State can change between a read and a write. The worker's delete sends `If-Match`,
     which the HMC may ignore (ADR 0328).
+  - When a worker deletes a disk, a reply that lost its media repository looks like a group
+    that never had one, and is still posted back. #2489 owns the comparison with the group
+    listing that closes this.
   - A mapping whose backing is of another kind, has a disk's name and has no group link is
     still ignored, as #2434 disclosed.
 - Covered elsewhere — final inventory (#2378), device fingerprints (#1889), the general

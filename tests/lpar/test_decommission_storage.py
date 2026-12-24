@@ -706,6 +706,26 @@ def test_replay_refuses_a_disagreeing_target_before_any_read(hmc, item, target):
     assert hmc.mock_calls == []
 
 
+@pytest.mark.parametrize(
+    ("kind", "group"),
+    [("vios.virtual_disk_delete", OTHER_VG), ("vios.optical_media_delete", VG)],
+)
+def test_a_disagreeing_applied_receipt_keeps_the_ledger_row(hmc, kind, group):
+    _seed(("root_disk", "virtual_disk", LPAR, DISK))
+    target = f"vios:{VIOS}/vg:{group}/disk:lpar-a-root"
+    effect = EffectRecord(delete_key(DISK_ITEM), kind, target, "applied", {})
+    journal = SimpleNamespace(recorded=lambda key: effect, ledger_remove=None)
+
+    with pytest.raises(engine.AwaitingEvidence):
+        asyncio.run(
+            cleanup.clean_storage(
+                hmc, journal, SYSTEM, LPAR, authorized_vios=frozenset({VIOS})
+            )
+        )
+
+    assert hmc.mock_calls == []
+
+
 def test_replay_needs_the_guarded_partition(hmc):
     effect = _saved(DISK_ITEM, f"vios:{VIOS}/vg:{VG}/disk:lpar-a-root")
     assert _classify(hmc, effect, partition=None).status == "needs_attention"

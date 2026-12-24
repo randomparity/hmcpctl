@@ -20,13 +20,15 @@ call returns normally when it finds nothing to remove.
    planning, cleanup and replay. The reply must identify the requested group, contradict
    neither its VIOS nor its system, and hold the item's collection. Anything else is
    unreadable: the item is retained, or the delete stays open. A worker's delete reads the
-   group again to edit it, and refuses that reply before writing if it is partial or for
-   another group. This is an option of the two client delete methods, off by default.
+   group again to edit it and posts the whole document back. It refuses that reply before
+   writing if it is partial, is for another group, lacks its physical volumes or disks, or
+   lists the item twice. This is an option of the two client delete methods, off by default.
 2. A worker's delete is verified by its replay check before it settles, as the facade's
    already is. It is applied only if the item is gone; otherwise it settles `uncertain`.
 3. Replay checks that the saved key and target agree before it reads, and verifies the
    VIOS under the guarded system before the group. A target that does not agree needs
-   attention.
+   attention. An applied receipt whose kind or target does not agree with its key keeps
+   its ledger row and pauses the run.
 4. A ledger row that is not this partition's, and has an item's kind and name but an
    unreadable VIOS or group, retains the item as `ledgered_elsewhere`.
 5. Links are checked in their raw form, before a URL parser can drop characters. Direct
@@ -39,6 +41,8 @@ call returns normally when it finds nothing to remove.
 - A media delete whose repository has gone or moved stays open, and so does one after
   which the HMC no longer lists the repository's media collection. If that lasts, the
   operator checks the image and abandons the operation.
+- A worker's disk delete cannot tell a reply that lost its media repository from a group
+  that never had one, so it can still post that reply. Accepted here; #2489 owns the fix.
 - Each worker delete costs one more VIOS read and group read, and each replayed delete one
   more VIOS read.
 - Keys, kinds, targets and identities are unchanged, so saved operations still resume.

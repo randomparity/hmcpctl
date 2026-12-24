@@ -21,6 +21,7 @@ from hmcpctl.client.client_storage import (
     _ADAPTER_SIDE_EFFECT,
     _UOM_NS,
     _append_mapping,
+    _require_collections,
     _required_etag,
     _rmw_vios_mapping,
     _whole_gib,
@@ -290,7 +291,8 @@ class OpticalMediaMixin:
         Uses a read-modify-write pattern: GET the full VolumeGroup XML, remove the
         named VirtualOpticalMedia node from the OpticalMedia container, then POST back
         with If-Match set to the GET's ETag (ADR 0171). ``require_complete`` refuses,
-        without writing, a partial reply and one for another group.
+        without writing, a partial reply, one for another group, one without the
+        volume or disk collection and one that lists the name twice.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
@@ -299,6 +301,8 @@ class OpticalMediaMixin:
         etag, vg_elem, _raw = await self._get_vg_raw_xml(
             vios_uuid, vg_uuid, require_complete=require_complete
         )
+        if require_complete:
+            _require_collections(vg_elem)
 
         vmlib = self._find_vmlib(vg_elem)
         if vmlib is None:
@@ -312,15 +316,20 @@ class OpticalMediaMixin:
         if opt_media is None:
             return None  # Nothing to remove.
 
-        to_remove: ET.Element | None = None
-        for vom in list(opt_media.findall(vom_tag)):
-            n = vom.find(name_tag)
-            if n is not None and n.text == media_name:
-                to_remove = vom
-                break
-        if to_remove is None:
+        matches = [
+            vom
+            for vom in opt_media.findall(vom_tag)
+            if vom.findtext(name_tag) == media_name
+        ]
+        if not matches:
             return None
-        opt_media.remove(to_remove)
+        if require_complete and len(matches) > 1:
+            raise HMCError(
+                f"Refusing to delete media {media_name!r}: the repository holds "
+                f"{len(matches)} images with that name; expected exactly one.",
+                409,
+            )
+        opt_media.remove(matches[0])
 
         return await self._post_vg_xml(
             vios_uuid, vg_uuid, vg_elem, etag=_required_etag(etag)
