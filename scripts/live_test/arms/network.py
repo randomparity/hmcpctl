@@ -21,7 +21,7 @@ import re
 import secrets
 import shlex
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -33,7 +33,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from hmcpctl.xmlutil import leaf_text
-from live_test import network_labels, network_mappings, network_rest
+from live_test import network_labels, network_mappings, network_native, network_rest
 from live_test.network_rest import REMOTE_FIELDS as _REMOTE_FIELDS
 
 from ..observation import Assertion, CallFailure
@@ -977,34 +977,63 @@ class _Arm:
     async def scsi_rows(
         self, label: str, *, keep_lines: bool = False
     ) -> list[dict[str, str]] | None:
-        text = await self.command(
-            f"vSCSI adapters, {label}",
-            f"lshwres -r virtualio --rsubtype scsi --level lpar "
+        """The vSCSI listing; None when its read failed. Raises BadListing."""
+        status, data = await self.state.call(
+            self.client,
+            "hmc_run_command",
+            cmd="lshwres -r virtualio --rsubtype scsi --level lpar "
             f"-m {shlex.quote(self.system)} -F {_SCSI_FIELDS}",
-            keep_lines=keep_lines,
         )
-        return None if text is None else _csv_rows(text, _SCSI_FIELDS)
+        rows, bad = None, None
+        if status == "PASS" and isinstance(data, str):
+            try:
+                rows = network_native.checked(_csv_rows(data, _SCSI_FIELDS))
+            except network_native.BadListing as error:
+                bad = error
+            if keep_lines or bad:
+                # RunState truncates scalar text. Keep the complete evidence.
+                data = data.splitlines(keepends=True)
+        self.note(f"vSCSI adapters, {label}", "hmc_run_command", (status, data))
+        if bad:
+            raise bad
+        return rows
 
     async def slot_inventory(
         self, adapter_type: str, label: str
-    ) -> Sequence[Mapping[str, str]] | None:
-        rows: Any
+    ) -> list[dict[str, str]] | None:
+        """One kind's native listing; None when its read failed. Raises BadListing."""
         if adapter_type == "VirtualSCSIClientAdapter":
-            rows = await self.scsi_rows(label)
-        else:
-            result = await self.state.call(
-                self.client, "hmc_list_fc_ports", system_name_or_uuid=self.system
+            return await self.scsi_rows(label)
+        status, data = await self.state.call(
+            self.client, "hmc_list_fc_ports", system_name_or_uuid=self.system
+        )
+        self.note(f"vFC adapters, {label}", "hmc_list_fc_ports", (status, data))
+        if status == "PASS":
+            return network_native.checked(data)
+        if isinstance(data, CallFailure) and network_native.refused(data.message):
+            raise network_native.BadListing(data.message)
+        return None
+
+    async def selectable(
+        self, reading: Awaitable[list[dict[str, str]] | None]
+    ) -> list[dict[str, str]] | None:
+        """Stop ST9 at a bad native listing, before anything is taken from it."""
+        try:
+            return await reading
+        except network_native.BadListing as error:
+            self.manual(
+                f"bad native adapter listing: {error}",
+                "inspect the adapter slots on the HMC; ST9 took no slot from it",
             )
-            rows = self.data(f"vFC adapters, {label}", "hmc_list_fc_ports", result)
-        if not isinstance(rows, list) or not all(isinstance(r, Mapping) for r in rows):
-            return None
-        return rows
 
     async def server_rows(
         self, adapter_type: str, vios_id: str, label: str
     ) -> frozenset[tuple[str, ...]] | None:
         """The VIOS's server adapters of the client type's kind, as comparable rows."""
-        rows = await self.slot_inventory(adapter_type, label)
+        try:
+            rows = await self.slot_inventory(adapter_type, label)
+        except network_native.BadListing:
+            return None
         return None if rows is None else _server_rows(rows, vios_id)
 
     async def mappings(self, boundary: _Boundary, tool: str) -> bool:
@@ -1073,7 +1102,10 @@ class _Arm:
         self, boundary: _Boundary, phase: str, owners: network_rest.Owners
     ) -> bool:
         """Both ends of each serving connection must identify the selected VIOS."""
-        rows = await self.scsi_rows(phase, keep_lines=True)
+        try:
+            rows = await self.scsi_rows(phase, keep_lines=True)
+        except network_native.BadListing:
+            return False
         known = [(str(number), name) for number, name in owners.server_names.items()]
         known.append((boundary.lpar_id, self.lpar))
         if not rows or not _virtual_slots_consistent(rows, known_partitions=known):
@@ -1218,7 +1250,7 @@ class _Arm:
             )
             return None
         lpar_id = rows[0]["lpar_id"]
-        rows = await self.scsi_rows("serving VIOS")
+        rows = await self.selectable(self.scsi_rows("serving VIOS"))
         servers = {
             (row["lpar_name"], row["lpar_id"])
             for row in rows or []
@@ -1599,7 +1631,7 @@ class _Arm:
         self, adapter_type: str, boundary: _Boundary
     ) -> tuple[frozenset[tuple[str, ...]], Adapters, str] | None:
         """Require a stable mapping inventory before returning the adapters and slot."""
-        rows = await self.slot_inventory(adapter_type, "baseline")
+        rows = await self.selectable(self.slot_inventory(adapter_type, "baseline"))
         listed = await self.adapters(adapter_type, "baseline")
         if not await self.mappings(boundary, network_mappings.BASELINE):
             self.manual(
@@ -2106,10 +2138,10 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
         print("ST9 runs only in the named network arm")
         return
     arm = _Arm(client, state)
-    boundary = await arm.find_boundary()
-    if boundary is None or not await arm.resolve_rest_targets(boundary):
-        return
     try:
+        boundary = await arm.find_boundary()
+        if boundary is None or not await arm.resolve_rest_targets(boundary):
+            return
         await arm.vlan_round_trip()
         if boundary.vios:
             await arm.storage_owners()

@@ -13,7 +13,7 @@ from storage.volume_group_fixtures import VIOS as VIOS_ID
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
 from live_test import config as live_config  # noqa: E402
-from live_test import runner  # noqa: E402
+from live_test import network_native, runner  # noqa: E402
 from live_test.arms import network  # noqa: E402
 
 SYSTEM = "acmesys9"
@@ -778,16 +778,9 @@ async def test_slot_absence_requires_a_consistent_boundary(
 @pytest.mark.asyncio
 async def test_serving_id_drift_cannot_excuse_both_adapter_adds(monkeypatch):
     hmc = FakeHMC(scsi="vios-A,01,11,server,3,2\n")
-    state = _state(monkeypatch, hmc)
-    arm = network._Arm(None, state)
-    boundary = await arm.find_boundary()
-    hmc.scsi = SCSI_TOWARD_LPAR
-    for adapter_type in REMOTE_FIELDS:
-        await arm.client_round_trip(adapter_type, boundary)
+    state = await _run(monkeypatch, hmc)
     assert not hmc.mutations()
-    assert [row["tool"] for row in state.results if row["status"] == "SKIP"] == [
-        f"{kind} round trip" for kind in REMOTE_FIELDS
-    ]
+    assert "row 1: lpar_id '01'" in _manual(state)[0]
 
 
 @pytest.mark.asyncio
@@ -813,30 +806,12 @@ async def test_slot_absence_requires_readable_client_pairing(
     ("adapter_type", "index", "result"),
     [
         ("VirtualSCSIClientAdapter", 0, ("FAIL", "read failed")),
-        ("VirtualSCSIClientAdapter", 0, ("PASS", "")),
-        ("VirtualSCSIClientAdapter", 0, ("PASS", "too,few,columns")),
-        ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,,2")),
-        ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,03,2")),
-        ("VirtualSCSIClientAdapter", 0, ("PASS", "vios-A,1,11,server,7,bad")),
-        ("VirtualSCSIClientAdapter", 0, ("PASS", ",1,11,server,7,2")),
-        (
-            "VirtualSCSIClientAdapter",
-            0,
-            ("PASS", "vios-A,1,11,server,7,2\nvios-A,1,11,server,9,2\n"),
-        ),
         (
             "VirtualFibreChannelClientAdapter",
             0,
             ("PASS", [{**FC_SERVER, "remote_lpar_id": "7", "remote_lpar_name": LPAR}]),
         ),
-        (
-            "VirtualFibreChannelClientAdapter",
-            0,
-            ("PASS", [{**FC_SERVER, "remote_lpar_id": n} for n in ("7", "9")]),
-        ),
-        ("VirtualFibreChannelClientAdapter", 0, ("PASS", None)),
-        ("VirtualFibreChannelClientAdapter", 0, ("PASS", [{}])),
-        ("VirtualFibreChannelClientAdapter", 0, ("PASS", [None])),
+        ("VirtualFibreChannelClientAdapter", 0, ("FAIL", "read failed")),
         ("VirtualFibreChannelClientAdapter", 1, ("PASS", [{"UUID": "invalid"}])),
         ("VirtualFibreChannelClientAdapter", 1, ("PASS", [{"UUID": LPAR_ID}])),
         (
@@ -3875,3 +3850,271 @@ def test_label_skip_changed_final(label_run, monkeypatch, fault, case):
     recover(1, VIOS, "fcs1")
     saved["network round trip"].update(fault)
     recover(2, VIOS, "fcs1")
+
+
+_SCSI_KIND, _FC_KIND = STORAGE
+_SERVER = "vios-A,1,11,server,3,2"
+_CLIENT = "acmesys9-lp3,3,2,client,1,11"
+
+
+def _native_rows(*lines):
+    names = network._SCSI_FIELDS.split(",")
+    return [dict(zip(names, line.split(","), strict=True)) for line in lines]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (_SERVER, "vios-A,1,65535,server,7,4"),
+        (_SERVER, "vios-A,65535,12,server,7,4"),
+        (_SERVER, "vios-A,0,12,server,7,4"),
+        (_SERVER, "vios-A,1,12,server,0,4"),
+        (_SERVER, "vios-A,1,12,server,7,100000"),
+        (_SERVER, "vios-A,1,any,server,7,4"),
+        (_SERVER, "vios-A,1,12,server,,4"),
+        (_SERVER, "vios-A,1,12,server,7,-4"),
+        (_SERVER, "vios-A,1,12,server,7,\u0664"),
+        (_SERVER, "vios-A,1,12,other,7,4"),
+        (_SERVER, " ,1,12,server,7,4"),
+        (_SERVER, "vios-B,1,12,server,7,4"),
+        (_SERVER, "vios-A,1,11,server,7,4"),
+        # Two servers name one client slot, unlisted or listed.
+        (_SERVER, "vios-A,1,12,server,3,2"),
+        (_SERVER, _CLIENT, "vios-B,2,12,server,3,2"),
+        (_SERVER, "vios-A,1,12,server,3,2", "acmesys9-lp3,3,2,client,1,any"),
+        (_SERVER, "vios-B,2,11,server,3,2", "acmesys9-lp3,3,2,client,any,any"),
+        # Two clients name one server slot, listed or unlisted.
+        (_SERVER, _CLIENT, "lp7,7,4,client,1,11"),
+        (_CLIENT, "lp7,7,4,client,1,11"),
+        # Two ends that disagree, and a server that names a server.
+        (_SERVER, "acmesys9-lp3,3,2,client,1,12"),
+        ("vios-A,1,11,server,2,12", "vios-B,2,12,server,1,11"),
+    ],
+)
+def test_native_listing_rules(lines):
+    rows = _native_rows(*lines)
+    for order in (rows, rows[::-1]):
+        with pytest.raises(network_native.BadListing, match=r"^row [123]\b"):
+            network_native.checked(order)
+
+
+@pytest.mark.parametrize("rows", [None, [None], [{}], "text"])
+def test_native_listing_shape(rows):
+    with pytest.raises(network_native.BadListing):
+        network_native.checked(rows)
+
+
+def _captured_scsi():
+    """The captured vSCSI pairs, with the columns their commands left out."""
+    from conftest import live_fixture
+
+    rows = []
+    for side, owner, kind, peer in (
+        ("vios", "sys-R1-vios1,100", "server", "3"),
+        ("lpar", "sys-R1-lp3,3", "client", "100"),
+    ):
+        text = live_fixture(f"cli-{side}-scsi-adapters-before-collision")["stdout"]
+        for line in text.splitlines():
+            slot, _, remote = line.split(",")
+            rows += _native_rows(f"{owner},{slot},{kind},{peer},{remote}")
+    return rows
+
+
+def _captured_fc():
+    from conftest import live_fixture
+
+    from hmcpctl.ssh.io_inventory import _fc_record
+
+    text = live_fixture("cli-vio-fc-default-v11r2")["stdout"]
+    return [_fc_record(line) for line in text.splitlines()]
+
+
+def _open_rows():
+    return _native_rows(
+        "vios-A,1,12,server,any,any",
+        "vios-A,1,13,server,65535,65535",
+        "vios-A,1,14,server,any,4",
+        "vios-A,1,15,server,3,any",
+        "lp7,7,4,client,1,12",
+        "lp8,8,4,client,1,12",
+        "acmesys9-lp3,3,9,client,1,15",
+        "vios-A,1,65534,server,65534,0",
+    )
+
+
+@pytest.mark.parametrize("listing", [list, _captured_scsi, _captured_fc, _open_rows])
+def test_native_rows_accepted(listing):
+    rows = listing()
+    assert network_native.checked(rows) == listing()
+    assert network_native.checked(rows[::-1]) == listing()[::-1]
+
+
+@pytest.fixture
+def native_ssh(monkeypatch, mock_hmc):
+    """Run ST9 with native listings read by the registered tools over scripted SSH."""
+    from unittest.mock import AsyncMock
+
+    from live_connection import offline_hmc_config
+
+    real = runner.RunState.call
+
+    async def run(hmc, fc):
+        async def ssh(_config, cmd, **_kwargs):
+            return fc if "--rsubtype fc" in cmd else hmc.scsi
+
+        for module in ("server_tools.command", "ssh.io_inventory"):
+            monkeypatch.setattr(f"hmcpctl.{module}.run_hmc_command", ssh)
+        monkeypatch.setattr(
+            "hmcpctl.client.client_factory.build_config",
+            lambda **kwargs: offline_hmc_config(verify_ssl=True),
+        )
+        monkeypatch.setattr(
+            "hmcpctl.operations.virtualization.vnic.resolve_ssh_names",
+            AsyncMock(return_value=(SYSTEM, None)),
+        )
+        state = _state(monkeypatch, hmc)
+        scripted = runner.RunState.call
+
+        async def call(self, client, tool, **kwargs):
+            if tool != "hmc_list_fc_ports" and "scsi" not in kwargs.get("cmd", ""):
+                return await scripted(self, client, tool, **kwargs)
+            hmc.calls.append((tool, kwargs))
+            return await real(self, client, tool, **kwargs)
+
+        monkeypatch.setattr(runner.RunState, "call", call)
+        async with runner.served_client() as client:
+            await network.mutate_virtual_networking(client, state)
+        return state
+
+    return run
+
+
+def _fc_line(slot, partition, peer):
+    return (
+        f"lpar_name=vios-A,lpar_id=1,slot_num={slot},adapter_type=server,state=0,"
+        f"is_required=0,remote_lpar_id={partition},remote_slot_num={peer}\n"
+    )
+
+
+_FC_PAIR = _fc_line(31, 3, 31) + (
+    "lpar_name=acmesys9-lp3,lpar_id=3,slot_num=31,adapter_type=client,state=0,"
+    "is_required=0,remote_lpar_id=1,remote_slot_num=31,"
+    '"wwpns=c050760000000000,c050760000000001"\n'
+)
+
+
+def _mutations_after(hmc, tool):
+    """The mutations that followed the last call to *tool*."""
+    last = max(i for i, (name, _) in enumerate(hmc.calls) if name == tool)
+    return [name for name, _ in hmc.calls[last:] if name in MUTATIONS]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize(
+    ("slot", "sound"),
+    [("9", True), ("65534", True), ("65535", False), ("100000", False)]
+    + [pytest.param("1" * 4301, False, id="4301-digits")],
+)
+@pytest.mark.parametrize("remote", [("3", "2"), ("7", "4"), ("any", "any")])
+async def test_native_rows_over_ssh(native_ssh, kind, slot, sound, remote):
+    chosen = remote[0] == "3"
+    scsi, fc = SCSI_TOWARD_LPAR, _FC_PAIR
+    if kind == _SCSI_KIND:
+        scsi = f"vios-A,1,{slot},server,{','.join(remote)}\n" + scsi * (not chosen)
+    else:
+        fc = _fc_line(slot, *remote) + fc * (not chosen)
+    hmc = FakeHMC(scsi=scsi)
+    state = await native_ssh(hmc, fc)
+
+    adds = {args["vios_slot"] for tool, args in hmc.calls if tool == ADD_TOOL[kind]}
+    if sound:
+        paired = 11 if kind == _SCSI_KIND else 31
+        assert adds == {int(slot) if chosen else paired}
+        assert "bad native" not in str(_manual(state))
+        return
+    assert not adds
+    (stop,) = _manual(state)
+    assert f"row 1: slot_num '{slot[:20]}'" in stop
+    if kind == _SCSI_KIND:
+        assert not hmc.mutations()
+    else:
+        assert _mutations_after(hmc, "hmc_list_fc_ports") == []
+
+
+@pytest.mark.asyncio
+async def test_native_port_pair_is_saved_whole(native_ssh):
+    state = await native_ssh(FakeHMC(), _FC_PAIR)
+    saved = next(
+        row["data"] for row in state.results if "vFC adapters, baseline" in row["tool"]
+    )
+    assert saved[1]["wwpns"] == "c050760000000000,c050760000000001"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fc",
+    [
+        '"' + _FC_PAIR,
+        _fc_line(31, 3, "31,slot_num=31"),
+        "",
+        _fc_line("x", 3, 31),
+        _fc_line(31, 3, 31) + _fc_line(31, 7, 4),
+    ],
+    ids=["csv", "repeated-field", "blank", "malformed", "repeated-slot"],
+)
+async def test_native_reader_refusal(native_ssh, fc):
+    hmc = FakeHMC()
+    state = await native_ssh(hmc, fc)
+    assert "Fibre Channel" in _manual(state)[0]
+    assert _mutations_after(hmc, "hmc_list_fc_ports") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["", "vios-A,1,200000,server,7,4\n"])
+async def test_native_bad_row_past_the_text_limit_is_saved(monkeypatch, bad):
+    spare = "".join(f"vios-A,1,{n},server,any,any\n" for n in range(100, 200))
+    hmc = FakeHMC(scsi=SCSI_TOWARD_LPAR + spare + bad)
+    state = await _run(monkeypatch, hmc)
+    saved = next(row["data"] for row in state.results if "serving VIOS" in row["tool"])
+    if bad:
+        assert "".join(saved) == hmc.scsi
+        assert "row 103: slot_num" in _manual(state)[0]
+    else:
+        assert saved == hmc.scsi[:2000]
+
+
+async def _run_with_bad_read(monkeypatch, bad):
+    """A run whose *bad*-th vSCSI listing alone holds an unrelated repeated claim."""
+    hmc = FakeHMC()
+    answer = hmc._hmc_run_command
+    reads = 0
+
+    def reply(kwargs):
+        nonlocal reads
+        status, text = answer(kwargs)
+        if "--rsubtype scsi" in kwargs["cmd"]:
+            reads += 1
+            if reads == bad:
+                hmc.calls.append(("bad listing", {}))
+                text += "lp7,7,4,client,2,9\nlp8,8,4,client,2,9\n"
+        return status, text
+
+    monkeypatch.setattr(hmc, "_hmc_run_command", reply)
+    state = await _run(monkeypatch, hmc)
+    return hmc, state, reads
+
+
+@pytest.mark.asyncio
+async def test_native_later_read(monkeypatch):
+    _, clean, total = await _run_with_bad_read(monkeypatch, 0)
+    assert not _manual(clean) and total > 5
+    for bad in range(3, total + 1):
+        hmc, state, _ = await _run_with_bad_read(monkeypatch, bad)
+        following = _mutations_after(hmc, "bad listing")
+        assert not [t for t in following if "adapter" in t or "network" in t]
+        if bad == 4:  # The label baseline, which skips the label exercises.
+            assert following == []
+            assert "unverified label" in str([row["note"] for row in state.results])
+        else:
+            assert "FAIL" in {row["status"] for row in state.results}
