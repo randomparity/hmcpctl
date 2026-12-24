@@ -33,6 +33,11 @@ keeps extending ST40's `_Scenario`. The current owner stays; no caller migrates.
 - A name restored from an earlier document gets an ST78 check in place of
   `_clear_restored_disk`, whose text says the disk was created by the run and must be
   removed. It stops the arm unless a complete listing lacks the name.
+
+  > **Amended by #2464** (2026-12-24). **"It stops the arm unless a complete listing lacks
+  > the name" no longer holds**, and there is no restored-name read. The check always keeps
+  > the name and stops the arm, because the listing can be from another VIOS or volume group.
+
 - The repository step is skipped while `storage_disk_name` is still set.
 
 ## Success
