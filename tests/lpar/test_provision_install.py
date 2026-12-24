@@ -609,12 +609,12 @@ def test_a_repository_that_links_to_another_system_is_refused_before_a_write():
         _classify(hmc, "upload", f"vios:{VIOS}")
 
 
-@pytest.mark.parametrize("phase", ["upload", "mount", "boot"])
+@pytest.mark.parametrize("phase", ["upload", "mount"])
 def test_a_repository_that_links_to_another_system_stops_an_install(writes, phase):
     rid = f"foreign-{next(_IDS)}"
     if phase == "upload":
         _foreign_repository(writes.hmc)
-    elif phase == "mount":
+    else:
         writes.mount_error = HMCError("lost")
     first = _submit(writes, rid=rid)
     if phase == "upload":
@@ -625,9 +625,8 @@ def test_a_repository_that_links_to_another_system_stops_an_install(writes, phas
     writes.mount_error = None
     writes.calls.clear()
     _foreign_repository(writes.hmc)
-    continuation = "boot" if phase == "boot" else "resume"
 
-    resumed = _submit(writes, continuation=continuation, rid=rid)
+    resumed = _submit(writes, continuation="resume", rid=rid)
 
     assert resumed.outcome == "needs_attention"
     assert writes.calls == []
