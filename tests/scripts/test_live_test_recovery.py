@@ -2603,7 +2603,8 @@ def test_native_saved_fault(native_run, title, change, reason):
     code, problems, reads = run.recover()
     assert code == 2
     (problem,) = problems
-    assert problem.startswith(f"{_INSPECT_NATIVE}saved {title!r}: ")
+    number = run.document["results"].index(row) + 1
+    assert problem.startswith(f"Inspect saved result {number} {title!r}: ")
     assert reason in problem
     assert reads == _BOTH_READS
 
@@ -2699,6 +2700,7 @@ def test_native_unavailable_vscsi_holds(native_run):
         lambda title: {"tool": title[:-1]},
         lambda title: {"tool": title.replace("baseline", "basel")},
         lambda title: {"tool": title.partition(" ")[0]},
+        lambda title: {"tool": title.replace("adapters", "adapter"), "data": ""},
         lambda title: {"tool": None},
         lambda title: {"tool": None, "subtask": None},
         lambda title: {"subtask": "9"},
@@ -2711,7 +2713,7 @@ def test_native_malformed_label(native_run, title, damage):
     code, problems, reads = run.recover()
     assert code == 2
     (problem,) = problems
-    assert problem.startswith(_INSPECT_NATIVE)
+    assert problem.startswith("Inspect saved result ")
     assert problem.endswith("malformed tool label or subtask")
     assert reads == _BOTH_READS
 
@@ -2734,7 +2736,7 @@ def test_native_cut_listing(native_run, serving):
         run.saved[label]["data"].append(_BAD_SCSI)
         code, problems, _ = run.recover()
         assert code == 2
-        assert any(f"saved {label!r}: row 103" in problem for problem in problems)
+        assert any(f"{label!r}: row 103" in problem for problem in problems)
         run.saved[label]["data"].pop()
     run.saved[title]["data"] = "X" + listing[:1999]
     code, problems, _ = run.recover()
@@ -2753,7 +2755,7 @@ def test_native_invalid_scope(native_run, monkeypatch, system):
     run.saved[_FC_BASELINE]["data"] *= 2
     code, problems, reads = run.recover()
     assert (code, reads) == (2, [])
-    assert any(f"saved {_FC_BASELINE!r}" in problem for problem in problems)
+    assert any(f"{_FC_BASELINE!r}: " in problem for problem in problems)
 
 
 def test_native_row_alone_needs_a_valid_envelope(native_run):

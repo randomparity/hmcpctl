@@ -25,7 +25,7 @@ ST9 records native rows under a fixed set of titles: the vSCSI and vFC tools, ea
 with the read's label. Recovery takes:
 
 - every row with one of those titles;
-- a row whose title mentions `(vSCSI adapters` or `(vFC adapters`;
+- a row whose title mentions `(vSCSI adapter` or `(vFC adapter`;
 - a row of ST9, or without a usable subtask number, that names `hmc_list_fc_ports` or
   whose data has the shape of native slot rows.
 
@@ -80,6 +80,8 @@ same `lshwres` listing, so the two checks share one reply.
   - A whole copy proves the cut listing's first 2,000 characters, not its tail at the
     earlier read. Since #2471 the arm checks that tail itself. In an older file, a bad
     tail that is gone from the matching copy passes.
+  - A vFC listing that neither ST9 nor recovery could read gives exit 0 without a
+    message, under the exception above. The live-testing guide says so.
   - A native row that is missing, or that has lost both its title and its shape, is not
     noticed (#2394).
 - **Covered elsewhere:** agreement of owners and ports across sources (#2407), label

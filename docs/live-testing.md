@@ -884,7 +884,8 @@ Recovery also checks every native vSCSI and vFC listing that ST9 saved, and one 
 listing of each kind, by the rule ST9 uses. A bad one gives exit 2, and the message
 names the saved row or the fresh listing to inspect. A bad saved row keeps that file at
 exit 2 after a repair. The message then also names each fresh listing that is bad or
-could not be read.
+could not be read. If ST9 never managed to list the vFC adapters and recovery cannot
+either, recovery relies on the REST comparison and can exit 0 without a message.
 
 ### The vmedia arm
 

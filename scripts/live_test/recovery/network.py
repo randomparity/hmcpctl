@@ -119,7 +119,7 @@ def _native_observation(row: Any) -> bool:
     if not isinstance(row, dict):
         return False
     title = str(row.get("tool"))
-    if "(vSCSI adapters" in title or "(vFC adapters" in title:
+    if "(vSCSI adapter" in title or "(vFC adapter" in title:
         return True
     subtask = row.get("subtask")
     if type(subtask) is int and subtask != network.SUBTASK:
@@ -280,10 +280,6 @@ def _scsi_listing(system: str) -> str:
     )
 
 
-def _native_problem(listing: str, error: network_native.BadListing) -> str:
-    return f"Inspect the native adapter slots on the HMC: {listing}: {error}"
-
-
 def _listing_read(kind: str, status: object, data: object) -> bool:
     """Whether a native listing was read. Raises BadListing when it is bad."""
     if status == "FAIL" and isinstance(data, str):
@@ -337,8 +333,9 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
                     )
             _listing_read(kind, status, data)
         except network_native.BadListing as error:
-            title = f"saved {str(row.get('tool'))[:80]!r}"
-            problems.append(_native_problem(title, error))
+            number = inputs.history.index(row) + 1
+            title = str(row.get("tool"))[:80]
+            problems.append(f"Inspect saved result {number} {title!r}: {error}")
     return problems
 
 
@@ -384,7 +381,9 @@ async def _check_native(
             if not _listing_read(kind, status, data):
                 unavailable.append((kind, name))
         except network_native.BadListing as error:
-            unreadable.append(_native_problem(name, error))
+            unreadable.append(
+                f"Inspect the native adapter slots on the HMC: {name}: {error}"
+            )
     for kind, name in unavailable:
         if unreadable or not _never_listed(inputs, kind):
             unreadable.append(f"Could not read the {name}")
