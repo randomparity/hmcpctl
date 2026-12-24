@@ -96,17 +96,14 @@ def test_missing_separate_grant_cannot_parse():
 
 def test_generic_recovery_refuses_st69_before_credentials(tmp_path, monkeypatch):
     import json
-    import sys
-    import types
 
     source = tmp_path / "run.json"
     source.write_text(json.dumps({"group": "client-ethernet-update"}))
-    monkeypatch.setitem(
-        sys.modules,
-        "hmcpctl.config",
-        types.SimpleNamespace(
-            load_profile=lambda *_: pytest.fail("credentials reached")
-        ),
-    )
+
+    def reached(*_args, **_kwargs):
+        pytest.fail("credentials reached")
+
+    # Generic recovery reads credentials through the runner.
+    monkeypatch.setattr(live_test_recovery.runner, "_bootstrap_config", reached)
     with pytest.raises(SystemExit):
         live_test_recovery.main(["--results", str(source)])
