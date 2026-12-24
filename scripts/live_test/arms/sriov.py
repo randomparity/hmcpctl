@@ -730,12 +730,14 @@ def _halted_port_verdict(st: str, data: object, port: str) -> tuple[str, str]:
     ]
     if not rows:
         return "SKIP", f"logical port {port} is not listed; its state is not confirmed"
-    if all(
-        row.get("availability") == "unconfigured" and not row.get("owner_lpar")
+    free = [
+        row
         for row in rows
-    ):
+        if row.get("availability") == "unconfigured" and not row.get("owner_lpar")
+    ]
+    if len(rows) == len(free) == 1:
         return "PASS", f"logical port {port} is unconfigured"
-    return "FAIL", f"logical port {port} is not free"
+    return "FAIL", f"logical port {port} does not read as one free port"
 
 
 def _halted_profile_verdict(st: str, data: object, name: str) -> tuple[str, str]:

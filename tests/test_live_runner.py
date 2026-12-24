@@ -391,8 +391,9 @@ async def test_sriov_stopped_baseline_sends_no_write(stop, holder) -> None:
         (("FAIL", "ssh lost"), "FAIL", "could not be read"),
         (("PASS", {"items": []}), "SKIP", "not confirmed"),
         (("PASS", "malformed"), "FAIL", "could not be read"),
-        (("PASS", {"owner_lpar": "another-lpar"}), "FAIL", "not free"),
-        (("PASS", {"availability": None}), "FAIL", "not free"),
+        (("PASS", {"owner_lpar": "another-lpar"}), "FAIL", "one free port"),
+        (("PASS", {"availability": None}), "FAIL", "one free port"),
+        (("PASS", "listed twice"), "FAIL", "one free port"),
     ],
 )
 async def test_sriov_halted_port_is_clean_only_when_read_free(
@@ -400,7 +401,9 @@ async def test_sriov_halted_port_is_clean_only_when_read_free(
 ) -> None:
     def answer(state):
         call_status, data = port
-        if isinstance(data, dict) and "items" not in data:
+        if data == "listed twice":
+            data = {"items": _sriov_port_row(state, None)["items"] * 2}
+        elif isinstance(data, dict) and "items" not in data:
             inventory = _sriov_port_row(state, None)
             data = {"items": [inventory["items"][0] | data]}
         return call_status, data
