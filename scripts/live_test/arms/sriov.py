@@ -58,6 +58,15 @@ def _profile_read_clean(profile_ports: str | None) -> bool:
     return profile_ports in ("none", "")
 
 
+def _unreadable_profile(state: RunState) -> str:
+    """Say the profile could not be read, without claiming what it lists."""
+    config = state.config
+    return (
+        f"{config.lp3_name} profile {config.sriov_profile_name} could not be read; "
+        "check its sriov_eth_logical_ports manually"
+    )
+
+
 @dataclass
 class _SriovState:
     """Point-in-time SR-IOV state captured for one logical port."""
@@ -218,23 +227,27 @@ async def _verify_cleanup_inventory(
         unconfigured = not still_configured
 
     final_state = await _read_sriov_state(client, state)
-    profile_clean = final_state.profile_ports in (None, "none", "")
-    read_clean = _profile_read_clean(final_state.profile_ports)
-    state.record(
-        28,
-        "lp3 profile final check",
-        "PASS" if profile_clean else "FAIL",
-        (
+    profile_clean = _profile_read_clean(final_state.profile_ports)
+    if profile_clean:
+        detail = "sriov_eth_logical_ports=none — lp3 profile restored to baseline"
+    elif final_state.profile_ports is None:
+        # No recovery command: nobody knows what the profile lists.
+        detail = (
+            "MANUAL RECOVERY REQUIRED (check): after cleanup, "
+            f"{_unreadable_profile(state)}"
+        )
+    else:
+        detail = (
             f"MANUAL RECOVERY REQUIRED: profile sriov_eth_logical_ports="
             f"{final_state.profile_ports!r} after cleanup — "
             f"run: chsyscfg -r prof -m {config.system_name} "
             f'-i "name={config.sriov_profile_name},lpar_name={config.lp3_name},'
             f'sriov_eth_logical_ports=none" to recover'
-            if not profile_clean
-            else "sriov_eth_logical_ports=none — lp3 profile restored to baseline"
-        ),
+        )
+    state.record(
+        28, "lp3 profile final check", "PASS" if profile_clean else "FAIL", detail
     )
-    return unconfigured and read_clean, read_clean
+    return unconfigured and profile_clean, profile_clean
 
 
 async def _check_sriov_adapter_health(client: Client, state: RunState) -> bool:
@@ -379,17 +392,23 @@ async def _check_sriov_profile_clean(client: Client, state: RunState) -> bool:
         "PASS",
         _sriov_state_summary(sriov_state),
     )
+    if sriov_state.profile_ports is None:
+        state.skip(
+            23,
+            "lp3 profile precondition",
+            f"{_unreadable_profile(state)}; "
+            "SKIP SR-IOV arm to avoid changing an unknown starting state",
+        )
+        return False
     # Accept two clean starting states:
     #   (a) profile is none — no prior assignment
     #   (b) profile already contains exactly our test port (e.g. written manually
     #       ahead of this run so the unassign path can be exercised) — the assign
     #       operation will detect idempotence and the unassign will clear it.
-    profile_has_our_port = sriov_state.profile_ports not in (
-        None,
-        "none",
-        "",
-    ) and f":{config.sriov_logical_port_id}:" in str(sriov_state.profile_ports)
-    profile_clean = sriov_state.profile_ports in (None, "none", "")
+    profile_clean = _profile_read_clean(sriov_state.profile_ports)
+    profile_has_our_port = (
+        f":{config.sriov_logical_port_id}:" in sriov_state.profile_ports
+    )
     if not profile_clean and not profile_has_our_port:
         state.skip(
             23,
@@ -542,12 +561,14 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> None:
     # to remove the effective assignment — that only happens at next activation.
     # The effective layer is expected to remain configured; only the profile is checked.
     sriov_state = await _read_sriov_state(client, state)
-    profile_clean = sriov_state.profile_ports in (None, "none", "")
+    profile_clean = _profile_read_clean(sriov_state.profile_ports)
     state.record(
         26,
         "sriov post-unassign profile verify",
         "PASS" if profile_clean else "FAIL",
-        f"profile_ports={sriov_state.profile_ports!r} (effective still has port — expected for profile-only unassign path)",
+        f"After the unassign, {_unreadable_profile(state)}"
+        if sriov_state.profile_ports is None
+        else f"profile_ports={sriov_state.profile_ports!r} (effective still has port — expected for profile-only unassign path)",
     )
     state.record(
         26,
@@ -567,9 +588,7 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> None:
         assertions=[
             # A failed call returned above, before any readback.
             Assertion("unassign-call-succeeded", True),
-            Assertion(
-                "profile-ports-cleared", _profile_read_clean(sriov_state.profile_ports)
-            ),
+            Assertion("profile-ports-cleared", profile_clean),
         ],
         cleanup="not-required",
         data=f"profile_ports={sriov_state.profile_ports!r}",
