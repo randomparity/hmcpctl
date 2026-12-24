@@ -17,7 +17,7 @@ from pydantic import TypeAdapter
 
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.client_factory import open_client
-from hmcpctl.client.client_storage import storage_mapping_id
+from hmcpctl.client.client_storage import _mapping_targets_lpar, storage_mapping_id
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError, HMCOperationError
 from hmcpctl.jobs import PollSchedule
@@ -42,12 +42,13 @@ from hmcpctl.operations.lpar.decommission.core import (
     _Direct,
     _inventory_adapters,
     _records,
-    _vscsi_detach_inventory,
     adapter_key,
     adapter_target,
     checked_storage_detail,
     decommission_lpar,
     partition_target,
+    unmap_key,
+    unmap_target,
     workflow_partitions,
 )
 from hmcpctl.operations.lpar.decommission.storage import (
@@ -320,13 +321,18 @@ async def _listed(hmc: HMCClient, system: str, uuid: str) -> bool:
     return any(resource_uuid_key(entry["UUID"]) == expected for entry in entries)
 
 
-def _target(effect: EffectRecord) -> tuple[str, str]:
-    """The ``<kind>:<id>`` head of *effect*'s target and the rest after the first ``/``."""
+def _unmap_effect(effect: EffectRecord) -> tuple[str, str] | None:
+    """The (VIOS, mapping id) *effect* detaches, if its key and target agree."""
     head, _, rest = effect.target.partition("/")
-    _, _, uuid = head.partition(":")
-    if not uuid:
-        raise ValueError(f"effect {effect.key} has no target UUID")
-    return uuid, rest
+    vios_uuid, mapping_id = head.removeprefix("vios:"), rest.removeprefix("mapping:")
+    if (
+        not is_uuid(vios_uuid)
+        or not mapping_id
+        or effect.target != unmap_target(vios_uuid, mapping_id)
+        or effect.key != unmap_key(vios_uuid, mapping_id)
+    ):
+        return None
+    return vios_uuid, mapping_id
 
 
 def _adapter_effect(
@@ -371,33 +377,28 @@ def decommission_classifiers(
         )
 
     async def unmap(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        vios_uuid, rest = _target(effect)
-        mapping_id = rest.removeprefix("mapping:")
-        if ctx.partition is None or not mapping_id:
-            return Classification("needs_attention", reason="no guarded partition")
+        saved = _unmap_effect(effect)
+        if saved is None or ctx.partition is None:
+            return Classification("needs_attention", reason="unverified mapping target")
+        vios_uuid, mapping_id = saved
+        system_uuid, lpar_uuid = ctx.partition
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            detail = (
-                await checked_storage_detail(
-                    hmc, ctx.partition[0], vios_uuid, ctx.partition[1], None
-                )
-                if getattr(ctx, "inline", False)
-                else await hmc.get_vios_storage_detail(vios_uuid)
+            detail = await checked_storage_detail(
+                hmc, system_uuid, vios_uuid, lpar_uuid, None, fibre_channel=False
             )
-        resource = (detail or {}).get("Resource")
-        if not isinstance(resource, dict):
-            raise HMCError(f"VIOS {vios_uuid} returned no readable storage detail")
-        found, errors = _vscsi_detach_inventory(resource, vios_uuid, ctx.partition[1])
-        if errors:
-            raise HMCError(f"VIOS {vios_uuid} vSCSI mappings are incomplete")
+        rows = _records(detail["Resource"]["VirtualSCSIMappings"], "VirtualSCSIMapping")
+        held = [row for row in rows if storage_mapping_id(row) == mapping_id]
+        if not held:
+            return Classification(
+                "applied", {"vios_uuid": vios_uuid, "mapping_id": mapping_id}
+            )
+        if not all(_mapping_targets_lpar(row, lpar_uuid) for row in held):
+            return Classification(
+                "needs_attention", reason="the mapping ID now names another client"
+            )
         if getattr(ctx, "inline", False):
-            observed = _records(resource["VirtualSCSIMappings"], "VirtualSCSIMapping")
-            if any(storage_mapping_id(item) == mapping_id for item in observed):
-                return Classification("needs_attention")
-        if any(item["mapping_id"] == mapping_id for item in found):
-            return Classification("not_applied")
-        return Classification(
-            "applied", {"vios_uuid": vios_uuid, "mapping_id": mapping_id}
-        )
+            return Classification("needs_attention")
+        return Classification("not_applied")
 
     async def adapter(ctx: OperationContext, effect: EffectRecord) -> Classification:
         saved = _adapter_effect(ctx, effect)
@@ -592,6 +593,7 @@ def result_from_record(
     lpar_uuid = record.partition_uuid or ""
     if stored is not None:
         blast_radius = stored.blast_radius
+        warnings = tuple(dict.fromkeys((*stored.warnings, *warnings)))
     else:
         blast_radius = _minimal_blast_radius(lpar_uuid)
         warnings = (*warnings, _NO_INVENTORY)

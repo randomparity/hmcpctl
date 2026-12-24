@@ -426,6 +426,12 @@ class FakeHMC:
             from lpar.test_decommission_tool import partition_response
 
             return await partition_response(self, path, uuid_path_arguments)
+        if headers["Accept"] == "VirtualIOServer":
+            from lpar.test_decommission_tool import vios_response
+
+            return await vios_response(
+                self, path, uuid_path_arguments, system=SYSTEM_UUID
+            )
         kind = path.rsplit("/", 1)[1]
         kinds = (
             "ClientNetworkAdapter",

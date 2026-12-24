@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from lpar.test_decommission_tool import vios_response, vscsi_row
 
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.logical import engine, store
@@ -44,15 +45,14 @@ def _factory(hmc: Any):
     return opened
 
 
-def _mapping(client: str, storage: Any, target: str = "vtscsi0") -> dict[str, Any]:
-    return {
-        "AssociatedLogicalPartition": {
-            "href": f"/rest/api/uom/LogicalPartition/{client.upper()}"
-        },
-        "ServerAdapter": {"AdapterName": "vhost0"},
-        "TargetDevice": {"VirtualSCSITargetDevice": {"TargetName": target}},
-        "Storage": storage,
-    }
+def _mapping(
+    client: str, storage: dict[str, Any], target: str = "vtscsi0", adapter="vhost0"
+) -> dict[str, Any]:
+    [(kind, backing)] = storage.items()
+    names = [value for key, value in backing.items() if key.endswith("Name")]
+    row = vscsi_row(client.upper(), kind, *names, adapter=adapter, target=target)
+    row["Storage"][kind].update(backing)
+    return row
 
 
 def _detail(*mappings: dict[str, Any]) -> dict[str, Any]:
@@ -62,6 +62,11 @@ def _detail(*mappings: dict[str, Any]) -> dict[str, Any]:
 
 def _disk_ref(name: str = "lpar-a-root") -> dict[str, Any]:
     return {"VirtualDisk": {"DiskName": name}}
+
+
+def _group_link(group: str, vios: str = VIOS) -> dict[str, str]:
+    href = f"/rest/api/uom/VirtualIOServer/{vios}/VolumeGroup/{group.upper()}"
+    return {"href": href, "rel": "related"}
 
 
 def _group(*names: str) -> dict[str, Any]:
@@ -75,6 +80,15 @@ def hmc() -> AsyncMock:
     client = AsyncMock()
     client.list_vios.return_value = [{"UUID": VIOS.upper()}]
     client.get_vios_storage_detail.return_value = _detail()
+    client._rest_base_url = "https://hmc.test"
+    client._uom_headers = Mock(side_effect=lambda kind, **_: {"Accept": kind})
+    client._system_summaries.return_value = [{"UUID": SYSTEM, "State": "operating"}]
+
+    async def request(_method, path, *, headers, uuid_path_arguments):
+        assert headers == {"Accept": "VirtualIOServer"}
+        return await vios_response(client, path, uuid_path_arguments)
+
+    client._request_with_uuid_path_arguments.side_effect = request
     client.get_volume_group.return_value = _group("lpar-a-root", "lpar-a-root-x")
     client.list_volume_groups.return_value = [
         {"UUID": VG, "Resource": {}},
@@ -219,7 +233,7 @@ def test_a_mapping_naming_another_group_does_not_reference_the_disk(hmc):
     other = {
         "VirtualDisk": {
             "DiskName": "lpar-a-root",
-            "VolumeGroup": {"href": f"/VirtualIOServer/{VIOS}/VolumeGroup/{REPO_VG}"},
+            "VolumeGroup": _group_link(REPO_VG),
         }
     }
     hmc.get_vios_storage_detail.return_value = _detail(_mapping(OTHER_LPAR, other))
@@ -250,6 +264,9 @@ def test_an_identity_ledgered_for_another_partition_is_retained(hmc):
         "missing_collection",
         "unverified_client",
         "unnamed_storage",
+        "duplicate_vios",
+        "another_vios",
+        "unreadable_block",
         "mapping_without_id",
         "owner_vios_unlisted",
     ],
@@ -272,7 +289,15 @@ def test_incomplete_inventory_retains_every_owned_item(hmc, breakage):
         del mapping["AssociatedLogicalPartition"]
         details[VIOS_B] = _detail(mapping)
     elif breakage == "unnamed_storage":
-        details[VIOS_B] = _detail(_mapping(OTHER_LPAR, {"VirtualDisk": {}}))
+        mapping = _mapping(OTHER_LPAR, _disk_ref())
+        mapping["Storage"] = {"VirtualDisk": {}}
+        details[VIOS_B] = _detail(mapping)
+    elif breakage == "duplicate_vios":
+        hmc.list_vios.return_value = [{"UUID": VIOS}, {"UUID": VIOS}]
+    elif breakage == "another_vios":
+        details[VIOS_B] = {**_detail(), "UUID": VIOS}
+    elif breakage == "unreadable_block":
+        details[VIOS_B] = {"Resource": {"VirtualSCSIMappings": "unparsed"}}
     elif breakage == "mapping_without_id":
         mapping = _mapping(LPAR, _disk_ref())
         del mapping["ServerAdapter"]
@@ -294,6 +319,92 @@ def test_incomplete_inventory_retains_every_owned_item(hmc, breakage):
     hmc.delete_optical_media.assert_not_awaited()
     assert _reasons(record) == ["inventory_incomplete"] * 2
     assert len(_rows()) == 2
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("client", [LPAR, OTHER_LPAR])
+@pytest.mark.parametrize(
+    "section", [("PhysicalVolume", "VolumeName"), ("LogicalUnit", "UnitName")]
+)
+@pytest.mark.parametrize(
+    "link",
+    [
+        {"VirtualDisk": {"href": f"{_group_link(VG)['href']}/VirtualDisk/lpar-a-root"}},
+        {"VirtualDisk": {"href": f"/rest/api/uom/{VG}"}},
+        {"VolumeGroup": _group_link(VG, VIOS_B)},
+    ],
+)
+def test_a_contradictory_backing_retains_the_disk(hmc, section, link, client, first):
+    _seed(("root_disk", "virtual_disk", LPAR, DISK))
+    kind, field = section
+    row = _mapping(client, {kind: {field: "backing0", **link}}, "vtscsi1", "vhost1")
+    rows = [_mapping(LPAR, _disk_ref())]
+    rows.insert(0 if first else 1, row)
+    hmc.get_vios_storage_detail.return_value = _detail(*rows)
+
+    record = _run(hmc)
+
+    hmc.delete_storage_mapping.assert_not_awaited()
+    hmc.delete_virtual_disk.assert_not_awaited()
+    assert _reasons(record) == ["inventory_incomplete"]
+    assert _rows() == [(LPAR, DISK)]
+
+
+@pytest.mark.parametrize(
+    ("client", "reason"),
+    [(LPAR, "inventory_incomplete"), (OTHER_LPAR, "referenced")],
+)
+@pytest.mark.parametrize(
+    ("owned", "section"),
+    [
+        ("virtual_disk", ("PhysicalVolume", "VolumeName")),
+        ("virtual_disk", ("LogicalUnit", "UnitName")),
+        ("virtual_disk", ("VirtualOpticalMedia", "MediaName")),
+        ("installer_media", ("PhysicalVolume", "VolumeName")),
+        ("installer_media", ("LogicalUnit", "UnitName")),
+        ("installer_media", ("VirtualDisk", "DiskName")),
+    ],
+)
+def test_an_item_listed_as_another_kind_is_retained(
+    hmc, owned, section, client, reason
+):
+    disk = owned == "virtual_disk"
+    details = DISK if disk else MEDIA
+    _seed(("root_disk" if disk else owned, owned, LPAR, details))
+    kind, field = section
+    name = details["disk_name" if disk else "media_name"]
+    backing = {field: name, "VolumeGroup": _group_link(VG if disk else REPO_VG)}
+    hmc.get_vios_storage_detail.return_value = _detail(
+        _mapping(client, {kind: backing})
+    )
+
+    record = _run(hmc)
+
+    hmc.delete_storage_mapping.assert_not_awaited()
+    hmc.delete_virtual_disk.assert_not_awaited()
+    hmc.delete_optical_media.assert_not_awaited()
+    assert _reasons(record) == [reason]
+    assert _rows() == [(LPAR, details)]
+
+
+def test_a_relisted_unmap_stops_cleanup(hmc):
+    _seed(("root_disk", "virtual_disk", LPAR, DISK))
+    hmc.get_vios_storage_detail.return_value = _detail(_mapping(LPAR, _disk_ref()))
+    hmc.delete_virtual_disk.side_effect = HMCError("connection reset")
+    paused = _run(hmc)
+    assert [effect.status for effect in paused.effects] == ["applied", "uncertain"]
+
+    resumed = _run(hmc, continuation="resume")
+
+    assert hmc.delete_storage_mapping.await_count == 1
+    assert hmc.delete_virtual_disk.await_count == 1
+    [entry] = resumed.result["retained"]
+    assert (entry["reason"], entry["vios_uuid"], entry["mapping_id"]) == (
+        "inventory_incomplete",
+        VIOS,
+        "vhost0/vtscsi0",
+    )
+    assert _rows() == [(LPAR, DISK)]
 
 
 def test_a_remaining_mapping_to_this_partition_is_unmapped_before_the_delete(hmc):
@@ -474,7 +585,10 @@ def test_the_dry_run_plan_lists_deletable_items_as_pending(hmc):
     hmc.get_vios_storage_detail.return_value = _detail(
         _mapping(LPAR, _disk_ref()),
         _mapping(
-            OTHER_LPAR, {"VirtualOpticalMedia": {"MediaName": MEDIA["media_name"]}}, "x"
+            OTHER_LPAR,
+            {"VirtualOpticalMedia": {"MediaName": MEDIA["media_name"]}},
+            target="vtscsi1",
+            adapter="vhost1",
         ),
     )
 

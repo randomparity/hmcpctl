@@ -510,7 +510,7 @@ async def test_decommission_refuses_an_untrusted_vios_feed(
         ["dry_run"] * 4 if dry_run else ["skipped", "error", "skipped", "skipped"]
     )
     message = " ".join(result.warnings)
-    assert "Cannot list VIOSes" in message
+    assert "Cannot list VirtualIOServer" in message
     assert repr(SYSTEM_NAME) in message
     assert "State 'no connection'" in message
     precheck.assert_awaited_once()
