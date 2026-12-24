@@ -1,17 +1,4 @@
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_storage_mappings	fold	1	mapping["vios_uuid"].lower()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_detach_storage_mappings.unmap	fold	1	mapping["vios_uuid"].lower()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_evidence	fold	1	client.casefold()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_evidence	fold	1	lpar_uuid.casefold()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_mapping_matches_target	compare	1	link_uuid == lpar_uuid
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_vscsi_detach_inventory	fold	1	client.casefold()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	_vscsi_detach_inventory	fold	1	lpar_uuid.casefold()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_storage_detail	fold	1	lpar_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_storage_detail	fold	1	system_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	checked_storage_detail	fold	2	lpar_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/decommission/core.py	unmap_key	fold	1	vios_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/operation.py	owned_vios	key	1	frozenset(item.vios_uuid for item in items)
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	_references	key	1	found.setdefault((vios_uuid, kind, name), [])
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	_vios_details	fold	1	uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	compare	1	i.vios_uuid not in details
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	fold	1	partition_uuid.lower()
 #2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	key	1	references.get((item.vios_uuid, item.kind, item.name), [])
