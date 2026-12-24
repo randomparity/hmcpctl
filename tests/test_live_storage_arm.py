@@ -1092,6 +1092,18 @@ def _partial_row(rows, name):
     return [*(row for row in rows if row["backing_name"] != name), {"id": None, **ours}]
 
 
+def _on_other_client(rows, name):
+    return [
+        row | {"lpar_uuid": OTHER_CLIENT} if row["backing_name"] == name else row
+        for row in rows
+    ]
+
+
+def _less_free_space(hmc, _name):
+    group = {"uuid": CONFIGURED_VG, "name": hmc.configured_name, "free_space_gib": 1}
+    return "PASS", [group]
+
+
 def _no_adapter_reads(hmc, _name):
     command = hmc._command
     hmc._command = lambda cmd: _failed() if "lshwres" in cmd else command(cmd)
@@ -1151,6 +1163,21 @@ UNPROVEN = {
         2,
         "in",
     ),
+    "map listed for another client": (
+        MAPPED,
+        _once("_public_mappings", _on_other_client),
+        2,
+        "in mapped",
+    ),
+    "earlier mapping missing once after the map": (
+        MAPPED,
+        _once(
+            "_public_mappings",
+            lambda rows, name: [r for r in rows if r["backing_name"] == name],
+        ),
+        2,
+        "in mapped",
+    ),
     "map listed without its ID": (
         MAPPED,
         lambda *a: _unmap(*a) or _PARTIAL(*a),
@@ -1188,6 +1215,12 @@ UNPROVEN = {
         "in mapped",
     ),
     "unreadable refusal": (MAPPED, _set(guard_diagnostic="GET: "), 3, "in mapped"),
+    "disk missing once after the refusal": (
+        GUARDED,
+        _once("_volume_listing", _without_disk),
+        3,
+        "in mapped",
+    ),
     "failed guarded delete": (GUARDED, _failed, 3, "in mapped"),
     "failed detach": (GUARDED, _set(detach_fails=True), 4, "in mapped"),
     "lost detach reply": (DETACHED, _failed, 4, "in"),
@@ -1277,8 +1310,13 @@ async def test_the_first_cycle_stops_without_proof(arm, monkeypatch, case):
             [*DIRECT_WRITES[:2], DIRECT_WRITES[4]],
         ),
         (DELETED, _failed, DIRECT_WRITES),
+        (READ_BACK, _less_free_space, DIRECT_WRITES),
     ],
-    ids=["failed map that leaves nothing", "lost reply to the last delete"],
+    ids=[
+        "failed map that leaves nothing",
+        "lost reply to the last delete",
+        "free space not restored",
+    ],
 )
 async def test_a_restored_but_failed_first_cycle_stops_the_second(
     arm, monkeypatch, moment, edit, writes
