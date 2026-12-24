@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
-from hmcpctl._resource_uuid import resource_uuid_key
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.client_factory import open_client
 from hmcpctl.client.client_storage import storage_mapping_id
 from hmcpctl.client.core import HMCClient
@@ -30,16 +30,21 @@ from hmcpctl.operations.logical.engine import (
 from hmcpctl.operations.logical.models import EffectRecord, OperationRecord
 from hmcpctl.operations.logical.store import OperationRefused
 from hmcpctl.operations.lpar.decommission.core import (
+    _ADAPTER_ORDER,
     DELETE_LPAR_KEY,
     EFFECT_KINDS,
     POWER_OFF_KEY,
+    DecommissionAdapterRecord,
     DecommissionBlastRadius,
     DecommissionResult,
     DecommissionStorage,
+    _decommission_partition,
     _Direct,
     _inventory_adapters,
     _records,
     _vscsi_detach_inventory,
+    adapter_key,
+    adapter_target,
     checked_storage_detail,
     decommission_lpar,
     partition_target,
@@ -324,6 +329,21 @@ def _target(effect: EffectRecord) -> tuple[str, str]:
     return uuid, rest
 
 
+def _adapter_effect(
+    ctx: OperationContext, effect: EffectRecord
+) -> DecommissionAdapterRecord | None:
+    """The adapter *effect* deletes, if its key and target fit the guarded partition."""
+    kind, _, uuid = effect.target.partition("/")[2].partition(":")
+    adapter_type = next((item for item in _ADAPTER_ORDER if item == kind), None)
+    if ctx.partition is None or adapter_type is None or not is_uuid(uuid):
+        return None
+    saved: DecommissionAdapterRecord = {"type": adapter_type, "uuid": uuid}
+    target = adapter_target(ctx.partition[1], saved)
+    if effect.key != adapter_key(uuid) or effect.target != target:
+        return None
+    return saved
+
+
 def decommission_classifiers(
     client_factory: ClientFactory = open_client,
 ) -> Mapping[str, engine.Classifier]:
@@ -380,13 +400,33 @@ def decommission_classifiers(
         )
 
     async def adapter(ctx: OperationContext, effect: EffectRecord) -> Classification:
-        lpar_uuid, rest = _target(effect)
-        adapter_type, _, adapter_uuid = rest.partition(":")
+        saved = _adapter_effect(ctx, effect)
+        if saved is None or ctx.partition is None:
+            return Classification("needs_attention", reason="unverified adapter target")
+        system_uuid, lpar_uuid = ctx.partition
         async with client_factory(ctx.connection, ctx.host) as hmc:
-            listed = await _inventory_adapters(hmc, lpar_uuid)
-        if any(item["uuid"].lower() == adapter_uuid for item in listed):
+            try:
+                _, _, number, _ = await _decommission_partition(
+                    hmc, system_uuid, lpar_uuid, require_body=True
+                )
+            except ValueError:
+                return Classification(
+                    "needs_attention",
+                    reason="the guarded partition could not be verified",
+                )
+            try:
+                listed = await _inventory_adapters(hmc, lpar_uuid, number)
+            except ValueError as exc:
+                return Classification("needs_attention", reason=str(exc))
+        key = resource_uuid_key(saved["uuid"])
+        kinds = [i["type"] for i in listed if resource_uuid_key(i["uuid"]) == key]
+        if not kinds:
+            return Classification("applied", dict(saved))
+        if kinds == [saved["type"]]:
             return Classification("not_applied")
-        return Classification("applied", {"type": adapter_type, "uuid": adapter_uuid})
+        return Classification(
+            "needs_attention", reason="the adapter UUID is listed under another kind"
+        )
 
     async def delete(ctx: OperationContext, effect: EffectRecord) -> Classification:
         lpar_uuid = _guarded_target(ctx, effect, DELETE_LPAR_KEY)

@@ -10,15 +10,20 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from lpar.test_decommission_tool import (
+    ADAPTER_FAULTS,
     LPAR_UUID,
+    RESPONSE_FAULTS,
     SYSTEM_UUID,
     VIOS_UUID,
     _client,
     _complete_storage_detail,
     _lpar,
     _patch_common,
+    agreeing_adapter_evidence,
+    edit_adapter_feed,
 )
 from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
@@ -318,14 +323,132 @@ def test_unmap_stays_open_on_an_incomplete_read():
         _classify(hmc, "unmap", f"vios:{VIOS_UUID}/mapping:vhost0/vtscsi0")
 
 
+_LISTED = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"
+_GONE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa9"
+
+
+def _classify_adapter(
+    hmc: Any,
+    uuid: str = _LISTED,
+    *,
+    adapter_type: str = "ClientNetworkAdapter",
+    lpar: str = f"lpar:{LPAR_UUID}",
+    key: str | None = None,
+    partition: tuple[str, str] | None = (SYSTEM_UUID, LPAR_UUID),
+):
+    kind = EFFECT_KINDS["adapter"]
+    effect = EffectRecord(
+        key or adapter_key(uuid),
+        kind,
+        f"{lpar}/{adapter_type}:{uuid}",
+        "uncertain",
+        None,
+    )
+    ctx = SimpleNamespace(host="h", connection="<default>", partition=partition)
+    return asyncio.run(decommission_classifiers(_factory(hmc))[kind](ctx, effect))
+
+
 def test_adapter_classifies_by_the_partition_inventory():
     hmc = _client()
-    listed = (
-        f"lpar:{LPAR_UUID}/ClientNetworkAdapter:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+    edit_adapter_feed(hmc, agreeing_adapter_evidence)
+    assert _classify_adapter(hmc).status == "not_applied"
+    verdict = _classify_adapter(hmc, _GONE)
+    assert verdict.status == "applied"
+    assert verdict.identity == {"type": "ClientNetworkAdapter", "uuid": _GONE}
+
+
+@pytest.mark.parametrize("empty", ["204", "feed"])
+def test_adapter_absence_accepts_supported_empty_responses(empty):
+    hmc = _client()
+    if empty == "204":
+        hmc.adapter_request.side_effect = lambda *_a, **_k: httpx.Response(204)
+    else:
+        hmc.list_adapters.side_effect = lambda *_a: []
+    assert _classify_adapter(hmc).status == "applied"
+
+
+@pytest.mark.parametrize("fault", [*ADAPTER_FAULTS, *RESPONSE_FAULTS])
+def test_adapter_absence_needs_a_complete_agreeing_inventory(fault):
+    hmc = _client()
+    edit_adapter_feed(hmc, fault)
+    if fault in ("empty 200", "204 with body"):
+        with pytest.raises(HMCError, match="Incomplete ClientNetworkAdapter"):
+            _classify_adapter(hmc, _GONE)
+        return
+    verdict = _classify_adapter(hmc, _GONE)
+    assert verdict.status == "needs_attention"
+    assert "Incomplete ClientNetworkAdapter" in verdict.reason
+    assert LPAR_UUID not in verdict.reason
+    assert "sekret" not in verdict.reason
+
+
+def test_unlisted_partition_leaves_the_adapter_open_without_naming_it():
+    hmc = _client()
+    hmc.list_logical_partitions.return_value = []
+    verdict = _classify_adapter(hmc, _GONE)
+    assert verdict.status == "needs_attention"
+    assert verdict.reason == "the guarded partition could not be verified"
+
+
+def test_unknown_partition_number_cannot_confirm_an_adapter_owner():
+    hmc = _client()
+    row: dict[str, Any] = _lpar()
+    del row["Resource"]["PartitionID"]
+    hmc.list_logical_partitions.return_value = [row]
+    hmc.get_logical_partition.return_value = row
+    edit_adapter_feed(hmc, agreeing_adapter_evidence)
+    verdict = _classify_adapter(hmc, _GONE)
+    assert verdict.status == "needs_attention"
+    assert "partition ID" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"lpar": f"lpar:{VIOS_UUID}"},
+        {"lpar": f"vios:{LPAR_UUID}"},
+        {"adapter_type": "VirtualEthernetAdapter"},
+        {"key": adapter_key(_GONE)},
+        {"uuid": "not-a-uuid", "key": "adapter.not-a-uuid"},
+        {"partition": None},
+    ],
+)
+def test_adapter_replay_refuses_an_unguarded_target_before_reading(saved):
+    hmc = _client()
+    assert _classify_adapter(hmc, **saved).status == "needs_attention"
+    hmc._request_with_uuid_path_arguments.assert_not_awaited()
+
+
+def test_adapter_listed_under_another_kind_stays_open():
+    verdict = _classify_adapter(_client(), adapter_type="VirtualNICDedicated")
+    assert verdict.status == "needs_attention"
+
+
+def test_adapter_journal_keeps_lowercase_text_and_the_observed_request(hmc):
+    edit_adapter_feed(hmc, agreeing_adapter_evidence)
+    record = _submit(hmc)
+    assert record.outcome == "completed"
+    effect = next(e for e in record.effects if e.key == adapter_key(_LISTED))
+    assert effect.key == f"adapter.{_LISTED}"
+    assert effect.target == f"lpar:{LPAR_UUID}/ClientNetworkAdapter:{_LISTED}"
+    assert effect.identity == {"type": "ClientNetworkAdapter", "uuid": _LISTED}
+    hmc.delete_adapter.assert_any_await(
+        LPAR_UUID, "ClientNetworkAdapter", _LISTED.upper()
     )
-    gone = f"lpar:{LPAR_UUID}/ClientNetworkAdapter:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa9"
-    assert _classify(hmc, "adapter", listed).status == "not_applied"
-    assert _classify(hmc, "adapter", gone).status == "applied"
+
+
+@pytest.mark.parametrize("page", ["NEXT", "prev"])
+def test_resume_never_settles_an_adapter_delete_from_a_partial_feed(hmc, page):
+    hmc.delete_adapter.side_effect = HMCError("connection reset")
+    assert _statuses(_submit(hmc))[ADAPTERS[0]] == "uncertain"
+    hmc.list_adapters.side_effect = lambda *_a: []
+    hmc.get_logical_partition.return_value = _lpar(state="not activated")
+    edit_adapter_feed(hmc, page)
+    paused = _submit(hmc, "resume")
+    assert paused.outcome == "needs_attention"
+    assert _statuses(paused)[ADAPTERS[0]] == "uncertain"
+    assert "Incomplete ClientNetworkAdapter" in paused.warnings[0]
+    hmc.delete_logical_partition.assert_not_awaited()
 
 
 def test_delete_classifies_by_the_system_partition_list():

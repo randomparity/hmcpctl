@@ -5,21 +5,24 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, Protocol
+from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree.ElementTree import Element  # nosec B405 -- type annotation only
 
-from defusedxml import ElementTree as DET
-from defusedxml.common import DefusedXmlException
+import httpx
 from typing_extensions import TypedDict
 
+from hmcpctl import _api_xml
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.audit import records as audit
 from hmcpctl.client import inventory as wire
 from hmcpctl.client import mapping_inventory
+from hmcpctl.client._network_links import relation
 from hmcpctl.client.client_contracts import AdapterType
-from hmcpctl.client.client_parse import parse_hmc_feed
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_inventory import _check_links
 from hmcpctl.client.volume_group_lifecycle import parent_system
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import (
@@ -111,7 +114,13 @@ def unmap_key(vios_uuid: str, mapping_id: str) -> str:
 
 def adapter_key(adapter_uuid: str) -> str:
     """The effect key of one client-adapter delete."""
-    return f"adapter.{adapter_uuid.lower()}"
+    return f"adapter.{resource_uuid_key(adapter_uuid)}"
+
+
+def adapter_target(lpar_uuid: str, adapter: DecommissionAdapterRecord) -> str:
+    """The effect target of one client-adapter delete."""
+    parent, uuid = resource_uuid_key(lpar_uuid), resource_uuid_key(adapter["uuid"])
+    return f"lpar:{parent}/{adapter['type']}:{uuid}"
 
 
 class _StepFailed(Exception):
@@ -571,41 +580,20 @@ _ENTRY_FIELDS = frozenset(
 )
 
 
-def _complete_adapter_feed(xml: str, adapter_type: AdapterType) -> list[dict[str, Any]]:
-    try:
-        root = DET.fromstring(xml)
-    except (DET.ParseError, DefusedXmlException) as exc:
-        raise ValueError(f"Incomplete {adapter_type} inventory: malformed XML") from exc
-    if root.tag != _ATOM + "feed":
-        raise ValueError(f"Incomplete {adapter_type} inventory: expected Atom feed")
+class _AdapterFault(ValueError):
+    """A rule an adapter feed broke, in fixed text that quotes none of the feed."""
+
+
+def _check_adapter_metadata(root: Element) -> None:
+    """Refuse Atom children that could hide a resource outside an entry's content."""
     metadata = [child for child in root if child.tag != _ATOM + "entry"]
-    for child in root:
-        if child.tag not in {_ATOM + name for name in _FEED_FIELDS}:
-            raise ValueError(f"Incomplete {adapter_type} inventory: unknown feed child")
-        if child.tag == _ATOM + "entry":
-            metadata.extend(item for item in child if item.tag != _ATOM + "content")
-            if any(
-                item.tag
-                not in {_ATOM + name for name in _ENTRY_FIELDS} | {_UOM + "etag"}
-                for item in child
-            ):
-                raise ValueError(
-                    f"Incomplete {adapter_type} inventory: unknown entry child"
-                )
-            identities = child.findall(_ATOM + "id")
-            contents = child.findall(_ATOM + "content")
-            if len(identities) != 1 or not is_uuid(identities[0].text or ""):
-                raise ValueError(
-                    f"Incomplete {adapter_type} inventory: missing its UUID or invalid UUID"
-                )
-            if (
-                len(contents) != 1
-                or len(contents[0]) != 1
-                or contents[0][0].tag != _UOM + adapter_type
-            ):
-                raise ValueError(
-                    f"Incomplete {adapter_type} inventory: invalid resource content"
-                )
+    if any(child.tag not in {_ATOM + name for name in _FEED_FIELDS} for child in root):
+        raise _AdapterFault("unknown feed child")
+    entry_tags = {_ATOM + name for name in _ENTRY_FIELDS} | {_UOM + "etag"}
+    for entry in root.findall(_ATOM + "entry"):
+        if any(child.tag not in entry_tags for child in entry):
+            raise _AdapterFault("unknown entry child")
+        metadata.extend(child for child in entry if child.tag != _ATOM + "content")
     # Native Atom person fields are metadata, never another resource/entry container.
     person_fields = {_ATOM + name for name in ("name", "uri", "email")}
     if any(
@@ -614,42 +602,120 @@ def _complete_adapter_feed(xml: str, adapter_type: AdapterType) -> list[dict[str
         for descendant in item.iter()
         if descendant is not item
     ):
-        raise ValueError(
-            f"Incomplete {adapter_type} inventory: unsupported metadata descendants"
+        raise _AdapterFault("unsupported metadata descendants")
+
+
+def _check_adapter_pages(root: Element) -> None:
+    """Cover the entry links, relation lists and URIs the shared reader does not."""
+    if any(
+        relation(token) in {"next", "prev", "previous"}
+        for link in root.iter(_ATOM + "link")
+        for token in link.get("rel", "").split()
+    ):
+        raise _AdapterFault("paginated feed")
+
+
+def _check_adapter_links(
+    element: Element, request: str, expected: Mapping[str, str]
+) -> None:
+    """Refuse a link of any relation that names another partition, kind or adapter."""
+    for link in element.findall(_ATOM + "link"):
+        path = unquote(urlsplit(urljoin(request, link.get("href", ""))).path)
+        segments = [part.strip().rpartition(":")[2] for part in path.split("/")]
+        parts = ["", *filter(None, segments)]
+        if any(part in _ADAPTER_ORDER and part not in expected for part in parts):
+            raise _AdapterFault("a link names another adapter kind")
+        for collection, member in pairwise(parts):
+            key = resource_uuid_key(member) if is_uuid(member) else None
+            named = expected.get(collection)
+            # URN, relative and system-scoped links name a member without its type.
+            typed = collection[:1].isupper() and collection.isalnum()
+            untyped = key is not None and not typed
+            if (named and key != named) or (untyped and key not in expected.values()):
+                raise _AdapterFault("a link names another partition or adapter")
+
+
+def _adapter_uuid(entry: Element, node: Element) -> str:
+    """Return the entry's UUID, in wire spelling, if its content agrees with it."""
+    from hmcpctl import _api_inventory
+
+    uuid = entry.findtext(_ATOM + "id") or ""
+    if not is_uuid(uuid):
+        raise _AdapterFault("missing its UUID or invalid UUID")
+    row = _api_inventory._inventory_entry(entry, node, "AdapterUUID")
+    _api_inventory._check_identity(_api_inventory._resource(row), uuid, "AdapterUUID")
+    return uuid
+
+
+def _adapter_uuids(
+    response: httpx.Response,
+    path: str,
+    lpar_uuid: str,
+    adapter_type: AdapterType,
+    partition_id: int | None,
+) -> list[str]:
+    """Return every adapter UUID of a complete feed that agrees with its request."""
+    try:
+        payload = _api_xml._payload(response, path)
+        if payload is None:
+            return []
+        root = _api_xml._root(payload)
+        _check_adapter_metadata(root)
+        _check_adapter_pages(root)
+        request = str(response.request.url)
+        pairs = _api_xml._feed(root, {_UOM + adapter_type}, request, path)
+        parent = resource_uuid_key(lpar_uuid)
+        _check_adapter_links(
+            root, request, {"LogicalPartition": parent, adapter_type: ""}
         )
-    if any(link.get("rel") == "next" for link in root.iter(_ATOM + "link")):
-        raise ValueError(f"Incomplete {adapter_type} inventory: paginated feed")
-    return parse_hmc_feed(xml, f"{adapter_type} inventory")
+        uuids = []
+        for entry, node in pairs:
+            uuid = _adapter_uuid(entry, node)
+            key = resource_uuid_key(uuid)
+            paths = {
+                f"/rest/api/uom/LogicalPartition/{parent}/{adapter_type}/{key}",
+                f"/rest/api/uom/{adapter_type}/{key}",
+            }
+            _check_links(entry, paths, request)
+            _check_adapter_links(
+                entry, request, {"LogicalPartition": parent, adapter_type: key}
+            )
+            owner = mapping_inventory._optional(node, "LocalPartitionID")
+            if owner is not None and owner != partition_id:
+                raise _AdapterFault("adapter does not match the partition ID")
+            uuids.append(uuid)
+        return uuids
+    except (HMCError, *_api_xml._INVALID) as exc:
+        rule = exc if isinstance(exc, _AdapterFault) else "unreadable or conflicting"
+        raise ValueError(f"Incomplete {adapter_type} inventory: {rule}") from exc
 
 
 async def _inventory_adapters(
-    hmc: HMCClient, lpar_uuid: str
+    hmc: HMCClient, lpar_uuid: str, partition_id: int | None
 ) -> tuple[DecommissionAdapterRecord, ...]:
     adapters: list[DecommissionAdapterRecord] = []
     identities: set[str] = set()
     for adapter_type in _ADAPTER_ORDER:
+        path = f"/rest/api/uom/LogicalPartition/{lpar_uuid}/{adapter_type}"
         response = await hmc._request_with_uuid_path_arguments(
             "GET",
-            f"/rest/api/uom/LogicalPartition/{lpar_uuid}/{adapter_type}",
+            path,
             headers=hmc._uom_headers(adapter_type),
             uuid_path_arguments={"parent_uuid": lpar_uuid},
         )
-        if response.status_code == 204 and not response.content:
-            continue
-        if response.status_code != 200 or not response.content:
+        if response.status_code != (200 if response.content else 204):
             raise HMCError(
                 f"Incomplete {adapter_type} inventory: HTTP {response.status_code}",
                 response.status_code,
                 response.text,
             )
-        entries = _complete_adapter_feed(response.text, adapter_type)
-        for entry in sorted(entries, key=lambda item: str(item.get("UUID") or "")):
-            uuid = _text(entry.get("UUID"))
-            if uuid is None or not is_uuid(uuid) or uuid.lower() in identities:
-                raise ValueError(
-                    f"Incomplete {adapter_type} inventory: invalid or duplicate UUID"
-                )
-            identities.add(uuid.lower())
+        for uuid in sorted(
+            _adapter_uuids(response, path, lpar_uuid, adapter_type, partition_id)
+        ):
+            key = resource_uuid_key(uuid)
+            if key in identities:
+                raise ValueError(f"Incomplete {adapter_type} inventory: duplicate UUID")
+            identities.add(key)
             adapters.append({"type": adapter_type, "uuid": uuid})
     return tuple(adapters)
 
@@ -1106,7 +1172,7 @@ async def _inventory(
     owner = await authorize_decommission_lpar_ownership_snapshot(
         hmc, system_name, partition_name, ownership_override=ownership_override
     )
-    adapters = await _inventory_adapters(hmc, lpar_uuid)
+    adapters = await _inventory_adapters(hmc, lpar_uuid, partition_id)
     storage = await _inventory_storage_mappings(
         hmc, system_uuid, lpar_uuid, partition_id, strict=strict
     )
@@ -1243,7 +1309,6 @@ async def _detach_adapters(
     journal: DecommissionJournal,
 ) -> WorkflowStep:
     deleted: list[DecommissionAdapterRecord] = []
-    lpar_uuid = inventory.lpar_uuid.lower()
     for adapter in adapters:
 
         async def delete(
@@ -1254,13 +1319,13 @@ async def _detach_adapters(
                 adapter["type"],
                 adapter["uuid"],
             )
-            return {"type": adapter["type"], "uuid": adapter["uuid"].lower()}
+            return {"type": adapter["type"], "uuid": resource_uuid_key(adapter["uuid"])}
 
         try:
             await journal.effect(
                 adapter_key(adapter["uuid"]),
                 EFFECT_KINDS["adapter"],
-                f"lpar:{lpar_uuid}/{adapter['type']}:{adapter['uuid'].lower()}",
+                adapter_target(inventory.lpar_uuid, adapter),
                 delete,
             )
         except OperationFailed:
@@ -1605,12 +1670,16 @@ async def decommission_lpar(
 
     try:
         await _reauthorize(hmc, inventory, override=ownership_override, strict=strict)
-        adapters = await _inventory_adapters(hmc, inventory.lpar_uuid)
+        adapters = await _inventory_adapters(
+            hmc, inventory.lpar_uuid, inventory.partition_id
+        )
         authorized = {
-            (item["type"], item["uuid"].lower()) for item in inventory.adapters
+            (item["type"], resource_uuid_key(item["uuid"]))
+            for item in inventory.adapters
         }
         if any(
-            (item["type"], item["uuid"].lower()) not in authorized for item in adapters
+            (item["type"], resource_uuid_key(item["uuid"])) not in authorized
+            for item in adapters
         ):
             raise ValueError(
                 "Refreshed adapter inventory contains an unauthorized identity"
