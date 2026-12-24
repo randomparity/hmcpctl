@@ -1852,6 +1852,27 @@ check ownership before taking action. Leave another partition’s port alone.
 Incomplete evidence, ambiguous reads and identity mismatches hold the window
 with exit 2, including when the other read found residue.
 
+**A rerun does not clear a port that an earlier SR-IOV run left behind.** When a
+baseline check stops the arm, the arm only reads the port and the profile. It
+records a FAIL if either holds an assignment or cannot be read, and a SKIP for a port
+the inventory does not list. It sends no write.
+The rerun also replaces `test-results-sriov.json`, so copy the earlier run's file
+first. Before removing an assignment by hand, check who made it:
+
+1. In the earlier file, the `config` and `hmc` blocks name the same HMC, system,
+   partition, adapter, physical port and logical port.
+2. That file has a `hmc_assign_sriov_logical_port` row for subtask 24 with status
+   PASS and `changed` true. A FAIL row saying the assignment could not be verified,
+   or an interrupted run without the row, does not settle it: the port may or may not
+   be that run's.
+3. The port's current owner and capacity are the ones that run assigned, and the
+   system's administrators confirm that nobody has assigned the port since. The
+   owner's name alone is not proof.
+
+The arm never adds a port to the profile. Treat one listed there as someone else's
+unless you put it there for the run. If any check fails, leave the assignment alone
+and ask the system's administrators to decide.
+
 Exit 2 remains expected after profiles, pcm and `all` runs. For those,
 check the unwitnessed subtasks by hand:
 
