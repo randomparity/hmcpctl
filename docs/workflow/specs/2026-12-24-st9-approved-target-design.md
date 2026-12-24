@@ -63,16 +63,16 @@ so before today's early skips, so no exercise can write unchecked.
 - **Refused:** ST9 records one `network target` failure row with the difference and ends. It
   makes no write and does not try another switch or VLAN. No baseline has been registered, so
   none is compared. Recovery does not read the new rows. It does re-check the saved system,
-  partition and VIOS rows, so it reports the file clean when those agree with each other. When
-  they are themselves the contradiction, it reports ownership as unreadable (exit 2), as it does
-  today for such rows. That asks for an inspection after a run that wrote nothing.
+  partition and VIOS rows, so it reports the file clean when those are sound and agree with each other.
+  When one is failed, incomplete or contradictory, it reports ownership as unreadable (exit 2),
+  as it does today for such rows. That asks for an inspection after a run that wrote nothing.
 - **Earlier stops** stay as they are: a partition that is not one applied, inactive row, and an
   unresolved system or partition, end ST9 before `check` with their existing rows and no write.
 - **Not set:** the calls and rows are today's.
 
 The release window starts the same arm from the same `.env`, and its authorization text names the
 VLAN range. So a window that selects the network arm refuses to start while the setting is
-present, before it shows that text. The message names the setting and says to remove it. #2395
+present, before it shows that text. The message the operator sees names the setting and says to remove it. #2395
 removes this refusal when it wires the target in.
 
 ## Failure model
