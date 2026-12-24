@@ -2475,6 +2475,303 @@ def test_a_network_run_is_witnessed_and_can_exit_clean(tmp_path, monkeypatch, ca
     assert "NOT WITNESSED" not in output
 
 
+_SCSI_BASELINE = "hmc_run_command (vSCSI adapters, baseline)"
+_FC_BASELINE = "hmc_list_fc_ports (vFC adapters, baseline)"
+_FC_REFUSAL = "Invalid or contradictory Fibre Channel slot inventory"
+_BAD_SCSI = "vios-A,1,200000,server,7,4\n"
+_INSPECT_NATIVE = "Inspect the native adapter slots on the HMC: "
+
+
+@pytest.fixture
+def native_run(tmp_path, monkeypatch, mock_hmc):
+    """Run ST9 offline, then recover it with native reads made by the real tools."""
+    import test_live_network_arm as st9
+
+    real_call = recovery.runner.RunState.call
+    real_check = recovery.check_network
+
+    def connection(**_kwargs):
+        return offline_hmc_config(verify_ssl=True)
+
+    def produce(hmc=None):
+        hmc = hmc or st9.FakeHMC()
+        state = st9._state(monkeypatch, hmc)
+        scripted = recovery.runner.RunState.call
+        asyncio.run(st9.network.mutate_virtual_networking(object(), state))
+        document = {
+            "run": {"group": "network", "subtasks": [9], "partial": False},
+            "artifacts": dataclasses.asdict(state.artifacts),
+            "config": dataclasses.asdict(state.config),
+            "results": json.loads(json.dumps(state.results, default=str)),
+        }
+        run = Mock(document=document, hmc=hmc, fc=st9._FC_PAIR)
+        run.saved = {row["tool"]: row for row in document["results"]}
+
+        async def ssh(config, cmd, **_kwargs):
+            assert config.verify_ssl is True
+            run.commands.append(cmd)
+            reply = run.fc if "--rsubtype fc" in cmd else hmc.scsi
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        async def call(self, client, tool, **kwargs):
+            if tool == "hmc_list_fc_ports" or "scsi" in kwargs.get("cmd", ""):
+                return await real_call(self, client, tool, **kwargs)
+            return await scripted(self, client, tool, **kwargs)
+
+        async def check(*args):
+            try:
+                findings = await real_check(*args)
+            except recovery.StateUnreadable as error:
+                run.problems = str(error).split("; ")
+                raise
+            run.problems = []
+            return findings
+
+        for module in ("server_tools.command", "ssh.io_inventory"):
+            monkeypatch.setattr(f"hmcpctl.{module}.run_hmc_command", ssh)
+        monkeypatch.setattr("hmcpctl.client.client_factory.build_config", connection)
+        monkeypatch.setattr(
+            "hmcpctl.operations.virtualization.vnic.resolve_ssh_names",
+            AsyncMock(return_value=(st9.SYSTEM, None)),
+        )
+        monkeypatch.setattr(recovery.runner, "_bootstrap_config", connection)
+        monkeypatch.setattr(recovery.runner.RunState, "call", call)
+        monkeypatch.setattr(recovery, "check_network", check)
+
+        def recover():
+            """The exit code, the inner problems and the native reads made."""
+            path = tmp_path / "results.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            run.commands = []
+            hmc.calls.clear()
+            code = recovery.main(["--results", str(path)])
+            assert not hmc.mutations()
+            return code, run.problems, [cmd.split()[4] for cmd in run.commands]
+
+        run.recover = recover
+        return run
+
+    return produce
+
+
+_BOTH_READS = ["scsi", "fc"]
+
+
+def test_native_clean_run(native_run):
+    run = native_run()
+    assert {_SCSI_BASELINE, _FC_BASELINE} <= set(run.saved)
+    assert run.recover() == (0, [], _BOTH_READS)
+
+
+def _with_bad_row(rows):
+    return [*rows, {**rows[0], "slot_num": "200000"}]
+
+
+@pytest.mark.parametrize(
+    ("title", "change", "reason"),
+    [
+        (_SCSI_BASELINE, lambda text: {"data": text + _BAD_SCSI}, "slot_num '200000'"),
+        (
+            _SCSI_BASELINE,
+            lambda text: {"data": [*text.splitlines(keepends=True), _BAD_SCSI]},
+            "row 3: slot_num '200000'",
+        ),
+        (_SCSI_BASELINE, lambda text: {"data": ""}, "blank"),
+        (_SCSI_BASELINE, lambda text: {"data": [None]}, "blank"),
+        (
+            _SCSI_BASELINE,
+            lambda text: {"data": text + _BAD_SCSI, "status": "FAIL"},
+            "a failed read that holds rows",
+        ),
+        (_SCSI_BASELINE, lambda text: {"status": "SKIP"}, "unusable status 'SKIP'"),
+        (_FC_BASELINE, lambda rows: {"data": _with_bad_row(rows)}, "row 2: slot_num"),
+        (_FC_BASELINE, lambda rows: {"data": rows * 2}, "contradicts"),
+        (_FC_BASELINE, lambda rows: {"data": None}, "blank"),
+        (
+            _FC_BASELINE,
+            lambda rows: {"data": f"hmc: {_FC_REFUSAL}", "status": "FAIL"},
+            _FC_REFUSAL,
+        ),
+    ],
+)
+def test_native_saved_fault(native_run, title, change, reason):
+    run = native_run()
+    row = run.saved[title]
+    row.update(change(row["data"]))
+    code, problems, reads = run.recover()
+    assert code == 2
+    (problem,) = problems
+    assert problem.startswith(f"{_INSPECT_NATIVE}saved {title!r}: ")
+    assert reason in problem
+    assert reads == _BOTH_READS
+
+
+@pytest.mark.parametrize("fault", ["slot", "blank", "competing"])
+@pytest.mark.parametrize("kind", ["vSCSI", "vFC"])
+def test_native_fresh_fault(native_run, kind, fault):
+    import test_live_network_arm as st9
+
+    run = native_run()
+    if kind == "vSCSI":
+        run.hmc.scsi = {
+            "slot": run.hmc.scsi + _BAD_SCSI,
+            "blank": "\n",
+            "competing": run.hmc.scsi + "lp7,7,4,client,2,9\nlp8,8,4,client,2,9\n",
+        }[fault]
+    else:
+        run.fc = {
+            "slot": run.fc + st9._fc_line(200000, 7, 4),
+            "blank": "",
+            "competing": run.fc + st9._fc_line(32, 7, 4) + st9._fc_line(33, 7, 4),
+        }[fault]
+    code, problems, reads = run.recover()
+    assert code == 2
+    assert reads == _BOTH_READS
+    assert any(
+        p.startswith(f"{_INSPECT_NATIVE}fresh {kind} listing: ") for p in problems
+    )
+    assert not any("saved" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("failed", "fresh", "expected"),
+    [
+        ([], "unavailable", "Could not read the fresh vFC listing"),
+        (["baseline"], "unavailable", "Could not read the fresh vFC listing"),
+        (["baseline", "after delete", "final"], "unavailable", None),
+        (["baseline", "after delete", "final"], _FC_REFUSAL, _FC_REFUSAL),
+    ],
+)
+def test_native_fresh_unavailable(native_run, failed, fresh, expected):
+    """Only a listing ST9 could not read either may stay unread."""
+    from hmcpctl.errors import HMCCLIError
+
+    run = native_run()
+    for label in failed:
+        row = run.saved[f"hmc_list_fc_ports (vFC adapters, {label})"]
+        row.update(status="FAIL", result="failed", data="unavailable")
+    run.fc = HMCCLIError(fresh)
+    code, problems, reads = run.recover()
+    assert code == (2 if expected else 0)
+    assert [expected in problem for problem in problems] == [True] * bool(expected)
+    assert reads == _BOTH_READS
+
+
+def test_native_unread_listing_is_named_beside_another_fault(native_run):
+    from hmcpctl.errors import HMCCLIError
+
+    run = native_run()
+    for title, row in run.saved.items():
+        if title.startswith("hmc_list_fc_ports"):
+            row.update(status="FAIL", result="failed", data="unavailable")
+    run.fc = HMCCLIError("unavailable")
+    run.saved[_SCSI_BASELINE]["data"] += _BAD_SCSI
+    code, problems, _ = run.recover()
+    assert code == 2 and len(problems) == 2
+    assert problems[1] == "Could not read the fresh vFC listing"
+
+
+def test_native_unavailable_vscsi_holds(native_run):
+    """No REST baseline exists for vSCSI when its first native read failed."""
+    import test_live_network_arm as st9
+
+    from hmcpctl.errors import HMCCLIError
+
+    hmc = st9.FakeHMC()
+    answer = hmc._hmc_run_command
+    hmc._hmc_run_command = lambda kwargs: (
+        ("FAIL", "unavailable") if "scsi" in kwargs["cmd"] else answer(kwargs)
+    )
+    run = native_run(hmc)
+    assert run.recover()[0] == 0
+    hmc.scsi = HMCCLIError("unavailable")
+    code, problems, reads = run.recover()
+    assert (code, reads) == (2, _BOTH_READS)
+    assert problems == ["Could not read the fresh vSCSI listing"]
+
+
+@pytest.mark.parametrize("title", [_SCSI_BASELINE, _FC_BASELINE])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda title: {"tool": title[:-1]},
+        lambda title: {"tool": title.replace("baseline", "basel")},
+        lambda title: {"tool": title.partition(" ")[0]},
+        lambda title: {"tool": None},
+        lambda title: {"tool": None, "subtask": None},
+        lambda title: {"subtask": "9"},
+        lambda title: {"subtask": 2},
+    ],
+)
+def test_native_malformed_label(native_run, title, damage):
+    run = native_run()
+    run.saved[title].update(damage(title))
+    code, problems, reads = run.recover()
+    assert code == 2
+    (problem,) = problems
+    assert problem.startswith(_INSPECT_NATIVE)
+    assert problem.endswith("malformed tool label or subtask")
+    assert reads == _BOTH_READS
+
+
+@pytest.mark.parametrize("serving", [True, False], ids=["label-copy", "fresh-copy"])
+def test_native_cut_listing(native_run, serving):
+    """The recorder's cut alone never holds a clean run on a large system."""
+    import test_live_network_arm as st9
+
+    spare = "".join(f"vios-A,1,{n},server,any,any\n" for n in range(100, 200))
+    listing = (st9.SCSI_TOWARD_LPAR if serving else "") + spare
+    run = native_run(st9.FakeHMC(scsi=listing))
+    title = "hmc_run_command (vSCSI adapters, serving VIOS)"
+    assert run.saved[title]["data"] == listing[:2000]
+    assert run.recover() == (0, [], _BOTH_READS)
+
+    if serving:
+        # A bad tail in the whole copy is not hidden by the cut one.
+        label = "hmc_run_command (vSCSI adapters, label owners, after set)"
+        run.saved[label]["data"].append(_BAD_SCSI)
+        code, problems, _ = run.recover()
+        assert code == 2
+        assert any(f"saved {label!r}: row 103" in problem for problem in problems)
+        run.saved[label]["data"].pop()
+    run.saved[title]["data"] = "X" + listing[:1999]
+    code, problems, _ = run.recover()
+    assert code == 2
+    assert len(problems) == 1 and "no matching whole copy" in problems[0]
+
+
+@pytest.mark.parametrize("system", ["", "sys(a)"])
+def test_native_invalid_scope(native_run, monkeypatch, system):
+    """Unusable names stop the native reads, but not the saved check."""
+    import test_live_network_arm as st9
+
+    run = native_run()
+    monkeypatch.setattr(st9, "SYSTEM", system)
+    run.document["config"]["system_name"] = system
+    run.saved[_FC_BASELINE]["data"] *= 2
+    code, problems, reads = run.recover()
+    assert (code, reads) == (2, [])
+    assert any(f"saved {_FC_BASELINE!r}" in problem for problem in problems)
+
+
+def test_native_row_alone_needs_a_valid_envelope(native_run):
+    run = native_run()
+    run.document["results"] = [run.saved[_SCSI_BASELINE]]
+    run.document["config"]["lp3_name"] = None
+    code, problems, reads = run.recover()
+    assert (code, problems, reads) == (
+        2,
+        ["Invalid ST9 native result envelope"],
+        [],
+    )
+
+
+def test_recovery_may_list_fc_ports():
+    recovery.guard_read_only("hmc_list_fc_ports", {"system_name_or_uuid": _SYSTEM})
+
+
 # ---------------------------------------------------------------------------
 # The storage arm (#1348)
 # ---------------------------------------------------------------------------
