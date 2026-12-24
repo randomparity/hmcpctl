@@ -145,8 +145,19 @@ _MAX_CLIENT_ROW = 4096
 
 
 def _mapped(rows: frozenset[tuple[object, ...]]) -> set[tuple[object, ...]]:
-    """The rows of a public list without those of adapters that have no mapping."""
-    return {row for row in rows if row[0] is not None}
+    """The rows of a public list without those of adapters that have no mapping.
+
+    A row with a backing but no ID is a mapping the HMC describes only in part.
+    """
+    return {row for row in rows if (row[0], *row[2:]) != (None, None, None)}
+
+
+def _adapters_kept(
+    before: tuple[frozenset[str], frozenset[str]],
+    after: tuple[frozenset[str], frozenset[str]] | None,
+) -> bool:
+    """Whether both listings were read and still have every earlier adapter."""
+    return after is not None and before[0] <= after[0] and before[1] <= after[1]
 
 
 class _Stop(Exception):
@@ -218,7 +229,7 @@ class _Baseline:
         """Whether both mapping reads and both adapter listings match each other."""
         vios, client = map(_adapter_ends, self.adapters)
         # The public list has a row with no ID for an adapter that has no mapping.
-        listed = {row[0] for row in _mapped(self.mappings)}
+        listed = {row[0] for row in self.mappings} - {None}
         if vios is None or client is None or listed != self.inventory.keys():
             return False
         for mapping in self.inventory.values():
@@ -610,7 +621,12 @@ class _Lifecycle(_Scenario):
         return self.inspect_only()
 
     def adapter_command(self) -> str:
-        return self.inspect_only()
+        return (
+            f"inspect only: lshwres -r virtualio --rsubtype scsi -m "
+            f"{shlex.quote(self.config.system_name)} --level lpar; run "
+            "scripts/live_test_recovery.py, and verify who added an adapter before "
+            "any change"
+        )
 
     def stop(self, what: str) -> _Stop:
         """Record why the cycle cannot go on; the saved name stays."""
@@ -730,14 +746,16 @@ class _Lifecycle(_Scenario):
         if after is None:
             raise self.stop(f"cannot confirm whether {self.name} is mapped")
         rows = self.run_rows(after, self.name)
-        listed = len(rows) == 1 and self.names_partition(rows[0])
+        listed = (
+            len(rows) == 1 and rows[0][0] is not None and self.names_partition(rows[0])
+        )
         mapped = (st == "PASS", listed, baseline.mappings <= after)
         if st != "PASS" and _mapped(after) == _mapped(baseline.mappings):
             # A failed map can leave an adapter with no mapping (#1237).
-            clean = self.drift(
-                baseline, after, await self.adapters("post-map"), "after a failed map"
-            )
-            return None, mapped, data, clean
+            adapters = await self.adapters("post-map")
+            if _adapters_kept(baseline.adapters, adapters):
+                clean = self.drift(baseline, after, adapters, "after a failed map")
+                return None, mapped, data, clean
         if not all(mapped):
             self.record_map(mapped, data, restored=False)
             raise self.stop(
@@ -845,7 +863,10 @@ class _Lifecycle(_Scenario):
             data=data,
         )
         if after is None or not (
-            st == "PASS" and survives and _mapped(after) == _mapped(baseline.mappings)
+            st == "PASS"
+            and survives
+            and _mapped(after) == _mapped(baseline.mappings)
+            and _adapters_kept(baseline.adapters, adapters)
         ):
             raise self.stop(f"the detach of {self.name} is not confirmed")
         return mappings_equal and adapters_equal

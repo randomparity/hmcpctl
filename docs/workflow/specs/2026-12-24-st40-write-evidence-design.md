@@ -23,7 +23,10 @@ leftover adapter pair.
 | 5 | detach | the request passed, the public list shows exactly the earlier mappings and the listing still shows the disk; then row 6 applies | stop |
 | 6 | before the last delete | a fresh private read (below) shows the earlier volumes plus this disk, and exactly the earlier mappings | stop |
 
-An adapter without a mapping is a public row with no ID. Rows 3 and 5 leave those rows out.
+An adapter without a mapping is a public row with no ID and no backing. Rows 3 and 5 leave those rows
+out; a row that has a backing but no ID is a mapping and stops the cycle. An adapter difference is a
+leftover only when both adapter listings were read and still have every earlier row. Otherwise the
+cycle stops.
 
 **The private read.** `_Scenario.unchanged(baseline, *added)` reads every mapping with
 `network_mappings.read_all` and then the group's volumes. It is true only when the mappings equal the

@@ -897,7 +897,8 @@ async def test_a_failed_map_that_leaves_an_adapter_is_reported_and_stops_attach(
 
     assert "mapping-listed" not in _held(state, "storage.map")
     assert _observations(state)["storage.map"][0]["result"] == "failed"
-    assert any("vSCSI adapters differ" in r["note"] for r in _manual(state))
+    (note,) = [r["note"] for r in _manual(state) if "vSCSI adapters" in r["note"]]
+    assert "inspect only: lshwres" in note and "chhwres" not in note
     # The unmapped volume is still removed; the adapter is the operator's to clear.
     assert state.artifacts.storage_disk_name is None
     assert set(hmc.volumes) == {"op-disk", "VMLibrary"}
@@ -1085,6 +1086,17 @@ def _uncreate(reply=None, **values):
     return edit
 
 
+def _partial_row(rows, name):
+    """The HMC names the disk's client and backing, but not the mapping."""
+    ours = {"lpar_uuid": LPAR_UUID, "backing_kind": "VirtualDisk", "backing_name": name}
+    return [*(row for row in rows if row["backing_name"] != name), {"id": None, **ours}]
+
+
+def _no_adapter_reads(hmc, _name):
+    command = hmc._command
+    hmc._command = lambda cmd: _failed() if "lshwres" in cmd else command(cmd)
+
+
 def _without_disk(text, name):
     return "".join(ln for ln in text.splitlines(True) if not ln.startswith(name))
 
@@ -1106,6 +1118,7 @@ DELETED = ("hmc_delete_virtual_disk", 2)
 #: The last recorded read, before the private one.
 READ_BACK = ("hmc_list_volume_groups", 3)
 _NO_ROWS = _once("_public_mappings", lambda _rows, _name: [])
+_PARTIAL = _once("_public_mappings", _partial_row)
 _OFFLINE = _set(read_error=OSError("timed out"))
 #: Case: when to act, the edit, the writes sent, and whether the disk is left "in" the
 #: group and "mapped".
@@ -1135,6 +1148,24 @@ UNPROVEN = {
     "failed map, earlier mapping missing once": (
         MAPPED,
         lambda *a: _unmap(*a) or _NO_ROWS(*a) or _failed(),
+        2,
+        "in",
+    ),
+    "map listed without its ID": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _PARTIAL(*a),
+        2,
+        "in",
+    ),
+    "failed map listed without its ID": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _PARTIAL(*a) or _failed(),
+        2,
+        "in",
+    ),
+    "failed map, unreadable adapters": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _no_adapter_reads(*a) or _failed(),
         2,
         "in",
     ),
@@ -1178,6 +1209,20 @@ UNPROVEN = {
         4,
         "in",
     ),
+    "disk listed without a mapping ID after the detach": (DETACHED, _PARTIAL, 4, "in"),
+    "unreadable adapters after the detach": (DETACHED, _no_adapter_reads, 4, "in"),
+    "VIOS adapter gone after the detach": (
+        DETACHED,
+        lambda h, _: h.vios_rows.clear(),
+        4,
+        "in",
+    ),
+    "client adapter gone after the detach": (
+        DETACHED,
+        lambda h, _: h.lpar_rows.clear(),
+        4,
+        "in",
+    ),
     "unreadable mappings before the last delete": (DETACHED, _OFFLINE, 4, "in"),
     "new volume before the last delete": (DETACHED, _add("new-disk"), 4, "in"),
     "last delete without effect": (DELETED, _add(), 5, "in"),
@@ -1217,11 +1262,9 @@ async def test_the_first_cycle_stops_without_proof(arm, monkeypatch, case):
     (create,) = _observations(state)["storage.create_disk"]
     assert create["cleanup"] == "failed"
     notes = [row["note"] for row in _manual(state)]
-    assert notes and all(
-        "inspect only" in note and name in note and "hmcpctl storage" not in note
-        for note in notes
-    )
-    assert "chhwres" not in str(notes)
+    assert any(name in note for note in notes)
+    assert all("inspect only" in note for note in notes)
+    assert not any(cmd in str(notes) for cmd in ("hmcpctl storage", "chhwres"))
 
 
 @pytest.mark.asyncio
