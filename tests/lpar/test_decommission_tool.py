@@ -2181,6 +2181,9 @@ ADAPTER_FAULTS = {
     "resource in title": lambda feed: SubElement(
         feed.find(f"{_ATOM}entry/{_ATOM}title"), _UOM + "VirtualNICDedicated"
     ),
+    "resource in generator": lambda feed: SubElement(
+        feed.find(_ATOM + "generator"), _UOM + "VirtualNICDedicated"
+    ),
 }
 RESPONSE_FAULTS = {
     "paged 204": httpx.Response(204, headers={"link": '</page>; rel="next"'}),
