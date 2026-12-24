@@ -606,7 +606,7 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> None:
 
 
 async def cleanup_sriov(client: Client, state: RunState) -> bool:
-    """Unassign the test port after a passed baseline; return whether the baseline is confirmed restored."""
+    """Unassign the test port (cleanup); return whether the baseline is confirmed restored."""
     config = state.config
     print("\n=== ST28: SR-IOV Cleanup (issue #217) ===")
 

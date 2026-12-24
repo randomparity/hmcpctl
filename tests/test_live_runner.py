@@ -368,20 +368,19 @@ def _halted_rows(state) -> dict[str, tuple[str, str, object]]:
 @pytest.mark.parametrize("stop", _SRIOV_STOPS)
 @pytest.mark.parametrize("holder", ["test partition", "another-lpar", None])
 async def test_sriov_stopped_baseline_sends_no_write(stop, holder) -> None:
-    def port(state):
-        owner = state.config.lp3_name if holder == "test partition" else holder
-        return "PASS", _sriov_port_row(state, owner)
+    if holder == "test partition":
+        holder = _ScriptedSriovState([]).config.lp3_name
 
-    state = await _run_stopped_sriov_arm(stop, port, _profile_state())
+    state = await _run_stopped_sriov_arm(
+        stop, lambda state: ("PASS", _sriov_port_row(state, holder)), _profile_state()
+    )
 
     rows = _halted_rows(state)
     status, _, data = rows["sriov halted port check"]
     assert status == ("FAIL" if holder else "PASS")
-    assert data["items"][0]["availability"] == ("1" if holder else "unconfigured")
-    assert not holder or data["items"][0]["owner_lpar"] in (
-        state.config.lp3_name,
-        holder,
-    )
+    (port,) = data["items"]
+    found = ("1" if holder else "unconfigured", holder)
+    assert (port["availability"], port["owner_lpar"]) == found
     assert rows["sriov halted profile check"][0] == "PASS"
 
 
