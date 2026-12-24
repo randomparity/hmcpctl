@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import dataclasses
 import json
 import os
@@ -173,6 +174,8 @@ class _ScriptedSriovState(runner.RunState):
         self.calls.append((tool, kwargs))
         expected_tool, status, data = next(self._responses)
         assert tool == expected_tool
+        if isinstance(data, asyncio.CancelledError):
+            raise data
         return _normalized_answer((status, data))
 
 
@@ -319,7 +322,7 @@ def test_sriov_baseline_helpers_compute_capacity_and_configuration() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sriov_phases_assign_verify_unassign_and_reassign() -> None:
+async def test_sriov_phases_assign_verify_and_unassign() -> None:
     state = _ScriptedSriovState([])
     owned = _logical_port_state(state, owner=state.config.lp3_name)
     state._responses = iter(
@@ -330,17 +333,13 @@ async def test_sriov_phases_assign_verify_unassign_and_reassign() -> None:
             ("hmc_unassign_sriov_logical_port", "PASS", {"changed": True}),
             ("hmc_list_sriov_logical_ports", "PASS", owned),
             _profile_state(),
-            ("hmc_assign_sriov_logical_port", "PASS", {"changed": True}),
-            ("hmc_list_sriov_logical_ports", "PASS", owned),
-            _profile_state(),
         ]
     )
 
     evidence = sriov._SriovEvidence()
     assert await sriov.assign_sriov_to_lp3(object(), state, evidence)
     assert await sriov.verify_sriov_assigned(object(), state, True, evidence)
-    assert await sriov.unassign_sriov_from_lp3(object(), state)
-    assert await sriov.reassign_sriov_to_lp3(object(), state, evidence)
+    await sriov.unassign_sriov_from_lp3(object(), state)
 
     assign_tool, assign_args = state.calls[0]
     assert assign_tool == "hmc_assign_sriov_logical_port"
@@ -474,15 +473,16 @@ def _sriov_arm_transcript(
     assign_status: str = "PASS",
     chhwres_status: str = "PASS",
     profile_prepopulated: bool = True,
+    unassign_status: str = "PASS",
     unassign_profile_read: tuple[str, str, object] | None = None,
+    leaked: bool = False,
 ) -> list[tuple[str, str, object]]:
     """Every call `exercise_sriov_assignment` makes after its baseline, in order.
 
     Answers as the operations do. *profile_prepopulated* is baseline (b): the
     profile lists the port, so the first profile unassign dispatches; from `none`
     it is the idempotent `changed=False`. The dynamic assign never touches the
-    profile, and the profile-only unassign leaves the effective port in place,
-    so the reassign always finds it assigned as asked and changes nothing.
+    profile, and the profile-only unassign leaves the effective port in place.
     """
     owned = _logical_port_state(state, owner=state.config.lp3_name)
     free = _logical_port_state(state)
@@ -492,14 +492,13 @@ def _sriov_arm_transcript(
         ("hmc_list_sriov_logical_ports", "PASS", owned),
         _profile_state(profile),
     ]
-    if assign_status == "PASS":
+    if assign_status == "PASS" and unassign_status == "FAIL":
+        transcript += [("hmc_unassign_sriov_logical_port", "FAIL", "ssh lost")]
+    elif assign_status == "PASS":
         transcript += [
             ("hmc_unassign_sriov_logical_port", "PASS", {"changed": profile != "none"}),
             ("hmc_list_sriov_logical_ports", "PASS", owned),
             unassign_profile_read or _profile_state(),
-            ("hmc_assign_sriov_logical_port", "PASS", {"changed": False}),
-            ("hmc_list_sriov_logical_ports", "PASS", owned),
-            _profile_state(),
         ]
         profile = "none"
     transcript += [
@@ -510,8 +509,8 @@ def _sriov_arm_transcript(
     ]
     if chhwres_status == "PASS":
         transcript += [
-            ("hmc_list_sriov_logical_ports", "PASS", free),
-            ("hmc_list_sriov_logical_ports", "PASS", free),
+            ("hmc_list_sriov_logical_ports", "PASS", owned if leaked else free),
+            ("hmc_list_sriov_logical_ports", "PASS", owned if leaked else free),
             _profile_state(),
         ]
     return transcript
@@ -586,7 +585,7 @@ async def test_sriov_failed_cleanup_fails_the_assign_observations(monkeypatch) -
 
 @pytest.mark.asyncio
 async def test_sriov_idempotent_calls_back_no_observation(monkeypatch) -> None:
-    """From a `none` profile the unassigns and the reassign dispatch nothing."""
+    """From a `none` profile the unassigns dispatch nothing."""
     state = await _run_sriov_arm(monkeypatch, profile_prepopulated=False)
 
     assert set(_sriov_observations(state)) == {"st25-hmc-assign-sriov-logical-port"}
@@ -609,6 +608,94 @@ async def test_sriov_failed_assign_records_no_assign_observation(monkeypatch) ->
     state = await _run_sriov_arm(monkeypatch, assign_status="FAIL")
 
     assert set(_sriov_observations(state)) == {"st28-hmc-unassign-sriov-logical-port"}
+
+
+def _sriov_final_checks(state) -> dict[str, str]:
+    """The separate verdicts on the effective port and on the profile."""
+    labels = ("sriov final inventory check", "lp3 profile final check")
+    return {
+        row["tool"]: row["status"] for row in state.results if row["tool"] in labels
+    }
+
+
+@pytest.mark.asyncio
+async def test_sriov_arm_assigns_the_port_once(monkeypatch) -> None:
+    state = await _run_sriov_arm(monkeypatch)
+
+    tools = [tool for tool, _ in state.calls]
+    assert tools.count("hmc_assign_sriov_logical_port") == 1
+    assert {row["subtask"] for row in state.results} == {24, 25, 26, 28}
+
+
+@pytest.mark.asyncio
+async def test_sriov_failed_unassign_leaves_both_layers_to_cleanup(monkeypatch) -> None:
+    state = await _run_sriov_arm(monkeypatch, unassign_status="FAIL")
+
+    assert [r["status"] for r in state.results if r["subtask"] == 26] == ["FAIL"]
+    assert set(_sriov_final_checks(state).values()) == {"PASS"}
+    emitted = _sriov_observations(state)
+    assert set(emitted) == {
+        "st25-hmc-assign-sriov-logical-port",
+        "st28-hmc-unassign-sriov-logical-port",
+    }
+
+
+@pytest.mark.asyncio
+async def test_sriov_leaked_port_fails_apart_from_a_clean_profile(monkeypatch) -> None:
+    """The removal command passes, but the port is still assigned."""
+    state = await _run_sriov_arm(monkeypatch, leaked=True)
+
+    assert _sriov_final_checks(state) == {
+        "sriov final inventory check": "FAIL",
+        "lp3 profile final check": "PASS",
+    }
+    assign = _sriov_observations(state)["st25-hmc-assign-sriov-logical-port"]
+    assert assign["observation"]["cleanup"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_sriov_listed_profile_fails_apart_from_a_free_port() -> None:
+    """A failed assign leaves the profile listing a port that no partition holds."""
+    state = _ScriptedSriovState([])
+    free = ("hmc_list_sriov_logical_ports", "PASS", _logical_port_state(state))
+    listed = _profile_state("configured-port")
+    state._responses = iter([free, listed, free, free, listed])
+
+    assert not await sriov.cleanup_sriov(object(), state)
+
+    assert _sriov_final_checks(state) == {
+        "sriov final inventory check": "PASS",
+        "lp3 profile final check": "FAIL",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interrupted", "cleanup"), [("unassign", "passed"), ("cleanup", "failed")]
+)
+async def test_sriov_cancellation_reports_what_cleanup_proved(
+    monkeypatch, interrupted, cleanup
+) -> None:
+    """A cancelled unassign still gets a full cleanup. A cancelled cleanup proves nothing."""
+    state = _ScriptedSriovState([])
+    if interrupted == "unassign":
+        transcript = _sriov_arm_transcript(state, unassign_status="FAIL")
+        step = 3
+    else:
+        transcript = _sriov_arm_transcript(state)[:-3]
+        step = -1
+    transcript[step] = (transcript[step][0], "FAIL", asyncio.CancelledError())
+    state._responses = iter(transcript)
+    monkeypatch.setattr(sriov, "capture_sriov_baseline", AsyncMock(return_value=True))
+
+    with pytest.raises(asyncio.CancelledError):
+        await sriov.exercise_sriov_assignment(object(), state)
+
+    assert next(state._responses, None) is None, "transcript not consumed"
+    checks = _sriov_final_checks(state)
+    assert set(checks.values()) == ({"PASS"} if cleanup == "passed" else set())
+    assign = _sriov_observations(state)["st25-hmc-assign-sriov-logical-port"]
+    assert assign["observation"]["cleanup"] == cleanup
 
 
 @pytest.mark.asyncio
@@ -2792,9 +2879,6 @@ async def test_sriov_orchestrator_runs_phases_in_order_and_cleans_up() -> None:
             sriov, "unassign_sriov_from_lp3", AsyncMock(side_effect=phase("unassign"))
         )
         monkeypatch.setattr(
-            sriov, "reassign_sriov_to_lp3", AsyncMock(side_effect=phase("reassign"))
-        )
-        monkeypatch.setattr(
             sriov, "cleanup_sriov", AsyncMock(side_effect=phase("cleanup"))
         )
 
@@ -2806,7 +2890,7 @@ async def test_sriov_orchestrator_runs_phases_in_order_and_cleans_up() -> None:
     finally:
         monkeypatch.undo()
 
-    assert calls == ["baseline", "assign", "verify", "unassign", "reassign", "cleanup"]
+    assert calls == ["baseline", "assign", "verify", "unassign", "cleanup"]
 
 
 @pytest.mark.asyncio
@@ -2829,7 +2913,6 @@ async def test_sriov_orchestrator_stops_after_baseline_but_runs_cleanup() -> Non
             "assign_sriov_to_lp3",
             "verify_sriov_assigned",
             "unassign_sriov_from_lp3",
-            "reassign_sriov_to_lp3",
         ):
             monkeypatch.setattr(
                 sriov, name, AsyncMock(side_effect=AssertionError(name))
@@ -2874,9 +2957,6 @@ async def test_sriov_orchestrator_skips_mutations_after_assign_failure() -> None
         monkeypatch.setattr(
             sriov, "unassign_sriov_from_lp3", AsyncMock(side_effect=AssertionError)
         )
-        monkeypatch.setattr(
-            sriov, "reassign_sriov_to_lp3", AsyncMock(side_effect=AssertionError)
-        )
 
         class State:
             def skip(self, *_args) -> None:
@@ -2886,7 +2966,7 @@ async def test_sriov_orchestrator_skips_mutations_after_assign_failure() -> None
     finally:
         monkeypatch.undo()
 
-    assert calls == ["baseline", "assign", "verify", "skip", "skip", "cleanup"]
+    assert calls == ["baseline", "assign", "verify", "skip", "cleanup"]
 
 
 @pytest.mark.asyncio
@@ -2896,10 +2976,6 @@ async def test_sriov_orchestrator_skips_mutations_after_assign_failure() -> None
         ("assign", ["baseline", "assign", "cleanup"]),
         ("verify", ["baseline", "assign", "verify", "cleanup"]),
         ("unassign", ["baseline", "assign", "verify", "unassign", "cleanup"]),
-        (
-            "reassign",
-            ["baseline", "assign", "verify", "unassign", "reassign", "cleanup"],
-        ),
     ],
 )
 async def test_sriov_orchestrator_cleans_up_after_post_baseline_error(
@@ -2921,7 +2997,6 @@ async def test_sriov_orchestrator_cleans_up_after_post_baseline_error(
     monkeypatch.setattr(sriov, "assign_sriov_to_lp3", phase("assign"))
     monkeypatch.setattr(sriov, "verify_sriov_assigned", phase("verify"))
     monkeypatch.setattr(sriov, "unassign_sriov_from_lp3", phase("unassign"))
-    monkeypatch.setattr(sriov, "reassign_sriov_to_lp3", phase("reassign"))
     monkeypatch.setattr(sriov, "cleanup_sriov", phase("cleanup"))
 
     with pytest.raises(RuntimeError, match=f"{failing_phase} failed"):
@@ -2939,7 +3014,6 @@ async def test_sriov_orchestrator_propagates_cleanup_error(monkeypatch) -> None:
     monkeypatch.setattr(sriov, "assign_sriov_to_lp3", AsyncMock(return_value=True))
     monkeypatch.setattr(sriov, "verify_sriov_assigned", AsyncMock(return_value=True))
     monkeypatch.setattr(sriov, "unassign_sriov_from_lp3", AsyncMock(return_value=True))
-    monkeypatch.setattr(sriov, "reassign_sriov_to_lp3", AsyncMock(return_value=True))
     monkeypatch.setattr(sriov, "cleanup_sriov", cleanup)
 
     with pytest.raises(RuntimeError, match="cleanup failed"):
@@ -5537,7 +5611,7 @@ def test_every_sriov_identifier_argument_is_actually_type_checked():
             if "sriov" in (site.tool or "")
             for name, _ in site.arguments
         )
-        == 26
+        == 23
     )
 
 

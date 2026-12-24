@@ -50,8 +50,8 @@ id, so it does not depend on the two things below, which do go:
   `tests/unit/test_sriov_logical_port_operations.py` covers that behavior offline.
 - That call also refused an adapter out of healthy SR-IOV mode, a physical port that
   was missing or down, and a logical port whose physical port or capacity had changed.
-  The baseline checks adapter health before the assign, the assign checks both layers of
-  hardware itself, and row 25 checks capacity after it. None of these is checked again
+  The baseline checks adapter health, the first assign checks the adapter and physical
+  port again, and row 25 checks capacity after it. None of these is checked again
   after the profile unassign, which does not write the effective port.
 
 The unassign check has the same limit as before. It dispatches a write, and

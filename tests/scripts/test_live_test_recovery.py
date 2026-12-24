@@ -4377,6 +4377,28 @@ _ASSIGNED_PROFILE = (
 )
 
 
+_SRIOV_ASSIGN = "hmc_assign_sriov_logical_port"
+
+
+def _sriov_assigned_twice(rows, scenario="no-op"):
+    """The rows an arm from before #2482 saved, with its second assignment."""
+    second = {
+        "subtask": 27,
+        "tool": _SRIOV_ASSIGN + " (reassign)",
+        "status": {"refused": "FAIL", "skipped": "SKIP"}.get(scenario, "PASS"),
+        "data": None,
+    }
+    again = [second]
+    if second["status"] == "PASS":
+        second["data"] = {"changed": scenario == "changed"}
+        again.append(_row(27, "sriov post-reassign verify"))
+    after = max(i for i, row in enumerate(rows) if row["subtask"] == 26) + 1
+    rows[after:after] = again
+    if scenario == "changed":
+        rows.append(_row(27, _SRIOV_ASSIGN + " (reassign verified)"))
+    next(row for row in rows if row["subtask"] == 24)["tool"] = _SRIOV_ASSIGN
+
+
 @pytest.fixture
 def sriov_listing(monkeypatch, mock_hmc):
     """Feed the actual facade's REST and bounded SSH reads."""
@@ -4420,13 +4442,15 @@ def _sriov_transcript(scenario, replies, free, owned):
         return [*replies[:index], response, *clean]
     if scenario == "failed_assign":
         return [*replies[:6], TimeoutError(), free, "none", *clean]
+    if scenario == "first_unassign_failed":
+        return [*replies[:9], TimeoutError(), *replies[12:]]
     if scenario == "other_owner":
         other = owned | {"items": [_SRIOV_OWNED | {"owner_lpar": "other"}]}
-        return [*replies[:15], other, "none"]
+        return [*replies[:12], other, "none"]
     if scenario == "unassign_failed":
-        return [*replies[:17], TimeoutError()]
+        return [*replies[:14], TimeoutError()]
     if scenario == "remove_failed":
-        return [*replies[:18], TimeoutError()]
+        return [*replies[:15], TimeoutError()]
     if scenario == "all_changed":
         return [{"changed": True} if r == {"changed": False} else r for r in replies]
     return replies
@@ -4448,9 +4472,6 @@ def sriov_attempt(tmp_path, monkeypatch, sriov_listing, request):
         free,
         "none",
         {"changed": True},
-        owned,
-        "none",
-        {"changed": False},
         owned,
         "none",
         {"changed": False},
@@ -4701,7 +4722,7 @@ def test_sriov_contradictory_history(sriov_attempt, fault):
         rows.pop(0)
         if fault == "assign":
             rows[:] = [
-                row for row in rows if row["tool"] == "hmc_assign_sriov_logical_port"
+                row for row in rows if row["tool"] == _SRIOV_ASSIGN + " (single)"
             ]
     elif fault == "reversed":
         rows.reverse()
@@ -4728,7 +4749,7 @@ def test_sriov_conflict_keeps_users_check(sriov_attempt, capsys):
 def test_sriov_unexpected_actions(sriov_attempt, fault):
     document, _, recover = sriov_attempt
     rows = document["results"]
-    assign = next(row for row in rows if row["tool"] == "hmc_assign_sriov_logical_port")
+    assign = next(row for row in rows if row["subtask"] == 24)
     if fault == "foreign":
         rows.insert(0, _row(11, "hmc_create_user"))
     elif fault == "late":
@@ -4805,6 +4826,7 @@ def test_sriov_action_membership(sriov_attempt, fault):
         "occupied",
         "profile_busy",
         "failed_assign",
+        "first_unassign_failed",
         "other_owner",
         "unassign_failed",
         "remove_failed",
@@ -4817,10 +4839,41 @@ def test_sriov_finished_attempt_uses_independent_verdict(sriov_attempt):
     assert recover() == 0
 
 
-@pytest.mark.parametrize("index", range(25))
-def test_sriov_missing_record_preserves_residue(sriov_attempt, capsys, index):
+@pytest.mark.parametrize(
+    ("sriov_attempt", "scenario"),
+    [
+        ("complete", "no-op"),
+        ("complete", "changed"),
+        ("complete", "refused"),
+        ("failed_assign", "skipped"),
+    ],
+    indirect=["sriov_attempt"],
+)
+@pytest.mark.parametrize("damage", [None, "lost", "relabelled"])
+def test_sriov_file_with_a_second_assignment(sriov_attempt, capsys, scenario, damage):
+    """Files saved before #2482 stay readable, but neither form passes as the other."""
     document, _, recover = sriov_attempt
-    assert len(document["results"]) == 25
+    rows = document["results"]
+    _sriov_assigned_twice(rows, scenario)
+    if damage == "lost":
+        rows[:] = [row for row in rows if row["subtask"] != 27]
+    elif damage == "relabelled":
+        next(row for row in rows if row["subtask"] == 24)["tool"] += " (single)"
+    assert recover() == (2 if damage else 0)
+    output = capsys.readouterr().out
+    assert ("incomplete dispatch evidence" in output) == bool(damage)
+    assert "unreadable" not in output
+
+
+@pytest.mark.parametrize(
+    ("twice", "index"),
+    [*((False, i) for i in range(23)), *((True, i) for i in range(25))],
+)
+def test_sriov_missing_record_preserves_residue(sriov_attempt, capsys, twice, index):
+    document, _, recover = sriov_attempt
+    if twice:
+        _sriov_assigned_twice(document["results"])
+    assert len(document["results"]) == (25 if twice else 23)
     del document["results"][index]
     assert recover(_ASSIGNED_PROFILE) == 2
     assert "STRANDED" in capsys.readouterr().out

@@ -29,15 +29,14 @@ _SRIOV_SCENARIO = "st23-sriov-logical-port"
 
 @dataclass
 class _SriovEvidence:
-    """What the assign and reassign readbacks showed, recorded once cleanup has decided.
+    """What the assign readback showed, recorded once cleanup has decided.
 
-    Both add something cleanup must undo, so their observations carry cleanup's
+    The assign adds something cleanup must undo, so its observation carries cleanup's
     outcome rather than claiming none was needed (`bare_cec._record_create_and_assign`).
     """
 
     assign_changed: bool = False
     assign: tuple[bool, bool, bool] | None = None  # configured, owner, capacity
-    reassign: tuple[bool, bool] | None = None  # configured, owner
 
 
 def _sriov_changed(data: object) -> bool:
@@ -451,7 +450,8 @@ async def assign_sriov_to_lp3(
         profile_name=config.sriov_profile_name,
         ownership_override=True,
     )
-    state.record(24, "hmc_assign_sriov_logical_port", st, data)
+    # Recovery reads this label as the row form without the ST27 reassign.
+    state.record(24, "hmc_assign_sriov_logical_port (single)", st, data)
     evidence.assign_changed = st == "PASS" and _sriov_changed(data)
     return st == "PASS"
 
@@ -517,8 +517,8 @@ async def verify_sriov_assigned(
 # ---------------------------------------------------------------------------
 
 
-async def unassign_sriov_from_lp3(client: Client, state: RunState) -> bool:
-    """Unassign the test logical port from lp3.  Returns False if the call failed."""
+async def unassign_sriov_from_lp3(client: Client, state: RunState) -> None:
+    """Unassign the test logical port from lp3 and verify that the profile is clear."""
     config = state.config
     print("\n=== ST26: SR-IOV Unassign (issue #217) ===")
     st, data = await state.call(
@@ -534,7 +534,7 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> bool:
     )
     state.record(26, "hmc_unassign_sriov_logical_port", st, data)
     if st != "PASS":
-        return False
+        return
 
     # Verify: profile restored to none.
     # The unassign_sriov_logical_port operation is a profile-only path (chsyscfg).
@@ -558,7 +558,7 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> bool:
     )
     if not _sriov_changed(data):
         # An idempotent no-op dispatched nothing to verify (see _sriov_changed).
-        return profile_clean
+        return
     state.record_verified(
         26,
         "hmc_unassign_sriov_logical_port (verified)",
@@ -574,51 +574,6 @@ async def unassign_sriov_from_lp3(client: Client, state: RunState) -> bool:
         cleanup="not-required",
         data=f"profile_ports={sriov_state.profile_ports!r}",
     )
-    return profile_clean
-
-
-# ---------------------------------------------------------------------------
-# ST27 — Reassign on existing LPAR (prove round-trip)
-# ---------------------------------------------------------------------------
-
-
-async def reassign_sriov_to_lp3(
-    client: Client, state: RunState, evidence: _SriovEvidence
-) -> bool:
-    """Re-assign the same port to prove the round-trip path."""
-    config = state.config
-    print("\n=== ST27: SR-IOV Reassign (issue #217) ===")
-    st, data = await state.call(
-        client,
-        "hmc_assign_sriov_logical_port",
-        system_name_or_uuid=config.system_name,
-        lpar_name_or_uuid=config.lp3_name,
-        adapter_id=str(config.sriov_adapter_id),
-        physical_port_id=str(config.sriov_physical_port_id),
-        logical_port_id=config.sriov_logical_port_id,
-        capacity_percent=config.sriov_capacity_percent,
-        profile_name=config.sriov_profile_name,
-        ownership_override=True,
-    )
-    state.record(27, "hmc_assign_sriov_logical_port (reassign)", st, data)
-    if st != "PASS":
-        return False
-
-    # Verify ownership
-    sriov_state = await _read_sriov_state(client, state)
-    ok = sriov_state.configured and sriov_state.owner_lpar == config.lp3_name
-    if _sriov_changed(data):
-        evidence.reassign = (
-            sriov_state.configured,
-            sriov_state.owner_lpar == config.lp3_name,
-        )
-    state.record(
-        27,
-        "sriov post-reassign verify",
-        "PASS" if ok else "FAIL",
-        _sriov_state_summary(sriov_state),
-    )
-    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -741,7 +696,7 @@ async def cleanup_sriov(client: Client, state: RunState) -> bool:
 
 
 async def exercise_sriov_assignment(client: Client, state: RunState) -> None:
-    """Orchestrate the full SR-IOV assign/verify/unassign/reassign/cleanup sequence."""
+    """Orchestrate the full SR-IOV assign/verify/unassign/cleanup sequence."""
     print("\n============================")
     print("=== SR-IOV Live Test (issue #217) ===")
     print("============================")
@@ -763,42 +718,31 @@ async def exercise_sriov_assignment(client: Client, state: RunState) -> None:
 
         # Phase 4: Unassign (only if assign succeeded and verification passed)
         if assign_ok and verify_ok:
-            unassign_ok = await unassign_sriov_from_lp3(client, state)
+            await unassign_sriov_from_lp3(client, state)
         else:
             state.skip(
                 26,
                 "hmc_unassign_sriov_logical_port",
                 f"skipping unassign: assign_ok={assign_ok} verify_ok={verify_ok}",
             )
-            unassign_ok = False
-
-        # Phase 5: Reassign (only if unassign succeeded — proves round-trip)
-        if unassign_ok:
-            await reassign_sriov_to_lp3(client, state, evidence)
-        else:
-            state.skip(
-                27,
-                "hmc_assign_sriov_logical_port (reassign)",
-                f"skipping reassign: unassign_ok={unassign_ok}",
-            )
     finally:
         active_error = sys.exception()
         restored = False
         try:
-            # Phase 6: Cleanup — always runs after a successful baseline.
+            # Phase 5: Cleanup — always runs after a successful baseline.
             restored = await cleanup_sriov(client, state)
         except BaseException as cleanup_error:
             if active_error is None:
                 raise
             active_error.add_note(f"SR-IOV cleanup failed: {cleanup_error}")
         finally:
-            _record_sriov_assignments(state, evidence, restored)
+            _record_sriov_assignment(state, evidence, restored)
 
 
-def _record_sriov_assignments(
+def _record_sriov_assignment(
     state: RunState, evidence: _SriovEvidence, restored: bool
 ) -> None:
-    """Record assign and reassign once cleanup has decided their cleanup."""
+    """Record the assign once cleanup has decided its cleanup."""
     cleanup = "passed" if restored else "failed"
     if evidence.assign is not None:
         configured, owner_ok, cap_ok = evidence.assign
@@ -816,19 +760,4 @@ def _record_sriov_assignments(
             ],
             cleanup=cleanup,
             data=f"configured={configured} owner_ok={owner_ok} capacity_ok={cap_ok}",
-        )
-    if evidence.reassign is not None:
-        configured, owner_ok = evidence.reassign
-        state.record_verified(
-            27,
-            "hmc_assign_sriov_logical_port (reassign verified)",
-            operation="sriov.assign_logical_port",
-            scenario=_SRIOV_SCENARIO,
-            assertions=[
-                Assertion("assign-call-succeeded", True),
-                Assertion("logical-port-configured", configured),
-                Assertion("owner-is-target-lpar", owner_ok),
-            ],
-            cleanup=cleanup,
-            data=f"configured={configured} owner_ok={owner_ok}",
         )
