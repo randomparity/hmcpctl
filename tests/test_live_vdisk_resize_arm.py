@@ -431,6 +431,7 @@ def _assert_kept_and_stopped(state, hmc) -> None:
     (note,) = _skips(state)
     assert "inspect only" in note
     assert "delete-disk" not in note
+    assert "every VIOS" in note
     assert "move aside" in note
     assert "test-results-vdisk-resize.json" in note
     assert "repository is not grown" in note

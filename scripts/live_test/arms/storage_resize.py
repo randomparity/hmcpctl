@@ -45,8 +45,10 @@ DISK_SIZE_MIB = 1024
 DISK_TARGET_GIB = 2
 #: How the operator leaves the kept state; docs/live-testing.md uses the same words.
 RESTORED_NAME_EXIT = (
-    "after you inspect the volume group and resolve the volume, move aside every saved "
-    "results file that holds the name before you rerun: test-results-vdisk-resize.json, "
+    "that listing and recovery read only the VIOS this run selected, so check the "
+    "volume group on every VIOS of the system; after you resolve the volume, move aside "
+    "every saved results file that holds the name before you rerun: "
+    "test-results-vdisk-resize.json, "
     "and test-results-vmedia.json or test-results-round2.json, which the runner reads "
     "when the first is absent"
 )
