@@ -1112,21 +1112,29 @@ class StorageMixin:
         )
 
     async def delete_virtual_disk(
-        self: StorageClient, vios_uuid: str, vg_uuid: str, disk_name: str
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        disk_name: str,
+        *,
+        require_complete: bool = False,
     ) -> dict[str, Any] | None:
         """Delete a Virtual Disk (logical volume) from a Volume Group.
 
         Read-modify-write (#936): GET the whole VolumeGroup, remove the one
         VirtualDisk whose DiskName matches, and POST the whole element back with
         If-Match set to the GET's ETag. Refuses, without writing, a GET with no
-        ETag and zero or several matching disks.
+        ETag and zero or several matching disks. ``require_complete`` also refuses a
+        partial reply and one for another group.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
         serialize writers to the same VolumeGroup.
         """
 
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._get_vg_raw_xml(
+            vios_uuid, vg_uuid, require_complete=require_complete
+        )
         etag = _required_etag(etag)
         collections = _children_named(vg_elem, "VirtualDisks")
         matches = _disks_named(collections[0], disk_name) if collections else []

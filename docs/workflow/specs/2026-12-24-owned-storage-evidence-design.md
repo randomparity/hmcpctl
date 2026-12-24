@@ -19,8 +19,9 @@ its write loop, so a mapping it removed for one disk looks relisted for the next
 `decommission/storage.py` reads every group through one checked reader, for planning,
 cleanup, replay and the check after a delete. `provisioning/media.py` keeps one
 `repository_group`, which all callers use, and the raw link check both modules share. The
-client readers, `decommission/core.py`, effect kinds and the inline delete writers stay as
-they are.
+two client delete methods gain an option, off by default, that checks the group they edit;
+only decommission sets it. The client readers, `decommission/core.py`, effect kinds and the
+inline delete writers stay as they are.
 
 ## Global Constraints
 
@@ -31,8 +32,10 @@ keys, digests and wire spelling do not change. Offline verification only.
 
 - C1. An owned item needs a readable ledger row: UUIDs for its VIOS and, for a disk, its
   group, and a name. It is retained as `ledgered_elsewhere` when a row that is not this
-  partition's names it, or has its kind and name but an unreadable VIOS or group. Before a delete, the VIOS detail names the guarded system, and the
-  group reply names the requested group and contradicts neither the VIOS nor the system.
+  partition's names it, or has its kind and name but an unreadable VIOS or group. Before a delete, the VIOS detail names the
+  guarded system, and the group reply names the requested group and contradicts neither the
+  VIOS nor the system. The delete reads the group again to edit it, and writes nothing if
+  that reply is partial or for another group.
 - C2. A raw link is refused, before it is parsed, if it holds whitespace or a
   non-printable character, literally or percent-encoded in its path. In the
   links that remain, the segment after `ManagedSystem`, `VirtualIOServer` or `VolumeGroup`
@@ -88,7 +91,7 @@ keys, digests and wire spelling do not change. Offline verification only.
   - A mapping whose backing is of another kind, has a disk's name and has no group link is
     still ignored, as #2434 disclosed.
 - Covered elsewhere — final inventory (#2378), device fingerprints (#1889), the general
-  ledger (#2396).
+  ledger (#2396), the same check for standalone disk and image deletes (#2489).
 - Not covered — the client readers still drop control characters when other storage
   commands use them. This is reported as a follow-up and has no issue yet.
 

@@ -189,7 +189,9 @@ def test_only_a_ledgered_disk_is_deleted_and_its_entry_removed(hmc):
     record = _run(hmc)
 
     assert (record.state, record.outcome) == ("terminal", "completed")
-    hmc.delete_virtual_disk.assert_awaited_once_with(VIOS, VG, "lpar-a-root")
+    hmc.delete_virtual_disk.assert_awaited_once_with(
+        VIOS, VG, "lpar-a-root", require_complete=True
+    )
     assert [e.key for e in record.effects] == [delete_key(DISK_ITEM)]
     assert record.effects[0].kind == "vios.virtual_disk_delete"
     assert record.effects[0].target == f"vios:{VIOS}/vg:{VG}/disk:lpar-a-root"
@@ -487,7 +489,7 @@ def test_media_is_deleted_from_the_one_repository_group(hmc):
     record = _run(hmc)
 
     hmc.delete_optical_media.assert_awaited_once_with(
-        VIOS, REPO_VG, MEDIA["media_name"]
+        VIOS, REPO_VG, MEDIA["media_name"], require_complete=True
     )
     effect = record.effects[0]
     assert (effect.key, effect.kind) == (
@@ -727,7 +729,9 @@ def test_a_media_request_keeps_the_listed_group_spelling(hmc):
 
     record = _run(hmc)
 
-    hmc.delete_optical_media.assert_awaited_once_with(VIOS, MIXED, MEDIA["media_name"])
+    hmc.delete_optical_media.assert_awaited_once_with(
+        VIOS, MIXED, MEDIA["media_name"], require_complete=True
+    )
     [effect] = record.effects
     assert (
         effect.target == f"vios:{VIOS}/vg:{MIXED.lower()}/media:{MEDIA['media_name']}"
@@ -789,7 +793,9 @@ def test_an_uppercase_ledger_row_is_owned_and_removed(hmc):
 
     _run(hmc)
 
-    hmc.delete_virtual_disk.assert_awaited_once_with(VIOS, group.lower(), "lpar-a-root")
+    hmc.delete_virtual_disk.assert_awaited_once_with(
+        VIOS, group.lower(), "lpar-a-root", require_complete=True
+    )
     assert _rows() == []
 
 

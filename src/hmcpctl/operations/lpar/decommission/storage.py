@@ -398,10 +398,15 @@ def _delete_write(
                     item.name,
                     system_name_or_uuid=strict_system,
                 )
-            elif item.kind == DISK_LEDGER:
-                await hmc.delete_virtual_disk(item.vios_uuid, plan.vg_uuid, item.name)
             else:
-                await hmc.delete_optical_media(item.vios_uuid, plan.vg_uuid, item.name)
+                remove = (
+                    hmc.delete_virtual_disk
+                    if item.kind == DISK_LEDGER
+                    else hmc.delete_optical_media
+                )
+                await remove(
+                    item.vios_uuid, plan.vg_uuid, item.name, require_complete=True
+                )
         except HMCError as exc:
             if exc.status_code == 412:
                 raise EffectNotApplied(

@@ -278,19 +278,27 @@ class OpticalMediaMixin:
         )
 
     async def delete_optical_media(
-        self: StorageClient, vios_uuid: str, vg_uuid: str, media_name: str
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        media_name: str,
+        *,
+        require_complete: bool = False,
     ) -> dict[str, Any] | None:
         """Delete a VirtualOpticalMedia (ISO image) from the media repository.
 
         Uses a read-modify-write pattern: GET the full VolumeGroup XML, remove the
         named VirtualOpticalMedia node from the OpticalMedia container, then POST back
-        with If-Match set to the GET's ETag (ADR 0171).
+        with If-Match set to the GET's ETag (ADR 0171). ``require_complete`` refuses,
+        without writing, a partial reply and one for another group.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
         serialize writers to the same VolumeGroup.
         """
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._get_vg_raw_xml(
+            vios_uuid, vg_uuid, require_complete=require_complete
+        )
 
         vmlib = self._find_vmlib(vg_elem)
         if vmlib is None:

@@ -751,7 +751,9 @@ def test_delete_owned_deletes_the_owned_disk_after_the_partition(hmc):
     keys = list(_statuses(record))
     assert keys.index("delete_lpar") < len(keys) - 1
     assert keys[-1].startswith("disk.")
-    hmc.delete_virtual_disk.assert_awaited_once_with(VIOS_UUID, VG_UUID, "lpar-a-root")
+    hmc.delete_virtual_disk.assert_awaited_once_with(
+        VIOS_UUID, VG_UUID, "lpar-a-root", require_complete=True
+    )
     result = result_from_record(record, delete_owned=True)
     assert [s.step for s in result.steps] == [
         "power_off",

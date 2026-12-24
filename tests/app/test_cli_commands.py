@@ -537,7 +537,9 @@ class FakeHMC:
         self._record("get_volume_group", vios_uuid, vg_uuid)
         return self.vg
 
-    async def delete_virtual_disk(self, vios_uuid, vg_uuid, disk_name):
+    async def delete_virtual_disk(
+        self, vios_uuid, vg_uuid, disk_name, *, require_complete=False
+    ):
         self._record("delete_virtual_disk", vios_uuid, vg_uuid, disk_name)
         self.deleted_storage.add((vg_uuid, disk_name))
 

@@ -2509,11 +2509,18 @@ async def test_delete_owned_proof(mock_hmc, media, case):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("media", [False, True])
 @pytest.mark.parametrize(
-    "mutation", ["partial", "different", "changed", "newline", "success"]
+    ("inline", "mutation"),
+    [
+        *((True, m) for m in ("partial", "different", "changed", "newline", "success")),
+        *((False, m) for m in ("partial", "different", "newline", "success")),
+        *((False, m) for m in ("already gone", "partial without item")),
+    ],
 )
 async def test_cleanup_checks_actual_group_document(
-    mock_hmc, monkeypatch, media, mutation
+    mock_hmc, monkeypatch, media, inline, mutation
 ):
+    # A worker's image delete writes nothing when a complete reply lacks the image.
+    applied = mutation == "success" or (mutation == "already gone" and media)
     fleet(mock_hmc, monkeypatch)
     mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
     complete = vios().replace(
@@ -2551,12 +2558,17 @@ async def test_cleanup_checks_actual_group_document(
                 body = source.replace(GROUP, OTHER)
             elif mutation == "changed":
                 body = source.replace("disk-2" if media else "disk-one", "replacement")
+            elif mutation in {"already gone", "partial without item"}:
+                body = after
+                if reads == 2 and mutation == "partial without item":
+                    headers["Content-Range"] = "items 0-0/2"
         return httpx.Response(200, text=body, headers=headers)
 
     mock_hmc.get(VG).mock(side_effect=detail)
 
     async def body(ctx):
         ctx.guard(SYSTEM, LPAR)
+        ctx.inline = inline
         ctx.ledger_add("test", target.kind, SYSTEM, LPAR, target.identity())
         retained, _ = await cleanup.clean_storage(
             hmc, ctx, SYSTEM, LPAR, authorized_vios=frozenset({VIOS})
@@ -2575,13 +2587,13 @@ async def test_cleanup_checks_actual_group_document(
             checks,
         )
         assert reads >= (1 if mutation == "newline" else 2)
+        assert result.outcome == ("completed" if applied else "needs_attention")
         if mutation == "success":
-            assert result.outcome == "completed"
             assert post.call_count == 1 and b"keep" in post.calls[0].request.content
             assert target.name.encode() not in post.calls[0].request.content
         else:
-            assert not post.called and result.outcome == "needs_attention"
-        assert bool(cleanup.owned_items(SYSTEM, LPAR)[0]) == (mutation != "success")
+            assert not post.called
+        assert bool(cleanup.owned_items(SYSTEM, LPAR)[0]) != applied
 
 
 @pytest.mark.asyncio

@@ -19,7 +19,9 @@ call returns normally when it finds nothing to remove.
 1. Workers and the facade read an owned item's group through one checked reader, for
    planning, cleanup and replay. The reply must identify the requested group, contradict
    neither its VIOS nor its system, and hold the item's collection. Anything else is
-   unreadable: the item is retained, or the delete stays open.
+   unreadable: the item is retained, or the delete stays open. A worker's delete reads the
+   group again to edit it, and refuses that reply before writing if it is partial or for
+   another group. This is an option of the two client delete methods, off by default.
 2. A worker's delete is verified by its replay check before it settles, as the facade's
    already is. It is applied only if the item is gone; otherwise it settles `uncertain`.
 3. Replay checks that the saved key and target agree before it reads, and verifies the
@@ -48,6 +50,8 @@ call returns normally when it finds nothing to remove.
 - Move workers to the facade's delete functions. judgment: they also check the VIOS's
   mappings and the group's other contents, and no live run shows a worker passing them, so
   an unrelated fault in the group could stop its cleanup.
+- Check the edited reply for every caller of the client delete methods. judgment: the
+  standalone delete commands are outside this change; #2489 owns them.
 - Trust the worker's delete response. verified: at `28fe3ae0f`,
   `client_optical_media.py` `delete_optical_media` returns `None` without a write when
   the repository or image is not found.
