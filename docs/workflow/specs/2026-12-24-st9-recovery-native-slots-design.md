@@ -15,8 +15,8 @@ native row can therefore end in exit 0.
 ## The check
 
 `scripts/live_test/recovery/network.py` applies `network_native.checked`, unchanged,
-to the saved rows and to one fresh listing of each kind. Every problem below adds a
-`NOT READ` line that names the saved row or the fresh listing, and makes recovery
+to the saved rows and to one fresh listing of each kind. Each problem below joins the
+`NOT READ` message, naming the saved row or the fresh listing, and makes recovery
 exit 2. The other network checks still run.
 
 ### Which saved rows count
@@ -36,27 +36,35 @@ as ST9 does not use them.
 ### What a saved row must hold
 
 - PASS: a sound listing. vSCSI is text, or a list of all lines. vFC is a list of rows.
-- FAIL with text: the read failed. One of the four vFC refusal messages is a bad
-  listing. Any other failure is not, because ST9 took nothing from that read.
+- FAIL with text: the read failed. One of the four vFC refusal messages, or text with
+  the shape of native rows, is a bad listing. Any other failure is not, because ST9
+  took nothing from that read.
 - Anything else holds recovery.
 
 The recorder cuts text at 2,000 characters, so a sound vSCSI listing from a system
 with many adapters is saved cut. ST9 saves its label-owner reads whole. When one of
-those begins with the cut text, recovery checks the whole copy in its place. With no
-such copy, it holds and says the saved listing was cut. The arm is not changed.
+those, or recovery's fresh listing, begins with the cut text, recovery checks that
+whole copy in its place. Otherwise it holds and says the saved listing was cut. The
+arm is not changed.
 
 ### Fresh listings
 
-When the file has a native row and its system and partition names are valid, recovery
-reads both kinds, whatever the saved rows held and whichever kinds they covered. It
-sends the arm's own `lshwres` listing and `hmc_list_fc_ports`, which joins the read
-allowance. The names are checked by the existing scope rule. If they are invalid,
-recovery holds without a call, as it does for the other ST9 evidence.
+Recovery reads both kinds when the file has a native row, subtask 9 was dispatched,
+the artifacts block is present, and the system and partition names are valid. What the
+saved rows hold makes no difference. It sends the arm's own `lshwres` listing and
+`hmc_list_fc_ports`, which joins the read allowance. The label check already reads the
+same `lshwres` listing, so the two checks share one reply.
 
-A fresh read that fails holds recovery, with one exception: every saved read of that
-kind also failed as unavailable. ST9 then took no slot of that kind, and the REST
-comparison still covers the test partition's own adapters. Recovery exits 0 for such a
-file today, and an existing test pins that.
+- If the names or the envelope are invalid, recovery holds without a call, as it does
+  for the other ST9 evidence. It still names the bad saved rows.
+- If the label checks' selector rule refuses the system name, recovery makes neither
+  native read and holds. The other checks still run.
+- A vFC refusal is a bad listing and holds.
+- Any other failed read holds, unless every saved read of that kind also failed and a
+  REST baseline of that kind was saved. ST9 then took no slot of that kind, and the
+  REST comparison covers the partition's own adapters. Only vFC can meet this.
+  Recovery exits 0 for such a file today, and an existing test pins that. If anything
+  else holds recovery, the failed read is named too.
 
 ## Failure model
 
@@ -65,13 +73,15 @@ file today, and an existing test pins that.
 - **At stake:** a false clean. Recovery sends only reads.
 - **Accepted:**
   - A saved bad row holds that file for good, even after the HMC is repaired. The
-    `NOT READ` lines show whether the fresh listings are sound.
-  - A cut listing without a whole copy holds. That is a run on a large system that
-    stopped before its label reads, or that had no serving VIOS.
+    message then also names each fresh listing that is bad or could not be read.
+  - A cut listing with no matching whole copy holds, even on a clean run. That needs an
+    adapter to change among its first 2,000 characters before the label reads, and again
+    or still by the time of recovery.
   - A whole copy proves the cut listing's first 2,000 characters, not its tail at the
     earlier read. Since #2471 the arm checks that tail itself. In an older file, a bad
-    tail that was gone by the label reads of the same run passes.
-  - A native row that is missing altogether is not noticed (#2394).
+    tail that is gone from the matching copy passes.
+  - A native row that is missing, or that has lost both its title and its shape, is not
+    noticed (#2394).
 - **Covered elsewhere:** agreement of owners and ports across sources (#2407), label
   recovery (#2428), bounds on REST fields (ADR 0495).
 
@@ -82,8 +92,8 @@ file today, and an existing test pins that.
 - **Actor:** a damaged or hand-edited file, and an HMC trusted to authenticate but not
   to print sound rows.
 - **Control:** the shared check, before any conversion. The system name enters the
-  `lshwres` command quoted, after the selector rule the label checks use, and the
-  allowance refuses shell metacharacters. Printed titles are cut to 80 characters.
+  `lshwres` command quoted, after the selector rule, and the allowance refuses shell
+  metacharacters. Printed titles are cut to 80 characters.
 - **Out of scope:** a file forged to look sound.
 
 ## Success
@@ -93,6 +103,7 @@ file today, and an existing test pins that.
 - C2: with a bad saved row of either kind, both fresh reads are made.
 - C3: a damaged title on a native row of either kind, or a wrong subtask, gives exit 2.
 - C4: `hmc_list_fc_ports` is allowed. The refusals of mutating calls keep their tests.
+- A fresh read that fails gives exit 2 when a saved read of that kind passed.
 - C5: these tests go through `main()` and the registered tools over scripted SSH, with
   TLS verification on. A clean run is the control and exits 0, also with a listing
   longer than 2,000 characters.
