@@ -33,8 +33,7 @@ requires the cleanup rows. Both live reads stay.
   against an HMC that others use.
 - **At stake:** assignments the run did not make; a true recovery verdict.
 - **Accepted:**
-  - A baseline that raises or is interrupted runs no check, as today. It sends no
-    write, and recovery calls the file incomplete.
+  - A baseline that raises or is interrupted runs no check and sends no write.
   - A profile already listing the test port passes the baseline (existing rule).
   - An empty profile answer counts as no port (#2487). Recovery refuses it.
 - **Covered elsewhere:** hardware runs (#2279).
@@ -48,13 +47,14 @@ requires the cleanup rows. Both live reads stay.
 4. Recovery accepts both forms of a stopped run. It refuses a missing or repeated
    row, mixed forms, and the new rows after a passed baseline. It still reports a
    remaining port or profile.
-5. The runbook says a rerun does not clear an earlier run's port, and how to check
-   ownership before removing it.
+5. The runbook says a rerun does not clear an earlier run's port. Removing it by
+   hand needs that run's saved assign row (24); the owner's name is not proof.
 
 ## Validation
 
-- Arm (1–3) — `focused-test`: `tests/test_live_runner.py`, each stop crossed with
-  the three port holders, and a passed baseline as control. Today the arm unassigns.
+- Arm (1–3) — `focused-test`: `tests/test_live_runner.py`, each stop with the port
+  held by the test partition, by another and free; each table cell; a passed
+  baseline as control. Today the arm unassigns.
 - Recovery (4) — `focused-test`: `tests/scripts/test_live_test_recovery.py`, new
   files and rebuilt old ones. Today the new form exits 2.
 - Runbook (5) — `task-test-not-applicable`: operator prose no program reads.
