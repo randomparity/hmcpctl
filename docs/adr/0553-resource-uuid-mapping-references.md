@@ -23,17 +23,29 @@ plan, clean up and replay from it. A mapping ID is an adapter and target name pa
 4. An unmap is confirmed only when its mapping ID is absent. If another client now holds
    the ID, the unmap needs attention.
 5. If an unmap is recorded as applied and its mapping is listed again for the same
-   client, decommission stops. It does not skip the write or repeat it.
+   client, decommission stops and names the mapping. It does not skip the write or
+   repeat it.
 
 ## Consequences
 
 Workers now stop on a VIOS reply they used to accept, such as one where another
 partition's mapping has no target name. Resuming after the VIOS is corrected continues
-the operation. After Decision 4 or 5 the operator inspects the mapping, and may have to
-remove it with `hmc_detach_storage_mapping` or abandon the operation.
+the operation. The stops of Decisions 4 and 5 need an operator:
+
+- Decision 4: the mapping belongs to another client and stays. Confirm its owner, then
+  abandon the operation and start a new one.
+- Decision 5 before the partition is deleted: detach the mapping with
+  `hmc_detach_storage_mapping`, then resume.
+- Decision 5 during cleanup: that tool needs the deleted partition. Remove the mapping on
+  the VIOS and resume, or abandon and keep the disk and its ledger row.
 
 ## Considered & rejected
 
+- Leave workers on the unchecked read. judgment: a partial reply could still confirm an
+  unmap, which is the reported fault.
+- Skip or repeat an applied unmap that is listed again. judgment: a skip, as today,
+  deletes the partition with a mapping in place, and a repeat writes twice under one
+  recorded effect.
 - Check backing links only in cleanup. judgment: planning and replay would still accept
   a reply that cleanup refuses.
 - Count a physical volume's link as a reference to the linked disk. judgment: the reply

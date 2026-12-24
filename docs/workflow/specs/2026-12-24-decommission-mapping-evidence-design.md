@@ -25,7 +25,9 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
 ## Success
 
 - C1. Both modes take the VIOS list from the checked partition listing, which refuses a
-  duplicate or unidentified VIOS. Each detail names the requested VIOS and the guarded
+  duplicate. A listed VIOS without a UUID blocks planning and cleanup. As today, a worker
+  reads HTTP 204 from an operating system as no VIOS, and the facade refuses it. Each
+  detail names the requested VIOS and the guarded
   system. Its vSCSI rows pass the existing checks of client link, adapter and target
   names, storage kind against target kind, and storage name against `BackingDeviceName`.
 - C2. The only link a mapping's `Storage` element may hold is one `VolumeGroup` child of
@@ -39,11 +41,14 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   `needs_attention` inline, as today. The ID held by another client is
   `needs_attention`.
 - C5. If an unmap is recorded as applied but its mapping is listed again for the same
-  client, teardown stops with an error and cleanup keeps the item as
-  `inventory_incomplete`.
+  client, teardown and cleanup stop before their next write. The operation pauses, and
+  its result carries a warning that names the VIOS and mapping. A VIOS refused on a
+  resume also stays visible in the result's warnings.
 - C6. An unloaded optical mapping is still detached. A server adapter that serves no
-  client is not a mapping and no longer blocks. The captured grouped VIOS responses under
-  `tests/fixtures/live` are accepted. The 13 mapping rows leave
+  client is not a mapping and no longer blocks. The captures `rest-vios-groups-comma` and
+  `rest-vios-groups-comma-v11r2` are accepted in both modes, and `rest-vios-scsi-mapping`,
+  `-unmapped-adapter` and `-replace-storage`, which hold no fibre channel group, for a
+  worker. The last needs distinct adapter IDs, which redaction merged. The 13 mapping rows leave
   `scripts/resource_uuid_sites.tsv`.
 
 ## Failure model
@@ -74,6 +79,7 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   Saved effects may be inconsistent with the guard.
 - Controls — C1 and C2 check responses, under the existing XML limits, before any
   filtering by client, kind or name. C4 checks the saved effect before any read. Errors
-  name the VIOS UUID and the failed rule, not link targets or resource content.
+  name the VIOS UUID and, for a backing fault, the failed rule and mapping ID. They
+  do not carry link targets or other resource content.
 - Outside scope — an HMC that is consistently untruthful, and replacement of the whole
   local store.
