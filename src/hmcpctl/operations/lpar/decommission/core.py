@@ -619,10 +619,8 @@ def _check_adapter_links(
     element: Element, request: str, expected: Mapping[str, str]
 ) -> None:
     """Refuse a link of any relation that names another partition, kind or adapter."""
-    parent = expected["LogicalPartition"]
     for link in element.findall(_ATOM + "link"):
         path = unquote(urlsplit(urljoin(request, link.get("href", ""))).path)
-        # A URN or relative reference names a member without its collection.
         segments = [part.strip().rpartition(":")[2] for part in path.split("/")]
         parts = ["", *filter(None, segments)]
         if any(part in _ADAPTER_ORDER and part not in expected for part in parts):
@@ -630,8 +628,10 @@ def _check_adapter_links(
         for collection, member in pairwise(parts):
             key = resource_uuid_key(member) if is_uuid(member) else None
             named = expected.get(collection)
-            bare = key is not None and collection.lower() in {"", parent}
-            if (named and key != named) or (bare and key not in expected.values()):
+            # URN, relative and system-scoped links name a member without its type.
+            typed = collection[:1].isupper() and collection.isalnum()
+            untyped = key is not None and not typed
+            if (named and key != named) or (untyped and key not in expected.values()):
                 raise _AdapterFault("a link names another partition or adapter")
 
 

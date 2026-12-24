@@ -2005,6 +2005,17 @@ ADAPTER_FAULTS = {
     "entry edit uuid": _link(
         "entry", "edit", f"/rest/api/uom/ClientNetwork%41dapter/{_FOREIGN}"
     ),
+    "feed scoped parent": _link(
+        "feed",
+        "up",
+        f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/{_FOREIGN}/ClientNetworkAdapter",
+    ),
+    "entry scoped parent": _link(
+        "entry", "edit", f"/rest/api/uom/ManagedSystem/{_ADAPTER.upper()}/{_FOREIGN}"
+    ),
+    "feed unqualified parent": _link(
+        "feed", "up", f"/rest/api/uom/{_FOREIGN}/ClientNetworkAdapter"
+    ),
     "entry edit urn": _link("entry", "edit", f"urn:UUID:{_FOREIGN}"),
     "entry edit relative": _link("entry", "edit", f"./{_FOREIGN}"),
     "entry self origin": _link(
@@ -2075,6 +2086,11 @@ def agreeing_adapter_evidence(feed):
         _link("entry", "edit", f"/rest/api/uom/{_NETWORK.replace('a2', 'A2')}"),
         _link("entry", "up", _PARENT),
         _link("entry", "alternate", f"urn:uuid:{_ADAPTER}"),
+        _link(
+            "entry",
+            "related",
+            f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/{LPAR_UUID.upper()}/{_NETWORK}",
+        ),
         _link("feed", "MANAGEMENT_CONSOLE", f"/rest/api/uom/ManagementConsole/{MIXED}"),
     ):
         add(feed)
