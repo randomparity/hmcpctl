@@ -159,7 +159,9 @@ def _unassign(history, verified):
     profile = _take(history, 26, "sriov post-unassign profile verify")
     _take(history, 26, "sriov post-unassign effective (informational)", ("PASS",))
     if _changed(row):
-        _take(history, 26, "hmc_unassign_sriov_logical_port (verified)")
+        # The arm takes both verdicts from one read, so a listed profile fails both.
+        verdicts = ("PASS", "FAIL") if profile["status"] == "PASS" else ("FAIL",)
+        _take(history, 26, "hmc_unassign_sriov_logical_port (verified)", verdicts)
     return profile["status"] == "PASS"
 
 

@@ -40,6 +40,7 @@ cleanup starts from the same state with or without it.
 | The target partition owns the port | The same read. Another owner is a `MANUAL RECOVERY REQUIRED` failure and cleanup leaves the port alone |
 | Cleanup can undo an assignment | Row 28 removes the effective port left by the first assignment, then reads the port and the profile separately |
 | The first unassign did not pass (row 27 SKIP) | The row 26 FAIL or SKIP that caused it |
+| Recovery refuses a failed profile check beside a passing run, because row 27 must then be SKIP | Recovery requires the row 26 verified record to fail with the profile check |
 | A reassignment that did write is undone (row 27 observation) | No second write exists. The row 25 observation still carries cleanup's outcome |
 
 Nothing about cleanup is lost. Cleanup removes the port by adapter and logical port

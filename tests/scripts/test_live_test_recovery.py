@@ -4865,6 +4865,16 @@ def test_sriov_file_with_a_second_assignment(sriov_attempt, capsys, scenario, da
     assert "unreadable" not in output
 
 
+@pytest.mark.parametrize("sriov_attempt", ["all_changed"], indirect=True)
+@pytest.mark.parametrize(("verified", "code"), [("PASS", 2), ("FAIL", 0)])
+def test_sriov_unassign_verdicts_must_agree(sriov_attempt, verified, code):
+    document, _, recover = sriov_attempt
+    rows = {row["tool"]: row for row in document["results"]}
+    rows["sriov post-unassign profile verify"]["status"] = "FAIL"
+    rows["hmc_unassign_sriov_logical_port (verified)"]["status"] = verified
+    assert recover() == code
+
+
 @pytest.mark.parametrize(
     ("twice", "index"),
     [*((False, i) for i in range(23)), *((True, i) for i in range(25))],
