@@ -208,11 +208,17 @@ def _references(
             if not mapping.get("Storage"):
                 continue
             kind, name, group = _reference(mapping["Storage"], vios_uuid)
-            if kind is not None:
-                client = resource_uuid_key(mapping_lpar_uuid(mapping))
-                found.setdefault((resource_uuid_key(vios_uuid), kind, name), []).append(
-                    (client, storage_mapping_id(mapping), group)
-                )
+            identity = storage_mapping_id(mapping)
+            if kind is None:
+                if group is None:
+                    continue
+                # It may be a virtual disk listed as another kind. Without an ID it
+                # retains a disk of that name and group and is never unmapped.
+                kind, identity = DISK_LEDGER, None
+            client = resource_uuid_key(mapping_lpar_uuid(mapping))
+            found.setdefault((resource_uuid_key(vios_uuid), kind, name), []).append(
+                (client, identity, group)
+            )
     return found
 
 

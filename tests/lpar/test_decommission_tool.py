@@ -2781,6 +2781,8 @@ async def test_a_backing_link_other_than_its_group_stops_a_worker(
     assert result.workflow_completed is (link is None)
     if link:
         assert_no_write(hmc)
+    if link in ("own href", "nested"):
+        assert any("vhost5/vtscsi5" in warning for warning in result.warnings)
 
 
 CAPTURES = {

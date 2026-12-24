@@ -47,7 +47,7 @@ from hmcpctl.operations.lpar.ownership import (
 )
 from hmcpctl.operations.lpar.workflow_contract import WorkflowStep
 from hmcpctl.resource_identity import guard_partition, resolve_system_uuid
-from hmcpctl.xmlutil import leaf_text
+from hmcpctl.xmlutil import element_to_dict, leaf_text
 
 __all__ = [
     "DecommissionAdapterRecord",
@@ -943,15 +943,19 @@ def _check_fc_clients(
             mapping_inventory._claim(numbers, client, client_id)
 
 
-def _check_backing_links(rows: list[Element], request: str) -> None:
-    """A backing may link only to its volume group; ``_checked_rows`` binds it to the VIOS."""
+def _check_backing_links(rows: list[Element]) -> None:
+    """A backing may link only to its volume group. The envelope check validates that
+    link and ``_checked_rows`` binds it to the VIOS."""
     for row in rows:
         for storage in row.findall(_UOM + "Storage"):
             groups = storage.findall(f"*/{_UOM}VolumeGroup")
             if any("href" in n.attrib and n not in groups for n in storage.iter()):
-                raise ValueError("Unexpected link in mapping storage")
-            for group in groups:
-                mapping_inventory._reference(group.get("href"), request, "")
+                mapping = element_to_dict(row)
+                identity = isinstance(mapping, dict) and storage_mapping_id(mapping)
+                raise HMCError(
+                    f"The storage of mapping {identity} has a link other than its "
+                    "volume group. Correct the mapping on the VIOS."
+                )
 
 
 def _check_groups(resource: Mapping[str, Any]) -> None:
@@ -1001,7 +1005,7 @@ class _GroupedDetail:
             owners = mapping_inventory._check_ownership(rows, self.request, self.system)
             if require_clients and len(owners) != len(rows):
                 raise ValueError("Unresolved installer SCSI client")
-            _check_backing_links(rows, self.request)
+            _check_backing_links(rows)
             if fibre_channel:
                 _check_fc_clients(
                     self.node, self.request, self.system, selected, partition_id

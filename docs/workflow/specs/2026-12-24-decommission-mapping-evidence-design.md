@@ -34,7 +34,8 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
 - C2. The only link a mapping's `Storage` element may hold is one `VolumeGroup` child of
   the backing element, in the form `/rest/api/uom/VirtualIOServer/{V}/VolumeGroup/{G}`
   for the VIOS that was read. Any other `href` there refuses the VIOS, whatever the
-  storage kind or the order of the rows.
+  storage kind or the order of the rows. Cleanup also keeps an owned disk when a backing
+  of another kind carries its exact name and volume group link.
 - C3. When a VIOS is refused, a non-dry-run decommission stops before power-off, cleanup
   retains the owned items as `inventory_incomplete`, and replay leaves the unmap open.
 - C4. Replay matches the saved key and target before any read. An absent mapping ID is
@@ -50,8 +51,8 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   client is not a mapping and no longer blocks. The captures `rest-vios-groups-comma` and
   `rest-vios-groups-comma-v11r2` are accepted in both modes, and `rest-vios-scsi-mapping`,
   `-unmapped-adapter` and `-replace-storage`, which hold no fibre channel group, for a
-  worker and at the narrower query they were taken with. The last needs distinct adapter IDs, which redaction merged. The 13 mapping rows leave
-  `scripts/resource_uuid_sites.tsv`.
+  worker and at the narrower query they were taken with. The last needs distinct adapter
+  IDs, which redaction merged. The 13 mapping rows leave `scripts/resource_uuid_sites.tsv`.
 
 ## Failure model
 
@@ -81,7 +82,7 @@ Keep wire spelling, journal formats, keys and digests. Offline verification only
   Saved effects may be inconsistent with the guard.
 - Controls — C1 and C2 check responses, under the existing XML limits, before any
   filtering by client, kind or name. C4 checks the saved effect before any read. Errors
-  name the VIOS UUID and, for a backing fault, the failed rule and mapping ID. They
-  do not carry link targets or other resource content.
+  name the VIOS UUID and, for an unexpected backing link, the mapping ID. They do not
+  carry link targets or other resource content.
 - Outside scope — an HMC that is consistently untruthful, and replacement of the whole
   local store.
