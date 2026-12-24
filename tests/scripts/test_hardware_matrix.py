@@ -2599,6 +2599,37 @@ def test_group_requirements(monkeypatch, release_plan):
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("faults", "message"),
+    [
+        ({}, None),
+        ({"assign_status": "FAIL"}, "failed, skipped or unregistered"),
+        ({"unassign_status": "FAIL"}, "failed, skipped or unregistered"),
+        ({"chhwres_status": "FAIL"}, "failed, skipped or unregistered"),
+        ({"leaked": True}, "failed, skipped or unregistered"),
+        ({"profile_prepopulated": False}, "required scenario is missing"),
+    ],
+)
+async def test_sriov_arm_qualifies_only_when_every_step_passes(
+    monkeypatch, release_plan, faults, message
+):
+    """An unassign from an empty profile dispatches nothing, so it has no witness."""
+    from test_live_runner import _run_sriov_arm
+
+    matrix = _matrix(monkeypatch)
+    root, selected = release_plan
+    state = await _run_sriov_arm(monkeypatch, **faults)
+    result = matrix.generate_matrix(
+        _write_recorded_state(root, selected["candidate"], state, "sriov"), root
+    )
+    if message is None:
+        matrix.check_group(selected, "sriov", result, root)
+    else:
+        with pytest.raises(matrix.MatrixError, match=message):
+            matrix.check_group(selected, "sriov", result, root)
+
+
 def _vios_snapshot(output, baseline):
     tables = {name: [] for name in baseline.TABLES}
     tables.update(

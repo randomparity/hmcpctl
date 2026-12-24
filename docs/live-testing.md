@@ -1726,9 +1726,7 @@ not observations: the lpar-power arm owns those operations' evidence (#1389).
 An SR-IOV call that changed nothing records no observation. From a profile
 that reads `none`, only the assign is observed. To observe the unassign as
 well, start with the profile already listing the test port; the baseline check
-admits that state. The reassign is never observed: the profile-only unassign
-leaves the effective port assigned, so the reassign finds it assigned as asked
-and changes nothing.
+admits that state.
 
 ## 3. Produce the evidence
 
