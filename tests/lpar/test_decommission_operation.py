@@ -14,16 +14,21 @@ import httpx
 import pytest
 from lpar.test_decommission_tool import (
     ADAPTER_FAULTS,
+    CONTRADICTIONS,
     LPAR_UUID,
+    OTHER_LPAR_UUID,
     RESPONSE_FAULTS,
     SYSTEM_UUID,
     VIOS_UUID,
     _client,
     _complete_storage_detail,
+    _contradict,
     _lpar,
     _patch_common,
+    _storage_detail,
     agreeing_adapter_evidence,
     edit_adapter_feed,
+    vscsi_row,
 )
 from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
@@ -283,7 +288,7 @@ def test_a_resumed_ownership_refusal_names_no_selector(hmc, monkeypatch):
 
 
 def _classify(hmc: Any, key: str, target: str):
-    kind = EFFECT_KINDS[key]
+    kind = EFFECT_KINDS["unmap" if key.startswith("unmap.") else key]
     effect = EffectRecord(key, kind, target, "uncertain", None)
     classifier = decommission_classifiers(_factory(hmc))[kind]
     ctx = SimpleNamespace(
@@ -305,22 +310,114 @@ def test_power_off_classifies_by_partition_state(state, status):
     assert _classify(hmc, "power_off", f"lpar:{LPAR_UUID}").status == status
 
 
-def test_unmap_classifies_by_the_vios_mappings():
+UNMAP_TARGET = f"vios:{VIOS_UUID}/mapping:vhost0/vtscsi0"
+
+
+@pytest.mark.parametrize(
+    ("holder", "status"),
+    [
+        (vscsi_row(LPAR_UUID), "not_applied"),
+        (vscsi_row(LPAR_UUID.upper(), "VirtualDisk", "disk0"), "not_applied"),
+        (vscsi_row(OTHER_LPAR_UUID), "needs_attention"),
+        (vscsi_row(LPAR_UUID, target="vtscsi1"), "applied"),
+        (None, "applied"),
+    ],
+)
+def test_unmap_classifies_by_the_vios_mappings(holder, status):
     hmc = _client()
-    target = f"vios:{VIOS_UUID}/mapping:vhost0/vtscsi0"
-    assert _classify(hmc, "unmap", target).status == "not_applied"
-    detail = _complete_storage_detail()
-    detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"].pop(0)
+    detail = hmc.get_vios_storage_detail.return_value
+    unloaded = vscsi_row(LPAR_UUID, "VirtualOpticalMedia", "", "vhost2", "vtopt0")
+    del unloaded["Storage"], unloaded["ServerAdapter"]["BackingDeviceName"]
+    rows = [unloaded] if holder is None else [holder, unloaded]
+    detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"] = rows
+
+    verdict = _classify(hmc, UNMAP, UNMAP_TARGET)
+
+    assert verdict.status == status
+    if status == "applied":
+        assert verdict.identity == {
+            "vios_uuid": VIOS_UUID,
+            "mapping_id": "vhost0/vtscsi0",
+        }
+    loaded = f"vios:{VIOS_UUID}/mapping:vhost2/vtopt0"
+    key = unmap_key(VIOS_UUID, "vhost2/vtopt0")
+    assert _classify(hmc, key, loaded).status == "not_applied"
+
+
+@pytest.mark.parametrize("fault", CONTRADICTIONS)
+def test_unmap_stays_open_on_contradictory_evidence(fault):
+    hmc = _client()
+    detail = hmc.get_vios_storage_detail.return_value
+    _contradict(detail, fault)
+    with pytest.raises(HMCError, match=f"{VIOS_UUID} returned incomplete"):
+        _classify(hmc, UNMAP, UNMAP_TARGET)
+
+
+@pytest.mark.parametrize("detail", [None, {"Resource": {}}, _storage_detail()])
+def test_unmap_stays_open_on_an_incomplete_read(detail):
+    hmc = _client()
     hmc.get_vios_storage_detail.return_value = detail
-    verdict = _classify(hmc, "unmap", target)
-    assert verdict.status == "applied"
-    assert verdict.identity == {"vios_uuid": VIOS_UUID, "mapping_id": "vhost0/vtscsi0"}
-
-
-def test_unmap_stays_open_on_an_incomplete_read():
-    hmc = _client(complete=False)
     with pytest.raises(HMCError, match="incomplete"):
-        _classify(hmc, "unmap", f"vios:{VIOS_UUID}/mapping:vhost0/vtscsi0")
+        _classify(hmc, UNMAP, UNMAP_TARGET)
+
+
+@pytest.mark.parametrize(
+    ("key", "target"),
+    [
+        (unmap_key(OTHER_LPAR_UUID, "vhost0/vtscsi0"), UNMAP_TARGET),
+        (unmap_key(VIOS_UUID, "vhost0/vtscsi1"), UNMAP_TARGET),
+        (UNMAP, f"vios:{OTHER_LPAR_UUID}/mapping:vhost0/vtscsi0"),
+        (UNMAP, f"lpar:{VIOS_UUID}/mapping:vhost0/vtscsi0"),
+        (UNMAP, f"vios:{VIOS_UUID}/vhost0/vtscsi0"),
+        (UNMAP, "vios:vios1/mapping:vhost0/vtscsi0"),
+        (unmap_key(VIOS_UUID, ""), f"vios:{VIOS_UUID}/mapping:"),
+    ],
+)
+def test_unmap_replay_refuses_an_unguarded_target_before_reading(key, target):
+    hmc = _client()
+    assert _classify(hmc, key, target).status == "needs_attention"
+    hmc._request_with_uuid_path_arguments.assert_not_awaited()
+
+
+def _pause_after_the_unmap(hmc) -> None:
+    hmc.delete_adapter.side_effect = HMCError("HTTP 500")
+    paused = _submit(hmc)
+    assert _statuses(paused)[UNMAP] == "applied"
+    hmc.delete_adapter.side_effect = None
+    hmc.list_adapters.side_effect = None
+    hmc.list_adapters.return_value = []
+    hmc.get_logical_partition.return_value = _lpar(state="not activated")
+
+
+def test_a_relisted_unmap_stops_teardown(hmc):
+    _pause_after_the_unmap(hmc)
+
+    record = _submit(hmc, "resume")
+
+    assert (record.state, record.outcome) == ("paused", "needs_attention")
+    assert hmc.delete_storage_mapping.await_count == 1
+    hmc.delete_logical_partition.assert_not_awaited()
+    [warning] = [w for w in result_from_record(record).warnings if "listed again" in w]
+    assert VIOS_UUID in warning and "vhost0/vtscsi0" in warning
+
+    detail = hmc.get_vios_storage_detail.return_value["Resource"]
+    detail["VirtualSCSIMappings"]["VirtualSCSIMapping"].pop(0)
+    assert _submit(hmc, "resume").outcome == "completed"
+    assert hmc.delete_storage_mapping.await_count == 1
+
+
+def test_a_refusal_after_an_applied_unmap_keeps_its_warning(hmc):
+    _pause_after_the_unmap(hmc)
+    _contradict(hmc.get_vios_storage_detail.return_value, "backing name")
+
+    record = _submit(hmc, "resume")
+
+    assert record.outcome == "needs_attention"
+    hmc.delete_logical_partition.assert_not_awaited()
+    assert any(
+        "conflicting backing identities" in warning and VIOS_UUID in warning
+        for warning in result_from_record(record).warnings
+    )
 
 
 _LISTED = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"

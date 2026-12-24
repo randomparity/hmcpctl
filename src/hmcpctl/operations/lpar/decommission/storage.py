@@ -14,8 +14,10 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_lifecycle import _scoped_group_link
 from hmcpctl.documents.storage import named_storage_children
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCValidationError
 from hmcpctl.operations.logical import engine, store
@@ -31,14 +33,14 @@ from hmcpctl.operations.lpar.decommission.core import (
     Write,
     _records,
     _text,
-    _vscsi_detach_inventory,
+    checked_sources,
     checked_storage_detail,
-    inventory_sources,
+    relisted,
     unmap_key,
+    unmap_target,
 )
 from hmcpctl.operations.lpar.provisioning.media import repository_group
 from hmcpctl.operations.lpar.workflow_contract import DISK_LEDGER, MEDIA_LEDGER
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text
 
 ClientFactory = Callable[[str, str], AbstractAsyncContextManager[HMCClient]]
@@ -48,12 +50,12 @@ DELETE_KINDS: Mapping[str, str] = {
     MEDIA_LEDGER: "vios.optical_media_delete",
 }
 _LEDGER_OF = {kind: ledger for ledger, kind in DELETE_KINDS.items()}
-_STORAGE_SECTIONS = (
-    ("VirtualDisk", "DiskName", DISK_LEDGER),
-    ("VirtualOpticalMedia", "MediaName", MEDIA_LEDGER),
-    ("PhysicalVolume", "VolumeName", None),
-    ("LogicalUnit", "UnitName", None),
-)
+_STORAGE_SECTIONS = {
+    "VirtualDisk": ("DiskName", DISK_LEDGER),
+    "VirtualOpticalMedia": ("MediaName", MEDIA_LEDGER),
+    "PhysicalVolume": ("VolumeName", None),
+    "LogicalUnit": ("UnitName", None),
+}
 INCOMPLETE = "inventory_incomplete"
 
 
@@ -183,80 +185,51 @@ def owned_items(
     return owned, (*unreadable, *retained)
 
 
-def _reference(storage: Any) -> tuple[str | None, str, str | None] | None:
-    """(ledger kind or None, name, linked group UUID) of a mapping's backing storage;
-    None when the storage element names nothing this pass can classify."""
-    if not isinstance(storage, dict):
-        return None
-    for section, field, kind in _STORAGE_SECTIONS:
-        device = storage.get(section)
-        if not isinstance(device, dict):
-            continue
-        name = _text(leaf_text(device.get(field)))
-        if name is None:
-            return None
-        group = device.get("VolumeGroup")
-        link = group.get("href", "") if isinstance(group, dict) else ""
-        tail = link.rstrip("/").rpartition("/")[2].lower() if link else None
-        return kind, name, tail or None
-    return None
+def _reference(
+    storage: Mapping[str, Any], vios_uuid: str
+) -> tuple[str | None, str, str | None]:
+    """(ledger kind or None, name, linked group UUID) of a checked mapping's backing."""
+    [(section, device)] = storage.items()
+    field, kind = _STORAGE_SECTIONS[section]
+    group = device.get("VolumeGroup")
+    linked = _scoped_group_link(group["href"], vios_uuid) if group else None
+    return kind, str(leaf_text(device[field])), linked
 
 
 def _references(
-    details: Mapping[str, dict[str, Any]], partition_uuid: str
-) -> dict[tuple[str, str, str], list[tuple[str, str | None, str | None]]] | None:
-    """Every vSCSI mapping's reference, keyed (VIOS, kind, name) with (client, mapping
-    id, linked group); None when a mapping is too sparse to classify (ADR 0192 D4).
-
-    Teardown's completeness check comes first, so a malformed collection, an unverified
-    client or a duplicate mapping id of this partition is incomplete here too.
-    """
+    details: Mapping[str, dict[str, Any]],
+) -> dict[tuple[str, str, str], list[tuple[str, str | None, str | None]]]:
+    """Every checked vSCSI mapping's reference, keyed (VIOS, kind, name) with (client,
+    mapping id, linked group)."""
     found: dict[tuple[str, str, str], list[tuple[str, str | None, str | None]]] = {}
     for vios_uuid, resource in details.items():
-        if _vscsi_detach_inventory(resource, vios_uuid, partition_uuid)[1]:
-            return None
-        block = resource["VirtualSCSIMappings"]
-        members = block.get("VirtualSCSIMapping") if isinstance(block, dict) else None
-        for mapping in _records(members, "VirtualSCSIMapping"):
-            client = mapping_lpar_uuid(mapping) or ""
-            storage = mapping.get("Storage")
-            if storage in (None, "", {}):
+        block = resource["VirtualSCSIMappings"] or {}
+        for mapping in _records(block.get("VirtualSCSIMapping"), "VirtualSCSIMapping"):
+            if not mapping.get("Storage"):
                 continue
-            reference = _reference(storage)
-            if reference is None:
-                return None
-            kind, name, group = reference
+            kind, name, group = _reference(mapping["Storage"], vios_uuid)
             if kind is not None:
-                found.setdefault((vios_uuid, kind, name), []).append(
-                    (client.lower(), storage_mapping_id(mapping), group)
+                client = resource_uuid_key(mapping_lpar_uuid(mapping))
+                found.setdefault((resource_uuid_key(vios_uuid), kind, name), []).append(
+                    (client, storage_mapping_id(mapping), group)
                 )
     return found
 
 
 async def _vios_details(
-    hmc: HMCClient, system_uuid: str, strict_target: str | None = None
+    hmc: HMCClient, system_uuid: str, partition_uuid: str, *, strict: bool
 ) -> dict[str, dict[str, Any]] | None:
-    """Every VIOS's storage detail, or None when any one is unreadable."""
+    """Every VIOS's checked storage detail, or None when any one is refused."""
+    details = {}
     try:
-        listed = await inventory_sources(
-            hmc, system_uuid, strict=strict_target is not None
-        )
-        details = {}
-        for vios in listed:
+        for vios in await checked_sources(hmc, system_uuid, require_body=strict):
             uuid = _text(vios.get("UUID"))
-            if uuid is None or not is_uuid(uuid):
+            if uuid is None:
                 return None
-            detail = (
-                await checked_storage_detail(
-                    hmc, system_uuid, uuid, strict_target, None
-                )
-                if strict_target
-                else await hmc.get_vios_storage_detail(uuid)
+            detail = await checked_storage_detail(
+                hmc, system_uuid, uuid, partition_uuid, None, fibre_channel=False
             )
-            resource = (detail or {}).get("Resource")
-            if not isinstance(resource, dict):
-                return None
-            details[uuid.lower()] = resource
+            details[resource_uuid_key(uuid)] = detail["Resource"]
     except HMCTLSFingerprintError:
         raise
     except HMCError:
@@ -350,12 +323,10 @@ async def assess(
     if not items:
         return Assessment((), ())
     incomplete = Assessment((), tuple(i.entry(reason=INCOMPLETE) for i in items))
-    details = await _vios_details(hmc, system_uuid, partition_uuid if strict else None)
+    details = await _vios_details(hmc, system_uuid, partition_uuid, strict=strict)
     if details is None or any(i.vios_uuid not in details for i in items):
         return incomplete
-    references = _references(details, partition_uuid)
-    if references is None:
-        return incomplete
+    references = _references(details)
     plans: list[Plan] = []
     retained: list[dict[str, str]] = []
     for item in items:
@@ -462,11 +433,15 @@ async def clean_storage(
     refused = []
     for plan in assessment.plans:
         item = plan.item
+        returned = [m for m in plan.unmaps if relisted(journal, item.vios_uuid, m)]
+        if returned:
+            kept.append(item.entry(reason=INCOMPLETE, mapping_id=returned[0]))
+            continue
         for mapping_id in plan.unmaps:
             await journal.effect(
                 unmap_key(item.vios_uuid, mapping_id),
                 EFFECT_KINDS["unmap"],
-                f"vios:{item.vios_uuid}/mapping:{mapping_id}",
+                unmap_target(item.vios_uuid, mapping_id),
                 _unmap_write(hmc, item.vios_uuid, mapping_id, partition_uuid),
             )
         try:

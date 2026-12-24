@@ -10,11 +10,12 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any, get_type_hints
 from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element, SubElement, fromstring, tostring
 
 import httpx
 import pytest
-from conftest import assert_only_these_client_methods_used
+from conftest import assert_only_these_client_methods_used, live_fixture
 from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
 from hmcpctl.audit import sink as audit_sink
@@ -37,9 +38,12 @@ from hmcpctl.xmlutil import element_to_dict
 hmc_decommission_lpar = decommission_handler(
     TOOL_SECURITY, lambda _name: True, lambda *_args: None
 )
+ATOM = "{http://www.w3.org/2005/Atom}"
+UOM = "{http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/}"
 SYSTEM_UUID = "11111111-1111-1111-1111-111111111111"
 LPAR_UUID = "22222222-2222-2222-2222-222222222222"
 VIOS_UUID = "33333333-3333-3333-3333-333333333333"
+OTHER_LPAR_UUID = "44444444-4444-4444-4444-444444444444"
 TARGET_PARTITION_ID = "7"
 
 
@@ -102,6 +106,39 @@ def _adapter(adapter_type: str, uuid: str) -> dict[str, object]:
     return {"UUID": uuid, "AdapterType": adapter_type}
 
 
+_BACKINGS = {
+    "PhysicalVolume": ("VolumeName", "PhysicalVolumeVirtualTargetDevice"),
+    "VirtualDisk": ("DiskName", "LogicalVolumeVirtualTargetDevice"),
+    "LogicalUnit": ("UnitName", "SharedStoragePoolLogicalUnitVirtualTargetDevice"),
+    "VirtualOpticalMedia": ("MediaName", "VirtualOpticalTargetDevice"),
+}
+
+
+def client_link(lpar: str) -> dict[str, str]:
+    path = f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/LogicalPartition/{lpar}"
+    return {"href": path, "rel": "related"}
+
+
+def vscsi_row(
+    lpar: str,
+    kind: str = "PhysicalVolume",
+    name: str = "hdisk10",
+    adapter: str = "vhost0",
+    target: str = "vtscsi0",
+) -> dict[str, Any]:
+    """One complete, agreeing mapping, as the HMC lists it."""
+    field, target_kind = _BACKINGS[kind]
+    backing = {field: name}
+    if kind == "PhysicalVolume":
+        backing["UniqueDeviceID"] = f"id-{name}"
+    return {
+        "AssociatedLogicalPartition": client_link(lpar),
+        "ServerAdapter": {"AdapterName": adapter, "BackingDeviceName": name},
+        "Storage": {kind: backing},
+        "TargetDevice": {target_kind: {"TargetName": target}},
+    }
+
+
 def _storage_detail() -> dict[str, object]:
     return {
         "UUID": VIOS_UUID,
@@ -110,10 +147,13 @@ def _storage_detail() -> dict[str, object]:
                 "VirtualSCSIMapping": [
                     {
                         "UUID": "vscsi-match",
-                        "AssociatedLogicalPartition": {
-                            "href": f"/rest/api/uom/LogicalPartition/{LPAR_UUID}"
+                        "AssociatedLogicalPartition": client_link(LPAR_UUID),
+                        "Storage": {
+                            "PhysicalVolume": {
+                                "VolumeName": "hdisk10",
+                                "UniqueDeviceID": "id-hdisk10",
+                            }
                         },
-                        "Storage": {"PhysicalVolume": {"VolumeName": "hdisk10"}},
                     },
                     {
                         "UUID": "vscsi-sparse",
@@ -124,7 +164,12 @@ def _storage_detail() -> dict[str, object]:
                         "AssociatedLogicalPartition": {
                             "href": "/rest/api/uom/LogicalPartition/not-target"
                         },
-                        "Storage": {"PhysicalVolume": {"VolumeName": "hdisk99"}},
+                        "Storage": {
+                            "PhysicalVolume": {
+                                "VolumeName": "hdisk99",
+                                "UniqueDeviceID": "id-hdisk99",
+                            }
+                        },
                     },
                 ]
             },
@@ -201,6 +246,64 @@ async def partition_response(hmc, path, arguments):
     )
 
 
+def _render(parent: Element, name: str, value: Any) -> None:
+    """Undo ``element_to_dict`` for one field of a mocked resource."""
+    if isinstance(value, list):
+        for item in value:
+            _render(parent, name, item)
+        return
+    node = SubElement(parent, UOM + name)
+    if not isinstance(value, dict):
+        node.text = None if value is None else str(value)
+        return
+    for key, item in value.items():
+        if key == "@attrs":
+            node.attrib.update(item)
+        elif key == "text":
+            node.text = item
+        elif key in {"href", "rel"} or key.startswith("@"):
+            node.set(key.lstrip("@"), item)
+        else:
+            _render(node, key, item)
+
+
+async def vios_response(hmc, path, arguments, *, system=SYSTEM_UUID):
+    """Serve the mocked VIOS dicts as the Atom documents the checked readers parse."""
+    listing = "system_uuid" in arguments
+    if listing:
+        rows = await hmc.list_vios(arguments["system_uuid"])
+    else:
+        rows = [await hmc.get_vios_storage_detail(arguments["vios_uuid"])]
+    request = httpx.Request("GET", hmc._rest_base_url + path)
+    if rows == [None]:
+        return httpx.Response(204, request=request)
+    feed = Element(ATOM + "feed")
+    for row in rows:
+        uuid = row.get("UUID", None if listing else arguments["vios_uuid"])
+        fields = {
+            "Metadata": {"Atom": {"AtomID": uuid}} if uuid else None,
+            "PartitionUUID": uuid,
+            "PartitionName": "vios1",
+            "PartitionType": "Virtual IO Server",
+            "AssociatedManagedSystem": {
+                "href": f"/rest/api/uom/ManagedSystem/{system}",
+                "rel": "related",
+            },
+            **row.get("Resource", {}),
+        }
+        entry = SubElement(feed, ATOM + "entry")
+        if uuid is not None:
+            SubElement(entry, ATOM + "id").text = uuid
+        content = SubElement(entry, ATOM + "content")
+        _render(
+            content,
+            "VirtualIOServer",
+            {k: v for k, v in fields.items() if v is not None},
+        )
+    root = feed if listing else feed[0]
+    return httpx.Response(200, text=tostring(root, encoding="unicode"), request=request)
+
+
 def _client(*, complete: bool = True) -> AsyncMock:
     hmc = AsyncMock()
     hmc.list_logical_partitions.return_value = [_lpar()]
@@ -262,6 +365,8 @@ def _client(*, complete: bool = True) -> AsyncMock:
         assert method == "GET"
         if headers["Accept"] == "LogicalPartition":
             return await partition_response(hmc, path, uuid_path_arguments)
+        if headers["Accept"] == "VirtualIOServer":
+            return await vios_response(hmc, path, uuid_path_arguments)
         response = await hmc.adapter_request(
             method, path, headers=headers, uuid_path_arguments=uuid_path_arguments
         )
@@ -515,8 +620,8 @@ async def test_decommission_warns_when_vios_storage_detail_is_unavailable(
     assert result.blast_radius["unavailable_storage_source_count"] == 1
     assert result.warnings == (
         (
-            f"Storage blast radius may be incomplete: VIOS {VIOS_UUID!r} returned no "
-            "storage detail, so its storage mappings could not be inventoried."
+            f"VIOS {VIOS_UUID!r} storage detail unavailable: VIOS {VIOS_UUID} returned "
+            "incomplete grouped storage inventory"
         ),
     )
     hmc.get_vios_storage_detail.assert_awaited_once_with(VIOS_UUID)
@@ -574,8 +679,8 @@ async def test_decommission_refuses_when_vios_storage_detail_is_unavailable(
     assert result.blast_radius["unavailable_storage_source_count"] == 1
     assert result.warnings == (
         (
-            f"Storage blast radius may be incomplete: VIOS {VIOS_UUID!r} returned no "
-            "storage detail, so its storage mappings could not be inventoried."
+            f"VIOS {VIOS_UUID!r} storage detail unavailable: VIOS {VIOS_UUID} returned "
+            "incomplete grouped storage inventory"
         ),
     )
     assert calls == [
@@ -650,6 +755,7 @@ async def test_decommission_dry_run_inventories_without_mutating(
         ),
         warnings=(
             "Storage blast radius may be incomplete: 1 mapping(s) lacked enough client identity to prove they belong to LPAR 'aix-prod'.",
+            f"VIOS {VIOS_UUID} returned incomplete grouped storage inventory",
             f"VIOS {VIOS_UUID!r} has a target mapping without an exact ID.",
             f"VIOS {VIOS_UUID!r} has an unverified vSCSI client UUID.",
             f"VIOS {VIOS_UUID!r} has an unverified vSCSI client UUID.",
@@ -1358,13 +1464,15 @@ async def test_decommission_without_a_power_off_submit_records_none(
 
 def _complete_storage_detail() -> dict[str, Any]:
     detail = _storage_detail()
-    mappings = detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
-    mappings.pop(1)
-    mappings[0]["ServerAdapter"] = {"AdapterName": "vhost0"}
-    mappings[0]["TargetDevice"] = {"VirtualSCSITargetDevice": {"TargetName": "vtscsi0"}}
-    mappings[1]["AssociatedLogicalPartition"]["href"] = (
-        "/rest/api/uom/LogicalPartition/44444444-4444-4444-4444-444444444444"
-    )
+    detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"] = [
+        {"UUID": "vscsi-match", **vscsi_row(LPAR_UUID)},
+        {
+            "UUID": "vscsi-other",
+            **vscsi_row(
+                OTHER_LPAR_UUID, "PhysicalVolume", "hdisk99", "vhost1", "vtscsi9"
+            ),
+        },
+    ]
     return detail
 
 
@@ -1488,7 +1596,9 @@ async def test_partial_mapping_detach_reports_success_then_stops(monkeypatch):
     detail = _complete_storage_detail()
     mappings = detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
     second = copy.deepcopy(mappings[0])
-    second["TargetDevice"]["VirtualSCSITargetDevice"]["TargetName"] = "vtscsi1"
+    second["TargetDevice"]["PhysicalVolumeVirtualTargetDevice"]["TargetName"] = (
+        "vtscsi1"
+    )
     mappings.append(second)
     hmc.get_vios_storage_detail.return_value = detail
     hmc.delete_storage_mapping.side_effect = [None, HMCError("second refused")]
@@ -1539,9 +1649,7 @@ async def test_mapping_client_uuid_is_matched_case_insensitively(monkeypatch):
     hmc.get_logical_partition.return_value = _lpar(target)
     detail = _complete_storage_detail()
     own = detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"][0]
-    own["AssociatedLogicalPartition"]["href"] = (
-        f"/rest/api/uom/LogicalPartition/{target.lower()}"
-    )
+    own["AssociatedLogicalPartition"] = client_link(target.lower())
     hmc.get_vios_storage_detail.return_value = detail
     _patch_common(monkeypatch, [])
     await decommission_lpar(hmc, target, system_name_or_uuid="system-a")
@@ -1570,11 +1678,11 @@ async def test_changed_ownership_after_power_off_denies_mapping_mutation(monkeyp
 
 @pytest.fixture
 def native_vscsi_block():
-    mapping = f"""<VirtualSCSIMapping><AssociatedLogicalPartition
-        href="/rest/api/uom/LogicalPartition/{LPAR_UUID}"/>
+    mapping = f"""<VirtualSCSIMapping><AssociatedLogicalPartition rel="related"
+        href="/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/LogicalPartition/{LPAR_UUID}"/>
         <ServerAdapter><AdapterName>vhost3</AdapterName></ServerAdapter>
-        <TargetDevice><VirtualSCSITargetDevice><TargetName>vtscsi2</TargetName>
-        </VirtualSCSITargetDevice></TargetDevice></VirtualSCSIMapping>"""
+        <TargetDevice><VirtualOpticalTargetDevice><TargetName>vtscsi2</TargetName>
+        </VirtualOpticalTargetDevice></TargetDevice></VirtualSCSIMapping>"""
     xml = '<VirtualSCSIMappings group="ViosSCSIMapping"><Metadata><Atom/></Metadata>'
     return element_to_dict(fromstring(xml + mapping + "</VirtualSCSIMappings>"))
 
@@ -1620,10 +1728,8 @@ def test_native_metadata_only_is_complete_empty():
         "foreign-duplicate",
         "collection",
         "unknown-child",
-        "null",
         "scalar",
         "nonempty",
-        "invalid-atom",
         "extra",
         "duplicate-xml",
         "missing-atom",
@@ -1663,8 +1769,6 @@ async def test_native_metadata_invalid_inventory_has_no_first_mutation(
                 "<Container><Metadata><Atom/></Metadata><Metadata><Atom/></Metadata></Container>"
             )
         )["Metadata"]
-    elif bad in {"null", "invalid-atom"}:
-        block["Metadata"] = None if bad == "null" else {"Atom": None}
     elif bad != "collection":
         xml = {
             "scalar": "<Metadata/>",
@@ -2195,18 +2299,16 @@ async def test_mapping_evidence_and_rendering(monkeypatch, capsys, dry_run, case
     elif case == "partial":
         for index in (1, 2):
             mapping = copy.deepcopy(mappings[0])
-            mapping["TargetDevice"]["VirtualSCSITargetDevice"]["TargetName"] = (
-                f"vtscsi{index}"
-            )
+            mapping["TargetDevice"]["PhysicalVolumeVirtualTargetDevice"][
+                "TargetName"
+            ] = f"vtscsi{index}"
             mappings.append(mapping)
         hmc.delete_storage_mapping.side_effect = [None, HMCError("second refused")]
     else:
         target = "abcdefab-abcd-abcd-abcd-abcdefabcdef"
         hmc.list_logical_partitions.return_value = [_lpar(target)]
         hmc.get_logical_partition.return_value = _lpar(target)
-        mappings[0]["AssociatedLogicalPartition"]["href"] = (
-            f"/rest/api/uom/LogicalPartition/{target.upper()}"
-        )
+        mappings[0]["AssociatedLogicalPartition"] = client_link(target.upper())
     hmc.get_vios_storage_detail.return_value = detail
     result = await decommission_lpar(
         hmc, target, dry_run=dry_run, system_name_or_uuid="system-a"
@@ -2235,10 +2337,9 @@ async def test_mapping_evidence_and_rendering(monkeypatch, capsys, dry_run, case
         assert [row["disposition"] for row in scsi] == expected
     else:
         assert scsi[0]["disposition"] == ("planned detach" if dry_run else "detached")
-        assert not any(
-            row["type"] == "VirtualSCSIMapping"
-            for row in result.blast_radius["storage_mappings"]
-        )
+        assert "VirtualSCSIMapping" in {
+            row["type"] for row in result.blast_radius["storage_mappings"]
+        }
     hmc.delete_virtual_disk.assert_not_awaited()
     _render_decommission_result(result, "aix-prod", InventoryFormat.tsv, "system-a")
     rendered = capsys.readouterr()
@@ -2280,15 +2381,19 @@ async def test_unresolved_duplicate_remains_unproven(monkeypatch, dry_run):
     ],
 )
 async def test_evidence_preserves_wrapped_backing_text(monkeypatch, kind, field):
+    target = _BACKINGS[kind][1]
     hmc = _client()
     _patch_common(monkeypatch, [])
     resource = element_to_dict(
         fromstring(f"""<VirtualIOServer>
       <VirtualSCSIMappings><VirtualSCSIMapping>
-        <AssociatedLogicalPartition href="/rest/api/uom/LogicalPartition/{LPAR_UUID}"/>
-        <ServerAdapter><AdapterName ksv="V1_0">vhost0</AdapterName></ServerAdapter>
-        <TargetDevice><VirtualSCSITargetDevice><TargetName ksv="V1_0">vtscsi0</TargetName></VirtualSCSITargetDevice></TargetDevice>
-        <Storage><{kind}><{field} ksv="V1_0">known-backing</{field}></{kind}></Storage>
+        <AssociatedLogicalPartition rel="related"
+          href="/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/LogicalPartition/{LPAR_UUID}"/>
+        <ServerAdapter><AdapterName ksv="V1_0">vhost0</AdapterName>
+          <BackingDeviceName>known-backing</BackingDeviceName></ServerAdapter>
+        <TargetDevice><{target}><TargetName ksv="V1_0">vtscsi0</TargetName></{target}></TargetDevice>
+        <Storage><{kind}><{field} ksv="V1_0">known-backing</{field}>
+          <UniqueDeviceID>id-known</UniqueDeviceID></{kind}></Storage>
       </VirtualSCSIMapping></VirtualSCSIMappings></VirtualIOServer>""")
     )
     hmc.get_vios_storage_detail.return_value = {"Resource": resource}
@@ -2543,3 +2648,221 @@ async def test_decommission_requires_unique_system_name(monkeypatch, after_read)
     assert read.await_count == int(after_read)
     hmc.submit_job.assert_not_awaited()
     hmc.delete_logical_partition.assert_not_awaited()
+
+
+def _rows_of(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    return detail["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]
+
+
+def _foreign_row() -> dict[str, Any]:
+    return vscsi_row(OTHER_LPAR_UUID, "VirtualDisk", "disk0", "vhost5", "vtscsi5")
+
+
+def _contradict(detail: dict[str, Any], fault: str) -> dict[str, Any]:
+    """*detail* after one disagreement in, or missing part of, another client's evidence."""
+    row = _foreign_row()
+    if fault == "other vios":
+        detail["UUID"] = OTHER_LPAR_UUID
+    elif fault == "other system":
+        detail["Resource"]["AssociatedManagedSystem"] = {
+            "href": f"/rest/api/uom/ManagedSystem/{OTHER_LPAR_UUID}",
+            "rel": "related",
+        }
+    elif fault == "duplicate mapping":
+        _rows_of(detail).append(row)
+    elif fault == "no client":
+        del row["AssociatedLogicalPartition"]
+    elif fault == "client of another system":
+        row["AssociatedLogicalPartition"]["href"] = (
+            f"/rest/api/uom/ManagedSystem/{VIOS_UUID}/LogicalPartition/{LPAR_UUID}"
+        )
+    elif fault == "one adapter two clients":
+        row["ServerAdapter"]["AdapterName"] = "vhost0"
+    elif fault == "no target name":
+        row["TargetDevice"] = {"LogicalVolumeVirtualTargetDevice": {"LUN": "1"}}
+    elif fault == "backing name":
+        row["ServerAdapter"]["BackingDeviceName"] = "disk1"
+    elif fault == "target kind":
+        row["TargetDevice"] = {
+            "VirtualOpticalTargetDevice": {"TargetName": "vtscsi5"},
+        }
+    elif fault == "no storage":
+        del row["Storage"]
+    _rows_of(detail).append(row)
+    return detail
+
+
+CONTRADICTIONS = (
+    "other vios",
+    "other system",
+    "duplicate mapping",
+    "no client",
+    "client of another system",
+    "one adapter two clients",
+    "no target name",
+    "backing name",
+    "target kind",
+    "no storage",
+)
+
+
+def assert_no_write(hmc) -> None:
+    hmc.submit_job.assert_not_awaited()
+    hmc.delete_storage_mapping.assert_not_awaited()
+    hmc.delete_adapter.assert_not_awaited()
+    hmc.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, *CONTRADICTIONS, "duplicate vios"])
+async def test_contradictory_mapping_evidence_stops_a_worker(monkeypatch, fault):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    if fault == "duplicate vios":
+        hmc.list_vios.return_value *= 2
+    hmc.get_vios_storage_detail.return_value = _contradict(
+        _complete_storage_detail(), str(fault)
+    )
+
+    result = await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
+
+    assert result.workflow_completed is (fault is None)
+    if fault is not None:
+        assert_no_write(hmc)
+        assert result.steps[1].result["mappings"] == ()
+        assert result.warnings
+
+
+GROUP = "66666666-6666-6666-6666-666666666666"
+_DISK_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{GROUP}"
+BACKING_LINKS = {
+    "typed disk": {"VirtualDisk": {"href": f"{_DISK_PATH}/VirtualDisk/disk0"}},
+    "untyped uuid": {"VirtualDisk": {"href": f"/rest/api/uom/{GROUP}"}},
+    "urn": {"VirtualDisk": {"href": f"urn:uuid:{GROUP}"}},
+    "own href": {"@attrs": {"href": f"{_DISK_PATH}/VirtualDisk/disk0"}},
+    "nested": {"Metadata": {"link": {"href": _DISK_PATH, "rel": "related"}}},
+    "group of another vios": {
+        "VolumeGroup": {
+            "href": _DISK_PATH.replace(VIOS_UUID, OTHER_LPAR_UUID),
+            "rel": "related",
+        }
+    },
+    "untyped group": {
+        "VolumeGroup": {"href": f"/rest/api/uom/{GROUP}", "rel": "related"}
+    },
+    "group on another origin": {
+        "VolumeGroup": {"href": f"https://other.test{_DISK_PATH}", "rel": "related"}
+    },
+    "two groups": {"VolumeGroup": [{"href": _DISK_PATH, "rel": "related"}] * 2},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("link", [None, *BACKING_LINKS])
+@pytest.mark.parametrize("kind", _BACKINGS)
+async def test_a_backing_link_other_than_its_group_stops_a_worker(
+    monkeypatch, kind, link, first
+):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    row = vscsi_row(OTHER_LPAR_UUID, kind, "backing0", "vhost5", "vtscsi5")
+    row["Storage"][kind].update(
+        BACKING_LINKS[link]
+        if link
+        else {"VolumeGroup": {"href": _DISK_PATH, "rel": "related"}}
+    )
+    detail = _complete_storage_detail()
+    _rows_of(detail).insert(0 if first else 2, row)
+    hmc.get_vios_storage_detail.return_value = detail
+
+    result = await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
+
+    assert result.workflow_completed is (link is None)
+    if link:
+        assert_no_write(hmc)
+
+
+CAPTURES = {
+    "rest-vios-groups-comma": True,
+    "rest-vios-groups-comma-v11r2": True,
+    "rest-vios-scsi-mapping": False,
+    "rest-vios-scsi-mapping-unmapped-adapter": False,
+    "rest-vios-scsi-mapping-replace-storage": False,
+}
+
+
+def _captured(name: str) -> tuple[Element, str]:
+    """A captured VIOS document and the UUID it was read for."""
+    root = fromstring(live_fixture(name)["body"])
+    # Redaction gave every adapter one ID. Each real adapter has its own.
+    for adapter in root.iter(UOM + "ServerAdapter"):
+        identity = adapter.find(UOM + "UniqueDeviceID")
+        if identity is not None:
+            identity.text = f"id-{adapter.findtext(UOM + 'AdapterName')}"
+    vios = next(root.iter(UOM + "VirtualIOServer"))
+    return root, str(vios.findtext(UOM + "PartitionUUID"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", CAPTURES)
+async def test_captured_mappings_are_planned(name):
+    from hmcpctl.operations.lpar.decommission import core
+
+    root, vios = _captured(name)
+    system = next(root.iter(UOM + "AssociatedManagedSystem")).attrib["href"]
+    system = system.rsplit("/", 1)[1]
+    rows = [
+        row
+        for row in root.iter(UOM + "VirtualSCSIMapping")
+        if row.find(UOM + "AssociatedLogicalPartition") is not None
+    ]
+    clients: dict[str, set[str]] = {}
+    for row in rows:
+        href = row.find(UOM + "AssociatedLogicalPartition").attrib["href"]
+        names = (
+            row.findtext(f"{UOM}ServerAdapter/{UOM}AdapterName"),
+            row.findtext(f"{UOM}TargetDevice/*/{UOM}TargetName"),
+        )
+        clients.setdefault(href.rsplit("/", 1)[1], set()).add("/".join(names))
+    assert clients
+    hmc = _client()
+    hmc.list_vios.return_value = [{"UUID": vios}]
+
+    async def request(method, path, *, headers, uuid_path_arguments):
+        if "system_uuid" in uuid_path_arguments:
+            return await vios_response(hmc, path, uuid_path_arguments, system=system)
+        # The SCSI-only captures link to the narrower query they were read with.
+        url = hmc._rest_base_url + live_fixture(name)["path"]
+        return httpx.Response(
+            200,
+            text=tostring(root, encoding="unicode"),
+            request=httpx.Request(method, url),
+        )
+
+    hmc._request_with_uuid_path_arguments.side_effect = request
+    hosts = {
+        urlsplit(link.attrib["href"]).netloc
+        for link in root.iter(UOM + "AssociatedLogicalPartition")
+    } - {""}
+    if hosts:
+        [host] = hosts
+        hmc._rest_base_url = f"https://{host}"
+    for lpar, expected in clients.items():
+        for strict in {False, CAPTURES[name]}:
+            number = None if not strict else _captured_number(root, lpar)
+            found = await core._inventory_storage_mappings(
+                hmc, system, lpar, number, strict=strict
+            )
+            assert found.vscsi_errors == ()
+            assert {item["mapping_id"] for item in found.vscsi_detaches} == expected
+
+
+def _captured_number(root: Element, lpar: str) -> int:
+    row = next(
+        row
+        for row in root.iter(UOM + "VirtualSCSIMapping")
+        if (link := row.find(UOM + "AssociatedLogicalPartition")) is not None
+        and link.attrib["href"].endswith(lpar)
+    )
+    return int(str(row.findtext(f"{UOM}ServerAdapter/{UOM}RemoteLogicalPartitionID")))

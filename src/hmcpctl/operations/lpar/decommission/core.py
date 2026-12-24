@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any, Protocol
 from urllib.parse import unquote, urljoin, urlsplit
@@ -20,7 +20,11 @@ from hmcpctl.client import inventory as wire
 from hmcpctl.client import mapping_inventory
 from hmcpctl.client._network_links import relation
 from hmcpctl.client.client_contracts import AdapterType
-from hmcpctl.client.client_storage import mapping_lpar_uuid, storage_mapping_id
+from hmcpctl.client.client_storage import (
+    _mapping_targets_lpar,
+    mapping_lpar_uuid,
+    storage_mapping_id,
+)
 from hmcpctl.client.core import HMCClient
 from hmcpctl.client.volume_group_inventory import _check_links
 from hmcpctl.client.volume_group_lifecycle import parent_system
@@ -108,8 +112,13 @@ class _Direct:
 
 def unmap_key(vios_uuid: str, mapping_id: str) -> str:
     """The effect key of one mapping detach; a mapping id is not a valid key itself."""
-    digest = hashlib.sha256(f"{vios_uuid.lower()}|{mapping_id}".encode()).hexdigest()
-    return f"unmap.{digest[:16]}"
+    identity = f"{resource_uuid_key(vios_uuid)}|{mapping_id}"
+    return f"unmap.{hashlib.sha256(identity.encode()).hexdigest()[:16]}"
+
+
+def unmap_target(vios_uuid: str, mapping_id: str) -> str:
+    """The effect target of one mapping detach."""
+    return f"vios:{resource_uuid_key(vios_uuid)}/mapping:{mapping_id}"
 
 
 def adapter_key(adapter_uuid: str) -> str:
@@ -123,6 +132,16 @@ def adapter_target(lpar_uuid: str, adapter: DecommissionAdapterRecord) -> str:
     return f"lpar:{parent}/{adapter['type']}:{uuid}"
 
 
+class _Recorded(Protocol):
+    def recorded(self, key: str) -> EffectRecord | None: ...
+
+
+def relisted(journal: _Recorded, vios_uuid: str, mapping_id: str) -> bool:
+    """Whether a mapping still listed for its client is recorded as removed (ADR 0553)."""
+    effect = journal.recorded(unmap_key(vios_uuid, mapping_id))
+    return effect is not None and effect.status == "applied"
+
+
 class _StepFailed(Exception):
     """A write whose step reported an error: raised so its effect settles uncertain."""
 
@@ -134,6 +153,17 @@ class _StepFailed(Exception):
 class _VScsiDetach(TypedDict):
     vios_uuid: str
     mapping_id: str
+
+
+def _clientless(mapping: Mapping[str, Any]) -> bool:
+    """A server adapter that serves no client: listed as a mapping, but not one."""
+    fields = {key for key in mapping if not key.startswith("@")} - {"Metadata"}
+    adapter = mapping.get("ServerAdapter")
+    return (
+        fields == {"ServerAdapter"}
+        and isinstance(adapter, dict)
+        and not leaf_text(adapter.get("BackingDeviceName"))
+    )
 
 
 def _vscsi_detach_inventory(
@@ -164,6 +194,8 @@ def _vscsi_detach_inventory(
         if not isinstance(item, dict):
             errors.append(f"VIOS {vios_uuid!r} has a malformed vSCSI mapping.")
             continue
+        if _clientless(item):
+            continue
         client = mapping_lpar_uuid(item)
         identity = storage_mapping_id(item)
         if identity is not None:
@@ -171,7 +203,7 @@ def _vscsi_detach_inventory(
         if client is None or not is_uuid(client):
             errors.append(f"VIOS {vios_uuid!r} has an unverified vSCSI client UUID.")
             continue
-        if client.casefold() != lpar_uuid.casefold():
+        if not _mapping_targets_lpar(item, lpar_uuid):
             continue
         if identity is None:
             errors.append(
@@ -329,15 +361,6 @@ def _records(container: Any, singular: str) -> tuple[dict[str, Any], ...]:
     return ()
 
 
-def _extract_target_uuid(link: Any) -> str | None:
-    if isinstance(link, dict):
-        href = link.get("href") or link.get("link")
-        return _extract_target_uuid(href)
-    if not isinstance(link, str) or "/LogicalPartition/" not in link:
-        return None
-    return link.rsplit("/LogicalPartition/", 1)[-1].strip("/") or None
-
-
 def _children_matching_uuid(
     children: list[dict[str, Any]], lpar_name_or_uuid: str
 ) -> list[dict[str, Any]]:
@@ -387,9 +410,8 @@ def _ambiguous_name_error(
 def _mapping_matches_target(
     mapping: dict[str, Any], lpar_uuid: str, partition_id: str | None
 ) -> bool | None:
-    link_uuid = _extract_target_uuid(mapping.get("AssociatedLogicalPartition"))
-    if link_uuid is not None:
-        return link_uuid == lpar_uuid
+    if mapping_lpar_uuid(mapping) is not None:
+        return _mapping_targets_lpar(mapping, lpar_uuid)
 
     candidate_ids = (
         _text(mapping.get("AssociatedLogicalPartitionID")),
@@ -747,7 +769,9 @@ def collect_storage_records(
             matches = _mapping_matches_target(mapping, lpar_uuid, partition_id_text)
             if matches is True:
                 storage_mappings.append(_mapping_record(mapping, vios_uuid, item_name))
-            elif matches is None:
+            elif matches is None and not (
+                item_name == "VirtualSCSIMapping" and _clientless(mapping)
+            ):
                 unresolved += 1
     return tuple(storage_mappings), unresolved
 
@@ -802,9 +826,9 @@ def _mapping_evidence(
             client = mapping_lpar_uuid(mapping)
             valid_client = client is not None and is_uuid(client)
             matches = _mapping_matches_target(mapping, lpar_uuid, partition_id)
-            if valid_client:
-                matches = client.casefold() == lpar_uuid.casefold()
             scsi = kind == "VirtualSCSIMapping"
+            if scsi and matches is not True and _clientless(mapping):
+                continue
             if matches is False and (valid_client or not scsi):
                 continue
             observed_uuid = _text(leaf_text(mapping.get("UUID")))
@@ -861,15 +885,24 @@ def _unavailable_evidence(vios_uuid: str, name: str, reason: str) -> dict[str, s
     }
 
 
+async def checked_sources(
+    hmc: HMCClient, system_uuid: str, *, require_body: bool
+) -> list[dict[str, Any]]:
+    """The system's VIOSes, from the listing that refuses a duplicate."""
+    from hmcpctl._api_inventory import _partitions
+
+    rows = await _partitions(
+        hmc, system_uuid, "VirtualIOServer", require_body=require_body
+    )
+    return [dict(row.raw) for row, _ in rows]
+
+
 async def inventory_sources(
     hmc: HMCClient, system_uuid: str, *, strict: bool
 ) -> list[dict[str, Any]]:
     if not strict:
         return await hmc.list_vios(system_uuid)
-    from hmcpctl._api_inventory import _partitions
-
-    rows = await _partitions(hmc, system_uuid, "VirtualIOServer", require_body=True)
-    return [dict(row.raw) for row, _ in rows]
+    return await checked_sources(hmc, system_uuid, require_body=True)
 
 
 def _check_fc_clients(
@@ -910,16 +943,88 @@ def _check_fc_clients(
             mapping_inventory._claim(numbers, client, client_id)
 
 
-async def checked_storage_detail(
-    hmc: HMCClient,
-    system_uuid: str,
-    vios_uuid: str,
-    lpar_uuid: str,
-    partition_id: int | None,
-    *,
-    require_clients: bool = False,
-) -> dict[str, Any]:
-    """Check grouped identity, completeness and remote ownership before filtering."""
+def _check_backing_links(rows: list[Element], request: str) -> None:
+    """A backing may link only to its volume group; ``_checked_rows`` binds it to the VIOS."""
+    for row in rows:
+        for storage in row.findall(_UOM + "Storage"):
+            groups = storage.findall(f"*/{_UOM}VolumeGroup")
+            if any("href" in n.attrib and n not in groups for n in storage.iter()):
+                raise ValueError("Unexpected link in mapping storage")
+            for group in groups:
+                mapping_inventory._reference(group.get("href"), request, "")
+
+
+def _check_groups(resource: Mapping[str, Any]) -> None:
+    for block, kind in _STORAGE_MAPPING_TYPES:
+        collection = resource.get(block)
+        if collection == "":
+            continue
+        if not isinstance(collection, dict) or any(
+            key not in (kind, "Metadata") and not key.startswith("@")
+            for key in collection
+        ):
+            raise ValueError("missing or malformed group")
+        if kind in collection:
+            value = collection[kind]
+            if not all(
+                isinstance(row, dict)
+                for row in (value if isinstance(value, list) else [value])
+            ):
+                raise ValueError("malformed mapping")
+
+
+def _refused(vios_uuid: str) -> str:
+    return f"VIOS {vios_uuid} returned incomplete grouped storage inventory"
+
+
+@dataclass(frozen=True, slots=True)
+class _GroupedDetail:
+    """One VIOS's grouped mappings: its identity is checked, its rows are not yet."""
+
+    vios_uuid: str
+    system: str
+    request: str
+    node: Element
+    entry: dict[str, Any]
+
+    def check(
+        self,
+        lpar_uuid: str,
+        partition_id: int | None,
+        *,
+        require_clients: bool,
+        fibre_channel: bool,
+    ) -> None:
+        selected = resource_uuid_key(lpar_uuid)
+        try:
+            rows = mapping_inventory._rows(self.node)
+            owners = mapping_inventory._check_ownership(rows, self.request, self.system)
+            if require_clients and len(owners) != len(rows):
+                raise ValueError("Unresolved installer SCSI client")
+            _check_backing_links(rows, self.request)
+            if fibre_channel:
+                _check_fc_clients(
+                    self.node, self.request, self.system, selected, partition_id
+                )
+                _check_groups(self.entry["Resource"])
+            mapping_inventory._checked_rows(
+                rows,
+                owners,
+                self.vios_uuid,
+                mapping_inventory._optional(self.node, "PartitionID"),
+                selected=selected,
+                partition_id=partition_id,
+                optical_only=False,
+            )
+        except HMCError as exc:
+            raise HMCError(f"{_refused(self.vios_uuid)}: {exc}") from exc
+        except wire._INVALID as exc:
+            raise HMCError(_refused(self.vios_uuid)) from exc
+
+
+async def _grouped_detail(
+    hmc: HMCClient, system_uuid: str, vios_uuid: str
+) -> _GroupedDetail:
     response = await hmc._request_with_uuid_path_arguments(
         "GET",
         f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping,ViosFCMapping",
@@ -930,49 +1035,33 @@ async def checked_storage_detail(
         [(node, entry)] = wire._observations(
             response, "VirtualIOServer", collection=False
         )
-        resource = entry["Resource"]
-        system = parent_system(resource)
-        if system != system_uuid.lower():
+        system = parent_system(entry["Resource"])
+        if system != resource_uuid_key(system_uuid):
             raise ValueError("unexpected parent")
-        rows = mapping_inventory._rows(node)
-        owners = mapping_inventory._check_ownership(
-            rows, str(response.request.url), system
-        )
-        if require_clients and len(owners) != len(rows):
-            raise ValueError("Unresolved installer SCSI client")
-        _check_fc_clients(
-            node, str(response.request.url), system, lpar_uuid.lower(), partition_id
-        )
-        mapping_inventory._checked_rows(
-            rows,
-            owners,
-            vios_uuid,
-            mapping_inventory._optional(node, "PartitionID"),
-            selected=lpar_uuid.lower(),
-            partition_id=partition_id,
-            optical_only=False,
-        )
-        for block, kind in _STORAGE_MAPPING_TYPES:
-            collection = resource.get(block)
-            if collection == "":
-                continue
-            if not isinstance(collection, dict) or any(
-                key not in (kind, "Metadata") and not key.startswith("@")
-                for key in collection
-            ):
-                raise ValueError("missing or malformed group")
-            if kind in collection:
-                value = collection[kind]
-                if not all(
-                    isinstance(row, dict)
-                    for row in (value if isinstance(value, list) else [value])
-                ):
-                    raise ValueError("malformed mapping")
-        return entry
     except wire._INVALID as exc:
-        raise HMCError(
-            f"VIOS {vios_uuid} returned incomplete grouped storage inventory"
-        ) from exc
+        raise HMCError(_refused(vios_uuid)) from exc
+    return _GroupedDetail(vios_uuid, system, str(response.request.url), node, entry)
+
+
+async def checked_storage_detail(
+    hmc: HMCClient,
+    system_uuid: str,
+    vios_uuid: str,
+    lpar_uuid: str,
+    partition_id: int | None,
+    *,
+    require_clients: bool = False,
+    fibre_channel: bool = True,
+) -> dict[str, Any]:
+    """Check grouped identity, completeness and remote ownership before filtering."""
+    detail = await _grouped_detail(hmc, system_uuid, vios_uuid)
+    detail.check(
+        lpar_uuid,
+        partition_id,
+        require_clients=require_clients,
+        fibre_channel=fibre_channel,
+    )
+    return detail.entry
 
 
 async def _inventory_storage_mappings(
@@ -992,7 +1081,7 @@ async def _inventory_storage_mappings(
     errors: list[str] = []
     partition_id_text = str(partition_id) if partition_id is not None else None
     try:
-        sources = await inventory_sources(hmc, system_uuid, strict=strict)
+        sources = await checked_sources(hmc, system_uuid, require_body=strict)
     except HMCTLSFingerprintError:
         raise
     except HMCError as exc:
@@ -1020,13 +1109,8 @@ async def _inventory_storage_mappings(
             )
             continue
         try:
-            detail = (
-                await checked_storage_detail(
-                    hmc, system_uuid, vios_uuid, lpar_uuid, partition_id
-                )
-                if strict
-                else await hmc.get_vios_storage_detail(vios_uuid)
-            )
+            detail = await _grouped_detail(hmc, system_uuid, vios_uuid)
+            refused = _refusal(detail, lpar_uuid, partition_id, strict=strict)
         except HMCTLSFingerprintError:
             raise
         except HMCError as exc:
@@ -1037,30 +1121,14 @@ async def _inventory_storage_mappings(
                 _unavailable_evidence(vios_uuid, evidence_name, source_warnings[-1])
             )
             continue
-        if detail is None:
-            source_warnings.append(
-                f"Storage blast radius may be incomplete: VIOS {vios_uuid!r} returned "
-                "no storage detail, so its storage mappings could not be inventoried."
-            )
-            evidence.append(
-                _unavailable_evidence(vios_uuid, evidence_name, source_warnings[-1])
-            )
-            continue
-        detail_resource = detail.get("Resource")
-        if not isinstance(detail_resource, dict):
-            source_warnings.append(
-                f"VIOS {vios_uuid!r} returned malformed storage detail."
-            )
-            evidence.append(
-                _unavailable_evidence(vios_uuid, evidence_name, source_warnings[-1])
-            )
-            continue
+        detail_resource = detail.entry["Resource"]
         records, unresolved_count = collect_storage_records(
             detail_resource, vios_uuid, lpar_uuid, partition_id_text
         )
         storage_mappings.extend(records)
         unresolved += unresolved_count
         found, failures = _vscsi_detach_inventory(detail_resource, vios_uuid, lpar_uuid)
+        failures = (*refused, *failures)
         observed = _mapping_evidence(
             detail_resource, vios_uuid, lpar_uuid, partition_id_text
         )
@@ -1069,7 +1137,7 @@ async def _inventory_storage_mappings(
             evidence.append(
                 _unavailable_evidence(vios_uuid, evidence_name, "; ".join(failures))
             )
-        targets.extend(found)
+        targets.extend(() if refused else found)
         errors.extend(failures)
     return _StorageMappingInventory(
         mappings=tuple(storage_mappings),
@@ -1081,6 +1149,21 @@ async def _inventory_storage_mappings(
         vscsi_errors=tuple(source_warnings + errors),
         mapping_evidence=tuple(evidence),
     )
+
+
+def _refusal(
+    detail: _GroupedDetail, lpar_uuid: str, partition_id: int | None, *, strict: bool
+) -> tuple[str, ...]:
+    """Why the rows were refused; a worker still reports what they showed."""
+    try:
+        detail.check(
+            lpar_uuid, partition_id, require_clients=False, fibre_channel=strict
+        )
+    except HMCError as exc:
+        if strict:
+            raise
+        return (str(exc),)
+    return ()
 
 
 def _inventory_warnings(
@@ -1263,6 +1346,24 @@ async def _power_off(
     )
 
 
+def _stop_relisted(inventory: _Inventory, journal: DecommissionJournal) -> _Inventory:
+    """Block teardown on a mapping that came back after its recorded unmap (ADR 0553)."""
+    messages = tuple(
+        f"Mapping {item['mapping_id']} on VIOS {item['vios_uuid']} is recorded as removed "
+        "but is listed again. Inspect it and detach it with hmc_detach_storage_mapping, "
+        "then resume."
+        for item in inventory.vscsi_detaches
+        if relisted(journal, **item)
+    )
+    if not messages:
+        return inventory
+    return replace(
+        inventory,
+        warnings=inventory.warnings + messages,
+        vscsi_inventory_errors=inventory.vscsi_inventory_errors + messages,
+    )
+
+
 async def _detach_storage_mappings(
     hmc: HMCClient, inventory: _Inventory, journal: DecommissionJournal
 ) -> WorkflowStep:
@@ -1274,16 +1375,15 @@ async def _detach_storage_mappings(
                 mapping["vios_uuid"], mapping["mapping_id"], inventory.lpar_uuid
             )
             return {
-                "vios_uuid": mapping["vios_uuid"].lower(),
+                "vios_uuid": resource_uuid_key(mapping["vios_uuid"]),
                 "mapping_id": mapping["mapping_id"],
             }
 
-        vios_uuid = mapping["vios_uuid"].lower()
         try:
             await journal.effect(
-                unmap_key(vios_uuid, mapping["mapping_id"]),
+                unmap_key(**mapping),
                 EFFECT_KINDS["unmap"],
-                f"vios:{vios_uuid}/mapping:{mapping['mapping_id']}",
+                unmap_target(**mapping),
                 unmap,
             )
         except OperationFailed:
@@ -1613,6 +1713,7 @@ async def decommission_lpar(
             steps=_dry_run_steps(inventory),
         )
 
+    inventory = _stop_relisted(inventory, journal)
     if inventory.vscsi_inventory_errors or (
         strict and inventory.unresolved_storage_mapping_count
     ):
