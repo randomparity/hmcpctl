@@ -57,7 +57,7 @@ def history(monkeypatch):
     spec = importlib.util.spec_from_file_location("hardware_history", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     yield module
     forget_script_modules(loaded)

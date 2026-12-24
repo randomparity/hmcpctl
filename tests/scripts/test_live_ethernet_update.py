@@ -103,8 +103,7 @@ def test_generic_recovery_refuses_st69_before_credentials(tmp_path, monkeypatch)
     def reached(*_args, **_kwargs):
         pytest.fail("credentials reached")
 
-    # Generic recovery connects through the runner; arms load profiles directly.
+    # Generic recovery reads credentials through the runner.
     monkeypatch.setattr(live_test_recovery.runner, "_bootstrap_config", reached)
-    monkeypatch.setattr("hmcpctl.config.load_profile", reached)
     with pytest.raises(SystemExit):
         live_test_recovery.main(["--results", str(source)])
