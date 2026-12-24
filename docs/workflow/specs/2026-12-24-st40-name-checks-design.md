@@ -22,9 +22,9 @@ Each cycle then reads its own baseline and stops unless all of these hold:
 
 | Check | Evidence |
 |---|---|
-| Volume group | the configured name is listed, with the UUID the run last resolved for it, and has 1 GiB free |
+| Volume group | the configured name is listed and has 1 GiB free; if the run resolved its UUID earlier, the UUID is the same |
 | Volumes | `lsvg -lv` shows the configured group and every row is readable |
-| Mappings | `network_mappings.read_all` accepts the VIOS, and the public list has the same mapping IDs |
+| Mappings | `network_mappings.read_all` accepts the VIOS, and the public list has the same mapping IDs, leaving out rows without an ID (adapters with no mapping) |
 | Adapters | every row of both listings is readable, no slot repeats, and each mapped server adapter is listed with the same two slots; the test partition's mappings, and only those, name it, and its own listing has the other end |
 | Client | the existing `lssyscfg` row check, unchanged |
 
@@ -42,6 +42,8 @@ because `st42_history.py` and `hardware_matrix.py` compare the exact row sequenc
 
 ### Limits
 
+- The configured name selects the volume group. If ST3 did not resolve it, the first cycle has no
+  earlier UUID to compare.
 - `read_all` refuses a mapping open to any client. ST40 therefore stops before any write on such
   a VIOS.
 - An adapter without a mapping is not compared across the two adapter listings. A partition can
