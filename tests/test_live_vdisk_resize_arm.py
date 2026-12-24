@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sys
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test import config as live_config
 from live_test import observation, runner
 from live_test.arms import storage_lifecycle, storage_resize
+from live_test.artifacts import decode_artifacts
 
 SYSTEM = "sys-R1"
 VIOS = "vios-R1-uuid"
@@ -422,46 +424,63 @@ async def test_a_volume_group_that_changes_after_the_extend_stops_the_delete(
     assert f"in volume group {VG} on VIOS {VIOS}" in _manual(state)[0]["note"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", [None, "failed", "cut-row"])
-async def test_a_restored_name_that_may_exist_stops_the_arm(monkeypatch, fault):
-    state, hmc = _state(monkeypatch, repository_resize_gib=11)
-    state.artifacts.storage_disk_name = RUN_DISK
-    if fault:
-        hmc.listing_faults = {1: fault}
-    else:
-        hmc.volumes[RUN_DISK] = 51200
-
-    await _run(state)
-
-    assert _mutations(hmc) == []
+def _assert_kept_and_stopped(state, hmc) -> None:
+    """The restored name stays, nothing is sent, and the one row says what to do."""
+    assert hmc.calls == []
     assert state.artifacts.storage_disk_name == RUN_DISK
     (note,) = _skips(state)
     assert "inspect only" in note
-    assert "remove it" not in note
+    assert "delete-disk" not in note
+    assert "move aside" in note
+    assert "test-results-vdisk-resize.json" in note
+    assert "repository is not grown" in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["same", "other-vios", "other-group"])
+async def test_a_rerun_keeps_the_name_of_an_unresolved_disk(monkeypatch, target):
+    first, left = _state(monkeypatch)
+    _fix_run_disk_name(monkeypatch)
+    left.listing_faults = {POST_CREATE: "failed"}
+    await _run(first)
+    assert RUN_DISK in left.volumes
+
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    saved = json.loads(json.dumps(asdict(first.artifacts)))
+    state.artifacts = decode_artifacts(saved)
+    if target == "same":
+        hmc.volumes = left.volumes
+    elif target == "other-vios":
+        state.artifacts.vios_uuid = "vios-R2-uuid"
+        state.artifacts.vios_partition_id = 4
+    else:
+        state.config = replace(state.config, vdisk_volume_group_name="vg-R2")
+        hmc.group = "vg-R2"
+
+    await _run(state)
+
+    _assert_kept_and_stopped(state, hmc)
+
+
+@pytest.mark.asyncio
+async def test_a_restored_name_is_kept_when_the_disk_is_gone(monkeypatch):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
+    state.artifacts.storage_disk_name = RUN_DISK
+
+    await _run(state)
+
+    _assert_kept_and_stopped(state, hmc)
 
 
 @pytest.mark.asyncio
 async def test_a_restored_name_is_escaped_in_the_advice(monkeypatch):
-    state, hmc = _state(monkeypatch)
+    state, _ = _state(monkeypatch)
     state.artifacts.storage_disk_name = "hpctl\n\x1b[2Kforged"
-    hmc.listing_faults = {1: "failed"}
 
     await _run(state)
 
     (note,) = _skips(state)
     assert note.isprintable()
-
-
-@pytest.mark.asyncio
-async def test_a_restored_name_that_is_gone_is_cleared(monkeypatch):
-    state, _ = _state(monkeypatch)
-    state.artifacts.storage_disk_name = RUN_DISK
-
-    await _run(state)
-
-    assert _observation(state, "storage.extend_disk")["result"] == "passed"
-    assert state.artifacts.storage_disk_name is None
 
 
 @pytest.mark.asyncio

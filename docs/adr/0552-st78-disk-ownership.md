@@ -42,6 +42,13 @@ only well-formed, distinct rows.
   removes it after inspection. Recovery still finds it by its name prefix.
 - A clean refusal also ends in an inspection row. The next run that restores the name
   clears it once a complete listing lacks it.
+
+  > **Amended by #2464** (2026-12-24). **"The next run that restores the name clears it once
+  > a complete listing lacks it" no longer holds.** The listing can be from another VIOS or
+  > volume group than the one that received the create. A later run that restores the name
+  > keeps it and stops, whatever a listing shows. The operator inspects, then moves the saved
+  > results file aside before a rerun, even when no disk exists.
+
 - A failed deletion of a proven disk also stops the arm and no longer suggests a command.
 - One row the shared check cannot read, even an operator's own volume, makes ST78 skip.
   Recovery already reports the same listing as unreadable.

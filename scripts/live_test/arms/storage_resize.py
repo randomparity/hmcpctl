@@ -43,6 +43,13 @@ REPOSITORY_SCENARIO = "st78-repository-resize"
 LABEL = "vdisk resize"
 DISK_SIZE_MIB = 1024
 DISK_TARGET_GIB = 2
+#: How the operator leaves the kept state; docs/live-testing.md uses the same words.
+RESTORED_NAME_EXIT = (
+    "after you inspect the volume group and resolve the volume, move aside every saved "
+    "results file that holds the name before you rerun: test-results-vdisk-resize.json, "
+    "and test-results-vmedia.json or test-results-round2.json, which the runner reads "
+    "when the first is absent"
+)
 #: The ``LPs: <n>  PPs: <n>`` line; ``STALE PPs:`` sits on the next line. The size is
 #: the LP count: a mirrored (``COPIES: 2``) volume holds two PPs per LP.
 _PARTITIONS = re.compile(r"^LPs:\s+([0-9]{1,9})\s+PPs:\s+[0-9]{1,9}\b", re.MULTILINE)
@@ -121,20 +128,21 @@ class _Resize(_Scenario):
             "scripts/live_test_recovery.py, and verify who created it before any change"
         )
 
-    async def clear_restored(self) -> bool:
-        """Whether no disk is pending; a restored name is cleared when it is gone."""
+    def restored_disk_pending(self) -> bool:
+        """Whether an earlier run left a disk name; the name is kept and the arm stops.
+
+        No listing clears it: this run may read another VIOS or volume group than the
+        one that received the create.
+        """
         name = self.artifacts.storage_disk_name
         if name is None:
-            return True
-        volumes = await self.volumes("restored run disk")
-        if volumes is not None and name not in volumes:
-            self.forget(name)
-            return True
+            return False
         self.skip(
-            f"the volume {name!r} an earlier invocation recorded may still exist; "
-            f"{self.delete_command(name)}"
+            f"an earlier run may have created the disk {name!r}, maybe on another VIOS "
+            "or volume group, so no disk is created and the repository is not grown; "
+            f"{self.delete_command(name)}; {RESTORED_NAME_EXIT}"
         )
-        return False
+        return True
 
     async def disk(self) -> None:
         free = await self.free_mib("baseline")
@@ -341,7 +349,7 @@ async def exercise_vdisk_resize(client: Client, state: RunState) -> None:
     if vios_id is None:
         return
     resize = _Resize(client, state, vios_id)
-    if not await resize.clear_restored():
+    if resize.restored_disk_pending():
         return
     await resize.disk()
     target = state.config.repository_resize_gib
