@@ -15,6 +15,7 @@ from hmcpctl._operator_file import MissingOperatorFile, read_operator_bytes
 from hmcpctl.config import ConfigDocument
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 
+from . import network_target
 from .config_values import convert_values, validate_values
 
 if TYPE_CHECKING:
@@ -317,6 +318,9 @@ class LiveTestConfig:
     placement_memory_mib: int = 3072
     vlan_range_start: int = 3100
     vlan_range_end: int = 3199
+    #: The one HMC, system, partition, switch and VLAN approved for ST9, as JSON;
+    #: empty leaves ST9 to choose (#2498).
+    network_target_json: str = ""
 
     def iso_bind_address(self) -> str:
         """Resolve the specific IPv4 address the ISO HTTP server will bind."""
@@ -420,6 +424,7 @@ class LiveTestConfig:
         "LIVE_TEST_SYSTEM_PROFILE_ACTIVATION_ACTION": "system_profile_activation_action",
         "LIVE_TEST_SYSTEM_PROFILE_CONTINUE_ON_ERROR": "system_profile_continue_on_error",
         "LIVE_TEST_SYSTEM_PROFILE_OWNERSHIP_OVERRIDE": "system_profile_ownership_override",
+        network_target.SETTING: "network_target_json",
         "LIVE_TEST_DLPAR_FIXTURE": "dlpar_fixture",
         "LIVE_TEST_NETBOOT_FIXTURE": "netboot_fixture",
         "LIVE_TEST_NATIVE_BOOT_MAC": "native_boot_mac",
@@ -507,6 +512,10 @@ class LiveTestConfig:
             raise ValueError("invalid live-test configuration: " + ", ".join(errors))
         parsed = convert_values(values, cls._CONFIG_FIELDS, cls._OPTIONAL_CONFIG_FIELDS)
         validate_values(parsed, cls._CONFIG_FIELDS)
+        try:
+            network_target.configured(parsed.get("network_target_json", ""))
+        except ValueError as error:
+            raise LiveInputError(f"invalid live-test configuration: {error}") from None
         return cls(**parsed)
 
 
@@ -584,6 +593,7 @@ def decode_saved_config(value: Any) -> LiveTestConfig:
         "system_profile_activation_action",
         "system_profile_continue_on_error",
         "system_profile_ownership_override",
+        "network_target_json",
         "dlpar_fixture",
         "netboot_fixture",
         "native_boot_mac",

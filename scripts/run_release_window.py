@@ -23,7 +23,15 @@ from typing import Any
 import hardware_matrix
 import live_test_preflight as preflight
 from capability_evidence import schema as capability_schema
-from live_test import baseline, cli, evidence, private_files, profile_evidence, runner
+from live_test import (
+    baseline,
+    cli,
+    evidence,
+    network_target,
+    private_files,
+    profile_evidence,
+    runner,
+)
 from live_test import config as live_config
 from live_test.arms import partition_profiles, product_netboot, running_guest
 from live_test.arms.storage_lifecycle import CORE_GROUP, CORE_RESULT
@@ -262,6 +270,12 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             raise WindowError("configure the normal runner HMC environment first")
         require_observation_configuration()
         config = live_config.LiveTestConfig.from_env_file()
+        if "network" in selected and config.network_target_json:
+            # `main` prints only this type's text. #2395 will use the target instead.
+            raise live_config.LiveInputError(
+                f"Remove {network_target.SETTING} from .env: a release window does not "
+                "use the approved network target yet"
+            )
         hmc = HMCConfig()
         verdicts = [
             preflight._lpar_config_verdict(config, guest=True)
