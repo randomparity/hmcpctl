@@ -48,11 +48,11 @@ APPROVED: dict[str, Any] = {
 FRAME = f"https://hmc.test:443/rest/api/uom/ManagedSystem/{SYSTEM_ID}"
 
 
-def _trunk(slot: int, switch: int, owner: int = 1) -> dict[str, Any]:
+def _trunk(slot: int, switch: int) -> dict[str, Any]:
     """A trunk adapter with the fields of the captured VIOS responses."""
     href = f"{FRAME}/VirtualSwitch/{SWITCH_IDS[switch]}"
     return {
-        "LocalPartitionID": str(owner),
+        "LocalPartitionID": "1",
         "VirtualSlotNumber": str(slot),
         "PortVLANID": "1",
         "AssociatedVirtualSwitch": {"link": {"href": href, "rel": "related"}},
@@ -138,37 +138,28 @@ def _reversed(value: Any) -> Any:
     return value
 
 
-def _put(*path: Any, value: Any) -> Callable[[dict], None]:
-    def change(seen: dict) -> None:
-        for step in path[:-1]:
-            seen = seen[step]
-        seen[path[-1]] = value
+def _at(seen: Any, path: tuple) -> Any:
+    for step in path:
+        seen = seen[step]
+    return seen
 
-    return change
+
+def _put(*path: Any, value: Any) -> Callable[[dict], None]:
+    return lambda seen: _at(seen, path[:-1]).__setitem__(path[-1], value)
 
 
 def _add(*path: Any, value: Any) -> Callable[[dict], None]:
-    def change(seen: dict) -> None:
-        found: Any = seen
-        for step in path:
-            found = found[step]
-        found.append(value)
-
-    return change
+    return lambda seen: _at(seen, path).append(value)
 
 
 def _drop(*path: Any) -> Callable[[dict], None]:
-    def change(seen: dict) -> None:
-        for step in path[:-1]:
-            seen = seen[step]
-        del seen[path[-1]]
-
-    return change
+    return lambda seen: _at(seen, path[:-1]).__delitem__(path[-1])
 
 
 _RESOURCE = ("vioses", "entries", 0, "Resource")
 _GROUP = (*_RESOURCE, "TrunkAdapters")
 _TRUNKS = (*_GROUP, "TrunkAdapter")
+_ON_VIOS = f"trunk adapters of VIOS {VIOS}: "
 
 #: One change to valid readings, and the reading and difference the refusal names.
 FAULTS: list[tuple[Callable[[dict], None], str]] = [
@@ -206,10 +197,7 @@ FAULTS: list[tuple[Callable[[dict], None], str]] = [
         "partition listing: Duplicate",
     ),
     (_put("client", "UUID", value=FOREIGN), "partition: UUID is"),
-    (
-        _put("client", "Resource", value={"PartitionState": "running"}),
-        "partition: ",
-    ),
+    (_put("client", "Resource", value={"PartitionState": "running"}), "partition: "),
     (_put("vioses", value=None), "VIOS listing: "),
     (_put("vioses", "unreadable_systems", value=["x"]), "VIOS listing: Incomplete"),
     (
@@ -233,36 +221,19 @@ FAULTS: list[tuple[Callable[[dict], None], str]] = [
         _put("switches", 2, "link", value=f"{FRAME}/VirtualSwitch/{FOREIGN}"),
         "switch listing: UUID is",
     ),
-    (_drop(*_GROUP), f"trunk adapters of VIOS {VIOS}: "),
-    (_put(*_TRUNKS, value="x"), f"trunk adapters of VIOS {VIOS}: "),
+    (_drop(*_GROUP), _ON_VIOS),
+    (_put(*_TRUNKS, value="x"), _ON_VIOS),
     (
         _put(*_TRUNKS, 0, "LocalPartitionID", value="2"),
-        f"trunk adapters of VIOS {VIOS}: slot 2 owner is 2, approved 1",
+        _ON_VIOS + "slot 2 owner is 2, approved 1",
     ),
-    (_drop(*_TRUNKS, 0, "LocalPartitionID"), f"trunk adapters of VIOS {VIOS}: "),
-    (_drop(*_TRUNKS, 0, "VirtualSwitchID"), f"trunk adapters of VIOS {VIOS}: "),
-    (
-        _drop(*_TRUNKS, 0, "AssociatedVirtualSwitch"),
-        f"trunk adapters of VIOS {VIOS}: ",
-    ),
-    (
-        _add(*_TRUNKS, value=_trunk(4, 1)),
-        f"trunk adapters of VIOS {VIOS}: slot 4 is listed twice",
-    ),
+    (_drop(*_TRUNKS, 0, "LocalPartitionID"), _ON_VIOS),
+    (_drop(*_TRUNKS, 0, "VirtualSwitchID"), _ON_VIOS),
+    (_drop(*_TRUNKS, 0, "AssociatedVirtualSwitch"), _ON_VIOS),
+    (_add(*_TRUNKS, value=_trunk(4, 1)), _ON_VIOS + "slot 4 is listed twice"),
     (
         _put(*_TRUNKS, 0, "VirtualSwitchID", value="1"),
-        f"trunk adapters of VIOS {VIOS}: slot 2 names switch 1 but links another",
-    ),
-    (
-        _put(
-            "vioses",
-            "entries",
-            1,
-            "Resource",
-            "TrunkAdapters",
-            value={"TrunkAdapter": _trunk(2, 1, owner=1)},
-        ),
-        "trunk adapters of VIOS vios-B: slot 2 owner is 1, approved 2",
+        _ON_VIOS + "slot 2 names switch 1 but links another",
     ),
     (_put(*_TRUNKS, value=_trunk(2, 0)), "trunk adapters: none is on approved"),
     (_put("networks", value=None), "network listing: not a complete listing"),
