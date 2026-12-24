@@ -141,7 +141,9 @@ def _storage_detail() -> dict[str, object]:
     }
 
 
-def _adapter_feed(adapter_type: str, adapters: list[dict[str, object]]) -> str:
+def _adapter_feed(
+    adapter_type: str, adapters: list[dict[str, object]], parent: str = LPAR_UUID
+) -> str:
     # Constructed/anonymized from captured collection200 Atom wrappers: metadata,
     # native uom:etag and one typed resource. Empty204 is tested separately.
     atom = "{http://www.w3.org/2005/Atom}"
@@ -149,7 +151,12 @@ def _adapter_feed(adapter_type: str, adapters: list[dict[str, object]]) -> str:
     root = Element(atom + "feed")
     SubElement(root, atom + "id").text = "urn:uuid:" + LPAR_UUID
     SubElement(root, atom + "updated").text = "2026-10-09T00:00:00Z"
-    SubElement(root, atom + "link", rel="SELF", href="https://hmc.example.test/feed")
+    SubElement(
+        root,
+        atom + "link",
+        rel="SELF",
+        href=f"https://hmc.test/rest/api/uom/LogicalPartition/{parent}/{adapter_type}",
+    )
     SubElement(root, atom + "generator").text = "synthetic"
     for adapter in adapters:
         entry = SubElement(root, atom + "entry")
@@ -245,8 +252,9 @@ def _client(*, complete: bool = True) -> AsyncMock:
         }
         kind = path.rsplit("/", 1)[1]
         assert headers == {"Accept": kind}
-        entries = await hmc.list_adapters(uuid_path_arguments["parent_uuid"], kind)
-        return httpx.Response(200, text=_adapter_feed(kind, entries))
+        parent = uuid_path_arguments["parent_uuid"]
+        entries = await hmc.list_adapters(parent, kind)
+        return httpx.Response(200, text=_adapter_feed(kind, entries, parent))
 
     hmc.adapter_request.side_effect = adapter_request
 
@@ -254,9 +262,11 @@ def _client(*, complete: bool = True) -> AsyncMock:
         assert method == "GET"
         if headers["Accept"] == "LogicalPartition":
             return await partition_response(hmc, path, uuid_path_arguments)
-        return await hmc.adapter_request(
+        response = await hmc.adapter_request(
             method, path, headers=headers, uuid_path_arguments=uuid_path_arguments
         )
+        response.request = httpx.Request(method, hmc._rest_base_url + path)
+        return response
 
     hmc._request_with_uuid_path_arguments.side_effect = request
     hmc.list_vios.return_value = [
@@ -1929,6 +1939,138 @@ async def test_exact_empty_204_adapter_feed_is_complete(monkeypatch):
     assert result.workflow_completed and result.resource_deleted
     assert hmc.adapter_request.await_count == 8
     hmc.delete_adapter.assert_not_awaited()
+
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_UOM = "{http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/}"
+_PARENT = f"/rest/api/uom/LogicalPartition/{LPAR_UUID}"
+_ADAPTER = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"
+_FOREIGN = "99999999-9999-9999-9999-999999999999"
+_NETWORK = f"ClientNetworkAdapter/{_ADAPTER}"
+
+
+def _link(parent, rel, href):
+    return lambda feed: SubElement(
+        feed if parent == "feed" else feed.find(_ATOM + "entry"),
+        _ATOM + "link",
+        rel=rel,
+        href=href,
+    )
+
+
+def _content(path, text):
+    def add(feed):
+        node = feed.find(f"{_ATOM}entry/{_ATOM}content")[0]
+        *parents, field = path.split("/")
+        for tag in parents:
+            node = node.find(_UOM + tag)
+        SubElement(node, _UOM + field).text = text
+
+    return add
+
+
+# Each edits a readable ClientNetworkAdapter feed into one that proves nothing.
+ADAPTER_FAULTS = {
+    **{
+        rel: _link("feed", rel, "/page")
+        for rel in (
+            "NEXT",
+            "prev",
+            "Previous",
+            "http://www.iana.org/assignments/relation/next",
+            "self http://www.iana.org/assignments/relation/previous",
+        )
+    },
+    "entry page": _link("entry", "PREV", "/page"),
+    "feed self parent": _link(
+        "feed", "self", _PARENT.replace(LPAR_UUID, _FOREIGN) + "/ClientNetworkAdapter"
+    ),
+    "feed self kind": _link("feed", "self", _PARENT + "/VirtualNICDedicated"),
+    "feed other parent": _link("feed", "up", _PARENT.replace(LPAR_UUID, _FOREIGN)),
+    "entry self parent": _link(
+        "entry", "SELF", f"{_PARENT.replace(LPAR_UUID, _FOREIGN)}/{_NETWORK}"
+    ),
+    "entry self kind": _link(
+        "entry", "SELF", f"{_PARENT}/VirtualNICDedicated/{_ADAPTER}"
+    ),
+    "entry self uuid": _link(
+        "entry", "SELF", f"{_PARENT}/ClientNetworkAdapter/{_FOREIGN}"
+    ),
+    "entry edit parent": _link(
+        "entry", "edit", f"{_PARENT.replace(LPAR_UUID, _FOREIGN)}/{_NETWORK}"
+    ),
+    "entry edit kind": _link(
+        "entry", "edit", f"{_PARENT}/VirtualNICDedicated/{_ADAPTER}"
+    ),
+    "entry edit uuid": _link(
+        "entry", "edit", f"/rest/api/uom/ClientNetwork%41dapter/{_FOREIGN}"
+    ),
+    "atom id": _content("Metadata/Atom/AtomID", _FOREIGN),
+    "adapter uuid": _content("AdapterUUID", _FOREIGN),
+    "partition number": _content("LocalPartitionID", "8"),
+    "empty resource": lambda feed: feed.find(f"{_ATOM}entry/{_ATOM}content")[0].clear(),
+}
+RESPONSE_FAULTS = {
+    "paged 204": httpx.Response(204, headers={"link": '</page>; rel="next"'}),
+    "empty 200": httpx.Response(200),
+    "204 with body": httpx.Response(204, text="<feed/>"),
+}
+
+
+def edit_adapter_feed(hmc, edit, active=lambda: True):
+    """Rewrite the ClientNetworkAdapter feed that *hmc* serves while *active*."""
+    original = hmc.adapter_request.side_effect
+
+    async def request(method, path, **kwargs):
+        response = await original(method, path, **kwargs)
+        if not active() or not path.endswith("/ClientNetworkAdapter"):
+            return response
+        if edit in RESPONSE_FAULTS:
+            return RESPONSE_FAULTS[edit]
+        feed = fromstring(response.text)
+        (ADAPTER_FAULTS[edit] if isinstance(edit, str) else edit)(feed)
+        return httpx.Response(200, text=tostring(feed, encoding="unicode"))
+
+    hmc.adapter_request.side_effect = request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("fault", [*ADAPTER_FAULTS, *RESPONSE_FAULTS])
+async def test_unproven_adapter_feed_stops_before_detach(monkeypatch, refresh, fault):
+    hmc = _client()
+    _patch_common(monkeypatch, [])
+    edit_adapter_feed(
+        hmc, fault, lambda: not refresh or hmc.delete_storage_mapping.await_count
+    )
+    if refresh:
+        result = await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
+        assert result.steps[2].status == "error"
+        assert "Incomplete ClientNetworkAdapter" in result.steps[2].result["error"]
+        assert result.steps[3].status == "skipped"
+    else:
+        with pytest.raises(
+            (ValueError, HMCError), match="Incomplete ClientNetworkAdapter"
+        ):
+            await decommission_lpar(hmc, LPAR_UUID, system_name_or_uuid="system-a")
+        hmc.delete_storage_mapping.assert_not_awaited()
+    hmc.delete_adapter.assert_not_awaited()
+    hmc.delete_logical_partition.assert_not_awaited()
+
+
+def agreeing_adapter_evidence(feed):
+    """Add every supplied identity in the opposite case to the first entry's ID."""
+    feed.find(f"{_ATOM}entry/{_ATOM}id").text = _ADAPTER.upper()
+    for add in (
+        _content("Metadata/Atom/AtomID", _ADAPTER),
+        _content("AdapterUUID", _ADAPTER.upper()),
+        _content("LocalPartitionID", TARGET_PARTITION_ID),
+        _link("entry", "SELF", f"{_PARENT}/{_NETWORK}"),
+        _link("entry", "edit", f"/rest/api/uom/{_NETWORK.replace('a2', 'A2')}"),
+        _link("entry", "up", _PARENT),
+        _link("feed", "MANAGEMENT_CONSOLE", f"/rest/api/uom/ManagementConsole/{MIXED}"),
+    ):
+        add(feed)
 
 
 @pytest.mark.asyncio
