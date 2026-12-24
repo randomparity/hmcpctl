@@ -24,6 +24,7 @@ _TARGET = (
 )
 _NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _ARM_ROWS = range(23, 29)
+_ASSIGN = "hmc_assign_sriov_logical_port"
 
 
 def applies(document, subtasks) -> bool:
@@ -120,7 +121,9 @@ def _changed(row):
 
 def _assignments(history):
     grades = []
-    assigned = _take(history, 24, "hmc_assign_sriov_logical_port")
+    # A bare label marks a file saved before #2482, whose arm assigned twice.
+    twice = history[0]["tool"] == _ASSIGN
+    assigned = _take(history, 24, _ASSIGN if twice else f"{_ASSIGN} (single)")
     if assigned["status"] == "PASS" and _changed(assigned):
         grades.append((25, "hmc_assign_sriov_logical_port (verified)"))
     checks = [
@@ -134,13 +137,18 @@ def _assignments(history):
     _take(history, 25, "sriov profile readback (informational)", ("PASS",))
     verified = assigned["status"] == "PASS" and "FAIL" not in checks
     removed = _unassign(history, verified)
-    statuses = ("PASS", "FAIL") if removed else ("SKIP",)
-    again = _take(history, 27, "hmc_assign_sriov_logical_port (reassign)", statuses)
-    if again["status"] == "PASS":
-        _take(history, 27, "sriov post-reassign verify")
-        if _changed(again):
-            grades.append((27, "hmc_assign_sriov_logical_port (reassign verified)"))
+    if twice:
+        grades += _reassignment(history, removed)
     return grades
+
+
+def _reassignment(history, removed):
+    statuses = ("PASS", "FAIL") if removed else ("SKIP",)
+    again = _take(history, 27, f"{_ASSIGN} (reassign)", statuses)
+    if again["status"] != "PASS":
+        return []
+    _take(history, 27, "sriov post-reassign verify")
+    return [(27, f"{_ASSIGN} (reassign verified)")] if _changed(again) else []
 
 
 def _unassign(history, verified):
@@ -151,7 +159,9 @@ def _unassign(history, verified):
     profile = _take(history, 26, "sriov post-unassign profile verify")
     _take(history, 26, "sriov post-unassign effective (informational)", ("PASS",))
     if _changed(row):
-        _take(history, 26, "hmc_unassign_sriov_logical_port (verified)")
+        # The arm takes both verdicts from one read, so a listed profile fails both.
+        verdicts = ("PASS", "FAIL") if profile["status"] == "PASS" else ("FAIL",)
+        _take(history, 26, "hmc_unassign_sriov_logical_port (verified)", verdicts)
     return profile["status"] == "PASS"
 
 
