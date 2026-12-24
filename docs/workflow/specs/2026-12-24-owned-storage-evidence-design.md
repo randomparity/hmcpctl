@@ -50,8 +50,7 @@ keys, digests and wire spelling do not change. Offline verification only.
 - C4. `repository_group(hmc, vios_uuid, system_uuid)` returns the group's observed UUID
   spelling. It raises `ValueError` for zero or several repositories, as today, and
   `HMCError` for a malformed repository collection or a contradicting link. Media requests
-  use the observed spelling; targets and identities keep the lowercase key. The install
-  preflight has only a system name, so it passes `None` and gets the raw link check only.
+  use the observed spelling; targets and identities keep the lowercase key.
 - C5. UUIDs are compared through `hmcpctl._resource_uuid`. The six `#2366` rows for
   `decommission/operation.py` and `decommission/storage.py` leave
   `scripts/resource_uuid_sites.tsv`.
@@ -88,15 +87,17 @@ keys, digests and wire spelling do not change. Offline verification only.
     which the HMC may ignore (ADR 0328).
   - A mapping whose backing is of another kind, has a disk's name and has no group link is
     still ignored, as #2434 disclosed.
-- Covered elsewhere — the client readers' own `urlsplit` use (follow-up), final inventory
-  (#2378), device fingerprints (#1889), the general ledger (#2396).
+- Covered elsewhere — final inventory (#2378), device fingerprints (#1889), the general
+  ledger (#2396).
+- Not covered — the client readers still drop control characters when other storage
+  commands use them. This is reported as a follow-up and has no issue yet.
 
 ## Threat model
 
 - Boundaries — existing HMC replies, ledger rows and saved effects. None added or widened.
 - Actors — the HMC is authenticated, but its replies may be partial or inconsistent. A
   ledger row or saved effect may be malformed.
-- Controls — C1 to C3, under the existing XML limits. Errors name the VIOS and group
-  requested, never the refused link.
+- Controls — C1 to C3, under the existing XML limits. Errors never quote the refused
+  link.
 - Outside scope — an HMC that is consistently untruthful, and replacement of the whole
   local store.

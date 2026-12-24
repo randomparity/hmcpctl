@@ -3,8 +3,9 @@
 ## Status
 
 Accepted for [#2435](https://github.com/randomparity/hmcpctl/issues/2435). Amends
-[ADR 0323](0323-decommission-deletes-owned-storage-as-journaled-effects.md) Decision 2 (the
-group read) and Decision 3 (the two delete checks and when a worker's delete is applied).
+[ADR 0323](0323-decommission-deletes-owned-storage-as-journaled-effects.md) Decision 1 (which
+rows make an item `ledgered_elsewhere`), Decision 2 (the group read) and Decision 3 (the two
+delete checks and when a worker's delete is applied).
 
 ## Context
 
