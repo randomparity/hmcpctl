@@ -444,8 +444,12 @@ class FakeHMC:
             entry, atom + "id"
         ).text = f"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa{kinds.index(kind)}"
         content = ET.SubElement(entry, atom + "content")
-        ET.SubElement(content, uom + kind)
-        return httpx.Response(200, text=ET.tostring(root, encoding="unicode"))
+        ET.SubElement(ET.SubElement(content, uom + kind), uom + "AdapterType")
+        return httpx.Response(
+            200,
+            text=ET.tostring(root, encoding="unicode"),
+            request=httpx.Request(method, self._rest_base_url + path),
+        )
 
     async def list_adapters(self, lpar_uuid, adapter_type):
         self._record("list_adapters", lpar_uuid, adapter_type)
