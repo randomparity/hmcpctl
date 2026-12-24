@@ -36,16 +36,31 @@ def test_command_accepts_empty_history(tmp_path: Path) -> None:
     assert result.stdout == "hardware history: 0 validated observations\n"
 
 
+def forget_script_modules(loaded: set[str]) -> None:
+    """Drop modules imported from scripts/ since ``loaded`` was taken."""
+    scripts = f"{SCRIPT.parent}{os.sep}"
+    for name in sorted(set(sys.modules) - loaded, reverse=True):
+        if str(getattr(sys.modules[name], "__file__", "")).startswith(scripts):
+            del sys.modules[name]
+            parent, _, child = name.rpartition(".")
+            if parent in sys.modules:
+                vars(sys.modules[parent]).pop(child, None)
+
+
 @pytest.fixture
-def history():
+def history(monkeypatch):
     import importlib.util
 
+    loaded = set(sys.modules)
+    # validate_provenance imports its sibling hardware_matrix by name.
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
     spec = importlib.util.spec_from_file_location("hardware_history", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
-    return module
+    yield module
+    forget_script_modules(loaded)
 
 
 @pytest.fixture
