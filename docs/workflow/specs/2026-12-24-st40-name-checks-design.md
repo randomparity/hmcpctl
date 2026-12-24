@@ -14,13 +14,14 @@ inside one test arm.
 
 Before anything else, ST40 looks for a saved disk name. If there is one, it keeps the name, sends
 no request at all, and says to inspect only: run the recovery script and verify who created the
-disk. No listing can clear the name. ST40's existing start checks follow.
+disk. No listing can clear the name. The `storage` group restores the name from its results file.
+`storage-core` refuses to start over an old results file, so there the runner stops first. ST40's existing start checks follow.
 
 The mapping read takes the system UUID, VIOS UUID and VIOS partition number as given, so ST40 checks
 them, and the partition UUID, before any other read. The storage runs do not save a system UUID:
 ST0 never looks it up. When none is saved, ST40 gets it with `hmc_get_system` through the existing
-`_discover_system_uuid` helper, which saves it and records no row. That is one more read for each
-run, besides one mapping read for each cycle.
+`_discover_system_uuid` helper, which saves it and records no row. That is one more tool
+call for each run, besides one mapping read for each cycle.
 
 Each cycle then reads its own baseline and stops unless all of these hold:
 
@@ -53,6 +54,7 @@ because `st42_history.py` and `hardware_matrix.py` compare the exact row sequenc
 - An adapter without a mapping is not compared across the two adapter listings. A partition can
   hold leftovers from earlier work, and they do not affect a name. A row whose other end is open
   (`any`) is readable, but cannot match a mapping.
+- The runs do not save the VIOS name, so the test partition's end is matched by its slots alone.
 
 ### Alternatives
 

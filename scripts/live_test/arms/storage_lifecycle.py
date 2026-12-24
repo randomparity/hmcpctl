@@ -5,6 +5,10 @@ it to the test partition, checks that a delete is refused while it is mapped,
 detaches it, and deletes it; then it does the same through `hmc_attach_disk_to_lpar`.
 Every observation of a storage operation is recorded through `record_verified`.
 
+Before each cycle writes, its reads must agree and the new name must be unused in the
+volume group and in every mapping on the VIOS (#2470). A name left by an earlier run
+stops the arm.
+
 The arm only removes the volume it created: its name carries a per-run tag and is
 stored in the run's artifacts before the create. Whether the volume exists is
 always read back through the VIOS's own `lsvg -lv`, never inferred from a call's
@@ -23,13 +27,17 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.documents.native_records import build_filter
-from hmcpctl.resource_identity import is_uuid
+from hmcpctl.errors import HMCError
 
+from .. import network_mappings
 from ..observation import Assertion, CallFailure
 from ..results import field
+from .lpar import _discover_system_uuid
 from .storage import (
     adapter_rows,
+    configured_vg_uuid,
     resolve_configured_volume_group,
     scsi_adapter_listing,
     storage_rows,
@@ -167,12 +175,52 @@ def volume_names(listing: object) -> frozenset[str] | None:
     return frozenset(line.split()[0] for line in lines[header + 1 :])
 
 
+_ADAPTER_ROW = re.compile(r"([0-9]+),(.*),([0-9]+|any)")
+
+
+def _adapter_ends(rows: frozenset[str]) -> dict[tuple[str, str], str] | None:
+    """Adapter rows as (own slot, remote slot) to remote partition name.
+
+    None when a row is unreadable or two rows claim one slot.
+    """
+    found = [_ADAPTER_ROW.fullmatch(row) for row in rows]
+    ends = {(row[1], row[3]): row[2] for row in found if row}
+    return ends if len({slot for slot, _ in ends}) == len(rows) else None
+
+
 @dataclass(frozen=True)
 class _Baseline:
+    vg: str
     free_mib: int
     volumes: frozenset[str]
     mappings: frozenset[tuple[object, ...]]
     adapters: tuple[frozenset[str], frozenset[str]]
+    #: `network_mappings.read_all`'s mappings, which also name pool logical units.
+    inventory: dict[str, dict[str, Any]]
+
+    def names(self) -> set[object]:
+        """Every volume and backing name the reads show, for any client."""
+        return {
+            *self.volumes,
+            *(row[3] for row in self.mappings),
+            *(mapping["name"] for mapping in self.inventory.values()),
+        }
+
+    def agrees(self, client_uuid: str, client_name: str) -> bool:
+        """Whether both mapping reads and both adapter listings match each other."""
+        vios, client = map(_adapter_ends, self.adapters)
+        # The public list has a row with no ID for an adapter that has no mapping.
+        listed = {row[0] for row in self.mappings} - {None}
+        if vios is None or client is None or listed != self.inventory.keys():
+            return False
+        for mapping in self.inventory.values():
+            ends = mapping["server_slot"], mapping["client_slot"]
+            ours = mapping["client"] == resource_uuid_key(client_uuid)
+            if ends not in vios or ours != (vios[ends] == client_name):
+                return False
+            if ours and ends[::-1] not in client:
+                return False
+        return True
 
 
 def _protected_reason(config: LiveTestConfig) -> str:
@@ -266,7 +314,7 @@ class _Scenario:
         self.vg = group.uuid
         return group.free_space_mib
 
-    async def volumes(self, label: str) -> frozenset[str] | None:
+    async def listing(self, label: str) -> object:
         st, listing = self.note(
             "hmc_run_command",
             f"{label} volumes",
@@ -280,7 +328,10 @@ class _Scenario:
                 ),
             ),
         )
-        return volume_names(listing) if st == "PASS" else None
+        return listing if st == "PASS" else None
+
+    async def volumes(self, label: str) -> frozenset[str] | None:
+        return volume_names(await self.listing(label))
 
     async def mappings(self, label: str) -> frozenset[tuple[object, ...]] | None:
         st, data = self.note(
@@ -315,7 +366,18 @@ class _Scenario:
             rows.append(parsed)
         return rows[0], rows[1]
 
+    async def inventory(self) -> dict[str, dict[str, Any]] | None:
+        """Every mapping on the VIOS. No row: saved evidence pins a clean run's rows."""
+        try:
+            read = await network_mappings.read_all(
+                str(self.artifacts.system_uuid), self.vios, self.vios_id
+            )
+        except (HMCError, OSError, ValueError):
+            return None
+        return read["mappings"]
+
     async def baseline(self) -> _Baseline | None:
+        resolved = configured_vg_uuid(self.state)
         free = await self.free_mib("baseline")
         if free is None:
             self.skip(
@@ -327,13 +389,25 @@ class _Scenario:
                 f"{free} MiB free in the volume group < {DISK_SIZE_MIB} MiB (gap)"
             )
             return None
-        volumes = await self.volumes("baseline")
+        if resolved not in (None, self.vg):
+            self.skip("the configured volume group now has another UUID")
+            return None
+        volumes, complete = _selected_volumes(
+            await self.listing("baseline"), self.config.vdisk_volume_group_name
+        )
         mappings = await self.mappings("baseline")
         adapters = await self.adapters("baseline")
-        if volumes is None or mappings is None or adapters is None:
+        inventory = await self.inventory()
+        if not complete or mappings is None or adapters is None or inventory is None:
             self.skip("cannot read the baseline volumes, mappings or adapters")
             return None
-        return _Baseline(free, volumes, mappings, adapters)
+        baseline = _Baseline(
+            self.vg, free, frozenset(volumes), mappings, adapters, inventory
+        )
+        if not baseline.agrees(self.lpar_uuid, self.config.lp3_name):
+            self.skip("the baseline mappings and vSCSI adapters do not agree")
+            return None
+        return baseline
 
     def run_rows(
         self, mappings: frozenset[tuple[object, ...]], name: str
@@ -363,6 +437,17 @@ class _Scenario:
                 "require one matching Not Activated client with resource_config=1"
             )
             raise _Stop("client eligibility unconfirmed")
+
+    def reserve_name(self, baseline: _Baseline) -> str:
+        """Save an unused name before ST40's create request, or stop."""
+        name = f"{DISK_PREFIX}{secrets.token_hex(4)}"
+        if name in baseline.names():
+            self.skip(f"the new disk name {name} is already in use on the VIOS")
+            raise _Stop("disk name in use")
+        self.artifacts.storage_disk_name = name
+        if self.state.checkpoint is not None:
+            self.state.checkpoint()
+        return name
 
     def new_name(self) -> str:
         name = f"{DISK_PREFIX}{secrets.token_hex(4)}"
@@ -493,7 +578,7 @@ class _Lifecycle(_Scenario):
     async def run(self, baseline: _Baseline) -> bool:
         """Run the lifecycle; True when the VIOS is back at its baseline."""
         await self.require_applied()
-        self.name = self.new_name()
+        self.name = self.reserve_name(baseline)
         created = await self.create(baseline)
         if created is None:
             return False
@@ -736,7 +821,7 @@ class _Attach(_Scenario):
 
     async def run(self, baseline: _Baseline) -> None:
         await self.require_applied()
-        name = self.new_name()
+        name = self.reserve_name(baseline)
         st, data = self.note(
             "hmc_attach_disk_to_lpar",
             "run disk",
@@ -815,7 +900,7 @@ class _Attach(_Scenario):
         return same and volumes == baseline.volumes and free == baseline.free_mib
 
 
-def _preconditions(state: RunState) -> int | None:
+async def _preconditions(client: Client, state: RunState) -> int | None:
     """The VIOS partition id when ST40 may start; otherwise SKIP and None."""
     config = state.config
     artifacts = state.artifacts
@@ -823,6 +908,13 @@ def _preconditions(state: RunState) -> int | None:
     def skip(reason: str) -> None:
         state.skip(SUBTASK, "storage lifecycle", reason)
 
+    if artifacts.storage_disk_name is not None:
+        skip(
+            f"an earlier run may have created the disk {artifacts.storage_disk_name!r}, "
+            "so no disk is created; inspect only: run scripts/live_test_recovery.py "
+            "and verify who created the disk before any change"
+        )
+        return None
     vios_id = artifacts.vios_partition_id
     if not artifacts.vios_uuid or type(vios_id) is not int:
         skip("no VIOS UUID and partition id resolved in ST0")
@@ -848,23 +940,12 @@ def _preconditions(state: RunState) -> int | None:
             "(letters, digits, '_', '.', '-')"
         )
         return None
+    await _discover_system_uuid(client, state)
+    identities = (artifacts.system_uuid, artifacts.vios_uuid, artifacts.lp3_uuid)
+    if vios_id < 1 or not all(is_uuid(value or "") for value in identities):
+        skip("the system, VIOS or test partition has no usable identity")
+        return None
     return vios_id
-
-
-async def _clear_restored_disk(scenario: _Scenario) -> bool:
-    """A volume name restored from an earlier document: clear it when gone."""
-    name = scenario.artifacts.storage_disk_name
-    if name is None:
-        return True
-    volumes = await scenario.volumes("restored run disk")
-    if volumes is None or name in volumes:
-        scenario.skip(
-            f"the volume {name!r} an earlier invocation created may still exist; "
-            "run scripts/live_test_recovery.py and remove it first"
-        )
-        return False
-    scenario.forget(name)
-    return True
 
 
 async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
@@ -872,20 +953,22 @@ async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
     if state.group not in (GROUP, CORE_GROUP):
         state.skip(SUBTASK, "storage lifecycle", "runs only in the storage arm")
         return
-    vios_id = _preconditions(state)
+    vios_id = await _preconditions(client, state)
     if vios_id is None:
         return
     lifecycle = _Lifecycle(client, state, vios_id)
-    if not await _clear_restored_disk(lifecycle):
-        return
     try:
         baseline = await lifecycle.baseline()
         if baseline is None or not await lifecycle.run(baseline):
             return
         attach = _Attach(client, state, vios_id)
-        baseline = await attach.baseline()
-        if baseline is not None:
-            await attach.run(baseline)
+        fresh = await attach.baseline()
+        if fresh is None:
+            return
+        if fresh != baseline:
+            attach.skip("the VIOS or test partition changed since the first cycle")
+            return
+        await attach.run(fresh)
     except _Stop as stop:
         print(f"  ⚠  ST40 stopped: {stop}")
 
