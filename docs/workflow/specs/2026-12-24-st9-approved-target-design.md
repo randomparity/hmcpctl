@@ -18,8 +18,8 @@ range. Nothing shows that they, the partition, the system or the HMC were approv
 file to protect. Two other optional settings already hold JSON. The values are identifiers, not
 secrets, and the results file already holds such names.
 
-Loading the configuration refuses a missing, unknown or repeated key, a malformed UUID, a
-negative switch or a VLAN outside 1–4094. The message names the setting and its keys, never the
+Loading the configuration refuses a missing, unknown or repeated key, a value of the wrong JSON
+type, a malformed UUID, a negative switch or a VLAN outside 1–4094. The message names the setting and its keys, never the
 value. An absent or empty setting means no approved target. Older results files decode as before.
 
 The HMC is named by its console UUID because `hmc_get_console_info` reports it whatever address
@@ -29,7 +29,9 @@ or alias the run connects to. The switch is named by its ID because that is what
 
 `scripts/live_test/network_target.py` holds `check(target, readings)`. It does no I/O and takes
 no arm state. `Readings` holds the data of the reads as their tools return it, so a caller only
-passes on what it read. `check` returns nothing, or raises `Refused` with the first difference:
+passes on what it read. `check` returns nothing, or raises `Refused` with the first difference.
+Each message starts with the reading it came from, including when a reused ownership check
+raised the error, and the partition and VIOS listings are told apart:
 
 1. The console UUID is the approved one.
 2. The system reports the approved name and UUID.
@@ -60,14 +62,18 @@ so before today's early skips, so no exercise can write unchecked.
   VLAN round trip, and the storage exercises then run on the approved partition.
 - **Refused:** ST9 records one `network target` failure row with the difference and ends. It
   makes no write and does not try another switch or VLAN. No baseline has been registered, so
-  none is compared. The extra rows use labels recovery does not read, so recovery treats the
-  file as a run that stopped before its first write.
+  none is compared. Recovery does not read the new rows. It does re-check the saved system,
+  partition and VIOS rows, so it reports the file clean when those agree with each other. When
+  they are themselves the contradiction, it reports ownership as unreadable (exit 2), as it does
+  today for such rows. That asks for an inspection after a run that wrote nothing.
 - **Earlier stops** stay as they are: a partition that is not one applied, inactive row, and an
   unresolved system or partition, end ST9 before `check` with their existing rows and no write.
 - **Not set:** the calls and rows are today's.
 
-The release window reads the same `.env`. It does not require, record or bind the setting, and
-#2395 owns doing so. If an operator leaves it set, a release run's ST9 applies the check too.
+The release window starts the same arm from the same `.env`, and its authorization text names the
+VLAN range. So a window that selects the network arm refuses to start while the setting is
+present, before it shows that text. The message names the setting and says to remove it. #2395
+removes this refusal when it wires the target in.
 
 ## Failure model
 
@@ -78,13 +84,15 @@ The release window reads the same `.env`. It does not require, record or bind th
   - A change between the reads and the write is not seen. The window is one run's baseline.
   - An HMC that cannot serve its console record (HTTP 500, #880) refuses each run with a target.
   - A complete, consistent but false reading passes.
+  - A setting added to `.env` after a release window was authorized is not refused. The window
+    does not re-read the network arm's other settings either.
   - Trunk copies nested in shared Ethernet adapters are not read; they carry no owner.
 - **Covered elsewhere:** later writes and readback (#2390), preflight and ST2 (#2499), release
   dispatch (#2395), storage slots (#2407), interrupted runs (#2394).
 
 ## Threat model
 
-- **Boundaries:** one added, the operator's setting; HMC responses already enter ST9.
+- **Boundaries:** one added, the operator's setting, read by the runner and the release window; HMC responses already enter ST9.
 - **Actors:** the operator is trusted but can mistype; the HMC authenticates but may send
   incomplete or contradictory listings.
 - **Controls:** strict parsing at load without echoing the value; the rules above before a write.
@@ -96,8 +104,10 @@ The release window reads the same `.env`. It does not require, record or bind th
 - C1: a valid setting loads, and each malformed form above is refused at load without its value.
 - C2, C3: each rule above refuses in `check`, for both row orders where rows repeat, and the
   valid target passes, including with the captured response shapes.
-- C4: for a difference in each reading, a full ST9 run sends no write, records what differs and
-  leaves a file recovery reports clean. With a target that is neither the lowest switch nor in
+- C4: for a difference in each reading, a full ST9 run sends no write and records which reading
+  differs and how. Unchanged recovery reports the file clean, or unreadable for the cases named
+  above; the test states which for each. With a target that is neither the lowest switch nor in
   the VLAN range, writes use only the approved pair.
 - C5: without the setting, ST9 never makes the two extra reads and today's tests pass unchanged.
+  A release window refuses the setting with the network arm, and is as today without either.
 - C6: `check` is a synchronous function of the target and the readings.
