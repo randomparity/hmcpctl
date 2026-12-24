@@ -66,8 +66,9 @@ so before today's early skips, so no exercise can write unchecked.
   partition and VIOS rows, so it reports the file clean when those are sound and agree with each other.
   When one is failed, incomplete or contradictory, it reports ownership as unreadable (exit 2),
   as it does today for such rows. That asks for an inspection after a run that wrote nothing.
-- **Earlier stops** stay as they are: a partition that is not one applied, inactive row, and an
-  unresolved system or partition, end ST9 before `check` with their existing rows and no write.
+- **Earlier stops** stay as they are: a partition that is not one applied, inactive row, an
+  unresolved system or partition, and a client-adapter listing that contradicts the partition
+  end ST9 before `check` with their existing rows and no write.
 - **Not set:** the calls and rows are today's.
 
 The release window starts the same arm from the same `.env`, and its authorization text names the
