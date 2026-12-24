@@ -32,7 +32,8 @@ is checked, clients included, because ST9 also takes the used client slot from i
 - Two rows compete when they name the same remote endpoint, both fields closed,
   and that endpoint has no row of its own. If it has one, that row must have
   the other adapter type and name the first row back. Open fields in it match
-  anything, so several clients may name one open server slot.
+  anything, so several clients may name one open server slot. Two servers never
+  share a client slot, even one whose own row is open.
 
 The outcome does not depend on row order. The message gives the row number,
 the field and at most 20 characters of the value.

@@ -3881,6 +3881,8 @@ def _native_rows(*lines):
         # Two servers name one client slot, unlisted or listed.
         (_SERVER, "vios-A,1,12,server,3,2"),
         (_SERVER, _CLIENT, "vios-B,2,12,server,3,2"),
+        (_SERVER, "vios-A,1,12,server,3,2", "acmesys9-lp3,3,2,client,1,any"),
+        (_SERVER, "vios-B,2,11,server,3,2", "acmesys9-lp3,3,2,client,any,any"),
         # Two clients name one server slot, listed or unlisted.
         (_SERVER, _CLIENT, "lp7,7,4,client,1,11"),
         (_CLIENT, "lp7,7,4,client,1,11"),

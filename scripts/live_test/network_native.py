@@ -50,10 +50,13 @@ def _competes(
     if set(endpoint) & set(_OPEN):
         return False
     peer = local.get(endpoint)
+    repeated = endpoint in claimed
+    claimed.add(endpoint)
+    # Only an open server slot is shared: several clients may name it.
+    if repeated and (peer is None or row["adapter_type"] == "server"):
+        return True
     if peer is None:
-        repeated = endpoint in claimed
-        claimed.add(endpoint)
-        return repeated
+        return False
     return peer["adapter_type"] == row["adapter_type"] or any(
         peer[f"remote_{field}"] not in (row[field], *_OPEN)
         for field in ("lpar_id", "slot_num")
