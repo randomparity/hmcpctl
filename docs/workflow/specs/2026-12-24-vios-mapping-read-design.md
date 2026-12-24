@@ -96,5 +96,7 @@ accepted and listed in `unmapped`.
    adapter with no mapping.
 6. The mapping collections in the captured replies are accepted. Those captures hold virtual
    disks, physical volumes, loaded and empty optical drives, multi-target adapters and an unmapped
-   adapter. They hold no pool unit and no mapping open to any client, so those rest on edited XML.
+   adapter. One capture (`rest-vios-scsi-mapping-replace-storage`) first needs distinct adapter
+   device IDs, because redaction made them identical. The captures hold no pool unit and no mapping
+   open to any client, so those rest on edited XML.
 7. Each `read_all` call sends one GET and no write.
