@@ -36,8 +36,7 @@ requires the cleanup rows. Both live reads stay.
   - A baseline that raises or is interrupted runs no check, as today. It sends no
     write, and recovery calls the file incomplete.
   - A profile already listing the test port passes the baseline (existing rule).
-  - An empty profile answer counts as no port (existing rule, #2487). Recovery
-    refuses it.
+  - An empty profile answer counts as no port (#2487). Recovery refuses it.
 - **Covered elsewhere:** hardware runs (#2279).
 
 ## Success
