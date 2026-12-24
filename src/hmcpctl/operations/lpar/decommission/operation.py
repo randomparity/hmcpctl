@@ -334,15 +334,14 @@ def _adapter_effect(
 ) -> DecommissionAdapterRecord | None:
     """The adapter *effect* deletes, if its key and target fit the guarded partition."""
     kind, _, uuid = effect.target.partition("/")[2].partition(":")
-    for adapter_type in _ADAPTER_ORDER:
-        if ctx.partition is None or adapter_type != kind or not is_uuid(uuid):
-            continue
-        saved: DecommissionAdapterRecord = {"type": adapter_type, "uuid": uuid}
-        if effect.key == adapter_key(uuid) and effect.target == adapter_target(
-            ctx.partition[1], saved
-        ):
-            return saved
-    return None
+    adapter_type = next((item for item in _ADAPTER_ORDER if item == kind), None)
+    if ctx.partition is None or adapter_type is None or not is_uuid(uuid):
+        return None
+    saved: DecommissionAdapterRecord = {"type": adapter_type, "uuid": uuid}
+    target = adapter_target(ctx.partition[1], saved)
+    if effect.key != adapter_key(uuid) or effect.target != target:
+        return None
+    return saved
 
 
 def decommission_classifiers(

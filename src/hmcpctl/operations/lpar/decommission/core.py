@@ -635,14 +635,8 @@ def _check_adapter_links(
                 raise _AdapterFault("a link names another partition or adapter")
 
 
-def _adapter_uuid(
-    entry: Element,
-    node: Element,
-    request: str,
-    lpar_uuid: str,
-    adapter_type: AdapterType,
-    partition_id: int | None,
-) -> str:
+def _adapter_uuid(entry: Element, node: Element) -> str:
+    """Return the entry's UUID, in wire spelling, if its content agrees with it."""
     from hmcpctl import _api_inventory
 
     uuid = entry.findtext(_ATOM + "id") or ""
@@ -650,18 +644,6 @@ def _adapter_uuid(
         raise _AdapterFault("missing its UUID or invalid UUID")
     row = _api_inventory._inventory_entry(entry, node, "AdapterUUID")
     _api_inventory._check_identity(_api_inventory._resource(row), uuid, "AdapterUUID")
-    parent, key = resource_uuid_key(lpar_uuid), resource_uuid_key(uuid)
-    paths = {
-        f"/rest/api/uom/LogicalPartition/{parent}/{adapter_type}/{key}",
-        f"/rest/api/uom/{adapter_type}/{key}",
-    }
-    _check_links(entry, paths, request)
-    _check_adapter_links(
-        entry, request, {"LogicalPartition": parent, adapter_type: key}
-    )
-    owner = mapping_inventory._optional(node, "LocalPartitionID")
-    if owner is not None and owner != partition_id:
-        raise _AdapterFault("adapter does not match the partition ID")
     return uuid
 
 
@@ -686,10 +668,23 @@ def _adapter_uuids(
         _check_adapter_links(
             root, request, {"LogicalPartition": parent, adapter_type: ""}
         )
-        return [
-            _adapter_uuid(entry, node, request, lpar_uuid, adapter_type, partition_id)
-            for entry, node in pairs
-        ]
+        uuids = []
+        for entry, node in pairs:
+            uuid = _adapter_uuid(entry, node)
+            key = resource_uuid_key(uuid)
+            paths = {
+                f"/rest/api/uom/LogicalPartition/{parent}/{adapter_type}/{key}",
+                f"/rest/api/uom/{adapter_type}/{key}",
+            }
+            _check_links(entry, paths, request)
+            _check_adapter_links(
+                entry, request, {"LogicalPartition": parent, adapter_type: key}
+            )
+            owner = mapping_inventory._optional(node, "LocalPartitionID")
+            if owner is not None and owner != partition_id:
+                raise _AdapterFault("adapter does not match the partition ID")
+            uuids.append(uuid)
+        return uuids
     except (HMCError, *_api_xml._INVALID) as exc:
         rule = exc if isinstance(exc, _AdapterFault) else "unreadable or conflicting"
         raise ValueError(f"Incomplete {adapter_type} inventory: {rule}") from exc
