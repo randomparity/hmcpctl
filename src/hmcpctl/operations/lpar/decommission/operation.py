@@ -235,7 +235,7 @@ def decommission_body(
             if any(item.get("reason") == INCOMPLETE for item in retained)
             else "completed"
         )
-        if result is not None and ctx.inline:
+        if result is not None:
             # Reconciliation proved the guarded UUID gone, even if the original
             # DELETE response was lost and its earlier result still reports error.
             result = dataclasses.replace(

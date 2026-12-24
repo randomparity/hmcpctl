@@ -551,6 +551,42 @@ def test_delete_owned_deletes_the_owned_disk_after_the_partition(hmc):
     }
 
 
+def test_delete_owned_reports_confirmed_deletion_after_a_lost_delete_reply(hmc):
+    _owned_disks(hmc, "disk-a")
+    detail = hmc.get_vios_storage_detail.return_value["Resource"]
+    detail["VirtualFibreChannelMappings"]["VirtualFibreChannelMapping"] = [
+        {"UUID": "unresolved"}
+    ]
+    hmc.delete_logical_partition.side_effect = HMCError("connection reset")
+
+    paused = _submit(hmc, arguments=OWNED)
+    earlier = result_from_record(paused, delete_owned=True)
+    assert _statuses(paused)["delete_lpar"] == "uncertain"
+    assert not earlier.resource_deleted and not earlier.workflow_completed
+    assert earlier.steps[-1].status == "error"
+    hmc.delete_virtual_disk.assert_not_awaited()
+
+    hmc.list_logical_partitions.return_value = []
+    resumed = _submit(hmc, "resume", arguments=OWNED)
+    assert resumed.outcome == "completed"
+    assert _statuses(resumed)["delete_lpar"] == "applied"
+    hmc.delete_logical_partition.assert_awaited_once_with(LPAR_UUID)
+    result = result_from_record(resumed, delete_owned=True)
+    deletion = result.steps[-1]
+    assert (result.resource_deleted, result.workflow_completed, deletion.status) == (
+        True,
+        True,
+        "ok",
+    )
+    assert deletion.step == "delete_lpar"
+    assert deletion.result == {"lpar_uuid": LPAR_UUID}
+    assert result.steps[:-1] == earlier.steps[:-1]
+    assert result.blast_radius == earlier.blast_radius
+    assert result.warnings == tuple(paused.result["warnings"])
+    assert result.warnings
+    assert [item["disk_name"] for item in result.storage["deleted"]] == ["disk-a"]
+
+
 def test_an_unreadable_group_pauses_and_resume_cleans_without_the_partition(hmc):
     _owned_disks(hmc, "lpar-a-root")
     group = hmc.get_volume_group.return_value
@@ -560,7 +596,9 @@ def test_an_unreadable_group_pauses_and_resume_cleans_without_the_partition(hmc)
 
     assert (paused.state, paused.outcome) == ("paused", "needs_attention")
     assert _statuses(paused)["delete_lpar"] == "applied"
-    retained = result_from_record(paused, delete_owned=True).storage["retained"]
+    incomplete = result_from_record(paused, delete_owned=True)
+    assert incomplete.resource_deleted and not incomplete.workflow_completed
+    retained = incomplete.storage["retained"]
     assert [item["reason"] for item in retained] == ["inventory_incomplete"]
     lookups = hmc.list_logical_partitions.await_count
 
@@ -570,7 +608,7 @@ def test_an_unreadable_group_pauses_and_resume_cleans_without_the_partition(hmc)
     assert hmc.list_logical_partitions.await_count == lookups
     hmc.delete_virtual_disk.assert_awaited_once()
     result = result_from_record(resumed, delete_owned=True)
-    assert result.resource_deleted is True
+    assert result.resource_deleted is True and result.workflow_completed is True
     assert len(result.storage["deleted"]) == 1
 
 
