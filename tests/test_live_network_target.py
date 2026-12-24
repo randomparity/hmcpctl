@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,8 +30,9 @@ from test_live_network_arm import (
 
 # test_live_network_arm installs the scripts path before live_test is importable.
 # isort: split
+import live_test_preflight as preflight
 from live_test import config as live_config
-from live_test import network_target
+from live_test import network_target, runner
 from live_test.recovery import network as recovery
 from live_test.recovery.common import StateUnreadable
 
@@ -196,6 +200,7 @@ FAULTS: list[tuple[Callable[[dict], None], str]] = [
         _add("lpars", "entries", value=_lpar(OTHER_VIOS_ID, LPAR, 5)),
         "partition listing: Duplicate",
     ),
+    (_put("client", value=None), "partition: "),
     (_put("client", "UUID", value=FOREIGN), "partition: UUID is"),
     (_put("client", "Resource", value={"PartitionState": "running"}), "partition: "),
     (_put("vioses", value=None), "VIOS listing: "),
@@ -353,6 +358,17 @@ class ApprovedHMC(FakeHMC):
     def _hmc_get_system(self, kwargs):
         return self._served("system")
 
+    def _hmc_run_command(self, kwargs):
+        if not kwargs["cmd"].startswith("lssyscfg"):
+            return super()._hmc_run_command(kwargs)
+        status, rows = self._served("rows")
+        if status != "PASS":
+            return status, rows
+        columns = ("name", "lpar_id", "state", "resource_config")
+        return "PASS", "".join(
+            ",".join(row.get(column, "") for column in columns) + "\n" for row in rows
+        )
+
     def _hmc_get_lpar(self, kwargs):
         return self._served("client")
 
@@ -372,10 +388,15 @@ class ApprovedHMC(FakeHMC):
         return status, data + deepcopy(self.fixed_networks)
 
 
-async def _st9(monkeypatch, hmc: FakeHMC, **approved: Any):
+def _approved_state(monkeypatch, hmc: FakeHMC, **approved: Any):
     state = _state(monkeypatch, hmc)
     text = json.dumps({**APPROVED, **approved})
     state.config = replace(state.config, network_target_json=text)
+    return state
+
+
+async def _st9(monkeypatch, hmc: FakeHMC, **approved: Any):
+    state = _approved_state(monkeypatch, hmc, **approved)
     await network.mutate_virtual_networking(object(), state)
     return state
 
@@ -485,3 +506,147 @@ async def test_st9_without_the_setting_makes_no_new_read(monkeypatch):
     await network.mutate_virtual_networking(object(), state)
     assert "hmc_get_console_info" not in [tool for tool, _ in hmc.calls]
     assert not [row for row in state.results if "approved target" in row["tool"]]
+
+
+#: The reads the check needs: each tool, and the reading it gives.
+READS = {
+    "hmc_get_console_info": "console",
+    "hmc_get_system": "system",
+    "hmc_run_command": "rows",
+    "hmc_get_lpar": "client",
+    "hmc_list_lpars": "lpars",
+    "hmc_list_vios": "vioses",
+    "hmc_list_virtual_switches": "switches",
+    "hmc_list_virtual_networks": "networks",
+}
+
+
+def _verdicts(state, subtask: int) -> list[tuple[str, Any]]:
+    return [
+        (row["status"], row["data"])
+        for row in state.results
+        if (row["subtask"], row["tool"]) == (subtask, "network target")
+    ]
+
+
+def _preflight(monkeypatch, capsys, hmc: FakeHMC, config) -> tuple[int, str]:
+    """Run `--group network` with *hmc* behind the served client."""
+
+    class Served:
+        async def call_tool(self, tool, arguments):
+            status, data = hmc.answer(tool, arguments)
+            if status != "PASS":
+                raise RuntimeError(data)
+            return SimpleNamespace(data=data)
+
+    @asynccontextmanager
+    async def served_client():
+        yield Served()
+
+    async def admitted(_system):
+        return "admitted"
+
+    monkeypatch.setattr(runner, "served_client", served_client)
+    monkeypatch.setattr(preflight, "_probe_environment", admitted)
+    monkeypatch.setattr(preflight, "_check_configuration", lambda _group: (config, ""))
+    monkeypatch.setattr(preflight, "_check_credentials", lambda: (True, {}))
+    capsys.readouterr()
+    code = preflight.main(["--group", "network"])
+    return code, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("change", "words"), [(lambda seen: None, ""), *FAULTS])
+def test_preflight_st2_and_st9_agree_on_the_same_readings(
+    monkeypatch, capsys, change, words
+):
+    hmc = ApprovedHMC(change)
+    with monkeypatch.context() as patched:
+        config = _approved_state(patched, hmc).config
+        code, output = _preflight(patched, capsys, hmc, config)
+    called = [tool for tool, _ in hmc.calls]
+    assert called == list(READS)[: len(called)]
+
+    hmc = ApprovedHMC(change)
+    state = _approved_state(monkeypatch, hmc)
+    asyncio.run(network.inventory_network(object(), state))
+    assert hmc.mutations() == []
+    ((status, verdict),) = _verdicts(state, 2)
+    asyncio.run(network.mutate_virtual_networking(object(), state))
+
+    if not words:
+        assert (code, status) == (0, "PASS") and called == list(READS)
+        assert "network target OK" in output and "the runner would start" in output
+        assert _verdicts(state, 9) == [] and hmc.mutations()
+        return
+    assert status == "FAIL" and verdict.startswith(f"not the approved target: {words}")
+    # ST9 may stop on its own earlier precondition, and then records no verdict.
+    assert _verdicts(state, 9) in ([], [("FAIL", verdict)]) and hmc.mutations() == []
+    assert code == 2 and "the runner would start" not in output
+    unread = [tool for tool, name in READS.items() if hmc.read[name] is None]
+    reason = f"{unread[0]} could not be read" if unread else verdict.split(": ", 1)[1]
+    assert f"not the approved network target: {reason}\n" in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [lambda seen: None, _drop("switches", 1)])
+async def test_recovery_reads_a_file_with_st2_target_rows(monkeypatch, change):
+    hmc = ApprovedHMC(change)
+    state = _approved_state(monkeypatch, hmc)
+    await network.inventory_network(object(), state)
+    await network.mutate_virtual_networking(object(), state)
+    rows = [row["tool"] for row in state.results if row["subtask"] == 2]
+    assert rows[-9:] == [*(f"{tool} (approved target)" for tool in READS), rows[-1]]
+    assert await _recovery_reads_clean(hmc, state)
+
+
+@pytest.mark.asyncio
+async def test_st2_without_the_setting_makes_no_new_read(monkeypatch):
+    hmc = FakeHMC()
+    state = _state(monkeypatch, hmc)
+    await network.inventory_network(object(), state)
+    assert [tool for tool, _ in hmc.calls] == [
+        "hmc_list_virtual_switches",
+        "hmc_list_virtual_networks",
+        "hmc_list_network_bridges",
+        "hmc_list_sea_adapters",
+        "hmc_list_fc_ports",
+        "hmc_list_vios_fc_port_labels",
+        "hmc_list_vios_vfc_group_labels",
+        *["hmc_list_adapters"] * 4,
+    ]
+    assert not [row for row in state.results if "target" in row["tool"]]
+
+
+@pytest.mark.asyncio
+async def test_preflight_can_only_read():
+    class Unreachable:
+        async def call_tool(self, tool, arguments):
+            pytest.fail(f"called {tool}")
+
+    reads = preflight._TargetReads(Unreachable(), "lssyscfg -r lpar")  # type: ignore[arg-type]
+    for tool, arguments in (
+        ("hmc_create_virtual_network", {}),
+        ("hmc_run_command", {"cmd": "chsyscfg -r lpar"}),
+    ):
+        with pytest.raises(PermissionError, match=tool):
+            await reads.call_tool(tool, arguments)
+
+
+@pytest.mark.usefixtures("isolated_live_profile_dir")
+def test_a_failed_target_read_never_prints_the_hmc_address(monkeypatch, capfd):
+    """The real in-process server logs a failed tool with its traceback."""
+    for key, value in {
+        "HMC_HOST": "127.0.0.1",
+        "HMC_PORT": "1",
+        "HMC_USER": "operator",
+        "HMC_PASSWORD": "unused",  # pragma: allowlist secret — synthetic test credential
+        "HMC_VERIFY_SSL": "true",
+    }.items():
+        monkeypatch.setenv(key, value)
+    config = live_config.LiveTestConfig(system_name=SYSTEM, lp3_name=LPAR)
+    target = network_target.Target(**APPROVED)
+
+    refusal = asyncio.run(preflight._target_refusal(config, target))
+
+    assert refusal == "hmc_get_console_info could not be read"
+    assert capfd.readouterr() == ("", "")
