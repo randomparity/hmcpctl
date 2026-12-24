@@ -1679,7 +1679,13 @@ changes no mapping.
   including a refused one, any volume stays, its name stays in the run's artifacts, the run
   records `MANUAL RECOVERY REQUIRED`, and the repository is not grown. The same happens when a
   deletion cannot be confirmed. Inspect the volume group and verify who created the volume before
-  you change anything. A later run that restores the name stops until a complete listing lacks it.
+  you change anything. A later run that restores the name keeps it and stops, even when a listing
+  no longer shows it, because that listing can be from another VIOS or volume group. It creates no
+  disk and does not grow the repository. The listing it prints and recovery read only the VIOS that
+  run selected, so check the volume group on every VIOS of the system. After you resolve the
+  volume, move aside every saved results file that holds the name before you rerun:
+  `test-results-vdisk-resize.json`, and `test-results-vmedia.json` or `test-results-round2.json`,
+  which the runner reads when the first is absent.
 - **Repository (`st78-repository-resize`).** This runs only when
   `LIVE_TEST_REPOSITORY_RESIZE_GIB` is set, and only when it is exactly one GiB above the
   repository's observed `RepositorySize`. Otherwise it SKIPs, so a rerun never grows the
