@@ -484,24 +484,30 @@ def _lpar_reconfigure_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     )
 
 
+def _power_refusals(
+    config: live_config.LiveTestConfig, *, writes_profile: bool = True
+) -> str:
+    """Why an arm that powers its own partition would SKIP, or an empty string."""
+    refusals = []
+    if writes_profile and not config.partition_profile_writer_window:
+        refusals.append(lpar_power.PROVISION_WINDOW_SKIP)
+    if not bare_cec._power_operations_authorized():
+        refusals.append("HMC_AUTHORIZE_POWER_OPERATIONS must be true")
+    return "; ".join(refusals)
+
+
+def _lpar_power_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVerdict:
+    """Predict one ST41 route; only the provisioned cycle writes a profile."""
+    refusals = _power_refusals(config, writes_profile=group == lpar_power.GROUP)
+    if refusals:
+        return ArmVerdict(group, False, refusals)
+    return _static_verdict(group, config)
+
+
 def _logical_workflow_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     """Name the partition and volume the logical-workflow arm (#1854) creates."""
-    refusals = [
-        reason
-        for failed, reason in (
-            (
-                not config.partition_profile_writer_window,
-                lpar_power.PROVISION_WINDOW_SKIP,
-            ),
-            (
-                not bare_cec._power_operations_authorized(),
-                "HMC_AUTHORIZE_POWER_OPERATIONS must be true",
-            ),
-        )
-        if failed
-    ]
-    if refusals:
-        return ArmVerdict(logical_workflow.GROUP, False, "; ".join(refusals))
+    if refusals := _power_refusals(config):
+        return ArmVerdict(logical_workflow.GROUP, False, refusals)
     return ArmVerdict(
         logical_workflow.GROUP,
         True,
@@ -1101,6 +1107,25 @@ _STATIC_VERDICTS = {
         ),
         "{config.system_name}",
     ),
+    lpar_power.CORE_GROUP: ArmVerdict(
+        lpar_power.CORE_GROUP,
+        True,
+        "configuration validated",
+        (
+            "managed system {config.system_name}",
+            (
+                "one partition {lpar_power.NAME_PREFIX}<8 hex> (created directly; activated to "
+                "SMS and Open Firmware, powered off and restarted, including through "
+                "hmc_power_lpar; then deleted), after two creates of <name>-x that must be refused"
+            ),
+            (
+                "no disk, VIOS object, dedicated slot or saved profile, and no other partition: "
+                "partition names and states, free processing units and memory, and slot owners "
+                "are compared with the pre-run read"
+            ),
+        ),
+        "{config.system_name}",
+    ),
     "lpar-power": ArmVerdict(
         "lpar-power",
         True,
@@ -1108,9 +1133,8 @@ _STATIC_VERDICTS = {
         (
             "managed system {config.system_name}",
             (
-                "partitions {lpar_power.NAME_PREFIX}<8 hex>[-x|-p] (created; activated to SMS and"
-                " Open Firmware, powered off and restarted, including through hmc_power_lpar; "
-                "then deleted or decommissioned)"
+                "one partition {lpar_power.NAME_PREFIX}<8 hex>-p (provisioned on VLAN "
+                "{config.provision_vlan_id} with a saved profile, activated, then decommissioned)"
             ),
             (
                 "one {lpar_power.VOLUME_MIB} MiB volume {lpar_power.VOLUME_PREFIX}<8 hex> in "
@@ -1311,6 +1335,10 @@ _ARM_VERDICTS = {
     "dedicated": _dedicated_verdict,
     dedicated_pcie.CORE_GROUP: _dedicated_inventory_verdict,
     "bare-cec": _bare_cec_verdict,
+    **{
+        group: functools.partial(_lpar_power_verdict, group)
+        for group in (lpar_power.GROUP, lpar_power.CORE_GROUP)
+    },
     "profile-artifacts": _profile_artifacts_verdict,
     "system-profiles": _system_profiles_verdict,
     "partition-profiles": _partition_profiles_verdict,
@@ -1421,15 +1449,9 @@ def _selected_template_fields(
     if group == dedicated_pcie.CORE_GROUP:
         return ("dedicated_pcie_system_name",)
     fields = ("system_name", *_ARM_TEMPLATE_FIELDS.get(group, ()))
-    full_power_provision = (
-        group == "lpar-power"
-        and not detach_probe
-        and config.partition_profile_writer_window
-        and bare_cec._power_operations_authorized()
-    )
-    if (
-        group == "lpar-config" or full_power_provision
-    ) and _same_system_dedicated_config(config):
+    # Both arms take a slot from the dedicated settings; the detach probe does not.
+    takes_slot = group == "lpar-config" or (group == "lpar-power" and not detach_probe)
+    if takes_slot and _same_system_dedicated_config(config):
         return (*fields, *_DEDICATED_FIELDS)
     return fields
 

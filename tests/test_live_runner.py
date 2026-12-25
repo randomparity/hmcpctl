@@ -1607,6 +1607,7 @@ def test_lpar_config_group_is_opt_in() -> None:
 
 def test_lpar_power_group_is_opt_in() -> None:
     assert runner.SUBTASK_GROUPS["lpar-power"] == [41]
+    assert runner.SUBTASK_GROUPS["lpar-power-core"] == [41]
     assert 41 not in runner.SUBTASK_GROUPS["all"]
     assert runner.SUBTASKS[41] is lpar_power.exercise_lpar_power
 

@@ -63,6 +63,21 @@ def test_an_unknown_option_is_rejected_before_any_run(monkeypatch):
     assert exit_info.value.code != 0
 
 
+def test_core_dispatches_the_release_route(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        runner, "_run_from_arguments", lambda argv: seen.append(argv) or 0
+    )
+    assert wrapper.main(["--core"]) == 0
+    assert seen == [["--group", "lpar-power-core"]]
+    assert runner.SUBTASK_GROUPS["lpar-power-core"] == [41]
+    for refused in (["--core", "--detach-probe"], ["--cor"]):
+        with pytest.raises(SystemExit) as exit_info:
+            wrapper.main(refused)
+        assert exit_info.value.code == 2
+    assert len(seen) == 1
+
+
 def test_dispatches_bounded_detach_probe(monkeypatch):
     seen = []
     monkeypatch.setattr(
