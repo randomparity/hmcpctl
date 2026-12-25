@@ -14,10 +14,11 @@ PASS. The release route `vmedia-core` (#2526) does not change.
 | Group | Subtasks | Needs | Exit 1 also when |
 |---|---|---|---|
 | `vmedia-repository` | 16, 17, 22 | a VIOS with no media repository | any step is skipped |
-| `vmedia-boot` | 16, 20, 21, 22 | exactly one media repository, the ISO file, a test partition that is not protected and may be powered | the partition was not powered on |
+| `vmedia-boot` | 16, 20, 21, 22 | exactly one media repository, the ISO file, a test partition that is not protected | the partition was not powered on |
 
 `vmedia-boot` finds its repository with the read-only ST16 of the release route, so it creates and
-deletes no repository. ST21 lists the mappings on that VIOS and moves with it.
+deletes no repository. The test partition ends powered off, whatever its state was before. ST21
+lists the mappings on that VIOS and moves with it.
 
 The full group goes. ST18 and ST19 are the release route, a default or `all` run still dispatches
 16 to 22 in order, and #2484 kept its full group only because no other group ran that test.
@@ -26,28 +27,37 @@ a release plan, and saved `vmedia` files stay recoverable.
 
 ## Ownership
 
-| Event | Claim (`vmedia_repo_created`, `vmedia_vg_uuid`) | `vmedia_repo_pending` |
+The claim is `vmedia_repo_created` with the group in `vmedia_vg_uuid`. `vmedia_repo_pending` is a
+new artifact that names a volume group whose repository may be the run's.
+
+| Event | Claim | `vmedia_repo_pending` |
 |---|---|---|
-| before a create call | cleared | the volume group's UUID |
+| before a create call | cleared | set to the group |
 | the create returns PASS | set | cleared |
-| the create fails, its reply is lost, or the run stops there | not set | kept |
+| the create fails, its reply is lost, or the run stops there | stays cleared | stays set |
 | ST17 deletes the first repository with PASS | cleared | unchanged |
 | any other delete, and a read then shows no repository | cleared | unchanged |
-| ST16 finds a repository that a restored file claims | cleared | the claimed group |
-| ST16 reads every group and the pending one has no repository | unchanged | cleared |
+| ST16 read every group, and the group of a restored claim holds a repository | cleared | set to that group |
+| ST16 read every group, and the group of a restored claim or pending mark holds none | cleared | cleared |
 
-- `vmedia_repo_pending` is a new artifact. It means that a repository in that group may be the
-  run's. The run and recovery never delete it and never print a delete command for it. They print
-  the command that lists its media and tell the operator to find out who made it. After that the
-  operator moves the file aside. ST16's row for a restored claim changes in the same way.
-- ST17 deletes only a repository that it still claims, and stops at the first failed create or
-  delete. The steps it did not reach are SKIP rows that name the reason. It no longer creates a
-  second repository after a delete that failed.
-- ST16 changes the recorded volume group only when it has the new one. An interrupted ST16 keeps
-  the group that recovery needs for media already on record.
+- The run and recovery never delete a pending repository and never print a delete command for it.
+  They print the command that lists its media and tell the operator to find out who made it, and
+  then to move aside every saved file that the runner may restore: the run's own,
+  `test-results-vmedia.json` and `test-results-round2.json`.
+- ST16 settles a restored claim by the last two rows in both of its forms, read-only and creating,
+  before it records the group it found. So a claim never moves to a repository in another group.
+- A file saved before this change may hold a claim on a create that failed. When a run restores
+  it, the claim becomes a pending mark, so ST22 does not delete on it.
+- ST17 deletes only a repository that it still claims. It stops at the first failed create or
+  delete, and when it cannot confirm that the small repository is gone. The steps it did not reach
+  are SKIP rows. When it stops with no claim it clears the volume group, so ST18 to ST20 skip.
+- ST16 changes the recorded volume group only when its search is over. An interrupted ST16 keeps
+  the group that recovery needs for media already on record. Whether ST17 to ST20 may write
+  depends on the result of the search, not on a kept group.
 - ST22 deletes a claimed repository. Its SKIP row gives one of three reasons: the run created
   none, a claim is kept because it could not be confirmed, or a create is pending.
-- A create that passed stays claimed when the read after it fails, so ST22 can remove it.
+- A create that passed stays claimed, and the targets count as confirmed, when the read after it
+  fails. ST22 of the same run then removes the repository.
 
 ST16 and ST22 also serve `vmedia-media-change` and default runs, which get the same claims. Their
 steps, and every step of ST71, stay as they are.
@@ -56,7 +66,9 @@ steps, and every step of ST71, stay as they are.
 
 ST20 sets a new artifact, `vmedia_powered_on`, before it calls power-on and clears it when the
 power-off after the test passes. Today an interrupted power-on call leaves no row, and recovery
-does not look at the partition. The saved boot order is already recorded before its write.
+does not look at the partition. The saved boot order is already recorded before its write. A later
+run does not restore the power record, as it restores no power-on row today; the first recovery
+and the operator's copy of the file carry it.
 
 ## Recovery
 
@@ -93,8 +105,12 @@ plan with a new name fails validation, because the window has no such arm.
 which now needs one of `--core`, `--repository` or `--boot`; comments in recovery and the runner;
 the guide's group list, arm table, arm section, results list, recovery table and storage
 passages; and the tests that select the group. `test-results-vmedia.json` stays in the runner's
-list of earlier files and in the two messages that name it. Preflight marks `vmedia-boot` not
-runnable without the ISO, for a protected partition, or without power authorization.
+list of earlier files and in the messages that name it. Preflight marks `vmedia-boot` not
+runnable by the check that its ST16 makes: no ISO, or a protected partition.
+
+The guide's check before a release window asks for recovery of the latest `vmedia` file. It now
+also names the files of both new groups. Its hand checks for a run that saved no file gain the
+repository, the power state, the boot order and the optical mappings.
 
 ## Global Constraints
 
@@ -107,13 +123,16 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
   - one operator in a serial candidate checkout, the local runner, one HMC
   - offline CI with doubles
 - Invariants and assets
-  - the arm deletes a repository only after its own create returned PASS
+  - the arm deletes a repository only after its own create in that group returned PASS
   - a failed, lost or interrupted create never reads as clean while a repository is in its group
   - an interrupted boot test leaves a file that shows a changed boot order and a running partition
   - neither new group qualifies a release
 - Accepted failure classes
   - a killed process that saves no file: the guide gives the hand checks
-  - an ST22 run on an older file still trusts that file's claim
+  - the product returns PASS, and writes nothing, when a repository of the requested size already
+    exists. ST16 has then just read that the VIOS has none, so it takes another writer, or a read
+    that wrongly showed nothing, to claim another's repository. A delete still refuses one that
+    holds media
   - ST71's own interrupted power-on is not recorded: its behavior is out of scope, with no owner
   - another writer that replaces the run's repository with its own between two calls
   - a run refused before the VIOS is confirmed: recovery exits 2 although nothing was written
