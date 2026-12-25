@@ -5,21 +5,23 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 from live_test.arms import system_profile_activation_source as arm
 
 from hmcpctl.config import HMCConfig
 
-S = "00000001-0000-4000-8000-000000000001"
-L = "00000002-0000-4000-8000-000000000002"
-P = "00000003-0000-4000-8000-000000000003"
+S = "abcd0001-0000-4000-8000-000000000001"
+L = "abcd0002-0000-4000-8000-000000000002"
+P = "abcd0003-0000-4000-8000-000000000003"
 
 
 @pytest.fixture
@@ -186,6 +188,16 @@ def profile(name, uuid, parent, desired=512):
     }
 
 
+class Members(dict):
+    """The fake HMC finds a partition by UUID in either letter case."""
+
+    def __getitem__(self, uuid):
+        return super().__getitem__(uuid.lower())
+
+    def __delitem__(self, uuid):
+        super().__delitem__(uuid.lower())
+
+
 @pytest.fixture
 def hardware(packet, monkeypatch):
     import copy
@@ -193,19 +205,22 @@ def hardware(packet, monkeypatch):
     from xml.etree import ElementTree as ET
 
     state = {
-        "members": {
-            L: {
-                "UUID": L,
-                "Resource": {
-                    "PartitionName": "preexisting",
-                    "PartitionID": "1",
-                    "PartitionType": "AIX/Linux",
-                    "PartitionState": "not activated",
-                    "Description": "unchanged",
-                },
-                "profiles": [profile("existing", P, L)],
+        "members": Members(
+            {
+                L: {
+                    "UUID": L,
+                    "Resource": {
+                        "PartitionUUID": {"@attrs": {"kb": "ROO"}, "text": L},
+                        "PartitionName": "preexisting",
+                        "PartitionID": "1",
+                        "PartitionType": "AIX/Linux",
+                        "PartitionState": "not activated",
+                        "Description": "unchanged",
+                    },
+                    "profiles": [profile("existing", P, L)],
+                }
             }
-        },
+        ),
         "sysprofiles": {},
         "jobs": {},
         "deleted_jobs": [],
@@ -244,7 +259,7 @@ def hardware(packet, monkeypatch):
 
     def uid():
         state["next"] += 1
-        return f"{state['next']:08x}-0000-4000-8000-{state['next']:012x}"
+        return f"abcd{state['next']:04x}-0000-4000-8000-{state['next']:012x}"
 
     async def create(config, system, spec):
         name = spec.name
@@ -254,6 +269,7 @@ def hardware(packet, monkeypatch):
         state["members"][u] = {
             "UUID": u,
             "Resource": {
+                "PartitionUUID": u,
                 "PartitionName": name,
                 "PartitionID": str(state["next"]),
                 "PartitionType": "AIX/Linux",
@@ -2390,3 +2406,211 @@ def test_late_diagnostics_claim_survives_activation_entry(
         )
     constructor.assert_not_called()
     assert json.loads(diagnostics.read_bytes()) == {"original": True}
+
+
+def respelled(value, change):
+    """A reply with each UUID respelled, including PartitionUUID and links."""
+    pattern = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    text = re.sub(pattern, lambda m: change(m[0]), json.dumps(value))
+    return json.loads(text)
+
+
+def writes(h, state):
+    """Every request so far that changes the HMC."""
+    commands = [c for c in state["commands"] if not c.startswith("lssyscfg ")]
+    calls = (
+        arm.create_lpar_via_cli,
+        arm.stamp_lpar_ownership,
+        h.submit_job,
+        h.delete_logical_partition,
+    )
+    return len(commands) + sum(call.await_count for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_case_changes_between_reads_keep_the_run_and_its_cleanup(
+    packet, hardware, tmp_path
+):
+    h, state = hardware
+    packet["negative_cases"] = True
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    partitions = h.list_logical_partitions.side_effect
+    profiles = h.list_child.side_effect
+    system = h.get_uom.return_value
+    reads, switch = 0, 0
+
+    def spell(value):
+        return respelled(value, str.upper if reads >= switch else str.lower)
+
+    async def list_partitions(uuid):
+        nonlocal reads
+        reads += 1
+        return spell(await partitions(uuid))
+
+    async def list_profiles(*args):
+        return spell(await profiles(*args))
+
+    async def get_system(*_args):
+        return spell(system)
+
+    h.list_logical_partitions.side_effect = list_partitions
+    h.list_child.side_effect = list_profiles
+    h.get_uom.side_effect = get_system
+
+    spellings, last_read = set(), 4
+    switch = 3  # The two preflight reads compare the prepared digest as text.
+    while switch <= last_read:
+        reads = 0
+        h.submit_job.reset_mock()
+        h.delete_logical_partition.reset_mock()
+        (tmp_path / str(switch)).mkdir()
+        doc = await capture_in(h, packet, tmp_path / str(switch))
+        await arm.recover(h, packet, doc)
+        last_read = reads
+
+        saved = [r["uuid"] for r in doc["fixtures"]]
+        spellings.update(saved)
+        deleted = [c.args[0] for c in h.delete_logical_partition.await_args_list]
+        assert deleted == saved
+        targets = [c.args[0].split("/")[-3] for c in h.submit_job.await_args_list]
+        assert set(targets) == {S, *saved}
+        assert list(state["members"]) == [L]
+        switch += 1
+    assert last_read > 30
+    assert {s.isupper() for s in spellings} == {True, False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing", "malformed", "duplicate", "absent"])
+async def test_no_write_follows_an_unusable_inventory_reply(
+    packet, hardware, tmp_path, fault
+):
+    from copy import deepcopy
+
+    h, state = hardware
+    packet["negative_cases"] = True
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    partitions = h.list_logical_partitions.side_effect
+    original = deepcopy(dict(state["members"]))
+    reads, broken, before = 0, 0, None
+
+    async def list_partitions(uuid):
+        nonlocal reads, before
+        reads += 1
+        reply = await partitions(uuid)
+        if reads != broken:
+            return reply
+        before = writes(h, state)
+        if fault == "missing":
+            del reply[-1]["UUID"]
+        elif fault == "malformed":
+            reply[-1]["UUID"] = reply[-1]["UUID"][:-1]
+        elif fault == "duplicate":
+            twin = deepcopy(reply[-1])
+            twin["UUID"] = twin["UUID"].upper()
+            twin["Resource"].update(PartitionName="twin", PartitionID="99")
+            reply.append(twin)
+        else:
+            reply.pop()
+        return reply
+
+    h.list_logical_partitions.side_effect = list_partitions
+    (tmp_path / "whole").mkdir()
+    await capture_in(h, packet, tmp_path / "whole")
+    total = reads
+    assert total > 30
+    for broken in range(1, total + 1):
+        reads, before = 0, None
+        state["members"] = Members(deepcopy(original))
+        state["sysprofiles"].clear()
+        (tmp_path / str(broken)).mkdir()
+        # A lookup that finds no partition ends as RuntimeError in a coroutine.
+        with pytest.raises((ValueError, PermissionError, RuntimeError)):
+            await capture_in(h, packet, tmp_path / str(broken))
+        assert before is not None and writes(h, state) == before
+
+
+@pytest.mark.asyncio
+async def test_cleanup_refuses_a_malformed_partition_or_profile_uuid(
+    packet, hardware, tmp_path, monkeypatch
+):
+    h, state = hardware
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    teardown = arm.teardown
+    monkeypatch.setattr(arm, "teardown", AsyncMock(side_effect=InterruptedError))
+    with pytest.raises(InterruptedError):
+        await capture_in(h, packet, tmp_path)
+    *_, document, directory = arm.teardown.await_args.args
+    before = writes(h, state)
+    *_, fixture = state["members"].values()
+    assert fixture["UUID"] == document["fixtures"][-1]["uuid"]
+    for entry in (fixture, fixture["profiles"][0]):
+        uuid = entry["UUID"]
+        for value in (*INVALID_UUIDS, *NON_STRING_UUIDS):
+            entry["UUID"] = value
+            h.list_child.side_effect = None
+            h.list_child.return_value = fixture["profiles"]
+            with pytest.raises((ValueError, TypeError)):
+                await teardown(h, packet, document, directory)
+        entry["UUID"] = uuid
+    assert writes(h, state) == before
+
+
+@pytest.mark.asyncio
+async def test_replay_refuses_unproven_saved_partitions(packet, hardware, tmp_path):
+    h, _state = hardware
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    document = await capture_in(h, packet, tmp_path)
+    first, second = document["fixtures"]
+    uuid = first["uuid"]
+
+    for value in (second["uuid"].upper(), *INVALID_UUIDS):
+        first["uuid"] = value
+        with pytest.raises(ValueError, match="fixture identities are inconsistent"):
+            await arm.recover(h, packet, document)
+    for value in NON_STRING_UUIDS:
+        first["uuid"] = value
+        with pytest.raises(TypeError):
+            await arm.recover(h, packet, document)
+    first["uuid"] = uuid
+    document["before"]["partitions"].append({"UUID": uuid.upper()})
+    with pytest.raises(ValueError, match="fixture identities are inconsistent"):
+        await arm.recover(h, packet, document)
+
+
+def test_folding_keeps_names_and_other_text():
+    record = {
+        "UUID": MIXED,
+        "Resource": {
+            "PartitionName": MIXED,
+            "PartitionUUID": {"@attrs": {"kb": "ROO"}, "text": MIXED},
+            "AssociatedPartition": {"href": f"/rest/API/LogicalPartition/{MIXED}"},
+        },
+        "profiles": [{"UUID": MIXED[:-1]}, {"UUID": None}],
+    }
+    before = json.dumps(record)
+    assert arm._folded(record) == {
+        "UUID": MIXED.lower(),
+        "Resource": {
+            "PartitionName": MIXED,
+            "PartitionUUID": {"@attrs": {"kb": "ROO"}, "text": MIXED.lower()},
+            "AssociatedPartition": {
+                "href": f"/rest/API/LogicalPartition/{MIXED.lower()}"
+            },
+        },
+        "profiles": [{"UUID": MIXED[:-1]}, {"UUID": None}],
+    }
+    assert json.dumps(record) == before
+
+
+@pytest.mark.parametrize("system", ["", f"ManagedSystem/{S.upper()}/"])
+def test_profile_parent_ignores_only_letter_case(packet, system):
+    path = f"/rest/api/uom/{system}LogicalPartition/"
+    value = profile("base", P, L)
+    parent = value["Resource"]["AssociatedPartition"]
+    parent["href"] = path + L.upper()
+    arm._profile_parent(value, L, arm.binding(packet))
+    for href in (path.lower() + L, path + L[:-1], path + P):
+        parent["href"] = href
+        with pytest.raises(ValueError, match="parent"):
+            arm._profile_parent(value, L, arm.binding(packet))
