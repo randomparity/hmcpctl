@@ -95,15 +95,16 @@ The run's own targets are:
 
 A saved stage is a verified read if its owners and slots match the original owners and the first
 saved mapping. A mismatch with a later mapping row is reported, but the stage still counts. The
-current read is verified if its owners and slots are not disputed. No other read is used.
+current read is verified if its owners and slots are not disputed. The rows of any other read
+are not used.
 
 `N` comes from the network rows, the warning or the first readback, as in the replay. From the
 network rows or the warning it carries the run's random tag, so `N` and `R` never name another
 run's label. If a damaged file leaves only a port label to go by, that can be the label of an
-earlier run, and recovery then names that run's port or group. If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if
-its probe was sent and, after a group write, `R`. It says that the VIOS is not verified. `N`
-then comes only from the network rows or the warning. For a file without a usable system or
-partition name, it comes only from the warning.
+earlier run, and recovery then names that run's port or group. If no VIOS is verified, recovery
+names `N`, the port in the warning, `fcs9999` if its probe was sent and, after a group write,
+`R`. It says that the VIOS is not verified. `N` then comes only from the network rows or the
+warning. For a file without a usable system or partition name, it comes only from the warning.
 
 - **Exit 0** names nothing.
 - **Exit 1** names what the current read shows, as before. If the `fcs9999` probe was not
