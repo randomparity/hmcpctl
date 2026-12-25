@@ -2023,7 +2023,7 @@ def test_the_guard_admits_only_the_exact_volume_listing():
 def test_lpar_power_run_is_witnessed(tmp_path, monkeypatch, capsys, detach_probe):
     document = {
         "run": {"subtasks": [41], "group": "lpar-power"},
-        "config": {"system_name": _SYSTEM},
+        "config": {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"},
         "artifacts": {},
         "results": [],
     }
@@ -2042,8 +2042,86 @@ def test_lpar_power_run_is_witnessed(tmp_path, monkeypatch, capsys, detach_probe
     path.write_text(json.dumps(document), encoding="utf-8")
 
     assert recovery.main(["--results", str(path)]) == 0
-    assert seen == [partition_recovery.LparPowerInputs(_SYSTEM)]
+    assert seen == [_LPAR_POWER]
     assert "CLEAN" in capsys.readouterr().out
+
+
+def _recover_power_file(tmp_path, monkeypatch, partitions="", **sections) -> int:
+    """Recover a saved ST41 file through the real checks and an offline system."""
+    document = {
+        "run": {"subtasks": [41], "group": "lpar-power"},
+        "config": {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"},
+        "artifacts": {},
+        "results": [{"subtask": 41, "tool": "hmc_create_lpar", "status": "PASS"}],
+        **sections,
+    }
+    call = _lpar_power_caller("vios-A,Running,vioserver,2\n" + partitions, [])
+
+    async def run_checks(checks, *, users=False):
+        return await recovery.check_run(call, checks, users=users)
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", run_checks)
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return recovery.main(["--results", str(path)])
+
+
+@pytest.mark.parametrize(
+    ("group", "tools"),
+    [
+        ("lpar-power-core", ["hmc_create_lpar", "hmc_delete_lpar"]),
+        ("lpar-power", ["hmc_provision_lpar", "hmc_decommission_lpar"]),
+        # Saved before the split, when one run held both cycles.
+        ("lpar-power", ["hmc_create_lpar", "hmc_provision_lpar"]),
+    ],
+)
+@pytest.mark.parametrize("code", [0, 1])
+def test_every_power_route_is_recovered(
+    tmp_path, monkeypatch, capsys, group, tools, code
+):
+    name = "hmcpctl-live-pwr-0a1b2c3d"
+    left = f"{name},Running,aixlinux,9\n" if code else ""
+    rows = [{"subtask": 41, "tool": tool, "status": "PASS"} for tool in tools]
+    run = {"subtasks": [41], "group": group}
+    assert (
+        _recover_power_file(tmp_path, monkeypatch, left, run=run, results=rows) == code
+    )
+    assert (f"rmsyscfg -r lpar -m {_SYSTEM} -n {name}" in capsys.readouterr().out) == (
+        code == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        {"run": {"subtasks": [41], "group": ["lpar-power"]}},
+        {"run": {"subtasks": [41], "group": {}}},
+        {"results": [{"subtask": 41, "tool": ["hmc_create_lpar"], "status": "PASS"}]},
+        {"results": [{"subtask": {}, "tool": "hmc_create_lpar", "status": "PASS"}]},
+        {"run": {"subtasks": [3], "group": "lpar-power-core"}},
+        {"run": {"subtasks": [3, 41], "group": "lpar-power"}},
+        {"config": None},
+        *(
+            {
+                "config": {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"}
+                | {key: value}
+            }
+            for key in ("system_name", "vdisk_volume_group_name")
+            for value in (None, " ", 7, ["x"])
+        ),
+    ],
+)
+def test_a_damaged_power_file_is_never_clean(tmp_path, monkeypatch, capsys, sections):
+    left = "hmcpctl-live-pwr-0a1b2c3d,Running,aixlinux,9\n"
+    assert _recover_power_file(tmp_path, monkeypatch, left, **sections) == 2
+    out = capsys.readouterr().out
+    assert "ST41 file is damaged" in out and "CLEAN" not in out
+    # The file still names the system and the subtask, so its partition is still found.
+    named = (sections.get("config", {"system_name": _SYSTEM}) or {}).get("system_name")
+    selected = 41 in sections.get("run", {"subtasks": [41]})["subtasks"]
+    if named == _SYSTEM and selected:
+        assert "partition hmcpctl-live-pwr-0a1b2c3d" in out
 
 
 @pytest.mark.asyncio

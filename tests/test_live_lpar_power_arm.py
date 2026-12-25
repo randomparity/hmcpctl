@@ -21,6 +21,7 @@ from fastmcp.utilities.json_schema_type import json_schema_to_type  # noqa: E402
 from live_test import config as live_config  # noqa: E402
 from live_test import runner  # noqa: E402
 from live_test.arms import dedicated_pcie, lpar_config, lpar_power  # noqa: E402
+from live_test.recovery import partition  # noqa: E402
 from pydantic import TypeAdapter  # noqa: E402
 
 from hmcpctl.errors import HMCError  # noqa: E402
@@ -38,6 +39,7 @@ VIOS_UUID = "0A1B2C3D-0000-4000-8000-0000000000B1"
 VG_UUID = "0A1B2C3D-0000-4000-8000-0000000000C1"
 PROFILE_UUID = "0A1B2C3D-0000-4000-8000-0000000000F1"
 GROUP = "datavg"
+CORE = "lpar-power-core"
 DRC = "21010020"
 VLAN = 7
 MUTATIONS = frozenset(
@@ -667,8 +669,7 @@ def output_schemas() -> dict[str, Any]:
     return asyncio.run(served())
 
 
-@pytest.fixture(autouse=True)
-def _no_waiting(monkeypatch):
+def _never_wait(monkeypatch) -> None:
     for module, name in (
         (lpar_power, "_STATE_POLL_DELAY_S"),
         (lpar_power, "_OPERATION_POLL_DELAY_S"),
@@ -680,6 +681,11 @@ def _no_waiting(monkeypatch):
     monkeypatch.setattr(lpar_power, "_power_operations_authorized", lambda: True)
 
 
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch):
+    _never_wait(monkeypatch)
+
+
 _OUTPUTS: dict[str, Any] = {}
 
 
@@ -688,7 +694,7 @@ def _typed_outputs(output_schemas):
     _OUTPUTS.update(output_schemas)
 
 
-def _run(schemas, world: World, group: str = "lpar-power", **config: Any):
+def _state(schemas, group: str, **config: Any):
     state = runner.RunState(
         config=live_config.LiveTestConfig(
             system_name=SYSTEM,
@@ -699,7 +705,25 @@ def _run(schemas, world: World, group: str = "lpar-power", **config: Any):
         group=group,
     )
     state.schemas = schemas
+    return state
+
+
+def _run(schemas, world: World, group: str = "lpar-power", **config: Any):
+    state = _state(schemas, group, **config)
     asyncio.run(lpar_power.exercise_lpar_power(FakeClient(world, _OUTPUTS), state))
+    return state
+
+
+async def core_run(monkeypatch, world: World | None = None):
+    """Run the release route offline, for tests of the evidence it leaves."""
+    async with runner.served_client() as client:
+        state = _state(await runner.served_schemas(client), CORE)
+        outputs = {tool.name: tool.output_schema for tool in await client.list_tools()}
+    with monkeypatch.context() as patch:
+        _never_wait(patch)
+        await lpar_power.exercise_lpar_power(
+            FakeClient(world or World(), outputs), state
+        )
     return state
 
 
@@ -716,24 +740,31 @@ def _rows(state, tool: str) -> list[dict[str, Any]]:
     return [row for row in state.results if row["tool"] == tool]
 
 
-_OBSERVED = {
+_CORE_OBSERVED = {
     "lpar.create",
     "lpar.power_on",
     "lpar.capture_console",
     "lpar.power_off",
     "lpar.power",
     "lpar.delete",
-    "provision.lpar",
-    "lpar.decommission",
 }
 
 
-def test_clean_run_passes_every_observation_and_leaves_the_baseline(schemas):
+@pytest.mark.parametrize(
+    ("group", "observed"),
+    [
+        (CORE, _CORE_OBSERVED),
+        ("lpar-power", {"provision.lpar", "lpar.decommission"}),
+    ],
+)
+def test_clean_run_passes_every_observation_and_leaves_the_baseline(
+    schemas, group, observed
+):
     world = World()
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=group)
 
     assert [row["tool"] for row in state.results if row["status"] == "FAIL"] == []
-    assert set(_results(state)) == _OBSERVED
+    assert set(_results(state)) == observed
     assert set(_results(state).values()) == {"passed"}
     assert {e["observation"]["cleanup"] for e in state.observations} == {"passed"}
     assert world.partitions == {}
@@ -745,17 +776,18 @@ def test_names_and_token_share_the_run_suffix(schemas):
     world = World()
     _run(schemas, world)
 
-    (create, *_) = [k for k in world.calls_to("hmc_create_lpar")]
-    name = world.calls_to("hmc_provision_lpar")[0]["name"]
+    create = world.calls_to("hmc_provision_lpar")[0]
+    name = create["name"]
     suffix = name.removeprefix(lpar_power.NAME_PREFIX).removesuffix("-p")
     assert create["caller_token"] == lpar_power.TOKEN_PREFIX + suffix
     disk = world.calls_to("hmc_provision_lpar")[0]["storage"]["storage_name"]
     assert disk == lpar_power.VOLUME_PREFIX + suffix and len(disk) <= 15
 
 
-def test_every_mutation_names_a_run_object(schemas):
+@pytest.mark.parametrize("group", [CORE, "lpar-power"])
+def test_every_mutation_names_a_run_object(schemas, group):
     world = World()
-    _run(schemas, world)
+    _run(schemas, world, group=group)
 
     run_uuids = {e for e in _uuids_created(world)}
     for tool, kwargs in world.calls:
@@ -791,16 +823,18 @@ def test_outside_its_group_it_calls_nothing(schemas):
     assert state.observations == []
 
 
-def test_without_the_power_guard_it_calls_nothing(schemas, monkeypatch):
+@pytest.mark.parametrize("group", [CORE, "lpar-power"])
+def test_without_the_power_guard_it_calls_nothing(schemas, monkeypatch, group):
     monkeypatch.setattr(lpar_power, "_power_operations_authorized", lambda: False)
     world = World()
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=group)
 
     assert world.calls == []
     assert "HMC_AUTHORIZE_POWER_OPERATIONS" in _rows(state, "lpar-power arm")[0]["note"]
 
 
-def test_a_stranded_run_partition_stops_the_arm_before_any_write(schemas):
+@pytest.mark.parametrize("group", [CORE, "lpar-power"])
+def test_a_stranded_run_partition_stops_the_arm_before_any_write(schemas, group):
     world = World()
     world.partitions["hmcpctl-live-pwr-00000000"] = {
         "uuid": "x",
@@ -808,7 +842,7 @@ def test_a_stranded_run_partition_stops_the_arm_before_any_write(schemas):
         "token": None,
         "resources": {},
     }
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=group)
 
     assert not set(world.tools()) & MUTATIONS
     assert "already exist" in _rows(state, "lpar-power arm")[0]["note"]
@@ -835,7 +869,7 @@ def test_a_create_guard_that_lets_a_request_through_fails_its_assertion(schemas)
         if k["resources"]["desired_memory"] > 1_000_000
         else real(k)
     )
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     assert "memory-over-configurable-refused" not in _held(state, "lpar.create")
     assert _results(state)["lpar.create"] == "failed"
@@ -849,7 +883,7 @@ def test_a_duplicate_create_that_succeeds_fails_its_assertion(schemas):
         if k["name"] in world.partitions
         else real(k)
     )
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     assert "duplicate-name-refused" not in _held(state, "lpar.create")
 
@@ -862,7 +896,7 @@ def test_a_power_on_of_a_running_partition_that_submits_fails(schemas):
         if world.by_selector(k["lpar_name_or_uuid"])["state"] != "Not Activated"
         else real(k)
     )
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     assert "running-reported-without-job" not in _held(state, "lpar.power_on")
 
@@ -878,7 +912,7 @@ def test_an_activated_delete_that_is_accepted_fails(schemas):
         return real(kwargs)
 
     world.overrides["hmc_delete_lpar"] = accepts
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     assert "activated-delete-refused" not in _held(state, "lpar.delete")
 
@@ -886,7 +920,7 @@ def test_an_activated_delete_that_is_accepted_fails(schemas):
 def test_a_paused_composite_fails_and_is_abandoned_in_teardown(schemas):
     world = World()
     world.composite_pauses = True
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     assert _results(state)["lpar.power"] == "failed"
     abandoned = [k for k in world.calls_to("hmc_power_lpar") if "continuation" in k]
@@ -1003,7 +1037,9 @@ def test_unconfirmed_abandon_fails_st41_cleanup_before_resource_mutation(schemas
         "next_cursor": None,
     }
 
-    state = _run(schemas, world)
+    state = _run(
+        schemas, world, group=CORE if kind == "composite_pauses" else "lpar-power"
+    )
 
     assert {entry["observation"]["cleanup"] for entry in state.observations} == {
         "failed"
@@ -1037,7 +1073,7 @@ def test_a_repeat_stop_that_submits_fails_its_assertion(schemas):
         return record
 
     world.overrides["hmc_power_lpar"] = submits
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     assert "repeat-stop-already-in-state" not in _held(state, "lpar.power")
 
@@ -1271,7 +1307,7 @@ def test_a_partition_that_will_not_delete_leaves_recovery_commands(schemas):
         and world.by_selector(k["lpar_name_or_uuid"])["state"] == "Not Activated"
         else real(k)
     )
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     (row, *_) = _rows(state, "run partition teardown")
     assert "rmsyscfg" in row["data"] and "MANUAL RECOVERY REQUIRED" in row["data"]
@@ -1670,7 +1706,9 @@ _DEVIATIONS = [
 def test_each_assertion_fails_on_its_deviation(schemas, operation, assertion, deviate):
     world = World()
     deviate(world)
-    state = _run(schemas, world)
+    state = _run(
+        schemas, world, group=CORE if operation in _CORE_OBSERVED else "lpar-power"
+    )
 
     assert assertion not in _held(state, operation)
     assert _results(state)[operation] == "failed"
@@ -1720,7 +1758,7 @@ def test_a_refused_current_configuration_activation_does_not_stop_the_sequence(s
         return real(kwargs)
 
     world.overrides["hmc_power_on_lpar"] = refuses
-    state = _run(schemas, world)
+    state = _run(schemas, world, group=CORE)
 
     (current,) = [k for k in world.calls_to("hmc_power_on_lpar") if k.get("keylock")]
     assert current["boot_mode"] == "of"
@@ -1976,3 +2014,155 @@ def test_preview_adapter_uuid_case_matches_snapshot(schemas):
     )
     assert not world.calls_to("hmc_delete_virtual_disk")
     assert world.volumes == {"hd5", "lv_op"}
+
+
+# ---------------------------------------------------------------------------
+# The release's route (partition A) and the integration route (partition P), #2484
+# ---------------------------------------------------------------------------
+
+
+def _lpar_recovery(world: World) -> list[str]:
+    """What the independent recovery check reports about *world*."""
+
+    async def call(tool: str, **kwargs: Any) -> tuple[str, Any]:
+        if kwargs.get("cmd", "").endswith("-F name,state,lpar_env,lpar_id"):
+            rows = ["vios-A,Running,vioserver,1"]
+            rows += [
+                f"{n},{e['state']},aixlinux,9" for n, e in world.partitions.items()
+            ]
+            return "PASS", "\n".join(rows) + "\n"
+        return "PASS", world.respond(tool, kwargs)
+
+    inputs = partition.LparPowerInputs(SYSTEM, GROUP)
+    return [f.what for f in asyncio.run(partition.check_lpar_power(call, inputs))]
+
+
+def test_the_release_route_makes_only_partition_a_writes(schemas):
+    world = World()
+    state = _run(schemas, world, group=CORE, **_PCIE)
+
+    name = world.calls_to("hmc_create_lpar")[2]["name"]
+    token = lpar_power.TOKEN_PREFIX + name.removeprefix(lpar_power.NAME_PREFIX)
+    (uuid,) = {k["lpar_name_or_uuid"] for k in world.calls_to("hmc_delete_lpar")}
+    writes = [
+        (tool, kwargs.get("name") or kwargs["lpar_name_or_uuid"])
+        for tool, kwargs in world.calls
+        if tool in MUTATIONS
+    ]
+    assert writes == [
+        ("hmc_create_lpar", f"{name}-x"),
+        ("hmc_create_lpar", f"{name}-x"),
+        ("hmc_create_lpar", name),
+        ("hmc_create_lpar", name),
+        ("hmc_power_on_lpar", uuid),
+        ("hmc_power_on_lpar", uuid),
+        ("hmc_delete_lpar", uuid),
+        ("hmc_power_off_lpar", uuid),
+        ("hmc_power_on_lpar", uuid),
+        ("hmc_power_off_lpar", uuid),
+        *[("hmc_power_lpar", uuid)] * 5,
+        ("hmc_delete_lpar", uuid),
+    ]
+    assert [
+        (k["action"], k["request_id"]) for k in world.calls_to("hmc_power_lpar")
+    ] == [
+        ("start", f"{token}-1"),
+        ("restart", f"{token}-2"),
+        ("stop", f"{token}-3"),
+        ("stop", f"{token}-4"),
+        ("stop", f"{token}-3"),
+    ]
+    # It reads no VIOS, volume, mapping or dedicated slot choice either.
+    assert set(world.tools()) - MUTATIONS == {
+        "hmc_run_command",
+        "hmc_get_lpar",
+        "hmc_get_lpar_description",
+        "hmc_get_lpar_state",
+        "hmc_capture_lpar_console",
+    }
+    assert not [k for k in world.calls_to("hmc_run_command") if "vios" in k["cmd"]]
+    assert set(_results(state)) == _CORE_OBSERVED
+    assert set(_results(state).values()) == {"passed"}
+    assert {row["status"] for row in state.results} == {"PASS"}
+    assert world.partitions == {} and _lpar_recovery(world) == []
+
+
+def test_the_integration_route_runs_only_the_provisioned_cycle(schemas):
+    world = World()
+    state = _run(schemas, world, **_PCIE)
+
+    assert [tool for tool in world.tools() if tool in MUTATIONS] == [
+        "hmc_provision_lpar",
+        "hmc_decommission_lpar",
+        "hmc_decommission_lpar",
+    ]
+    assert set(_results(state)) == {"provision.lpar", "lpar.decommission"}
+    assert set(_results(state).values()) == {"passed"}
+    assert "pcie-slot-owned" in _held(state, "provision.lpar")
+    assert _lpar_recovery(world) == []
+
+
+_ROUTES = [(CORE, "hmc_capture_lpar_console"), ("lpar-power", "hmc_list_adapters")]
+
+
+@pytest.mark.parametrize(("group", "tool"), _ROUTES, ids=["core", "integration"])
+@pytest.mark.parametrize("stuck", [False, True])
+def test_an_interrupted_route_cleans_up_or_recovery_reports_it(
+    schemas, group, tool, stuck
+):
+    """An interruption still tears down; what will not go is left for recovery to find."""
+    world = World()
+
+    def interrupt(_kwargs):
+        raise asyncio.CancelledError
+
+    world.overrides[tool] = interrupt
+    if stuck:
+        world.overrides["hmc_delete_lpar"] = lambda _k: HMCError("the HMC is busy")
+    with pytest.raises(asyncio.CancelledError):
+        _run(schemas, world, group=group)
+
+    left = _lpar_recovery(world)
+    if stuck:
+        (name,) = world.partitions
+        assert left == [f"partition {name}"]
+    else:
+        assert world.partitions == {} and left == []
+    assert world.volumes == {"hd5", "lv_op"}
+
+
+def test_the_release_route_never_removes_a_partition_it_does_not_own(schemas):
+    world = World()
+
+    def foreign(kwargs):
+        world._new(kwargs["name"], "someone-else", kwargs["resources"])
+        return HMCError("the create was refused")
+
+    real = world._hmc_create_lpar
+    world.overrides["hmc_create_lpar"] = lambda k: (
+        real(k) if k["name"].endswith("-x") else foreign(k)
+    )
+    state = _run(schemas, world, group=CORE)
+
+    (name,) = world.partitions
+    assert not world.calls_to("hmc_delete_lpar")
+    assert not world.calls_to("hmc_power_off_lpar")
+    assert "caller token" in _rows(state, "run partition teardown")[0]["data"]
+    assert _lpar_recovery(world) == [f"partition {name}"]
+
+
+def test_the_release_route_has_one_selection_and_fresh_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
+    result = tmp_path / "test-results-lpar-power-core.json"
+    assert runner._prepare_selection(None, CORE, str(result)) == ([41], [])
+    for subtask, group, name in (
+        (41, None, result.name),
+        (None, "lpar-power", result.name),
+        (None, CORE, "test-results-lpar-power.json"),
+        (40, CORE, result.name),
+    ):
+        with pytest.raises(ValueError):
+            runner._prepare_selection(subtask, group, str(tmp_path / name))
+    result.with_name("test-results-lpar-power-core-observations.json").write_text("{}")
+    with pytest.raises(ValueError, match="Preserve prior"):
+        runner._prepare_selection(None, CORE, str(result))

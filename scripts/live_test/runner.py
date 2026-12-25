@@ -19,6 +19,7 @@ stops importing (AGENTS.md).
 
 Registered subtasks span 0 through 78; 26 to 36 are other arms' row ids.
 Of those, `dedicated-core` alone also dispatches 29, the release's adapter reads.
+Subtask 41 runs its release cycle in `lpar-power-core` and its provisioned one in `lpar-power`.
 ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76, ST77 and ST78 require named groups and are excluded from default and all selections.
 Subtasks 9, 11, 37, 38, 39, 40, 41, 42, 45, 46, 71, 72, 73 and 74 SKIP outside their
 own `network`, `users`, `vios-backup`, `pcm`, `lpar-config`, `storage` and
@@ -77,7 +78,7 @@ from hmcpctl.server import TOOL_SECURITY, _gates, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from live_test import config as live_config
 from live_test import evidence, private_files, profile_evidence, scenario_validation
-from live_test.arms import dedicated_pcie, partition_profiles
+from live_test.arms import dedicated_pcie, lpar_power, partition_profiles
 from live_test.arms.accelerator_qos import exercise_accelerator_qos
 from live_test.arms.bare_cec import exercise_bare_cec
 from live_test.arms.connectivity import inventory_connectivity
@@ -810,9 +811,11 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     # ST40 mutates the VIOS's storage, so only its own arm dispatches it (#1348).
     "storage": [0, 3, 40, 42],
     CORE_GROUP: list(CORE_TASKS),
-    # Not in "all": the arm creates, powers, provisions and deletes its own
-    # partitions and a VIOS volume (#1346).
+    # Not in "all": the arm provisions and decommissions its own partition and a
+    # VIOS volume (#1346).
     "lpar-power": [41],
+    # The release's ST41 alone (#2484): one directly created partition, no disk or slot.
+    lpar_power.CORE_GROUP: list(lpar_power.CORE_TASKS),
     # Not in "all": powers the test partition on and off and writes raw VIOS
     # mappings to capture how a virtual optical device changes media (#1284).
     "vmedia-media-change": [16, 71, 22],
@@ -924,6 +927,7 @@ def _core_selection(group: str | None, tasks: list[int], results_path: str) -> b
             dedicated_pcie.CORE_RESULT,
             dedicated_pcie.CORE_TASKS,
         ),
+        lpar_power.CORE_GROUP: (lpar_power.CORE_RESULT, lpar_power.CORE_TASKS),
     }
     if dedicated_pcie.INVENTORY_SUBTASK in tasks and group != dedicated_pcie.CORE_GROUP:
         raise ValueError(

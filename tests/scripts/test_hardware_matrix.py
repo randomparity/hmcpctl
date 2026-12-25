@@ -1804,6 +1804,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     git(root, "commit", "-qm", "Real core inventory")
     sha = git(root, "rev-parse", "HEAD")
     from test_live_lpar_config_arm import DedicatedHMC, _run_dedicated
+    from test_live_lpar_power_arm import core_run as power_run
     from test_live_round2_recovery import Round2Core, core_run
     from test_pcie import collect_core_inventory
 
@@ -1821,6 +1822,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         if group in {
             "round2",
             "dedicated",
+            "lpar-power",
             "vmedia",
             "storage",
             "partition-profiles",
@@ -1845,6 +1847,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             data={"private": "unfiltered"},
         )
     states["dedicated"], _ = await collect_core_inventory()
+    states["lpar-power"] = await power_run(monkeypatch)
     states["vmedia"] = await _record_release_media(monkeypatch, root.parent)
     states["lpar-config"] = await _run_dedicated(
         monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""
@@ -1898,11 +1901,11 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             matrix.qualify(selected, invalid, root)
     assert "unfiltered" not in json.dumps(coverage)
 
-    index = list(states).index("dedicated")
-    full = copy.deepcopy(matrices)
-    full[index]["group"] = "dedicated"
-    with pytest.raises(matrix.MatrixError, match="full dedicated"):
-        matrix.qualify(selected, full, root)
+    for arm in ("dedicated", "lpar-power"):
+        full = copy.deepcopy(matrices)
+        full[list(states).index(arm)]["group"] = arm
+        with pytest.raises(matrix.MatrixError, match=f"full {arm}"):
+            matrix.qualify(selected, full, root)
     for field, value in (
         ("group", "partition-profiles"),
         ("outcomes", profile["outcomes"][:-1]),
@@ -2102,6 +2105,45 @@ async def test_core_inventory_matrix_is_exact_and_allows_only_an_absent_vnic(
     path.write_text(json.dumps(document))
     with pytest.raises(matrix.MatrixError, match="vNIC"):
         matrix.generate_matrix(path, root)
+
+
+@pytest.mark.asyncio
+async def test_core_power_matrix_is_exact(monkeypatch, candidate):
+    from test_live_lpar_power_arm import core_run
+
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    state = await core_run(monkeypatch)
+    value = matrix.generate_matrix(
+        _write_recorded_state(root, sha, state, state.group), root
+    )
+    assert (len(value["outcomes"]), len(value["observations"])) == (30, 6)
+    altered = []
+    for index, row in enumerate(value["outcomes"]):
+        for change in ("SKIP", "FAIL", "missing", "repeated"):
+            other = copy.deepcopy(value)
+            if change == "missing":
+                del other["outcomes"][index]
+            elif change == "repeated":
+                other["outcomes"].insert(index, dict(row))
+            else:
+                other["outcomes"][index]["status"] = change
+            altered.append(other)
+    for index, row in enumerate(value["observations"]):
+        for assertion in row["assertions"]:
+            other = copy.deepcopy(value)
+            other["observations"][index]["assertions"].remove(assertion)
+            altered.append(other)
+        for field, change in (("cleanup", "not-required"), ("scenario", "st41-other")):
+            other = copy.deepcopy(value)
+            other["observations"][index][field] = change
+            altered.append(other)
+        other = copy.deepcopy(value)
+        del other["observations"][index]
+        altered.append(other)
+    for other in altered:
+        with pytest.raises(matrix.MatrixError):
+            matrix.validate_matrix(other)
 
 
 async def _release_storage_matrix(monkeypatch, matrix, root):

@@ -1,13 +1,15 @@
 """LPAR power and lifecycle scenarios: the lpar-power arm (#1346).
 
-Subtask 41 creates one run-unique partition (A) and exercises create's refusals,
-power on and off, the composite `hmc_power_lpar`, console capture and delete on it.
-It then provisions a second one (P) with a run-owned 1 GiB logical volume on the
-VIOS that holds the configured volume group, decommissions it, and deletes the
-volume. It touches no other partition: every mutating call names a run partition
+Subtask 41 runs one of two cycles, chosen by the group. The release's
+`lpar-power-core` creates one run-unique partition (A) and exercises create's
+refusals, power on and off, the composite `hmc_power_lpar`, console capture and
+delete on it. `lpar-power` provisions one (P) with a run-owned 1 GiB logical volume
+on the VIOS that holds the configured volume group, decommissions it, and deletes the
+volume. Neither touches another partition: every mutating call names a run partition
 (by UUID once it has one), the run's volume, or a mapping backed by it.
 
-Design: docs/workflow/specs/2026-10-06-lpar-power-contract-verification-design.md.
+Designs: docs/workflow/specs/2026-10-06-lpar-power-contract-verification-design.md
+and docs/workflow/specs/2026-12-24-lpar-power-core-design.md.
 """
 
 from __future__ import annotations
@@ -50,6 +52,10 @@ if TYPE_CHECKING:
 
 SUBTASK = 41
 GROUP = "lpar-power"
+#: The release's group: partition A alone, with no VIOS, disk or slot (#2484).
+CORE_GROUP = "lpar-power-core"
+CORE_RESULT = f"test-results-{CORE_GROUP}.json"
+CORE_TASKS = (SUBTASK,)
 #: Reserved for this arm: recovery reports any partition or volume carrying them.
 NAME_PREFIX = "hmcpctl-live-pwr-"
 TOKEN_PREFIX = "lparpwr-"
@@ -1904,16 +1910,18 @@ def _observe_p(state: RunState, run: Run, cleanup: str) -> None:
 
 async def _preconditions(client: Client, state: RunState, run: Run) -> Any:
     """The skip reason for the arm, or (baseline, VIOS refusal) to run with."""
-    if state.group != GROUP:
+    if state.group not in (GROUP, CORE_GROUP):
         return (
-            f"creates, powers and deletes partitions: runs only in the {GROUP!r} group"
+            f"creates, powers and deletes partitions: runs only in the {GROUP!r} and "
+            f"{CORE_GROUP!r} groups"
         )
     if not _power_operations_authorized():
         return (
             "HMC_AUTHORIZE_POWER_OPERATIONS is off: the power evidence must cover the "
             "ADR 0092 ownership-guarded path"
         )
-    why = await _find_vios(client, state, run)
+    core = state.group == CORE_GROUP
+    why = None if core else await _find_vios(client, state, run)
     baseline = await _read_baseline(client, state, run)
     if baseline is None:
         return "the system baseline did not read"
@@ -1934,8 +1942,10 @@ async def exercise_lpar_power(client: Client, state: RunState) -> None:
     baseline, vios_refusal = ready
     state.record(SUBTASK, "system baseline", "PASS", _baseline_data(baseline))
     try:
-        await _partition_a(client, state, run)
-        await _partition_p(client, state, run, vios_refusal)
+        if state.group == CORE_GROUP:
+            await _partition_a(client, state, run)
+        else:
+            await _partition_p(client, state, run, vios_refusal)
     finally:
         await _teardown(client, state, run)
     same = await _compare(client, state, run, baseline)
