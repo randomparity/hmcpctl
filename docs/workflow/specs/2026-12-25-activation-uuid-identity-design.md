@@ -346,7 +346,7 @@ part of this piece.
 
 1. The source arm and subtask 44 complete and recover when the case of UUIDs and links
    changes, within a snapshot or from one to the next. For the source arm this includes a
-   packet whose UUIDs are uppercase. For subtask 44 it excludes the links that the
+   packet whose UUIDs are uppercase. For subtask 44 it excludes the values that the
    failure model names.
 2. Subtask 77 completes and recovers with a fixture whose UUIDs differ in case from the
    HMC's, and when the case of the adapter UUIDs changes between inventories.
@@ -410,9 +410,9 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     every case with power controllers before the create.
   - The system profile tools in `src/hmcpctl/operations/systems/profiles.py` read the
     inventory twice in one call. They ignore case in the links to a partition, profile or
-    system that they know, but compare any other link in a profile as text. If its case
-    changes between those reads, the call fails, and subtask 44 can keep its scratch
-    system profiles, as today. No issue owns this.
+    system that they know, but compare any other link or UUID inside a profile as
+    text. If its case changes between those reads, the call fails, and subtask 44 can
+    keep its scratch system profiles, as today. No issue owns this.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere

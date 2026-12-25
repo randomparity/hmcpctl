@@ -924,7 +924,11 @@ def respelled_client(damage=lambda _feed, rows: rows):
     async def profiles(_parent, uuid, _child):
         i = L.index(spelling.request(uuid))
         link = {"href": f"https://hmc.test/rest/api/uom/LogicalPartition/{L[i]}"}
-        resource = {"ProfileName": f"profile{i}", "AssociatedPartition": link}
+        resource = {
+            "ProfileName": f"profile{i}",
+            "AssociatedPartition": link,
+            "PartitionUUID": L[i],
+        }
         other = {"UUID": EXTRA, "Resource": {"ProfileName": "extra"}}
         return reply("profiles", [{"UUID": P[i], "Resource": resource}, other])
 
@@ -982,17 +986,22 @@ def _damaged(rows, damage):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("snapshots", "jobs"), [(0, 0), (1, 0), (2, 2), (3, 3)])
 @pytest.mark.parametrize(
-    ("feed", "damage"),
+    ("feed", "damage", "snapshots", "jobs"),
     [
-        *product(
-            ("system", "partitions", "profiles"),
-            (FOREIGN, "missing", INVALID_UUIDS[1]),
-        ),
-        ("partitions", "duplicate"),
-        ("profiles", "duplicate"),
-        ("profiles", "unselected"),
+        (*case, *step)
+        for case in (
+            *product(
+                ("system", "partitions", "profiles"),
+                (FOREIGN, "missing", INVALID_UUIDS[1]),
+            ),
+            ("partitions", "duplicate"),
+            ("profiles", "duplicate"),
+            ("profiles", "unselected"),
+        )
+        for step in ((0, 0), (1, 0), (2, 2), (3, 3))
+        # The first snapshot has nothing to compare an unselected profile with.
+        if case != ("profiles", "unselected") or step != (0, 0)
     ],
 )
 async def test_source_arm_stops_when_a_reply_names_another_resource(
@@ -1007,9 +1016,6 @@ async def test_source_arm_stops_when_a_reply_names_another_resource(
 
     h = respelled_client(change)
     namespaces(monkeypatch)
-    if damage == "unselected":
-        # Nothing to compare an unselected profile with before the second snapshot.
-        snapshots = max(snapshots, 1)
     with pytest.raises((ValueError, TypeError)):
         await source.capture(h, p, tmp_path / "private", **grant(p))
     # A create and a read, never the delete, unless the damage follows the delete.

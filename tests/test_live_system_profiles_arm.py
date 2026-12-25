@@ -353,7 +353,9 @@ class FakeHmc:
 
     async def resolve(self, *_):
         # Every inventory starts here; the run's first one is never damaged.
+        # The extra turn gives each inventory another spelling than the one before it.
         self.reads += 1
+        self.spelling.turn += 1
         if self.reads > 1 and len(self.effects) >= self.plan[0]:
             self.damage = self.plan[1]
         return self.reply(self.uuid(SYSTEM))
@@ -391,6 +393,10 @@ class FakeHmc:
         i = [self.uuid(p) for p in PARTITIONS].index(uuid)
         link = {"href": f"https://hmc.test/rest/api/uom/LogicalPartition/{uuid}"}
         resource = {"ProfileName": "base", "AssociatedPartition": link}
+        # The product compares nested values as text, so they change between inventories.
+        nested = "abcdef07-0000-4000-8000-000000000007"
+        nested = nested.upper() if self.reads % 2 else nested
+        resource["Nested"] = dict.fromkeys(("UUID", "PartitionUUID", "AtomID"), nested)
         extra = {
             "UUID": self.uuid(UNSELECTED),
             "Resource": {**resource, "ProfileName": "extra"},
@@ -448,6 +454,13 @@ async def test_system_profiles_survive_replies_that_change_uuid_case(
 ):
     hmc = FakeHmc(monkeypatch)
     state = respelled_run(hmc, action)
+    activation = arm.activation_baseline
+
+    def respelled(before, current, owned):
+        assert before["system_uuid"] != current["system_uuid"]
+        return activation(before, current, owned)
+
+    monkeypatch.setattr(arm, "activation_baseline", respelled)
     await arm.exercise_system_profiles(None, state)
     assert len(hmc.effects) == (7 if action == "none" else 8)
     assert hmc.profiles == {"keep": [0]}
