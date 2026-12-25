@@ -42,6 +42,7 @@ from . import storage
 from .vmedia import (
     _NO_REPOSITORY,
     _NOT_ACTIVATED,
+    _UNCONFIRMED,
     BLANK_PREFIX,
     _forget_run_media,
     _protected_reason,
@@ -101,6 +102,8 @@ def _optical_target(entry: object) -> tuple[str, str] | None:
 def _unready(state: RunState) -> str | None:
     """Why ST71 cannot start from what ST16 resolved, or None."""
     artifacts, config = state.artifacts, state.config
+    if state.vmedia_targets_confirmed is False:
+        return _UNCONFIRMED
     if not artifacts.vios_uuid or not artifacts.vmedia_vg_uuid:
         return _NO_REPOSITORY
     if type(artifacts.vios_partition_id) is not int:

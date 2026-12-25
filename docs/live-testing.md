@@ -955,6 +955,13 @@ The vmedia arm verifies the media-repository, optical-media and mapping
 operations (#1347). A VIOS holds one media repository, and the arm works in it
 whoever created it, removing only what this run created:
 
+- **Targets.** Subtask 16 confirms the VIOS and the test partition on the configured
+  system before any write (#2525). With more than one VIOS, it uses the only one that lists
+  `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`. If a target is missing, unreadable, ambiguous or not
+  the one a saved file recorded, a `vmedia targets` FAIL row says why and subtasks 17–20
+  write nothing. For a different recorded target, run recovery on the file first; when it is
+  clean, move aside the files the row names. A first run refused this way recorded no VIOS,
+  so recovery exits 2 for it although nothing was written.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
   subtasks 17 and 22 delete it again. This arm never resizes or deletes an existing
@@ -982,8 +989,10 @@ whoever created it, removing only what this run created:
 An adapter or mapping that differs from its baseline after the mount or the
 unmount, or an unmount the arm cannot confirm, is a FAIL row marked
 `MANUAL RECOVERY REQUIRED` with the command that clears it. The arm never
-removes an adapter. Subtask 22 unmounts and deletes any medium of this run's
-that is left, and nothing else.
+removes an adapter. Subtask 22 unmounts any medium of this run's that is left from the
+test partition, deletes it once no mapping names it, and removes nothing else. A medium
+mapped to another partition stays, with a FAIL row. To clean up an interrupted run, use
+`live_test_runner.py 22 --results-file <file>`, then run recovery on the same file.
 
 ### The vmedia-media-change arm
 

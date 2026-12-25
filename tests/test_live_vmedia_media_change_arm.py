@@ -24,6 +24,7 @@ from test_live_vmedia_arm import (
     LPAR,
     LPAR_UUID,
     SYSTEM,
+    VIOS,
     FakeHMC,
     _failure,
     _run,
@@ -270,6 +271,20 @@ def _mutated(hmc) -> bool:
         "hmc_unload_optical_media",
     }
     return bool(hmc.posts or hmc.cli or any(t in mutating for t, _ in hmc.calls))
+
+
+@pytest.mark.asyncio
+async def test_st71_does_not_start_after_st16_refused(arm):
+    state, hmc, _ = arm
+    hmc.vios_listing = ("PASS", [])
+    # A saved file can still name every target.
+    state.artifacts.vios_uuid, state.artifacts.vios_partition_id = VIOS, 1
+    state.artifacts.lp3_uuid = LPAR_UUID
+    state.artifacts.vmedia_vg_uuid = "vg-root-uuid"
+
+    await _run(state, 16, vmedia_media_change.SUBTASK)
+
+    assert not _mutated(hmc)
 
 
 @pytest.mark.asyncio
