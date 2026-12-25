@@ -342,17 +342,20 @@ It never creates, resizes or deletes a repository, changes a boot order or power
 Before the window, and before you arrange a repository or move an old results file aside, check
 that no medium remains from an earlier run.
 Run `scripts/live_test_recovery.py` on the latest saved file of each of the
-`vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0. The file of an
-interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
-line. The [vmedia arm](#the-vmedia-arm) section names the core files that keep a NOT READ line.
+`vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0, with these exceptions:
+
+- The file of an interrupted run always exits 2. Require a report without a STRANDED or NOT READ line.
+- The [vmedia arm](#the-vmedia-arm) section names the core files that keep a NOT READ line.
+- An older `vmedia` or `vmedia-media-change` file can report `media repository left` for a
+  repository made after its run: recovery calls any repository now in the volume group that the
+  run used the run's own. If yours was made later, do not run the `delete-media` and
+  `delete-media-repo` commands printed for it. Record who made it and accept that one finding.
+  Every other finding in the report still counts.
+
 If a run ended without saving a file, list the repository with
 `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
 `hmcpctl_live_<8 hex>` and `<ISO name stem>_<8 hex><suffix>`. The core route neither looks for
 such a medium nor removes it, and its own recovery does not report it.
-
-Recovery of an older `vmedia` or `vmedia-media-change` file calls any repository now in the
-volume group that its run used the run's own. If yours was made later, do not run the printed
-`delete-media` and `delete-media-repo` commands for it; record who made it and continue.
 
 Then arrange these on the target:
 
