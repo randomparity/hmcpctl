@@ -12,6 +12,14 @@ import xml.etree.ElementTree as ET
 import httpx
 import pytest
 from conftest import make_config, volume_group_with_repository
+from storage.volume_group_fixtures import (
+    GROUP,
+    GROUP_PATH,
+    GROUPS,
+    PHYSICAL_VOLUMES,
+    feed,
+)
+from storage.volume_group_fixtures import VIOS as CAPTURED_VIOS
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -55,7 +63,8 @@ def _feed(repository: str) -> str:
     <id>urn:uuid:{VG}</id>
     <content type="application/vnd.ibm.powervm.uom+xml">
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
-        <GroupName>clientvg1</GroupName>{repository}
+        <Metadata><Atom><AtomID>{VG}</AtomID></Atom></Metadata>
+        <GroupName>clientvg1</GroupName>{repository}{PHYSICAL_VOLUMES}
       </VolumeGroup>
     </content>
   </entry>
@@ -73,16 +82,34 @@ IDS = [name for name, _, _ in OPERATIONS]
 
 
 def _routes(
-    mock_hmc, repository: str | None, *, etag: str | None = ETAG, post_status=200
+    mock_hmc,
+    repository: str | None,
+    *,
+    listing: str | None = None,
+    etag: str | None = ETAG,
+    post_status=200,
 ):
-    feed = _feed(repository or "")
+    group = _feed(repository or "")
     headers = {"ETag": etag} if etag else {}
+    mock_hmc.get(VG_PATH.rpartition("/")[0]).mock(
+        return_value=httpx.Response(200, text=listing or group)
+    )
     mock_hmc.get(VG_PATH).mock(
-        return_value=httpx.Response(200, text=feed, headers=headers)
+        return_value=httpx.Response(200, text=group, headers=headers)
     )
     return mock_hmc.post(VG_PATH).mock(
-        return_value=httpx.Response(post_status, text=feed)
+        return_value=httpx.Response(post_status, text=group)
     )
+
+
+def _captured_routes(mock_hmc, group: str):
+    mock_hmc.get(GROUPS).mock(
+        return_value=httpx.Response(200, text=feed(GROUPS, group))
+    )
+    mock_hmc.get(GROUP_PATH).mock(
+        return_value=httpx.Response(200, text=group, headers={"ETag": ETAG})
+    )
+    return mock_hmc.post(GROUP_PATH).mock(return_value=httpx.Response(200, text=group))
 
 
 async def _run(operation: str, arguments: tuple):
@@ -169,12 +196,10 @@ async def test_delete_media_repository_refuses_medium_seen_at_its_own_read(mock_
 async def test_create_optical_media_adds_to_the_captured_container(mock_hmc, media):
     """A new medium joins the one captured OpticalMedia container (#1202)."""
     body = volume_group_with_repository(media=media)
-    mock_hmc.get(VG_PATH).mock(
-        return_value=httpx.Response(200, text=body, headers={"ETag": ETAG})
-    )
-    route = mock_hmc.post(VG_PATH).mock(return_value=httpx.Response(200, text=body))
+    route = _captured_routes(mock_hmc, body)
 
-    await _run("create_optical_media", ("new.iso", 3072))
+    async with HMCClient(make_config()) as hmc:
+        await hmc.create_optical_media(CAPTURED_VIOS, GROUP, "new.iso", 3072)
 
     posted = ET.fromstring(route.calls.last.request.content)
     containers = posted.findall(f".//{{{UOM_NS}}}OpticalMedia")
@@ -203,12 +228,10 @@ async def test_create_optical_media_matches_the_captured_medium(mock_hmc):
     server-set MediaUDID (kb="ROR"); V10R3 refused the earlier order with REST0001 (#1385).
     """
     body = volume_group_with_repository(media=False)
-    mock_hmc.get(VG_PATH).mock(
-        return_value=httpx.Response(200, text=body, headers={"ETag": ETAG})
-    )
-    route = mock_hmc.post(VG_PATH).mock(return_value=httpx.Response(200, text=body))
+    route = _captured_routes(mock_hmc, body)
 
-    await _run("create_optical_media", ("new.iso", 3072))
+    async with HMCClient(make_config()) as hmc:
+        await hmc.create_optical_media(CAPTURED_VIOS, GROUP, "new.iso", 3072)
 
     posted = ET.fromstring(route.calls.last.request.content)
     created = posted.find(f".//{{{UOM_NS}}}VirtualOpticalMedia")
@@ -249,12 +272,10 @@ async def test_create_optical_media_builds_the_captured_container(mock_hmc):
         count=1,
         flags=re.DOTALL,
     )
-    mock_hmc.get(VG_PATH).mock(
-        return_value=httpx.Response(200, text=body, headers={"ETag": ETAG})
-    )
-    route = mock_hmc.post(VG_PATH).mock(return_value=httpx.Response(200, text=body))
+    route = _captured_routes(mock_hmc, body)
 
-    await _run("create_optical_media", ("new.iso", 3072))
+    async with HMCClient(make_config()) as hmc:
+        await hmc.create_optical_media(CAPTURED_VIOS, GROUP, "new.iso", 3072)
 
     posted = ET.fromstring(route.calls.last.request.content)
     repository = posted.find(f".//{{{UOM_NS}}}VirtualMediaRepository")
@@ -268,33 +289,26 @@ async def test_create_optical_media_builds_the_captured_container(mock_hmc):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("namespace", [UOM_NS, "", "urn:foreign"])
-@pytest.mark.parametrize("has_anchor", [True, False], ids=["first-anchor", "append"])
-async def test_create_optical_media_insertion_preserves_namespace_anchors(
-    mock_hmc, namespace, has_anchor
+@pytest.mark.parametrize(
+    "names",
+    [
+        "",
+        "<RepositoryName>first</RepositoryName>" * 2,
+        '<RepositoryName xmlns="">first</RepositoryName>',
+        '<RepositoryName xmlns="urn:foreign">first</RepositoryName>',
+    ],
+    ids=["none", "two", "no-namespace", "foreign-namespace"],
+)
+async def test_create_optical_media_refuses_an_unreadable_repository_name(
+    mock_hmc, names
 ):
-    anchor = f'<RepositoryName xmlns="{namespace}">first</RepositoryName>'
-    children = (
-        "<Metadata/>"
-        + (anchor + anchor if has_anchor else "")
-        + "<RepositorySize>7</RepositorySize>"
-    )
     route = _routes(
         mock_hmc,
-        f"<MediaRepositories><VirtualMediaRepository>{children}</VirtualMediaRepository></MediaRepositories>",
+        f"<MediaRepositories><VirtualMediaRepository>{names}</VirtualMediaRepository></MediaRepositories>",
+        listing=_feed(""),
     )
 
-    await _run("create_optical_media", ("new.iso", 3072))
+    with pytest.raises(HMCError, match="Refusing to change volume group"):
+        await _run("create_optical_media", ("new.iso", 3072))
 
-    posted = ET.fromstring(route.calls.last.request.content)
-    repository = posted.find(f".//{{{UOM_NS}}}VirtualMediaRepository")
-    assert repository is not None
-    expected = [f"{{{UOM_NS}}}Metadata"]
-    if has_anchor:
-        expected += [f"{{{UOM_NS}}}OpticalMedia"] + [
-            f"{{{namespace or UOM_NS}}}RepositoryName"
-        ] * 2
-    expected += [f"{{{UOM_NS}}}RepositorySize"]
-    if not has_anchor:
-        expected += [f"{{{UOM_NS}}}OpticalMedia"]
-    assert [child.tag for child in repository] == expected
+    assert not route.called

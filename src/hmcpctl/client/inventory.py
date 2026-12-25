@@ -12,6 +12,7 @@ from hmcpctl._api_xml import _INVALID, _entry, _payload, _root, flatten
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.volume_group_inventory import (
     _ATOM,
+    _METADATA_ATTRIBUTES,
     _UOM,
     _check_links,
     _entry_key,
@@ -28,7 +29,12 @@ from hmcpctl.documents.storage import (
     named_storage_children,
 )
 from hmcpctl.errors import HMCError
-from hmcpctl.xmlutil import leaf_text, localname, require_element_content
+from hmcpctl.xmlutil import (
+    _IGNORED_ATTRS,
+    leaf_text,
+    localname,
+    require_element_content,
+)
 
 
 def _placed(root: Element, tag: str, expected: Iterable[Element]) -> None:
@@ -383,3 +389,110 @@ def media_document(
         raise HMCError(
             "Invalid or incomplete optical media inventory. Refresh the volume group."
         ) from error
+
+
+_GROUP_ATTRIBUTES = _METADATA_ATTRIBUTES | _IGNORED_ATTRS | {"group", "href", "rel"}
+_ROW_NAMES = {
+    "PhysicalVolume": "VolumeName",
+    "VirtualDisk": "DiskName",
+    "VirtualMediaRepository": "RepositoryName",
+    "VirtualOpticalMedia": "MediaName",
+}
+# The parent links are checked for contradiction. The rest is not group content.
+_NOT_CONTENT = _GROUP_ATTRIBUTES | {
+    "@attrs",
+    "Metadata",
+    "AssociatedManagedSystem",
+    "AssociatedVirtualIOServer",
+}
+
+
+def _text(value: object) -> str:
+    text = leaf_text(value)
+    return text if isinstance(text, str) else ""
+
+
+def _lost(listed: object, reply: object) -> str | None:
+    """Name the first thing *listed* shows that *reply* does not, or None."""
+    if _text(listed):
+        return None if _text(reply) else "is empty"
+    if not isinstance(listed, Mapping):
+        return None
+    shown = reply if isinstance(reply, Mapping) else {}
+    for tag in listed:
+        if tag in _NOT_CONTENT:
+            continue
+        rows, found = (
+            value if isinstance(value, list) else [value]
+            for value in (listed[tag], shown.get(tag, []))
+        )
+        name = _ROW_NAMES.get(tag)
+        kept = {_text(row[name]) if name else at: row for at, row in enumerate(found)}
+        for at, row in enumerate(rows):
+            key = _text(row[name]) if name else at
+            label = f"{tag} {key!r}" if name else tag
+            if key not in kept:
+                return f"{label} is missing"
+            if lost := _lost(row, kept[key]):
+                return f"{label}: {lost}"
+    return None
+
+
+def _check_group_contents(node: Element, resource: Mapping[str, Any]) -> None:
+    """Refuse a group document that is unreadable or contradicts itself."""
+    for element in node.iter():
+        if element.attrib.keys() - _GROUP_ATTRIBUTES:
+            raise ValueError(f"{localname(element.tag)} has an unexpected attribute")
+    # _check_content already refuses the other padded names.
+    for name in node.iter(_UOM + "VolumeName"):
+        if name.text != (name.text or "").strip():
+            raise ValueError("Ambiguous inventory name")
+    if not named_storage_children(
+        resource.get("PhysicalVolumes"), "PhysicalVolume", "VolumeName"
+    ):
+        raise ValueError("it has no physical volume")
+    named_storage_children(resource.get("VirtualDisks"), "VirtualDisk", "DiskName")
+    repositories = named_storage_children(
+        resource.get("MediaRepositories"), "VirtualMediaRepository", "RepositoryName"
+    )
+    if len(repositories) > 1:
+        raise ValueError("it has more than one media repository")
+    for repository in repositories.values():
+        images = named_storage_children(
+            repository.get("OpticalMedia"), "VirtualOpticalMedia", "MediaName"
+        )
+        _duplicates(
+            _text(image["MediaUDID"])
+            for image in images.values()
+            if "MediaUDID" in image
+        )
+
+
+def editable_group(
+    response: httpx.Response, listing: list[dict[str, Any]]
+) -> tuple[Element, str | None]:
+    """The group element of *response*, once it shows all that *listing* shows for it.
+
+    A whole-group write drops what the document omits (ADR 0554). Also returns the
+    system the reply names if no listed group names one, for the caller to verify.
+    """
+    group = response.request.url.path.rsplit("/", 1)[-1]
+    try:
+        [(node, row)] = _observations(response, "VolumeGroup", collection=False)
+        _check_group_contents(node, row["Resource"])
+        listed = _check_media_detail(listing, row)
+        scope = group_system(listing, None)
+        system = group_system([row], scope)
+        if lost := _lost(listed, row["Resource"]):
+            raise ValueError(
+                f"the VIOS's group listing shows more than the group: {lost}"
+            )
+    except (*_INVALID, HMCError) as error:
+        status = error.status_code if isinstance(error, HMCError) else None
+        raise HMCError(
+            f"Refusing to change volume group {group}: {error}. Nothing was written. "
+            "Retry, or inspect the group on the VIOS.",
+            409 if status in (None, 200) else status,
+            error.body if isinstance(error, HMCError) else None,
+        ) from error
+    return node, system if scope is None else None

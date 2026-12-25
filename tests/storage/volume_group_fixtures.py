@@ -22,6 +22,10 @@ GROUPS = VIOS_PATH + "/VolumeGroup"
 GROUP_PATH = GROUPS + "/" + GROUP
 PEERS = f"/rest/api/uom/ManagedSystem/{SYSTEM}/VirtualIOServer"
 DISK = "dev-368"
+PHYSICAL_VOLUMES = (
+    "<PhysicalVolumes><PhysicalVolume><UniqueDeviceID>pv-1</UniqueDeviceID>"
+    "<VolumeName>hdisk1</VolumeName></PhysicalVolume></PhysicalVolumes>"
+)
 
 
 def capture(name):

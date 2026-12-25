@@ -20,12 +20,13 @@ from hmcpctl.errors import HMCError
 async def test_media_repository_rejects_xml_entities(mock_hmc):
     """An entity-bearing VolumeGroup GET body raises HMCError, not a raw DefusedXmlException."""
     document = '<!DOCTYPE x [<!ENTITY payload "expanded">]><x>&payload;</x>'
+    _listed(mock_hmc, _VG_FEED_BARE)
     mock_hmc.get(
         "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
     ).mock(return_value=httpx.Response(200, text=document))
 
     async with HMCClient(make_config()) as hmc:
-        with pytest.raises(HMCError, match="not valid XML"):
+        with pytest.raises(HMCError, match="Refusing to change volume group"):
             await hmc.create_media_repository(
                 "11111111-1111-1111-1111-111111111111",
                 "22222222-2222-2222-2222-222222222222",
@@ -40,8 +41,10 @@ _VG_FEED_BARE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <id>urn:uuid:22222222-2222-2222-2222-222222222222</id>
     <content type="application/vnd.ibm.powervm.uom+xml">
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+        <Metadata><Atom><AtomID>22222222-2222-2222-2222-222222222222</AtomID></Atom></Metadata>
         <GroupName>clientvg1</GroupName>
         <VirtualDisks/>
+        <PhysicalVolumes><PhysicalVolume><UniqueDeviceID>pv-1</UniqueDeviceID><VolumeName>hdisk1</VolumeName></PhysicalVolume></PhysicalVolumes>
       </VolumeGroup>
     </content>
   </entry>
@@ -54,6 +57,7 @@ _VG_FEED_WITH_VMLIB = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <id>urn:uuid:22222222-2222-2222-2222-222222222222</id>
     <content type="application/vnd.ibm.powervm.uom+xml">
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+        <Metadata><Atom><AtomID>22222222-2222-2222-2222-222222222222</AtomID></Atom></Metadata>
         <GroupName>clientvg1</GroupName>
         <MediaRepositories>
           <VirtualMediaRepository>
@@ -61,10 +65,19 @@ _VG_FEED_WITH_VMLIB = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
             <RepositorySize>7</RepositorySize>
           </VirtualMediaRepository>
         </MediaRepositories>
+        <VirtualDisks/>
+        <PhysicalVolumes><PhysicalVolume><UniqueDeviceID>pv-1</UniqueDeviceID><VolumeName>hdisk1</VolumeName></PhysicalVolume></PhysicalVolumes>
       </VolumeGroup>
     </content>
   </entry>
 </feed>"""
+
+
+def _listed(mock_hmc, feed: str) -> None:
+    mock_hmc.get(
+        "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup"
+    ).mock(return_value=httpx.Response(200, text=feed))
+
 
 # Response after a successful POST — we just return the same bare feed.
 _VG_POST_RESPONSE = _VG_FEED_BARE
@@ -74,6 +87,7 @@ _VG_POST_RESPONSE = _VG_FEED_BARE
 async def test_create_media_repository(mock_hmc):
     """create_media_repository GETs the VG, injects VMLibrary, then POSTs."""
     vg_path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
+    _listed(mock_hmc, _VG_FEED_BARE)
     mock_hmc.get(vg_path).mock(
         return_value=httpx.Response(
             200, text=_VG_FEED_BARE, headers={"ETag": '"etag-1"'}
@@ -124,6 +138,7 @@ async def test_create_media_repository_refuses_a_size_that_is_not_whole_gib(
 async def test_create_media_repository_returns_matching_existing_repository(mock_hmc):
     """A matching create is idempotent and never rewrites the volume group."""
     vg_path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
+    _listed(mock_hmc, _VG_FEED_WITH_VMLIB)
     mock_hmc.get(vg_path).mock(
         return_value=httpx.Response(200, text=_VG_FEED_WITH_VMLIB)
     )
@@ -149,6 +164,7 @@ async def test_create_media_repository_compares_sizes_numerically_in_gib(mock_hm
     """A stored "7.0" GiB is the same repository as a requested 7168 MiB."""
     vg_path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
     feed = _VG_FEED_WITH_VMLIB.replace(">7</RepositorySize>", ">7.0</RepositorySize>")
+    _listed(mock_hmc, _VG_FEED_WITH_VMLIB)
     mock_hmc.get(vg_path).mock(return_value=httpx.Response(200, text=feed))
     post_route = mock_hmc.post(vg_path)
 
@@ -174,8 +190,9 @@ async def test_create_media_repository_returns_same_volume_group_on_repeat(mock_
     group = "22222222-2222-2222-2222-222222222222"
     path = f"/rest/api/uom/VirtualIOServer/{vios}/VolumeGroup/{group}"
     existing = _VG_FEED_WITH_VMLIB.replace(
-        "<entry>", '<entry><title>clientvg1</title><link href="/group"/>'
+        "<entry>", f'<entry><title>clientvg1</title><link rel="SELF" href="{path}"/>'
     )
+    _listed(mock_hmc, _VG_FEED_BARE)
     mock_hmc.get(path).mock(
         side_effect=[
             httpx.Response(200, text=_VG_FEED_BARE, headers={"ETag": '"first"'}),
@@ -189,7 +206,7 @@ async def test_create_media_repository_returns_same_volume_group_on_repeat(mock_
     assert repeated == created
     assert repeated["UUID"] == group
     assert repeated["title"] == "clientvg1"
-    assert repeated["link"] == "/group"
+    assert repeated["link"] == path
     repository = repeated["Resource"]["MediaRepositories"]["VirtualMediaRepository"]
     assert repository == {"RepositoryName": "VMLibrary", "RepositorySize": "7"}
     assert post.call_count == 1
@@ -199,6 +216,7 @@ async def test_create_media_repository_returns_same_volume_group_on_repeat(mock_
 async def test_create_media_repository_refuses_to_replace_different_size(mock_hmc):
     """Changing repository size requires a separately destructive operation."""
     vg_path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
+    _listed(mock_hmc, _VG_FEED_WITH_VMLIB)
     mock_hmc.get(vg_path).mock(
         return_value=httpx.Response(200, text=_VG_FEED_WITH_VMLIB)
     )
@@ -222,6 +240,7 @@ async def test_create_media_repository_refuses_to_replace_different_size(mock_hm
 async def test_create_optical_media(mock_hmc):
     """create_optical_media GETs the VG, appends VirtualOpticalMedia, then POSTs."""
     vg_path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
+    _listed(mock_hmc, _VG_FEED_WITH_VMLIB)
     mock_hmc.get(vg_path).mock(
         return_value=httpx.Response(
             200, text=_VG_FEED_WITH_VMLIB, headers={"ETag": '"etag-1"'}
@@ -268,6 +287,7 @@ async def test_create_optical_media_refuses_a_size_that_is_not_whole_gib(mock_hm
 async def test_delete_media_repository(mock_hmc):
     """delete_media_repository GETs the VG, removes MediaRepositories, then POSTs."""
     vg_path = "/rest/api/uom/VirtualIOServer/11111111-1111-1111-1111-111111111111/VolumeGroup/22222222-2222-2222-2222-222222222222"
+    _listed(mock_hmc, _VG_FEED_WITH_VMLIB)
     mock_hmc.get(vg_path).mock(
         return_value=httpx.Response(
             200, text=_VG_FEED_WITH_VMLIB, headers={"ETag": '"etag-1"'}
