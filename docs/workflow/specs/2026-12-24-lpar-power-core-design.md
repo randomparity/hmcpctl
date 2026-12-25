@@ -60,17 +60,20 @@ matrix by name.
 Recovery makes the same ST41 checks for both groups and for files saved before this
 change: any `hmcpctl-live-pwr-*` partition, and on each VIOS any `lppwr*` volume, any
 mapping backed by one and any adapter serving such a partition. The core route creates no
-VIOS object, but the wider read costs little and does not depend on the group label.
+VIOS object, but the wider read does not depend on the group label. It also reports a
+leftover `lppwr*` volume of an earlier run, which the core route no longer looks for before
+it writes. The release checklist therefore asks for a clean recovery check of those names
+before the window.
 
 Today a damaged ST41 file can read as clean, because a file without a system name selects no
 check. Recovery exits 2 instead for a file that claims ST41, by subtask or by either group, when:
 
 - the group, or a row label, is a list or an object;
 - the group is one of the two but the subtasks are not exactly `[41]`;
-- the system name is missing or blank, or the volume group setting is not text.
+- the system name or the volume group setting is missing, blank or not text.
 
-It still runs every check the file allows. ST41 has always saved both settings, so older
-files keep their current result.
+It still runs every check the file allows. The configuration loader refuses a blank value
+and ST41 has always saved both settings, so older files keep their current result.
 
 ## Global Constraints
 
