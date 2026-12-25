@@ -16,13 +16,14 @@ same result.
 Links outside volume groups and their VIOS are excluded. These callers opt out, except for VIOS
 rows, because a stricter read could lose the ID of something just created:
 
-- `job_id_at`: a job ID may hold a space, and a saved handle would become unreadable;
+- `job_id_at`: a refused link would lose the ID of a started job;
 - `_parent` in `_api_inventory.py` and `checked_partition_resource` in
   `lpar/configuration.py`: both check partition create replies;
 - other `_check_links` callers, which include the partition and adapter create replies.
 
-The two job URL checks need no opt-out: they already refuse such text. Two reads share the strict
-code and become stricter: virtual switch lists, and client partition links in VIOS mappings.
+The two job URL checks need no opt-out: they already refuse such text. Three reads share the
+strict code and become stricter: virtual switch lists, client partition links in VIOS mappings,
+and partition links in the running-guest live-test arm.
 
 A percent-encoded space or control character is not refused by the rule. Each comparison with
 an expected path still fails on it. `check_links` still checks the decoded path.
@@ -35,8 +36,8 @@ an expected path still fails on it. `check_links` still checks the decoded path.
   group a reply belongs to. Valid links stay accepted. Messages do not quote the link.
 - Accepted: a storage command stops on a damaged link that it used to accept. After a write, the
   reader's existing error says to reconcile. No such link has been seen from an HMC.
-- Accepted: opted-out callers still accept a damaged link. So do `_system_uuid_from_vios`,
-  used by mapping writes, and `_vios_native_identity`, which parse by themselves. No owner.
+- Accepted: opted-out callers still accept a damaged link. So do VIOS readers with own parsing, as
+  `_system_uuid_from_vios` (mapping writes), `_vios_native_identity`, `_backing_target`. No owner.
 - Covered elsewhere: UUID migration (#2382, #2383), hardware runs (#2279).
 
 ## Success
@@ -53,7 +54,7 @@ an expected path still fails on it. `check_links` still checks the decoded path.
   each character and valid form, and reads replies with a damaged SELF link. Red before the
   change: damaged links are accepted.
 - `focused-test`, 3: `tests/unit/test_api_inventory.py` and `test_api_lifecycle.py` read a job
-  link with a space, and partition and VIOS rows with a tab. Red if an opt-out is lost or
+  link with a tab, and partition and VIOS rows with a tab. Red if an opt-out is lost or
   covers VIOS.
 - `focused-test`, `check_links`: the existing decommission and provisioning tests.
 - `task-test-not-applicable`, 4: prose that no program reads.
