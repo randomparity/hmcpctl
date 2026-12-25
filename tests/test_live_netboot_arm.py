@@ -133,8 +133,9 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
     scsi = rows["VirtualSCSIClientAdapter"][0]
     mapping = rows["hmc_list_storage_mappings"][0]
     if drift == "respelled":
-        for row in (nic, scsi):
-            row["UUID"] = row["UUID"].upper()
+        # One adapter changes case in the saved file, the other on the HMC.
+        before["nic"] = before["nic"].upper()
+        scsi["UUID"] = scsi["UUID"].upper()
         scsi["paired_identity"]["remote_vios_uuid"] = fixture.vios.upper()
         mapping["lpar_uuid"] = fixture.partition.upper()
     if drift == "other-nic":

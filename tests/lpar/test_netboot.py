@@ -880,7 +880,7 @@ def _st77_inventory_and_operator(
         }:
             observed["nic"] = "changed"
         if fault == "respelled":
-            observed["nic"] = PROFILE if count % 2 else PROFILE.upper()
+            observed["nic"] = PROFILE if count == 1 else PROFILE.upper()
         return {
             "fixture": fixture.model_dump(mode="json"),
             "firmware": [10, 3, 1],
@@ -910,17 +910,10 @@ def _st77_inventory_and_operator(
             ).encode(),
         )
 
+    nics = {"respelled": PROFILE.upper(), "discovery-drift": "changed"}
+    observed = {"state": "not activated", "nic": nics.get(fault, "fixture")}
     monkeypatch.setattr(arm, "_baseline", baseline)
-    monkeypatch.setattr(
-        arm,
-        "_inventory",
-        AsyncMock(
-            return_value={
-                "state": "not activated",
-                "nic": PROFILE.upper() if fault == "respelled" else "fixture",
-            }
-        ),
-    )
+    monkeypatch.setattr(arm, "_inventory", AsyncMock(return_value=observed))
     monkeypatch.setattr(arm.netboot_handoff, "sleep", operator)
     monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lpar")))
     monkeypatch.setattr(
@@ -1051,6 +1044,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
             "bad-mac",
             "wrong-location",
             "drift",
+            "discovery-drift",
             "unconfirmed",
             "cancel-before",
             "session-expired",
@@ -1235,6 +1229,7 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
         "missing-id",
         "post-switch-drift",
         "drift",
+        "discovery-drift",
         "bad-mac",
         "captured-receipt",
         "url-poll",

@@ -493,7 +493,8 @@ async def test_system_profiles_recovery_reads_older_and_refuses_damaged_files(
 
     def spelled(before):
         before["stable"][0] = before["stable"][0].upper()
-        members = {k.upper(): v for k, v in before["stable"][3].items()}
+        rows = reversed(before["stable"][3].items())
+        members = {k.upper(): v for k, v in rows}
         for _kind, _resource, profiles in members.values():
             for profile in profiles:
                 profile[0] = profile[0].upper()
@@ -525,3 +526,32 @@ async def test_system_profiles_recovery_reads_older_and_refuses_damaged_files(
 
     with pytest.raises(ValueError, match="baseline differs"):
         await recovered(duplicate)
+    for value in (FOREIGN, INVALID_UUIDS[1], None):
+        saved = deepcopy(state.artifacts)
+        saved.system_profile_baseline["listing"]["system_uuid"] = value
+        with pytest.raises(ValueError, match="whole-list reader proof"):
+            await arm.reconcile(hmc.config, state.config, saved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [FOREIGN, None, INVALID_UUIDS[1]])
+@pytest.mark.parametrize("field", ["system_uuid", "profile_uuid"])
+async def test_system_profiles_stop_on_a_listing_that_names_another_resource(
+    monkeypatch, field, value
+):
+    hmc = FakeHmc(monkeypatch)
+    state = respelled_run(hmc)
+
+    async def call(client, tool, **args):
+        status, data = await hmc.call(client, tool, **args)
+        if tool == "hmc_list_system_profiles":
+            row = data
+            if field == "profile_uuid":
+                row = data["records"][0]["members"][0]
+            row[field] = value
+        return status, data
+
+    state.call = call
+    await arm.exercise_system_profiles(None, state)
+    assert len(hmc.effects) == 2
+    assert state.artifacts.system_profile_phase == "confirmed:create-b"
