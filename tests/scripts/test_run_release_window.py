@@ -1701,7 +1701,11 @@ def test_core_storage_release_boundary(window, monkeypatch):
 
 @pytest.mark.parametrize(
     ("arm", "script"),
-    [("dedicated", "live_dedicated.py"), ("lpar-power", "live_lpar_power.py")],
+    [
+        ("dedicated", "live_dedicated.py"),
+        ("lpar-power", "live_lpar_power.py"),
+        ("vmedia", "live_vmedia.py"),
+    ],
 )
 def test_the_window_runs_only_the_core_route(tmp_path, monkeypatch, arm, script):
     import run_release_window as command
