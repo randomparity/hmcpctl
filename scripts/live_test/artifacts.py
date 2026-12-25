@@ -47,6 +47,7 @@ class LiveTestArtifacts:
     vmedia_blank_name: str | None = None
     # The two blank media the media-change capture (ST71) creates, each recorded before
     # its create so recovery and ST22 can find one a lost response left (#1284).
+    # Also an ISO that a failed upload in ST18 may still make appear (#2525).
     vmedia_change_names: list[str] = field(default_factory=list)
     # The logical volume the storage arm (ST40) is about to create, recorded before
     # the create so a lost response is still tracked (#1348).
