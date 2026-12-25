@@ -15,7 +15,8 @@ and calls it. The six methods read through it. `inventory.py` is the owner becau
 reply reader and the facade's detail-against-listing checks are already there, and
 `volume_group_inventory.py` and `volume_group_lifecycle.py` cannot import it without a cycle.
 
-The `require_complete` options and the unchecked read they switched off are removed. Extend,
+The `require_complete` options and the unchecked read they switched off are removed. The live
+`If-Match` probe also calls `_get_vg_raw_xml`; its read becomes strict and needs no edit. Extend,
 reduce and resize keep their present check. The facade's delete functions keep theirs.
 "The six methods" below always means the six named above.
 
@@ -33,17 +34,17 @@ posted document do not change. Offline verification only.
 - C2. Everything the listing shows for the group must be in the reply:
   - a listed physical volume, disk, repository or image must be there under its name;
   - each other listed element must be there, inside the same parent;
-  - each listed text must be the same.
-  Not compared: `FreeSpace` and `AvailableSize`, which move with every allocation; `Metadata`;
-  attributes; and the group's two parent links, which C3 checks. The reply may show more than
-  the listing. A group that is not listed is refused.
-- C3. Whatever the listing shows, the reply is refused if it has: no physical volume; no
-  `VirtualDisks` element, unless the group is `rootvg`, whose disks the HMC does not list; a
+  - an element with text in the listing must have text in the reply.
+  Not compared: what the text says, except the names above; `Metadata`; attributes; and the
+  group's two parent links, which C3 checks. The reply may show more than the listing. A group
+  that is not listed is refused.
+- C3. Whatever the listing shows, the reply is refused if it has: no physical volume; a
   second list of one kind, or more than one repository; one name twice among its physical
-  volumes, disks or images; one device ID twice among its disks or images; an attribute outside those the HMC is known to send; a `*Name` value
-  padded with whitespace; or a system link that differs from the listing's. If only the reply
-  names a system, the VIOS's own record must name the same one. A reply without a system link
-  passes: the captured group has none.
+  volumes, disks or images; one device ID twice among its images; an attribute outside those
+  the HMC is known to send; a group, volume, disk, repository or image name padded with
+  whitespace; or a system link that differs from the listing's. If only the reply names a
+  system, the VIOS's own record must name the same one. A reply without a system link passes:
+  the captured group has none.
 - C4. On a complete reply the POST body and headers are unchanged. An absent item still gives
   404 for a disk, `None` for an image or repository, and the existing entry for a repository
   that already has the requested size.
@@ -59,22 +60,25 @@ posted document do not change. Offline verification only.
   volume that the listing shows because the edited reply did not. Normal groups stay editable.
 - Accepted failure classes
   - Contents missing from both reads are not detected. This includes the disks of `rootvg`,
-    which IBM documents as never listed. IBM also says that no operation can be performed on
-    `rootvg`, and the resize methods refuse it (ADR 0399). The six methods accept it today, and
-    C4 keeps that: a media repository can already be in `rootvg`.
+    which IBM documents as never listed, and a group that shows no `VirtualDisks` element in
+    either read: a create adds the element, as it does today. IBM also says that no operation
+    can be performed on `rootvg`, and the resize methods refuse it (ADR 0399). The six methods
+    accept it today, and C4 keeps that: a media repository can already be in `rootvg`.
   - Disk extend and repository resize also post the whole group, and compare it with nothing
     but their own reply. They are not among the six methods. Reported as a follow-up.
   - The two reads are not one snapshot. A change between them can cause a refusal; the
-    message says to retry. So can a listing that still shows an earlier delete or size. A
-    decommission run then pauses, and resumes once the listing is current. A change after the
-    second read is the ADR 0328 limit.
-  - If an HMC shows something in the listing that it leaves out of, or spells differently in,
-    the group itself, every write to that group is refused. The message names the element. No
+    message says to retry. So can a listing that still shows an item deleted earlier. A
+    decommission or reconfiguration run records such a refusal as `uncertain`, pauses, and
+    settles it from a fresh read when it resumes. A change after the second read is the
+    ADR 0328 limit.
+  - If an HMC shows something in the listing that it leaves out of the group itself, every
+    write to that group is refused. The message names the element. No
     group listing has been captured, so this rests on constructed replies.
   - An unreadable listing, whichever of the VIOS's groups causes it, stops the write. The
     standalone commands already need that listing to select the group. A decommission disk
     delete did not, and now does.
-  - A reply that shows more than the listing is posted as read.
+  - A reply that shows more than the listing, or another value, is posted as read. The group's
+    own reply is the later read, so a difference is not evidence of a loss.
 - Covered elsewhere — other decommission behavior (#2435), hardware runs (#2279).
 - Not covered — these readers drop a tab or newline in a parent link before they compare it.
   This was already reported as a follow-up of #2435.

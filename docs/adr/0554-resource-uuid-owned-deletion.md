@@ -47,9 +47,9 @@ call returns normally when it finds nothing to remove.
   which the HMC no longer lists the repository's media collection. If that lasts, the
   operator checks the image and abandons the operation.
 - The check of the edited reply compares two reads. It does not detect contents that both
-  leave out, such as the disks of `rootvg`, which the HMC does not list. A change between the
-  reads, or a listing that still shows an earlier delete, can refuse a write; retry it. A change
-  after the second read can still be lost (ADR 0328).
+  leave out, such as the disks of `rootvg`, which the HMC does not list, or a value that
+  differs. A change between the reads, or a listing that still shows an earlier delete, can
+  refuse a write; retry it. A change after the second read can still be lost (ADR 0328).
 - Disk extend and repository resize also post the whole group and do not make this comparison.
 - An unreadable listing, whichever of the VIOS's groups causes it, stops a delete.
 - If an HMC lists something that it leaves out of the group itself, writes to that group are
