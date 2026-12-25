@@ -7167,7 +7167,9 @@ def _st1_capacity_row(**overrides: object) -> Any:
     return _served_model(**(row | overrides))
 
 
-def _st1_inventory_system(system_id: str, capacity: str = "ok") -> Any:
+def _st1_inventory_system(
+    system_id: str, capacity: str = "ok", name: str = _ST1_SYSTEM
+) -> Any:
     sources = {
         part: _served_model(status=status)
         for part, status in (
@@ -7176,9 +7178,7 @@ def _st1_inventory_system(system_id: str, capacity: str = "ok") -> Any:
             ("ownership", "ok"),
         )
     }
-    return _served_model(
-        id=system_id, name=_ST1_SYSTEM, sources=_served_model(**sources)
-    )
+    return _served_model(id=system_id, name=name, sources=_served_model(**sources))
 
 
 def _st1_inspection(**statuses: str) -> Any:
@@ -7458,6 +7458,58 @@ async def test_st1_records_each_scoped_read_as_a_passed_observation(monkeypatch)
             {"entries-carry-uuid", "feed-served-directly"},
         ),
         (
+            "hmc_list_systems",
+            [
+                {
+                    "UUID": _ST1_SYSTEM_UUID,
+                    "Resource": {"SystemName": _ST1_SYSTEM.upper()},
+                }
+            ],
+            "system.list",
+            {"boundary-system-listed"},
+        ),
+        (
+            "hmc_find_placement",
+            [_st1_capacity_row(system_name=_ST1_SYSTEM.upper())],
+            "placement.find",
+            {"boundary-candidate-when-it-fits"},
+        ),
+        (
+            "hmc_inventory",
+            _served_model(
+                systems=[_st1_inventory_system("c/s", name=_ST1_SYSTEM.upper())],
+                partitions=[_served_model(name=_ST1_LPAR, system_id="c/s")],
+            ),
+            "inventory.logical",
+            {"partitions-belong-to-system", "system-sources-read"},
+        ),
+        (
+            "hmc_inventory",
+            _served_model(
+                systems=[_st1_inventory_system("c/s")],
+                partitions=[_served_model(name=_ST1_LPAR.upper(), system_id="c/s")],
+            ),
+            "inventory.logical",
+            {"test-partition-listed"},
+        ),
+        (
+            "hmc_fleet_health",
+            {
+                "systems": [{"uuid": _ST1_SYSTEM_UUID.upper()}],
+                "vios": [],
+                "lpars": [],
+                "warnings": [],
+            },
+            "health.fleet",
+            {"boundary-system-flag-matches-state"},
+        ),
+        (
+            "hmc_snapshot_capture",
+            _st1_snapshot(score_lpar=_ST1_LPAR.upper()),
+            "snapshot.capture",
+            {"scores-name-partition"},
+        ),
+        (
             "hmc_list_resources",
             [{"UUID": _ST1_SYSTEM_UUID}, {"UUID": f"urn:uuid:{_ST1_SYSTEM_UUID}"}],
             "system.list",
@@ -7619,6 +7671,16 @@ async def test_st1_assertions_fail_on_violating_results(
     assert unmet.isdisjoint(held)
     others = {op for op, obs in observed.items() if obs["result"] != "passed"}
     assert others == {operation}
+
+
+@pytest.mark.asyncio
+async def test_st1_capacity_row_needs_the_exact_system_name(monkeypatch):
+    row = _st1_capacity_row(system_name=_ST1_SYSTEM.upper())
+    _, observed = await _run_st1(monkeypatch, {"hmc_capacity_report": ("PASS", [row])})
+
+    report = observed["capacity.report"]
+    assert report["result"] == "failed"
+    assert "boundary-system-reported" not in report["assertions"]
 
 
 @pytest.mark.asyncio
