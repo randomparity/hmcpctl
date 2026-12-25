@@ -234,6 +234,7 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         if not (inputs.mapping_reads or inputs.rest_reads):
             kind = "label" if inputs.stages or not inputs.native_reads else "native"
         problems = [f"Invalid ST9 {kind} result envelope", *_saved_native(inputs)]
+        network_labels.unverified(inputs, problems)
         raise StateUnreadable("; ".join(problems))
     listing = _scsi_listing(inputs.system_name)
     scsi_replies: list[tuple[str, Any]] = []
