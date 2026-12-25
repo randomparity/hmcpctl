@@ -265,3 +265,145 @@ def test_guarded_vios_preserves_atom_and_bare_identity_spelling():
     assert entry["UUID"] == VIOS
     ((_, bare),) = parsed_inventory(ET.tostring(node), request, "VirtualIOServer")
     assert bare["UUID"] == VIOS.upper()
+
+
+HOST = "https://hmc.test:443"
+SYSTEM_PATH = f"/rest/api/uom/ManagedSystem/{MIXED}"
+GROUP_PATH = f"/rest/api/uom/VirtualIOServer/{MIXED}/VolumeGroup/{MIXED}"
+DAMAGE = ["\t", "\n", "\r", " ", "\x7f", "\u00a0", "\u200b"]
+
+
+def link_readers():
+    from hmcpctl.client import volume_group_inventory, volume_group_lifecycle
+
+    def parent(href):
+        resource = {"AssociatedManagedSystem": {"href": href}}
+        return volume_group_lifecycle.parent_system(resource)
+
+    return {
+        "reference": (
+            lambda href: volume_group_inventory._reference(href, REQUEST, ""),
+            SYSTEM_PATH,
+            SYSTEM_PATH.replace(MIXED, MIXED.lower()),
+            ValueError,
+        ),
+        "parent": (parent, SYSTEM_PATH, MIXED.lower(), HMCError),
+        "group": (
+            lambda href: volume_group_lifecycle._scoped_group_link(href, MIXED.lower()),
+            GROUP_PATH,
+            MIXED.lower(),
+            HMCError,
+        ),
+    }
+
+
+@pytest.mark.parametrize("reader", ["reference", "parent", "group"])
+@pytest.mark.parametrize("damage", DAMAGE)
+@pytest.mark.parametrize("position", ["type", "uuid", "end"])
+def test_readers_refuse_a_damaged_link(reader, damage, position):
+    read, path, _, error = link_readers()[reader]
+    href = {
+        "type": path.replace("/uom/", f"/uom/{damage}", 1),
+        "uuid": path.replace(MIXED, MIXED[:4] + damage + MIXED[4:]),
+        "end": path + damage,
+    }[position]
+    for prefix in ("", HOST):
+        with pytest.raises(error) as failure:
+            read(prefix + href)
+        assert MIXED not in str(failure.value)
+
+
+@pytest.mark.parametrize("reader", ["reference", "parent", "group"])
+@pytest.mark.parametrize("prefix", ["", "https://hmc.test", HOST])
+@pytest.mark.parametrize("spelling", [str, str.lower, str.upper])
+def test_readers_accept_each_valid_link_form(reader, prefix, spelling):
+    read, path, expected, _ = link_readers()[reader]
+    assert read(prefix + path.replace(MIXED, spelling(MIXED))) == expected
+
+
+@pytest.mark.parametrize("name", ["rest-volume-group", "rest-vios-entry"])
+@pytest.mark.parametrize("damage", ["\t", "\n", "\r"])
+def test_strict_readers_refuse_a_damaged_self_link(name, damage):
+    from hmcpctl.client.client_storage import _find_vios_element
+    from hmcpctl.client.inventory import _observations
+    from hmcpctl.client.volume_group_inventory import parsed_inventory
+
+    root = DET.fromstring(capture(name))
+    links = [x for x in root.findall("{*}link") if x.get("rel").casefold() == "self"]
+    assert links
+    kind = "VolumeGroup" if name == "rest-volume-group" else "VirtualIOServer"
+    path = PATH if kind == "VolumeGroup" else f"/rest/api/uom/{kind}/{VIOS}"
+    request = HOST + path
+    for link in links:
+        link.set("href", request)
+
+    def reads():
+        response = httpx.Response(
+            200,
+            content=ET.tostring(root),
+            headers={"Content-Type": "application/atom+xml"},
+            request=httpx.Request("GET", request),
+        )
+        yield lambda: parsed_inventory(response.content, request, kind)
+        yield lambda: _observations(response, kind, collection=False)
+        if kind == "VirtualIOServer":
+            yield lambda: _find_vios_element(response, VIOS, request)
+
+    for read in reads():
+        read()
+    links[-1].set("href", request.replace("/uom/", f"/uom/{damage}"))
+    for read in reads():
+        with pytest.raises((HMCError, ValueError)):
+            read()
+
+
+@pytest.mark.parametrize("damage", ["\t", "\n", "\r"])
+def test_group_list_refuses_a_damaged_feed_link(damage):
+    from hmcpctl.client.inventory import _observations
+    from hmcpctl.client.volume_group_inventory import parsed_inventory
+
+    path = PATH.rpartition("/")[0]
+    request = HOST + path
+    entry = DET.fromstring(capture("rest-volume-group"))
+    atom = "{http://www.w3.org/2005/Atom}"
+    feed = ET.Element(atom + "feed")
+    link = ET.SubElement(feed, atom + "link", rel="SELF", href=request)
+    feed.append(entry)
+
+    def reads():
+        response = httpx.Response(
+            200,
+            content=ET.tostring(feed),
+            headers={"Content-Type": "application/atom+xml"},
+            request=httpx.Request("GET", request),
+        )
+        body = response.content
+        yield lambda: parsed_inventory(body, request, "VolumeGroup", collection=True)
+        yield lambda: _observations(response, "VolumeGroup", collection=True)
+
+    for read in reads():
+        assert len(read()) == 1
+    link.set("href", request.replace("/uom/", f"/uom/{damage}"))
+    for read in reads():
+        with pytest.raises((HMCError, ValueError)):
+            read()
+
+
+def test_vios_detail_refuses_a_damaged_feed_link():
+    from hmcpctl.client.client_storage import _find_vios_element
+
+    request = f"{HOST}/rest/api/uom/VirtualIOServer/{VIOS}"
+    atom = "{http://www.w3.org/2005/Atom}"
+    feed = ET.Element(atom + "feed")
+    link = ET.SubElement(feed, atom + "link", rel="SELF", href=request)
+    feed.append(DET.fromstring(capture("rest-vios-entry")))
+
+    def read():
+        sent = httpx.Request("GET", request)
+        response = httpx.Response(200, content=ET.tostring(feed), request=sent)
+        return _find_vios_element(response, VIOS, request)
+
+    assert read() is not None
+    link.set("href", request.replace("/uom/", "/uom/\t"))
+    with pytest.raises(HMCError):
+        read()

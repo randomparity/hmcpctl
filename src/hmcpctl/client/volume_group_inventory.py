@@ -46,9 +46,25 @@ def _path(value: str) -> str:
     )
 
 
-def _reference(href: str | None, request: str, query: str) -> str:
+def is_plain_link(text: str) -> bool:
+    """Whether a raw link has no whitespace and no other non-printable character.
+
+    ``urlsplit`` deletes tabs and newlines, so check a link before parsing it.
+    """
+    return text.isprintable() and " " not in text
+
+
+def _reference(
+    href: str | None, request: str, query: str, *, plain: bool = True
+) -> str:
+    """Return the path of a link to the request's origin.
+
+    Only readers of links outside volume groups and their VIOS pass ``plain=False``.
+    """
     if not href or not href.startswith(("/", "https://")):
         raise ValueError("missing or unsupported storage URI reference")
+    if plain and not is_plain_link(href):
+        raise ValueError("storage link has whitespace or a control character")
     actual = urlsplit(urljoin(request, href))
     expected = urlsplit(request)
     if (
@@ -66,8 +82,15 @@ def _reference(href: str | None, request: str, query: str) -> str:
 
 
 def _check_links(
-    element: Element, paths: set[str], request: str, *, required: bool = False
+    element: Element,
+    paths: set[str],
+    request: str,
+    *,
+    required: bool = False,
+    plain: bool = False,
 ) -> None:
+    """Compare SELF and page links. Volume group and VIOS readers pass ``plain=True``."""
+    query = urlsplit(request).query
     atom_links = [child for child in element if localname(child.tag) == "link"]
     if any(link.tag != _ATOM + "link" or not link.get("rel") for link in atom_links):
         raise ValueError("storage link has an unverified namespace or relation")
@@ -82,14 +105,13 @@ def _check_links(
             ):
                 raise ValueError("storage collection has an unreadable Atom link")
             if relation.casefold() in {"first", "last"} and (
-                _reference(link.get("href"), request, urlsplit(request).query)
-                not in paths
+                _reference(link.get("href"), request, query, plain=plain) not in paths
             ):
                 raise ValueError("storage collection links to another page")
     if required and not links:
         raise ValueError("empty storage collection has no identifying SELF link")
     if any(
-        _reference(link.get("href"), request, urlsplit(request).query) not in paths
+        _reference(link.get("href"), request, query, plain=plain) not in paths
         for link in links
     ):
         raise ValueError("storage SELF link differs from the requested resource")
@@ -317,7 +339,7 @@ def parsed_inventory(
         else:
             elements = _guarded_feed(root, kind)
             rows = _flatten_feed(elements, kind)
-            _check_links(root, {requested}, request, required=not rows)
+            _check_links(root, {requested}, request, required=not rows, plain=True)
         if not collection and len(rows) != 1:
             raise ValueError(f"{kind} detail needs exactly one entry")
         result = []
@@ -347,7 +369,7 @@ def parsed_inventory(
             if kind == "VirtualIOServer":
                 direct = f"/rest/api/uom/VirtualIOServer/{identity}"
                 paths.update({direct, f"{direct}/{identity}"})
-            _check_links(element, paths, request)
+            _check_links(element, paths, request, plain=True)
             result.append((node, row))
         return result
     except (

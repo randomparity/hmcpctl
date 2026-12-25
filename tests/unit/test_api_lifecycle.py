@@ -24,6 +24,7 @@ from hmcpctl.documents.lpar import LparResources
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar import ownership
 from hmcpctl.operations.lpar.assignments import LparPcieAssignments
+from hmcpctl.operations.lpar.configuration import checked_partition_resource
 from hmcpctl.operations.lpar.creation import core
 from hmcpctl.operations.lpar.creation.core import LparCreation
 
@@ -97,6 +98,38 @@ async def test_unproven_creation_has_no_dependent_write(mock_hmc, monkeypatch, b
     assert result.lpar_uuid is None and result.warnings
     assert not result.workflow_completed
     stamp.assert_not_awaited()
+
+
+async def test_damaged_partition_links_keep_the_created_identity(mock_hmc, monkeypatch):
+    allocation(mock_hmc, monkeypatch)
+    body = PARTITION.replace("/uom/ManagedSystem", "/uom/Managed&#9;System").replace(
+        "<content",
+        f'<link rel="SELF" href="/rest/api/uom/Logical&#9;Partition/{LPAR}"/><content',
+        1,
+    )
+    assert body.count("&#9;") == 2
+    put = mock_hmc.put(PARTITIONS).respond(201, text=body)
+    async with client() as hmc:
+        result = await create(hmc)
+    assert put.call_count == 1 and result.lpar_uuid == LPAR
+
+
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+async def test_partition_witness_refuses_a_damaged_link_for_vios_only(kind):
+    parent = {"href": f"/rest/api/uom/Managed\tSystem/{SYSTEM}", "rel": "related"}
+    entry = {
+        "UUID": LPAR,
+        "ResourceType": kind,
+        "Resource": {
+            "Metadata": {"Atom": {"AtomID": LPAR}},
+            "AssociatedManagedSystem": parent,
+        },
+    }
+    if kind == "VirtualIOServer":
+        with pytest.raises(ValueError, match="Inconsistent partition identity"):
+            checked_partition_resource(entry, kind, LPAR, SYSTEM)
+    else:
+        assert checked_partition_resource(entry, kind, LPAR, SYSTEM)
 
 
 @pytest.mark.parametrize("status", [406, 500, 201])

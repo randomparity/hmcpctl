@@ -94,9 +94,9 @@ posted document do not change. Offline verification only.
   - A reply that shows more than the listing, or another value outside the names and IDs in C2,
     is posted as read. The group's own reply is the later read, so a difference is not evidence
     of a loss.
-- Covered elsewhere — other decommission behavior (#2435), hardware runs (#2279).
-- Not covered — these readers drop a tab or newline in a parent link before they compare it.
-  This was already reported as a follow-up of #2435.
+- Covered elsewhere — other decommission behavior (#2435), hardware runs (#2279), and links that
+  hold whitespace or a control character, which these readers refuse
+  ([design](2026-12-25-plain-group-links-design.md), #2511).
 
 ## Threat model
 

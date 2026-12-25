@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse, urlsplit
 
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_inventory import is_plain_link
 from hmcpctl.documents.storage import storage_items
 from hmcpctl.errors import HMCError, HMCValidationError
 from hmcpctl.operations.storage.iso_upload import require_allowlisted_iso_url
@@ -505,10 +506,6 @@ def link_targets(value: object) -> Iterator[str]:
             yield from link_targets(item)
 
 
-def _plain(text: str) -> bool:
-    return text.isprintable() and " " not in text
-
-
 def check_links(targets: Iterable[str], parents: Mapping[str, str]) -> None:
     """Refuse a link that names another parent than *parents* (resource type to UUID).
 
@@ -520,7 +517,7 @@ def check_links(targets: Iterable[str], parents: Mapping[str, str]) -> None:
             path = unquote(urlsplit(target).path)
         except ValueError as exc:
             raise HMCError("Unreadable storage link. Refresh the VIOS.") from exc
-        if not _plain(target) or not _plain(path):
+        if not is_plain_link(target) or not is_plain_link(path):
             raise HMCError("Unreadable storage link. Refresh the VIOS.")
         segments = ["", *filter(None, re.split("[/:]", path))]
         for kind, member in pairwise(segments):
