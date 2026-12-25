@@ -3,7 +3,8 @@
 [Issue #2474](https://github.com/randomparity/hmcpctl/issues/2474) is the second piece of
 [#2437](https://github.com/randomparity/hmcpctl/issues/2437). It extends the step table of
 the [port label design](2026-12-24-st9-port-label-steps-design.md) to the group steps.
-[#2475](https://github.com/randomparity/hmcpctl/issues/2475) adds inspection guidance next.
+[#2475](https://github.com/randomparity/hmcpctl/issues/2475) adds the [names to
+inspect](#names-to-inspect).
 
 ## Problem
 
@@ -76,6 +77,35 @@ of the three reads shows it. Until now only the final read was checked.
 Findings from the current inventory, the `hmcl-*` scan and the other network checks are
 reported whatever the replay says.
 
+## Names to inspect
+
+Each check used to name what it saw itself. A set that timed out and was followed by a failed
+final read therefore gave exit 2 without the names. Now one place collects them.
+
+The run's own targets are:
+
+- **Port:** the first port of the verified baseline, if any row of a port write survives.
+  Without that baseline it is the port in the run's warning, if the warning is exactly the one
+  the arm prints for this VIOS. A port that shows `N` in a verified read is a target too, and so
+  is `fcs9999` if its probe has a row without the verified refusal.
+- **Groups:** `N` and `R`, if any row of a group write survives. After a port stop, only those
+  of the two that a verified read shows.
+
+A verified read is a saved stage or the current read whose owners and slots are not disputed.
+Rows of a disputed stage are not used. `N` comes from the network rows, the warning or the first
+readback, as in the replay. `N` and `R` carry the run's random tag, so they never name another
+run's label. If no VIOS is verified, recovery names `N` and `R` without a VIOS or a port.
+
+- **Exit 0** names nothing.
+- **Exit 1** names what the current read shows, as before. If the `fcs9999` probe was not
+  refused, the port's finding mentions it. A port proven restored is not named.
+- **Exit 2 from a label check** names every target that no finding names, in one line. It also
+  names any other port or group that differs between two verified reads, middle stages included.
+
+The names are added only when another message already gives exit 2, so they cannot change the
+exit code. They ask for inspection and suggest no repair. The messages about a failed step no
+longer repeat them.
+
 ## Damaged subtask values
 
 `recorded_calls` in `scripts/live_test/recovery/common.py` looks up a saved row's subtask in a
@@ -96,7 +126,8 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
 
 - **Actors and deployments:** the operator running recovery after a network run, against the
   same HMC, with a private results file the runner wrote. CI runs it offline.
-- **At stake:** a false clean. Recovery sends only reads.
+- **At stake:** a false clean, a leftover that is not named, and a name that points at
+  someone else's label. Recovery sends only reads.
 - **Accepted:**
   - A group that changes and changes back between two reads is not seen.
   - Another group or port that changes after ST9 stopped in its group steps gives exit 2, even
@@ -104,8 +135,10 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
   - After a proven removal, a group of this name in the current read alone gives exit 1, as
     any later change does.
   - A file with several consistent edits can pass.
-- **Covered elsewhere:** collecting every name to inspect (#2475), interrupted runs without a
-  surviving record (#2394).
+  - After exit 2, a target may turn out to be unchanged: the write was refused or never sent, or
+    its restoration was proven before another check failed.
+  - If no verified read, network row or warning gives `N` or the port, that name is missing.
+- **Covered elsewhere:** interrupted runs without a surviving record (#2394).
 
 ## Threat model
 
@@ -136,3 +169,7 @@ Each history is made by the scripted arm, alone and after ST2, and judged by the
   `HSCLC3A2` refusal.
 - C6: a group of this run after a port stop gives 2 and is named, whether the last, the final
   or the current read shows it. A list or an object as a row's subtask gives 2 with a report.
+- C7: a set or create that is lost, followed by a failed final read, a failed current read or
+  both, gives 2 and names the port, or `N` and `R`. The same holds when the baseline read, the
+  warning or a call row is lost, and when the owners are disputed `N` is still named. A lost read
+  of a clean run gives 2 and names both. Clean runs name nothing.
