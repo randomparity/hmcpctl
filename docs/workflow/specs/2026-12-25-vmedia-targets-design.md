@@ -27,34 +27,43 @@ maps it, and deletes media after a mapping list it could not read.
 - **Earlier identities.** A VIOS or partition UUID already recorded, by a saved file or by
   an earlier step of the run, must be the same resource as the one just read. A different
   one is a refusal. It is not replaced, because recovery needs it to find what that run left.
+  The row names both, and tells the operator to run recovery on the file and then to move
+  aside every file the runner restores from: the run's own, `test-results-vmedia.json` and
+  `test-results-round2.json`.
 
-ST16 applies the rules first. A refusal is a FAIL row with the reason, and the later steps
-write nothing. ST16 then finds the repository as before, except that a volume group entry
-without a UUID now counts as unreadable instead of being passed over. An in-memory flag on
-the run, `vmedia_targets_confirmed`, tells later steps the outcome. ST17 to ST20 go ahead
-when it is true and refuse when ST16 failed. When ST16 did not run in this process, they
-apply the same rules themselves and read the recorded repository first. ST71 also refuses
-after a failed ST16. What these steps test does not change.
+ST16 applies the rules first. A refusal is a FAIL row with the reason, and ST17 to ST20 and
+ST71 then write nothing. ST16 next finds the repository as before, except that a volume
+group entry without a UUID now counts as unreadable instead of being passed over. An
+in-memory flag on the run, `vmedia_targets_confirmed`, is true only when ST16 confirmed both
+targets and found or created the repository. ST17 to ST20 go ahead when it is true and refuse
+when ST16 failed. When ST16 did not run in this process, they apply the same rules
+themselves and read the recorded repository first. ST71 also refuses after a failed ST16.
+What these steps test does not change.
 
 When ST16 cannot find the repository while run media are still recorded, it keeps the
-recorded volume group, so ST22 and recovery can still address them.
+recorded volume group for ST22 and recovery only.
 
 ## Media and mappings of the run
 
 - ST18 and ST19 check that their random name is free before they record it. If the upload
   is refused because the name now exists, the name is dropped from the run's record and the
   medium is left alone.
+- After any other failed upload or create, one listing without the name does not prove that
+  the medium will not appear. The name moves to the recorded `vmedia_change_names`, which
+  ST22 and recovery already read, and a manual-recovery row names it. It does not block ST20.
 - ST19 addresses the partition by its confirmed UUID. Before its final delete it reads all
   mappings of the VIOS again. If the list is unreadable, or a mapping still names the
   medium, it does not delete and records a manual-recovery row.
 - ST22 confirms what it needs, and only when there is something to clean. The recorded VIOS
-  must still be on the system; the volume group rule is not repeated, so an unrelated VIOS
-  cannot block cleanup. The partition is confirmed as in ST16. A boot order is restored
+  must have a row in the system's listing; the volume group rule is not repeated and other
+  rows are not judged, so an unrelated VIOS cannot block cleanup. ST22 therefore still
+  removes recorded media after ST16 refused. The partition is confirmed as in ST16. A boot order is restored
   only on a confirmed partition.
 - ST22 unmounts a run medium only from the confirmed partition. It then reads the mappings
   again and deletes only media that no mapping names. An unreadable list, or an entry
   without a medium name, stops the unmounts and deletes. A mapping toward another partition
-  is a FAIL row, and that medium stays.
+  is a FAIL row, and that medium stays. The row names the medium, the partition UUID and the
+  VIOS, and the commands to list the mappings, unmount and delete once the owner is known.
 - A medium that was not removed stays in the run's record, so recovery reports it.
 
 No saved field is added, removed or reinterpreted, so recovery is unchanged and reads
@@ -70,7 +79,11 @@ earlier files as before.
   - Two VIOSs that both list the configured group name are refused. The operator sets a
     group name that only the intended VIOS has.
   - In a run of `all`, ST0 records the first listed VIOS. If that is not the target, ST16
-    refuses. The operator runs the `vmedia` group with its own results file.
+    refuses. The operator moves the saved files aside and runs the `vmedia` group.
+  - A first run that is refused records no VIOS, so recovery exits 2 for its file. The row
+    says that nothing was written; the operator corrects the setting and moves the file aside.
+  - A medium whose upload or create reply was lost and that appears only after ST22 listed the
+    repository is no longer in the record. The manual-recovery row still names it.
   - Another writer can take a 32-bit random name between the check and the create, or map
     the medium between the last mapping read and the delete. The product refuses to upload
     over a name and to delete a mounted medium.
@@ -94,12 +107,15 @@ earlier files as before.
 Each test also checks the exact set of writes.
 
 - C1: two VIOSs select the one with the group in either listing order. Neither, both, an
-  unreadable group listing, an incomplete entry, or no VIOS gives no write in ST16 to ST22.
+  unreadable group listing, an incomplete entry, or no VIOS gives no write in ST16 to ST20
+  and ST71, and none in ST22 when nothing is recorded.
   A partition of the same name on another system is never used.
-- C2: a stale VIOS or partition UUID gives no write, in the group and for ST18, ST19 and
-  ST22 alone. A matching one lets the run continue.
+- C2: a stale VIOS or partition UUID gives no write in ST16 to ST20, in the group or for a
+  step alone. ST22 does not write to a recorded VIOS that is gone. A matching UUID lets the
+  run continue.
 - C3: an existing name, a name taken during the upload, and a mapping toward another
   partition leave that medium and mapping alone, in ST19 and in ST22.
-- C4: ST22 alone removes the media of an interrupted run on the second VIOS. A failed
+- C4: ST22 removes the media of an interrupted run on the second VIOS, alone and after ST16
+  refused. A medium that appears after a failed upload or create is removed by ST22. A failed
   mapping read or delete keeps the record. Existing recovery tests pass unchanged.
 - C5: a failed mount, an unreadable mapping list and a failed cleanup have their own tests.
