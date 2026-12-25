@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import hmcpctl
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.documents.partition_profile import ATOM, UOM
-from hmcpctl.resource_identity import is_uuid
 
 MIB = 1024 * 1024
 HEX32 = re.compile(r"[0-9a-f]{32}\Z")
@@ -77,9 +77,10 @@ def _text(value: object, limit: int = 256) -> str:
 
 
 def _uuid(value: object) -> str:
-    if not isinstance(value, str) or not is_uuid(value):
-        raise Held("UUID required")
-    return value.casefold()
+    try:
+        return resource_uuid_key(value)
+    except ValueError:
+        raise Held("UUID required") from None
 
 
 def _private(path: Path, *, directory: bool) -> None:

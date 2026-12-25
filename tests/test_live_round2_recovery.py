@@ -10,6 +10,7 @@ from dataclasses import asdict, make_dataclass
 from pathlib import Path
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import live_test_recovery as recovery
@@ -22,7 +23,7 @@ from live_test.recovery import baseline as baseline_recovery
 
 from hmcpctl.config import HMCConfig
 
-LPAR_UUID = "66666666-7777-8888-9999-000000000000"
+LPAR_UUID = "66666666-7777-8888-9999-00000000abcd"
 VIOS_UUID = "00000000-0000-4000-8000-000000000007"
 CONFIG = HMCConfig.from_mapping({"host": "hmc.test", "user": "fixture"})
 
@@ -405,6 +406,41 @@ async def test_recovery_compares_scratch_against_original(
     else:
         with pytest.raises(baseline_recovery.StateUnreadable, match="partition"):
             await baseline_recovery.check_round2(call, inputs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "found", "admitted"),
+    [
+        (MIXED, MIXED.upper(), True),
+        (MIXED, NIL, False),
+        *((MIXED, value, False) for value in (*INVALID_UUIDS, *NON_STRING_UUIDS)),
+        *((value, MIXED, False) for value in (*INVALID_UUIDS, *NON_STRING_UUIDS)),
+        *((value, value, False) for value in (*INVALID_UUIDS, *NON_STRING_UUIDS)),
+    ],
+)
+async def test_round2_core_recovery_compares_uuid_keys(
+    monkeypatch, saved, found, admitted
+):
+    state = await core_run(monkeypatch, Round2Core())
+    state.artifacts.lp3_baseline["lpars"] = {
+        "UUID": saved,
+        "Resource": {"PartitionName": state.config.lp3_name},
+    }
+    state.artifacts.lp3_uuid = found
+    document = {
+        "run": {"group": state.group},
+        "config": json.loads(json.dumps(asdict(state.config))),
+        "hmc": hmc_identity(CONFIG),
+        "artifacts": asdict(state.artifacts),
+    }
+    tasks = runner.SUBTASK_GROUPS[state.group]
+    if admitted:
+        inputs = baseline_recovery.round2_inputs_from_document(document, tasks)
+        assert inputs is not None and inputs.core_uuid == MIXED
+        return
+    with pytest.raises(ValueError, match="partition identity differs"):
+        baseline_recovery.round2_inputs_from_document(document, tasks)
 
 
 @pytest.mark.asyncio

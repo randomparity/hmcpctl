@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,7 @@ from hmcpctl.operations.jobs import _require_job_id
 
 from ..inventory import ROUND2_CORE
 from ..observation import Assertion, ExpectedOutcome
+from ..results import same_resource
 
 if TYPE_CHECKING:
     from live_test.runner import RunState
@@ -53,6 +55,7 @@ PCM_FLAGS = (
     ("EnergyMonitorEnabled", "energy_monitor"),
 )
 
+_SYSTEM_IN_PATH = re.compile(r"/ManagedSystem[/_]([^/_]+)")
 _ST5_SCENARIO = "st5-pcm-template-reads"
 _ST38_SCENARIO = "st38-pcm-preference-round-trip"
 #: ST5's metric window: processed metrics are retained for about two hours.
@@ -198,17 +201,25 @@ def _preference_assertions(data: Any) -> list[Assertion]:
     ]
 
 
+def _linked_system(link: Any) -> str | None:
+    """The identifier a metric link gives its managed system, still unvalidated.
+
+    A system feed names it `ManagedSystem_<uuid>_..._<interval>.json` for a document
+    and `/ManagedSystem/<uuid>/` for a partition's own feed.
+    """
+    href = link.get("link") if isinstance(link, dict) else None
+    if not isinstance(href, str):
+        return None
+    found = _SYSTEM_IN_PATH.search(href.partition("?")[0])
+    return found.group(1) if found else None
+
+
 def _link_assertions(links: Any, system_uuid: str) -> list[Assertion]:
-    # The reference names each document `<Category>_<uuid>_..._<interval>.json`.
     return [
         Assertion(
             "links-name-system",
             isinstance(links, list)
-            and all(
-                isinstance(link, dict)
-                and system_uuid.lower() in str(link.get("link", "")).lower()
-                for link in links
-            ),
+            and all(same_resource(_linked_system(link), system_uuid) for link in links),
         )
     ]
 
@@ -222,7 +233,7 @@ def _document_assertions(document: Any, system_uuid: str) -> list[Assertion]:
     return [
         Assertion(
             "document-names-system",
-            str(info.get("uuid", "")).lower() == system_uuid.lower(),
+            same_resource(info.get("uuid"), system_uuid),
         ),
         Assertion("samples-present", bool(util.get("utilSamples"))),
     ]
@@ -256,7 +267,7 @@ def _template_get_assertions(
     return [
         Assertion(
             "template-identity-matches",
-            str(uuid or "").lower() == template_uuid.lower(),
+            same_resource(uuid, template_uuid),
         )
     ]
 

@@ -25,7 +25,6 @@ covers the ownership-guarded power path.
 from __future__ import annotations
 
 import asyncio
-import re
 import shlex
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -49,6 +48,7 @@ from hmcpctl.ssh.transport import HMCCLIError
 from .. import cli
 from ..observation import Assertion, CallFailure, ExpectedOutcome, grade_assertions
 from ..results import field as _field
+from ..results import profile_link_uuid, same_resource
 from . import dedicated_pcie
 from .metrics import _as_outcome
 
@@ -87,10 +87,6 @@ _STATE_POLL_DELAY_S = 10.0
 _NOT_ACTIVATED = frozenset({"not activated"})
 _FIRMWARE_STATES = frozenset({"open firmware", "running"})
 _SETTLED_STATES = _NOT_ACTIVATED | _FIRMWARE_STATES
-
-_UUID_AT_END = re.compile(
-    r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\Z"
-)
 
 #: Before #939, `hmc_create_lpar` left a new partition without an applied profile, so a
 #: PowerOn naming no profile had no current configuration to activate and HSCL3680 was
@@ -205,8 +201,8 @@ def _job_assertions(outcome: JobOutcome | None, job_id: str) -> list[Assertion]:
 
 
 def _identity_matches(fixture: dedicated_pcie._DedicatedFixture, observed: Any) -> bool:
-    return observed.caller_token == fixture.run_marker and (
-        observed.lpar_uuid == fixture.lpar_uuid
+    return observed.caller_token == fixture.run_marker and same_resource(
+        observed.lpar_uuid, fixture.lpar_uuid
     )
 
 
@@ -355,18 +351,14 @@ async def _activation_profile_uuid(
     )
     # `hmc_get_lpar` serves the Atom entry: the partition's fields sit under `Resource`.
     resource = _field(lpar, "Resource") if st_lpar == "PASS" else None
-    link = _field(resource, "AssociatedPartitionProfile")
-    if isinstance(link, dict) and "@attrs" in link:
-        link = link["@attrs"]
-    href = link.get("href") if isinstance(link, dict) else None
-    match = _UUID_AT_END.search(href) if isinstance(href, str) else None
-    profile_uuid = match.group(1) if match and names == [arm.profile_name] else None
+    linked = profile_link_uuid(_field(resource, "AssociatedPartitionProfile"))
+    profile_uuid = linked if names == [arm.profile_name] else None
     state.record(
         _ROW,
         "activation profile",
         "PASS" if profile_uuid else "FAIL",
         f"profiles of {fixture.lpar_name!r}: {names!r}, expected [{arm.profile_name!r}]; "
-        f"associated profile uuid {match.group(1) if match else None!r}",
+        f"associated profile uuid {linked!r}",
     )
     return profile_uuid
 
