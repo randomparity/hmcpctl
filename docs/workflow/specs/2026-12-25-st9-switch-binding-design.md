@@ -47,7 +47,8 @@ requiring it could leave ST9's own adapter behind on each run.
 
 **Removal.** A delete still follows a fresh read that equals the accepted one, so a changed switch
 link now also stops it. It sends the UUID as that read spelled it. Anything else stays, and
-the `MANUAL RECOVERY REQUIRED` row says what to inspect, including the switch link. After the
+the `MANUAL RECOVERY REQUIRED` row says what to inspect, including the switch link, and names the
+verified system and partition by UUID. After the
 deletes, both inventories must equal the baseline, switches included.
 
 ## What stays the same

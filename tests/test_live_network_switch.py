@@ -468,7 +468,9 @@ async def test_an_add_that_failed_but_took_effect_is_left(hmc):
 
     assert hmc.sent() == [CREATE, CREATE, ADD]
     assert RUN_ADAPTER in hmc.adapters and RUN_NETWORK in hmc.networks
-    assert len(_manual(state)) == 2
+    texts = _manual(state)
+    assert len(texts) == 2
+    assert all(SYSTEM_ID in text and LPAR_ID in text for text in texts)
 
 
 async def test_a_duplicate_that_failed_but_took_effect_is_left(hmc):

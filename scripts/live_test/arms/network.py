@@ -1000,10 +1000,13 @@ class _Arm:
         return self.lpar_uuid if self.target else self.lpar
 
     def hint(self, what: str) -> str:
-        """What else to inspect by hand when the switch decides whose *what* is."""
+        """The verified target to inspect *what* on; a name may mean another by now."""
         if self.switch is None:
             return ""
-        return f"; compare the switch link of {what} with {self.switch}"
+        return (
+            f"; on system {self.frame}, partition {self.guest}, compare the "
+            f"switch link of {what} with {self.switch}"
+        )
 
     def skip(self, tool: str, reason: str) -> None:
         self.state.skip(SUBTASK, tool, reason)
@@ -1644,7 +1647,8 @@ class _Arm:
                         f"networks named {name} were not deleted: cannot confirm "
                         f"that VLAN {vlan} is free on the target partition",
                         f"inspect the adapter first, then compare {name} with the "
-                        f"recorded UUID and baseline on {self.system}",
+                        f"recorded UUID and baseline on {self.system}"
+                        f"{self.hint(name)}",
                     )
                 stopped = stop
         deleted, restored = await self.delete_run_networks(baseline, expected)
