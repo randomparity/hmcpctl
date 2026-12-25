@@ -865,7 +865,7 @@ every change whatever the call returned, and verifies restoration:
   refusal of the intended PUT (HTTP 400 or 409). The duplicate VLAN probe also
   accepts HTTP 500 REST019E with the single bracketed HSCL3685 for the selected
   VLAN and unique switch name, omitting a terminal `(Default)` inventory suffix.
-  The independent network listing must remain unchanged before adapter creation.
+  The independent network listing must remain unchanged.
   The unknown adapter probe requires HTTP 404 on the exact DELETE for the absent
   UUID, either bare or with the REST000B invalid-URL diagnostic, and an unchanged
   independent adapter listing. Unexpected drift after a refusal stops automatic
@@ -903,11 +903,16 @@ every change whatever the call returned, and verifies restoration:
   unchanged. A new network or adapter counts as the run's only if its switch ID and switch
   link are the confirmed ones. Anything else is left with a manual-recovery row. A release
   window that
-  runs this arm refuses to start while the setting is present. The arm tries a second
-  network on the same VLAN (expected refused; deleted if not), adds a client network
-  adapter on that VLAN to the test partition, deletes an unknown adapter UUID
-  (expected refused), then removes the adapter and the run's own networks. Any
-  other network on that VLAN is reported, never deleted.
+  runs this arm refuses to start while the setting is present. The arm adds a client
+  network adapter on that VLAN to the test partition, removes it, then removes its own
+  network. Any other network on that VLAN is reported, never deleted.
+  After the add and again after the removal, ST9 reads the partition with `lssyscfg` and
+  `hmc_get_lpar`. Both must still show the same partition, `Not Activated` and with
+  `resource_config` `1`. If not, a `network partition (after add)` or `(after removal)`
+  FAIL row says what differs, and ST9 writes nothing more to the partition. After the add,
+  the run's adapter and network both stay, and one manual-recovery row names them:
+  inspect the partition before removing either. After the removal the adapter is gone, and
+  the run removes its network if the client-adapter read described below allows it.
   The single adapter create sends only the partition, `port_vlan_id`, `virtual_switch_id`
   and the system: the request the October 2026 pass sent. It sends no optional creation
   field (ADR 0315). #1864's capture showed the policy fields accepted, and a complete VSI
@@ -930,6 +935,15 @@ every change whatever the call returned, and verifies restoration:
   Foreign adapter UUIDs are never additional deletion targets. Use the existing preflight,
   `scripts/live_network.py` and mandatory read-only recovery commands above; no new arm,
   activation or second adapter create is added.
+- **Refusal tests.** They run only after the round trip above is shown fully removed.
+  Otherwise a `refusal tests` or `remaining round trips` SKIP row says why. Their results
+  do not affect the round trip or its cleanup.
+  `duplicate_vlan_test` creates the run's network again, tries a second network on the same
+  VLAN (expected refused; deleted if not) and removes what it added.
+  `unknown_uuid_test` deletes an adapter UUID that does not exist (expected refused). If the
+  adapter listing changed or the refusal is not the expected one, ST9 stops with a
+  manual-recovery row and restores nothing. ST9 does not read the partition's state again
+  before these tests or the round trips below.
 - **vSCSI and vFC clients.** Each first tries an add on the virtual slot the
   test partition's own vSCSI client uses (expected refused), then adds a client
   adapter to the test partition paired to the lowest server slot of the serving

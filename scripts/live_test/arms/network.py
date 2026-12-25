@@ -419,7 +419,15 @@ async def inventory_network(client: Client, state: RunState) -> None:
 
 
 class _Stop(Exception):
-    """A reversal was not confirmed: no further ST9 mutation may run."""
+    """No further ST9 round trip may run; the text is the reason its SKIP row gives."""
+
+
+class _SwitchMoved(_Stop):
+    """The approved switch ID names another switch now, so a create was not sent."""
+
+
+class _AdapterLeft(_Stop):
+    """The run's own adapter, named by the text, stays in place, so its network must."""
 
 
 @dataclass(frozen=True)
@@ -990,6 +998,11 @@ class _Arm:
         return self.system_uuid if self.target else ""
 
     @property
+    def verified(self) -> tuple[tuple[int, str], ...]:
+        """The switch pair a new network must show; empty without an approved target."""
+        return () if self.switch is None else (self.switch,)
+
+    @property
     def frame(self) -> str:
         """The system as Ethernet calls name it: a UUID with an approved target."""
         return self.bound or self.system
@@ -1046,7 +1059,7 @@ class _Arm:
             "FAIL",
             f"MANUAL RECOVERY REQUIRED: {what} ({command})",
         )
-        raise _Stop(what)
+        raise _Stop("a reversal was not confirmed")
 
     def baseline(self, label: str, reread: Callable[[], Any], value: object) -> None:
         self.baselines[label] = (reread, value)
@@ -1158,7 +1171,33 @@ class _Arm:
             network_target.check_switch(self.target, listing, self.switch[1])
         except network_target.Refused as error:
             self.refused(error)
-            raise _Stop("the approved switch moved") from None
+            raise _SwitchMoved("the approved switch moved") from None
+
+    async def partition_unchanged(self, label: str) -> bool:
+        """Whether fresh reads show the same test partition, inactive and applied."""
+        listing = await self.command(
+            f"partition state, {label}", partition_listing(self.system, self.lpar)
+        )
+        result = await self.state.call(
+            self.client,
+            "hmc_get_lpar",
+            system_name_or_uuid=self.frame,
+            lpar_name_or_uuid=self.guest,
+        )
+        data = self.data(label, "hmc_get_lpar", result)
+        try:
+            network_target.check_partition(
+                _csv_rows(listing or "", _PARTITION_COLUMNS),
+                data,
+                system=(self.system, self.system_uuid),
+                partition=(self.lpar, self.lpar_uuid, self.lpar_id),
+            )
+        except network_target.Refused as error:
+            self.state.record(
+                SUBTASK, f"network partition ({label})", "FAIL", str(error)
+            )
+            return False
+        return True
 
     def refused(self, error: network_target.Refused) -> None:
         self.state.record(
@@ -1586,60 +1625,49 @@ class _Arm:
         )
         return self.note(label, "hmc_create_virtual_network", result, probe=probe)
 
-    async def verify_vlan_probe(
+    async def add_run_network(
         self, baseline: Networks, name: str, vlan: int, switch: int
-    ) -> tuple[Networks | None, bool, _Stop | None]:
-        """Return the proven inventory for cleanup and whether the duplicate was refused.
-
-        The last item is the stop to raise after cleanup when the duplicate was not sent.
-        """
-        verified = () if self.switch is None else (self.switch,)
+    ) -> tuple[str, Networks | None]:
+        """Create the run's network. Return the reply's status and the proven inventory."""
+        created = await self.create_network("create", name, vlan, switch)
         current = await self.networks("after create")
         if current == baseline:
-            return baseline, False, None
+            return created, baseline
         if current is None:
             self.manual(
                 "unreadable network inventory",
                 f"inspect networks before cleanup{self.hint(name)}",
             )
-        identity = _added_network(baseline, current, vlan, name, *verified)
+        identity = _added_network(baseline, current, vlan, name, *self.verified)
         if identity is None:
-            return None, False, None
+            return created, None
         self.state.artifacts.test_network_uuid = identity
-        duplicate_name = f"{name}-dup"
-        try:
-            duplicate = await self.create_network(
-                "duplicate VLAN", duplicate_name, vlan, switch
-            )
-        except _Stop as stop:
-            return current, False, stop
-        again = await self.networks("after duplicate")
-        if again == current:
-            return current, duplicate == "REFUSED", None
-        if (
-            duplicate == "PASS"
-            and again is not None
-            and _added_network(current, again, vlan, duplicate_name, *verified)
-        ):
-            return again, False, None
-        self.manual(
-            "network drift after duplicate",
-            f"inspect networks before cleanup{self.hint(f'{name} and its duplicate')}",
-        )
+        return created, current
 
-    async def vlan_round_trip(self) -> None:
+    async def vlan_round_trip(self) -> tuple[int, int] | None:
+        """Add and remove a network and a client adapter on it, without a refusal test.
+
+        Returns the VLAN and switch once both are shown removed again, or None when the
+        round trip was skipped or its create refused.
+        """
         found = await self.vlan_baseline()
         if found is None:
-            return
+            return None
         baseline, vlan, switch, cna = found
         name = f"{NAME_PREFIX}vlan{vlan}-{self.tag}"
-        created = await self.create_network("create", name, vlan, switch)
-        expected, duplicate_refused, stopped = await self.verify_vlan_probe(
-            baseline, name, vlan, switch
-        )
-        if duplicate_refused and created == "PASS":
+        created, expected = await self.add_run_network(baseline, name, vlan, switch)
+        listed = expected is not None and expected != baseline
+        stopped = None
+        if created == "PASS" and listed:
             try:
                 await self.client_network_adapter(vlan, switch, cna)
+            except _AdapterLeft as left:
+                self.manual(
+                    f"adapter {left} and networks named {name} were not deleted: the "
+                    "partition is not shown inactive and applied",
+                    f"inspect the partition, then the adapter, then compare {name} with "
+                    f"the recorded UUID and baseline on {self.system}{self.hint(name)}",
+                )
             except _Stop as stop:
                 residue = await self.adapters("ClientNetworkAdapter", "after stop")
                 if not _vlan_free(residue, vlan, self.lpar_id):
@@ -1659,10 +1687,7 @@ class _Arm:
             scenario="st9-virtual-network-round-trip",
             assertions=[
                 Assertion("create-accepted", created == "PASS"),
-                Assertion(
-                    "network-listed", expected is not None and expected != baseline
-                ),
-                Assertion("duplicate-vlan-refused", duplicate_refused),
+                Assertion("network-listed", listed),
             ],
             cleanup="passed" if restored else "failed",
             data=None,
@@ -1682,14 +1707,70 @@ class _Arm:
                 cleanup="passed" if restored else "failed",
                 data=None,
             )
+        self.require_networks_removed(restored, name, vlan)
+        if stopped is not None:
+            raise stopped
+        return (vlan, switch) if created == "PASS" and listed else None
+
+    def require_networks_removed(self, restored: bool, name: str, vlan: int) -> None:
         if not restored:
             self.manual(
                 f"virtual networks on test VLAN {vlan} remain",
                 f"inspect {name}, the recorded UUID and baseline on {self.system}"
                 f"{self.hint(name)}",
             )
+
+    async def duplicate_vlan_test(self, vlan: int, switch: int) -> None:
+        """Expect a second network on one VLAN to be refused, on this test's own network."""
+        baseline = await self.networks("baseline")
+        if baseline is None:
+            self.skip("duplicate_vlan_test", "the networks could not be read")
+            return
+        if any(used == vlan for used, *_ in baseline.values()):
+            self.skip("duplicate_vlan_test", f"VLAN {vlan} is in use again")
+            return
+        name = f"{NAME_PREFIX}vlan{vlan}-{self.tag}"
+        _, expected = await self.add_run_network(baseline, name, vlan, switch)
+        refused, stopped = False, None
+        if expected is not None and expected != baseline:
+            try:
+                refused, expected = await self.try_duplicate(
+                    expected, f"{name}-dup", vlan, switch
+                )
+            except _SwitchMoved as stop:
+                stopped = stop
+        _, restored = await self.delete_run_networks(baseline, expected)
+        self.state.record_verified(
+            SUBTASK,
+            "duplicate_vlan_test",
+            operation="network.create_network",
+            scenario="st9-virtual-network-round-trip",
+            assertions=[Assertion("duplicate-vlan-refused", refused)],
+            cleanup="passed" if restored else "failed",
+            data=None,
+        )
+        self.require_networks_removed(restored, name, vlan)
         if stopped is not None:
             raise stopped
+
+    async def try_duplicate(
+        self, current: Networks, name: str, vlan: int, switch: int
+    ) -> tuple[bool, Networks]:
+        """Send the duplicate. Return whether it was refused and the networks to clean up."""
+        status = await self.create_network("duplicate VLAN", name, vlan, switch)
+        again = await self.networks("after duplicate")
+        if again == current:
+            return status == "REFUSED", current
+        if (
+            status == "PASS"
+            and again is not None
+            and _added_network(current, again, vlan, name, *self.verified)
+        ):
+            return False, again
+        self.manual(
+            "network drift after duplicate",
+            f"inspect networks before cleanup{self.hint(f'{name} and its original')}",
+        )
 
     async def delete_run_networks(
         self, baseline: Networks, expected: Networks | None
@@ -1762,42 +1843,20 @@ class _Arm:
             and after_keys is not None
             and after_keys.keys() == baseline_keys.keys()
         ):
-            raise _Stop("N1 add failed with unchanged adapter identities")
+            raise _Stop("the adapter add failed and added nothing")
         if added != "PASS" or after is None or fixture is None:
             self.manual(
                 "N1 creation identity is unverified",
                 "inspect adapter residue; no automatic cleanup or retry"
                 f"{self.hint('each new adapter')}",
             )
-        unknown = str(uuid.uuid4())
-        if unknown.casefold() in {key.casefold() for key in after}:
-            self.manual(
-                "negative delete target is not absent",
-                "inspect the fixture; no negative delete attempted",
-            )
-        result = await self.state.call(
-            self.client,
-            "hmc_delete_adapter",
-            lpar_name_or_uuid=self.guest,
-            adapter_type=kind,
-            adapter_uuid=unknown,
-            system_name_or_uuid=self.frame,
-        )
-        refused = self.note("unknown UUID", "hmc_delete_adapter", result, probe=unknown)
-        unchanged = await self.adapters(kind, "after unknown delete")
-        unknown_refused = (
-            refused == "REFUSED"
-            and unchanged == after
-            and self.fixture(unchanged, baseline, fixture, vlan, switch) is not None
-        )
-        if not unknown_refused:
-            self.manual(
-                "unknown delete changed or obscured the adapter baseline",
-                f"inspect residue; no automatic cleanup or retry{self.hint(fixture)}",
-            )
+        if not await self.partition_unchanged("after add"):
+            raise _AdapterLeft(fixture)
         deleted, restored = await self.delete_network_fixture(
             baseline, fixture, vlan, switch, after
         )
+        if not await self.partition_unchanged("after removal"):
+            raise _Stop("the partition was not shown inactive and applied")
         self.state.record_verified(
             SUBTASK,
             "hmc_add_network_adapter",
@@ -1817,12 +1876,51 @@ class _Arm:
             scenario="st9-client-network-adapter",
             assertions=[
                 Assertion("delete-accepted", deleted),
-                Assertion("unknown-uuid-refused", unknown_refused),
                 Assertion("adapters-equal-baseline", restored),
             ],
             cleanup="passed" if restored else "failed",
             data=None,
         )
+
+    async def unknown_uuid_test(self) -> None:
+        """Expect the delete of an adapter UUID that does not exist to be refused."""
+        before = await self.adapters(_ETHERNET, "before unknown delete")
+        keys = _network_keys(before)
+        if before is None or keys is None:
+            self.skip("unknown_uuid_test", "the client adapters could not be read")
+            return
+        unknown = str(uuid.uuid4())
+        if unknown in keys:
+            self.manual(
+                "negative delete target is not absent",
+                "inspect the adapters; no negative delete attempted",
+            )
+        result = await self.state.call(
+            self.client,
+            "hmc_delete_adapter",
+            lpar_name_or_uuid=self.guest,
+            adapter_type=_ETHERNET,
+            adapter_uuid=unknown,
+            system_name_or_uuid=self.frame,
+        )
+        status = self.note("unknown UUID", "hmc_delete_adapter", result, probe=unknown)
+        after = await self.adapters(_ETHERNET, "after unknown delete")
+        refused = status == "REFUSED" and after == before
+        self.state.record_verified(
+            SUBTASK,
+            "unknown_uuid_test",
+            operation="adapter.delete",
+            scenario="st9-client-network-adapter",
+            assertions=[Assertion("unknown-uuid-refused", refused)],
+            cleanup="not-required" if after == before else "failed",
+            data=None,
+        )
+        if not refused:
+            self.manual(
+                "unknown delete changed or obscured the adapter baseline",
+                "inspect the client adapters against the listing before it; no automatic "
+                f"cleanup or retry{self.hint('each changed adapter')}",
+            )
 
     def reply_on_switch(self, created: Mapping[str, object]) -> bool:
         """Whether a switch link the add's reply gives names the verified switch."""
@@ -2393,14 +2491,19 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
         boundary = await arm.find_boundary()
         if boundary is None or not await arm.resolve_rest_targets(boundary):
             return
-        await arm.vlan_round_trip()
+        used = await arm.vlan_round_trip()
+        if used is None:
+            arm.skip("refusal tests", "the Ethernet round trip did not complete")
+        else:
+            await arm.duplicate_vlan_test(*used)
+            await arm.unknown_uuid_test()
         if boundary.vios:
             await arm.storage_owners()
             await arm.client_round_trip("VirtualSCSIClientAdapter", boundary)
             await arm.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
             await arm.label_round_trips(boundary)
-    except _Stop:
-        arm.skip("remaining round trips", "stopped after a reversal was not confirmed")
+    except _Stop as stop:
+        arm.skip("remaining round trips", f"stopped after {stop}")
     except network_target.Refused as error:
         arm.refused(error)
     await arm.compare_baselines()
