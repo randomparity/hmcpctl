@@ -75,6 +75,8 @@ No saved field is added or removed. Recovery already treats every run-tagged nam
   - Another writer can take a 32-bit random name between the check and the create, or map
     the medium between the last mapping read and the delete. The product refuses to upload
     over a name and to delete a mounted medium.
+  - ST22 alone trusts a saved claim that the run made the repository, as before. No saved field
+    identifies it. If another administrator replaced it, an empty one can be deleted.
 - **Covered elsewhere:** the product's own checks on names, scope and mounted media; what
   ST17, ST20 and ST71 do once started (#2527 for the first two); the case-insensitive
   comparison in `_owns_repository` (#2382).
@@ -82,8 +84,8 @@ No saved field is added or removed. Recovery already treats every run-tagged nam
 ## Threat model
 
 HMC replies and the private results file cross the boundary, and the arm already reads both. A
-stale or edited file, or an incomplete reply, is refused by the rules above. A file forged to
-match the live system is out of scope.
+stale or edited identity, or an incomplete reply, is refused by the rules above. A file forged
+to match the live system is out of scope.
 
 ## Success
 
