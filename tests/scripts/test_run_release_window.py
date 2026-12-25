@@ -1699,7 +1699,11 @@ def test_core_storage_release_boundary(window, monkeypatch):
         command.prepare(Namespace(plan=claims))
 
 
-def test_the_window_runs_the_read_only_inventory_route(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("arm", "script"),
+    [("dedicated", "live_dedicated.py"), ("lpar-power", "live_lpar_power.py")],
+)
+def test_the_window_runs_only_the_core_route(tmp_path, monkeypatch, arm, script):
     import run_release_window as command
 
     execution = command.Execution(tmp_path, tmp_path)
@@ -1707,14 +1711,14 @@ def test_the_window_runs_the_read_only_inventory_route(tmp_path, monkeypatch):
 
     def run(label, arguments, *, recovery=False):
         calls.append((arguments, recovery))
-        return label != "dedicated-arm"
+        return label != f"{arm}-arm"
 
     monkeypatch.setattr(execution, "run", run)
-    assert command._attempt("dedicated", {"root": tmp_path}, execution) is None
-    result = tmp_path / "test-results-dedicated-core.json"
+    assert command._attempt(arm, {"root": tmp_path}, execution) is None
+    result = tmp_path / f"test-results-{arm}-core.json"
     assert calls == [
-        (["scripts/live_test_preflight.py", "--group", "dedicated-core"], False),
-        (["scripts/live_dedicated.py", "--core"], False),
+        (["scripts/live_test_preflight.py", "--group", f"{arm}-core"], False),
+        ([f"scripts/{script}", "--core"], False),
         (["scripts/live_test_recovery.py", "--results", result], True),
     ]
 

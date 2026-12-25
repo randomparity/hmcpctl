@@ -35,6 +35,7 @@ from live_test import (
 from live_test import config as live_config
 from live_test.arms import (
     dedicated_pcie,
+    lpar_power,
     partition_profiles,
     product_netboot,
     running_guest,
@@ -222,6 +223,7 @@ def _release_group(arm: str) -> str:
         "round2": runner.ROUND2_CORE,
         "storage": CORE_GROUP,
         "dedicated": dedicated_pcie.CORE_GROUP,
+        lpar_power.GROUP: lpar_power.CORE_GROUP,
         partition_profiles.GROUP: partition_profiles.CORE_GROUP,
     }.get(arm, arm)
 
@@ -592,7 +594,7 @@ def _command(
     arm: str, plan: dict[str, Any]
 ) -> tuple[Path, list[str | Path], str | None]:
     arguments: list[str | Path] = ["scripts/" + ARMS[arm]]
-    if arm in {"round2", "dedicated"}:
+    if arm in {"round2", "dedicated", lpar_power.GROUP}:
         result = f"test-results-{_release_group(arm)}.json"
         return plan["root"] / result, [*arguments, "--core"], None
     if arm not in {"partition-profiles", "lpar-netboot", "lpar-config", "storage"}:

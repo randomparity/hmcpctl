@@ -669,8 +669,7 @@ def output_schemas() -> dict[str, Any]:
     return asyncio.run(served())
 
 
-@pytest.fixture(autouse=True)
-def _no_waiting(monkeypatch):
+def _never_wait(monkeypatch) -> None:
     for module, name in (
         (lpar_power, "_STATE_POLL_DELAY_S"),
         (lpar_power, "_OPERATION_POLL_DELAY_S"),
@@ -682,6 +681,11 @@ def _no_waiting(monkeypatch):
     monkeypatch.setattr(lpar_power, "_power_operations_authorized", lambda: True)
 
 
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch):
+    _never_wait(monkeypatch)
+
+
 _OUTPUTS: dict[str, Any] = {}
 
 
@@ -690,7 +694,7 @@ def _typed_outputs(output_schemas):
     _OUTPUTS.update(output_schemas)
 
 
-def _run(schemas, world: World, group: str = "lpar-power", **config: Any):
+def _state(schemas, group: str, **config: Any):
     state = runner.RunState(
         config=live_config.LiveTestConfig(
             system_name=SYSTEM,
@@ -701,7 +705,25 @@ def _run(schemas, world: World, group: str = "lpar-power", **config: Any):
         group=group,
     )
     state.schemas = schemas
+    return state
+
+
+def _run(schemas, world: World, group: str = "lpar-power", **config: Any):
+    state = _state(schemas, group, **config)
     asyncio.run(lpar_power.exercise_lpar_power(FakeClient(world, _OUTPUTS), state))
+    return state
+
+
+async def core_run(monkeypatch, world: World | None = None):
+    """Run the release route offline, for tests of the evidence it leaves."""
+    async with runner.served_client() as client:
+        state = _state(await runner.served_schemas(client), CORE)
+        outputs = {tool.name: tool.output_schema for tool in await client.list_tools()}
+    with monkeypatch.context() as patch:
+        _never_wait(patch)
+        await lpar_power.exercise_lpar_power(
+            FakeClient(world or World(), outputs), state
+        )
     return state
 
 

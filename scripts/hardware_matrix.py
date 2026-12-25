@@ -17,7 +17,7 @@ from typing import Any
 import hardware_history as history
 from capability_evidence import registry, schema
 from live_test import profile_evidence
-from live_test.arms import dedicated_pcie, running_guest, storage
+from live_test.arms import dedicated_pcie, lpar_power, running_guest, storage
 from live_test.arms import partition_profiles as profiles
 from live_test.arms import storage_lifecycle as disks
 from live_test.inventory import ROUND2_CORE
@@ -588,6 +588,100 @@ def _validate_core_inventory(value):
     )
 
 
+#: Every ST41 proof of the release route in order, with all the assertions it can hold.
+_POWER_PROOFS = {
+    "hmc_create_lpar": (
+        "lpar.create",
+        {
+            "units-over-vcpus-refused",
+            "memory-over-configurable-refused",
+            "resources-read-back",
+            "ownership-stamped",
+            "duplicate-name-refused",
+        },
+    ),
+    "hmc_power_on_lpar": (
+        "lpar.power_on",
+        {
+            "profile-activation-reached-firmware",
+            "running-reported-without-job",
+            "current-configuration-reached-firmware",
+        },
+    ),
+    "hmc_capture_lpar_console": (
+        "lpar.capture_console",
+        {"console-captured", "console-released"},
+    ),
+    "hmc_power_off_lpar": (
+        "lpar.power_off",
+        {"delayed-shutdown-not-activated", "immediate-shutdown-not-activated"},
+    ),
+    "hmc_power_lpar": (
+        "lpar.power",
+        {
+            "start-completed-activated",
+            "restart-immediate-completed-activated",
+            "stop-immediate-completed-not-activated",
+            "repeat-stop-already-in-state",
+            "same-request-replays",
+        },
+    ),
+    "hmc_delete_lpar": (
+        "lpar.delete",
+        {
+            "activated-delete-refused",
+            "partition-kept",
+            "delete-call-succeeded",
+            "lpar-name-absent",
+        },
+    ),
+}
+#: The steps before those proofs. A baseline row names no operation, so it is None.
+_POWER_STEPS = (
+    None,
+    *["lpar.create"] * 4,
+    *["lpar.power_on"] * 2,
+    "lpar.delete",
+    "lpar.capture_console",
+    "lpar.power_off",
+    "lpar.power_on",
+    "lpar.power_off",
+    *["lpar.power", "operation.status"] * 5,
+    "lpar.delete",
+    None,
+)
+
+
+def _validate_core_power(value):
+    from live_test import runner
+
+    task = lpar_power.SUBTASK
+    proofs = [
+        {
+            "operation": operation,
+            "id": runner._observation_id(task, tool),
+            "scenario": lpar_power.SCENARIO,
+            "result": "passed",
+            "cleanup": "passed",
+            "assertions": assertions,
+        }
+        for tool, (operation, assertions) in _POWER_PROOFS.items()
+    ]
+    observed = [
+        {key: row[key] for key in proofs[0]} | {"assertions": set(row["assertions"])}
+        for row in value["observations"]
+    ]
+    require(
+        value["outcomes"]
+        == [
+            {"operation": operation, "subtask": task, "status": "PASS"}
+            for operation in (*_POWER_STEPS, *(row["operation"] for row in proofs))
+        ]
+        and observed == proofs,
+        "incomplete lpar-power-core route: a required step failed or was skipped",
+    )
+
+
 def validate_matrix(document: object) -> dict[str, Any]:
     value = fields(
         document,
@@ -684,6 +778,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
         _validate_core_profiles(value)
     if value["group"] == dedicated_pcie.CORE_GROUP:
         _validate_core_inventory(value)
+    if value["group"] == lpar_power.CORE_GROUP:
+        _validate_core_power(value)
     return value
 
 
@@ -910,8 +1006,13 @@ def qualify(
         require(
             value["group"] != "dedicated", "full dedicated cannot qualify a release"
         )
+        require(
+            value["group"] != lpar_power.GROUP,
+            "full lpar-power cannot qualify a release",
+        )
         arm = {
             ROUND2_CORE: "round2",
+            lpar_power.CORE_GROUP: lpar_power.GROUP,
             disks.CORE_GROUP: "storage",
             dedicated_pcie.CORE_GROUP: "dedicated",
             profiles.CORE_GROUP: profiles.GROUP,
