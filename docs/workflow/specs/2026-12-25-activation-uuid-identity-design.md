@@ -224,17 +224,20 @@ leave it running. Each has a recovery that writes nothing to the HMC.
 
 | Request | How it names the target |
 |---|---|
-| Source: create, read and delete jobs | The packet's system UUID in the path; the scratch name, and the members' partition and profile names, in the body |
+| Source: create, read and delete the scratch profile (three jobs) | The packet's system UUID in the path. In the body, create has the scratch name and the members' names, delete has the scratch name, and read has nothing |
+| Source: delete each finished job of its own | The job's ID |
 | 44: create, update, activate without validation (REST job) | The system UUID from the first snapshot in the path; the scratch name and, for create and update, the members' names in the body |
 | 44: delete, validate, validate and activate (SSH) | The system's type, model and serial number, and the scratch name |
 | 77: discovery job, boot job | The fixture's partition UUID in the path, and the selected profile's UUID in the body, as the product reads it from the HMC just before |
+| 77: open and release the console | System and partition names |
 
 For subtask 44 the product builds these requests. The arm gives its tools the system
 UUID, the scratch name and the member selectors as configured.
 
 Three of these are exceptions to rule 2. The source packet's system UUID, the fixture's
 partition UUID and, if `system_name` is configured as a UUID, the system UUID of subtask
-44 are sent as the operator wrote them. Each run first reads the resource by that same
+44 are sent as the operator wrote them. So are the UUIDs in some reads: the members'
+partitions in the source arm, and the system and VIOS in subtask 77. Each run first reads the resource by that same
 spelling. If the HMC does not accept it, the read fails before
 the first job.
 
@@ -252,7 +255,7 @@ the order of the spelled UUIDs, so the comparison sorts them again.
 **Subtask 44.** The product already gives the member records keys, so `snapshot` and
 `activation_baseline` must look them up by key. With an uppercase reply they raised
 `KeyError`. Comparisons of whole snapshots and of the profile list ignore case in the
-same fields and in the system, partition and profile UUIDs of the records. The two
+same fields and in the system, partition and profile UUIDs of the records. The three
 checks of the system UUID in tool results use `same_resource`.
 
 Results files from before 2026-12-22 hold spelled UUIDs in the `stable` part of the
@@ -340,9 +343,9 @@ part of this piece.
 ## Success of #2521
 
 1. The source arm and subtask 44 complete and recover when the case of UUIDs and links
-   changes from one snapshot to the next, and the replies within one snapshot or one
-   product tool call share a spelling. For the source arm this includes a packet whose
-   UUIDs are uppercase.
+   changes, within a snapshot or from one to the next. For the source arm this includes a
+   packet whose UUIDs are uppercase. For subtask 44 it excludes the links that the
+   failure model names.
 2. Subtask 77 completes and recovers with a fixture whose UUIDs differ in case from the
    HMC's, and when the case of the adapter UUIDs changes between inventories.
 3. Before its first job, each arm refuses a selected system, partition or profile that is
@@ -407,7 +410,7 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     inventory twice in one call. They ignore case in the links to a partition, profile or
     system that they know, but compare any other link in a profile as text. If its case
     changes between those reads, the call fails, and subtask 44 can keep its scratch
-    system profiles.
+    system profiles, as today. No issue owns this.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
@@ -428,6 +431,7 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   `profile_contract_run.py`, an inventory check runs before each write, and the
   ownership stamp is checked before each write after the stamp itself. In
   `system_profile_source.py` and `system_profiles.py`, a whole snapshot is compared
-  before each create, update, activation and delete. In subtask 77, `ObservedClient`
+  before each create, update, activation and delete, and the source arm deletes only
+  finished jobs whose ID matches its own submission. In subtask 77, `ObservedClient`
   checks each job before it is sent.
 - Out of scope: a forged results file, which the operator owns.
