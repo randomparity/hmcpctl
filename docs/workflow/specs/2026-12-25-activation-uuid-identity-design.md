@@ -297,7 +297,7 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     changes between those reads, the call fails or reports a difference. Subtask 46 then
     stops and can keep its scratch or recovery profile, as today. No issue owns this.
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
-    spelling. Whether an HMC accepts another case in a path is not tested here. If it
+    spelling, and subtask 45 reads the system by it. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
   - When a create case sets a start option, the product checks the result in
     `src/hmcpctl/operations/lpar/creation/start.py` and compares UUIDs as text: the
