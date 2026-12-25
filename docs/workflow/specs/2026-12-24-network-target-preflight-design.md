@@ -39,6 +39,7 @@ Preflight checks the target when the setting is present and the selection runs S
   replies have the shapes ST9 sees. A wrapper around the client passes on only tools the catalog
   marks as `read`, and `hmc_run_command` only with the one shared `lssyscfg` text. The calls are
   fixed already; the wrapper keeps a later edit to the shared collector from writing here.
+  That one listing uses the HMC's command channel (SSH); the other reads use REST.
 - **Match:** it says so and goes on to today's last line.
 - **Refusal:** it prints the difference and exits 2, the code of the existing hardware refusals.
   It does not print "the runner would start". An HMC that cannot be reached is a refusal here,
@@ -69,7 +70,7 @@ Without the setting, neither preflight nor ST2 makes a new call or prints or rec
     preflight and ST2 report a refusal. No path writes.
   - An HMC that cannot serve its console record (HTTP 500, #880) refuses each time.
   - Refusals print identifiers the HMC returned to the operator's terminal. They go through the
-    redaction that ST9's row gets, which removes host names and addresses.
+    redaction that ST9's row gets, which removes host names but not bare IP addresses.
 - **Covered elsewhere:** later writes and readback (#2390), release dispatch (#2395), storage
   slots (#2407), interrupted runs (#2394).
 

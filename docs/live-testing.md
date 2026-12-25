@@ -198,9 +198,12 @@ preflight also checks that target for each selection that runs subtask 2: `netwo
 trunk adapters and networks, changes nothing, and applies the check subtask 9 uses. Unlike the
 two reports above, this one blocks. If the readings differ from the target, or one cannot be
 read, it prints `preflight refused: not the approved network target:` with the reading and the
-difference, or the tool that failed, and exits 2. It stops at the first failed read. Correct
-the setting or the system and run preflight again. `--skip-hardware` cannot check the target:
-it says `network target NOT checked`, and its exit code says nothing about the target.
+difference, or the tool that failed, and exits 2. It stops at the first failed read. The reads
+use the runner's own system and partition name settings, so a misspelling there fails a read and
+shows as `could not be read`. A misspelled name inside `LIVE_TEST_NETWORK_TARGET_JSON` shows as a
+difference. Correct the setting or the system and run preflight again. `--skip-hardware` cannot
+check the target: it says `network target NOT checked`, and its exit code says nothing about the
+target.
 
 Preflight predicts. Only the run decides — an arm can SKIP where preflight said
 RUNNABLE, because it checks preconditions against hardware at dispatch.
@@ -892,7 +895,14 @@ every change whatever the call returned, and verifies restoration:
   reading differs and nothing is written. The arm's earlier checks can end the subtask
   before that, with their own SKIP or FAIL row and no write: a partition that is not
   inactive is a SKIP. Recovery exits 2 after a refusal if a saved system,
-  partition or VIOS row was failed, incomplete or contradictory. A release window that
+  partition or VIOS row was failed, incomplete or contradictory. Once the target is
+  confirmed, the Ethernet calls name the system and partition by the confirmed UUIDs, and
+  the switches are listed again before each network or adapter create. If the approved ID
+  no longer has the confirmed switch, a `network target` FAIL row says so, that create is
+  not sent and the run removes the network it added if a fresh read still shows it
+  unchanged. A new network or adapter counts as the run's only if its switch ID and switch
+  link are the confirmed ones. Anything else is left with a manual-recovery row. A release
+  window that
   runs this arm refuses to start while the setting is present. The arm tries a second
   network on the same VLAN (expected refused; deleted if not), adds a client network
   adapter on that VLAN to the test partition, deletes an unknown adapter UUID
