@@ -37,6 +37,7 @@ from ..documents.storage import (
 from ..errors import HMCError, HMCTLSFingerprintError
 from ..xmlutil import leaf_text
 from .client_contracts import VolumeGroupLifecycleClient
+from .volume_group_inventory import is_plain_link
 
 
 class VolumeGroupPreparationError(HMCError):
@@ -221,18 +222,20 @@ def _group_members(listing: list[dict[str, Any]]) -> dict[str, Mapping[str, Any]
     return members
 
 
-def _parent_reference(resource: Mapping[str, Any]) -> str:
+def _parent_reference(resource: Mapping[str, Any], *, plain: bool = True) -> str:
     parent = resource.get("AssociatedManagedSystem")
     link = parent.get("href") if isinstance(parent, Mapping) else None
-    path = urlsplit(link).path if isinstance(link, str) else ""
+    readable = isinstance(link, str) and (not plain or is_plain_link(link))
+    path = urlsplit(link).path if readable else ""
     prefix, separator, system_uuid = path.rpartition("/ManagedSystem/")
     if not separator or prefix != "/rest/api/uom" or not is_uuid(system_uuid):
         raise HMCError("the managed system for the VIOS inventory is unverified")
     return system_uuid
 
 
-def parent_system(resource: Mapping[str, Any]) -> str:
-    system_uuid = _parent_reference(resource)
+def parent_system(resource: Mapping[str, Any], *, plain: bool = True) -> str:
+    """Only readers of partition links pass ``plain=False``."""
+    system_uuid = _parent_reference(resource, plain=plain)
     return resource_uuid_key(system_uuid)
 
 
@@ -267,7 +270,7 @@ def vios_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _scoped_group_link(href: str, vios: str) -> str:
-    parts = urlsplit(href).path.split("/")
+    parts = urlsplit(href).path.split("/") if is_plain_link(href) else []
     if (
         len(parts) != 8
         or parts[:5] != ["", "rest", "api", "uom", "VirtualIOServer"]
