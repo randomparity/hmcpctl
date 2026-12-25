@@ -19,8 +19,9 @@ confirm their own sites against the rules here.
 | #2520 | `partition_profiles.py`, `profile_contract_run.py`, `partition_profile_contract.py` | 20 |
 | #2521 | `system_profile_source.py`, `system_profiles.py`, `product_netboot.py`, `netboot_jobs.py` | 17 |
 
-Other owners: profile links #2376 (merged), storage mapping #2382, compute
-fixtures #2381, other writes #2383, hardware runs #2279.
+Other owners: storage mapping #2382, compute fixtures #2381, other writes #2383,
+hardware runs #2279. The profile link check in `calibrated`, described below, has
+no owner today.
 
 ## Rules for every piece
 
@@ -35,8 +36,13 @@ fixtures #2381, other writes #2383, hardware runs #2279.
 ## #2518: system profile activation
 
 The arm creates two partitions, activates them, powers them off and deletes them.
-`guard` runs before each write, and `recover` replays the saved run without
-writing.
+`recover` replays the saved run without writing. `guard` runs before each write to
+the HMC except two:
+
+- The first ownership stamp on a new partition. `_create_fixture` checks that
+  partition and the rest of the inventory inline first.
+- Deleting the run's own finished jobs. `_finish_job` checks the job's identity
+  first.
 
 - **Live inventory.** `_observe` still refuses a malformed UUID. Its duplicate
   checks count keys, and it sorts by key so that order does not depend on case.
@@ -56,8 +62,12 @@ writing.
 
 Some checks stay as text on purpose. `_baseline_digest` hashes the original
 spelling, and `capture` compares its two preflight reads exactly. A difference in
-either refuses the run before its first write. `calibrated` compares the end of a
-profile link, which the approved exclusions leave out.
+either refuses the run before its first write.
+
+`calibrated` also compares the end of the activated profile link as text. The
+approved exclusions leave profile links out of #2518, and no open issue owns this
+check today. If only letter case differs there, the run stops before teardown and
+keeps its two partitions.
 
 One exception type changes. If both saved partition UUIDs are null, recovery now
 raises `TypeError`, as it already did for one, instead of `ValueError`.
@@ -118,5 +128,7 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
 - Boundaries: existing HMC replies and private local files. None are added.
 - Actors: the local operator is trusted. HMC data and saved files are checked.
 - Controls: the shared validator, the existing ownership stamp and name checks,
-  and `guard` before each write.
+  and `guard` before each write except two: the first ownership stamp, which the
+  inline checks in `_create_fixture` cover, and deleting the run's own finished
+  jobs, which the job identity check covers.
 - Out of scope: a forged results file, which the operator owns.
