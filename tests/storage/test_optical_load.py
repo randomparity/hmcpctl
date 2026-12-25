@@ -302,6 +302,41 @@ async def test_an_unusable_vios_identity_is_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["", "&#9;", "&#10;", "&#13;", " "])
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "https://hmc.test:443/rest/api/uom/ManagedSystem/",
+            "{}https://hmc.test:443/rest/api/uom/ManagedSystem/",
+            "no usable PartitionID",
+        ),
+        (
+            "<VirtualDisk ",
+            '<VirtualDisk href="{}/rest/api/uom/VirtualDisk/vtopt3" ',
+            "Invalid storage mappings",
+        ),
+    ],
+    ids=["system", "disk"],
+)
+async def test_a_damaged_vios_link_submits_nothing(
+    mock_hmc, monkeypatch, old, new, message, damage
+):
+    fake = _Fake(monkeypatch, EMPTY)
+    body = _vios_body(EMPTY)
+    assert old in body
+    _serve(mock_hmc, EMPTY, body.replace(old, new.format(damage)))
+
+    if not damage:
+        await _call(unload_optical_media, EMPTY)
+        assert len(fake.ssh()) == 1
+        return
+    with pytest.raises(HMCError, match=message):
+        await _call(unload_optical_media, EMPTY)
+    assert fake.ssh() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("operation", "kwargs"),
     [

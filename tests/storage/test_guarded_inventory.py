@@ -357,8 +357,9 @@ def test_strict_readers_refuse_a_damaged_self_link(name, damage):
             read()
 
 
-@pytest.mark.parametrize("damage", ["\t", "\n", "\r"])
-def test_group_list_refuses_a_damaged_feed_link(damage):
+@pytest.mark.parametrize("relation", ["SELF", "first", "last"])
+@pytest.mark.parametrize("damage", ["\t", "\n", "\r", " "])
+def test_group_list_refuses_a_damaged_feed_link(relation, damage):
     from hmcpctl.client.inventory import _observations
     from hmcpctl.client.volume_group_inventory import parsed_inventory
 
@@ -367,7 +368,7 @@ def test_group_list_refuses_a_damaged_feed_link(damage):
     entry = DET.fromstring(capture("rest-volume-group"))
     atom = "{http://www.w3.org/2005/Atom}"
     feed = ET.Element(atom + "feed")
-    link = ET.SubElement(feed, atom + "link", rel="SELF", href=request)
+    link = ET.SubElement(feed, atom + "link", rel=relation, href=request)
     feed.append(entry)
 
     def reads():

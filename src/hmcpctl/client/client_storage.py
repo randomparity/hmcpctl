@@ -53,6 +53,7 @@ from .volume_group_inventory import (
     _parent_link,
     _path,
     _scalar,
+    is_plain_link,
     parsed_inventory,
     read_inventory,
 )
@@ -189,13 +190,15 @@ def _system_uuid_from_vios(vios_elem: ET.Element) -> str | None:
 
     Mirrors :func:`lpar_uuid_from_href`'s parsing rule (ADR 0168) for the sibling
     segment a mapping create's ``AssociatedLogicalPartition`` href must also carry
-    (ADR 0179): only the final path segment identifies the system.
+    (ADR 0179): only the final path segment identifies the system. A link with
+    whitespace or a non-printable character is refused here, because ``urlparse``
+    deletes tabs and newlines.
     """
     links = _children_named(vios_elem, "AssociatedManagedSystem")
     if len(links) != 1 or links[0].tag != _UOM + "AssociatedManagedSystem":
         return None
     href = links[0].get("href")
-    if not isinstance(href, str):
+    if not isinstance(href, str) or not is_plain_link(href):
         return None
     _, marker, tail = urlparse(href).path.rpartition("/ManagedSystem/")
     return tail if marker and tail and "/" not in tail else None
@@ -846,7 +849,10 @@ def _backing_target(row: ET.Element, claimed: str | None) -> str:
     if claimed is not None and claimed != name:
         raise ValueError("Conflicting backing names")
     if kind == "VirtualDisk":
-        path = urlparse(backing.get("href", "")).path.rstrip("/")
+        href = backing.get("href", "")
+        if not is_plain_link(href):
+            raise ValueError("Unreadable mapped disk link")
+        path = urlparse(href).path.rstrip("/")
         _, marker, linked = path.rpartition("/VirtualDisk/")
         if marker and linked != name:
             raise ValueError("Conflicting mapped disk link")

@@ -767,6 +767,20 @@ async def test_grouped_disk_before_filter(mock_hmc, damage):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["&#9;", "&#10;", "&#13;", " ", "&#127;"])
+@pytest.mark.parametrize(
+    "link",
+    ["{}/VirtualDisk/lv_boot", "/Virtual{}Disk/lv_boot", "/VirtualDisk/lv_{}boot"],
+)
+async def test_grouped_refuses_a_damaged_disk_link(mock_hmc, link, damage):
+    xml = MAPPINGS_FEED.replace(
+        "<VirtualDisk>", f'<VirtualDisk href="{link.format(damage)}">'
+    )
+    with pytest.raises(HMCError, match="Invalid storage mappings"):
+        await _listed(mock_hmc, xml)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "xml",
     [
