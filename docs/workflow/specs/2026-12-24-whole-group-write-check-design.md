@@ -60,8 +60,9 @@ posted document do not change. Offline verification only.
 - C7. The two growth methods refuse, before their POST, each reply that C1 to C3 refuse, with the
   same message. That check comes first, after the range check of the target. The refusals for
   a missing `ETag`, `rootvg`, the disk or repository, and the size follow it with their own
-  messages, so a reply with both faults now gets the group check's message. On a complete reply the POST and the check
-  after it are unchanged. C6 applies to both methods.
+  messages, so a reply with both faults now gets the group check's message. A listing
+  that cannot be read stops both methods with that read's own error, as it does the six. On a
+  complete reply the POST and the check after it are unchanged. C6 applies to both methods.
 
 ## Failure model
 
