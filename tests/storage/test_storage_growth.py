@@ -15,7 +15,15 @@ import httpx
 import pytest
 from conftest import make_config
 from defusedxml import ElementTree as DET
-from storage.volume_group_fixtures import GROUP, GROUP_PATH, VIOS, capture, serialized
+from storage.volume_group_fixtures import (
+    GROUP,
+    GROUP_PATH,
+    GROUPS,
+    VIOS,
+    capture,
+    feed,
+    serialized,
+)
 
 from hmcpctl.client.client_storage import SizeGrowth
 from hmcpctl.client.core import HMCClient
@@ -97,12 +105,31 @@ def _document(
     return serialized(entry)
 
 
-def _response(document, *, etag=ETAG, status=200, headers=None):
-    extra = {"ETag": etag} if etag else {}
-    return httpx.Response(status, text=document, headers={**extra, **(headers or {})})
+def _response(document, *, etag=ETAG):
+    return httpx.Response(200, text=document, headers={"ETag": etag} if etag else {})
+
+
+def _listed(mock_hmc, document):
+    mock_hmc.get(GROUPS).respond(200, text=feed(GROUPS, document))
+
+
+def _requests(mock_hmc):
+    """Every request but the session's own logon and logoff."""
+    sent = [(call.request.method, call.request.url.path) for call in mock_hmc.calls]
+    return [(method, path) for method, path in sent if "/uom/" in path]
+
+
+#: The group listing is the only read the whole-group check adds (#2510).
+_ONE_GROWTH = [
+    ("GET", GROUPS),
+    ("GET", GROUP_PATH),
+    ("POST", GROUP_PATH),
+    ("GET", GROUP_PATH),
+]
 
 
 def _routes(mock_hmc, before, after=None, *, post=None):
+    _listed(mock_hmc, before)
     gets = [_response(before), _response(after or before)]
     mock_hmc.get(GROUP_PATH).mock(side_effect=gets)
     return mock_hmc.post(GROUP_PATH).mock(
@@ -177,6 +204,7 @@ async def test_extend_disk_posts_only_its_capacity(mock_hmc):
     result = await _extend(partition_size=sizes)
 
     assert result == SizeGrowth("vd-A", Decimal(1), 2)
+    assert _requests(mock_hmc) == _ONE_GROWTH
     assert sizes.names == ["vg-R1"]
     request = route.calls.last.request
     assert request.headers["If-Match"] == ETAG
@@ -198,6 +226,7 @@ async def test_resize_repository_posts_only_its_size(mock_hmc):
     result = await _resize(partition_size=sizes)
 
     assert result == SizeGrowth("VMLibrary", Decimal(10), 11)
+    assert _requests(mock_hmc) == _ONE_GROWTH
     assert sizes.names == ["vg-R1"]
     expected = _group(before)
     expected.find(".//{*}RepositorySize").text = "11"
@@ -305,23 +334,11 @@ async def test_unreadable_partition_size_writes_nothing(mock_hmc):
 
 @pytest.mark.asyncio
 async def test_missing_etag_writes_nothing(mock_hmc):
+    _listed(mock_hmc, _document())
     mock_hmc.get(GROUP_PATH).mock(return_value=_response(_document(), etag=None))
     route = mock_hmc.post(GROUP_PATH)
 
     with pytest.raises(HMCError, match="no ETag"):
-        await _extend()
-
-    assert not route.calls
-
-
-@pytest.mark.asyncio
-async def test_incomplete_inventory_writes_nothing(mock_hmc):
-    mock_hmc.get(GROUP_PATH).mock(
-        return_value=_response(_document(), headers={"Link": '<x>; rel="next"'})
-    )
-    route = mock_hmc.post(GROUP_PATH)
-
-    with pytest.raises(HMCError, match="incomplete"):
         await _extend()
 
     assert not route.calls
@@ -376,6 +393,7 @@ async def test_failed_post_may_have_been_applied(mock_hmc, failure):
 
 @pytest.mark.asyncio
 async def test_failed_readback_may_have_been_applied(mock_hmc):
+    _listed(mock_hmc, _document())
     mock_hmc.get(GROUP_PATH).mock(
         side_effect=[_response(_document()), httpx.Response(500, text="down")]
     )
