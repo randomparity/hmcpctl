@@ -1715,6 +1715,76 @@ def test_a_pre_632_document_with_an_st11_create_exits_two(tmp_path, monkeypatch)
     assert _main(tmp_path, monkeypatch, document) == (2, False)
 
 
+@pytest.fixture
+def run_real_checks(tmp_path, monkeypatch):
+    """Run `main` and its real checks against stub HMC replies."""
+
+    def run(document, responses=None, seen=None):
+        async def checks(selected, *, users=False):
+            call = _caller(responses or {}, seen)
+            return await recovery.check_run(call, selected, users=users)
+
+        monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+        monkeypatch.setattr(recovery, "_run_checks", checks)
+        path = tmp_path / "damaged.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return recovery.main(["--results", str(path)])
+
+    return run
+
+
+@pytest.mark.parametrize("subtask", [[11], {"id": 11}])
+@pytest.mark.parametrize("artifacts", [{"test_user_name": "x"}, {}])
+def test_a_damaged_subtask_is_reported(run_real_checks, capsys, subtask, artifacts):
+    """A row that cannot say whose call it is holds the run and hides no finding."""
+    document = _users_document(**artifacts)
+    listing = _users("hmcpctl-live-0badf00d")
+    replies = {"hmc_get_console_info": _CONSOLE, "hmc_list_users": listing}
+    if artifacts:
+        assert run_real_checks(document, replies) == 1
+    document["results"].append(_row(11, "hmc_list_users") | {"subtask": subtask})
+    assert run_real_checks(document, replies) == 2
+    out = capsys.readouterr().out
+    assert "NOT READ  results row 2: the subtask" in out
+    assert ("STRANDED  HMC user" in out) == bool(artifacts)
+
+
+@pytest.mark.parametrize("missing", ["config", "artifacts"])
+def test_a_damaged_subtask_is_reported_without_run_inputs(
+    run_real_checks, capsys, missing
+):
+    """Nothing names the partition, so the damage is reported and nothing is read."""
+    document = _lpar_document(range(16, 23), _VMEDIA_ROWS)
+    del document[missing]
+    document["results"][0] = document["results"][0] | {"subtask": [16]}
+    seen = []
+    assert run_real_checks(document, seen=seen) == 2
+    assert not seen
+    assert "NOT READ  results row 1: the subtask" in capsys.readouterr().out
+
+
+def test_a_damaged_vmedia_subtask_keeps_the_other_rows(run_real_checks, capsys):
+    rows = [*_VMEDIA_ROWS, _row(16, "hmc_upload_iso") | {"subtask": {}}]
+    document = _lpar_document(range(16, 23), rows)
+    inputs = storage_recovery.lpar_inputs_from_document(document, [*range(16, 23)])
+    whole = storage_recovery.lpar_inputs_from_document(
+        document | {"results": list(_VMEDIA_ROWS)}, [*range(16, 23)]
+    )
+    assert dataclasses.replace(inputs, damage="") == whole
+    assert run_real_checks(document) == 2
+    assert f"results row {len(rows)}: the subtask" in capsys.readouterr().out
+
+
+def test_a_damaged_row_beside_an_unarmed_skip_is_reported(
+    unarmed_creation_results, run_real_checks, capsys
+):
+    _, document = unarmed_creation_results
+    assert run_real_checks(document) == 0
+    document["results"].append(document["results"][0] | {"subtask": [65]})
+    assert run_real_checks(document) == 2
+    assert "NOT READ" in capsys.readouterr().out
+
+
 def test_a_pre_632_round2_document_still_runs_its_partition_checks(
     tmp_path, monkeypatch, capsys
 ):
