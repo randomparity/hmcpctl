@@ -84,8 +84,8 @@ case of a letter makes a different packet that needs its own approval.
 
 **The packet selects, and writes use the HMC's spelling.** `snapshot` reads the
 system by the packet's UUID and checks that the reply names the same system. Its
-inventory reads and the writes that name the system then use the spelling in the
-reply. The boot target is looked up by key in the inventory, and its writes use the
+inventory reads, the writes that name the system and the saved VIOS stamp record then
+use the spelling in the reply. The boot target is looked up by key in the inventory, and its writes use the
 UUID found there. `pending` and `admit_boot_payloads` only read. They use the
 packet's spelling for the system and the target.
 

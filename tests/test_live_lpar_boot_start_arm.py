@@ -426,6 +426,7 @@ def test_inactive_current_placeholder_is_preserved_and_never_used_as_saved_tuple
         ("date-shifted", "expected", "acknowledged", "mismatch"),
         ("", "expected", "acknowledged", "mismatch"),
         ("expected", "different", "acknowledged", "mismatch"),
+        ("expected", "other-xml", "acknowledged", "mismatch"),
         ("expected", OSError(), "acknowledged", "unavailable"),
         (OSError(), "expected", "unknown", "unavailable"),
         ("expected", "expected", "acknowledged", "verified"),
@@ -447,7 +448,8 @@ async def test_actual_stamp_journal_separates_acknowledgment_and_marker(
     e = fixture_entry()
     expected = f"[hmcpctl owner:test created:{arm.date.today().isoformat()}] [caller {p['caller_token']}]"
     response = copy.deepcopy(e["resource"])
-    response["Description"] = expected if readback == "expected" else readback
+    intended = readback in ("expected", "other-xml")
+    response["Description"] = expected if intended else readback
     import xml.etree.ElementTree as ET
 
     from hmcpctl.documents.partition_profile import _records
@@ -455,6 +457,9 @@ async def test_actual_stamp_journal_separates_acknowledgment_and_marker(
     e["semantic"] = _records(
         physical_world.element("VirtualIOServer", e["resource"]), False
     )
+    if readback == "other-xml":
+        next(iter(e["semantic"].values()))["tail"] = "text only the XML shows"
+    h.system_uuid = SYSTEM
     h.documents["/rest/api/uom/VirtualIOServer/" + TARGET] = ET.tostring(
         physical_world.element("VirtualIOServer", response), encoding="unicode"
     )
@@ -492,6 +497,7 @@ async def test_actual_stamp_journal_separates_acknowledgment_and_marker(
             with pytest.raises((ValueError, OSError)):
                 await arm.stamp_fixture(h, p, j, path, e)
         stored = arm.files.read(path)["vios_stamp"]
+        assert stored["identity"]["system_uuid"] == SYSTEM
         assert stored["execution"] == execution
         assert stored["verification"] == verification
         assert stored["returned_description"] == (
@@ -2009,6 +2015,118 @@ async def test_power_controller_missing_from_the_inventory_is_refused(physical_w
             )
             arm.admit(w.packet, baseline, h)
     assert not wrote(w)
+
+
+@pytest.mark.asyncio
+async def test_inventory_reads_use_the_system_spelling_in_the_reply(physical_world):
+    w = physical_world
+    w.packet["system_uuid"] = SYSTEM.upper()
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            await arm.snapshot(h, w.packet)
+    inventory = [path for _, path in w.requests if path.endswith(("tion", "Server"))]
+    assert inventory == [
+        f"/rest/api/uom/ManagedSystem/{SYSTEM}/{kind}"
+        for kind in ("LogicalPartition", "VirtualIOServer")
+    ]
+
+
+async def admitted_run(w):
+    """A preflight and a client ready to run the packet in *w*."""
+    p = w.packet
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            baseline = await arm.snapshot(h, p)
+            arm.admit(p, baseline, h)
+    preflight = {
+        "local_binding": arm.local_binding(p, h.config),
+        "complete": True,
+        "session": {"closed": True, "local_closed": True},
+        "packet_sha256": "digest",
+        "candidate": p["candidate"],
+        "response_cap": h.config.max_response_bytes,
+        "captured_utc": datetime.now(UTC).isoformat(),
+        "baseline": baseline,
+    }
+    h = await w.client("run")
+
+    async def run():
+        window = arm.Window(p, "digest", "digest", True)
+        with h.transports():
+            async with h:
+                await arm.execute(
+                    h, p, "digest", preflight, w.path, window, Path("packet")
+                )
+
+    return h, run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "moment,message,sent",
+    [
+        ("before the run", "preflight baseline drift", set()),
+        ("create", "foreign baseline differs", {"create", "stamp"}),
+        ("test", "protected baseline differs", {"test"}),
+        ("restore", "full original baseline not restored", {"test", "restore"}),
+    ],
+)
+async def test_a_changed_neighbour_stops_every_later_write(
+    physical_world, monkeypatch, moment, message, sent
+):
+    w = physical_world
+    if moment != "create":
+        boot_packet(w)
+    neighbour = w.add(PEER, "LogicalPartition", "peer")
+    neighbour["PartitionID"] = "9"
+    h, run = await admitted_run(w)
+    # A boot case with a neighbour does not fit the real limits.
+    h.budget.maximum = (128, 16, 16 * 1024**2)
+
+    def change():
+        neighbour["PartitionIOConfiguration"]["UnknownFutureIO"] = "changed"
+
+    def change_after(module, name):
+        original = getattr(module, name)
+
+        async def call(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            if moment in h.sent:
+                change()
+            return result
+
+        monkeypatch.setattr(module, name, call)
+
+    if moment == "before the run":
+        change()
+    change_after(arm.core, "create_and_stamp_lpar")
+    change_after(arm.boot_order, "set_lpar_boot_order")
+    with pytest.raises(ValueError, match=message):
+        await run()
+    assert h.sent == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [("name", "other"), ("partition_id", 7)])
+@pytest.mark.parametrize("selected", ["controllers", "boot_target"])
+async def test_right_uuid_with_another_name_or_id_is_refused(
+    physical_world, selected, field, value
+):
+    w = physical_world
+    p = boot_packet(w)
+    chosen = p["boot_target"]
+    if selected == "controllers":
+        chosen = {k: v for k, v in chosen.items() if k != "description"}
+        p.update(case="create-power-ids", controllers=[chosen], boot_target=None)
+    chosen[field] = value
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            baseline = await arm.snapshot(h, p)
+            with pytest.raises(ValueError, match="identity differs|target differs"):
+                arm.admit(p, baseline, h)
 
 
 @pytest.mark.asyncio

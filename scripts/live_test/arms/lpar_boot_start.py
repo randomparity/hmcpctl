@@ -810,7 +810,7 @@ async def stamp_fixture(hmc, p, journal, path, entry):
     if not isinstance(initial, str) or "[hmcpctl" in initial or "[caller" in initial:
         raise ValueError("ST68 initial VIOS description unavailable/foreign")
     stamp = {
-        "identity": {"system_uuid": p["system_uuid"], **entry["identity"]},
+        "identity": {"system_uuid": hmc.system_uuid, **entry["identity"]},
         "created_date": date.today().isoformat(),  # noqa: DTZ011 — existing operator-local ownership calendar
         "expected_description": marker,
         "returned_description": None,
