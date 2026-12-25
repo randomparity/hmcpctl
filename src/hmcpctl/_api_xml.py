@@ -149,7 +149,9 @@ def _feed(
 ) -> list[tuple[Element, Element]]:
     kind = localname(min(tags))
     entries = _guarded_feed(root, kind)
-    _check_links(root, _feed_paths(root, kind, path), request)
+    _check_links(
+        root, _feed_paths(root, kind, path), request, plain=kind == "VirtualIOServer"
+    )
     pairs = [(entry, _entry(entry, tags)) for entry in entries]
     if [node for node in root.iter() if node.tag in tags] != [
         element for _, element in pairs

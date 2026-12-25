@@ -166,7 +166,7 @@ def checked_partition_resource(
         if entry_identity(entry, kind) != key:
             raise ValueError("Partition identity differs from the selected target")
         if "AssociatedManagedSystem" in resource and parent_system(
-            resource
+            resource, plain=kind == "VirtualIOServer"
         ) != resource_uuid_key(system_uuid):
             raise ValueError("Partition belongs to another system")
     except HMCError as exc:

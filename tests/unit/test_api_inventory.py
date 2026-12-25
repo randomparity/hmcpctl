@@ -21,6 +21,7 @@ from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 from ssh_streams import bounded_connection
 
 from hmcpctl import api, xmlutil
+from hmcpctl._api_submission import job_id_at
 from hmcpctl.resource_identity import PartitionGuard, guarding_partitions
 
 pytestmark = pytest.mark.asyncio
@@ -731,6 +732,40 @@ async def test_complete_search_and_provable_absence(mock_hmc):
         mock_system_summaries(mock_hmc, (SYSTEM, "frame", "power off"))
         with pytest.raises(api.HMCError):
             await api.get_lpar(hmc, "web01")
+
+
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+@pytest.mark.parametrize("damaged", ["parent", "entry", "feed"])
+async def test_only_vios_rows_refuse_a_damaged_link(mock_hmc, kind, damaged):
+    """Partition links are outside the volume group link check (#2511)."""
+    path = f"{FRAME}/{kind}"
+    self_link = f'<link rel="SELF" href="/rest/api/uom/{kind}/{LPAR}"/>'
+    row = partition().replace("LogicalPartition", kind)
+    row = row.replace("<entry>", "<entry>" + self_link)
+    page = f'<link rel="SELF" href="{path}"/>'
+    if damaged == "parent":
+        row = row.replace("/uom/ManagedSystem", "/uom/Managed&#9;System")
+    elif damaged == "entry":
+        row = row.replace(self_link, self_link.replace("/uom/", "/uom/&#10;"))
+    else:
+        page = page.replace("/uom/", "/uom/&#13;")
+    mock_hmc.get(path).respond(200, text=feed(page, row))
+    operation = api.list_vios if kind == "VirtualIOServer" else api.list_lpars
+    async with client() as hmc:
+        if kind == "VirtualIOServer":
+            with pytest.raises(api.HMCError):
+                await operation(hmc, SYSTEM)
+        else:
+            [observed] = (await operation(hmc, SYSTEM)).entries
+            assert observed.uuid == LPAR and observed.system_uuid == SYSTEM
+
+
+@pytest.mark.parametrize(
+    ("link", "job_id"), [("jobs/\t1", "1"), ("\njobs/1", "1"), ("jobs/job 1", "job 1")]
+)
+async def test_job_link_is_not_held_to_the_volume_group_rule(link, job_id):
+    href = f"https://hmc.test/rest/api/uom/{link}"
+    assert job_id_at("https://hmc.test:443", href) == job_id
 
 
 @pytest.mark.parametrize(

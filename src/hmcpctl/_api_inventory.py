@@ -467,13 +467,15 @@ async def _systems(
     return readable, skipped
 
 
-def _parent(resource: dict[str, Any], system: str | None, base_url: str) -> str | None:
+def _parent(
+    resource: dict[str, Any], system: str | None, base_url: str, *, plain: bool = False
+) -> str | None:
     if "AssociatedManagedSystem" not in resource:
         return system
     link = resource["AssociatedManagedSystem"]
     try:
-        parent = parent_system(resource)
-        path = _reference(link["href"], base_url, "")
+        parent = parent_system(resource, plain=plain)
+        path = _reference(link["href"], base_url, "", plain=plain)
     except ValueError as error:
         raise HMCError(
             "Invalid partition parent reference. Refresh inventory."
@@ -494,7 +496,10 @@ def _partition(
     entry: dict[str, Any],
     system: str | None,
     selector: str | None = None,
+    *,
+    plain: bool = False,
 ) -> ResourceSnapshot:
+    """VIOS readers pass ``plain=True`` to refuse a damaged parent link."""
     uuid = _text(entry.get("UUID"))
     if uuid is not None and not is_uuid(uuid):
         raise HMCError("Invalid partition UUID. Refresh inventory.")
@@ -514,7 +519,7 @@ def _partition(
         and _text(resource.get("PartitionName")) != selector
     ):
         raise HMCError("Partition name differs from the selector. Refresh inventory.")
-    system = _parent(resource, system, hmc._rest_base_url)
+    system = _parent(resource, system, hmc._rest_base_url, plain=plain)
     return ResourceSnapshot(
         uuid,
         _text(resource.get("PartitionName")),
@@ -558,7 +563,7 @@ def _checked_links(
                 f"/rest/api/uom/ManagedSystem/{resource_uuid_key(row.system_uuid)}/{suffix}"
             )
     try:
-        _check_links(element, paths, request)
+        _check_links(element, paths, request, plain=kind == "VirtualIOServer")
     except ValueError as error:
         raise HMCError(f"Invalid {kind} SELF reference. Refresh inventory.") from error
 
@@ -646,7 +651,7 @@ def _partition_rows(
                 "Ambiguous partition resource. Refresh inventory."
             ) from error
         entry = _inventory_entry(element, resource, "PartitionUUID")
-        row = _partition(hmc, entry, uuid, name)
+        row = _partition(hmc, entry, uuid, name, plain=kind == "VirtualIOServer")
         _checked_links(element, row, kind, hmc._rest_base_url)
         rows.append((row, resource))
     ids = [resource_uuid_key(row.uuid) for row, _ in rows if row.uuid]
