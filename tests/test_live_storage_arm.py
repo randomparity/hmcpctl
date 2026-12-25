@@ -53,6 +53,22 @@ def _failure(text: str) -> observation.CallFailure:
     return observation.classify_failure(RuntimeError(text))
 
 
+def _attach_reply(create: str, storage: str, **other: Any) -> dict[str, Any]:
+    """`AttachDiskResult` as the tool returns it."""
+    return {
+        "workflow_completed": create == storage == "ok",
+        "lpar_uuid": LPAR_UUID,
+        "dry_run": False,
+        "steps": [
+            {"step": "create_disk", "status": create, "result": None, "job": None},
+            {"step": "storage", "status": storage, "result": None, "job": None},
+        ],
+        "warnings": [],
+        "change_location": None,
+        **other,
+    }
+
+
 @dataclass
 class FakeHMC:
     """A VIOS holding the operator's volume and mapping; knobs inject behaviour."""
@@ -175,18 +191,9 @@ class FakeHMC:
 
     def _attach(self, name: str, mib: int) -> tuple[str, Any]:
         self._create(name, mib)
-        if self.attach_map_fails:
-            steps = [
-                {"step": "create_disk", "status": "ok"},
-                {"step": "storage", "status": "error"},
-            ]
-            return "PASS", {"workflow_completed": False, "steps": steps}
-        self._map(name)
-        steps = [
-            {"step": "create_disk", "status": "ok"},
-            {"step": "storage", "status": "ok"},
-        ]
-        return "PASS", {"workflow_completed": True, "steps": steps}
+        if not self.attach_map_fails:
+            self._map(name)
+        return "PASS", _attach_reply("ok", "error" if self.attach_map_fails else "ok")
 
     async def read_all(self, system: str, uuid: str, server_id: int) -> dict[str, Any]:
         """The private read: every backing, including pool units."""
@@ -456,6 +463,7 @@ async def test_client_refusal(arm, reply):
         "incomplete",
         "detach",
         "retry",
+        "unproven",
     ],
 )
 async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
@@ -465,6 +473,11 @@ async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
         hmc.client_reads = [("PASS", CLIENT + "\r\n"), ("PASS", CLIENT[:-1] + "0")]
     hmc.attach_map_fails = case == "failed"
     hmc.lose_cleanup_reply = case == "cleanup"
+    if case == "unproven":
+        attach = hmc._attach
+        hmc._attach = lambda *args: (
+            attach(*args) and ("PASS", _attach_reply("error", "skipped"))
+        )
 
     async def disk(client, run):
         await storage_lifecycle.exercise_disk_lifecycle(client, run)
@@ -499,6 +512,11 @@ async def test_full_storage_boundary(arm, case, monkeypatch, tmp_path):
         await _recover_storage(hmc, report, case, monkeypatch)
     elif case != "success":
         assert st42_history.kind(report, result) == "legacy-skip"
+    if case == "unproven":
+        saved = result["artifacts"]["storage_disk_name"]
+        assert saved in hmc.volumes
+        await _recover_storage(hmc, report, case, monkeypatch)
+        assert not _mutations(hmc)
     if case == "pending":
         _reject_contradictions(report, result)
     if case == "cleanup":
@@ -511,7 +529,7 @@ async def _recover_storage(hmc, report, case, monkeypatch):
     import live_test_recovery as recovery
 
     assert "hmc_create_virtual_disk" in _mutations(hmc)
-    assert "hmc_attach_disk_to_lpar" not in _mutations(hmc)
+    assert ("hmc_attach_disk_to_lpar" in _mutations(hmc)) is (case == "unproven")
     monkeypatch.setattr(runner, "_bootstrap_config", offline_hmc_config)
     hmc.calls.clear()
     code = await asyncio.to_thread(recovery.main, ["--results", str(report)])
@@ -522,7 +540,7 @@ async def _recover_storage(hmc, report, case, monkeypatch):
         for t, args in hmc.calls
         if t == "hmc_list_storage_mappings"
     } == {None, LPAR}
-    assert code == (1 if case == "detach" else 0)
+    assert code == (1 if case in {"detach", "unproven"} else 0)
 
 
 async def _retry_without_identity(state, hmc, report, monkeypatch):
@@ -609,6 +627,16 @@ WRITES_BEFORE = {1: [], 2: DIRECT_WRITES}
 def _other_client(hmc, *, kind="VirtualDisk", name="other-disk"):
     hmc.mappings.add(("vhost2/vtscsi2", OTHER_CLIENT, kind, name))
     hmc.vios_rows.add("7,other-lpar,6")
+
+
+def _publicly_named(hmc, name):
+    """Only the public list gives another client's disk this name."""
+    _other_client(hmc)
+    public = hmc._public_mappings
+    hmc._public_mappings = lambda: [
+        row | {"backing_name": name} if row["lpar_uuid"] == OTHER_CLIENT else row
+        for row in public()
+    ]
 
 
 def _before_cycle(monkeypatch, hmc, cycle, edit):
@@ -724,8 +752,9 @@ async def test_unsafe_evidence_stops_a_cycle_before_its_first_write(
         lambda h, name: h.volumes.update({name: 1024}),
         lambda h, name: _other_client(h, name=name),
         lambda h, name: _other_client(h, kind="LogicalUnit", name=name),
+        lambda h, name: _publicly_named(h, name),
     ],
-    ids=["volume", "mapped disk", "pool unit"],
+    ids=["volume", "mapped disk", "pool unit", "public list only"],
 )
 async def test_a_used_name_is_neither_saved_nor_created(arm, monkeypatch, use, cycle):
     state, hmc = arm
@@ -886,8 +915,11 @@ async def test_a_failed_map_that_leaves_an_adapter_is_reported_and_stops_attach(
 
     assert "mapping-listed" not in _held(state, "storage.map")
     assert _observations(state)["storage.map"][0]["result"] == "failed"
-    assert any("vSCSI adapters differ" in r["note"] for r in _manual(state))
+    (note,) = [r["note"] for r in _manual(state) if "vSCSI adapters" in r["note"]]
+    assert "inspect only: lshwres" in note and "chhwres" not in note
     # The unmapped volume is still removed; the adapter is the operator's to clear.
+    assert state.artifacts.storage_disk_name is None
+    assert set(hmc.volumes) == {"op-disk", "VMLibrary"}
     assert _mutations(hmc) == [
         "hmc_create_virtual_disk",
         "hmc_map_storage_to_lpar",
@@ -1005,7 +1037,570 @@ async def test_a_detach_that_leaves_the_adapter_pair_fails_its_compare(arm):
     assert "mapping-absent" in held
     assert "adapters-equal-baseline" not in held
     assert _observations(state)["storage.map"][0]["cleanup"] == "failed"
-    assert "storage.attach_disk" not in _observations(state)
+    assert _mutations(hmc) == DIRECT_WRITES
+    tools = [row["tool"] for row in state.results]
+    assert tools.count("hmc_list_volume_groups (baseline)") == 1
+
+
+def _after_call(monkeypatch, hmc, moment, edit):
+    """Edit the VIOS straight after the nth call of a tool; a returned reply replaces it."""
+    tool, nth = moment
+    seen = []
+
+    async def call(state, client, name, **kwargs):
+        reply = await hmc.call(client, name, **kwargs)
+        seen.append(name)
+        if name == tool and seen.count(tool) == nth:
+            return edit(hmc, state.artifacts.storage_disk_name) or reply
+        return reply
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+
+
+def _failed(*_):
+    return "FAIL", _failure("lost response")
+
+
+def _set(**values):
+    return lambda hmc, _name: vars(hmc).update(values)
+
+
+def _free(change):
+    return lambda hmc, _name: setattr(hmc, "free_mib", hmc.free_mib + change)
+
+
+def _drop(volume=None, reply=None):
+    """Remove a volume, by default the run's disk."""
+    return lambda hmc, name: hmc.volumes.pop(volume or name) and reply
+
+
+def _add(volume=None):
+    return lambda hmc, name: hmc.volumes.update({volume or name: 1024})
+
+
+def _once(method, change):
+    """Change only the next reply of one listing."""
+
+    def edit(hmc, name):
+        whole = getattr(hmc, method)
+
+        def reply():
+            setattr(hmc, method, whole)
+            return change(whole(), name)
+
+        setattr(hmc, method, reply)
+
+    return edit
+
+
+def _uncreate(reply=None, **values):
+    """Every recorded read after the create looks like the baseline."""
+
+    def edit(hmc, name):
+        hmc._delete(name)
+        vars(hmc).update(values)
+        return reply
+
+    return edit
+
+
+def _partial_row(rows, name):
+    """The HMC names the disk's client and backing, but not the mapping."""
+    ours = {"lpar_uuid": LPAR_UUID, "backing_kind": "VirtualDisk", "backing_name": name}
+    return [*(row for row in rows if row["backing_name"] != name), {"id": None, **ours}]
+
+
+def _on_other_client(rows, name):
+    return [
+        row | {"lpar_uuid": OTHER_CLIENT} if row["backing_name"] == name else row
+        for row in rows
+    ]
+
+
+def _less_free_space(hmc, _name):
+    group = {"uuid": CONFIGURED_VG, "name": hmc.configured_name, "free_space_gib": 1}
+    return "PASS", [group]
+
+
+def _no_adapter_reads(hmc, _name):
+    command = hmc._command
+    hmc._command = lambda cmd: _failed() if "lshwres" in cmd else command(cmd)
+
+
+def _without_disk(text, name):
+    return "".join(ln for ln in text.splitlines(True) if not ln.startswith(name))
+
+
+def _with_disk(text, name):
+    return f"{text}{name}  jfs2  2  2  1  closed/syncd  N/A\n"
+
+
+def _unmap(hmc, _name, reply=None):
+    hmc._detach("vhost1/vtscsi1")
+    return reply
+
+
+def _other_uuid():
+    return f"/rest/api/uom/LogicalPartition/{OTHER_CLIENT}"
+
+
+CREATED = ("hmc_create_virtual_disk", 1)
+MAPPED = ("hmc_map_storage_to_lpar", 1)
+GUARDED = ("hmc_delete_virtual_disk", 1)
+DETACHED = ("hmc_detach_storage_mapping", 1)
+DELETED = ("hmc_delete_virtual_disk", 2)
+#: The last recorded read, before the private one.
+READ_BACK = ("hmc_list_volume_groups", 3)
+_NO_ROWS = _once("_public_mappings", lambda _rows, _name: [])
+_PARTIAL = _once("_public_mappings", _partial_row)
+_OFFLINE = _set(read_error=OSError("timed out"))
+#: Case: when to act, the edit, the writes sent, and whether the disk is left "in" the
+#: group and "mapped".
+UNPROVEN = {
+    "refused create, name listed": (CREATED, _failed, 1, "in"),
+    "refused create, less free space": (CREATED, _drop(reply=_failed()), 1, ""),
+    "created outside the group": (CREATED, _drop(), 1, ""),
+    "accepted create, nothing changed": (CREATED, _uncreate(), 1, ""),
+    "refused create, unreadable mappings": (
+        CREATED,
+        _uncreate(_failed(), read_error=OSError("timed out")),
+        1,
+        "",
+    ),
+    "listing of another group": (
+        CREATED,
+        lambda h, _: _listing(h, f"{h.configured_name}:", "othervg:"),
+        1,
+        "in",
+    ),
+    "group replaced": (CREATED, _set(vg_uuid=ROOTVG), 1, "in"),
+    "free space unchanged": (CREATED, _free(1024), 1, "in"),
+    "free space fell too far": (CREATED, _free(-512), 1, "in"),
+    "earlier volume gone": (CREATED, _drop("VMLibrary"), 1, "in"),
+    "map accepted, not listed": (MAPPED, _unmap, 2, "in"),
+    "failed map, mapping listed": (MAPPED, _failed, 2, "in mapped"),
+    "failed map, earlier mapping missing once": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _NO_ROWS(*a) or _failed(),
+        2,
+        "in",
+    ),
+    "map listed for another client": (
+        MAPPED,
+        _once("_public_mappings", _on_other_client),
+        2,
+        "in mapped",
+    ),
+    "earlier mapping missing once after the map": (
+        MAPPED,
+        _once(
+            "_public_mappings",
+            lambda rows, name: [r for r in rows if r["backing_name"] == name],
+        ),
+        2,
+        "in mapped",
+    ),
+    "map listed without its ID": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _PARTIAL(*a),
+        2,
+        "in",
+    ),
+    "failed map listed without its ID": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _PARTIAL(*a) or _failed(),
+        2,
+        "in",
+    ),
+    "failed map, unreadable adapters": (
+        MAPPED,
+        lambda *a: _unmap(*a) or _no_adapter_reads(*a) or _failed(),
+        2,
+        "in",
+    ),
+    "mapped to a second client": (
+        MAPPED,
+        lambda h, name: _other_client(h, name=name),
+        2,
+        "in mapped",
+    ),
+    "refusal names another partition": (
+        MAPPED,
+        _set(guard_lpar="other-lpar"),
+        3,
+        "in mapped",
+    ),
+    "refusal names another UUID": (
+        MAPPED,
+        _set(guard_lpar=_other_uuid()),
+        3,
+        "in mapped",
+    ),
+    "unreadable refusal": (MAPPED, _set(guard_diagnostic="GET: "), 3, "in mapped"),
+    "disk missing once after the refusal": (
+        GUARDED,
+        _once("_volume_listing", _without_disk),
+        3,
+        "in mapped",
+    ),
+    "failed guarded delete": (GUARDED, _failed, 3, "in mapped"),
+    "failed detach": (GUARDED, _set(detach_fails=True), 4, "in mapped"),
+    "lost detach reply": (DETACHED, _failed, 4, "in"),
+    "remapped during the detach": (
+        DETACHED,
+        lambda h, name: _other_client(h, name=name),
+        4,
+        "in mapped",
+    ),
+    "another mapping missing once after the detach": (
+        DETACHED,
+        _NO_ROWS,
+        4,
+        "in",
+    ),
+    "disk missing once after the detach": (
+        DETACHED,
+        _once("_volume_listing", _without_disk),
+        4,
+        "in",
+    ),
+    "disk listed without a mapping ID after the detach": (DETACHED, _PARTIAL, 4, "in"),
+    "unreadable adapters after the detach": (DETACHED, _no_adapter_reads, 4, "in"),
+    "VIOS adapter gone after the detach": (
+        DETACHED,
+        lambda h, _: h.vios_rows.clear(),
+        4,
+        "in",
+    ),
+    "client adapter gone after the detach": (
+        DETACHED,
+        lambda h, _: h.lpar_rows.clear(),
+        4,
+        "in",
+    ),
+    "unreadable mappings before the last delete": (DETACHED, _OFFLINE, 4, "in"),
+    "new volume before the last delete": (DETACHED, _add("new-disk"), 4, "in"),
+    "last delete without effect": (DELETED, _add(), 5, "in"),
+    "disk reappears": (READ_BACK, _add(), 5, "in"),
+    "mapping reappears": (
+        READ_BACK,
+        lambda h, name: h._map(name) and None,
+        5,
+        "mapped",
+    ),
+    # Only the recorded listing still shows the disk; every later read is as before.
+    "disk listed once after the last delete": (
+        DELETED,
+        _once("_volume_listing", _with_disk),
+        5,
+        "",
+    ),
+    "unreadable mappings after the last delete": (READ_BACK, _OFFLINE, 5, ""),
+    "partial listing after the last delete": (
+        READ_BACK,
+        _once("_volume_listing", lambda text, _name: f"{text}[stderr]\n"),
+        5,
+        "",
+    ),
+    "group replaced after the last delete": (DELETED, _set(vg_uuid=ROOTVG), 5, ""),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", UNPROVEN)
+async def test_the_first_cycle_stops_without_proof(arm, monkeypatch, case):
+    state, hmc = arm
+    moment, edit, writes, left = UNPROVEN[case]
+    _after_call(monkeypatch, hmc, moment, edit)
+
+    await _run(state, 0, 40)
+
+    assert _mutations(hmc) == DIRECT_WRITES[:writes]
+    name = state.artifacts.storage_disk_name
+    assert storage_lifecycle.is_run_disk_name(name)
+    assert (name in hmc.volumes) is ("in" in left)
+    assert any(row[3] == name for row in hmc.mappings) is ("mapped" in left)
+    assert not storage_lifecycle.disk_lifecycle_complete(state.results, None)
+    (create,) = _observations(state)["storage.create_disk"]
+    assert create["cleanup"] == "failed"
+    notes = [row["note"] for row in _manual(state)]
+    assert any(name in note for note in notes)
+    assert all("inspect only" in note for note in notes)
+    assert not any(cmd in str(notes) for cmd in ("hmcpctl storage", "chhwres"))
+
+
+ATTACHED = ("hmc_attach_disk_to_lpar", 1)
+ATTACH_DETACHED = ("hmc_detach_storage_mapping", 2)
+ATTACH_DELETED = ("hmc_delete_virtual_disk", 3)
+#: The last recorded read of the attach cycle, before the private one.
+ATTACH_READ_BACK = ("hmc_list_volume_groups", 5)
+ATTACH_WRITES = [
+    *DIRECT_WRITES,
+    "hmc_attach_disk_to_lpar",
+    "hmc_detach_storage_mapping",
+    "hmc_delete_virtual_disk",
+]
+
+
+def _reply(*steps, **other):
+    return lambda *_: ("PASS", _attach_reply(*steps, **other))
+
+
+def _unmapped(then=None):
+    """The map failed and left nothing; *then* changes something else."""
+
+    def edit(hmc, name):
+        _unmap(hmc, name)
+        if then:
+            then(hmc, name)
+        return "PASS", _attach_reply("ok", "error")
+
+    return edit
+
+
+def _swapped(*_):
+    steps = _attach_reply("ok", "ok")["steps"][::-1]
+    return "PASS", _attach_reply("ok", "ok", steps=steps)
+
+
+#: Like UNPROVEN, for the attach cycle.
+ATTACH_UNPROVEN = {
+    "failed request": (ATTACHED, _failed, 6, "in mapped"),
+    "failed request, disk listed": (
+        ATTACHED,
+        lambda *a: _unmap(*a, _failed()),
+        6,
+        "in",
+    ),
+    "failed create step, disk listed": (
+        ATTACHED,
+        lambda *a: _unmap(*a, _reply("error", "skipped")()),
+        6,
+        "in",
+    ),
+    "failed create step, disk mapped": (
+        ATTACHED,
+        _reply("error", "skipped"),
+        6,
+        "in mapped",
+    ),
+    "failed create step, nothing changed": (
+        ATTACHED,
+        lambda *a: _unmap(*a) or _uncreate(_reply("error", "skipped")())(*a),
+        6,
+        "",
+    ),
+    "steps out of order": (ATTACHED, _swapped, 6, "in mapped"),
+    "one step": (
+        ATTACHED,
+        _reply("ok", "ok", steps=_attach_reply("ok", "ok")["steps"][:1]),
+        6,
+        "in mapped",
+    ),
+    "no steps": (ATTACHED, _reply("ok", "ok", steps=None), 6, "in mapped"),
+    "completed with a failed map": (
+        ATTACHED,
+        _reply("ok", "error", workflow_completed=True),
+        6,
+        "in mapped",
+    ),
+    "not completed with both steps ok": (
+        ATTACHED,
+        _reply("ok", "ok", workflow_completed=False),
+        6,
+        "in mapped",
+    ),
+    "reply names another partition": (
+        ATTACHED,
+        _reply("ok", "ok", lpar_uuid=OTHER_CLIENT),
+        6,
+        "in mapped",
+    ),
+    "failed map step, mapping listed": (
+        ATTACHED,
+        _reply("ok", "error"),
+        6,
+        "in mapped",
+    ),
+    "failed map step, unreadable mapping list": (
+        ATTACHED,
+        _unmapped(_set(_public_mappings=dict)),
+        6,
+        "in",
+    ),
+    "failed map step, earlier mapping missing once": (
+        ATTACHED,
+        _unmapped(_NO_ROWS),
+        6,
+        "in",
+    ),
+    "failed map step, another mapping in the private read": (
+        ATTACHED,
+        _unmapped(lambda h, _: _other_client(h) or h.unlisted.add("vhost2/vtscsi2")),
+        6,
+        "in",
+    ),
+    "attached, mapping not listed": (ATTACHED, _unmap, 6, "in"),
+    "mapping listed for another client": (
+        ATTACHED,
+        _once("_public_mappings", _on_other_client),
+        6,
+        "in mapped",
+    ),
+    "mapping listed without its ID": (ATTACHED, _PARTIAL, 6, "in mapped"),
+    "mapping listed only in part": (
+        ATTACHED,
+        lambda *a: _unmap(*a) or _PARTIAL(*a),
+        6,
+        "in",
+    ),
+    "mapped to a second client": (
+        ATTACHED,
+        lambda h, name: _other_client(h, name=name),
+        6,
+        "in mapped",
+    ),
+    "another client's new mapping": (
+        ATTACHED,
+        lambda h, _: _other_client(h),
+        6,
+        "in mapped",
+    ),
+    "disk not listed": (ATTACHED, _drop(), 6, "mapped"),
+    "earlier volume gone": (ATTACHED, _drop("VMLibrary"), 6, "in mapped"),
+    "partial volume listing": (
+        ATTACHED,
+        _once("_volume_listing", lambda text, _name: f"{text}[stderr]\n"),
+        6,
+        "in mapped",
+    ),
+    "failed detach": (ATTACHED, _set(detach_fails=True), 7, "in mapped"),
+    "lost detach reply": (ATTACH_DETACHED, _failed, 7, "in"),
+    "another mapping missing once after the detach": (
+        ATTACH_DETACHED,
+        _NO_ROWS,
+        7,
+        "in",
+    ),
+    "remapped during the detach": (
+        ATTACH_DETACHED,
+        lambda h, name: _other_client(h, name=name),
+        7,
+        "in mapped",
+    ),
+    "unreadable mappings before the delete": (ATTACH_DETACHED, _OFFLINE, 7, "in"),
+    "new volume before the delete": (ATTACH_DETACHED, _add("new-disk"), 7, "in"),
+    "delete without effect": (ATTACH_DELETED, _add(), 8, "in"),
+    "disk listed once after the delete": (
+        ATTACH_DELETED,
+        _once("_volume_listing", _with_disk),
+        8,
+        "",
+    ),
+    "disk listed once in the last recorded listing": (
+        ATTACH_DELETED,
+        lambda h, name: _once(
+            "_volume_listing",
+            lambda text, _: _once("_volume_listing", _with_disk)(h, name) or text,
+        )(h, name),
+        8,
+        "",
+    ),
+    "disk reappears": (ATTACH_READ_BACK, _add(), 8, "in"),
+    "mapping reappears": (
+        ATTACH_READ_BACK,
+        lambda h, name: h._map(name) and None,
+        8,
+        "mapped",
+    ),
+    "adapters left over": (ATTACHED, _set(detach_leaves_adapter=True), 8, ""),
+    "free space not restored": (ATTACH_READ_BACK, _less_free_space, 8, ""),
+    "group replaced": (ATTACH_DELETED, _set(vg_uuid=ROOTVG), 8, ""),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ATTACH_UNPROVEN)
+async def test_the_attach_cycle_stops_without_proof(arm, monkeypatch, case):
+    state, hmc = arm
+    moment, edit, writes, left = ATTACH_UNPROVEN[case]
+    _after_call(monkeypatch, hmc, moment, edit)
+
+    await _run(state, 0, 40)
+
+    assert _mutations(hmc) == ATTACH_WRITES[:writes]
+    name = state.artifacts.storage_disk_name
+    assert storage_lifecycle.is_run_disk_name(name)
+    assert name == next(
+        args["disk_name"] for tool, args in hmc.calls if tool == ATTACHED[0]
+    )
+    assert (name in hmc.volumes) is ("in" in left)
+    assert any(row[3] == name for row in hmc.mappings) is ("mapped" in left)
+    assert OPERATOR_DISK in hmc.mappings
+    assert not storage_lifecycle.disk_lifecycle_complete(state.results, None)
+    (attach,) = _observations(state)["storage.attach_disk"]
+    assert attach["cleanup"] == "failed"
+    notes = [row["note"] for row in _manual(state)]
+    assert any(name in note for note in notes)
+    assert all("inspect only" in note for note in notes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("moment", "edit", "writes"),
+    [
+        (
+            MAPPED,
+            lambda *a: _unmap(*a, _failed()),
+            [*DIRECT_WRITES[:2], DIRECT_WRITES[4]],
+        ),
+        (DELETED, _failed, DIRECT_WRITES),
+        (READ_BACK, _less_free_space, DIRECT_WRITES),
+    ],
+    ids=[
+        "failed map that leaves nothing",
+        "lost reply to the last delete",
+        "free space not restored",
+    ],
+)
+async def test_a_restored_but_failed_first_cycle_stops_the_second(
+    arm, monkeypatch, moment, edit, writes
+):
+    state, hmc = arm
+    before = hmc.snapshot()
+    _after_call(monkeypatch, hmc, moment, edit)
+
+    await _run(state, 0, 40)
+
+    assert _mutations(hmc) == writes
+    assert hmc.snapshot() == before
+    assert state.artifacts.storage_disk_name is None
+    assert not storage_lifecycle.disk_lifecycle_complete(state.results, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target",
+    [LPAR, f"https://hmc.example.test/rest/api/uom/LogicalPartition/{LPAR_UUID}"],
+)
+async def test_a_clean_run_accepts_both_refusal_forms(arm, target):
+    state, hmc = arm
+    hmc.guard_lpar = target
+    before = hmc.snapshot()
+
+    await _run(state, 0, 40)
+
+    assert hmc.snapshot() == before
+    assert _mutations(hmc) == [
+        *DIRECT_WRITES,
+        "hmc_attach_disk_to_lpar",
+        *DIRECT_WRITES[3:],
+    ]
+    rows = tuple(row["tool"] for row in state.results if row["subtask"] == 40)
+    assert rows == storage_lifecycle.CORE_DISK_ROWS
+    assert storage_lifecycle.disk_lifecycle_complete(
+        state.results, state.artifacts.storage_disk_name
+    )
 
 
 @pytest.mark.asyncio
@@ -1286,7 +1881,7 @@ def core_attempt(monkeypatch, directory, candidate):
 
 
 @pytest.mark.parametrize(
-    "fault", ["client", "cleanup", "missing-attach", "interrupted"]
+    "fault", ["client", "cleanup", "refusal", "missing-attach", "interrupted"]
 )
 def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
     hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None)
@@ -1294,6 +1889,8 @@ def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
         hmc.client_reads = [("PASS", CLIENT[:-1] + "0")]
     if fault == "cleanup":
         hmc.lose_cleanup_reply = True
+    if fault == "refusal":
+        hmc.guard_lpar = "other-lpar"
 
     async def disk(client, state):
         await storage_lifecycle.exercise_disk_lifecycle(client, state)
@@ -1313,6 +1910,14 @@ def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
         assert run() == 1
     if fault == "client":
         assert not _mutations(hmc)
+    if fault == "refusal":
+        saved = json.loads(result.read_text())
+        assert saved["artifacts"]["storage_disk_name"] in hmc.volumes
+        assert st42_history.kind(result, saved) == "other"
+        assert _mutations(hmc) == DIRECT_WRITES[:3]
+        assert recover() == 1
+        assert not _mutations(hmc)
+        return
     recover()
     assert any("lsvg -lv" in str(args) for _, args in hmc.calls)
     assert any("lshwres" in str(args) for _, args in hmc.calls)

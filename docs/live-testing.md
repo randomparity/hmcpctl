@@ -192,6 +192,16 @@ For round2 it also prints a `provision VLAN:` line. `no virtual network on VLAN
 VLAN that has one before running. This line does not change the exit status
 either.
 
+With `LIVE_TEST_NETWORK_TARGET_JSON` set (see [the network arm](#the-network-arm)),
+preflight also checks that target for each selection that runs subtask 2: `network`,
+`round2`, `all` and the default of every arm. It reads the HMC, system, partition, switches,
+trunk adapters and networks, changes nothing, and applies the check subtask 9 uses. Unlike the
+two reports above, this one blocks. If the readings differ from the target, or one cannot be
+read, it prints `preflight refused: not the approved network target:` with the reading and the
+difference, or the tool that failed, and exits 2. It stops at the first failed read. Correct
+the setting or the system and run preflight again. `--skip-hardware` cannot check the target:
+it says `network target NOT checked`, and its exit code says nothing about the target.
+
 Preflight predicts. Only the run decides — an arm can SKIP where preflight said
 RUNNABLE, because it checks preconditions against hardware at dispatch.
 
@@ -770,7 +780,10 @@ delete the line.
 ### The network arm
 
 The network arm verifies the virtual-network, client-adapter and VIOS-label
-operations (#629). Subtask 2 only reads. Subtask 9 runs only in this arm; round2
+operations (#629). Subtask 2 only reads. With the optional approved target set, it
+ends with that target's reads and one `network target` row, PASS or FAIL with the
+difference. A FAIL there does not stop the run: subtask 9 makes the same check on
+its own reads before it writes. Subtask 9 runs only in this arm; round2
 and `all` skip it. Each round trip reads its own baseline first, re-reads after
 every change whatever the call returned, and verifies restoration:
 
@@ -796,8 +809,9 @@ every change whatever the call returned, and verifies restoration:
   also qualifies with unchanged group inventory. Other diagnostics fail the probe.
   The adapter and label round trips also need exactly one VIOS with a
   vSCSI server adapter toward the test partition (the serving VIOS); otherwise
-  only the VLAN round trip runs. The test partition also needs an applied current
-  configuration: `lssyscfg -r lpar -F name,state,curr_profile,resource_config` must read
+  only the VLAN round trip runs. A bad vSCSI listing (blank, malformed or
+  contradictory) stops ST9 before the VLAN round trip. The test partition also needs
+  an applied current configuration: `lssyscfg -r lpar -F name,state,curr_profile,resource_config` must read
   `resource_config` `1`. At `0` every adapter add is refused with REST0269, even while
   `curr_profile` names a profile; the ST10 profile restore is one known way to reset it.
   Applying the profile once (`chsyscfg -r lpar -m <system> -o apply -p <partition> -n
@@ -806,7 +820,15 @@ every change whatever the call returned, and verifies restoration:
   `LIVE_TEST_VLAN_RANGE_START`–`END` that no network uses, on the lowest-numbered
   virtual switch that carries a VIOS trunk adapter (read through `hmc_list_vios`). When
   no listed switch has one, or the trunk adapters cannot be read, the VLAN round trip
-  SKIPs with that reason and never falls back to an untrunked switch. It tries a second
+  SKIPs with that reason and never falls back to an untrunked switch. With the optional
+  `LIVE_TEST_NETWORK_TARGET_JSON` (see `.env.example`) it uses only that switch and VLAN,
+  and subtask 9 first confirms from fresh reads that the HMC, system, partition, switch
+  and VLAN are the ones named there. Otherwise a `network target` FAIL row says which
+  reading differs and nothing is written. The arm's earlier checks can end the subtask
+  before that, with their own SKIP or FAIL row and no write: a partition that is not
+  inactive is a SKIP. Recovery exits 2 after a refusal if a saved system,
+  partition or VIOS row was failed, incomplete or contradictory. A release window that
+  runs this arm refuses to start while the setting is present. The arm tries a second
   network on the same VLAN (expected refused; deleted if not), adds a client network
   adapter on that VLAN to the test partition, deletes an unknown adapter UUID
   (expected refused), then removes the adapter and the run's own networks. Any
@@ -870,6 +892,13 @@ and memberships against the private baseline, final and current observations.
 Check any `hmcl-*` groups separately. Disputed evidence, including a mismatch
 between mapped slots and the serving adapters, gives exit 2. A saved change
 alone does not show current residue. Subtask 2 only reads.
+
+Recovery also checks every native vSCSI and vFC listing that ST9 saved, and one fresh
+listing of each kind, by the rule ST9 uses. A bad one gives exit 2, and the message
+names the saved row or the fresh listing to inspect. A bad saved row keeps that file at
+exit 2 after a repair. The message then also names each fresh listing that is bad or
+could not be read. If ST9 never managed to list the vFC adapters and recovery cannot
+either, recovery relies on the REST comparison and can exit 0 without a message.
 
 ### The vmedia arm
 
@@ -983,21 +1012,58 @@ partition. Subtask 3 reads the inventory before the disk and scratch group cycle
   row matching the configured name and this run’s subtask 0 UUID with `Not Activated`
   and `resource_config=1`. A failed or uncertain check skips the cycle and
   stops subtask 40. The runner does not apply a profile.
-- **Lifecycle.** The arm reads its baselines: the group's free space, its logical
-  volumes through `viosvrcmd … -c 'lsvg -lv <group>'`, every storage mapping on
-  the VIOS, and the vSCSI adapter rows of the VIOS and the test partition. It
-  creates a 1 GiB volume `hpctl<8 hex>` and maps it to the test partition (the
-  HMC adds a vSCSI adapter pair). A delete while it is mapped is expected to be
-  refused. It then detaches the mapping, checks the volume survived, deletes it,
-  and compares each read with its baseline.
-- **Attach.** Only when the lifecycle left everything at its baseline: the same
-  through `hmc_attach_disk_to_lpar`, then detach and delete.
+- **Before each cycle.** ST40 reads the group's free space, its logical volumes through
+  `viosvrcmd … -c 'lsvg -lv <group>'`, every storage mapping on the VIOS, and the vSCSI adapter
+  rows of the VIOS and the test partition. A second, private read of every mapping must match the
+  mapping list and the adapters. An incomplete reply or a mismatch skips the cycle. So does a
+  mapping open to any client, anywhere on the VIOS: its owner must change it before ST40 can run.
+  The new disk name must be unused in the group and in every mapping, and it is saved in the
+  results file before the request.
+- **Lifecycle.** ST40 creates a 1 GiB volume `hpctl<8 hex>` and maps it to the test partition (the
+  HMC adds a vSCSI adapter pair). A delete while it is mapped is expected to be refused. It then
+  detaches the mapping, checks the volume survived, deletes it, and compares each read with its
+  baseline.
+- **Attach.** Only when every result of the lifecycle held and the baseline is unchanged: the same
+  through `hmc_attach_disk_to_lpar`, then detach and delete. The reply must show that the disk was
+  created, and the listings must show the disk, mapped only to the test partition. If the reply
+  shows that only the map failed and no mapping is listed, ST40 still deletes the disk and the
+  result stays failed.
 
-A mapping the arm cannot confirm gone, or mappings or adapters that differ from
-the baseline, is a FAIL row marked `MANUAL RECOVERY REQUIRED` with the command
-that clears it. The arm never removes an adapter. It deletes the volume only
-after a listing shows no mapping backed by it, except for the one guarded delete
-it expects to be refused.
+**When ST40 stops.** ST40 sends its next write only while every result so far shows that the disk
+is the one this run created. Otherwise it records a FAIL row marked `MANUAL RECOVERY REQUIRED`,
+keeps the saved name and sends nothing more. The row says what to inspect; it never gives a command
+that changes anything. ST40 never removes an adapter. Apart from the one guarded delete it expects
+to be refused, it deletes the volume only after a listing shows no mapping backed by it.
+
+A failed run does not always keep the name. Both cycles clear it when the last delete reports a
+failure but every read is back at the baseline. The first cycle also clears it in these cases:
+
+- The create is refused and nothing changed.
+- An adapter is left over. ST40 reports it in a `MANUAL RECOVERY REQUIRED` row and still deletes the
+  disk. The attach cycle keeps the name in this case.
+- The free space is not back at the baseline after the last delete. The attach cycle keeps the name
+  in this case too.
+
+No name then blocks a rerun, and a rerun overwrites the results file. Run
+[recovery](#4-confirm-the-system-is-clean) and keep a copy of the file first.
+
+**Finishing with a saved name.** While `artifacts.storage_disk_name` in the results file a run
+restores is set, ST40 skips before any request. A clean recovery does not clear the name. To finish:
+
+1. Run [recovery](#4-confirm-the-system-is-clean) on the results file that holds the name. If it cannot read the file,
+   keep the file and inspect by hand.
+2. Look for the name in the volume group and the mappings, and for adapters toward the test
+   partition with no mapping. Recovery reads only the VIOS that run selected, so check every VIOS
+   of the system. A rerun may select another VIOS, and it overwrites the results file with the
+   earlier `MANUAL RECOVERY REQUIRED` row.
+3. Verify who created what remains before you change anything, then resolve it.
+4. Move aside every saved results file that holds the name. A `storage` run restores the first of
+   `test-results-storage.json`, `test-results-vmedia.json` and `test-results-round2.json` that
+   exists.
+
+`storage-core` restores no name from any file. It only refuses to start while its own earlier
+results or observations file exists, so resolve a saved name before you move that file or start
+that arm.
 
 **Scratch volume group (subtask 42, #1370).** In a full storage run, this step
 requires verified passes for create, map, detach, delete and attach. A failed
@@ -1679,7 +1745,13 @@ changes no mapping.
   including a refused one, any volume stays, its name stays in the run's artifacts, the run
   records `MANUAL RECOVERY REQUIRED`, and the repository is not grown. The same happens when a
   deletion cannot be confirmed. Inspect the volume group and verify who created the volume before
-  you change anything. A later run that restores the name stops until a complete listing lacks it.
+  you change anything. A later run that restores the name keeps it and stops, even when a listing
+  no longer shows it, because that listing can be from another VIOS or volume group. It creates no
+  disk and does not grow the repository. The listing it prints and recovery read only the VIOS that
+  run selected, so check the volume group on every VIOS of the system. After you resolve the
+  volume, move aside every saved results file that holds the name before you rerun:
+  `test-results-vdisk-resize.json`, and `test-results-vmedia.json` or `test-results-round2.json`,
+  which the runner reads when the first is absent.
 - **Repository (`st78-repository-resize`).** This runs only when
   `LIVE_TEST_REPOSITORY_RESIZE_GIB` is set, and only when it is exactly one GiB above the
   repository's observed `RepositorySize`. Otherwise it SKIPs, so a rerun never grows the
@@ -1843,6 +1915,30 @@ partition profile reporting `none`. If either layer still has an assignment,
 check ownership before taking action. Leave another partition’s port alone.
 Incomplete evidence, ambiguous reads and identity mismatches hold the window
 with exit 2, including when the other read found residue.
+
+**A rerun does not clear a port that an earlier SR-IOV run left behind.** When a
+baseline check stops the arm, the arm only reads the port and the profile. It
+records a FAIL if either holds an assignment or cannot be read, and a SKIP for a port
+the inventory does not list. It sends no write.
+The rerun also replaces `test-results-sriov.json`, so copy the earlier run's file
+first. Before removing an assignment by hand, check who made it:
+
+1. In the earlier file, the `config` and `hmc` blocks name the same HMC, system,
+   partition, adapter, physical port and logical port.
+2. That file has a `hmc_assign_sriov_logical_port` row for subtask 24 with status
+   PASS and `changed` true. A FAIL row saying the assignment could not be verified,
+   or an interrupted run without the row, does not settle it: the port may or may not
+   be that run's.
+3. That file has no `sriov final inventory check` row for subtask 28 with status PASS.
+   Such a row shows that the earlier run already removed its own port, so a port
+   assigned now is not that run's.
+4. The port's current owner and capacity are the ones that run assigned, and the
+   system's administrators confirm that nobody has assigned the port since. The
+   owner's name alone is not proof.
+
+The arm never adds a port to the profile. Treat one listed there as someone else's
+unless you put it there for the run. If any check fails, leave the assignment alone
+and ask the system's administrators to decide.
 
 Exit 2 remains expected after profiles, pcm and `all` runs. For those,
 check the unwitnessed subtasks by hand:

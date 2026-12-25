@@ -21,7 +21,8 @@ the network arm (subtask 9) by the baselines that run recorded: a network left o
 its test VLAN, a client adapter on the test partition off its baseline, an FC-port
 label off its original, and vFC group membership or name changes. The exact
 `lslabelvios -r group -m <system> -F name,resource` listing checks group names.
-Inspect disputed labels against the private observations. Subtask 2 only reads,
+Inspect disputed labels against the private observations. It also checks each native
+adapter listing, saved and fresh, as that arm does. Subtask 2 only reads,
 so there is nothing for it to leave. It witnesses the lpar-config arm (subtask 39) by
 any partition still carrying its reserved `hmcpctl-live-lpar-` prefix, and the
 lpar-power arm (subtask 41) by a `hmcpctl-live-pwr-` partition, a VIOS mapping backed
@@ -166,6 +167,7 @@ _READ_ONLY_TOOLS = frozenset(
         "hmc_get_shared_processor_pool",
         "hmc_list_virtual_networks",
         "hmc_list_adapters",
+        "hmc_list_fc_ports",
         "hmc_list_vios_fc_port_labels",
         "hmc_list_vios_vfc_group_labels",
     }
