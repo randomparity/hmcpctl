@@ -150,6 +150,23 @@ def _dedicated_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     )
 
 
+def _dedicated_inventory_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    """Predict the release's read-only ST29 route, which needs only its system."""
+    group = dedicated_pcie.CORE_GROUP
+    system_name = dedicated_pcie.inventory_system(config)
+    if system_name is None:
+        return ArmVerdict(
+            group, False, "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME must be set"
+        )
+    return ArmVerdict(
+        group,
+        True,
+        "configured",
+        (f"nothing: read-only adapter inventory of managed system {system_name}",),
+        system_name,
+    )
+
+
 def _io_slots_scenario_line(resolved: dedicated_pcie._DedicatedConfig) -> str:
     """Predict `dedicated_pcie._io_slots_scenario`'s (#985) effect on the dedicated arm.
 
@@ -1292,6 +1309,7 @@ _ARM_VERDICTS = {
     **{group: functools.partial(_static_verdict, group) for group in _STATIC_VERDICTS},
     network.GROUP: _network_verdict,
     "dedicated": _dedicated_verdict,
+    dedicated_pcie.CORE_GROUP: _dedicated_inventory_verdict,
     "bare-cec": _bare_cec_verdict,
     "profile-artifacts": _profile_artifacts_verdict,
     "system-profiles": _system_profiles_verdict,
@@ -1400,6 +1418,8 @@ def _selected_template_fields(
 ) -> tuple[str, ...]:
     if group in {"dedicated", "bare-cec"}:
         return _DEDICATED_FIELDS
+    if group == dedicated_pcie.CORE_GROUP:
+        return ("dedicated_pcie_system_name",)
     fields = ("system_name", *_ARM_TEMPLATE_FIELDS.get(group, ()))
     full_power_provision = (
         group == "lpar-power"

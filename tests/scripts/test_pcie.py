@@ -2759,11 +2759,12 @@ class _ServedInventory:
         return SimpleNamespace(data=answer)
 
 
-async def _collect(
-    world: dict[str, Any], owner: str = ""
+async def collect_core_inventory(
+    faults: dict[str, Any] | None = None, owner: str = ""
 ) -> tuple[RunState, _ServedInventory]:
+    """Run the real route; `test_hardware_matrix.py` uses its records too."""
     state = RunState(config=LiveTestConfig(**_CONFIG), group=dedicated_pcie.CORE_GROUP)
-    served = _ServedInventory(world, owner)
+    served = _ServedInventory(_inventory_world() | (faults or {}), owner)
     await dedicated_pcie.collect_adapter_inventory(served, state)  # type: ignore[arg-type]
     return state, served
 
@@ -2771,7 +2772,7 @@ async def _collect(
 @pytest.mark.asyncio
 async def test_core_inventory_reads_every_listing_with_no_spare_slot() -> None:
     """Every slot is owned, so the slot-changing arm would have nothing to use."""
-    state, served = await _collect(_inventory_world(), owner="vios-1")
+    state, served = await collect_core_inventory(owner="vios-1")
 
     assert [(row["subtask"], row["status"]) for row in state.results] == [
         (29, "PASS")
@@ -2821,7 +2822,7 @@ async def test_core_inventory_reads_every_listing_with_no_spare_slot() -> None:
 async def test_core_inventory_fails_an_unreadable_or_misparented_listing(
     tool: str, fault: Any
 ) -> None:
-    state, _ = await _collect(_inventory_world() | {tool: fault})
+    state, _ = await collect_core_inventory({tool: fault})
 
     assert "FAIL" in {row["status"] for row in state.results}
     assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
@@ -2840,7 +2841,7 @@ async def test_core_inventory_cannot_write(monkeypatch: pytest.MonkeyPatch) -> N
             outcomes.append(await state.call(client, tool, **arguments))
 
     monkeypatch.setattr(dedicated_pcie, "record_inventory_reads", writes)
-    _, served = await _collect(_inventory_world())
+    _, served = await collect_core_inventory()
 
     assert [tool for tool, _ in served.calls] == ["hmc_list_dedicated_pcie_slots"]
     assert [status for status, _ in outcomes] == ["FAIL", "FAIL"]
