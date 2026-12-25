@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from lpar.test_serial_creation import target as serial_target  # noqa: F401 — shared boundary fixture
+from resource_uuid_cases import MIXED
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
@@ -15,7 +16,10 @@ from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_serial import VirtualSerialAdapter
 from hmcpctl.documents.lpar_start import LparStartSettings
 from hmcpctl.operations.lpar.creation.start import (
+    StartAdmission,
+    _power_set,
     admit_start_creation,
+    confirm_start_created,
     recheck_start_controllers,
 )
 from hmcpctl.ssh import lpar as native
@@ -391,3 +395,208 @@ async def test_postcreate_identity_and_family_barriers(
         assert "apply" not in b.events
     if fault == "identity":
         assert "stamp" not in b.events
+
+
+SPELLINGS = (MIXED, MIXED.lower(), MIXED.upper())
+
+
+@pytest.mark.parametrize("fresh", SPELLINGS)
+@pytest.mark.parametrize("listed", SPELLINGS)
+@pytest.mark.parametrize("admitted", SPELLINGS)
+async def test_controller_recheck_ignores_uuid_letter_case(
+    hmc, admitted, listed, fresh
+):
+    hmc.list_logical_partitions.return_value = [entry(uuid=admitted)]
+    hmc.get_uom.return_value = entry(uuid=fresh)
+    admission = await admit_start_creation(
+        hmc, SYSTEM, "system", LparStartSettings(power_ctrl_lpar_ids=(7,))
+    )
+    hmc.list_logical_partitions.return_value = [entry(uuid=listed)]
+    await recheck_start_controllers(hmc, admission)
+    assert [call.args for call in hmc.get_uom.await_args_list] == [
+        ("LogicalPartition", admitted)
+    ] * 2
+
+
+def created(uuid=MIXED, **identity):
+    row = entry(uuid=uuid, **({"name": "new", "native_id": "8"} | identity))
+    row["Resource"]["PartitionType"] = "AIX/Linux"
+    return row
+
+
+@pytest.mark.parametrize("fresh", SPELLINGS)
+@pytest.mark.parametrize("listed", SPELLINGS)
+@pytest.mark.parametrize("reply", SPELLINGS)
+async def test_created_identity_ignores_uuid_letter_case(hmc, reply, listed, fresh):
+    hmc.list_logical_partitions.return_value = [created(listed)]
+    hmc.get_uom.return_value = created(fresh)
+    admission = StartAdmission(SYSTEM, "system", LparStartSettings(), ())
+    found = await confirm_start_created(
+        hmc, admission, created(reply), "new", "AIX/Linux"
+    )
+    assert found["UUID"] == fresh
+    hmc.get_uom.assert_awaited_once_with("LogicalPartition", reply, group="Advanced")
+
+
+@pytest.mark.parametrize(
+    "after_create,subject", [(False, PEER), (True, PEER), (True, MIXED)]
+)
+@pytest.mark.parametrize("source", ["inventory", "fresh"])
+@pytest.mark.parametrize(
+    "difference",
+    [
+        {"uuid": SYSTEM},
+        {"uuid": None},
+        {"uuid": "{" + MIXED + "}"},
+        {"name": "Peer"},
+        {"native_id": "9"},
+        {"kind": "VirtualIOServer"},
+    ],
+    ids=["other", "missing", "malformed", "name", "id", "kind"],
+)
+async def test_other_identity_is_refused(
+    hmc, after_create, subject, source, difference
+):
+    listed = {PEER: entry(), MIXED: created()}
+    fresh = deepcopy(listed)
+
+    def rows(kind):
+        return [row for row in listed.values() if row["ResourceType"] == kind]
+
+    hmc.list_logical_partitions.side_effect = lambda _: rows("LogicalPartition")
+    hmc.list_vios.side_effect = lambda _: rows("VirtualIOServer")
+    hmc.get_uom.side_effect = lambda kind, uuid, **_: fresh[uuid]
+    admission = await admit_start_creation(
+        hmc, SYSTEM, "system", LparStartSettings(power_ctrl_lpar_ids=(7,))
+    )
+
+    async def check():
+        if after_create:
+            await confirm_start_created(hmc, admission, created(), "new", "AIX/Linux")
+        else:
+            await recheck_start_controllers(hmc, admission)
+
+    await check()
+    original = {"name": "peer", "native_id": "7"} if subject == PEER else {}
+    changed = created(**{"uuid": subject} | original | difference)
+    (listed if source == "inventory" else fresh)[subject] = changed
+    with pytest.raises(ValueError):
+        await check()
+
+
+async def test_consistent_replies_for_another_partition_are_refused(hmc):
+    hmc.list_logical_partitions.return_value = [created()]
+    hmc.get_uom.return_value = created()
+    admission = StartAdmission(SYSTEM, "system", LparStartSettings(), ())
+    await confirm_start_created(hmc, admission, created(), "new", "AIX/Linux")
+    for name, environment in (("requested", "AIX/Linux"), ("new", "OS400")):
+        with pytest.raises(ValueError):
+            await confirm_start_created(hmc, admission, created(), name, environment)
+
+
+async def test_rows_that_differ_only_in_letter_case_are_ambiguous(hmc):
+    twin = created(MIXED.upper(), name="twin", native_id="9")
+    hmc.list_logical_partitions.return_value = [created(MIXED.lower()), twin]
+    hmc.get_uom.return_value = created()
+    admission = StartAdmission(SYSTEM, "system", LparStartSettings(), ())
+    with pytest.raises(ValueError, match="ambiguous"):
+        await confirm_start_created(hmc, admission, created(), "new", "AIX/Linux")
+
+
+POWER_LINK = f"https://hmc.test/rest/api/uom/LogicalPartition/{PEER}"
+SYSTEM_LINK = POWER_LINK.replace("/uom/", f"/uom/ManagedSystem/{MIXED}/")
+
+
+async def power_controllers(hmc, *links):
+    admission = await admit_start_creation(
+        hmc, MIXED, "system", LparStartSettings(power_ctrl_lpar_ids=(7,))
+    )
+    observed = _power_set(hmc, {"link": [{"href": link} for link in links]}, admission)
+    return observed == set(admission.controllers)
+
+
+@pytest.mark.parametrize("spell", [str, str.lower, str.upper])
+@pytest.mark.parametrize("link", [POWER_LINK, SYSTEM_LINK])
+async def test_power_link_ignores_uuid_letter_case(hmc, link, spell):
+    for uuid in (MIXED, PEER):
+        link = link.replace(uuid, spell(uuid))
+    assert await power_controllers(hmc, link)
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        (SYSTEM_LINK.replace(PEER, MIXED),),
+        (SYSTEM_LINK.replace(MIXED, PEER),),
+        (SYSTEM_LINK.replace(PEER, ""),),
+        (SYSTEM_LINK.replace(PEER, "{" + PEER + "}"),),
+        (POWER_LINK.replace("LogicalPartition", "VirtualIOServer"),),
+        (POWER_LINK.replace("LogicalPartition", "logicalpartition"),),
+        (POWER_LINK.replace("hmc.test", "other.test"),),
+        (POWER_LINK, POWER_LINK.replace(PEER, PEER.upper())),
+        (POWER_LINK, SYSTEM_LINK.replace(MIXED, MIXED.upper())),
+    ],
+)
+async def test_other_power_link_is_refused(hmc, links):
+    with pytest.raises(ValueError, match="Power-control link is"):
+        await power_controllers(hmc, *links)
+
+
+@pytest.mark.parametrize(
+    "listed,detail", [(str.lower, str.upper), (str.upper, str.lower)]
+)
+async def test_creation_completes_when_letter_case_changes_between_replies(
+    serial_target,  # noqa: F811 — imported pytest boundary fixture
+    monkeypatch,
+    listed,
+    detail,
+):
+    from types import SimpleNamespace
+
+    from lpar.test_serial_creation import PEER as CONTROLLER
+    from lpar.test_serial_creation import invoke
+
+    from hmcpctl.operations.lpar.profiles import core as profiles
+
+    b = serial_target
+    href = f"https://hmc.test/rest/api/uom/VirtualIOServer/{detail(CONTROLLER)}"
+    controls = {"PowerControlPartitions": {"link": {"href": href}}}
+    b.local["Resource"].update(controls)
+
+    def respell(name, spelling):
+        method = getattr(b.hmc, name)
+        original = method.side_effect
+
+        async def reply(*args, **kwargs):
+            kwargs.pop("group", None)
+            if name == "get_uom":
+                args = args[0], args[1].lower()
+            found = original(*args, **kwargs)
+            found = found if isinstance(found, list) else await found
+            for row in found if isinstance(found, list) else [found]:
+                if row:
+                    row["UUID"] = spelling(row["UUID"])
+            return found
+
+        method.side_effect = reply
+
+    def swapped(first, second):
+        return lambda uuid: (second if b.created else first)(uuid)
+
+    respell("list_logical_partitions", swapped(listed, detail))
+    respell("list_vios", swapped(listed, detail))
+    respell("get_uom", swapped(detail, listed))
+    respell("find_partition_by_name", str.title)
+    respell("find_vios_by_name", str.title)
+    reader = AsyncMock(return_value=SimpleNamespace(fields=controls))
+    monkeypatch.setattr(profiles, "read_partition_profile", reader)
+    result = await invoke(
+        b, adapters=(), start_settings=LparStartSettings(power_ctrl_lpar_ids=(7,))
+    )
+    if b.kind == "VirtualIOServer":
+        assert result["start_verification"]["start_settings"]["status"] == "verified"
+    else:
+        assert result.workflow_completed and result.ownership_stamped is True
+        settings = next(step for step in result.steps if step.step == "settings")
+        assert settings.status == "ok"
+    assert b.events.count("create") == 1

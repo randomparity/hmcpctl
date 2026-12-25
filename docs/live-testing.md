@@ -3869,9 +3869,11 @@ one partition/profile. Existing pool observations stay <=4; no new pool probe is
 Offline physical-boundary proofs use an existing stricter operator response cap65536;
 this is no availability claim. Under that cap, nonpower creation and both boot cases
 fit their proved small inventories. Default clamp262144 may fail whole-route byte
-reservation even when counts fit. Both power-selector cases require more than64REST
-in the proved one-controller routes (67LPAR/72VIOS); one/two-controller cases therefore
-HOLD before CREATE under current owners. Maximum inventory can likewise be read but
+reservation even when counts fit. Under the65536 cap, a power-selector case fits exactly
+64REST when it creates an AIX/Linux LPAR and its one controller is the only original
+partition and has no saved profile; it then runs. These need more than64REST and HOLD
+before CREATE: a VIOS create, a controller with a saved profile (67LPAR/72VIOS), a second
+original partition, or two controllers. Maximum inventory can likewise be read but
 refuse the complete effect route. Never shrink a baseline, enlarge limits, adapt the
 cap silently or retry to make a case qualify. These bounds do not narrow product APIs.
 

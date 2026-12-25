@@ -4,8 +4,10 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
+from ...._resource_uuid import resource_uuid_key
 from ....client.client_profiles import PartitionIdentity, PartitionKind
 from ....client.core import HMCClient
+from ....client.volume_group_inventory import _path as normalize_path
 from ....documents.lpar_start import LparStartSettings
 from ....resource_identity import is_uuid
 from ....xmlutil import leaf_text
@@ -41,6 +43,11 @@ def _controller(kind: PartitionKind, entry: Any) -> PartitionIdentity:
     return PartitionIdentity(uuid=uuid, name=name, partition_id=int(native), kind=kind)
 
 
+def _identity_key(target: PartitionIdentity) -> PartitionIdentity:
+    """Copy an identity for comparison only, ignoring letter case in its UUID."""
+    return replace(target, uuid=resource_uuid_key(target.uuid))
+
+
 async def _inventory(hmc: HMCClient, system: str) -> tuple[PartitionIdentity, ...]:
     targets = []
     for kind, rows in (
@@ -51,10 +58,7 @@ async def _inventory(hmc: HMCClient, system: str) -> tuple[PartitionIdentity, ..
             raise TypeError("Power controller contained inventory is unreadable")
         targets.extend(_controller(kind, row) for row in rows)
     for attr in ("uuid", "name", "partition_id"):
-        values = [
-            getattr(t, attr).casefold() if attr == "uuid" else getattr(t, attr)
-            for t in targets
-        ]
+        values = [getattr(_identity_key(t), attr) for t in targets]
         if len(set(values)) != len(values):
             raise ValueError("Power controller contained inventory is ambiguous")
     return tuple(targets)
@@ -65,11 +69,14 @@ async def recheck_start_controllers(hmc: HMCClient, admission: StartAdmission) -
     if not admission.controllers:
         return
     inventory = await _inventory(hmc, admission.system_uuid)
+    contained = {_identity_key(t) for t in inventory}
     for target in admission.controllers:
-        if target not in inventory:
+        if _identity_key(target) not in contained:
             raise ValueError("Power controller left the contained inventory")
         entry = await hmc.get_uom(target.kind, target.uuid)
-        if not isinstance(entry, dict) or _controller(target.kind, entry) != target:
+        if not isinstance(entry, dict) or _identity_key(
+            _controller(target.kind, entry)
+        ) != _identity_key(target):
             raise ValueError("Power controller identity changed")
         description = leaf_text(entry["Resource"].get("Description"))
         if not isinstance(description, str):
@@ -123,12 +130,12 @@ async def confirm_start_created(
     if target.name != name:
         raise ValueError("Created start identity differs")
     inventory = await _inventory(hmc, admission.system_uuid)
-    if target not in inventory:
+    if _identity_key(target) not in {_identity_key(t) for t in inventory}:
         raise ValueError("Created start identity is not contained")
     fresh = await hmc.get_uom(kind, target.uuid, group="Advanced")
     if (
         not isinstance(fresh, dict)
-        or _controller(kind, fresh) != target
+        or _identity_key(_controller(kind, fresh)) != _identity_key(target)
         or leaf_text(fresh["Resource"].get("PartitionType")) != environment
     ):
         raise ValueError("Created start identity changed")
@@ -183,10 +190,12 @@ def _power_set(
         matches = [
             t
             for t in admission.controllers
-            if parsed.path
+            if normalize_path(parsed.path)
             in {
-                f"/rest/api/uom/{t.kind}/{t.uuid}",
-                f"/rest/api/uom/ManagedSystem/{admission.system_uuid}/{t.kind}/{t.uuid}",
+                normalize_path(f"/rest/api/uom/{t.kind}/{t.uuid}"),
+                normalize_path(
+                    f"/rest/api/uom/ManagedSystem/{admission.system_uuid}/{t.kind}/{t.uuid}"
+                ),
             }
         ]
         if len(matches) != 1 or matches[0] in observed:
