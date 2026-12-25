@@ -2073,7 +2073,7 @@ async def test_only_a_create_that_passed_claims_the_repository(
         _at_call(monkeypatch, hmc, CREATE, 1, reply=reply, done=made)
     elif not made:
         # The create passed, and the read after it fails.
-        _at_call(monkeypatch, hmc, "hmc_get_media_repository", 3, reply=UNREADABLE)
+        _at_call(monkeypatch, hmc, "hmc_get_media_repository", 4, reply=UNREADABLE)
 
     await _run(state, 16)
 
@@ -2091,13 +2091,38 @@ async def test_only_a_create_that_passed_claims_the_repository(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("before", ["shows-one", "unreadable"])
+async def test_one_wrong_discovery_read_does_not_claim_the_operators_repository(
+    arm, monkeypatch, before
+):
+    """The product's create passes, and writes nothing, for one of the same size."""
+    state, hmc = arm
+    _without_repository(hmc)
+    hmc.repository_vg = CONFIGURED_VG
+    if before == "unreadable":
+        hmc.replies["hmc_get_media_repository"] = ("PASS", None)
+        _at_call(monkeypatch, hmc, "hmc_get_media_repository", 3, reply=UNREADABLE)
+    else:
+        reply = ("PASS", None)
+        _at_call(monkeypatch, hmc, "hmc_get_media_repository", 2, reply=reply)
+
+    await _run(state, 16, 17, 22)
+
+    assert _mutations(hmc) == []
+    assert hmc.repository_vg == CONFIGURED_VG
+    assert not state.artifacts.vmedia_repo_created
+    assert state.artifacts.vmedia_repo_pending is None
+    assert "before create" in str(_failed(state))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("tool", "number", "left", "claimed"),
     [
         (DELETE, 1, [CREATE], True),
         (CREATE, 2, [CREATE, DELETE], False),
         (DELETE, 2, [CREATE, DELETE, CREATE], True),
-        ("hmc_get_media_repository", 5, [CREATE, DELETE, CREATE, DELETE], True),
+        ("hmc_get_media_repository", 6, [CREATE, DELETE, CREATE, DELETE], True),
         (CREATE, 3, [CREATE, DELETE, CREATE, DELETE], False),
     ],
 )
@@ -2197,6 +2222,7 @@ async def test_st22_says_why_it_kept_the_repository(arm, record, reason):
 
     (row,) = [r for r in state.results if r["tool"] == DELETE]
     assert row["status"] == "SKIP" and reason in row["note"]
+    assert ("by hand" in row["note"]) is ("vmedia_repo_pending" in record)
     assert _mutations(hmc) == []
 
 

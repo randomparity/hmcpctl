@@ -1017,7 +1017,16 @@ whoever created it, removing only what this run created. Its subtasks run in thr
 | `vmedia-boot` | as `vmedia-core` | the test partition was not powered on |
 
 A default or `all` run still dispatches subtasks 16 to 22 in order. Only `vmedia-core` can qualify a
-release. The former `vmedia` group is gone, and recovery still reads its files.
+release.
+
+The former `vmedia` group and the bare `scripts/live_vmedia.py` command are gone:
+
+| To do what `vmedia` did | Run |
+|---|---|
+| create, replace and delete a repository | `scripts/live_vmedia.py --repository` |
+| upload the ISO and round-trip a blank medium | `scripts/live_vmedia.py --core` |
+| boot from the ISO and list the mappings | `scripts/live_vmedia.py --boot` |
+| clean up after an old `test-results-vmedia.json` | recovery, then subtask 22 on that file, in the order given below for an interrupted run |
 
 - **Targets.** Subtask 16 confirms the VIOS and the test partition on the configured
   system before any write (#2525). With more than one VIOS, the volume group named by
@@ -1031,8 +1040,12 @@ release. The former `vmedia` group is gone, and recovery still reads its files.
   VIOS by hand; if a first run was refused, nothing was written.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
-  subtasks 17 and 22 delete it again. In `vmedia-core` and `vmedia-boot` it only reads. The
-  repository is the run's only when its own create returned PASS. This arm never resizes or deletes an existing
+  subtasks 17 and 22 delete it again. It reads that group once more right before the create, and
+  creates nothing when that read fails or shows a repository. In `vmedia-core` and `vmedia-boot` it only reads. The
+  repository is the run's only when its own create returned PASS. Do not let anything else create
+  a repository on the VIOS during the run: the HMC client reports success, and writes nothing, for
+  an empty one of the same size made between that read and the create, and the run would then
+  delete it. This arm never resizes or deletes an existing
   repository; its create and delete are then gaps that need a VIOS with none. Only the
   vdisk-resize arm grows a repository, and only when its operator setting authorizes it.
 - **Protected test partition.** When `LIVE_TEST_PROTECTED_LPAR_NAMES` lists the
@@ -1098,10 +1111,16 @@ may still have made a repository. The run then claims nothing, deletes nothing a
 volume group. Its `MANUAL RECOVERY REQUIRED` row and recovery's `media repository unconfirmed`
 name that group and the command that lists its media. The same happens when a run restores an
 earlier file that claims a repository, because subtask 16 did not create it in this run. An older
-file's claim is treated in this way too, so subtask 22 no longer deletes on it. Find out who made
-the repository, and delete it only if a run did. Then move aside every saved file that names the
-group: the run's own, `test-results-vmedia.json` and `test-results-round2.json`. The runner
-restores the first of them that exists.
+file's claim is treated in this way too, so subtask 22 no longer deletes on it. Do this by hand:
+
+1. List the media with `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>`,
+   and find out who made the repository. If no run did, keep it and go to step 3.
+2. If a run made it, delete each medium of the run with
+   `hmcpctl storage delete-media <VIOS> --vg <group> --name <medium> --system <system>`, and then the
+   repository with `hmcpctl storage delete-media-repo <VIOS> --vg <group> --system <system>`.
+3. Move aside every saved file that names the
+   group: the run's own, `test-results-vmedia.json` and `test-results-round2.json`. The runner
+   restores the first of them that exists.
 
 ### The vmedia-media-change arm
 

@@ -132,8 +132,10 @@ def _pending_note(state: RunState, why: str) -> str:
     artifacts = state.artifacts
     return (
         f"MANUAL RECOVERY REQUIRED: {why}. A repository in volume group "
-        f"{artifacts.vmedia_repo_pending} may be the run's, and nothing deletes it. When "
-        f"you know who made it, {_MOVE_ASIDE}. List its media first "
+        f"{artifacts.vmedia_repo_pending} may be the run's, and subtask 22 does not delete "
+        "it. Find out who made it. If a run of this arm did, delete its media and then the "
+        "repository by hand (storage delete-media, storage delete-media-repo). Then "
+        f"{_MOVE_ASIDE}. List its media first "
         f"(hmcpctl storage list-optical-media {shlex.quote(str(artifacts.vios_uuid))} --vg "
         f"{shlex.quote(str(artifacts.vmedia_repo_pending))} --system "
         f"{shlex.quote(state.config.system_name)})"
@@ -548,7 +550,9 @@ async def _create_vmedia_repository(
 ) -> str | None:
     """Create the repository in the configured group, which must have the space.
 
-    Returns the group once the repository was created and reads back.
+    Returns the group once the repository was created and reads back. The create passes
+    without a write when a repository of this size exists, so one wrong discovery read
+    could claim another's. A read of its own right before the create must show none too.
     """
     dependents = ("hmc_create_media_repository", "hmc_get_media_repository")
     group = resolve_configured_volume_group(state, 16, data, dependents)
@@ -564,8 +568,16 @@ async def _create_vmedia_repository(
                 f"insufficient free space: {free_mib} MiB < {repo_size_mib} MiB",
             )
         return None
+    create, before = dependents[0], "hmc_get_media_repository (before create)"
+    if not await _repository_reads(
+        client, state, 16, before, group.uuid, present=False
+    ):
+        state.skip(
+            16, create, "the read before the create did not show the group empty"
+        )
+        return None
     created = await _create_repository(
-        client, state, 16, "hmc_create_media_repository", group.uuid, repo_size_mib
+        client, state, 16, create, group.uuid, repo_size_mib
     )
     row = "hmc_get_media_repository (post-create)"
     reads = await _repository_reads(client, state, 16, row, group.uuid, present=True)
@@ -2207,7 +2219,7 @@ async def _remove_repository(
 def _kept_reason(state: RunState) -> str:
     """Why ST22 deletes no repository."""
     if state.artifacts.vmedia_repo_pending:
-        return _pending_note(state, "no create of the run returned success")
+        return _pending_note(state, "the run cannot show that it made the repository")
     return _CLAIM_KEPT if state.artifacts.vmedia_repo_created else _NOT_OWNED
 
 

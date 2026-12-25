@@ -41,7 +41,10 @@ new artifact that names a volume group whose repository may be the run's.
 | ST16 read every group, and the group of a restored claim holds a repository | cleared | set to that group |
 | ST16 read every group, and the group of a restored claim or pending mark holds none | cleared | cleared |
 
-- The run and recovery never delete a pending repository and never print a delete command for it.
+- The product's create returns PASS, and writes nothing, when a repository of the requested size
+  already exists. So ST16 reads the group once more right before its create, apart from the
+  discovery reads. When that read shows a repository or fails, ST16 creates and claims nothing.
+- The run and recovery never delete a pending repository and never print a complete delete command.
   They print the command that lists its media and tell the operator to find out who made it, and
   then to move aside every saved file that the runner may restore: the run's own,
   `test-results-vmedia.json` and `test-results-round2.json`.
@@ -49,7 +52,8 @@ new artifact that names a volume group whose repository may be the run's.
   before it records the group it found. So a claim never moves to a repository in another group. A claim that
   names no group becomes a pending mark on the first group that holds a repository.
 - A file saved before this change may hold a claim on a create that failed. When a run restores
-  it, the claim becomes a pending mark, so ST22 does not delete on it.
+  it, the claim becomes a pending mark, so ST22 does not delete on it. Its SKIP row and the guide
+  give the steps by hand.
 - ST17 deletes only a repository that it still claims. It stops at the first failed create or
   delete, and when it cannot confirm that the small repository is gone. The steps it did not reach
   are SKIP rows. When it stops with no claim it clears the volume group, so ST18 to ST20 skip.
@@ -131,10 +135,9 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
   - neither new group qualifies a release
 - Accepted failure classes
   - a killed process that saves no file: the guide gives the hand checks
-  - the product returns PASS, and writes nothing, when a repository of the requested size already
-    exists. ST16 has then just read that the VIOS has none, so it takes another writer, or a read
-    that wrongly showed nothing, to claim another's repository. A delete still refuses one that
-    holds media
+  - another writer creates an empty repository of the same size between the last read and the
+    create: the create returns PASS, and the run claims and deletes it. A delete still refuses one
+    that holds media
   - ST71's own interrupted power-on is not recorded: its behavior is out of scope, with no owner
   - another writer that replaces the run's repository with its own between two calls
   - a run refused before the VIOS is confirmed: recovery exits 2 although nothing was written
