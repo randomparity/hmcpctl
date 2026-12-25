@@ -40,6 +40,7 @@ from hmcpctl.errors import HMCError
 from ..capture import capture
 from . import storage
 from .vmedia import (
+    _EARLIER_MEDIUM,
     _NO_REPOSITORY,
     _NOT_ACTIVATED,
     _UNCONFIRMED,
@@ -65,10 +66,6 @@ _ROW = "vmedia media change"
 VTD_ROW = "vtd"
 _POST = "ViosSCSIMapping POST"
 _CAPTURES = Path("hmc-captures")
-_EARLIER_CAPTURE = (
-    "media from an earlier capture are still recorded; run subtask 22 and the "
-    "recovery check first"
-)
 
 Adapters = tuple[frozenset[str], frozenset[str]]
 
@@ -113,7 +110,7 @@ def _unready(state: RunState) -> str | None:
     if config.lp3_name in config.protected_lpar_names:
         return _protected_reason(config)
     if artifacts.vmedia_change_names:
-        return _EARLIER_CAPTURE
+        return _EARLIER_MEDIUM
     if state.hmc_config is None:
         return "no HMC configuration for the raw ViosSCSIMapping writes"
     return None

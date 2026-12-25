@@ -79,8 +79,8 @@ _REPOSITORY_EXISTS = (
 _NO_REPOSITORY = "no media repository resolved in ST16"
 _EARLIER_MEDIUM = (
     "a medium from an earlier invocation is still recorded; run the recovery check on "
-    "that run's results file and copy the file, then run subtask 22 on it "
-    "(live_test_runner.py 22 --results-file <file>) and the recovery check again"
+    "that run's results file, keep a copy as the run's record, then run subtask 22 on "
+    "the file (live_test_runner.py 22 --results-file <file>) and the recovery check again"
 )
 _UNCONFIRMED = "ST16 did not confirm the VIOS, the test partition and the repository"
 _TARGET_ROW = "vmedia targets"

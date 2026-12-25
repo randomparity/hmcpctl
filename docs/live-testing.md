@@ -996,10 +996,18 @@ removes an adapter. Subtask 22 unmounts any medium of this run's that is left fr
 test partition, deletes it once no mapping names it, and removes nothing else. A medium
 mapped to another partition stays, with a FAIL row.
 
-After an interrupted run, run recovery on its results file first, act on what it reports, and
-copy the file. Only then run `live_test_runner.py 22 --results-file <file>` and recovery
-again. Subtask 22 rewrites the file without the earlier rows, such as a power-on, so a CLEAN
-second result does not replace the first.
+After an interrupted run, work in this order, with recovery's findings acted on each time:
+
+```bash
+uv run --no-sync python scripts/live_test_recovery.py --results <file>
+cp <file> <copy outside the checkout>
+uv run --no-sync python scripts/live_test_runner.py 22 --results-file <file>
+uv run --no-sync python scripts/live_test_recovery.py --results <file>
+```
+
+Keep the copy as the run's record. Subtask 22 rewrites `<file>` without the earlier rows, such
+as a power-on, so `<file>` then records only the cleanup, and a CLEAN result for it does not
+replace the first result.
 
 ### The vmedia-media-change arm
 
