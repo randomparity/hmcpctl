@@ -64,15 +64,14 @@ for this system, VIOS and `N`. A write the runner rejected before sending it giv
   inventories equal the baseline.
 - **1:** the rows match and the current inventory differs from the baseline. The final read
   shows no difference that the current read lacks. If ST9 stopped early, the last readback,
-  the final read and the current read must also hold the same ports and the same groups. After
-  a port stop, the port must be off its original and none of the three reads may hold `N` or
-  `R`. After a group stop, they must hold `N` or `R`.
+  the final read and the current read must also agree. After a port stop they must hold the
+  same ports, with the port off its original, and none of the three may hold `N` or `R`. After
+  a group stop they must hold the same ports and groups, with `N` or `R` among the groups.
 - **2:** anything else. That includes a failed create that left nothing, and a removal whose
   reply was lost although the group is gone: ST9 did not prove its own cleanup.
 
-One rule for the port changes. The three reads had to agree on the ports; now they must agree
-on the groups too. A group of this run cannot exist after a port stop, so recovery names it and
-exits 2 whichever of the three reads shows it.
+A group of this run cannot exist after a port stop, so recovery names it and exits 2 whichever
+of the three reads shows it. Until now only the final read was checked.
 
 Findings from the current inventory, the `hmcl-*` scan and the other network checks are
 reported whatever the replay says.
@@ -88,8 +87,8 @@ set. A list or an object there raises `TypeError`, and the report is lost with e
   the message in `LparResidueInputs` so that `check_test_partition` reports it after its other
   checks. That gives exit 2 whatever else is found.
 
-This covers a file whose `config` and `artifacts` are objects, as the runner writes them. The
-unarmed-creation shortcuts, which can end in exit 0 before any check runs, still see the damaged
+The damage is looked for first, so it is reported even if the file's `config` or `artifacts` is
+not an object. The unarmed-creation shortcuts, which can end in exit 0 before any check runs, still see the damaged
 row and do not apply. `scripts/live_test_recovery.py` does not change.
 
 ## Failure model
@@ -99,8 +98,8 @@ row and do not apply. `scripts/live_test_recovery.py` does not change.
 - **At stake:** a false clean. Recovery sends only reads.
 - **Accepted:**
   - A group that changes and changes back between two reads is not seen.
-  - Another group or port that changes after ST9 stopped early gives exit 2, even if the
-    leftover is plain, because the reads do not agree. The finding is still printed.
+  - Another group or port that changes after ST9 stopped in its group steps gives exit 2, even
+    if the leftover is plain, because the reads do not agree. The finding is still printed.
   - After a proven removal, a group of this name in the current read alone gives exit 1, as
     any later change does.
   - A file with several consistent edits can pass.
