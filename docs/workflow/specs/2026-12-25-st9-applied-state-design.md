@@ -103,6 +103,9 @@ reordered or altered row in the part that is read gives no proven name, as today
     REST state are still checked on the verified system when a target is set.
   - `hmc_get_lpar` may omit the name, ID or state, as the target check already allows.
   - A run on the normal arm creates and deletes one more network than before.
+  - The unknown-UUID delete now runs when the run's adapter is gone, so the partition may have no
+    client Ethernet adapter. No capture shows how the HMC refuses it then. Another reply fails the
+    test and stops ST9. The hardware run (#2279) will show it.
   - Stops with a manual-recovery row where nothing was written, such as a contradictory baseline,
     keep the old text about a reversal.
 - **Covered elsewhere:** switch binding (#2505), release dispatch (#2395), interrupted runs
