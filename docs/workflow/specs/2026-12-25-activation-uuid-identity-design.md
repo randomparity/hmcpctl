@@ -82,11 +82,12 @@ Two controllers whose UUIDs differ only in case are one resource, and the packet
 refused. The digest still covers the raw bytes of the packet file, so changing the
 case of a letter makes a different packet that needs its own approval.
 
-**The packet selects, and the HMC's spelling is used.** `snapshot` reads the system
-by the packet's UUID, checks that the reply names the same system, and from then on
-uses the spelling in the reply. The boot target is looked up by key in the
-inventory. Its writes use the UUID found there. `pending` and `admit_boot_payloads`
-only read the target, and they use the packet's spelling.
+**The packet selects, and writes use the HMC's spelling.** `snapshot` reads the
+system by the packet's UUID and checks that the reply names the same system. Its
+inventory reads and the writes that name the system then use the spelling in the
+reply. The boot target is looked up by key in the inventory, and its writes use the
+UUID found there. `pending` and `admit_boot_payloads` only read. They use the
+packet's spelling for the system and the target.
 
 | Write | How it names the resource |
 |---|---|
@@ -127,9 +128,10 @@ step earlier. If the UUID in the system reply is not text, `snapshot` now raises
 `ValueError` instead of `AttributeError`.
 
 **Earlier results files.** Every packet and saved identity that this arm accepted
-before is still accepted, and the file format does not change. Recovery therefore
-reads earlier files. As before, it also requires the packet's commit to be the
-deployed one.
+before is still accepted, and the file format does not change, so `recover` accepts
+the contents of earlier files. As before, recovery first requires a clean checkout of
+the commit named in the packet. An earlier file is therefore recovered from its own
+commit.
 
 In `lpar_power.py`, `_create_cases` tries to create partition A a second time and
 checks that the name still belongs to A. That check now uses `same_resource`. The
@@ -161,7 +163,8 @@ seven storage-mapping rows move to #2382 unchanged, as the operator decided on
 
 1. A create case and both boot cases complete and recover, for an LPAR and for a
    VIOS, with a packet whose UUIDs are uppercase and with replies that change the
-   case of UUIDs and links at each session and after each write.
+   case of UUIDs and links at each session and after each write. Replies between two
+   writes share one spelling.
 2. A packet UUID that is missing or malformed, or two controllers with one key, is
    refused before the arm connects.
 3. If the system or a selected partition is missing, malformed or different in the
@@ -181,20 +184,23 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     the packet's commit, and offline CI.
 - Invariants and assets at stake
   - Each arm powers off and deletes only partitions its run created.
-  - The boot case writes only to the target its packet names, and restores it.
+  - The boot case writes only to the target its packet names. It restores the target
+    unless the state after the test write is unknown or has changed.
   - A case difference alone does not strand those partitions, except in the
-    profile link check named above.
+    profile link check named above and in the product's create check named below.
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
     refuses the run. Nothing exists yet to clean up.
   - A profile link whose case differs from the UUID in the profile list, which is
     a separate read, stops calibration and keeps the partitions, as today.
-  - `lpar_boot_start.py` first reads the system by the packet's spelling. Whether an
-    HMC accepts another case in a path is not tested here. If it does not, the read
-    fails before any write.
-  - After it creates a partition, the product's own check compares power controller
-    links with its inventory as text. No case with power controllers gets that far:
-    the arm refuses each one before the create, because it exceeds the request limits.
+  - `lpar_boot_start.py` reads the system and the boot target by the packet's
+    spelling. Whether an HMC accepts another case in a path is not tested here. If it
+    does not, a read fails before any write.
+  - When a create case sets a start option, the product checks the new partition in
+    `src/hmcpctl/operations/lpar/creation/start.py`. It compares the UUID in the list
+    reply with the UUID in the detail reply as text, and does the same for power
+    controllers. If their case differs, the run stops and keeps the partition, as
+    today. That file is outside this work, and no open issue owns the check.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
@@ -209,5 +215,6 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   and `guard` before each write except two: the first ownership stamp, which the
   inline checks in `_create_fixture` cover, and deleting the run's own finished
   jobs, which the job identity check covers. In `lpar_boot_start.py`, `admit` checks
-  the targets, and the packet's approval is checked again before each write.
+  the packet's targets, `fixture` and the ownership marker identify the partition to
+  delete, and the packet's approval is checked again before each write.
 - Out of scope: a forged results file, which the operator owns.
