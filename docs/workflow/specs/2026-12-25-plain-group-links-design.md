@@ -37,8 +37,8 @@ an expected path still fails on it. `check_links` still checks the decoded path.
 - Accepted: a storage command stops on a damaged link that it used to accept. After a write, the
   reader's existing error says to reconcile. No such link has been seen from an HMC.
 - Accepted: opted-out callers still accept a damaged link.
-- Covered elsewhere: VIOS readers with own parsing (#2531), UUID migration (#2382, #2383),
-  hardware runs (#2279).
+- Covered elsewhere: three VIOS readers with own parsing (#2531), UUID migration (#2382,
+  #2383), hardware runs (#2279).
 
 ## Success
 

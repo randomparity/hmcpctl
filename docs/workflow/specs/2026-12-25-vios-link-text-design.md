@@ -39,7 +39,8 @@ design now names this issue as the owner of the three readers.
 
 1. The three readers refuse a tab, newline, carriage return, space or other non-printable
    character in the link, with their present failure types.
-2. For a mapping create or an optical unload with such a link, no POST or VIOS command is sent.
+2. A mapping create with such a system link sends no POST. An optical unload with such a system
+   or disk link sends no VIOS command.
 3. Path-only and `https` links, and a mapping without a `VirtualDisk` link, work as before.
 4. A volume group feed with such a character in its `first` or `last` link is refused.
 
@@ -49,6 +50,6 @@ design now names this issue as the owner of the three readers.
   (system and disk link, no command) and `test_mapping_inventory.py` (disk link), all in
   `tests/storage`. Red before the change: a tab, newline or carriage return is accepted.
 - `focused-test`, 3: existing tests in the same files, plus a path-only system link.
-- `focused-test`, 4: `test_guarded_inventory.py`. It passes before the change; it is red when the
-  `plain=plain` argument of the `first` and `last` check is removed.
+- `focused-test`, 4: `test_guarded_inventory.py`. It passes before the change. A tab, newline
+  or carriage return is red when the `first` and `last` check uses `plain=False`.
 - `task-test-not-applicable`, the #2511 design entry: prose that no program reads.
