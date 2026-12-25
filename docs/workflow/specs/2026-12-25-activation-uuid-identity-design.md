@@ -9,7 +9,7 @@ another resource. The arms then stop before cleanup and leave partitions behind.
 UUID rules, so this work needs no new decision record.
 
 The operator split #2380 into four pull requests, in this order. This design
-covers all four. The first section below is complete for #2518. The later pieces
+covers all four. The sections for #2518 and #2519 are complete. The later pieces
 confirm their own sites against the rules here.
 
 | Issue | Files under `scripts/live_test/arms/` | Rows |
@@ -66,16 +66,78 @@ approved exclusions leave profile links out of #2518, and no open issue owns thi
 check today. If only letter case differs there, the run stops before teardown and
 keeps its two partitions.
 
-One exception type changes. If both saved partition UUIDs are null, recovery now
-raises `TypeError`, as it already did for one, instead of `ValueError`.
+Damaged values can change the exception type. Where a saved UUID or a parent link
+is not text, a check may now raise `TypeError` instead of `ValueError`, or the
+reverse. It still refuses.
+
+## #2519: boot and start settings
+
+`lpar_boot_start.py` reads a packet that names a system, up to two power
+controllers or one boot target, and runs one case. A create case makes one
+partition and deletes it. A boot case writes a boot order and restores it.
+`recover` checks a finished run without writing.
+
+**Packet.** The system, controller and boot target UUIDs may use any letter case.
+Two controllers whose UUIDs differ only in case are one resource, and the packet is
+refused. The digest still covers the raw bytes of the packet file, so changing the
+case of a letter makes a different packet that needs its own approval.
+
+**The packet selects, and the HMC's spelling is used.** `snapshot` reads the system
+by the packet's UUID, checks that the reply names the same system, and from then on
+uses the spelling in the reply. The boot target is looked up by key in the
+inventory. Its writes use the UUID found there. `pending` and `admit_boot_payloads`
+only read the target, and they use the packet's spelling.
+
+| Write | How it names the resource |
+|---|---|
+| Create over REST | The system UUID as the HMC spelled it in the latest `snapshot` |
+| Create over SSH | System and partition names |
+| Ownership stamp | System and partition names |
+| Delete | The new partition's UUID in lowercase |
+| Boot test and restore, LPAR | The target's UUID in lowercase |
+| Boot test and restore, VIOS | System name and partition number |
+
+The lowercase partition UUIDs come from `lpar_serial_adapter.py`, which #2383 owns.
+They are what this arm sends today.
+
+**Comparisons.** The arm compares more than the inventory in
+`scripts/resource_uuid_sites.tsv` lists, so this piece covers these too:
+
+- `_request` compares the path of each REST write to a resource with the paths
+  allowed for the current step. Both sides use keys.
+- `admit` compares a controller's or boot target's whole identity with the
+  inventory.
+- `execute`, `fixture`, `stamp_fixture` and `recover` compare whole partition,
+  profile and system records from different moments. A change of case between two
+  replies would stop the run after its first write.
+- `complete_feed` compares links in a list reply with the requested path. The
+  helper in `packets.py` compares text, so the arm gives it a copy with keys.
+- `verify_start_snapshot` passes the power controllers and their links to product
+  code that compares text. The arm gives it keys for both.
+
+The record comparisons use a private `_folded`, as in #2518. It copies a record with
+keys in place of the UUIDs in `uuid`, `PartitionUUID`, `AtomID` and `href` values,
+and leaves other text alone. The copies are only compared.
+
+**Refusals.** `uuid.UUID` also accepted braces, `urn:uuid:` and missing hyphens. The
+packet and saved identity checks refused those forms already, because they also
+required the lowercase form with hyphens. For a profile ID from the HMC, the next
+step, the read of that profile, refused them. The arm now refuses them itself, one
+step earlier. If the UUID in the system reply is not text, `snapshot` now raises
+`ValueError` instead of `AttributeError`.
+
+**Earlier results files.** Every packet and saved identity that this arm accepted
+before is still accepted, and the file format does not change. Recovery therefore
+reads earlier files. As before, it also requires the packet's commit to be the
+deployed one.
+
+In `lpar_power.py`, `_create_cases` tries to create partition A a second time and
+checks that the name still belongs to A. That check now uses `same_resource`. The
+seven storage-mapping rows move to #2382 unchanged, as the operator decided on
+2026-12-25.
 
 ## Later pieces
 
-- **#2519.** The operator decided on 2026-12-25 that the seven storage-mapping
-  rows of `lpar_power.py` (`_complete_mapping_proof`, `_decommission_cases`,
-  `_mapped`) move to #2382, and that `lpar_boot_start.py` accepts packet UUIDs in
-  any letter case. Its partition UUIDs arrive in lowercase from
-  `lpar_serial_adapter.py`, which #2383 owns, so that spelling stays on the wire.
 - **#2520.** `partition_profiles.py` also compares UUIDs as text in `_baseline`,
   `_check_fresh_save` and `_read_identity`, which the inventory does not list.
   The piece covers them. Recovery must still accept files from earlier runs.
@@ -95,6 +157,18 @@ raises `TypeError`, as it already did for one, instead of `ValueError`.
 4. Exactly the 29 rows leave `scripts/resource_uuid_sites.tsv`, and `just static`
    passes.
 
+## Success of #2519
+
+1. A create case and both boot cases complete and recover, for an LPAR and for a
+   VIOS, with a packet whose UUIDs are uppercase and with replies that change the
+   case of UUIDs and links at each session and after each write.
+2. A packet UUID that is missing or malformed, or two controllers with one key, is
+   refused before the arm connects.
+3. If the system or a selected partition is missing, malformed or different in the
+   inventory, the arm makes no write.
+4. Exactly 16 rows leave `scripts/resource_uuid_sites.tsv`, seven rows name #2382,
+   and `just static` passes.
+
 ## Global constraints
 
 Python >=3.11, existing dependencies, offline tests only. Reuse
@@ -106,7 +180,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   - An operator running the named arm or its recovery from a clean checkout of
     the packet's commit, and offline CI.
 - Invariants and assets at stake
-  - The arm powers off and deletes only partitions this run created.
+  - Each arm powers off and deletes only partitions its run created.
+  - The boot case writes only to the target its packet names, and restores it.
   - A case difference alone does not strand those partitions, except in the
     profile link check named above.
 - Accepted failure classes
@@ -114,6 +189,12 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     refuses the run. Nothing exists yet to clean up.
   - A profile link whose case differs from the UUID in the profile list, which is
     a separate read, stops calibration and keeps the partitions, as today.
+  - `lpar_boot_start.py` first reads the system by the packet's spelling. Whether an
+    HMC accepts another case in a path is not tested here. If it does not, the read
+    fails before any write.
+  - After it creates a partition, the product's own check compares power controller
+    links with its inventory as text. No case with power controllers gets that far:
+    the arm refuses each one before the create, because it exceeds the request limits.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
@@ -127,5 +208,6 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
 - Controls: the shared validator, the existing ownership stamp and name checks,
   and `guard` before each write except two: the first ownership stamp, which the
   inline checks in `_create_fixture` cover, and deleting the run's own finished
-  jobs, which the job identity check covers.
+  jobs, which the job identity check covers. In `lpar_boot_start.py`, `admit` checks
+  the targets, and the packet's approval is checked again before each write.
 - Out of scope: a forged results file, which the operator owns.
