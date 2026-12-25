@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import sys
 from pathlib import Path
@@ -9,11 +11,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from hmcpctl.operations.lpar.assignments import LparPcieWorkflowResult
 
 LIVE_TEST_ROOT = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(LIVE_TEST_ROOT))
+import live_test_recovery  # noqa: E402
+from live_test import runner  # noqa: E402
 from live_test.arms import dedicated_pcie  # noqa: E402
 from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
@@ -2056,7 +2061,6 @@ async def test_io_slots_scenario_skips_without_two_selectable_spares(
 # ---------------------------------------------------------------------------
 
 _SLOT_ETH = "21010030"
-_ARM = dedicated_pcie._DedicatedConfig("sys-one", "live-", "default_profile", None)
 
 
 def _dedicated_listing(owner: str = "") -> dict[str, Any]:
@@ -2156,7 +2160,7 @@ async def _read_inventory(
     state = ScenarioState(responses)
     data = _dedicated_listing() if listing is None else listing
     dedicated_pcie.record_dedicated_listing(state, "PASS", data)
-    await dedicated_pcie.record_inventory_reads(None, state, _ARM, data)
+    await dedicated_pcie.record_inventory_reads(None, state, "sys-one", data)
     return state
 
 
@@ -2733,3 +2737,262 @@ async def test_fixture_text_result_preserves_identity_and_ownership(monkeypatch)
     assert "parsed from response text" in stamp[3]
     assert baseline is not None and baseline[2] == "PASS"
     assert uuid in baseline[3]
+
+
+# ---------------------------------------------------------------------------
+# The release's read-only route — group `dedicated-core` (#2483)
+# ---------------------------------------------------------------------------
+
+
+class _ServedInventory:
+    """The served tools of `_inventory_world`, refusing any call that could write."""
+
+    def __init__(self, world: dict[str, Any], owner: str = "") -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._world = {
+            "hmc_list_dedicated_pcie_slots": lambda _k, _n: _dedicated_listing(owner),
+            **world,
+        }
+
+    async def call_tool(self, tool: str, arguments: dict[str, Any]) -> Any:
+        self.calls.append((tool, arguments))
+        answer = self._world[tool](arguments, 0)
+        if isinstance(answer, CallFailure):
+            raise ToolError(answer.message)
+        return SimpleNamespace(data=answer)
+
+
+async def collect_core_inventory(
+    faults: dict[str, Any] | None = None, owner: str = ""
+) -> tuple[RunState, _ServedInventory]:
+    """Run the real route; `test_hardware_matrix.py` uses its records too."""
+    state = RunState(config=LiveTestConfig(**_CONFIG), group=dedicated_pcie.CORE_GROUP)
+    served = _ServedInventory(_inventory_world() | (faults or {}), owner)
+    await dedicated_pcie.collect_adapter_inventory(served, state)  # type: ignore[arg-type]
+    return state, served
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_reads_every_listing_with_no_spare_slot() -> None:
+    """Every slot is owned, so the slot-changing arm would have nothing to use."""
+    state, served = await collect_core_inventory(owner="vios-1")
+
+    assert [(row["subtask"], row["status"]) for row in state.results] == [
+        (29, "PASS")
+    ] * 6
+    assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
+    assert [o["observation"]["result"] for o in state.observations] == ["passed"] * 6
+    assert served.calls[0] == (
+        "hmc_list_dedicated_pcie_slots",
+        {"system_name_or_uuid": "sys-one"},
+    )
+    assert [k["cmd"] for t, k in served.calls if t == "hmc_run_command"] == [
+        "lshwres -r virtualio --rsubtype vnic --level lpar -m sys-one -F lpar_name"
+    ]
+    artifacts = vars(state.artifacts)
+    assert not [
+        name for name in artifacts if name.startswith("pcie_") and artifacts[name]
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "hmc_list_dedicated_pcie_slots",
+        "hmc_list_io_slots",
+        "hmc_list_sriov_adapters",
+        "hmc_list_sriov_physical_ports",
+        "hmc_list_sriov_logical_ports",
+        "hmc_run_command",
+        "hmc_list_vnics",
+    ],
+)
+async def test_core_inventory_fails_an_unreadable_listing(tool: str) -> None:
+    state, _ = await collect_core_inventory({tool: lambda _k, _n: _CONNECTION_LOST})
+
+    assert "FAIL" in {row["status"] for row in state.results}
+    assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_cannot_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later edit that adds a write to the shared reads fails before the server."""
+    outcomes = []
+
+    async def writes(client: Any, state: RunState, system_name: str, _data: object):
+        for tool, arguments in (
+            ("hmc_assign_dedicated_pcie_slot", {"system_name_or_uuid": system_name}),
+            ("hmc_run_command", {"cmd": "chhwres -r io -m sys-one -o a"}),
+        ):
+            outcomes.append(await state.call(client, tool, **arguments))
+
+    monkeypatch.setattr(dedicated_pcie, "record_inventory_reads", writes)
+    _, served = await collect_core_inventory()
+
+    assert [tool for tool, _ in served.calls] == ["hmc_list_dedicated_pcie_slots"]
+    assert [status for status, _ in outcomes] == ["FAIL", "FAIL"]
+    assert all("may not call" in failure.message for _, failure in outcomes)
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_without_a_system_skips_and_reads_nothing() -> None:
+    state = RunState(config=LiveTestConfig(), group=dedicated_pcie.CORE_GROUP)
+    await dedicated_pcie.collect_adapter_inventory(None, state)  # type: ignore[arg-type]
+
+    assert [(row["subtask"], row["status"]) for row in state.results] == [(29, "SKIP")]
+    assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
+
+
+def test_core_inventory_requires_its_group_and_fresh_reserved_outputs(
+    tmp_path: Path,
+) -> None:
+    group, result = dedicated_pcie.CORE_GROUP, tmp_path / dedicated_pcie.CORE_RESULT
+    assert runner._prepare_selection(None, group, str(result)) == ([29], [])
+    for task, selected, path in (
+        (29, None, tmp_path / "other.json"),
+        (24, group, result),
+        (None, "dedicated", result),
+        (None, group, tmp_path / "other.json"),
+    ):
+        with pytest.raises(ValueError):
+            runner._prepare_selection(task, selected, str(path))
+    result.with_name("test-results-dedicated-core-observations.json").write_text("{}")
+    with pytest.raises(ValueError, match="fresh"):
+        runner._prepare_selection(None, group, str(result))
+
+
+# ---------------------------------------------------------------------------
+# Recovery tells a read-only run from a slot-changing one (#2483)
+# ---------------------------------------------------------------------------
+
+_MARKED = {
+    "pcie_run_marker": "x",
+    "pcie_fixture_lpar": "live-x",
+    "pcie_drc_index": _DRC,
+    "pcie_baseline_io_slots": "none",
+}
+_UNMARKED = dict.fromkeys(_MARKED)
+_INVENTORY_ROW = {"subtask": 29, "tool": "hmc_list_io_slots", "status": "PASS"}
+_STOPPED = {"subtask": 29, "tool": "dedicated slot selection", "status": "SKIP"}
+_SELECTED = _STOPPED | {"status": "PASS"}
+_CREATED = {"subtask": 30, "tool": "hmc_create_lpar (fixture)", "status": "PASS"}
+
+
+def _recover(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    group: Any,
+    subtasks: list[Any],
+    rows: Any,
+    artifacts: dict[str, Any] = _UNMARKED,
+    *,
+    partial: bool = False,
+) -> int:
+    """Recover a saved file; only one that names its fixture may reach the HMC."""
+
+    async def stranded(_checks: Any, *, users: bool) -> list[Any]:
+        return [live_test_recovery.Finding("stranded slot", "still owned", "free it")]
+
+    def bootstrap() -> object:
+        assert artifacts["pcie_run_marker"] and artifacts["pcie_fixture_lpar"]
+        return object()
+
+    monkeypatch.setattr(runner, "_bootstrap_config", bootstrap)
+    monkeypatch.setattr(live_test_recovery, "_run_checks", stranded)
+    path = tmp_path / "saved.json"
+    document = {
+        "run": {"group": group, "subtasks": subtasks, "partial": partial},
+        "config": {"dedicated_pcie_system_name": "sys-one"},
+        "artifacts": artifacts,
+        "results": rows,
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return live_test_recovery.main(["--results", str(path)])
+
+
+def test_a_core_inventory_run_recovers_clean_without_the_hmc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state, _ = asyncio.run(collect_core_inventory())
+    rows = plain_data(state.results)
+    args = (monkeypatch, tmp_path, "dedicated-core", [29], rows)
+    assert _recover(*args) == 0
+    assert _recover(*args, partial=True) == 2
+
+
+@pytest.mark.parametrize(
+    ("group", "subtasks", "rows", "artifacts"),
+    [
+        # A slot-changing file relabelled as the read-only route, in whole or in part.
+        ("dedicated-core", [29], [_INVENTORY_ROW, _SELECTED], _UNMARKED),
+        ("dedicated-core", [29], [_CREATED], _UNMARKED),
+        ("dedicated-core", [29], [_INVENTORY_ROW], _UNMARKED | {"pcie_drc_index": "1"}),
+        ("dedicated-core", [24], [_INVENTORY_ROW], _UNMARKED),
+        ("dedicated", [29], [_INVENTORY_ROW], _UNMARKED),
+        ("dedicated-core", [29], [], _UNMARKED),
+        ("dedicated-core", [29], ["row"], _UNMARKED),
+        # A slot-changing file that lost its markers, or some of them.
+        ("dedicated", [24], [_SELECTED], _UNMARKED),
+        ("bare-cec", [25], [_STOPPED, _CREATED], _UNMARKED),
+        ("dedicated", [], [_SELECTED], _UNMARKED),
+        ("dedicated", [24], None, _UNMARKED),
+        ("dedicated", [24], [_INVENTORY_ROW], _MARKED | {"pcie_run_marker": None}),
+        ("dedicated", [24], [_INVENTORY_ROW], _MARKED | {"pcie_fixture_lpar": None}),
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_drc_index": None}),
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_drc_index": ""}),
+        # A list or an object where the group or a row label belongs.
+        ([], [24], [_STOPPED], _UNMARKED),
+        ({}, [24], [_SELECTED], _MARKED),
+        ([], [29], [_INVENTORY_ROW], _UNMARKED),
+        ("dedicated", [24], [_STOPPED | {"subtask": []}], _UNMARKED),
+        ("dedicated", [24], [_SELECTED | {"subtask": {}}], _MARKED),
+        ("bare-cec", [25], [_SELECTED | {"tool": []}], _MARKED),
+        ("dedicated-core", [29], [_INVENTORY_ROW | {"subtask": []}], _UNMARKED),
+        ("dedicated-core", [29], [_INVENTORY_ROW | {"tool": {}}], _UNMARKED),
+    ],
+)
+def test_a_damaged_slot_file_is_never_clean(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    group: Any,
+    subtasks: list[int],
+    rows: Any,
+    artifacts: dict[str, Any],
+) -> None:
+    assert _recover(monkeypatch, tmp_path, group, subtasks, rows, artifacts) == 2
+    output = capsys.readouterr().out
+    assert "check the system by hand" in output
+    # A file that still names its fixture has its other checks run and reported.
+    named = artifacts["pcie_run_marker"] and artifacts["pcie_fixture_lpar"]
+    assert ("still owned" in output) == bool(named)
+
+
+@pytest.mark.parametrize(
+    ("group", "subtasks", "rows", "artifacts", "status"),
+    [
+        # A run that stopped before it selected a slot, and one before its baseline.
+        ("dedicated", [24], [_INVENTORY_ROW, _STOPPED], _UNMARKED, 0),
+        ("bare-cec", [25], [_STOPPED], _UNMARKED, 0),
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_baseline_io_slots": None}, 1),
+        # Another arm's file is not judged here, whatever its group holds.
+        ([], [2], [{"subtask": 2, "tool": [], "status": "PASS"}], _UNMARKED, 0),
+        # A damaged dispatch entry leaves the whole dispatch unknown.
+        ("dedicated", [24, []], [_STOPPED], _UNMARKED, 2),
+    ],
+)
+def test_other_files_keep_their_recovery_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    group: Any,
+    subtasks: list[Any],
+    rows: Any,
+    artifacts: dict[str, Any],
+    status: int,
+) -> None:
+    assert _recover(monkeypatch, tmp_path, group, subtasks, rows, artifacts) == status
+    captured = capsys.readouterr()
+    assert "check the system by hand" not in captured.out
+    assert ("records no run.subtasks" in captured.err) == (status == 2)

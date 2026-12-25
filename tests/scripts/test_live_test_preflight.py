@@ -271,6 +271,37 @@ def test_the_dedicated_verdict_names_system_prefix_and_slot(
     assert "RUNNABLE" in output
 
 
+@pytest.mark.parametrize("system", ["sys-R1", "sys-example", ""])
+def test_the_inventory_route_needs_only_its_system_and_changes_nothing(
+    workspace, monkeypatch, capsys, system
+):
+    text = _env_text(LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME=system)
+    (workspace / ".env").write_text(text, encoding="utf-8")
+    _credentials(monkeypatch)
+    # The common system name is still the template's; this route does not use it.
+    fictional = {"system_name": "LIVE_TEST_SYSTEM_NAME"}
+    if system == "sys-example":
+        fictional["dedicated_pcie_system_name"] = "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME"
+    monkeypatch.setattr(
+        preflight.live_config.LiveTestConfig,
+        "fictional_template_keys",
+        lambda _self: fictional,
+    )
+
+    status = preflight.main(["--group", "dedicated-core", "--skip-hardware"])
+
+    output = capsys.readouterr().out
+    if not system:
+        assert status == 0 and "SKIP" in output and "must be set" in output
+        return
+    if system == "sys-example":
+        assert status == 1 and "replace fictional template values" in output
+        assert "LIVE_TEST_SYSTEM_NAME" not in output
+        return
+    assert status == 0
+    assert "nothing: read-only adapter inventory of managed system sys-R1" in output
+
+
 def test_core_round2_verdict_names_only_release_changes(workspace, monkeypatch, capsys):
     (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
     _credentials(monkeypatch)

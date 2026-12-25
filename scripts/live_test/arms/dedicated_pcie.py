@@ -8,6 +8,8 @@ ADR 0053/0166 admission remains exact: HMC V10R3 M1060 and model 8375-42A.
 Configuration comes from the authoritative ADR 0115 .env, with no arbitrary
 system fallback. Missing configuration or unsupported hardware produces SKIP.
 Cleanup failure records manual-recovery evidence and stops further mutations.
+
+`collect_adapter_inventory` (subtask 29) is the release's read-only route.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp import Client
 
@@ -42,6 +44,7 @@ from hmcpctl.ssh.profiles import (
 )
 from hmcpctl.ssh.transport import HMCCLIError
 
+from ..inventory import ReadOnlyClient
 from ..observation import (
     Assertion,
     CallFailure,
@@ -450,6 +453,30 @@ async def _auto_select_slot(
 # ---------------------------------------------------------------------------
 
 _INVENTORY_SCENARIO = "st29-pcie-inventory"
+#: The read-only release route (#2483). Its subtask is its own, so a saved run says
+#: whether it could have changed a slot.
+CORE_GROUP = "dedicated-core"
+INVENTORY_SUBTASK = 29
+CORE_TASKS = (INVENTORY_SUBTASK,)
+CORE_RESULT = f"test-results-{CORE_GROUP}.json"
+_INVENTORY_NOT_CONFIGURED = "adapter inventory configuration"
+#: Every row label the route can write. Recovery refuses a file with any other.
+INVENTORY_ROWS = frozenset(
+    {
+        _INVENTORY_NOT_CONFIGURED,
+        "hmc_list_dedicated_pcie_slots (inventory)",
+        "hmc_list_io_slots",
+        "hmc_list_sriov_adapters",
+        "hmc_list_sriov_adapters (empty)",
+        "SR-IOV port inventory",
+        "hmc_list_sriov_physical_ports",
+        "hmc_list_sriov_logical_ports",
+        "hmc_list_sriov_logical_ports (empty)",
+        "vNIC discovery",
+        "hmc_list_vnics",
+        "hmc_list_vnics (empty)",
+    }
+)
 _READ_FAILED = [Assertion("read-succeeded", False)]
 #: The `pci_class` the `eth` filter of `hmc_list_io_slots` selects (V10R3 default listing).
 _ETH_PCI_CLASS = "0200"
@@ -525,7 +552,7 @@ def record_dedicated_listing(state: RunState, status: str, data: object) -> None
 
 
 async def record_inventory_reads(
-    client: Client, state: RunState, arm: _DedicatedConfig, dedicated: object
+    client: Client, state: RunState, system_name: str, dedicated: object
 ) -> None:
     """Observe the read-only PCIe, SR-IOV and vNIC inventory; never gates the arm.
 
@@ -533,18 +560,22 @@ async def record_inventory_reads(
     read; a failed or unexpected answer is recorded as a failed observation.
     """
     print("\n=== ST29: PCIe, SR-IOV and vNIC inventory reads (issue #630) ===")
-    await _record_io_slots(client, state, arm, _listed_items("PASS", dedicated) or [])
-    adapter_id = await _record_sriov_adapters(client, state, arm)
+    await _record_io_slots(
+        client, state, system_name, _listed_items("PASS", dedicated) or []
+    )
+    adapter_id = await _record_sriov_adapters(client, state, system_name)
     if adapter_id is _UNREAD:
         _skip_sriov_reads(state, "the adapter listing could not be read")
     elif not isinstance(adapter_id, str):
         _skip_sriov_reads(state, "no adapter in SR-IOV mode is listed (gap)")
-    elif ports := await _record_sriov_physical_ports(client, state, arm, adapter_id):
-        await _record_sriov_logical_ports(client, state, arm, adapter_id, ports)
+    elif ports := await _record_sriov_physical_ports(
+        client, state, system_name, adapter_id
+    ):
+        await _record_sriov_logical_ports(client, state, system_name, adapter_id, ports)
     else:
         # A logical port is checked against its listed parent, so none can be here.
         _skip_sriov_reads(state, "no physical port was read", "logical-port read")
-    await _record_vnics(client, state, arm)
+    await _record_vnics(client, state, system_name)
 
 
 #: What `_record_sriov_adapters` returns when the adapter listing was not read.
@@ -560,19 +591,17 @@ def _skip_sriov_reads(
 async def _record_io_slots(
     client: Client,
     state: RunState,
-    arm: _DedicatedConfig,
+    system_name: str,
     dedicated: list[dict[str, Any]],
 ) -> None:
     rows = _rows(
-        *await state.call(
-            client, "hmc_list_io_slots", system_name_or_uuid=arm.system_name
-        )
+        *await state.call(client, "hmc_list_io_slots", system_name_or_uuid=system_name)
     )
     eth = _rows(
         *await state.call(
             client,
             "hmc_list_io_slots",
-            system_name_or_uuid=arm.system_name,
+            system_name_or_uuid=system_name,
             pci_class="eth",
         )
     )
@@ -608,14 +637,14 @@ async def _record_io_slots(
 
 
 async def _record_sriov_adapters(
-    client: Client, state: RunState, arm: _DedicatedConfig
+    client: Client, state: RunState, system_name: str
 ) -> object:
     """Record the adapter listing; return the first SR-IOV-mode adapter's ID.
 
     None when no adapter is in SR-IOV mode, `_UNREAD` when the listing was not read.
     """
     status, data = await state.call(
-        client, "hmc_list_sriov_adapters", system_name_or_uuid=arm.system_name
+        client, "hmc_list_sriov_adapters", system_name_or_uuid=system_name
     )
     items = _listed_items(status, data)
     if items == []:
@@ -635,7 +664,7 @@ async def _record_sriov_adapters(
             *await state.call(
                 client,
                 "hmc_list_sriov_adapters",
-                system_name_or_uuid=arm.system_name,
+                system_name_or_uuid=system_name,
                 adapter_id=str(adapter_id),
             )
         )
@@ -679,13 +708,13 @@ async def _record_sriov_adapters(
 
 
 async def _record_sriov_physical_ports(
-    client: Client, state: RunState, arm: _DedicatedConfig, adapter_id: str
+    client: Client, state: RunState, system_name: str, adapter_id: str
 ) -> set[str]:
     """Record the adapter's physical ports; return the port IDs read."""
     status, data = await state.call(
         client,
         "hmc_list_sriov_physical_ports",
-        system_name_or_uuid=arm.system_name,
+        system_name_or_uuid=system_name,
         adapter_id=str(adapter_id),
     )
     items = _listed_items(status, data)
@@ -694,7 +723,7 @@ async def _record_sriov_physical_ports(
         # The negative: the inventory refuses a port read with no adapter selector.
         # A transport failure is not that refusal, so the message decides.
         _, bare = await state.call(
-            client, "hmc_list_sriov_physical_ports", system_name_or_uuid=arm.system_name
+            client, "hmc_list_sriov_physical_ports", system_name_or_uuid=system_name
         )
         refused = (
             isinstance(bare, CallFailure) and "adapter_id is required" in bare.message
@@ -741,14 +770,14 @@ def _logical_port_bounded(item: dict[str, Any]) -> bool:
 async def _record_sriov_logical_ports(
     client: Client,
     state: RunState,
-    arm: _DedicatedConfig,
+    system_name: str,
     adapter_id: str,
     ports: set[str],
 ) -> None:
     status, data = await state.call(
         client,
         "hmc_list_sriov_logical_ports",
-        system_name_or_uuid=arm.system_name,
+        system_name_or_uuid=system_name,
         adapter_id=str(adapter_id),
     )
     items = _listed_items(status, data)
@@ -789,10 +818,10 @@ def _vnic_command(system_name: str) -> str:
     )
 
 
-async def _record_vnics(client: Client, state: RunState, arm: _DedicatedConfig) -> None:
+async def _record_vnics(client: Client, state: RunState, system_name: str) -> None:
     """Read the vNICs of the first partition the system lists one for."""
     status, data = await state.call(
-        client, "hmc_run_command", cmd=_vnic_command(arm.system_name)
+        client, "hmc_run_command", cmd=_vnic_command(system_name)
     )
     names = (
         [
@@ -814,7 +843,7 @@ async def _record_vnics(client: Client, state: RunState, arm: _DedicatedConfig) 
     status, data = await state.call(
         client,
         "hmc_list_vnics",
-        system_name_or_uuid=arm.system_name,
+        system_name_or_uuid=system_name,
         lpar_name_or_uuid=lpar_name,
     )
     rows = _rows(status, data)
@@ -839,6 +868,33 @@ async def _record_vnics(client: Client, state: RunState, arm: _DedicatedConfig) 
         cleanup="not-required",
         data=data if rows is None else f"{len(rows)} vNIC(s)",
     )
+
+
+def inventory_system(live: LiveTestConfig) -> str | None:
+    """The system the release inventory reads; never a fallback to another one."""
+    return live.dedicated_pcie_system_name.strip() or None
+
+
+async def collect_adapter_inventory(client: Client, state: RunState) -> None:
+    """Run the ST29 reads for a release: no slot, partition or profile is touched.
+
+    `ReadOnlyClient` refuses every other call. The slot arm's release and model check
+    is not applied: it protects raw profile writes, and this route makes none.
+    """
+    system_name = inventory_system(state.config)
+    if system_name is None:
+        state.skip(
+            INVENTORY_SUBTASK,
+            _INVENTORY_NOT_CONFIGURED,
+            "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME is not set",
+        )
+        return
+    reads = cast("Client", ReadOnlyClient(client, _vnic_command(system_name)))
+    status, data = await state.call(
+        reads, "hmc_list_dedicated_pcie_slots", system_name_or_uuid=system_name
+    )
+    record_dedicated_listing(state, status, data)
+    await record_inventory_reads(reads, state, system_name, data)
 
 
 async def capture_dedicated_baseline(
@@ -886,7 +942,7 @@ async def capture_dedicated_baseline(
         )
         return None
     if inventory:
-        await record_inventory_reads(client, state, arm, data)
+        await record_inventory_reads(client, state, arm.system_name, data)
     # No `capability == "capability-unavailable"` branch: `list_dedicated_slots`
     # returns the literal "available" unconditionally, so such a branch could
     # never execute and would advertise a SKIP path that does not exist. A
