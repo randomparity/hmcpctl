@@ -12,6 +12,9 @@ The arm removes only media this run created: each name carries a per-run tag and
 is stored in the run's artifacts before the call that creates it. It never
 removes an adapter: any adapter or mapping a round trip leaves different from its
 baseline is a manual-recovery row.
+
+The release route, group `vmedia-core` (#2526), uses a repository that already exists and
+never writes one, a boot order or a power state.
 """
 
 from __future__ import annotations
@@ -57,6 +60,12 @@ if TYPE_CHECKING:
     from live_test.config import LiveTestConfig
     from live_test.runner import RunState
 
+
+GROUP = "vmedia"
+#: The release route: ST16's discovery, the upload, the blank medium and their cleanup.
+CORE_GROUP = "vmedia-core"
+CORE_RESULT = "test-results-vmedia-core.json"
+CORE_TASKS = (16, 18, 19, 22)
 
 REPOSITORY_SCENARIO = "st16-repository-read"
 UPLOAD_SCENARIO = "st18-iso-upload"
@@ -123,6 +132,15 @@ def _no_iso_reason(config: LiveTestConfig) -> str:
         f"no ISO at LIVE_TEST_ISO_PATH ({config.iso_path}); the arm never fetches "
         "media (gap)"
     )
+
+
+def core_refusal(config: LiveTestConfig) -> str | None:
+    """Why the configuration cannot run the release route, or None."""
+    if not Path(config.iso_path).is_file():
+        return _no_iso_reason(config)
+    if config.lp3_name in config.protected_lpar_names:
+        return _protected_reason(config)
+    return None
 
 
 def is_run_media_name(name: object, iso_media_name: str) -> bool:
@@ -478,7 +496,41 @@ async def _create_vmedia_repository(
         print("  ✅ Repository created — vmedia_repo_created=True")
 
 
+async def _find_repository(client: Client, state: RunState) -> None:
+    """The release route's ST16: confirm the targets and one repository by reading alone."""
+    print("\n=== ST16: Media Repository Discovery (read only) ===")
+    artifacts = state.artifacts
+    state.vmedia_targets_confirmed = False
+    try:
+        if reason := core_refusal(state.config):
+            raise _Refused(reason)
+        await _confirm_targets(client, state, 16)
+        groups, _ = await _volume_groups(client, state)
+        if groups is None:
+            raise _Refused("the VIOS's volume groups could not be read")
+        holders = await _repository_holders(client, state, groups)
+        if holders is None:
+            raise _Refused("a volume group's media repository could not be read")
+        if len(holders) != 1:
+            raise _Refused(
+                f"{len(holders)} volume groups of the VIOS hold a media repository, and "
+                "exactly one must. This route never creates one"
+            )
+        uuid, repository = holders[0]
+        _record_repository_read(state, repository)
+        name, size = repository_fields(repository)
+        if name is None or size is None or size <= 0:
+            raise _Refused("the media repository has no usable name and size")
+    except _Refused as refusal:
+        state.record(16, _TARGET_ROW, "FAIL", None, f"{refusal}. ST16 wrote nothing")
+        return
+    artifacts.vmedia_vg_uuid = uuid
+    state.vmedia_targets_confirmed = True
+
+
 async def vmedia_bootstrap_and_create_repo(client: Client, state: RunState) -> None:
+    if state.group == CORE_GROUP:
+        return await _find_repository(client, state)
     print("\n=== ST16: Media Repository Discovery (create only when absent) ===")
     artifacts = state.artifacts
     state.vmedia_targets_confirmed = False
@@ -502,7 +554,10 @@ async def vmedia_bootstrap_and_create_repo(client: Client, state: RunState) -> N
         artifacts.vmedia_vg_uuid = recorded
 
 
-async def _find_or_create_repository(client: Client, state: RunState) -> None:
+async def _volume_groups(
+    client: Client, state: RunState
+) -> tuple[list[Mapping[str, object]] | None, object]:
+    """The VIOS's volume groups, None when the listing is incomplete, and the raw reply."""
     st, data = await state.call(
         client, "hmc_list_volume_groups", vios_name_or_uuid=state.artifacts.vios_uuid
     )
@@ -514,6 +569,13 @@ async def _find_or_create_repository(client: Client, state: RunState) -> None:
         or len(groups) != len(data)
         or not all(group.get("uuid") for group in groups)
     ):
+        return None, data
+    return groups, data
+
+
+async def _find_or_create_repository(client: Client, state: RunState) -> None:
+    groups, data = await _volume_groups(client, state)
+    if groups is None:
         for name in ("hmc_create_media_repository", "hmc_get_media_repository"):
             state.skip(16, name, "volume group listing failed or is incomplete")
         return
@@ -2096,8 +2158,31 @@ async def _remove_repository(
     state.record(22, "hmc_get_media_repository (confirm gone)", st, data)
 
 
+async def _remove_leftovers(client: Client, state: RunState) -> None:
+    """The release route's ST22: remove a medium that a failed step left, nothing else."""
+    print("\n=== ST22: Teardown: Unmount Run Media → Delete Run Media ===")
+    owned = run_media_names(state)
+    if not owned:
+        print("ST22 no run media to remove")
+        return
+    artifacts = state.artifacts
+    partition = await _confirmed(state, _confirm_partition(client, state, 22))
+    if not await _confirmed(state, _recorded_vios_listed(client, state)):
+        return
+    free = await _remove_run_mappings(
+        client,
+        state,
+        cast(str, artifacts.vios_uuid),
+        owned,
+        artifacts.lp3_uuid if partition else None,
+    )
+    await _remove_run_media(client, state, free)
+
+
 async def vmedia_teardown(client: Client, state: RunState) -> None:
     """Restore boot state and remove what this run created, in phase order."""
+    if state.group == CORE_GROUP:
+        return await _remove_leftovers(client, state)
     artifacts = state.artifacts
     print("\n=== ST22: Teardown: Unmount Run Media → Delete Run Media → Repository ===")
 

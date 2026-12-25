@@ -864,6 +864,7 @@ _VIOS_ID = 2
 _VG = "vg-uuid-1"
 _ISO = "lt.iso"
 _BLANK = "hmcpctl_live_0a1b2c3d"
+_OLD_BLANK = "hmcpctl_live_9f9f9f9f"
 _LISTING = (
     f"lshwres -r virtualio --rsubtype scsi -m {_TEST_SYSTEM} --level lpar "
     f"--filter lpar_ids={_VIOS_ID} -F slot_num,remote_lpar_name,remote_slot_num"
@@ -2134,6 +2135,174 @@ def test_a_damaged_power_file_is_never_clean(tmp_path, monkeypatch, capsys, sect
     selected = 41 in sections.get("run", {"subtasks": [41]})["subtasks"]
     if named == _SYSTEM and selected:
         assert "partition hmcpctl-live-pwr-0a1b2c3d" in out
+
+
+def _recover_media_file(tmp_path, monkeypatch, *, left="", **sections) -> int:
+    """Recover a saved release media file, with *left* mounted and listed on the VIOS."""
+    media = _LPAR_CLEAN["hmc_list_optical_media"] + ([{"name": left}] if left else [])
+    mappings = _LPAR_CLEAN["hmc_list_optical_mappings"] + (
+        [_optical(left)] if left else []
+    )
+    call = _lpar_caller(
+        _lpar_responses(
+            hmc_list_optical_media=media, hmc_list_optical_mappings=mappings
+        )
+    )
+    document = _lpar_document([16, 18, 19, 22], _MEDIA_ROWS, **_MEDIA_RECORD) | {
+        "run": _MEDIA_RUN,
+        **sections,
+    }
+
+    async def run_checks(checks, *, users=False):
+        return await recovery.check_run(call, checks, users=users)
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", run_checks)
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return recovery.main(["--results", str(path)])
+
+
+_MEDIA_RUN = {"subtasks": [16, 18, 19, 22], "group": "vmedia-core", "partial": False}
+_MEDIA_RECORD = {
+    "vmedia_iso_name": None,
+    "vmedia_blank_name": None,
+    "vmedia_change_names": [],
+}
+_MEDIA_CONFIG = {
+    "system_name": _TEST_SYSTEM,
+    "lp3_name": _TEST_LPAR,
+    "iso_media_name": _ISO,
+}
+_MEDIA_ROWS = (
+    _row(16, "hmc_get_media_repository"),
+    _row(18, "hmc_upload_iso (round trip)", data={"media_name": "lt_0a1b2c3d.iso"}),
+    # An earlier run's medium: seen in a listing, but not made by this run.
+    _row(19, "hmc_list_optical_media (baseline)", data=[{"name": _OLD_BLANK}]),
+    _row(19, "hmc_create_optical_media", data={"media_name": _BLANK}),
+)
+
+
+def _media_artifacts(**changes) -> dict:
+    return _lpar_document([], **_MEDIA_RECORD, **changes)["artifacts"]
+
+
+@pytest.mark.parametrize(
+    ("left", "code"), [("", 0), (_OLD_BLANK, 0), (_BLANK, 1), ("lt_0a1b2c3d.iso", 1)]
+)
+def test_a_release_media_file_is_checked_for_what_its_rows_made(
+    tmp_path, monkeypatch, capsys, left, code
+):
+    """A finished run records no medium, so its own rows must still name what to look for."""
+    assert _recover_media_file(tmp_path, monkeypatch, left=left) == code
+    out = capsys.readouterr().out
+    assert ("CLEAN" in out) == (code == 0)
+    unmount = out.find(f"unmount-optical-media {_VIOS}")
+    delete = out.find(f"delete-media {_VIOS}")
+    assert (0 < unmount < delete) if code else (unmount == delete == -1)
+
+
+def test_a_full_media_file_is_still_read_by_its_record_alone(
+    tmp_path, monkeypatch, capsys
+):
+    run = {"subtasks": list(range(16, 23)), "group": "vmedia"}
+    assert _recover_media_file(tmp_path, monkeypatch, left=_BLANK, run=run) == 0
+    assert "delete-media" not in capsys.readouterr().out
+
+
+def test_an_interrupted_release_media_run_names_its_medium(
+    tmp_path, monkeypatch, capsys
+):
+    sections = {
+        "run": _MEDIA_RUN | {"partial": True},
+        "artifacts": _media_artifacts() | {"vmedia_blank_name": _BLANK},
+    }
+    assert (
+        _recover_media_file(tmp_path, monkeypatch, left=_BLANK, results=[], **sections)
+        == 2
+    )
+    assert f"--name {_BLANK}" in capsys.readouterr().out
+    # The same unchanged file, after the printed commands were run.
+    assert _recover_media_file(tmp_path, monkeypatch, results=[], **sections) == 2
+    out = capsys.readouterr().out
+    assert "STRANDED" not in out and "NOT READ" not in out and "PARTIAL" in out
+
+
+_FAILED_UPLOAD = _row(18, "hmc_upload_iso (round trip)", "FAIL") | {
+    "note": "unmet: media-listed, cleanup failed"
+}
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        {"run": _MEDIA_RUN | {"group": ["vmedia-core"]}},
+        {"run": {"subtasks": [19], "group": {}}},
+        {"run": _MEDIA_RUN | {"group": None}},
+        {"run": _MEDIA_RUN | {"group": "vmedia"}},
+        {"run": _MEDIA_RUN | {"subtasks": [16, 18]}},
+        {"run": {k: v for k, v in _MEDIA_RUN.items() if k != "partial"}},
+        {"results": {}},
+        {"results": [_row(19, "x") | {"tool": ["hmc_create_optical_media"]}]},
+        {"results": [_row(19, "x") | {"subtask": {}}]},
+        # Each lost name, beside the rows that a finished run always has.
+        *(
+            {"results": [_row(16, "x"), _row(19, "x"), _FAILED_UPLOAD | {"data": data}]}
+            for data in ({"media_name": "<REDACTED-HOST>"}, {}, [], "None", None)
+        ),
+        {"results": []},
+        {"results": [None, "x"]},
+        *(
+            {"results": [row for row in _MEDIA_ROWS if row["subtask"] != subtask]}
+            for subtask in (16, 18, 19)
+        ),
+        {"config": None},
+        *(
+            {"config": _MEDIA_CONFIG | {key: value}}
+            for key in _MEDIA_CONFIG
+            for value in (None, " ", 7)
+        ),
+        {"artifacts": []},
+        {"artifacts": {"vios_uuid": _VIOS, "vios_partition_id": _VIOS_ID}},
+        {"artifacts": _media_artifacts() | {"vmedia_blank_name": "blank"}},
+        {"artifacts": _media_artifacts() | {"vmedia_repo_created": True}},
+        {"artifacts": _media_artifacts() | {"vmedia_orig_boot_order": ["/a"]}},
+        # Another route's rows: what it wrote is not for this file to offer for removal.
+        {"results": [*_MEDIA_ROWS, _row(16, "hmc_create_media_repository")]},
+        {"results": [*_MEDIA_ROWS, _row(20, "hmc_set_lpar_boot_order")]},
+        {
+            "artifacts": _media_artifacts() | {"vmedia_blank_name": _BLANK},
+            "results": [_row(16, "x"), _row(19, "x"), _FAILED_UPLOAD],
+        },
+        *(
+            {"artifacts": _media_artifacts() | {"vmedia_change_names": value}}
+            for value in (5, True, {"a": 1}, [7])
+        ),
+    ],
+)
+def test_a_damaged_release_media_file_is_never_clean(
+    tmp_path, monkeypatch, capsys, sections
+):
+    assert _recover_media_file(tmp_path, monkeypatch, left=_BLANK, **sections) == 2
+    out = capsys.readouterr().out
+    assert "file is damaged" in out and "CLEAN" not in out
+    # Whatever still names the medium and where it is, is still read.
+    if set(sections) == {"artifacts"} and "vg_uuid" in sections["artifacts"]:
+        assert "run media left" in out
+    assert "delete-media-repo" not in out and "boot-order" not in out
+
+
+def test_a_media_record_that_is_not_a_list_does_not_stop_the_other_checks(
+    tmp_path, monkeypatch, capsys
+):
+    sections = {
+        "run": {"subtasks": [16, 22], "group": "vmedia"},
+        "artifacts": _media_artifacts()
+        | {"vmedia_blank_name": _BLANK, "vmedia_change_names": 5},
+    }
+    assert _recover_media_file(tmp_path, monkeypatch, left=_BLANK, **sections) == 2
+    out = capsys.readouterr().out
+    assert "vmedia_change_names" in out and "run media left" in out
 
 
 @pytest.mark.asyncio

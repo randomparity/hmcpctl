@@ -583,6 +583,38 @@ def test_the_release_power_verdict_names_one_partition_and_no_vios_change(
 
 
 @pytest.mark.parametrize(
+    ("iso", "protected", "expected"),
+    [
+        (True, "vios-A", r"RUNNABLE\b"),
+        (False, "vios-A", r"SKIP\b.*LIVE_TEST_ISO_PATH"),
+        (True, "lp-R3", r"SKIP\b.*LIVE_TEST_PROTECTED_LPAR_NAMES"),
+    ],
+)
+def test_the_release_media_verdict_agrees_with_the_arm(
+    workspace, monkeypatch, capsys, iso, protected, expected
+):
+    """#2526. The arm refuses the same settings before its first write."""
+    settings = {
+        "LIVE_TEST_ISO_PATH": "live.iso",
+        "LIVE_TEST_LPAR_NAME": "lp-R3",
+        "LIVE_TEST_PROTECTED_LPAR_NAMES": protected,
+    }
+    (workspace / ".env").write_text(_env_text(**settings), encoding="utf-8")
+    if iso:
+        (workspace / "live.iso").write_bytes(b"iso")
+    _credentials(monkeypatch)
+
+    assert preflight.main(["--group", "vmedia-core", "--skip-hardware"]) == 0
+
+    output = capsys.readouterr().out
+    assert re.search(rf"^\s*vmedia-core\s+{expected}", output, re.MULTILINE)
+    if expected.startswith("RUNNABLE"):
+        assert "one blank 1 GiB medium hmcpctl_live_<8 hex>" in output
+        assert "never created, resized or deleted" in output
+        assert "no power" in output and "boot test" not in output
+
+
+@pytest.mark.parametrize(
     ("group", "window", "power", "reason"),
     [
         ("lpar-power-core", "true", "false", "HMC_AUTHORIZE_POWER_OPERATIONS"),

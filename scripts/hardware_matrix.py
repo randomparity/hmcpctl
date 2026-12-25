@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -17,7 +18,7 @@ from typing import Any
 import hardware_history as history
 from capability_evidence import registry, schema
 from live_test import profile_evidence
-from live_test.arms import dedicated_pcie, lpar_power, running_guest, storage
+from live_test.arms import dedicated_pcie, lpar_power, running_guest, storage, vmedia
 from live_test.arms import partition_profiles as profiles
 from live_test.arms import storage_lifecycle as disks
 from live_test.inventory import ROUND2_CORE
@@ -682,6 +683,152 @@ def _validate_core_power(value):
     )
 
 
+#: Every ST16, ST18 and ST19 proof of the release media route in order, with its cleanup
+#: and all the assertions it can hold.
+_MEDIA_PROOFS = (
+    (
+        16,
+        "hmc_get_media_repository",
+        "media.get_repository",
+        "not-required",
+        {"repository-named", "repository-size-positive"},
+    ),
+    (
+        18,
+        "hmc_list_optical_media",
+        "media.list",
+        "not-required",
+        {"uploaded-media-listed"},
+    ),
+    (
+        18,
+        "hmc_upload_iso",
+        "media.upload_iso",
+        "passed",
+        {"upload-accepted", "media-listed", "reupload-refused"},
+    ),
+    (
+        19,
+        "hmc_list_optical_media",
+        "media.list",
+        "not-required",
+        {"media-entries-named"},
+    ),
+    (
+        19,
+        "hmc_list_optical_mappings",
+        "media.list_mappings",
+        "not-required",
+        {"mounted-media-listed"},
+    ),
+    (
+        19,
+        "hmc_unmount_optical_media",
+        "media.unmount",
+        "not-required",
+        {
+            "unmount-accepted",
+            "mapping-absent",
+            "mappings-equal-baseline",
+            "adapters-equal-baseline",
+        },
+    ),
+    (
+        19,
+        "hmc_mount_optical_media",
+        "media.mount",
+        "passed",
+        {"mount-accepted", "mapping-listed", "baseline-mappings-kept"},
+    ),
+    (
+        19,
+        "hmc_delete_optical_media",
+        "media.delete",
+        "not-required",
+        {
+            "refused-while-mounted",
+            "delete-accepted",
+            "media-absent",
+            "media-equal-baseline",
+        },
+    ),
+    (
+        19,
+        "hmc_create_optical_media",
+        "media.create",
+        "passed",
+        {"create-accepted", "media-listed", "size-matches", "baseline-media-kept"},
+    ),
+)
+#: ST16 reads the groups of every VIOS when there are several, then the repository of
+#: each group on the chosen one.
+_MEDIA_DISCOVERY = re.compile(
+    r"vios\.list(?: storage\.list_volume_groups)* lpar\.get "
+    r"storage\.list_volume_groups(?: media\.get_repository)+"
+)
+_MEDIA_STEPS = [
+    (
+        18,
+        (
+            "media.list media.upload_iso media.list media.list media.list "
+            "media.upload_iso media.delete media.list media.upload_iso"
+        ),
+    ),
+    (
+        19,
+        (
+            "lpar.get_state media.get_repository media.list media.list "
+            "storage.list_mappings command.run command.run media.create media.list "
+            "media.mount media.list_mappings media.list_mappings storage.list_mappings "
+            "media.list media.delete media.unmount media.list_mappings "
+            "storage.list_mappings command.run command.run media.unmount media.mount "
+            "storage.list_mappings media.delete media.list media.get_repository "
+            "media.delete media.create"
+        ),
+    ),
+]
+
+
+def _validate_core_media(value):
+    from live_test import runner
+
+    scenarios = {
+        16: vmedia.REPOSITORY_SCENARIO,
+        18: vmedia.UPLOAD_SCENARIO,
+        19: vmedia.ROUND_TRIP_SCENARIO,
+    }
+    expected = [
+        {
+            "operation": operation,
+            "id": runner._observation_id(task, tool),
+            "scenario": scenarios[task],
+            "result": "passed",
+            "cleanup": cleanup,
+            "assertions": assertions,
+        }
+        for task, tool, operation, cleanup, assertions in _MEDIA_PROOFS
+    ]
+    observed = [
+        {key: row[key] for key in expected[0]} | {"assertions": set(row["assertions"])}
+        for row in value["observations"]
+    ]
+    (first, discovery), *steps = [
+        (task, " ".join(str(row["operation"]) for row in rows))
+        for task, rows in itertools.groupby(
+            value["outcomes"], key=lambda row: row["subtask"]
+        )
+    ] or [(None, "")]
+    require(
+        all(row["status"] == "PASS" for row in value["outcomes"])
+        and first == 16
+        and _MEDIA_DISCOVERY.fullmatch(discovery)
+        and steps == _MEDIA_STEPS
+        # An empty repository proves no entry, so its listing leaves no observation.
+        and observed in (expected, expected[:3] + expected[4:]),
+        "incomplete vmedia-core route: a required step failed or was skipped",
+    )
+
+
 def validate_matrix(document: object) -> dict[str, Any]:
     value = fields(
         document,
@@ -780,6 +927,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
         _validate_core_inventory(value)
     if value["group"] == lpar_power.CORE_GROUP:
         _validate_core_power(value)
+    if value["group"] == vmedia.CORE_GROUP:
+        _validate_core_media(value)
     return value
 
 
@@ -1010,9 +1159,11 @@ def qualify(
             value["group"] != lpar_power.GROUP,
             "full lpar-power cannot qualify a release",
         )
+        require(value["group"] != vmedia.GROUP, "full vmedia cannot qualify a release")
         arm = {
             ROUND2_CORE: "round2",
             lpar_power.CORE_GROUP: lpar_power.GROUP,
+            vmedia.CORE_GROUP: vmedia.GROUP,
             disks.CORE_GROUP: "storage",
             dedicated_pcie.CORE_GROUP: "dedicated",
             profiles.CORE_GROUP: profiles.GROUP,
@@ -1497,6 +1648,15 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
             any(row["operation"] == "vnic.list" for row in projected)
             or any(row.get("tool") == "hmc_list_vnics (empty)" for row in rows),
             "dedicated-core lacks vNIC proof",
+        )
+    if run["group"] == vmedia.CORE_GROUP:
+        # The same for the one listing that an empty repository leaves unproved.
+        require(
+            any(
+                row["id"].startswith("st19-hmc-list-optical-media") for row in projected
+            )
+            or any(row.get("tool") == "hmc_list_optical_media (empty)" for row in rows),
+            "vmedia-core lacks its baseline media listing",
         )
     if run["group"] == "lpar-config":
         _project_guest_recovery(results, document, observations, projected)
