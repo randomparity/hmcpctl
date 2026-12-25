@@ -169,8 +169,11 @@ seven storage-mapping rows move to #2382 unchanged, as the operator decided on
 2. A packet UUID that is missing or malformed, or two controllers with one key, is
    refused before the arm connects.
 3. If the system or a selected partition is missing, malformed or different in the
-   inventory, the arm makes no write.
-4. Exactly 16 rows leave `scripts/resource_uuid_sites.tsv`, seven rows name #2382,
+   inventory, or two partitions or two profiles of one partition share a key, the
+   arm makes no write.
+4. `recover` accepts the contents of a file from an earlier run, and refuses one
+   whose created partition is malformed or was present before the run.
+5. Exactly 16 rows leave `scripts/resource_uuid_sites.tsv`, seven rows name #2382,
    and `just static` passes.
 
 ## Global constraints
@@ -207,7 +210,9 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     That file is outside this work, and no open issue owns the check.
   - One such case is new. The link check used the packet's lowercase system UUID and
     now uses the spelling in the system reply. A VIOS case with power controllers
-    stops if that reply and the links spell the system differently.
+    stops if that reply and the links spell the system differently. In the offline
+    routes, whose controllers each have a saved profile, the request limits refuse
+    every case with power controllers before the create.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
