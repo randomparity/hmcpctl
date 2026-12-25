@@ -11,11 +11,11 @@ import json
 import shlex
 import sys
 import time
-import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.boot import select_boot_string, validate_raw_boot_string
 from hmcpctl.documents.lpar_start import LparStartSettings
@@ -33,6 +33,7 @@ from live_test.packet_profile import load_profile
 
 from .. import private_files as files
 from ..packets import _json
+from ..results import same_resource
 from . import lpar_serial_adapter as serial
 
 GROUP, SUBTASK = "lpar-boot-start", 68
@@ -57,6 +58,29 @@ CASES = (
 )
 RAW = "  /dev/test,a=b\"c'\\d  "
 DEVICES = ["/dev/test-a", "/dev/test-b"]
+IDENTITY_FIELDS = ("uuid", "PartitionUUID", "AtomID", "href")
+
+
+def _path_key(path):
+    route, mark, query = path.partition("?")
+    parts = (resource_uuid_key(s) if is_uuid(s) else s for s in route.split("/"))
+    return "/".join(parts) + mark + query
+
+
+def _folded(value, identity=False):
+    """Copy records for comparison only, ignoring letter case in their UUIDs."""
+    if isinstance(value, dict):
+        # Semantic records name a field by its element path: ".../{namespace}AtomID[1]".
+        return {
+            k: _folded(
+                v,
+                identity or k.rpartition("}")[2].partition("[")[0] in IDENTITY_FIELDS,
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_folded(v, identity) for v in value]
+    return _path_key(value) if identity and isinstance(value, str) else value
 
 
 def validate_packet(p):
@@ -85,8 +109,8 @@ def validate_packet(p):
     subset["name"] = p["name"].replace("hmcpctl-live-boot-", "hmcpctl-live-serial-", 1)
     subset["caller_token"] = p["caller_token"].replace("q1770-", "q1772-", 1)
     serial.validate_packet(subset)
-    if str(uuid.UUID(p["system_uuid"])) != p["system_uuid"] or p["case"] not in CASES:
-        raise ValueError("ST68 canonical system and finite case required")
+    if p["case"] not in CASES:
+        raise ValueError("ST68 finite case required")
     if not p["name"].startswith("hmcpctl-live-boot-") or not p[
         "caller_token"
     ].startswith("q1770-"):
@@ -100,7 +124,7 @@ def validate_packet(p):
     for c in controllers:
         identity(c)
     for field in ("uuid", "name", "partition_id"):
-        if len({c[field] for c in controllers}) != len(controllers):
+        if len({_folded(c)[field] for c in controllers}) != len(controllers):
             raise ValueError("ST68 duplicate controller")
     if p["case"].startswith("boot-"):
         target = p["boot_target"]
@@ -118,7 +142,7 @@ def identity(c):
     if (
         c["kind"] not in ("LogicalPartition", "VirtualIOServer")
         or not isinstance(c["uuid"], str)
-        or str(uuid.UUID(c["uuid"])) != c["uuid"]
+        or not is_uuid(c["uuid"])
         or not isinstance(c["name"], str)
         or not c["name"]
         or not c["name"].isprintable()
@@ -245,6 +269,7 @@ class CountedHMC(HMCClient):
         super().__init__(config)
         self.budget = budget
         self.window = None
+        self.system_uuid = None  # as the HMC spells it, from the latest snapshot
         self.effect = None
         self.target = None
         self.sent = set()
@@ -273,23 +298,24 @@ class CountedHMC(HMCClient):
                 self.window is not None
                 and self.effect == "create"
                 and method == "PUT"
-                and path
-                in (
+                and _path_key(path)
+                in [
                     "/rest/api/uom/ManagedSystem/"
-                    + self.window.packet["system_uuid"]
-                    + "/LogicalPartition",
-                    "/rest/api/uom/ManagedSystem/"
-                    + self.window.packet["system_uuid"]
-                    + "/VirtualIOServer",
-                )
+                    + resource_uuid_key(self.window.packet["system_uuid"])
+                    + "/"
+                    + kind
+                    for kind in ("LogicalPartition", "VirtualIOServer")
+                ]
             ):
                 self.mutation("create")
             elif (
                 self.target
                 and self.effect == "delete"
                 and method == "DELETE"
-                and path
-                == "/rest/api/uom/" + self.target["kind"] + "/" + self.target["uuid"]
+                and _path_key(path)
+                == _path_key(
+                    f"/rest/api/uom/{self.target['kind']}/{self.target['uuid']}"
+                )
             ):
                 self.mutation("delete")
             elif (
@@ -297,9 +323,9 @@ class CountedHMC(HMCClient):
                 and self.target["kind"] == "LogicalPartition"
                 and self.effect in ("test", "restore")
                 and method == "POST"
-                and path
+                and _path_key(path)
                 == "/rest/api/uom/LogicalPartition/"
-                + self.target["uuid"]
+                + resource_uuid_key(self.target["uuid"])
                 + "?group=Advanced"
             ):
                 self.mutation(self.effect)
@@ -445,15 +471,17 @@ async def snapshot(hmc, p, *, created=False):
 
     system = await hmc.get_managed_system(p["system_uuid"])
     r = (system or {}).get("Resource", {})
-    if (system or {}).get("UUID", "").lower() != p["system_uuid"] or leaf_text(
-        r.get("State")
-    ) != "operating":
+    if (
+        not same_resource((system or {}).get("UUID"), p["system_uuid"])
+        or leaf_text(r.get("State")) != "operating"
+    ):
         raise ValueError("ST68 selected operating system identity unavailable")
+    hmc.system_uuid = system["UUID"]
     mode = None
     if p["case"].startswith("create-"):
         mode = (
             await linux_roles.read_role_capabilities(
-                hmc, p["system_uuid"], need_kvm=False, need_management=False
+                hmc, hmc.system_uuid, need_kvm=False, need_management=False
             )
         ).controller_mode
     selected = {
@@ -472,11 +500,11 @@ async def snapshot(hmc, p, *, created=False):
     if not isinstance(selected["SystemName"], str) or not selected["SystemName"]:
         raise ValueError("ST68 system command identity unavailable")
     rows = serial._feed(
-        await hmc.list_child("ManagedSystem", p["system_uuid"], "LogicalPartition"),
+        await hmc.list_child("ManagedSystem", hmc.system_uuid, "LogicalPartition"),
         "LogicalPartition",
     )
     rows += serial._feed(
-        await hmc.list_child("ManagedSystem", p["system_uuid"], "VirtualIOServer"),
+        await hmc.list_child("ManagedSystem", hmc.system_uuid, "VirtualIOServer"),
         "VirtualIOServer",
     )
     if len(rows) > (5 if created else 4):
@@ -509,11 +537,11 @@ async def snapshot(hmc, p, *, created=False):
             raw_uid = e.get("UUID")
             if not isinstance(raw_uid, str):
                 raise TypeError("ST68 profile identity unavailable")
-            uid = str(uuid.UUID(raw_uid))
+            uid = resource_uuid_key(raw_uid)
             if uid in saved:
                 raise ValueError("ST68 profile identity ambiguous")
             profile = await read_native_profile(
-                hmc, target["kind"], target["uuid"], raw_uid, p["system_uuid"]
+                hmc, target["kind"], target["uuid"], raw_uid, hmc.system_uuid
             )
             if not profile.etag or profile.name in [v["name"] for v in saved.values()]:
                 raise ValueError("ST68 full profile ETag/name unavailable")
@@ -524,7 +552,7 @@ async def snapshot(hmc, p, *, created=False):
                 "semantic": _records(profile.element, False),
             }
         count += len(saved)
-        partitions[target["uuid"]] = {
+        partitions[resource_uuid_key(target["uuid"])] = {
             "identity": {
                 k: target[k] for k in ("kind", "uuid", "name", "partition_id")
             },
@@ -603,7 +631,7 @@ def fixture(current, p, baseline):
     r = e["resource"]
     if (
         uid in baseline["partitions"]
-        or foreign(current, uid) != baseline
+        or _folded(foreign(current, uid)) != _folded(baseline)
         or e["identity"]["kind"]
         != (
             "VirtualIOServer"
@@ -642,8 +670,8 @@ def admit(p, baseline, hmc):
     from decimal import Decimal
 
     for c in p["controllers"]:
-        e = baseline["partitions"].get(c["uuid"])
-        if not e or e["identity"] != c:
+        e = baseline["partitions"].get(resource_uuid_key(c["uuid"]))
+        if not e or e["identity"] != _folded(c):
             raise ValueError("ST68 selected controller identity differs")
         description = leaf_text(e["resource"].get("Description"))
         if not isinstance(description, str):
@@ -687,10 +715,10 @@ def admit(p, baseline, hmc):
             raise ValueError("ST68 fixed fixture capacity unavailable")
     else:
         target = p["boot_target"]
-        e = baseline["partitions"].get(target["uuid"])
-        if not e or e["identity"] != {
-            k: target[k] for k in ("kind", "uuid", "name", "partition_id")
-        }:
+        e = baseline["partitions"].get(resource_uuid_key(target["uuid"]))
+        if not e or e["identity"] != _folded(
+            {k: target[k] for k in ("kind", "uuid", "name", "partition_id")}
+        ):
             raise ValueError("ST68 contained boot target differs")
         r = e["resource"]
         if (
@@ -729,10 +757,9 @@ async def pending(hmc, p):
 
 
 def protected_boot(s, p):
-    result = json.loads(json.dumps(s))
-    boot = result["partitions"][p["boot_target"]["uuid"]]["resource"].get(
-        "BootListInformation"
-    )
+    result = _folded(s)
+    entry = result["partitions"][resource_uuid_key(p["boot_target"]["uuid"])]
+    boot = entry["resource"].get("BootListInformation")
     if p["boot_target"]["kind"] == "LogicalPartition" and isinstance(boot, dict):
         boot.pop("PendingBootString", None)
         from hmcpctl.documents.partition_profile import N
@@ -746,9 +773,7 @@ def protected_boot(s, p):
             + N
             + "PendingBootString[1]"
         )
-        result["partitions"][p["boot_target"]["uuid"]]["semantic"][key]["text"] = (
-            "<pending-observation>"
-        )
+        entry["semantic"][key]["text"] = "<pending-observation>"
     return result
 
 
@@ -831,10 +856,10 @@ async def stamp_fixture(hmc, p, journal, path, entry):
         current_records(hmc, entry["identity"]), entry["identity"]["kind"]
     )
     if (
-        before_xml != after_xml
-        or {k: v for k, v in rr.items() if k != "Description"}
-        != {k: v for k, v in r.items() if k != "Description"}
-        or str((fresh or {}).get("UUID", "")).lower() != entry["identity"]["uuid"]
+        _folded(before_xml) != _folded(after_xml)
+        or _folded({k: v for k, v in rr.items() if k != "Description"})
+        != _folded({k: v for k, v in r.items() if k != "Description"})
+        or not same_resource((fresh or {}).get("UUID"), entry["identity"]["uuid"])
         or returned != marker
         or observed != marker
     ):
@@ -866,7 +891,7 @@ async def execute(
         raise ValueError("ST68 fresh exact packet/config preflight required")
     baseline = await snapshot(hmc, p)
     admit(p, baseline, hmc)
-    if baseline != preflight["baseline"]:
+    if _folded(baseline) != _folded(preflight["baseline"]):
         raise ValueError("ST68 original preflight baseline drift")
     hmc.budget.reserve(
         *route_plan(p, baseline, hmc.config.max_response_bytes), effect=True
@@ -900,7 +925,7 @@ async def execute(
             if p["partition_type"] == "Virtual IO Server":
                 return await vios_core.create_vios(
                     hmc,
-                    p["system_uuid"],
+                    hmc.system_uuid,
                     vios_core.ViosCreation(
                         p["name"],
                         serial.RESOURCES,
@@ -910,7 +935,7 @@ async def execute(
                 )
             return await core.create_and_stamp_lpar(
                 hmc,
-                p["system_uuid"],
+                hmc.system_uuid,
                 core.LparCreation(
                     name=p["name"],
                     partition_type=p["partition_type"],
@@ -941,9 +966,11 @@ async def execute(
             await stamp_fixture(hmc, p, journal, path, entry)
             current = await snapshot(hmc, p, created=True)
             newer = fixture(current, p, baseline)
-            if newer["profiles"] != entry["profiles"] or {
-                k: v for k, v in newer["resource"].items() if k != "Description"
-            } != {k: v for k, v in entry["resource"].items() if k != "Description"}:
+            if _folded(newer["profiles"]) != _folded(entry["profiles"]) or _folded(
+                {k: v for k, v in newer["resource"].items() if k != "Description"}
+            ) != _folded(
+                {k: v for k, v in entry["resource"].items() if k != "Description"}
+            ):
                 raise ValueError("ST68 post-stamp protected fixture drift")
             entry = newer
         elif getattr(result, "ownership_stamped", False) is not True:
@@ -979,14 +1006,15 @@ async def execute(
             if p["boot_target"]["kind"] == "VirtualIOServer"
             else boot_order.set_lpar_boot_order
         )
-        hmc.target = p["boot_target"]
+        target = resource_uuid_key(p["boot_target"]["uuid"])
+        hmc.target = baseline["partitions"][target]["identity"]
 
         async def write_text(text=None):
             return await setter(
                 hmc,
                 hmc.target["uuid"],
                 DEVICES if text is None else None,
-                system_name_or_uuid=p["system_uuid"],
+                system_name_or_uuid=hmc.system_uuid,
                 **({"boot_string": text} if text is not None else {}),
             )
 
@@ -1016,7 +1044,7 @@ async def execute(
             effect=True,
         )
         await effect(hmc, p, journal, path, "restore", lambda: write_text(original))
-    if await snapshot(hmc, p) != baseline:
+    if _folded(await snapshot(hmc, p)) != _folded(baseline):
         raise ValueError("ST68 full original baseline not restored")
     journal["complete"] = True
     checkpoint(path, journal)
@@ -1050,6 +1078,14 @@ def complete_feed(path, response, config):
     entries = root.findall(atom + "entry")
     if len(entries) > (9 if parts[-1] == "LogicalPartitionProfile" else 5):
         raise ValueError("ST68 physical collection row cap exceeded")
+    # packets.py compares links as text, so give it keys in this scratch copy.
+    path = _path_key(path)
+    for node in root.iter():
+        if node.tag == atom + "link" and "href" in node.attrib:
+            node.set("href", _path_key(node.attrib["href"]))
+        elif node.tag == atom + "id":
+            head, mark, tail = (node.text or "").rpartition(":")
+            node.text = head + mark + _path_key(tail)
     self_links = 0
     for child in root:
         if (child.tail or "").strip():
@@ -1126,7 +1162,7 @@ async def recover(hmc, p, document, observations=None):
         identity(target)
         if (
             target["name"] != p["name"]
-            or target["uuid"] in document["baseline"]["partitions"]
+            or resource_uuid_key(target["uuid"]) in document["baseline"]["partitions"]
         ):
             raise ValueError("ST68 fresh creation identity history differs")
     else:
@@ -1140,7 +1176,7 @@ async def recover(hmc, p, document, observations=None):
             or stamp.get("expected_description") != stamp.get("observed_description")
         ):
             raise ValueError("ST68 stamp history cannot qualify cleanup")
-    if current != document.get("baseline"):
+    if _folded(current) != _folded(document.get("baseline")):
         raise ValueError("ST68 fresh full original baseline differs")
     if not p["case"].startswith("create-") and await pending(hmc, p) != document.get(
         "boot_baseline"
@@ -1362,16 +1398,16 @@ def verify_start_snapshot(hmc, p, current, entry):
             observed[attr + "." + plane] = actual
     if p["controllers"]:
         admitted = StartAdmission(
-            p["system_uuid"],
+            resource_uuid_key(p["system_uuid"]),
             current["system"]["SystemName"],
             requested,
-            tuple(PartitionIdentity(**c) for c in p["controllers"]),
+            tuple(PartitionIdentity(**_folded(c)) for c in p["controllers"]),
         )
         planes = {"current": entry["resource"]["PowerControlPartitions"]}
         if saved is not None:
             planes["saved"] = saved["PowerControlPartitions"]
         for plane, value in planes.items():
-            if _power_set(hmc, value, admitted) != set(admitted.controllers):
+            if _power_set(hmc, _folded(value), admitted) != set(admitted.controllers):
                 raise ValueError("ST68 fresh power-controller set differs")
             observed["power_control." + plane] = value
     return observed
