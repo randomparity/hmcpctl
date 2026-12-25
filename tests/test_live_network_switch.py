@@ -422,6 +422,8 @@ async def test_a_moved_switch_stops_the_next_write(hmc, change, read, sent):
     (verdict,) = [r for r in state.results if r["tool"] == "network target"]
     assert verdict["status"] == "FAIL"
     assert verdict["data"].startswith("not the approved target: switch listing: ")
+    # Recorded only when the stop also keeps the storage and label writes from running.
+    assert "remaining round trips" in [row["tool"] for row in state.results]
     assert await _recovered(hmc, state) == []
 
 
