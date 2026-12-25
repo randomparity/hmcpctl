@@ -23,7 +23,11 @@ keep theirs. "The six methods" below always means the six named above.
 Since #2510 the two growth methods, `extend_virtual_disk` and `resize_media_repository`, also
 read the group they edit through `_editable_group`, in their shared `_grow_group_size`. C7
 covers them. Their read after the write stays on `_get_vg_raw_xml`: it is not written back, and
-a failure there must say that the change may have been applied.
+a failure there must say that the change may have been applied. That reader is stricter:
+it accepts only the PowerVM content type and ignores the reply's HTTP character set. A reply
+that only `_editable_group` can read is therefore written, then reported as possibly applied. As
+in the six methods, a wrong character set in the HTTP header can alter non-ASCII text in the
+posted group. No captured group reply has either form.
 
 ## Global Constraints
 
