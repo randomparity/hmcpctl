@@ -353,7 +353,8 @@ Before the window, and before you move an old results file aside, check that no 
 from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved file of each of the
 `vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0. The file of an
 interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
-line. The [vmedia arm](#the-vmedia-arm) section names the files that keep a NOT READ line. If a run ended without saving a file, list the repository with
+line. The [vmedia arm](#the-vmedia-arm) section names the core files that keep a NOT READ line.
+If a run ended without saving a file, list the repository with
 `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
 `hmcpctl_live_<8 hex>` and `<ISO name stem>_<8 hex><suffix>`. The core route neither looks for
 such a medium nor removes it, and its own recovery does not report it.
@@ -1999,7 +2000,7 @@ these sets of them:
 | Subtasks | What it reads |
 |---|---|
 | 16–22 (vmedia) | the test partition left running, its pending boot string changed, a medium of the run's still mounted to it or still in the repository, a VIOS vSCSI server adapter toward it with no mapping, and the media repository the run created |
-| 16, 18, 19, 22 (vmedia-core) | the same reads as for 16–22. It also looks for the medium that each upload and create row names, because a finished run keeps no other record. Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, that does not say whether the run completed, or that lost its system, partition or ISO name or its record of the run's media. It still runs every check the file allows |
+| 16, 18, 19, 22 (vmedia-core) | the same reads as for 16–22. It also looks for the medium that each upload and create row names, because a finished run keeps no other record. Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, that does not say whether the run completed, that lost its system, partition or ISO name, its record of the run's media or the rows of a step, or that claims a repository or boot order. It still runs every check the file allows |
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
@@ -2101,8 +2102,8 @@ in an ownership stamp this checkout cannot parse, such as one written before the
 The vmedia classes key on the configured test partition (`LIVE_TEST_LPAR_NAME`
 as the run recorded it), not on a marker. A medium is the run's only when its
 artifacts name it (`vmedia_blank_name`, `vmedia_iso_name`), or in a `vmedia-core` file its
-upload or create row; the configured ISO name alone never is. An unmapped server adapter toward that partition is
-reported whoever left it. REST shows such an adapter only as a mapping holding just its
+upload or create row; the configured ISO name alone never is. An unmapped server adapter toward
+that partition is reported whoever left it. REST shows such an adapter only as a mapping holding just its
 server adapter, with no partition link, so `storage list-mappings --lpar` never lists
 it; the `lshwres` listing is the witness (#1250).
 
