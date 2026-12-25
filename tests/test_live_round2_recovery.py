@@ -10,7 +10,7 @@ from dataclasses import asdict, make_dataclass
 from pathlib import Path
 
 import pytest
-from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import live_test_recovery as recovery
@@ -410,13 +410,21 @@ async def test_recovery_compares_scratch_against_original(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("found", "admitted"),
-    [(MIXED.upper(), True), (NIL, False), *((v, False) for v in INVALID_UUIDS)],
+    ("saved", "found", "admitted"),
+    [
+        (MIXED, MIXED.upper(), True),
+        (MIXED, NIL, False),
+        *((MIXED, value, False) for value in (*INVALID_UUIDS, *NON_STRING_UUIDS)),
+        *((value, MIXED, False) for value in (*INVALID_UUIDS, *NON_STRING_UUIDS)),
+        *((value, value, False) for value in (*INVALID_UUIDS, *NON_STRING_UUIDS)),
+    ],
 )
-async def test_round2_core_recovery_compares_uuid_keys(monkeypatch, found, admitted):
+async def test_round2_core_recovery_compares_uuid_keys(
+    monkeypatch, saved, found, admitted
+):
     state = await core_run(monkeypatch, Round2Core())
     state.artifacts.lp3_baseline["lpars"] = {
-        "UUID": MIXED,
+        "UUID": saved,
         "Resource": {"PartitionName": state.config.lp3_name},
     }
     state.artifacts.lp3_uuid = found

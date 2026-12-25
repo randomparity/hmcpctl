@@ -163,8 +163,9 @@ def test_feed_keys_fold_case_and_refuse_malformed_entries():
     [
         (MIXED, MIXED.upper(), True),
         (MIXED, NIL, False),
-        (None, MIXED, False),
         *((MIXED, value, False) for value in UNREADABLE),
+        *((value, MIXED, False) for value in UNREADABLE),
+        *((value, value, False) for value in UNREADABLE),
     ],
 )
 async def test_core_inventory_needs_the_baseline_partition(
