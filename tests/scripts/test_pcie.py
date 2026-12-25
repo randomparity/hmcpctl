@@ -2954,6 +2954,8 @@ async def test_a_core_inventory_run_recovers_clean_without_the_hmc(
         ("dedicated", [24], [_INVENTORY_ROW], {"pcie_run_marker": "x"}),
         ("dedicated", [24], None, {}),
         ("dedicated", [24], ["row"], {}),
+        ("dedicated", [], [_SELECTED], {}),
+        ("bare-cec", [], [_CREATED], {}),
     ],
 )
 def test_a_file_that_lost_its_markers_is_never_clean(
@@ -2995,6 +2997,8 @@ def test_a_file_that_lost_only_its_slot_marker_is_never_clean() -> None:
         "artifacts": artifacts,
         "results": [_SELECTED],
     }
+    assert pcie_recovery.custody_problem(document, [24])
+    artifacts["pcie_drc_index"] = ""
     assert pcie_recovery.custody_problem(document, [24])
     artifacts["pcie_drc_index"] = _DRC
     assert pcie_recovery.custody_problem(document, [24]) is None

@@ -111,8 +111,8 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
                 "check the system by hand for a fixture partition or an assigned slot"
             )
     elif (
-        {24, 25} & set(subtasks)
-        and (inputs is None or inputs.drc_index is None)
+        ({24, 25} & set(subtasks) or group in {"dedicated", "bare-cec"})
+        and (inputs is None or not inputs.drc_index)
         and (marked or not isinstance(rows, list) or any(map(_selected_a_slot, rows)))
     ):
         return (
