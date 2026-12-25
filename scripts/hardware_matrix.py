@@ -17,8 +17,8 @@ from typing import Any
 import hardware_history as history
 from capability_evidence import registry, schema
 from live_test import profile_evidence
+from live_test.arms import dedicated_pcie, running_guest, storage
 from live_test.arms import partition_profiles as profiles
-from live_test.arms import running_guest, storage
 from live_test.arms import storage_lifecycle as disks
 from live_test.inventory import ROUND2_CORE
 
@@ -521,6 +521,73 @@ def _validate_core_profiles(value):
         )
 
 
+#: Every ST29 inventory read in route order, with all the assertions it can hold.
+_INVENTORY_PROOFS = {
+    "hmc_list_dedicated_pcie_slots": (
+        "pcie.list_dedicated_slots",
+        {"slot-rows-identified", "owners-normalized"},
+    ),
+    "hmc_list_io_slots": (
+        "io_slot.list",
+        {"slot-rows-identified", "matches-dedicated-inventory", "class-filter-exact"},
+    ),
+    "hmc_list_sriov_adapters": (
+        "pcie.list_sriov_adapters",
+        {"capability-available", "adapter-rows-parsed", "adapter-filter-selects-one"},
+    ),
+    "hmc_list_sriov_physical_ports": (
+        "pcie.list_sriov_physical_ports",
+        {
+            "capability-available",
+            "ports-listed",
+            "granularity-positive",
+            "adapter-required-refused",
+        },
+    ),
+    "hmc_list_sriov_logical_ports": (
+        "pcie.list_sriov_logical_ports",
+        {
+            "capability-available",
+            "ports-belong-to-adapter",
+            "parents-are-listed-ports",
+            "configured-capacity-bounded",
+        },
+    ),
+    "hmc_list_vnics": ("vnic.list", {"vnic-rows-parsed"}),
+}
+
+
+def _validate_core_inventory(value):
+    from live_test import runner
+
+    task = dedicated_pcie.INVENTORY_SUBTASK
+    expected = [
+        {
+            "operation": operation,
+            "id": runner._observation_id(task, tool),
+            "scenario": "st29-pcie-inventory",
+            "result": "passed",
+            "cleanup": "not-required",
+            "assertions": assertions,
+        }
+        for tool, (operation, assertions) in _INVENTORY_PROOFS.items()
+    ]
+    observed = [
+        {key: row[key] for key in expected[0]} | {"assertions": set(row["assertions"])}
+        for row in value["observations"]
+    ]
+    require(
+        value["outcomes"]
+        == [
+            {"operation": row["operation"], "subtask": task, "status": "PASS"}
+            for row in expected
+        ]
+        # A system where no partition has a vNIC passes without a vNIC observation.
+        and observed in (expected, expected[:-1]),
+        "incomplete dedicated-core inventory: a required read failed or was skipped",
+    )
+
+
 def validate_matrix(document: object) -> dict[str, Any]:
     value = fields(
         document,
@@ -615,6 +682,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
         _validate_core_storage(value)
     if value["group"] == profiles.CORE_GROUP:
         _validate_core_profiles(value)
+    if value["group"] == dedicated_pcie.CORE_GROUP:
+        _validate_core_inventory(value)
     return value
 
 
@@ -838,9 +907,13 @@ def qualify(
             "full profile lifecycle cannot qualify a release",
         )
         require(value["group"] != "round2", "full round2 cannot qualify a release")
+        require(
+            value["group"] != "dedicated", "full dedicated cannot qualify a release"
+        )
         arm = {
             ROUND2_CORE: "round2",
             disks.CORE_GROUP: "storage",
+            dedicated_pcie.CORE_GROUP: "dedicated",
             profiles.CORE_GROUP: profiles.GROUP,
         }.get(value["group"], value["group"])
         require(
@@ -1317,6 +1390,13 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     )
     if run["group"] == ROUND2_CORE:
         _check_round2_job(rows)
+    if run["group"] == dedicated_pcie.CORE_GROUP:
+        # The matrix drops row labels, so the one empty listing allowed is read here.
+        require(
+            any(row["operation"] == "vnic.list" for row in projected)
+            or any(row.get("tool") == "hmc_list_vnics (empty)" for row in rows),
+            "dedicated-core lacks vNIC proof",
+        )
     if run["group"] == "lpar-config":
         _project_guest_recovery(results, document, observations, projected)
     outcomes = []

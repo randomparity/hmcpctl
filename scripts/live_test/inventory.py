@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import shlex
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp import Client
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.native_records import build_filter
 from hmcpctl.resource_identity import is_uuid
+from hmcpctl.tool_catalog import TOOL_SECURITY
 
 from .results import entries
 from .results import resource as get_resource
@@ -21,6 +22,24 @@ if TYPE_CHECKING:
 ROUND2_CORE = "round2-core"
 ROUND2_TASKS = (0, 1, 4, 8, 10, 12)
 ROUND2_RESULT = f"test-results-{ROUND2_CORE}.json"
+
+
+class ReadOnlyClient:
+    """The served client, limited to read tools and one exact HMC listing command.
+
+    A check that must not change the system calls through this, so a later edit of
+    the shared code it runs cannot write to the HMC.
+    """
+
+    def __init__(self, client: Client, listing: str) -> None:
+        self._client = client
+        self._listing = listing
+
+    async def call_tool(self, tool: str, arguments: dict[str, Any]) -> Any:
+        listing = ("hmc_run_command", {"cmd": self._listing})
+        if TOOL_SECURITY[tool].effect != "read" and (tool, arguments) != listing:
+            raise PermissionError(f"a read-only check may not call {tool}")
+        return await self._client.call_tool(tool, arguments)
 
 
 def core_partition_uuid(entry: object, name: str) -> str | None:
