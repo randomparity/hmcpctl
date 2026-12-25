@@ -2702,3 +2702,33 @@ def test_profile_parent_ignores_only_letter_case(packet, system):
         parent["href"] = href
         with pytest.raises(ValueError, match="parent"):
             arm._profile_parent(value, L, arm.binding(packet))
+
+
+@pytest.mark.asyncio
+async def test_calibration_matches_the_linked_profile_in_any_case_only(
+    packet, hardware, tmp_path
+):
+    from copy import deepcopy
+
+    h, _state = hardware
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    calibration = (await capture_in(h, packet, tmp_path))["calibration"]
+    before = calibration["before"]
+    href = calibration["after"][0]["partition"]["Resource"][
+        "AssociatedPartitionProfile"
+    ]["href"]
+    route, _, uuid = href.rpartition("/")
+
+    def consistent(link):
+        after = deepcopy(calibration["after"])
+        after[0]["partition"]["Resource"]["AssociatedPartitionProfile"] = link
+        return arm.calibrated(before, after)
+
+    assert uuid.swapcase() != uuid
+    for spelling in (uuid, uuid.upper(), uuid.swapcase()):
+        assert consistent({"href": f"{route}/{spelling}"}) is True
+    refused = (uuid, f"{href}/", f"{href}?x=1", f"{route}/x{uuid}", "", f"{route}/{L}")
+    for link in ({}, *({"href": value} for value in refused)):
+        assert consistent(link) is False
+    for value in INVALID_UUIDS:
+        assert consistent({"href": f"{route}/{value}"}) is False

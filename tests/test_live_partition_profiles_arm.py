@@ -9,6 +9,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from lpar.test_partition_profile_operations import (
     F,
@@ -20,6 +21,8 @@ from lpar.test_partition_profile_operations import (
     fresh_xml,
 )
 from lpar.test_partition_profiles import field
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS
+from respelled_uuids import Respelled
 
 from hmcpctl.documents.partition_profile import ProfilePatch
 from hmcpctl.errors import HMCError
@@ -732,3 +735,280 @@ async def test_bound_three_field_create_is_standalone_only(monkeypatch, core):
         assert service.terminal_xml != original
         with pytest.raises((ValueError, HMCError)):
             await arm.recover_document(state.hmc_config, doc)
+
+
+def respell(service, state):
+    """Change the case of every UUID the HMC sends, at each session and tool call."""
+    spelling = Respelled()
+
+    def reply(value):
+        if isinstance(value, httpx.Response):
+            etag = {k: v for k, v in value.headers.items() if k == "etag"}
+            return httpx.Response(
+                value.status_code,
+                text=spelling.reply(value.text),
+                headers=etag,
+                request=value._request,
+            )
+        return spelling.reply(value)
+
+    def wrap(original):
+        async def call(*args, **kwargs):
+            args, kwargs = spelling.request(args), spelling.request(kwargs)
+            return reply(await original(*args, **kwargs))
+
+        return call
+
+    calls = [n for n in dir(service.hmc) if not n.startswith("__")]
+    for name in (n for n in calls if isinstance(getattr(service.hmc, n), AsyncMock)):
+        setattr(
+            service.hmc, name, AsyncMock(side_effect=wrap(getattr(service.hmc, name)))
+        )
+
+    async def enter(*_args):
+        spelling.turn += 1
+        return service.hmc
+
+    service.hmc.__aenter__.side_effect = enter
+    invoke = state.call
+
+    async def call(client, tool, **args):
+        spelling.turn += 1
+        return await invoke(client, tool, **args)
+
+    state.call = call
+    state.config = replace(
+        state.config,
+        system_name=spelling.reply(S).upper(),
+        partition_profile_target=spelling.reply(P).upper(),
+    )
+    return spelling
+
+
+@pytest.fixture(params=["LogicalPartition", "VirtualIOServer", CORE])
+def respelled(monkeypatch, request):
+    if request.param == CORE:
+        service, state, _ = core_environment(monkeypatch)
+    else:
+        service, state, _ = make_environment(monkeypatch, request.param)
+    return service, state, respell(service, state)
+
+
+@pytest.mark.asyncio
+async def test_run_and_recovery_survive_case_changes_between_replies(respelled):
+    service, state, spelling = respelled
+    await arm.exercise_partition_profiles(None, state)
+    journal = state.artifacts.partition_profile_lifecycle
+    assert journal["phase"] == "complete"
+    assert set(service.docs) == {F, G}
+    # Saved values keep the spelling of the reply they came from.
+    assert journal["before"]["partition"] != journal["before"]["partition"].lower()
+    for _ in spelling.cases:
+        spelling.turn += 1
+        await arm.recover_document(state.hmc_config, document(state))
+
+
+OTHER = "fedcba98-7654-4321-8fed-cba987654321"
+BAD = [*INVALID_UUIDS, *NON_STRING_UUIDS, OTHER]
+
+
+@pytest.fixture
+def completed(monkeypatch):
+    """A finished core run in letters, with the snapshot taken after its save."""
+    service, state, _ = core_environment(monkeypatch)
+    snapshots, take = [], arm.snapshot
+
+    async def keep(*args, **kwargs):
+        snapshots.append(await take(*args, **kwargs))
+        return deepcopy(snapshots[-1])
+
+    monkeypatch.setattr(arm, "snapshot", keep)
+    respell(service, state)
+
+    async def run():
+        await arm.exercise_partition_profiles(None, state)
+        doc = document(state)
+        return state, doc, doc["artifacts"]["partition_profile_lifecycle"], snapshots[2]
+
+    return run
+
+
+def same_only(check, original, keys, match=None):
+    """*check* accepts each key's UUID in another case and refuses anything else."""
+    for key in keys:
+        assert original[key].swapcase() != original[key]
+        check(dict(original, **{key: original[key].swapcase()}))
+        for value in BAD:
+            with pytest.raises(ValueError, match=match):
+                check(dict(original, **{key: value}))
+
+
+def rows(profiles, name):
+    return next(row for row in profiles if row["name"] == name)
+
+
+def renamed(row, uuid):
+    """The same profile row with another UUID everywhere, also in its XML."""
+    return json.loads(json.dumps(row).replace(row["uuid"], uuid))
+
+
+@pytest.mark.asyncio
+async def test_baseline_matches_target_and_profiles_in_any_case_only(completed):
+    _, _, journal, after = await completed()
+    before, name = journal["before"], journal["name"]
+
+    def check(current, owned=(name,)):
+        arm._baseline(before, current, set(owned), "other")
+
+    same_only(check, after, ("system", "partition"), "original identity")
+    source, rest = after["profiles"][0], after["profiles"][1:]
+    assert source["name"] == "source"
+    same_only(lambda row: check(dict(after, profiles=[row, *rest])), source, ["uuid"])
+    twin = dict(source, uuid=source["uuid"].swapcase())
+    for profiles, match in (
+        (rest, "missing or changed"),
+        ([source, twin, *rest], "ambiguous"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            check(dict(after, profiles=profiles))
+    with pytest.raises(ValueError, match="scratch profile"):
+        check(after, owned=())
+    for old in (f"AtomID>{source['uuid']}", f"Partition/{after['partition']}"):
+        assert old in source["raw"]
+        raw = source["raw"].replace(old, old[:-36] + OTHER)
+        with pytest.raises(ValueError, match="content/identity"):
+            check(dict(after, profiles=[dict(source, raw=raw), *rest]))
+
+
+@pytest.mark.asyncio
+async def test_core_delete_sends_the_saved_spelling_of_the_same_profile(completed):
+    _, _, journal, after = await completed()
+    name, saved = journal["name"], journal["created"]
+    row = rows(after["profiles"], name)
+    swapped = {"profiles": [renamed(row, row["uuid"].swapcase())]}
+    assert arm._delete_uuid(journal, swapped, name) == saved["uuid"]
+    with pytest.raises(ValueError, match="profile changed"):
+        arm._delete_uuid(journal, {"profiles": [renamed(row, OTHER)]}, name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+async def test_each_later_write_needs_the_profile_the_run_created(monkeypatch, kind):
+    service, state, _ = make_environment(monkeypatch, kind)
+    respell(service, state)
+    await arm.exercise_partition_profiles(None, state)
+    journal = state.artifacts.partition_profile_lifecycle
+    take = await arm.snapshot(state.hmc_config, state.config)
+    uuid = journal["steps"][0]["outcome"]["profile_uuid"]
+    scratch = dict(take["profiles"][0], name=journal["name"], uuid=uuid)
+    copied = dict(scratch, **journal["recovery"])
+    for stage in arm.STAGES[1:]:
+        for row, other in ((scratch, copied), (copied, scratch)):
+
+            def request(row, stage=stage, other=other):
+                current = dict(take, profiles=[row, other])
+                return arm._request(state.config, journal, current, stage)
+
+            same_only(request, row, ["uuid"], "not the profile this run created")
+
+
+@pytest.mark.asyncio
+async def test_results_must_name_the_same_resources(completed):
+    _, _, journal, after = await completed()
+    before, name = journal["before"], journal["name"]
+    saved, deleted = (step["outcome"] for step in journal["steps"])
+    keys = ("system_uuid", "partition_uuid", "profile_uuid")
+
+    def check(outcome, current=after):
+        arm._check_fresh_save(before, current, name, outcome)
+
+    same_only(check, saved, keys, "one fresh scratch profile")
+    old = before["profiles"][0]["uuid"].swapcase()
+    for uuids, outcome in (
+        ([old], dict(saved, profile_uuid=old)),
+        ([saved["profile_uuid"]] * 2, saved),
+        ([], saved),
+    ):
+        current = {"profiles": [{"name": name, "uuid": uuid} for uuid in uuids]}
+        with pytest.raises(ValueError, match="one fresh scratch profile"):
+            check(outcome, current)
+    same_only(
+        lambda outcome: arm._check_stage(journal, "delete-scratch", outcome, set()),
+        deleted,
+        keys,
+        "does not match",
+    )
+
+    first, *rest = before["profiles"]
+    listed = {
+        "system_uuid": before["system"],
+        "partition_uuid": before["partition"],
+        "partition_type": before["kind"],
+        "profiles": before["profiles"],
+    }
+    same_only(
+        lambda data: arm.check_read(before, "list", data),
+        listed,
+        keys[:2],
+        "identity differs",
+    )
+    same_only(lambda row: arm.check_read(before, "read", row), first, ["uuid"])
+    same_only(
+        lambda row: arm.check_read(before, "list", dict(listed, profiles=[row, *rest])),
+        first,
+        ["uuid"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_recovery_checks_each_saved_profile_uuid(completed):
+    state, doc, journal, _ = await completed()
+    for row in (journal["created"], *journal["before"]["profiles"]):
+        saved = row["uuid"]
+        row["uuid"] = saved.swapcase()
+        await arm.recover_document(state.hmc_config, doc)
+        for value in (v for v in BAD if not isinstance(v, bytes)):
+            row["uuid"] = value
+            with pytest.raises(ValueError, match="saved profile"):
+                await arm.recover_document(state.hmc_config, doc)
+        row["uuid"] = saved
+
+
+@pytest.mark.asyncio
+async def test_retained_copy_matches_its_source_in_any_case_only(monkeypatch):
+    service, state, _ = make_environment(monkeypatch, "LogicalPartition")
+    respell(service, state)
+    await arm.exercise_partition_profiles(None, state)
+    doc = document(state)
+    journal = doc["artifacts"]["partition_profile_lifecycle"]
+    outcome, original = (
+        {"recovery_profile": journal["recovery"]},
+        journal["copy_witness"],
+    )
+    parent = original.split("/rest/api/uom/LogicalPartition/")[1][:36]
+
+    def check(uuid):
+        raw = journal["copy_witness"] = original.replace(parent, uuid)
+        after = {"profiles": [{"name": journal["recovery"]["name"], "raw": raw}]}
+        arm._check_copy(dict(journal), after, outcome, set())
+
+    check(parent.swapcase())
+    await arm.recover_document(state.hmc_config, doc)
+    with pytest.raises(ValueError, match="witness equality"):
+        check(OTHER)
+    with pytest.raises(ValueError, match="retained recovery witness"):
+        await arm.recover_document(state.hmc_config, doc)
+
+
+@pytest.mark.parametrize(
+    "selector,uuid,name,expected",
+    [
+        (OTHER.upper(), OTHER, "partition", True),
+        (OTHER, F, OTHER, False),
+        ("partition", OTHER, "partition", True),
+        ("Partition", OTHER, "partition", False),
+        (OTHER, None, OTHER, False),
+    ],
+)
+def test_a_uuid_selector_never_matches_a_name(selector, uuid, name, expected):
+    assert arm._matches(selector, uuid, name) is expected

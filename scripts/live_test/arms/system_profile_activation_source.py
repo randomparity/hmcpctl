@@ -938,7 +938,7 @@ def calibrated(before: list, after: list) -> bool:
             _text(a.get("LastActivatedProfile")) == WITNESS[index]
             or _text(z.get("LastActivatedProfile")) != WITNESS[index]
             or new["cli_current_profile"] != WITNESS[index]
-            or not link.endswith("/" + profile["UUID"])
+            or not _path_key(link).endswith("/" + resource_uuid_key(profile["UUID"]))
             or _text(z.get("PartitionState")).lower() not in STABLE_POWERED_STATES
             or _text(memory.get("CurrentMemory")) != "1024"
             or not 0 < int(_text(memory.get("RuntimeMemory")) or "0") <= 1024
