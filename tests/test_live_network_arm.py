@@ -4003,9 +4003,13 @@ def test_label_port_stop(label_run, at, fault, left):
         rows.insert(index, row)
     for title in ("network round trip", "remaining round trips"):
         index = rows.index(saved[title])
-        row = rows.pop(index)
-        recover(2, VIOS, "fcs0")
-        rows.insert(index, row)
+        row = rows[index]
+        for damaged in [damage(row) for damage in _ROW_DAMAGE.values()] + [
+            [row | {"data": "other"}]
+        ]:
+            rows[index : index + 1] = damaged
+            recover(2, VIOS, "fcs0")
+            rows[index : index + len(damaged)] = [row]
     hmc.fc_labels["fcs0"] = "manual"
     recover(2, VIOS, "fcs0")
     hmc.fc_labels["fcs0"] = "prod A"

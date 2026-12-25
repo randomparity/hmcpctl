@@ -499,6 +499,11 @@ def _warning(row, mapping, ports, name):
     return row["data"] == redact_failure_text(expected)
 
 
+def _stopped(row):
+    note = "stopped after a reversal was not confirmed"
+    return _record(row, "SKIP", "skipped", note) and row["data"] == "None"
+
+
 def _comparison(row, same):
     if same:
         return _data(row) == "None"
@@ -553,7 +558,10 @@ def _confirm_final(inputs, baseline, final, mapping, name, *, failed=False):
     due = failed or final != baseline
     if warnings != ([index + 3] if due else []):
         return False
-    if _titled(inputs, "remaining round trips") != ([index + 4] if due else []):
+    stops = _titled(inputs, "remaining round trips")
+    if stops != ([index + 4] if due else []):
+        return False
+    if stops and not _stopped(inputs.history[stops[0]]):
         return False
     if warnings and not _warning(
         inputs.history[warnings[0]], mapping, baseline.ports, name
