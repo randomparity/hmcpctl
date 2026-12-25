@@ -23,6 +23,10 @@ provision VLAN with no virtual network is reported the same way: subtask 14
 refuses it before deleting anything, and the HMC can gain the network between
 preflight and the run.
 
+An approved network target is the exception. When one is set and the selection
+runs subtask 2, preflight reads the target from the HMC and exits 2 unless the
+readings show it. It does not check it with `--skip-hardware`, and says so.
+
 The per-arm verdict is a prediction. An arm decides for itself at run time and
 may SKIP where preflight said RUNNABLE.
 
@@ -38,15 +42,17 @@ import asyncio
 import contextlib
 import functools
 import io
+import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_test import config as live_config
-from live_test import runner
+from live_test import network_target, runner
 from live_test.arms import (
     accelerator_qos,
     bare_cec,
@@ -59,6 +65,7 @@ from live_test.arms import (
     lpar_reconfigure,
     memory_move,
     memory_statistics,
+    network,
     paging_switchover,
     partition_profile_contract,
     partition_profiles,
@@ -75,6 +82,7 @@ from live_test.arms import (
     vios_backup,
     vmedia,
 )
+from live_test.redaction import redact_failure_text
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig, env_var_value
@@ -84,6 +92,9 @@ from hmcpctl.operations.virtualization.pcie import (
     require_admitted_environment,
 )
 from hmcpctl.resource_identity import resolve_system_uuid
+
+if TYPE_CHECKING:
+    from fastmcp import Client
 
 #: The credential names the runner needs resolved before it dispatches. Reported
 #: as present or absent and never by value: this output is meant to be pasted
@@ -1240,6 +1251,21 @@ def _static_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVerdic
     )
 
 
+def _network_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    """The descriptive network arm, naming the approved VLAN and switch when set."""
+    verdict = _static_verdict(network.GROUP, config)
+    target = network_target.configured(config.network_target_json)
+    if target is None:
+        return verdict
+    system, _searched, *others = verdict.mutates
+    approved = (
+        f"one virtual network on approved VLAN {target.vlan_id} of virtual switch "
+        f"{target.switch_id} (created, a duplicate attempted, then deleted); no "
+        "existing network is changed"
+    )
+    return replace(verdict, mutates=(system, approved, *others))
+
+
 def _netboot_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     try:
         product_netboot.fixture(config.netboot_fixture)
@@ -1263,6 +1289,7 @@ def _netboot_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
 _ARM_VERDICTS = {
     product_netboot.GROUP: _netboot_verdict,
     **{group: functools.partial(_static_verdict, group) for group in _STATIC_VERDICTS},
+    network.GROUP: _network_verdict,
     "dedicated": _dedicated_verdict,
     "bare-cec": _bare_cec_verdict,
     "profile-artifacts": _profile_artifacts_verdict,
@@ -1441,6 +1468,83 @@ async def _probe_provision_vlan(system_name: str, vlan_id: int) -> str:
     except Exception as exc:  # noqa: BLE001 - every hardware failure is advisory
         return f"unknown ({type(exc).__name__})"
     return f"{vlan_id} has a virtual network"
+
+
+class _TargetReads:
+    """The served client, limited to the reads of the approved-target check.
+
+    `network.read_target` makes only those reads. This keeps a later edit of that
+    shared function from writing to the HMC during preflight.
+    """
+
+    def __init__(self, client: Client, listing: str) -> None:
+        self._client = client
+        self._listing = listing
+
+    async def call_tool(self, tool: str, arguments: dict[str, Any]) -> Any:
+        listing = ("hmc_run_command", {"cmd": self._listing})
+        if runner.TOOL_SECURITY[tool].effect != "read" and (tool, arguments) != listing:
+            raise PermissionError(f"preflight may not call {tool}")
+        return await self._client.call_tool(tool, arguments)
+
+
+async def _target_refusal(
+    config: live_config.LiveTestConfig, target: network_target.Target
+) -> str:
+    """How fresh reads differ from the approved target; empty when they show it.
+
+    The first failed read ends the check: a timeout can take minutes and no later
+    read can change the refusal. A failure's text can hold the HMC's address, so
+    only the tool is named, and logging is off because the in-process server logs
+    each failure with its traceback.
+    """
+
+    def keep(tool: str, result: tuple[str, Any]) -> Any:
+        status, data = result
+        if status != "PASS":
+            raise network_target.Refused(f"{tool} could not be read")
+        return data
+
+    try:
+        listing = network.partition_listing(config.system_name, config.lp3_name)
+    except HMCError as error:
+        return redact_failure_text(str(error))
+    state = runner.RunState(config=config)
+    logging.disable(logging.CRITICAL)
+    try:
+        async with runner.served_client() as client:
+            reads = cast("Client", _TargetReads(client, listing))
+            seen = await network.read_target(reads, state, keep)
+        network_target.check(target, seen)
+    except network_target.Refused as error:
+        return redact_failure_text(str(error))
+    except Exception as error:  # noqa: BLE001 - whatever stops the reads is a refusal
+        return f"the HMC could not be read ({type(error).__name__})"
+    finally:
+        logging.disable(logging.NOTSET)
+    return ""
+
+
+def _network_target_admitted(
+    config: live_config.LiveTestConfig, group: str | None, *, skip_hardware: bool
+) -> bool:
+    """Check a set target for a selection that runs ST2; print what was found."""
+    target = network_target.configured(config.network_target_json)
+    tasks = runner._selected_tasks(None, group)
+    if target is None or network.INVENTORY_SUBTASK not in tasks:
+        return True
+    if skip_hardware:
+        print(
+            "\nnetwork target NOT checked: --skip-hardware contacts no HMC. Run "
+            "preflight without it before the live run"
+        )
+        return True
+    refusal = asyncio.run(_target_refusal(config, target))
+    if refusal:
+        print(f"\npreflight refused: not the approved network target: {refusal}")
+        return False
+    print("\nnetwork target OK: fresh reads show the approved target")
+    return True
 
 
 def _check_configuration(
@@ -1795,6 +1899,10 @@ def main(argv: list[str] | None = None) -> int:
     if config is None or not credentials_ok:
         print("\nthe runner would not start — fix the FAIL rows above")
         return 1
+    if not _network_target_admitted(
+        config, args.group, skip_hardware=args.skip_hardware
+    ):
+        return 2
     print("\nthe runner would start")
     return 0
 

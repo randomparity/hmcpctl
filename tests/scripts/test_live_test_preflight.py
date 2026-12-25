@@ -7,6 +7,7 @@ working directory.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -353,6 +354,83 @@ def test_the_network_verdict_names_each_change_it_makes(workspace, monkeypatch, 
     assert "a duplicate refused, renamed" in output
     assert "slot the partition's own vSCSI" in output
     assert "fcs9999" in output
+
+
+_TARGET = {
+    "LIVE_TEST_NETWORK_TARGET_JSON": "'"
+    + json.dumps(
+        {
+            "hmc_uuid": "00000000-0000-4000-8000-000000000001",
+            "system_name": "sys-R1",
+            "system_uuid": "00000000-0000-4000-8000-000000000002",
+            "partition_name": "guest-R1",
+            "partition_uuid": "00000000-0000-4000-8000-000000000003",
+            "switch_id": 7,
+            "vlan_id": 3500,
+        }
+    )
+    + "'"
+}
+
+
+def _count_target_reads(monkeypatch) -> list[None]:
+    """Make every served client fail to connect, and count the attempts."""
+    opened: list[None] = []
+
+    def served_client():
+        opened.append(None)
+        raise OSError("no route to SENTINEL-host")
+
+    monkeypatch.setattr(runner, "served_client", served_client)
+    return opened
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_the_network_verdict_names_the_approved_target(
+    workspace, monkeypatch, capsys, approved
+):
+    """#2499. With a target, ST9 does not search the range the text names."""
+    (workspace / ".env").write_text(_env_text(**(_TARGET if approved else {})))
+    _credentials(monkeypatch)
+    opened = _count_target_reads(monkeypatch)
+
+    assert preflight.main(["--group", "network", "--skip-hardware"]) == 0
+
+    output = capsys.readouterr().out
+    assert ("approved VLAN 3500 of virtual switch 7" in output) is approved
+    assert ("network target NOT checked" in output) is approved
+    assert ("first unused VLAN" in output) is not approved
+    assert "no existing network is changed" in output
+    assert "the runner would start" in output and opened == []
+
+
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize(
+    ("group", "runs_st2"),
+    [("network", True), ("round2", True), ("all", True), (None, True), ("pcm", False)],
+)
+def test_a_set_target_is_checked_for_each_selection_that_runs_st2(
+    workspace, monkeypatch, capsys, group, runs_st2, approved
+):
+    """#2499. An HMC that cannot be reached refuses the target, and only the target."""
+
+    async def present(_system, _vlan):
+        return "present"
+
+    _stub_hardware(monkeypatch, present)
+    (workspace / ".env").write_text(_env_text(**(_TARGET if approved else {})))
+    _credentials(monkeypatch)
+    opened = _count_target_reads(monkeypatch)
+    checked = approved and runs_st2
+
+    code = preflight.main(["--group", group] if group else [])
+
+    assert (code, len(opened)) == ((2, 1) if checked else (0, 0))
+    output = capsys.readouterr().out
+    assert ("the HMC could not be read (OSError)" in output) is checked
+    assert ("the runner would start" in output) is not checked
+    assert ("network target" in output) is checked
+    assert "SENTINEL" not in output
 
 
 def test_the_vmedia_verdict_names_each_change_it_makes(workspace, monkeypatch, capsys):
