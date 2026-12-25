@@ -99,7 +99,7 @@ packet's spelling for the system and the target.
 | Boot test and restore, VIOS | System name and partition number |
 
 The lowercase partition UUIDs come from `lpar_serial_adapter.py`, which #2383 owns.
-They are what this arm sends today.
+This arm sends and saves them today, so it stays an exception to rule 2.
 
 **Comparisons.** The arm compares more than the inventory in
 `scripts/resource_uuid_sites.tsv` lists, so this piece covers these too:
@@ -122,9 +122,9 @@ and leaves other text alone. The copies are only compared.
 
 **Refusals.** `uuid.UUID` also accepted braces, `urn:uuid:` and missing hyphens. The
 packet and saved identity checks refused those forms already, because they also
-required the lowercase form with hyphens. For a profile ID from the HMC, the next
-step, the read of that profile, refused them. The arm now refuses them itself, one
-step earlier. If the UUID in the system reply is not text, `snapshot` now raises
+required the lowercase form with hyphens. For profile IDs from the HMC,
+`complete_feed` already refuses them in the list reply, and `snapshot` now applies
+the shared rule as a second check. If the UUID in the system reply is not text, `snapshot` now raises
 `ValueError` instead of `AttributeError`.
 
 **Earlier results files.** Every packet and saved identity that this arm accepted
@@ -161,10 +161,11 @@ seven storage-mapping rows move to #2382 unchanged, as the operator decided on
 
 ## Success of #2519
 
-1. A create case and both boot cases complete and recover, for an LPAR and for a
-   VIOS, with a packet whose UUIDs are uppercase and with replies that change the
-   case of UUIDs and links at each session and after each write. Replies between two
-   writes share one spelling.
+1. A create case without power controllers and both boot cases complete and recover,
+   for an LPAR and for a VIOS, with a packet whose UUIDs are uppercase and with
+   replies that change the case of UUIDs and links at each session and after each
+   write. Replies between two writes share one spelling. A case with power
+   controllers accepts an uppercase packet when all replies share one spelling.
 2. A packet UUID that is missing or malformed, or two controllers with one key, is
    refused before the arm connects.
 3. If the system or a selected partition is missing, malformed or different in the
@@ -184,8 +185,10 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     the packet's commit, and offline CI.
 - Invariants and assets at stake
   - Each arm powers off and deletes only partitions its run created.
-  - The boot case writes only to the target its packet names. It restores the target
-    unless the state after the test write is unknown or has changed.
+  - The boot case writes only to the target its packet names. It does not restore the
+    target if the state after the test write is unknown or has changed, if the time,
+    request limits or approval no longer allow it, or if the restore itself fails.
+    The results file keeps the original boot order.
   - A case difference alone does not strand those partitions, except in the
     profile link check named above and in the product's create check named below.
 - Accepted failure classes
@@ -196,11 +199,15 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
     spelling. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
-  - When a create case sets a start option, the product checks the new partition in
-    `src/hmcpctl/operations/lpar/creation/start.py`. It compares the UUID in the list
-    reply with the UUID in the detail reply as text, and does the same for power
-    controllers. If their case differs, the run stops and keeps the partition, as
-    today. That file is outside this work, and no open issue owns the check.
+  - When a create case sets a start option, the product checks the result in
+    `src/hmcpctl/operations/lpar/creation/start.py` and compares UUIDs as text: the
+    new partition in the list and detail replies, each power controller before and
+    after the create, and the links to power controllers with the system and
+    controller UUIDs. If their case differs, the run can stop and keep the partition.
+    That file is outside this work, and no open issue owns the check.
+  - One such case is new. The link check used the packet's lowercase system UUID and
+    now uses the spelling in the system reply. A VIOS case with power controllers
+    stops if that reply and the links spell the system differently.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
