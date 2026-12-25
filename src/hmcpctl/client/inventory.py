@@ -412,6 +412,13 @@ def _text(value: object) -> str:
     return text if isinstance(text, str) else ""
 
 
+def _keyed(tag: str, value: Any) -> dict[Any, Any]:
+    """The rows of one element, by name for the named kinds and else by position."""
+    rows = value if isinstance(value, list) else [value]
+    name = _ROW_NAMES.get(tag)
+    return {_text(row[name]) if name else at: row for at, row in enumerate(rows)}
+
+
 def _lost(listed: object, reply: object) -> str | None:
     """Name the first thing *listed* shows that *reply* does not, or None."""
     if _text(listed):
@@ -422,15 +429,9 @@ def _lost(listed: object, reply: object) -> str | None:
     for tag in listed:
         if tag in _NOT_CONTENT:
             continue
-        rows, found = (
-            value if isinstance(value, list) else [value]
-            for value in (listed[tag], shown.get(tag, []))
-        )
-        name = _ROW_NAMES.get(tag)
-        kept = {_text(row[name]) if name else at: row for at, row in enumerate(found)}
-        for at, row in enumerate(rows):
-            key = _text(row[name]) if name else at
-            label = f"{tag} {key!r}" if name else tag
+        kept = _keyed(tag, shown.get(tag, []))
+        for key, row in _keyed(tag, listed[tag]).items():
+            label = f"{tag} {key!r}" if tag in _ROW_NAMES else tag
             if key not in kept:
                 return f"{label} is missing"
             if lost := _lost(row, kept[key]):
