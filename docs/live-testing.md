@@ -956,8 +956,10 @@ operations (#1347). A VIOS holds one media repository, and the arm works in it
 whoever created it, removing only what this run created:
 
 - **Targets.** Subtask 16 confirms the VIOS and the test partition on the configured
-  system before any write (#2525). With more than one VIOS, it uses the only one that lists
-  `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`. If a target is missing, unreadable, ambiguous or not
+  system before any write (#2525). With more than one VIOS, the volume group named by
+  `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` chooses the VIOS: exactly one may list it, and every
+  VIOS's groups must be readable. This holds even when the media repository is in another
+  group of that VIOS. If a target is missing, unreadable, ambiguous or not
   the one a saved file recorded, a `vmedia targets` FAIL row says why and subtasks 17–20
   write nothing. For a different recorded target, run recovery on the file first; when it is
   clean, move aside the files the row names. A first run refused this way recorded no VIOS,

@@ -287,11 +287,18 @@ async def _intended_vios(
     return holders[0]
 
 
-def _require_recorded(recorded: str | None, found: str, what: str) -> None:
-    """Refuse a *what* other than the one an earlier step or a saved file recorded."""
-    if recorded and not same_resource(recorded, found):
+def _require_recorded(
+    state: RunState, recorded: str | None, found: str, what: str
+) -> None:
+    """Refuse a *what* other than the one an earlier step or a saved file recorded.
+
+    A record that names media or a boot order but not where they are is refused too.
+    """
+    left = run_media_names(state) or state.artifacts.vmedia_orig_boot_order
+    if (recorded or left) and not same_resource(recorded, found):
         raise _Refused(
-            f"this run or the saved results it restored recorded {what} {recorded}, but "
+            f"this run or the saved results it restored recorded {what} "
+            f"{recorded or '(missing)'}, but "
             f"the configured one is {found}. Run scripts/live_test_recovery.py on that "
             "file. When it is clean, move aside this run's results file, "
             "test-results-vmedia.json and test-results-round2.json, then rerun"
@@ -313,14 +320,14 @@ async def _confirm_partition(client: Client, state: RunState, subtask: int) -> N
         raise _Refused(
             f"the test partition {config.lp3_name!r} could not be read on the system"
         )
-    _require_recorded(state.artifacts.lp3_uuid, found, "test partition")
+    _require_recorded(state, state.artifacts.lp3_uuid, found, "test partition")
     state.artifacts.lp3_uuid = found
 
 
 async def _confirm_targets(client: Client, state: RunState, subtask: int) -> None:
     """Confirm the VIOS and the test partition, whatever a saved file recorded."""
     vios, number = await _intended_vios(client, state, subtask)
-    _require_recorded(state.artifacts.vios_uuid, vios, "VIOS")
+    _require_recorded(state, state.artifacts.vios_uuid, vios, "VIOS")
     await _confirm_partition(client, state, subtask)
     state.artifacts.vios_uuid, state.artifacts.vios_partition_id = vios, number
 
@@ -681,23 +688,6 @@ async def _upload_iso(
     return st, data
 
 
-def _name_taken(status: str, data: object, name: str) -> bool:
-    """Whether the product itself refused an upload because *name* exists."""
-    return (
-        status == "FAIL"
-        and isinstance(data, CallFailure)
-        and data.exception_type == "ToolError"
-        and not data.denied
-        and data.http_status is None
-        and data.message
-        == (
-            "ToolError: Error calling tool 'hmc_upload_iso': "
-            f"Media name '{name}' already exists in repository. "
-            "Use a different name or delete the existing media first."
-        )
-    )
-
-
 async def _delete_run_media(
     client: Client, state: RunState, subtask: int, name: str
 ) -> bool:
@@ -740,6 +730,23 @@ async def _check_iso_collision(client: Client, state: RunState, name: str) -> bo
     return held
 
 
+def _name_taken(status: str, data: object, name: str) -> bool:
+    """Whether the product itself refused an upload because *name* exists."""
+    return (
+        status == "FAIL"
+        and isinstance(data, CallFailure)
+        and data.exception_type == "ToolError"
+        and not data.denied
+        and data.http_status is None
+        and data.message
+        == (
+            "ToolError: Error calling tool 'hmc_upload_iso': "
+            f"Media name '{name}' already exists in repository. "
+            "Use a different name or delete the existing media first."
+        )
+    )
+
+
 async def vmedia_upload_iso(client: Client, state: RunState) -> None:
     print("\n=== ST18: ISO Upload via HTTP ===")
     config = state.config
@@ -775,8 +782,8 @@ async def vmedia_upload_iso(client: Client, state: RunState) -> None:
         state.skip(18, label, problem)
         return
 
-    uploaded, reply = await _upload_iso(client, state, 18, "http", name)
-    if _name_taken(uploaded, reply, name):
+    uploaded, _ = await _upload_iso(client, state, 18, "http", name)
+    if state.artifacts.vmedia_iso_name != name:
         state.skip(18, label, f"{name} appeared during the upload; never touched")
         return
     after = await _list_media(client, state, 18, "post-upload")
@@ -1462,6 +1469,15 @@ async def _prepare_boot_media(
 
     status, _ = await _upload_iso(client, state, 20, "re-upload for boot test", name)
     if status != "PASS":
+        if artifacts.vmedia_iso_name == name:
+            state.record(
+                20,
+                "hmc_upload_iso (boot test)",
+                "FAIL",
+                None,
+                f"MANUAL RECOVERY REQUIRED: {name} may still appear in the repository of "
+                f"VIOS {vios_uuid}; delete it there if ST22 did not",
+            )
         for step in remaining_steps[1:]:
             state.skip(20, step, "ISO re-upload failed")
         return False

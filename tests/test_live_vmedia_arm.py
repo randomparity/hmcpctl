@@ -86,6 +86,10 @@ def _vios_entry(uuid: Any, number: Any) -> dict[str, Any]:
     return {"UUID": uuid, "Resource": {"PartitionID": number}}
 
 
+def _lpar_entry(name: str) -> dict[str, Any]:
+    return {"UUID": LPAR_UUID, "Resource": {"PartitionName": name}}
+
+
 @dataclass
 class FakeHMC:
     """A VIOS holding an operator repository and mapping; knobs inject behaviour."""
@@ -122,12 +126,8 @@ class FakeHMC:
         }
     )
     power_on_fails: bool = False
-    vios_listing: tuple[str, Any] = ("PASS", [_vios_entry(VIOS, 1)])
     other_groups: tuple[str, Any] = ("PASS", [{"uuid": "vg-other", "name": "othervg"}])
-    partition: tuple[str, Any] = (
-        "PASS",
-        {"UUID": LPAR_UUID, "Resource": {"PartitionName": LPAR}},
-    )
+    replies: dict[str, tuple[str, Any]] = field(default_factory=dict)
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     uploads: int = 0
 
@@ -203,13 +203,15 @@ class FakeHMC:
 
     async def call(self, _client, tool: str, **kwargs: Any) -> tuple[str, Any]:
         self.calls.append((tool, kwargs))
-        if tool == "hmc_get_lpar" or "_power_" in tool:
-            # Unscoped, a partition of the same name on another system could answer.
+        if tool in {"hmc_list_vios", "hmc_get_lpar"} or "_power_" in tool:
+            # Unscoped, another system's partition or VIOS could answer.
             assert kwargs["system_name_or_uuid"] == SYSTEM
+        if tool in self.replies:
+            return self.replies[tool]
         if tool == "hmc_list_vios":
-            return self.vios_listing
+            return "PASS", [{"UUID": VIOS, "Resource": {"PartitionID": str(VIOS_ID)}}]
         if tool == "hmc_get_lpar":
-            return self.partition
+            return "PASS", _lpar_entry(LPAR)
         if tool == "hmc_list_volume_groups":
             if kwargs["vios_name_or_uuid"] == OTHER_VIOS:
                 return self.other_groups
@@ -1140,6 +1142,7 @@ async def test_a_restored_run_medium_blocks_a_new_one_until_teardown(arm):
     earlier = f"{vmedia.BLANK_PREFIX}0a1b2c3d"
     hmc.media[earlier] = 1024
     state.artifacts.vmedia_blank_name = earlier
+    state.artifacts.vios_uuid, state.artifacts.lp3_uuid = VIOS, LPAR_UUID
 
     await _run(state, 16, 19)
 
@@ -1319,11 +1322,11 @@ def _refusal(state) -> str:
     return " ".join(r["note"] for r in state.results if r["tool"] == "vmedia targets")
 
 
-def _left_behind(state, hmc, *, vios: str = VIOS, group: str | None = ROOTVG) -> None:
+def _left_behind(state, hmc, *, group: str = ROOTVG) -> None:
     """What an interrupted ST19 leaves: a mounted medium, and its saved record."""
     hmc.media[LEFT] = 1024
     hmc.mappings.add(LEFT_MAPPING)
-    state.artifacts.vios_uuid = vios
+    state.artifacts.vios_uuid = VIOS
     state.artifacts.lp3_uuid = LPAR_UUID
     state.artifacts.vmedia_vg_uuid = group
     state.artifacts.vmedia_blank_name = LEFT
@@ -1333,7 +1336,7 @@ def _left_behind(state, hmc, *, vios: str = VIOS, group: str | None = ROOTVG) ->
 @pytest.mark.parametrize("listing", [TWO_VIOS, TWO_VIOS[::-1]])
 async def test_st16_selects_the_vios_that_lists_the_configured_group(with_iso, listing):
     state, hmc = with_iso
-    hmc.vios_listing = ("PASS", listing)
+    hmc.replies["hmc_list_vios"] = ("PASS", listing)
     before = hmc.snapshot()
 
     await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
@@ -1350,27 +1353,40 @@ async def test_st16_selects_the_vios_that_lists_the_configured_group(with_iso, l
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ({"vios_listing": ("PASS", [])}, "lists no VIOS"),
-        ({"vios_listing": UNREADABLE}, "VIOS listing could not be read"),
-        ({"vios_listing": ("PASS", [*TWO_VIOS, None])}, "listing could not be read"),
-        ({"vios_listing": ("PASS", [_vios_entry(None, "1")])}, "no usable UUID"),
-        ({"vios_listing": ("PASS", [_vios_entry(VIOS, None)])}, "no usable UUID"),
+        ({"hmc_list_vios": ("PASS", [])}, "lists no VIOS"),
+        ({"hmc_list_vios": UNREADABLE}, "VIOS listing could not be read"),
+        ({"hmc_list_vios": ("PASS", [*TWO_VIOS, None])}, "listing could not be read"),
+        ({"hmc_list_vios": ("PASS", [_vios_entry("x", "1")])}, "no usable UUID"),
+        (
+            {
+                "hmc_list_vios": (
+                    "PASS",
+                    {"entries": TWO_VIOS, "unreadable_systems": [1]},
+                )
+            },
+            "listing could not be read",
+        ),
+        ({"hmc_list_vios": ("PASS", [_vios_entry(VIOS, None)])}, "no usable UUID"),
         ({"other_groups": UNREADABLE}, "volume groups of VIOS 2"),
         ({"other_groups": ("PASS", [{"uuid": "vg-other"}])}, "volume groups of VIOS 2"),
         ({"other_groups": "both"}, "2 of the system's 2 VIOSs"),
         ({"configured_name": "elsewhere"}, "0 of the system's 2 VIOSs"),
-        ({"partition": UNREADABLE}, "test partition"),
-        ({"partition": ("PASS", None)}, "test partition"),
+        ({"hmc_get_lpar": UNREADABLE}, "test partition"),
+        ({"hmc_get_lpar": ("PASS", None)}, "test partition"),
+        ({"hmc_get_lpar": ("PASS", _lpar_entry("sys-A-lp4"))}, "test partition"),
         ({"root_uuid": None, "repository_vg": None}, "incomplete"),
     ],
 )
 async def test_no_write_without_one_confirmed_target(with_iso, change, reason):
     state, hmc = with_iso
-    hmc.vios_listing = ("PASS", TWO_VIOS)
+    hmc.replies["hmc_list_vios"] = ("PASS", TWO_VIOS)
     for name, value in change.items():
         if value == "both":
             value = ("PASS", [{"uuid": "vg-2", "name": hmc.configured_name}])
-        setattr(hmc, name, value)
+        if name.startswith("hmc_"):
+            hmc.replies[name] = value
+        else:
+            setattr(hmc, name, value)
 
     await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
 
@@ -1381,20 +1397,24 @@ async def test_no_write_without_one_confirmed_target(with_iso, change, reason):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("subtasks", [(16, 17, 18, 19, 20), (18,), (19,), (20,)])
-@pytest.mark.parametrize("stale", [{"vios_uuid": OTHER_VIOS}, {"lp3_uuid": OTHER_LPAR}])
-async def test_a_stale_restored_identity_stops_every_write(with_iso, stale, subtasks):
+@pytest.mark.parametrize("key", ["vios_uuid", "lp3_uuid"])
+@pytest.mark.parametrize("value", [OTHER_VIOS, None])
+async def test_a_stale_restored_identity_stops_every_write(
+    with_iso, key, value, subtasks
+):
     state, hmc = with_iso
     restored = {"vios_uuid": VIOS, "lp3_uuid": LPAR_UUID, "vmedia_vg_uuid": ROOTVG}
-    for name, value in (restored | stale).items():
-        setattr(state.artifacts, name, value)
+    for name, uuid in (restored | {key: value}).items():
+        setattr(state.artifacts, name, uuid)
+    # What makes a missing identity a lost marker rather than a first run.
+    state.artifacts.vmedia_orig_boot_order = [BOOT_DISK]
 
     await _run(state, *subtasks)
 
     assert _mutations(hmc) == []
-    assert "test-results-round2.json" in str(state.results)
+    assert value is None or "test-results-round2.json" in str(state.results)
     # The record stays: recovery needs it to find what the earlier run left.
-    for name, value in stale.items():
-        assert getattr(state.artifacts, name) == value
+    assert getattr(state.artifacts, key) == value
 
 
 @pytest.mark.asyncio
@@ -1415,14 +1435,21 @@ async def test_a_subtask_alone_confirms_what_it_restored(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("subtask", [18, 19])
-async def test_a_name_already_present_is_refused(with_iso, monkeypatch, subtask):
+@pytest.mark.parametrize("subtask", [18, 19, 20])
+@pytest.mark.parametrize("complete", [True, False])
+async def test_a_name_not_known_to_be_free_is_never_recorded(
+    with_iso, monkeypatch, subtask, complete
+):
     state, hmc = with_iso
     monkeypatch.setattr(vmedia, "_run_tag", lambda: "0a1b2c3d")
     hmc.media |= {LEFT: 1024, "install_0a1b2c3d.iso": 1024}
     before = hmc.snapshot()
+    if not complete:
+        hmc.replies["hmc_list_optical_media"] = ("PASS", [{}])
 
-    await _run(state, 16, subtask, 22)
+    await _run(state, 16, subtask)
+    assert vmedia.run_media_names(state) == set()
+    await _run(state, 22)
 
     assert _mutations(hmc) == []
     assert hmc.snapshot() == before
@@ -1458,20 +1485,13 @@ async def test_a_name_taken_during_the_upload_is_left_alone(
     ],
 )
 async def test_a_medium_that_appears_after_a_failed_reply_is_removed(
-    with_iso, monkeypatch, subtask, tool
+    with_iso, subtask, tool
 ):
     state, hmc = with_iso
-    original = hmc.call
-
-    async def call(_self, client, name, **kwargs):
-        if name == tool:
-            return "FAIL", _failure("HMCError: HTTP 500")
-        return await original(client, name, **kwargs)
-
-    monkeypatch.setattr(runner.RunState, "call", call)
+    hmc.replies[tool] = ("FAIL", _failure("HMCError: HTTP 500"))
     await _run(state, 16, subtask)
     (late,) = vmedia.run_media_names(state)
-    assert subtask == 20 or late in str(_manual(state))
+    assert late in str(_manual(state))
     hmc.media[late] = 1024
 
     await _run(state, 22)
@@ -1528,7 +1548,10 @@ async def test_st22_cleans_an_interrupted_run_on_the_second_vios(arm, refused_st
     state, hmc = arm
     before = hmc.snapshot()
     _left_behind(state, hmc)
-    hmc.vios_listing = ("PASS", [_vios_entry(None, None), _vios_entry(VIOS, "1")])
+    hmc.replies["hmc_list_vios"] = (
+        "PASS",
+        [_vios_entry(None, None), _vios_entry(VIOS, "1")],
+    )
 
     await _run(state, *((16, 22) if refused_st16 else (22,)))
 
@@ -1545,40 +1568,31 @@ async def test_st22_cleans_an_interrupted_run_on_the_second_vios(arm, refused_st
     ("change", "row"),
     [
         (
-            {"vios_listing": ("PASS", [_vios_entry(OTHER_VIOS, "2")])},
+            {"hmc_list_vios": ("PASS", [_vios_entry(OTHER_VIOS, "2")])},
             "not on the system",
         ),
-        ({"vios_listing": UNREADABLE}, "listing could not be read"),
-        ({"partition": UNREADABLE}, "not to the confirmed test partition"),
+        ({"hmc_list_vios": UNREADABLE}, "listing could not be read"),
+        ({"hmc_get_lpar": UNREADABLE}, "not to the confirmed test partition"),
         ({"foreign": True}, OTHER_LPAR),
-        ({"mappings_fail": True}, "mappings could not be read"),
+        ({"hmc_list_optical_mappings": UNREADABLE}, "mappings could not be read"),
+        ({"hmc_list_optical_mappings": ("PASS", [{}])}, "names no medium"),
     ],
 )
-async def test_st22_leaves_what_it_cannot_confirm(arm, monkeypatch, change, row):
+async def test_st22_leaves_what_it_cannot_confirm(arm, change, row):
     state, hmc = arm
     _left_behind(state, hmc)
     state.artifacts.vmedia_orig_boot_order = [] if "foreign" in change else [BOOT_DISK]
     if change.pop("foreign", False):
         hmc.mappings.remove(LEFT_MAPPING)
         hmc.mappings.add((LEFT_MAPPING[0], OTHER_LPAR, *LEFT_MAPPING[2:]))
-    unreadable = change.pop("mappings_fail", False)
-    for name, value in change.items():
-        setattr(hmc, name, value)
-    original = hmc.call
-
-    async def call(_self, client, tool, **kwargs):
-        if unreadable and tool == "hmc_list_optical_mappings":
-            return UNREADABLE
-        return await original(client, tool, **kwargs)
-
-    monkeypatch.setattr(runner.RunState, "call", call)
+    hmc.replies.update(change)
     await _run(state, 22)
 
     assert not {"hmc_unmount_optical_media", "hmc_delete_optical_media"} & {
         t for t, _ in _mutations(hmc)
     }
     boot = [t for t, _ in hmc.calls].count("hmc_set_lpar_boot_order")
-    assert boot == (0 if "partition" in change or OTHER_LPAR == row else 1)
+    assert boot == (0 if "hmc_get_lpar" in change or OTHER_LPAR == row else 1)
     assert row in " ".join(_refusal(state).split())
     assert state.artifacts.vmedia_blank_name == LEFT
 
@@ -1600,7 +1614,7 @@ async def test_a_failed_cleanup_keeps_the_record(arm, monkeypatch, failing):
     if failing == "remount":
         monkeypatch.setattr(hmc, "_unmount", remounted)
     if failing == "delete":
-        monkeypatch.setattr(hmc, "_delete", lambda _name: ("FAIL", _failure("500")))
+        hmc.replies["hmc_delete_optical_media"] = ("FAIL", _failure("500"))
 
     await _run(state, 22)
 
@@ -1622,7 +1636,10 @@ async def test_a_failed_st16_keeps_the_group_of_recorded_media(arm, cause):
     state.artifacts.vg_uuid = hmc.configured_vg
     state.artifacts.vdisk_vg_name = hmc.configured_name
     if cause == "targets":
-        hmc.vios_listing = ("PASS", [_vios_entry(None, "2"), _vios_entry(VIOS, "1")])
+        hmc.replies["hmc_list_vios"] = (
+            "PASS",
+            [_vios_entry(None, "2"), _vios_entry(VIOS, "1")],
+        )
     else:
         hmc.repository_read_fails = True
 

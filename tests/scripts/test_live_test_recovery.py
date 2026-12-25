@@ -1507,14 +1507,17 @@ def test_a_media_change_document_reads_its_media_and_power_on():
             _row(71, "vtd", data={"vtd": "vt;rm"}),
             _row(71, "hmc_power_on_lpar (q3)"),
         ],
-        vmedia_change_names=[_BLANK, "operator.iso"],
+        vmedia_change_names=[_BLANK, "lt_0a1b2c3d.iso", "operator.iso"],
     )
 
     inputs = _inputs(document)
 
     assert inputs.vmedia_ran and inputs.powered_on
     assert inputs.media_change_vtds == {"vtopt1"}
-    assert inputs.iso_names == {_BLANK}
+    assert inputs.iso_names == {
+        _BLANK,
+        "lt_0a1b2c3d.iso",
+    }  # ST18 can add an ISO (#2525)
 
 
 _MEDIA_CHANGE = _inputs(
