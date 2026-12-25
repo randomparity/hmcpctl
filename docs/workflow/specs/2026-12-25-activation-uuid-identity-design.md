@@ -111,7 +111,7 @@ This arm sends and saves them today, so it stays an exception to rule 2.
 - `complete_feed` compares links in a list reply with the requested path. The
   helper in `packets.py` compares text, so the arm gives it a copy with keys.
 - `verify_start_snapshot` passes the power controllers and their links to product
-  code that compares text. The arm gives it keys for both.
+  code that compared text until #2533. The arm gives it keys for both.
 
 The record comparisons use a private `_folded`, as in #2518. It copies a record with
 keys in place of the UUIDs in `uuid`, `PartitionUUID`, `AtomID` and `href` values,
