@@ -223,6 +223,13 @@ def test_network_target_keeps_a_release_window_closed(window):
     assert json.loads(with_setting.stdout) == json.loads(without_arm.stdout)
 
 
+def _iso(settings, path) -> None:
+    """Point the media arm at *path* in place of the shipped example."""
+    lines = settings.read_text().splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith("LIVE_TEST_ISO_PATH=")]
+    settings.write_text("".join(kept) + f"LIVE_TEST_ISO_PATH={path}\n")
+
+
 def test_st9_release_order(window):
     root, claims, _, _ = window
     plan = json.loads(claims.read_text())
@@ -233,6 +240,9 @@ def test_st9_release_order(window):
         settings.read_text() + "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME=system1\n"
         "LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX=fixture\n"
     )
+    _iso(settings, claims.with_name("live.iso"))
+    assert invoke(window, "--dry-run").returncode == 2  # The media arm needs its ISO.
+    claims.with_name("live.iso").write_bytes(b"iso")
     result = invoke(window, "--dry-run")
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["authorization"]["arms"] == [
@@ -1598,6 +1608,8 @@ def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
         settings.read_text().replace("example-lt-609-system", "sys-R1")
         + f"LIVE_TEST_DLPAR_FIXTURE={path}\n"
     )
+    _iso(settings, claims.with_name("live.iso"))
+    claims.with_name("live.iso").write_bytes(b"iso")
     reviewed = command.prepare(Namespace(plan=claims))
     assert reviewed["authorization"]["arms"] == [
         "round2",
@@ -1701,7 +1713,11 @@ def test_core_storage_release_boundary(window, monkeypatch):
 
 @pytest.mark.parametrize(
     ("arm", "script"),
-    [("dedicated", "live_dedicated.py"), ("lpar-power", "live_lpar_power.py")],
+    [
+        ("dedicated", "live_dedicated.py"),
+        ("lpar-power", "live_lpar_power.py"),
+        ("vmedia", "live_vmedia.py"),
+    ],
 )
 def test_the_window_runs_only_the_core_route(tmp_path, monkeypatch, arm, script):
     import run_release_window as command

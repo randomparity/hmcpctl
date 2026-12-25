@@ -39,6 +39,7 @@ from live_test.arms import (
     partition_profiles,
     product_netboot,
     running_guest,
+    vmedia,
 )
 from live_test.arms.storage_lifecycle import CORE_GROUP, CORE_RESULT
 from live_test.capture import inside_work_tree
@@ -224,6 +225,7 @@ def _release_group(arm: str) -> str:
         "storage": CORE_GROUP,
         "dedicated": dedicated_pcie.CORE_GROUP,
         lpar_power.GROUP: lpar_power.CORE_GROUP,
+        vmedia.GROUP: vmedia.CORE_GROUP,
         partition_profiles.GROUP: partition_profiles.CORE_GROUP,
     }.get(arm, arm)
 
@@ -594,7 +596,7 @@ def _command(
     arm: str, plan: dict[str, Any]
 ) -> tuple[Path, list[str | Path], str | None]:
     arguments: list[str | Path] = ["scripts/" + ARMS[arm]]
-    if arm in {"round2", "dedicated", lpar_power.GROUP}:
+    if arm in {"round2", "dedicated", lpar_power.GROUP, vmedia.GROUP}:
         result = f"test-results-{_release_group(arm)}.json"
         return plan["root"] / result, [*arguments, "--core"], None
     if arm not in {"partition-profiles", "lpar-netboot", "lpar-config", "storage"}:

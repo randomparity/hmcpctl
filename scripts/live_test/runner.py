@@ -78,7 +78,7 @@ from hmcpctl.server import TOOL_SECURITY, _gates, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from live_test import config as live_config
 from live_test import evidence, private_files, profile_evidence, scenario_validation
-from live_test.arms import dedicated_pcie, lpar_power, partition_profiles
+from live_test.arms import dedicated_pcie, lpar_power, partition_profiles, vmedia
 from live_test.arms.accelerator_qos import exercise_accelerator_qos
 from live_test.arms.bare_cec import exercise_bare_cec
 from live_test.arms.connectivity import inventory_connectivity
@@ -819,6 +819,8 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     "lpar-power": [41],
     # The release's ST41 alone (#2484): one directly created partition, no disk or slot.
     lpar_power.CORE_GROUP: list(lpar_power.CORE_TASKS),
+    # The release's media check (#2526): one upload and one blank medium, no repository write.
+    vmedia.CORE_GROUP: list(vmedia.CORE_TASKS),
     # Not in "all": powers the test partition on and off and writes raw VIOS
     # mappings to capture how a virtual optical device changes media (#1284).
     "vmedia-media-change": [16, 71, 22],
@@ -931,6 +933,7 @@ def _core_selection(group: str | None, tasks: list[int], results_path: str) -> b
             dedicated_pcie.CORE_TASKS,
         ),
         lpar_power.CORE_GROUP: (lpar_power.CORE_RESULT, lpar_power.CORE_TASKS),
+        vmedia.CORE_GROUP: (vmedia.CORE_RESULT, vmedia.CORE_TASKS),
     }
     if dedicated_pcie.INVENTORY_SUBTASK in tasks and group != dedicated_pcie.CORE_GROUP:
         raise ValueError(
@@ -1565,4 +1568,6 @@ async def _execute_run(
     ):
         print(DISK_INCOMPLETE)
         return 1
+    if group == vmedia.CORE_GROUP and skipped:
+        return 1  # Every step of this route is required.
     return 1 if failed or stopped_early else 0

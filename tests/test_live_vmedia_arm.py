@@ -1696,6 +1696,202 @@ async def test_st22_keeps_the_repository_when_the_recorded_vios_is_gone(arm):
     assert "hmc_delete_media_repository" not in {t for t, _ in hmc.calls}
 
 
+# ---------------------------------------------------------------------------
+# The release route: an existing repository, one upload, one blank medium (#2526)
+# ---------------------------------------------------------------------------
+
+CORE = "vmedia-core"
+NEVER_IN_CORE = {
+    "hmc_create_media_repository",
+    "hmc_delete_media_repository",
+    "hmc_power_on_lpar",
+    "hmc_power_off_lpar",
+    "hmc_set_lpar_boot_order",
+}
+
+
+@pytest.fixture
+def core(with_iso):
+    state, hmc = with_iso
+    state.group = CORE
+    return state, hmc
+
+
+def _failed(state) -> list[str]:
+    return [r["tool"] for r in state.results if r["status"] != "PASS"]
+
+
+@pytest.mark.asyncio
+async def test_core_writes_one_iso_and_one_blank_medium_in_order(core):
+    state, hmc = core
+    before = hmc.snapshot()
+
+    await _run(state, *runner.SUBTASK_GROUPS[CORE])
+
+    writes = _mutations(hmc)
+    iso, blank = writes[0][1]["media_name"], writes[3][1]["media_name"]
+    assert [(tool, kwargs["media_name"]) for tool, kwargs in writes] == [
+        ("hmc_upload_iso", iso),
+        ("hmc_upload_iso", iso),  # the same-name upload that must be refused
+        ("hmc_delete_optical_media", iso),
+        ("hmc_create_optical_media", blank),
+        ("hmc_mount_optical_media", blank),
+        ("hmc_delete_optical_media", blank),  # refused while mounted
+        ("hmc_unmount_optical_media", blank),
+        ("hmc_delete_optical_media", blank),
+    ]
+    assert vmedia.is_run_media_name(iso, "install.iso") and iso.endswith(".iso")
+    assert vmedia.is_run_media_name(blank, "install.iso") and blank != iso
+    assert hmc.snapshot() == before
+    assert _failed(state) == []
+    assert 22 not in {row["subtask"] for row in state.results}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"repository_vg": None}, "0 volume groups"),
+        ({"second_holder": True}, "2 volume groups"),
+        ({"repository_read_fails": True}, "repository could not be read"),
+        ({"repository_size": "0"}, "no usable name and size"),
+        ({"root_uuid": None}, "volume groups could not be read"),
+        ({"hmc_list_volume_groups": UNREADABLE}, "volume groups"),
+        ({"hmc_list_vios": UNREADABLE}, "VIOS listing could not be read"),
+        ({"hmc_get_lpar": UNREADABLE}, "test partition"),
+        ({"iso_path": "absent.iso"}, "no ISO at LIVE_TEST_ISO_PATH"),
+        ({"protected_lpar_names": (LPAR,)}, "protected by operator config"),
+    ],
+)
+async def test_core_refuses_before_any_write(core, change, reason):
+    state, hmc = core
+    for name, value in change.items():
+        if name.startswith("hmc_"):
+            hmc.replies[name] = value
+        elif hasattr(hmc, name):
+            setattr(hmc, name, value)
+        else:
+            state.config = replace(state.config, **{name: value})
+
+    await _run(state, *runner.SUBTASK_GROUPS[CORE])
+
+    assert _mutations(hmc) == []
+    assert reason in _refusal(state)
+    assert {r["status"] for r in state.results if r["subtask"] in (18, 19)} == {"SKIP"}
+    assert 22 not in {row["subtask"] for row in state.results}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "cleanup"),
+    [
+        ({"mount_fails_leaving_adapter": True}, []),
+        ({"unmount_fails": True}, ["hmc_unmount_optical_media"]),
+        ({"hmc_list_optical_mappings": UNREADABLE}, []),
+    ],
+)
+async def test_core_failures_touch_only_run_media(core, change, cleanup):
+    state, hmc = core
+    for name, value in change.items():
+        if name.startswith("hmc_"):
+            hmc.replies[name] = value
+        else:
+            setattr(hmc, name, value)
+    await _run(state, 16, 18, 19)
+    left = vmedia.run_media_names(state)
+    hmc.calls.clear()
+
+    await _run(state, 22)
+
+    assert [tool for tool, _ in _mutations(hmc)] == cleanup
+    # What is still there is still named, so recovery can look for it.
+    assert {n for n in hmc.media if n != OPERATOR_MEDIA} <= vmedia.run_media_names(
+        state
+    )
+    assert left or not vmedia.run_media_names(state)
+    assert _failed(state)
+    assert not NEVER_IN_CORE & {tool for tool, _ in hmc.calls}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["", "hmc_list_vios", "hmc_get_lpar"])
+async def test_core_teardown_removes_a_leftover_medium_and_nothing_else(core, lost):
+    state, hmc = core
+    before = hmc.snapshot()
+    _left_behind(state, hmc)
+    # A record can claim both; this route must still leave them alone.
+    state.artifacts.vmedia_orig_boot_order = [BOOT_DISK]
+    state.artifacts.vmedia_repo_created = True
+    if lost:
+        hmc.replies[lost] = UNREADABLE
+
+    await _run(state, 22)
+
+    assert [tool for tool, _ in _mutations(hmc)] == (
+        [] if lost else ["hmc_unmount_optical_media", "hmc_delete_optical_media"]
+    )
+    assert vmedia.run_media_names(state) == ({LEFT} if lost else set())
+    assert (hmc.snapshot() == before) is not bool(lost)
+    assert bool(_failed(state)) is bool(lost)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["passes", "skips", "is-cancelled"])
+async def test_core_exit_status_and_saved_record(core, tmp_path, monkeypatch, ending):
+    state, hmc = core
+    results = tmp_path / vmedia.CORE_RESULT
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
+    monkeypatch.setattr(http_fixture.IsoHttpServer, "start", lambda self, config: None)
+    if ending == "skips":
+        hmc.lpar_state = "Running"
+    hmc.unmount_fails = ending == "is-cancelled"
+
+    async def call(_state, client, tool, **kwargs):
+        unmounts = [t for t, _ in hmc.calls].count("hmc_unmount_optical_media")
+        if ending == "is-cancelled" and tool == "hmc_get_lpar" and unmounts:
+            raise asyncio.CancelledError  # ST22's first call
+        return await hmc.call(client, tool, **kwargs)
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    run = runner.main(
+        None,
+        str(results),
+        group=CORE,
+        config=state.config,
+        hmc_config=offline_hmc_config(),
+    )
+    if ending == "is-cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    else:
+        assert await run == (0 if ending == "passes" else 1)
+
+    saved = json.loads(results.read_text())
+    assert saved["run"]["group"] == CORE
+    assert saved["run"]["partial"] is (ending == "is-cancelled")
+    name = saved["artifacts"]["vmedia_blank_name"]
+    assert (name in hmc.media) is (ending == "is-cancelled")
+
+
+def test_the_core_route_has_one_selection_and_fresh_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
+    result = tmp_path / "test-results-vmedia-core.json"
+    # No earlier file is restored, so no other run's media can be in the record.
+    assert runner._prepare_selection(None, CORE, str(result)) == ([16, 18, 19, 22], [])
+    for subtask, group, name in (
+        (22, None, result.name),
+        (None, "vmedia", result.name),
+        (None, CORE, "test-results-vmedia.json"),
+        (18, CORE, result.name),
+    ):
+        with pytest.raises(ValueError):
+            runner._prepare_selection(subtask, group, str(tmp_path / name))
+    result.with_name("test-results-vmedia-core-observations.json").write_text("{}")
+    with pytest.raises(ValueError, match="Preserve prior"):
+        runner._prepare_selection(None, CORE, str(result))
+
+
 def test_every_registered_vmedia_stage_is_covered_here():
     covered = {
         runner.vmedia_bootstrap_and_create_repo,
